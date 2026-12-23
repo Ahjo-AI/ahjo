@@ -39,8 +39,8 @@ use crate::control::{self, Event, Notification, PaneId};
 use crate::utf8::Utf8Gate;
 
 mod delivery;
-use delivery::{Deliveries, Delivery, Readiness};
-pub use delivery::{Delivering, NotReady, NotSubmitted, PaneInputBlocked};
+use delivery::{Deliveries, Delivery, Readiness, Withheld};
+pub use delivery::{Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked};
 
 /// How long a delivery into a just-launched pane waits for the pane to get
 /// ready for a paste (#242): an agent harness can take seconds to start.
@@ -819,6 +819,27 @@ impl Engine {
             .await
     }
 
+    /// As [`Engine::deliver_when_ready`], a brief and its Enter for the
+    /// harness that was started in the pane's shell. A shell that has the
+    /// terminal back gets nothing, and the delivery resolves to
+    /// [`HarnessGone`]; where that cannot be read (off Linux), the pane
+    /// counts as the harness's.
+    pub async fn deliver_brief(
+        &self,
+        pane: PaneId,
+        text: String,
+        wait: Duration,
+    ) -> Result<Delivering> {
+        let target = format!("%{pane}");
+        let shell = self
+            .shared
+            .backend
+            .command(&["display-message", "-p", "-t", &target, "#{pane_pid}"])
+            .await?;
+        self.queue(Delivery::brief(pane, text, wait, shell.trim().to_owned()))
+            .await
+    }
+
     /// Types a command line into a shell that was just started, and
     /// submits it: as soon as its line editor reads (bracketed paste on,
     /// nothing asked), with no quiet wait and no settle before Enter, which
@@ -1580,19 +1601,38 @@ pub fn program(pane_pid: &str, command: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn foreground_name(pane_pid: &str) -> Option<String> {
-    let pid: u32 = pane_pid.parse().ok()?;
+    let (_, front) = groups(pane_pid)?;
+    let comm = std::fs::read_to_string(format!("/proc/{front}/comm")).ok()?;
+    Some(comm.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
+/// A process's own group, and the foreground group of its terminal.
+#[cfg(target_os = "linux")]
+fn groups(pid: &str) -> Option<(u32, u32)> {
+    let pid: u32 = pid.parse().ok()?;
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // After `(comm)`: state, ppid, pgrp, session, tty_nr, tpgid.
-    let tpgid: i64 = stat
-        .rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(5)?
-        .parse()
-        .ok()?;
-    let comm =
-        std::fs::read_to_string(format!("/proc/{}/comm", u32::try_from(tpgid).ok()?)).ok()?;
-    Some(comm.trim().to_owned()).filter(|name| !name.is_empty())
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(2);
+    let own = fields.next()?.parse().ok()?;
+    Some((own, fields.nth(2)?.parse().ok()?))
+}
+
+/// Whether the pane's first process `pid` is a shell that has the terminal
+/// itself: nothing it started is in front. False where it cannot be read,
+/// and for a harness that took the shell's place (`exec`).
+fn shell_reads(pid: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        const SHELLS: [&str; 6] = ["sh", "bash", "dash", "fish", "ksh", "zsh"];
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm"));
+        groups(pid).is_some_and(|(own, front)| own == front)
+            && name.is_ok_and(|name| SHELLS.contains(&name.trim()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// Whether `after` shows text none of the screens `before` did. A redraw for a new size
@@ -2026,13 +2066,19 @@ async fn follow_inner(
                 }
             }
             () = &mut settle, if deliveries.due().is_some() => {
-                deliveries.settled(&mut out, &mut pending);
+                let withheld = deliveries
+                    .submitting()
+                    .and_then(|(pane, shell)| withheld(shared, pane, shell));
+                deliveries.settled(session, withheld, &mut out, &mut pending);
             }
             () = &mut ready, if ready_at.is_some() => {
                 // Set again at the top of the loop, from the next look.
                 ready_at = None;
                 if let Some((pane, _)) = deliveries.readying() {
-                    let readiness = readiness(shared, pane);
+                    let mut readiness = readiness(shared, pane);
+                    if readiness == Readiness::Ready && deliveries.shell().is_some_and(shell_reads) {
+                        readiness = Readiness::Shell;
+                    }
                     deliveries.looked(session, readiness, tokio::time::Instant::now(), &mut out, &mut pending);
                 }
             }
@@ -2229,6 +2275,26 @@ fn readiness(shared: &Shared, pane: PaneId) -> Readiness {
         shared.bump();
     }
     readiness
+}
+
+/// What the pane shows now that a waiting delivery's Enter must not meet.
+fn withheld(shared: &Shared, pane: PaneId, shell: Option<&str>) -> Option<Withheld> {
+    if shell.is_some_and(shell_reads) {
+        return Some(Withheld::HarnessGone);
+    }
+    if readiness(shared, pane) != Readiness::Asking {
+        return None;
+    }
+    let state = shared.state.lock().unwrap();
+    let pane = state.panes.get(&pane)?;
+    let screen = pane.screen.screen();
+    let (_, cols) = screen.size();
+    let rows: Vec<String> = screen.rows(0, cols.get()).collect();
+    let marked = crate::waiting::marked(rows.iter().map(String::as_str));
+    Some(Withheld::Asks {
+        question: pane.waiting.clone().unwrap_or_default(),
+        marked: marked.map(str::to_owned),
+    })
 }
 
 fn facts_command() -> String {

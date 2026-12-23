@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{NotReady, SessionInfo};
+use ahjo_term::engine::{HarnessGone, NotReady, NotSubmitted, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
 use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{
@@ -492,15 +492,23 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         }
     };
     check_name(&name)?;
+    let mut flags = args
+        .flags
+        .unwrap_or_else(|| harness.map(|h| h.flags.clone()).unwrap_or_default());
+    // A launcher line may start the harness through another command
+    // (`agy agy-account run auto -- agy`, which switches agy's account and
+    // then runs it); its id still says which.
+    let kind = agent.and_then(|h| kind_of(&h.command).or_else(|| kind_of(&h.id)));
+    if kind == Some(Harness::Codex) {
+        flags = without_update_check(flags);
+    }
     let launch = Launch {
         // A harness the launcher does not know goes to it as given, so its
         // error lists the harnesses it has.
         harness: harness.map_or_else(|| named.unwrap_or_default().to_owned(), |h| h.id.clone()),
         folder: folder.clone(),
         name: name.clone(),
-        flags: args
-            .flags
-            .unwrap_or_else(|| harness.map(|h| h.flags.clone()).unwrap_or_default()),
+        flags,
         user,
         install_completion_hooks: args.install_completion_hooks.unwrap_or(brief.is_some()),
         size,
@@ -520,23 +528,25 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
     };
     let info = find(&ctx, &session)?;
     let pane = ctx.hub.active_pane(&session).await?;
-    // A launcher line may start the harness through another command
-    // (`agy agy-account run auto -- agy`, which switches agy's account and
-    // then runs it); its id still says which.
-    let kind = kind_of(&harness.command).or_else(|| kind_of(&harness.id));
 
     // The brief goes in once the agent is ready for a paste. A question on
     // its screen meanwhile (trusting the folder, a sign-in) is the
     // user's to answer, so the brief waits for that, and is withdrawn
     // unsent if it stays.
     let mut changed = ctx.hub.watch();
-    let delivering = ctx.hub.deliver_when_ready(pane, brief, true).await?;
+    let delivering = ctx.hub.deliver_brief(pane, brief).await?;
     tokio::pin!(delivering);
+    // The harness has quit, and its shell reads again.
+    let mut quit = false;
+    // The brief may be in the pane, its Enter not pressed.
+    let mut pasted = false;
     let mut asked_since: Option<Instant> = None;
     let sent: Result<(), String> = loop {
         tokio::select! {
             delivered = &mut delivering => {
                 break delivered.map_err(|error| {
+                    quit = error.is::<HarnessGone>();
+                    pasted = error.is::<NotSubmitted>();
                     if error.is::<NotReady>() {
                         "the agent was not ready for its brief in time".to_owned()
                     } else {
@@ -567,7 +577,6 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
     // a question Ahjo did not read as one took the brief's Enter as its
     // answer (ahjo-iclt).
     let mut now = look(&ctx, &session, pane, kind);
-    let mut quit = false;
     if sent.is_ok() {
         loop {
             quit = ctx.hub.shell_runs_nothing(pane).await == Some(true);
@@ -589,6 +598,12 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         info.name, info.name
     );
     let said = match (&sent, &now.state) {
+        (Err(_), _) if quit => format!(
+            "Opened {} in Swarm, but {} quit before it took the brief, which was not sent. Its \
+             screen says why; launch again once that is put right.",
+            info.name, harness.id
+        ),
+        (Err(why), _) if pasted => format!("Opened {} in Swarm, but {why}.", info.name),
         (Ok(()), _) if quit => format!(
             "Opened {} in Swarm, but {} quit as the brief went in and did not take it: its \
              shell runs nothing again. Its screen says why; launch again once that is put right.",
@@ -634,6 +649,17 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
             follow,
         }),
     })
+}
+
+/// Codex's flags with its check for a new version off, unless they set it: it
+/// asks about one over a composer that already looks ready, and a brief's
+/// Enter would choose to update (ahjo-jxtq). Relay seats start it so too.
+fn without_update_check(flags: String) -> String {
+    const CHECK: &str = "check_for_update_on_startup";
+    if flags.contains(CHECK) {
+        return flags;
+    }
+    format!("{flags} -c {CHECK}=false").trim_start().to_owned()
 }
 
 fn harness_choice(id: &str, agents: &[&crate::launch::Harness]) -> String {
@@ -873,6 +899,18 @@ pub(crate) fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_briefed_codex_does_not_check_for_updates_unless_told_to() {
+        let off = "-c check_for_update_on_startup=false";
+        assert_eq!(without_update_check(String::new()), off);
+        assert_eq!(
+            without_update_check("--yolo".into()),
+            format!("--yolo {off}")
+        );
+        let on = "-c check_for_update_on_startup=true";
+        assert_eq!(without_update_check(on.into()), on);
+    }
 
     #[test]
     fn a_harness_is_known_by_its_program() {

@@ -201,6 +201,23 @@ fn marked_option(row: &str) -> bool {
         .is_some_and(|rest| option_text(rest.trim_start()).is_some())
 }
 
+/// The text of the numbered option marked at the bottom of `rows`, which a
+/// composer holding a message that starts `1. ` also looks like.
+pub(crate) fn marked<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> Option<&'a str> {
+    rows.map(unframe)
+        .rev()
+        .filter(|row| !row.is_empty())
+        .take(MARK_WITHIN)
+        .find(|row| marked_option(row))
+        .and_then(option_text)
+}
+
+/// Whether `message` starts with the numbered line `option` is drawn from.
+pub(crate) fn starts_with_option(message: &str, option: &str) -> bool {
+    let first = message.trim_start().lines().next().and_then(option_text);
+    !option.is_empty() && first.is_some_and(|first| first.starts_with(option))
+}
+
 /// The text of a numbered option, marked or not: `2. No, exit` gives
 /// `No, exit`.
 fn option_text(row: &str) -> Option<&str> {

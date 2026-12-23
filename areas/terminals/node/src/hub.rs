@@ -692,15 +692,25 @@ impl Hub {
         self.deliver_as(pane, text, enter, false, None).await
     }
 
-    /// As [`Hub::deliver`], waiting first until the pane is ready for a
-    /// paste (#242).
-    pub async fn deliver_when_ready(
-        &self,
-        pane: PaneId,
-        text: String,
-        enter: bool,
-    ) -> Result<Delivering> {
-        self.deliver_as(pane, text, enter, true, None).await
+    /// A brief and its Enter for the harness just launched in the pane, once
+    /// it is ready for a paste (#242): never typed into the shell it ran in.
+    pub async fn deliver_brief(&self, pane: PaneId, text: String) -> Result<Delivering> {
+        let (server, pane) = self.pane(pane).context("unknown pane")?;
+        let text = self.pasted(server, text, None).await?;
+        (server.engine)
+            .deliver_brief(pane, text, ahjo_term::engine::READY_WAIT)
+            .await
+    }
+
+    /// What is pasted for `text`: itself, or where the file it became is.
+    async fn pasted(&self, server: &Server, text: String, above: Option<usize>) -> Result<String> {
+        match &self.long_sends {
+            Some(long) => {
+                let user = server.user.as_deref().unwrap_or("");
+                long.pasted(text, user, above).await
+            }
+            None => Ok(text),
+        }
     }
 
     /// Every delivery: with `ready`, once the pane is ready for a paste;
@@ -716,13 +726,7 @@ impl Hub {
         above: Option<usize>,
     ) -> Result<Delivering> {
         let (server, pane) = self.pane(pane).context("unknown pane")?;
-        let text = match &self.long_sends {
-            Some(long) => {
-                let user = server.user.as_deref().unwrap_or("");
-                long.pasted(text, user, above).await?
-            }
-            None => text,
-        };
+        let text = self.pasted(server, text, above).await?;
         match ready {
             true => {
                 (server.engine)

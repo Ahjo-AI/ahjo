@@ -31,6 +31,15 @@
 //! multi-line paste one paste: shells (bash, zsh, fish) and agent TUIs
 //! (Claude Code, Codex) turn it on while they read a prompt, and a shell
 //! turns it off while the command it started runs.
+//!
+//! That a shell is ready too is wrong for an agent's brief: a harness that
+//! has exited leaves its shell reading a prompt, which would run the brief.
+//! A brief therefore names the pane's first process, and goes in only while
+//! that shell does not have the terminal; its waiter hears [`HarnessGone`].
+//!
+//! A program may also put a question up after it looked ready, as Codex
+//! draws its composer first and its update menu over it later. So a delivery
+//! that waited looks once more before its Enter, and withholds it.
 
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -54,6 +63,10 @@ pub(super) const SUBMIT_SETTLE: Duration = Duration::from_millis(1200);
 /// ready: a program that has just turned bracketed paste on is still
 /// drawing its first screen.
 pub(super) const READY_QUIET: Duration = Duration::from_millis(800);
+
+/// How long a brief's harness may take to show itself before the shell's
+/// prompt means that it has gone. One already seen is not waited for.
+pub(super) const HARNESS_STARTS: Duration = Duration::from_secs(5);
 
 /// How a delivery paces itself: an agent's TUI needs its screen quiet
 /// before a paste and a settled paste before Enter; a shell that was just
@@ -90,11 +103,13 @@ pub(super) enum Heard {
     /// Nothing went in, or only the Enter of an empty text failed.
     Refused,
     /// The text was pasted and its Enter was not pressed.
-    Pasted(Option<PaneInputBlocked>),
+    Pasted(Option<Withheld>),
     /// A tmux mode would intercept input before any text went in.
     Blocked(PaneInputBlocked),
     /// The pane never got ready for the paste: nothing went in.
     NotReady,
+    /// The harness a brief was for has exited: nothing went in.
+    HarnessGone,
 }
 
 /// tmux names its active pane mode, or reports that input is disabled.
@@ -112,16 +127,47 @@ impl std::fmt::Display for PaneInputBlocked {
 
 impl std::error::Error for PaneInputBlocked {}
 
+/// Why a pasted text did not get its Enter.
+#[derive(Debug)]
+pub(super) enum Withheld {
+    Blocked(PaneInputBlocked),
+    /// The screen asks `question` (empty when that is not on it), with the
+    /// numbered option `marked`.
+    Asks {
+        question: String,
+        marked: Option<String>,
+    },
+    HarnessGone,
+}
+
+impl std::fmt::Display for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Withheld::Blocked(blocker) => blocker.fmt(f),
+            Withheld::Asks { question, .. } if question.is_empty() => {
+                f.write_str("the pane asks something Enter would answer")
+            }
+            Withheld::Asks { question, .. } => {
+                write!(
+                    f,
+                    "the pane asks something Enter would answer: {question:?}"
+                )
+            }
+            Withheld::HarnessGone => f.write_str("the harness has exited to its shell"),
+        }
+    }
+}
+
 /// A paste may be in the pane and its submission has not been confirmed.
 #[derive(Debug)]
-pub struct NotSubmitted(Option<PaneInputBlocked>);
+pub struct NotSubmitted(Option<Withheld>);
 
 impl std::fmt::Display for NotSubmitted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(blocker) = &self.0 {
+        if let Some(why) = &self.0 {
             write!(
                 f,
-                "tmux accepted the paste but Ahjo withheld Enter because {blocker}"
+                "tmux accepted the paste but Ahjo withheld Enter because {why}"
             )?;
         } else {
             f.write_str("the text may be in the pane and submission could not be confirmed")?;
@@ -162,6 +208,19 @@ impl std::fmt::Display for NotReady {
 
 impl std::error::Error for NotReady {}
 
+/// The error of a brief whose harness exited before it went in: its shell
+/// is at its prompt again. Nothing was pasted.
+#[derive(Debug)]
+pub struct HarnessGone;
+
+impl std::fmt::Display for HarnessGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the harness exited to its shell; nothing was pasted")
+    }
+}
+
+impl std::error::Error for HarnessGone {}
+
 /// What a delivery waiting on its pane saw when it looked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Readiness {
@@ -169,6 +228,8 @@ pub(super) enum Readiness {
     Ready,
     /// The screen asks the user something; a paste would answer it.
     Asking,
+    /// Ready, but it is the shell that reads, where a harness should.
+    Shell,
     /// Not seeded yet, or bracketed paste is off.
     NotYet,
     /// The pane is gone.
@@ -183,6 +244,8 @@ pub(super) struct Delivery {
     pub enter: bool,
     /// Wait up to this long for the pane to get ready for a paste.
     pub ready: Option<Duration>,
+    /// For a brief, the pane's first process: the shell its harness runs in.
+    pub shell: Option<String>,
     pub pace: Pace,
     pub done: oneshot::Sender<Heard>,
     /// [`WAITING`], then [`STARTED`] when its turn comes or [`WITHDRAWN`]
@@ -211,6 +274,18 @@ impl Delivery {
         Delivery::paced(pane, text, true, Some(wait), Pace::FreshShell)
     }
 
+    /// A brief for the harness started in the shell `shell` (its pid).
+    pub fn brief(
+        pane: PaneId,
+        text: String,
+        wait: Duration,
+        shell: String,
+    ) -> (Delivery, Delivering) {
+        let (mut delivery, delivering) = Delivery::new(pane, text, true, Some(wait));
+        delivery.shell = Some(shell);
+        (delivery, delivering)
+    }
+
     fn paced(
         pane: PaneId,
         text: String,
@@ -230,6 +305,7 @@ impl Delivery {
                 text,
                 enter,
                 ready,
+                shell: None,
                 pace,
                 done,
                 turn,
@@ -294,13 +370,14 @@ impl Future for Delivering {
         Pin::new(&mut self.heard).poll(cx).map(|heard| match heard {
             Ok(Heard::Delivered) => Ok(()),
             Ok(Heard::Refused) => bail!("tmux refused the text"),
-            Ok(Heard::Pasted(blocker)) => Err(NotSubmitted(blocker).into()),
+            Ok(Heard::Pasted(why)) => Err(NotSubmitted(why).into()),
             Ok(Heard::Blocked(blocker)) => {
                 Err(anyhow::Error::new(blocker).context(
                     "no input was sent. Inspect the pane and let the user leave the mode or restore input",
                 ))
             }
             Ok(Heard::NotReady) => Err(NotReady.into()),
+            Ok(Heard::HarnessGone) => Err(HarnessGone.into()),
             Err(_) => bail!("session is gone"),
         })
     }
@@ -334,9 +411,14 @@ enum Phase {
 
 struct Current {
     pane: PaneId,
-    /// The text, held here while the pane gets ready.
     text: String,
     enter: bool,
+    /// It waits, or waited, for its pane to get ready, from then on.
+    waited: Option<Instant>,
+    /// See [`Delivery::shell`].
+    shell: Option<String>,
+    /// A brief's harness has been seen reading.
+    harness_seen: bool,
     pace: Pace,
     done: oneshot::Sender<Heard>,
     phase: Phase,
@@ -355,7 +437,7 @@ impl Current {
         if !self.failed {
             Heard::Delivered
         } else if self.pasting && !self.paste_failed {
-            Heard::Pasted(self.blocked.take())
+            Heard::Pasted(self.blocked.take().map(Withheld::Blocked))
         } else if let Some(blocker) = self.blocked.take() {
             Heard::Blocked(blocker)
         } else {
@@ -373,7 +455,6 @@ impl Current {
         out: &mut String,
         pending: &mut VecDeque<Pending>,
     ) {
-        let text = std::mem::take(&mut self.text);
         let pane = self.pane;
         let buffer = buffer_name(session);
         let paste = format!("paste-buffer -p -d -b {buffer} -t %{pane}");
@@ -385,7 +466,7 @@ impl Current {
         let steps = [
             (pid_command(pane), Step::Pid),
             (
-                format!("set-buffer -b {buffer} -- {}", control::quote(&text)),
+                format!("set-buffer -b {buffer} -- {}", control::quote(&self.text)),
                 Step::Paste,
             ),
             paste,
@@ -466,6 +547,20 @@ impl Deliveries {
         }
     }
 
+    /// The pane whose Enter is due and is to be looked at first, with a
+    /// brief's shell: a delivery that waited for its pane to get ready.
+    pub fn submitting(&self) -> Option<(PaneId, Option<&str>)> {
+        let current = self.current.as_ref()?;
+        let looks = current.waited.is_some() && current.pace == Pace::Agent;
+        (looks && matches!(current.phase, Phase::Settling(_)))
+            .then_some((current.pane, current.shell.as_deref()))
+    }
+
+    /// The shell of the brief in flight, if it is one ([`Delivery::shell`]).
+    pub fn shell(&self) -> Option<&str> {
+        self.current.as_ref()?.shell.as_deref()
+    }
+
     /// The pane a delivery waits on to get ready, and when to look at it.
     pub fn readying(&self) -> Option<(PaneId, Instant)> {
         let current = self.current.as_ref()?;
@@ -515,6 +610,11 @@ impl Deliveries {
         };
         let quiet_for = current.pace.quiet();
         let quiet = now >= quiet_since + quiet_for;
+        current.harness_seen |= matches!(readiness, Readiness::Ready | Readiness::Asking);
+        // A harness still to come may be slow to take the terminal.
+        let starts = (!current.harness_seen)
+            .then(|| current.waited.unwrap_or(now) + HARNESS_STARTS)
+            .filter(|starts| readiness == Readiness::Shell && *starts > now);
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
             Readiness::Ready if quiet => {
@@ -522,12 +622,13 @@ impl Deliveries {
                 return;
             }
             Readiness::Asking if quiet => Heard::NotReady,
+            Readiness::Shell if quiet && starts.is_none() => Heard::HarnessGone,
             _ if now >= deadline => Heard::NotReady,
             _ => {
                 // Only output changes what the pane shows, and output looks
                 // again sooner.
                 let next = if quiet {
-                    deadline
+                    starts.unwrap_or(deadline).min(deadline)
                 } else {
                     (quiet_since + quiet_for).min(deadline)
                 };
@@ -544,12 +645,30 @@ impl Deliveries {
         self.start_next(session, out, pending);
     }
 
-    /// The paste has settled: checks the pane, then presses Enter.
-    pub fn settled(&mut self, out: &mut String, pending: &mut VecDeque<Pending>) {
+    /// The paste has settled: checks the pane, then presses Enter, unless
+    /// what the pane shows now withholds it ([`Deliveries::submitting`]).
+    pub fn settled(
+        &mut self,
+        session: &str,
+        withheld: Option<Withheld>,
+        out: &mut String,
+        pending: &mut VecDeque<Pending>,
+    ) {
         let Some(current) = self.current.as_mut() else {
             return;
         };
         if !matches!(current.phase, Phase::Settling(_)) {
+            return;
+        }
+        // The text itself, in the composer now, may read as a menu.
+        let own = |why: &Withheld| {
+            matches!(why, Withheld::Asks { marked: Some(marked), .. }
+                if crate::waiting::starts_with_option(&current.text, marked))
+        };
+        if let Some(why) = withheld.filter(|why| !own(why)) {
+            let current = self.current.take().expect("a delivery in flight");
+            let _ = current.done.send(Heard::Pasted(Some(why)));
+            self.start_next(session, out, pending);
             return;
         }
         current.phase = Phase::Submitting;
@@ -646,6 +765,7 @@ impl Deliveries {
                 text,
                 enter,
                 ready,
+                shell,
                 pace,
                 done,
                 turn,
@@ -672,6 +792,9 @@ impl Deliveries {
                 pane,
                 text,
                 enter,
+                waited: None,
+                shell,
+                harness_seen: false,
                 pace,
                 done,
                 phase: Phase::Pasting,
@@ -686,6 +809,7 @@ impl Deliveries {
                 _ if current.text.is_empty() => {}
                 Some(wait) => {
                     let now = Instant::now();
+                    current.waited = Some(now);
                     current.phase = Phase::Readying {
                         deadline: now + wait,
                         quiet_since: now,
@@ -764,7 +888,7 @@ mod tests {
         deliveries.replied("$1", Step::Paste, true, &[], &mut out, &mut pending);
         deliveries.replied("$1", Step::Paste, true, &[], &mut out, &mut pending);
         out.clear();
-        deliveries.settled(&mut out, &mut pending);
+        deliveries.settled("$1", None, &mut out, &mut pending);
         assert!(out.contains("if-shell -F -t %4 '#{==:#{pane_pid},123}' 'send-keys -t %4 Enter'"));
         pending.pop_front();
         pending.push_back(Pending::Activity);
@@ -871,7 +995,7 @@ mod tests {
         deliveries.push("$1", second, &mut out, &mut pending);
         deliveries.input(4, b"y".to_vec(), &mut out, &mut pending);
         assert!(out.is_empty(), "held while the paste settles: {out}");
-        deliveries.settled(&mut out, &mut pending);
+        deliveries.settled("$1", None, &mut out, &mut pending);
         deliveries.replied("$1", Step::Guard, true, &[], &mut out, &mut pending);
         deliveries.replied("$1", Step::GuardResult, true, &[], &mut out, &mut pending);
         assert!(futures_block(first_heard).is_ok());
@@ -955,7 +1079,7 @@ mod tests {
             deliveries.due().is_some_and(|at| at <= Instant::now()),
             "Enter is due at once"
         );
-        deliveries.settled(&mut out, &mut pending);
+        deliveries.settled("$1", None, &mut out, &mut pending);
         assert!(out.contains("send-keys -t %4 Enter"), "{out}");
         deliveries.replied("$1", Step::Guard, true, &[], &mut out, &mut pending);
         deliveries.replied("$1", Step::GuardResult, true, &[], &mut out, &mut pending);
@@ -1001,6 +1125,86 @@ mod tests {
             );
             assert!(out.contains("next"), "{readiness:?}: the next goes: {out}");
             assert!(next_heard.started());
+        }
+    }
+
+    /// Pastes a delivery that waited, up to where its Enter is due.
+    fn pasted(deliveries: &mut Deliveries, out: &mut String, pending: &mut VecDeque<Pending>) {
+        let quiet = Instant::now() + READY_QUIET;
+        deliveries.looked("$1", Readiness::Ready, quiet, out, pending);
+        let lines = ["7".to_string()];
+        for step in [Step::Pid, Step::Paste, Step::Paste] {
+            deliveries.replied("$1", step, true, &lines, out, pending);
+        }
+        assert!(deliveries.due().is_some(), "Enter is due: {out}");
+    }
+
+    /// ahjo-jxtq: Codex draws its update menu over the composer that took
+    /// the paste. Enter would answer it, so it is not pressed, and the
+    /// waiter hears that the text may be in the pane. A brief that reads as
+    /// a menu itself, its first line numbered, still goes.
+    #[test]
+    fn a_question_that_came_after_the_paste_gets_no_enter() {
+        for (marked, goes) in [
+            (Some("Update now"), false),
+            (None, false),
+            (Some("Normalise names"), true),
+        ] {
+            let mut deliveries = Deliveries::default();
+            let (mut out, mut pending) = (String::new(), VecDeque::new());
+            let text = "1. Normalise names, then\n2. Update now".to_string();
+            let (brief, heard) = Delivery::brief(4, text, Duration::from_secs(30), "7".into());
+            deliveries.push("$1", brief, &mut out, &mut pending);
+            pasted(&mut deliveries, &mut out, &mut pending);
+            assert_eq!(deliveries.submitting(), Some((4, Some("7"))));
+            let asks = Some(Withheld::Asks {
+                question: String::new(),
+                marked: marked.map(str::to_owned),
+            });
+            deliveries.settled("$1", asks, &mut out, &mut pending);
+            assert_eq!(out.contains("Enter"), goes, "{marked:?}: {out}");
+            if !goes {
+                let error = futures_block(heard).unwrap_err();
+                assert!(error.is::<NotSubmitted>(), "{marked:?}: {error}");
+            }
+        }
+        // A plain send may be the answer to the question: it is not held.
+        let mut deliveries = Deliveries::default();
+        let (mut out, mut pending) = (String::new(), VecDeque::new());
+        let (send, _heard) = Delivery::new(4, "1".into(), true, None);
+        deliveries.push("$1", send, &mut out, &mut pending);
+        for step in [Step::Pid, Step::Paste, Step::Paste] {
+            deliveries.replied("$1", step, true, &["7".into()], &mut out, &mut pending);
+        }
+        assert!(deliveries.due().is_some());
+        assert_eq!(deliveries.submitting(), None);
+    }
+
+    /// ahjo-jxtq: a brief never goes to the shell a harness ran in. One
+    /// seen reading has exited once the shell's prompt is back; one not seen
+    /// yet has a while to start.
+    #[test]
+    fn a_brief_whose_harness_exited_is_not_typed_into_its_shell() {
+        for seen in [true, false] {
+            let mut deliveries = Deliveries::default();
+            let (mut out, mut pending) = (String::new(), VecDeque::new());
+            let wait = Duration::from_secs(30);
+            let (brief, heard) = Delivery::brief(4, "rm it".into(), wait, "7".into());
+            let start = Instant::now();
+            deliveries.push("$1", brief, &mut out, &mut pending);
+            if seen {
+                deliveries.looked("$1", Readiness::Ready, start, &mut out, &mut pending);
+            }
+            let quiet = start + READY_QUIET + Duration::from_millis(100);
+            deliveries.looked("$1", Readiness::Shell, quiet, &mut out, &mut pending);
+            if !seen {
+                let (_, check) = deliveries.readying().expect("still waiting for it");
+                assert!(check >= start + HARNESS_STARTS && check < start + wait);
+                deliveries.looked("$1", Readiness::Shell, check, &mut out, &mut pending);
+            }
+            let error = futures_block(heard).unwrap_err();
+            assert!(error.is::<HarnessGone>(), "seen {seen}: {error}");
+            assert!(out.is_empty(), "seen {seen}: {out}");
         }
     }
 

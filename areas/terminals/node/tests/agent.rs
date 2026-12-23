@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 /// output, and one that says "menu" is first asked about with a
 /// numbered menu, answered by a key, and drawn over once answered as
 /// theirs are. With `--ask-first` it asks before its
-/// first prompt, as a harness asks to trust a folder.
+/// first prompt, as a harness asks to trust a folder. With `--menu-late`
+/// it asks once a paste is in, as Codex draws its update menu late; with
+/// `--quit` it exits before any prompt.
 const STAND_IN: &str = r#"#!/bin/bash
 menu() {
   printf 'Do you want to proceed?\n\xe2\x9d\xaf 1. Yes\n  2. No\n\nEsc to cancel\n'
@@ -32,7 +34,14 @@ menu() {
 }
 prompt() { printf '> \033[?2004h'; }
 [ "$1" = --ask-first ] && menu
+[ "$1" = --quit ] && { echo 'no account has quota left'; exit 1; }
 prompt
+if [ "$1" = --menu-late ]; then
+  # Ready, then a menu over the prompt that took a paste.
+  read -rsd '~' _; read -rsd '~' _
+  sleep 0.3
+  echo; menu; sleep 600
+fi
 while IFS= read -r line; do
   printf '\033[?2004l'
   line=${line//$'\e[200~'/}
@@ -58,7 +67,8 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
             active_for: Duration::from_secs(1),
         },
         agent: ahjo_terminals::AgentTimings {
-            asks_for: Duration::from_millis(500),
+            // Longer than a paste settles before its Enter, as the node's is.
+            asks_for: Duration::from_millis(1500),
             look_every: Duration::from_millis(100),
         },
     };
@@ -139,7 +149,7 @@ impl Agents {
         std::fs::write(
             &launch,
             format!(
-                "harness stand-in {0}\nharness asker {0} --ask-first\nharness claude {2}\nroot {1}\nsize 100x30\n",
+                "harness stand-in {0}\nharness asker {0} --ask-first\nharness claude {2}\nharness late {0} --menu-late\nharness quitter {0} --quit\nroot {1}\nsize 100x30\n",
                 stand_in.display(),
                 projects.display(),
                 dir.join("claude").display()
@@ -732,6 +742,63 @@ async fn a_harness_that_quits_as_its_brief_goes_in_did_not_take_it() {
     assert!(
         begun.elapsed() < Duration::from_secs(30),
         "the quit ends the wait: {started}"
+    );
+    h.node.stop().await;
+}
+
+/// A question drawn after the brief was pasted does not get its Enter,
+/// which would answer it (ahjo-jxtq).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_menu_that_comes_after_the_paste_is_not_answered() {
+    let Some(h) = Agents::start("agent-late-menu").await else {
+        return;
+    };
+    let started = h
+        .call(
+            "session_launch",
+            json!({ "folder": "kauri", "brief": "Tidy the island.", "harness": "late", "name": "kauri-late" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["brief_sent"], false, "{started}");
+    assert_eq!(started["state"], "needs-input", "{started}");
+    let say = started["say"].as_str().unwrap();
+    assert!(say.contains("withheld Enter"), "{started}");
+    let sessions = h.node.sessions();
+    let text = session_text(sessions.as_ref(), "kauri-late").unwrap();
+    assert!(!text.contains("picked"), "the menu was answered: {text}");
+    h.node.stop().await;
+}
+
+/// A harness that exits before it takes its brief leaves its shell, which
+/// must not be given it (ahjo-jxtq).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_is_not_typed_into_the_shell_of_a_harness_that_quit() {
+    let Some(h) = Agents::start("agent-quit-early").await else {
+        return;
+    };
+    let ran = h.tmux.dir().canonicalize().unwrap().join("ran");
+    let begun = Instant::now();
+    let started = h
+        .call(
+            "session_launch",
+            json!({ "folder": "kauri", "brief": format!("touch '{}'", ran.display()), "harness": "quitter", "name": "kauri-quit" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["brief_sent"], false, "{started}");
+    let say = started["say"].as_str().unwrap();
+    assert!(say.contains("quit before"), "{started}");
+    assert!(!say.contains("session_reply"), "{started}");
+    assert!(
+        screen(&started).contains("no account has quota left"),
+        "{started}"
+    );
+    assert!(!screen(&started).contains("touch"), "{started}");
+    assert!(!ran.exists(), "the shell ran the brief");
+    assert!(
+        begun.elapsed() < Duration::from_secs(20),
+        "the quit ends the wait"
     );
     h.node.stop().await;
 }
