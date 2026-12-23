@@ -6477,8 +6477,9 @@ fn what_the_panel_had_comes_back_unasked(cx: &mut TestAppContext) {
         let name = format!("file/{}/{}", running.id, root.join(name).display());
         serde_json::json!({ "page": "files", "name": name, "node": *running.id })
     };
-    let folder = format!("{}/{}", running.id, sub.display());
-    let list = serde_json::json!({ "page": "files", "name": "files", "place": folder });
+    let folder = sub.display().to_string();
+    let mut list = serde_json::json!({ "page": "files", "name": "files", "place": folder });
+    list["node"] = running.id.clone().into();
     let tabs = vec![file("pixel.png"), file("page.html"), list];
     let path = ahjo_testkit::app::left_open(&settings, tabs, 0);
     cx.executor().allow_parking();
@@ -6505,7 +6506,7 @@ fn what_the_panel_had_comes_back_unasked(cx: &mut TestAppContext) {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(cx.opened_url(), None);
+    assert!(cx.opened_paths().is_empty());
     click(cx, "panel-tab-files/files");
     until(cx, "the list, its folder open", |cx| {
         cx.debug_bounds("file-row-inner.txt").is_some()

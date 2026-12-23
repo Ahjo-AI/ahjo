@@ -58,7 +58,7 @@ impl ahjo_app_kit::panel::PanelView for Panel {
         "Brain".into()
     }
     fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
-        let page = self.state.page.as_ref().map(|page| page.path.clone());
+        let page = self.state.at().map(str::to_owned);
         Some(ahjo_app_kit::panel::Kept::new(crate::page::PANEL).at(page))
     }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {

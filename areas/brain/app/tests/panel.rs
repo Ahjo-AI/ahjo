@@ -302,3 +302,32 @@ fn after_a_restart_the_panel_is_at_the_page_it_had(cx: &mut TestAppContext) {
         tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_deref() == Some(place)
     });
 }
+
+/// Behind another tab after a restart, its key brings it at its page too.
+#[gpui::test]
+fn after_a_restart_its_key_opens_the_page_it_had(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("brain-key-settings");
+    let place = "notes/second.md";
+    let tabs = vec![
+        json!({ "page": "gone", "name": "other" }),
+        json!({ "page": "brain", "name": "brain", "place": place }),
+    ];
+    let path = ahjo_testkit::app::left_open(&settings, tabs, 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let url = Some(running.url.clone());
+        ahjo_app_shell::start(&[toy, ahjo_brain_app::build], url, Some(path), window, cx)
+    });
+    until(cx, "node link", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.hub().read(cx).fleet.here().state == LinkState::Open
+        })
+    });
+    cx.simulate_keystrokes("ctrl-shift-b");
+    until(cx, "the page read", |cx| {
+        let tab = left_now(&shell, cx).remove(1);
+        tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_deref() == Some(place)
+    });
+}

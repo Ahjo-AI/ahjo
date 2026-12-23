@@ -631,6 +631,20 @@ impl Hub {
             self.change_panel(cx, |h| h.panels.become_of(&waiting, panel));
             return;
         }
+        // One left at a place opens there, asked for by its key too: its
+        // tab comes forward, and its page opens it as if it was pressed.
+        let left = (self.panels.all().iter())
+            .find_map(|p| p.parts().get(&panel.name))
+            .filter(|c| c.waiting.as_ref().is_some_and(|w| w.read(cx).has_a_place()))
+            .cloned();
+        if let Some(waiting) = left {
+            let alone = waiting.on == SideOn::OwnPage;
+            self.change_panel(cx, |h| {
+                let page = h.shown.unwrap_or_default();
+                h.panels.parts_mut().show(waiting, alone, page)
+            });
+            return;
+        }
         // Shown again with another view, it has that one in every panel,
         // also where its tab still waits after a restart.
         (self.panels).change(&panel.name, |c| *c = panel.clone());
@@ -1038,7 +1052,9 @@ impl KeepsSettings for Hub {
         // The panels are as the user has them here, whatever the file says.
         if self.settings.panels != old.panels {
             self.settings.panels.clone_from(&old.panels);
-            self.save(cx);
+            // Written with the next change or as the app closes: two apps on
+            // one file would otherwise answer each other's writes for ever.
+            self.settings.write_at_close();
         }
         let changed: Vec<&'static str> = self
             .answers

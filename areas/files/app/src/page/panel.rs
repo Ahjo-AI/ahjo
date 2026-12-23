@@ -199,8 +199,9 @@ impl FilesPage {
                 Some(Pick::Node(path)) if self.tree.open.contains(path) => path,
                 _ => "",
             };
-            let folder = format!("{}/{picked}", self.tree.node);
-            return Some(Kept::new(super::PANEL).at(Some(folder)));
+            let node = self.tree.node.clone();
+            let list = Kept::new(super::PANEL).at(Some(picked.to_owned()));
+            return Some(list.on(ahjo_core::NodeId(node)));
         }
         let file = self.opened.as_ref()?;
         let node = ahjo_core::NodeId(file.node.clone());
@@ -228,15 +229,13 @@ impl FilesPage {
             return self.open_panel_tab(to, window, cx);
         }
         if let Some(panel) = self.panel.clone() {
-            let place = content.place.as_deref().and_then(|p| p.split_once('/'));
-            let nodes = self.host.nodes(cx);
-            // A list left on a device away now starts on the first.
-            let place = place.filter(|(node, _)| nodes.iter().any(|n| n.id.as_str() == *node));
             panel.update(cx, |p, cx| {
-                if let Some((node, folder)) = place {
-                    p.on_node(node, cx);
-                    if !folder.is_empty() {
-                        p.show_folder(folder.to_owned(), cx);
+                // Its key may have shown it at the session's folder already.
+                if let Some(node) = content.node.as_ref().filter(|_| p.pick.is_none()) {
+                    p.on_node(node.as_str(), cx);
+                    let folder = content.place.clone().filter(|f| !f.is_empty());
+                    if let Some(folder) = folder {
+                        p.show_folder(folder, cx);
                     }
                 }
                 p.refresh_recent(cx);

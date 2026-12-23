@@ -35,6 +35,8 @@ pub struct Brain {
     /// page was opened from the list, the reader's last.
     pub trail: Vec<(String, String)>,
     pub page: Option<Page>,
+    /// The page asked for, until it answers or is left.
+    wanted: Option<String>,
     pub reading: u32,
     /// The page asked for was chosen from the list: it starts a new trail.
     fresh: bool,
@@ -133,9 +135,16 @@ impl Brain {
         }
     }
 
-    /// Asking for a page, `fresh` from the list or else by a link: the
+    /// The page read, or asked for and not answered with yet.
+    pub fn at(&self) -> Option<&str> {
+        let read = self.page.as_ref().map(|page| page.path.as_str());
+        self.wanted.as_deref().or(read)
+    }
+
+    /// Asking for page `path`, `fresh` from the list or else by a link: the
     /// number its answer must carry.
-    pub fn open(&mut self, fresh: bool) -> u32 {
+    pub fn open(&mut self, path: &str, fresh: bool) -> u32 {
+        self.wanted = Some(path.to_owned());
         self.fresh = fresh;
         self.reading += 1;
         self.reading
@@ -150,6 +159,7 @@ impl Brain {
         }
         match result {
             Ok(answer) => {
+                self.wanted = None;
                 let p = answer.page;
                 if self.fresh {
                     self.trail.clear();
@@ -168,6 +178,7 @@ impl Brain {
 
     pub fn close(&mut self) {
         self.page = None;
+        self.wanted = None;
         self.trail.clear();
         self.page_error = None;
         self.reading += 1;
@@ -445,12 +456,12 @@ mod tests {
             ("c", false),
             ("b", false),
         ] {
-            let r = b.open(fresh);
+            let r = b.open("notes/first.md", fresh);
             b.read(r, Ok(page(p, "")));
         }
         let paths: Vec<&str> = b.trail.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths, vec!["a", "b"]);
-        let r = b.open(false);
+        let r = b.open("notes/first.md", false);
         assert!(!b.read(r - 1, Ok(page("c", ""))));
         assert!(b.read(r, Err(Error::new("not_found", "No such page"))));
         assert_eq!(b.page_error.as_deref(), Some("No such page"));
@@ -459,7 +470,7 @@ mod tests {
             "b",
             "a failed read keeps the page"
         );
-        let r = b.open(true);
+        let r = b.open("notes/first.md", true);
         b.read(r, Ok(page("d", "")));
         assert_eq!(b.trail, vec![("d".to_string(), "d".to_string())]);
     }
@@ -468,12 +479,12 @@ mod tests {
     fn closing_rejects_an_in_flight_page_and_send_names_the_file() {
         let mut b = Brain::default();
         assert_eq!(b.reference(), None, "nothing read, nothing to send");
-        let pending = b.open(true);
+        let pending = b.open("notes/first.md", true);
         b.close();
         assert!(!b.read(pending, Ok(page("preferences/tools.md", ""))));
         assert!(b.page.is_none());
         assert!(b.trail.is_empty());
-        let selected = b.open(true);
+        let selected = b.open("notes/first.md", true);
         b.read(selected, Ok(page("a/b.md", "/srv/corpus/a/b.md")));
         assert_eq!(
             b.reference().as_deref(),

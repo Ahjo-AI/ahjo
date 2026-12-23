@@ -2238,4 +2238,30 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
         (&1.into(), &1.into())
     );
     assert_eq!(now["all"][1]["parts"], serde_json::json!([]));
+
+    // Another app on the file writes its own panels: these stay as they are
+    // here, and are not written back at once, which it would answer in turn.
+    // (The write already due comes first.)
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    let mut other: serde_json::Value = serde_json::from_str(&text).expect("they read");
+    other["panels"] = serde_json::Value::Null;
+    other["size"] = 110.into();
+    let theirs = other.to_string();
+    std::fs::write(&path, &theirs).expect("their settings");
+    until(cx, "their size", |cx| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.size == 110)
+    });
+    for _ in 0..5 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&path).expect("the file"), theirs);
+    shell.update(cx, |s, cx| assert!(s.saved(cx)));
+    let text = std::fs::read_to_string(&path).expect("the settings");
+    let last: serde_json::Value = serde_json::from_str(&text).expect("they read");
+    assert_eq!((&last["panels"], &last["size"]), (&now, &110.into()));
 }

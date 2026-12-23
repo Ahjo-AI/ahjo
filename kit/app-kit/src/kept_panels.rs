@@ -231,6 +231,13 @@ pub struct Waiting {
     pub state: Waits,
 }
 
+impl Waiting {
+    /// It has not been shown yet, and its page left it at a place.
+    pub(crate) fn has_a_place(&self) -> bool {
+        self.state == Waits::Unseen && self.tab.place.is_some()
+    }
+}
+
 impl PanelView for Waiting {
     fn label(&self, _: &App) -> SharedString {
         self.tab.label.clone().into()

@@ -49,13 +49,21 @@ impl Page for BrainPage {
     fn reopen(
         &mut self,
         content: &ahjo_app_kit::panel::Kept,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.panel.update(cx, |panel, cx| {
             panel.show(cx);
-            if let Some(page) = &content.place {
+            // What was asked for since has it at another page already.
+            if let Some(page) = content
+                .place
+                .as_ref()
+                .filter(|_| panel.state.at().is_none())
+            {
                 panel.read_page(page, true, None, cx);
+                if gpui::Focusable::focus_handle(&panel.field, cx).is_focused(window) {
+                    window.focus(&panel.reader_focus, cx);
+                }
             }
         });
     }
@@ -280,7 +288,7 @@ impl Panel {
         anchor: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let reading = self.state.open(fresh);
+        let reading = self.state.open(path, fresh);
         self.call(
             BrainRead {
                 path: path.to_owned(),

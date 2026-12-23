@@ -57,6 +57,8 @@ pub struct SettingsFile<T> {
     /// The latest write's number.
     turn: u64,
     save_task: Option<Task<()>>,
+    /// The file is behind the app, and [`save_now`] writes it.
+    is_behind: bool,
     /// Watches the file's folder while the file is held.
     watcher: Option<notify::RecommendedWatcher>,
     watch_task: Option<Task<()>>,
@@ -79,6 +81,12 @@ impl<T> DerefMut for SettingsFile<T> {
 const SETTLE: Duration = Duration::from_millis(250);
 
 impl<T: SettingsValue> SettingsFile<T> {
+    /// The file stays as it is until the next change, or [`save_now`]
+    /// writes what it lacks.
+    pub fn write_at_close(&mut self) {
+        self.is_behind = true;
+    }
+
     /// The settings at `path`, and what to say about reading them. None
     /// at `path` is the defaults; a file that does not read is moved to
     /// `<name>.broken` and the defaults stand. With no path nothing is
@@ -112,6 +120,7 @@ impl<T: SettingsValue> SettingsFile<T> {
             turn: 0,
             writing: false,
             save_task: None,
+            is_behind: false,
             watcher: None,
             watch_task: None,
         };
@@ -168,7 +177,11 @@ pub fn save<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
 /// is waited for.
 pub fn save_now<E: KeepsSettings>(owner: &mut E) -> Result<(), Error> {
     let file = owner.settings_file();
-    let Some(path) = file.path.clone().filter(|_| file.save_task.is_some()) else {
+    let Some(path) = file
+        .path
+        .clone()
+        .filter(|_| file.save_task.is_some() || file.is_behind)
+    else {
         return Ok(());
     };
     let text = file.text();

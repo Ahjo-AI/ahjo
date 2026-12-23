@@ -1201,7 +1201,15 @@ impl RelaysPage {
             _ => View::Run { node, run: name },
         };
         panel.update(cx, |panel, cx| {
+            // What was asked for since has it at another view already.
+            if *panel.trail.now() != View::List {
+                return;
+            }
+            let in_find = panel.find.read(cx).focus_handle(cx).is_focused(window);
             panel.trail.open(view);
+            if in_find {
+                window.focus(&panel.entry_focus(cx), cx);
+            }
             cx.notify();
         });
     }

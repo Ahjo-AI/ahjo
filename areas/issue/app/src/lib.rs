@@ -303,7 +303,9 @@ impl Page for Issue {
                 self.open_beside(id, Some(node), beside::Opening::default(), window, cx);
             }
             None => {
-                self.panel_project.clone_from(&content.place);
+                if self.panel_project.is_none() {
+                    self.panel_project.clone_from(&content.place);
+                }
                 self.show_panel(cx);
             }
         }
