@@ -2,6 +2,7 @@
 //! its save and what the answer does, discarding it, and closing the panel
 //! over it.
 use super::*;
+use crate::open::{After, Question};
 
 impl FilesPage {
     /// Esc and Ctrl+Shift+I in the panel: put away, its unsaved edits asked
@@ -19,7 +20,7 @@ impl FilesPage {
 
     pub fn discard_and_close_panel(&mut self, cx: &mut Context<Self>) {
         self.drafts.clear();
-        self.confirm_close_panel = false;
+        self.drop_answered();
         self.host.put_panel_away(cx);
     }
 
@@ -37,7 +38,9 @@ impl FilesPage {
         let Some(o) = self.opened.as_ref() else {
             return;
         };
-        if text != o.saved {
+        // While a save is on its way the text it began from is not what the
+        // file will hold, so going back to it is an edit too.
+        if text != o.saved || o.saving.is_some() {
             self.drafts.insert(
                 o.key(),
                 Draft {
@@ -55,8 +58,27 @@ impl FilesPage {
     /// A question about unsaved edits goes once there are none.
     pub(super) fn drop_answered(&mut self) {
         let drafts = &self.drafts;
-        self.closing = self.closing.take().filter(|k| drafts.contains_key(k));
+        let kept = self.tab_kept.values_mut().map(|k| k.opened_mut());
+        for o in self.opened.iter_mut().chain(kept) {
+            if !drafts.contains_key(&o.key()) {
+                o.asks = None;
+            }
+        }
         self.confirm_close_panel &= !drafts.is_empty();
+    }
+    /// Puts `question` away if the file shown is asked it; whether it was.
+    pub(super) fn take_question(&mut self, question: Question) -> bool {
+        let asks = self.opened.as_mut().map(|o| &mut o.asks);
+        asks.is_some_and(|q| q.take_if(|q| *q == question).is_some())
+    }
+    /// Esc in the panel's list or its empty find: the question about its
+    /// unsaved edits goes first, then the panel.
+    pub(super) fn escape_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm_close_panel {
+            self.cancel_close_panel(cx);
+        } else {
+            self.close_panel(window, cx);
+        }
     }
 
     pub fn edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -93,17 +115,24 @@ impl FilesPage {
             .opened
             .as_ref()
             .is_some_and(|o| self.drafts.contains_key(&o.key()));
-        if self.confirm_discard {
-            // Esc on the question is its safe answer.
-            self.keep_editing(w, cx);
-        } else if self.conflict {
-            self.cancel_conflict(w, cx);
-        } else if dirty && self.opened.as_ref().is_some_and(|o| o.saving) {
-            // The edit is on its way to disk: nothing to ask about yet.
-            self.leave_after_save = true;
-        } else if dirty {
-            self.confirm_discard = true;
-        } else if let Some(o) = self.opened.as_mut() {
+        match self.opened.as_mut() {
+            // Esc on a question is its safe answer.
+            Some(o) if o.asks == Some(Question::Discard) => self.keep_editing(w, cx),
+            Some(o) if o.asks == Some(Question::Conflict) => self.cancel_conflict(w, cx),
+            Some(o) if dirty => match o.saving.as_mut() {
+                // The edit is on its way to disk: nothing to ask about yet.
+                Some(after) if *after == After::Nothing => {
+                    *after = After::StopEditing(w.window_handle())
+                }
+                Some(_) => {}
+                None => o.asks = Some(Question::Discard),
+            },
+            _ => self.stop_editing(w, cx),
+        }
+        cx.notify()
+    }
+    fn stop_editing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(o) = self.opened.as_mut() {
             o.editing = false;
             self.code.update(cx, |c, cx| c.edit(false, w, cx));
             self.apply_marks(cx);
@@ -112,7 +141,7 @@ impl FilesPage {
     }
 
     pub fn keep_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.confirm_discard) {
+        if self.take_question(Question::Discard) {
             Code::focus(&self.code, window, cx);
         }
         cx.notify();
@@ -123,7 +152,7 @@ impl FilesPage {
     }
 
     pub fn cancel_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.conflict) {
+        if self.take_question(Question::Conflict) {
             Code::focus(&self.code, window, cx)
         }
         cx.notify();
@@ -145,15 +174,13 @@ impl FilesPage {
         let Some(opened) = self.opened.as_mut() else {
             return;
         };
-        if opened.saving {
+        // Only a file read whole: until then the text is not its own.
+        if opened.saving.is_some() || !matches!(opened.show, Show::Text { part: None, .. }) {
             return;
         }
-        opened.saving = true;
+        opened.saving = Some(After::Nothing);
         // A save answers what was asked about the unsaved edit.
-        self.confirm_discard = false;
-        if self.closing.as_ref() == Some(&opened.key()) {
-            self.closing = None;
-        }
+        opened.asks = None;
         let node = opened.node.clone();
         let path = opened.path.clone();
         let base = opened.base.clone();
@@ -193,15 +220,18 @@ impl FilesPage {
                 // The answer belongs to the file it was sent for, shown or not.
                 let here = p.opened.as_ref().is_some_and(|o| o.key() == key);
                 if status != success {
-                    // Closing was asked of this save, not of a later one.
-                    p.close_after_save.take_if(|(asked, _)| *asked == key);
                     if !here {
                         p.not_saved_away(&key, status, &body, cx);
                     } else {
-                        p.leave_after_save = false;
-                        p.opened.as_mut().unwrap().saving = false;
+                        let o = p.opened.as_mut().unwrap();
+                        o.saving = None;
+                        // Back at the text the file still has.
+                        if p.code.read(cx).text() == o.saved {
+                            p.drafts.remove(&key);
+                            p.drop_answered();
+                        }
                         if status == 412 || (status == 409 && mode == open::Write::Restore) {
-                            p.conflict = true;
+                            p.opened.as_mut().unwrap().asks = Some(Question::Conflict);
                             p.copy_ordinal = 1;
                             // Changed, or deleted: the question says which.
                             if p.drafts.contains_key(&key) {
@@ -225,10 +255,11 @@ impl FilesPage {
                     p.web.reload();
                 }
                 let new_key = (node.clone(), target.clone());
+                let mut after = After::Nothing;
                 if here {
-                    p.conflict = false;
                     let now = p.code.read(cx).text().to_owned();
                     let o = p.opened.as_mut().unwrap();
+                    after = o.saving.unwrap_or(after);
                     o.wrote(&target, &sent);
                     let pretty = o.pretty.clone();
                     p.pretty_code.update(cx, |code, cx| {
@@ -237,13 +268,13 @@ impl FilesPage {
                     p.drafts.remove(&key);
                     if let Some(d) = open::acknowledged(&now, &sent) {
                         p.drafts.insert(new_key.clone(), d);
-                        p.leave_after_save = false;
                     }
                 } else {
                     // Saved while another file is shown: its tab and its
                     // edit learn the new version, so it is neither unsaved
                     // nor in conflict with this write when it comes back.
                     if let Some(mut kept) = p.tab_kept.remove(&key) {
+                        after = kept.opened_mut().saving.unwrap_or(after);
                         kept.opened_mut().wrote(&target, &sent);
                         p.tab_kept.insert(new_key.clone(), kept);
                     }
@@ -256,18 +287,29 @@ impl FilesPage {
                 p.tabs.moved(&key, new_key.clone());
                 // Asked while the save was on its way: about what was typed
                 // since, if anything was.
-                if p.closing.as_ref() == Some(&key) {
-                    p.closing = Some(new_key.clone());
-                }
                 p.drop_answered();
+                if p.drafts.contains_key(&new_key) {
+                    after = After::Nothing;
+                }
                 // Our own write is not a change to show.
                 p.seen.remove(&target);
                 p.seen.remove(&folder);
                 p.refresh_status(cx);
-                if let Some((asked, window)) = p.close_after_save.take()
-                    && asked == new_key
-                    && !p.drafts.contains_key(&new_key)
+                if let After::StopEditing(_) = after
+                    && let Some(kept) = p.tab_kept.get_mut(&new_key)
+                    && !here
                 {
+                    kept.opened_mut().editing = false;
+                } else if let After::StopEditing(window) = after
+                    && here
+                {
+                    let page = cx.entity();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, w, cx| {
+                            page.update(cx, |p, cx| p.stop_editing(w, cx));
+                        });
+                    });
+                } else if let After::CloseTab(window) = after {
                     p.close_now(new_key, cx);
                     // The next tab takes the keyboard: only from the file
                     // that closed, never from where the user went meanwhile.
@@ -275,10 +317,20 @@ impl FilesPage {
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |_, w, cx| {
                             page.update(cx, |p, cx| {
-                                let elsewhere = p.query.read(cx).is_focused(w)
-                                    || w.focused(cx).is_some() && !p.focus.contains_focused(w, cx);
-                                if here && p.place.is_none() && !elsewhere {
+                                let focused = w.focused(cx);
+                                let away = p.query.read(cx).is_focused(w)
+                                    || focused.is_some() && !p.focus.contains_focused(w, cx);
+                                let had_it = p.focus.is_focused(w)
+                                    || p.media_focus.is_focused(w)
+                                    || p.code.read(cx).is_focused(w)
+                                    || p.pretty_code.read(cx).is_focused(w);
+                                if here && p.place.is_none() && !away {
                                     p.after_close(w, cx);
+                                    // The second group's text or a name being
+                                    // written keeps it.
+                                    if let Some(focused) = focused.filter(|_| !had_it) {
+                                        w.focus(&focused, cx);
+                                    }
                                 }
                             });
                         });
@@ -307,11 +359,16 @@ impl FilesPage {
     ) {
         if let Some(kept) = self.tab_kept.get_mut(key) {
             let o = kept.opened_mut();
-            o.saving = false;
+            o.saving = None;
+            // Back at the text the file still has.
+            if self.drafts.get(key).is_some_and(|d| d.text == o.saved) {
+                self.drafts.remove(key);
+            }
             if status == 412 && o.on_disk == OnDisk::Same {
                 o.on_disk = OnDisk::Changed;
             }
         }
+        self.drop_answered();
         let name = paths::base_name(&key.1);
         self.fail(
             if status == 412 {
@@ -326,9 +383,6 @@ impl FilesPage {
     }
 
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard = false;
-        // No edit is left to save, as a copy or over theirs.
-        self.conflict = false;
         if let Some(opened) = self.opened.as_mut() {
             self.drafts.remove(&opened.key());
             let saved = opened.saved.clone();

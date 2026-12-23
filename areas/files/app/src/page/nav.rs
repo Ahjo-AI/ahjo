@@ -4,6 +4,7 @@
 //! file, going to a line or a symbol, what git says changed, and a second
 //! group of tabs beside the first.
 use super::*;
+use crate::open::{After, Question};
 use crate::store::{symbols, tabs::Key};
 use ahjo_app_kit::widgets::code::Place;
 use std::ops::Range;
@@ -218,7 +219,13 @@ impl FilesPage {
     /// A tab comes back as it was left, then is read again in case the
     /// file changed meanwhile.
     pub(crate) fn restore(&mut self, kept: TabKept, window: &mut Window, cx: &mut Context<Self>) {
-        let TabKept { opened, place, md } = kept;
+        let TabKept {
+            mut opened,
+            place,
+            md,
+        } = kept;
+        // Only the question about its tab waited for it.
+        opened.asks.take_if(|q| *q != Question::Close);
         let key = opened.key();
         let draft = self.drafts.get(&key).map(|d| d.text.clone());
         let text = draft.clone().unwrap_or_else(|| opened.saved.clone());
@@ -228,8 +235,6 @@ impl FilesPage {
         self.symbols = store::symbols::of(&opened.name, &text);
         self.pending_line = None;
         self.pending_column = None;
-        self.confirm_discard = false;
-        self.conflict = false;
         self.shown_newest = false;
         self.md_go.set(None);
         self.md_select.borrow_mut().selection.clear();
@@ -303,7 +308,9 @@ impl FilesPage {
             if self.opened.as_ref().is_none_or(|o| o.key() != key) {
                 self.show_tab(key.clone(), window, cx);
             }
-            self.closing = Some(key);
+            if let Some(o) = self.opened.as_mut().filter(|o| o.key() == key) {
+                o.asks = Some(Question::Close);
+            }
             cx.notify();
             return;
         }
@@ -325,9 +332,6 @@ impl FilesPage {
     pub(crate) fn close_now(&mut self, key: Key, cx: &mut Context<Self>) {
         self.tab_kept.remove(&key);
         self.tabs.close(&key);
-        if self.closing.as_ref() == Some(&key) {
-            self.closing = None;
-        }
         if self.opened.as_ref().is_some_and(|o| o.key() == key) {
             self.opened = None;
             self.symbols.clear();
@@ -351,13 +355,16 @@ impl FilesPage {
 
     /// The tab asked to close with unsaved changes: saved first, or not.
     pub fn close_saving(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.asked_to_close().cloned() else {
+        let Some(key) = self.asked_to_close() else {
             return;
         };
-        self.closing = None;
+        self.close_cancel(cx);
         if save {
-            self.close_after_save = Some((key, window.window_handle()));
+            // Or the save already on its way, asked for a moment ago.
             self.save(cx);
+            if let Some(after) = self.opened.as_mut().and_then(|o| o.saving.as_mut()) {
+                *after = After::CloseTab(window.window_handle());
+            }
         } else {
             self.drafts.remove(&key);
             self.close_now(key, cx);
@@ -366,15 +373,14 @@ impl FilesPage {
         cx.notify();
     }
 
-    /// The tab asked about before it closes, while its file is the one
-    /// shown: over another file, Save would save that one.
-    pub(crate) fn asked_to_close(&self) -> Option<&Key> {
-        let shown = self.opened.as_ref()?.key();
-        self.closing.as_ref().filter(|k| **k == shown)
+    /// The tab shown, when it is asked about before it closes.
+    pub(crate) fn asked_to_close(&self) -> Option<Key> {
+        let shown = self.opened.as_ref()?;
+        (shown.asks == Some(Question::Close)).then(|| shown.key())
     }
 
     pub fn close_cancel(&mut self, cx: &mut Context<Self>) {
-        self.closing = None;
+        self.take_question(Question::Close);
         cx.notify();
     }
 

@@ -77,6 +77,27 @@ pub enum OnDisk {
     Deleted,
 }
 
+/// What the user is asked about a file's unsaved edit. One at a time: a
+/// later question takes the place of the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// Editing was ended: discard the edit?
+    Discard,
+    /// The file changed or went under the edit: how to save it?
+    Conflict,
+    /// Its tab was asked to close: save the edit first?
+    Close,
+}
+
+/// What follows once a save on its way lands with nothing typed since, in
+/// the window that asked. A save that fails takes it along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Nothing,
+    StopEditing(gpui::AnyWindowHandle),
+    CloseTab(gpui::AnyWindowHandle),
+}
+
 #[derive(Clone)]
 pub struct Opened {
     pub node: String,
@@ -93,7 +114,10 @@ pub struct Opened {
     /// saving use the file's own text.
     pub pretty: Option<String>,
     pub editing: bool,
-    pub saving: bool,
+    /// A save is on its way, and what follows it.
+    pub saving: Option<After>,
+    /// What is asked about its unsaved edit.
+    pub asks: Option<Question>,
     /// Its text instead of its rendering: Markdown or JSON opened at a
     /// line.
     pub source: bool,
@@ -199,7 +223,8 @@ impl Opened {
             base: String::new(),
             pretty: None,
             editing: false,
-            saving: false,
+            saving: None,
+            asks: None,
             source: false,
             diff: None,
             changes: None,
@@ -224,7 +249,7 @@ impl Opened {
     /// After `sent` was written to `target` (this file, or a copy beside
     /// it): the file as the device now has it.
     pub fn wrote(&mut self, target: &str, sent: &str) {
-        self.saving = false;
+        self.saving = None;
         self.on_disk = OnDisk::Same;
         if target != self.path {
             self.path = target.to_owned();

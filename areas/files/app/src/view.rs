@@ -5,7 +5,7 @@ mod reader;
 mod tabs;
 mod zoomed;
 
-use crate::open::{OnDisk, Show};
+use crate::open::{OnDisk, Question, Show};
 use crate::page::{FilesPage, Naming, Pick, Rename, RenameIn};
 use crate::store::{self, Side};
 use crate::store::{format, paths, tree::Row};
@@ -1123,10 +1123,18 @@ impl FilesPage {
             if let Some((words, id)) = theirs {
                 head = head
                     .child(pane::meta(t, words, Some(t.error)).debug_selector(move || id.into()));
-            } else if dirty || o.saving {
+            } else if dirty || o.saving.is_some() {
                 head = head.child(
-                    pane::meta(t, if o.saving { "Saving…" } else { "Unsaved" }, None)
-                        .debug_selector(|| "files-unsaved".into()),
+                    pane::meta(
+                        t,
+                        if o.saving.is_some() {
+                            "Saving…"
+                        } else {
+                            "Unsaved"
+                        },
+                        None,
+                    )
+                    .debug_selector(|| "files-unsaved".into()),
                 );
             }
             // Save stands out only while there is something to save.
@@ -1285,7 +1293,8 @@ impl FilesPage {
             .opened
             .as_ref()
             .is_some_and(|o| o.on_disk == OnDisk::Deleted);
-        if self.conflict && deleted {
+        let asks = self.opened.as_ref().and_then(|o| o.asks);
+        if asks == Some(Question::Conflict) && deleted {
             return Some(
                 line("It was deleted on disk since you began. Your edit is kept.".into())
                     .child(
@@ -1301,7 +1310,7 @@ impl FilesPage {
                     ),
             );
         }
-        if self.conflict {
+        if asks == Some(Question::Conflict) {
             return Some(
                 line("It changed on disk since you began. Your edit is kept.".into())
                     .child(
@@ -1324,7 +1333,7 @@ impl FilesPage {
                     ),
             );
         }
-        if self.confirm_discard {
+        if asks == Some(Question::Discard) {
             return Some(
                 line(match &self.opened {
                     Some(o) => format!("Discard your changes to {}?", o.name),
@@ -1741,10 +1750,6 @@ impl Render for FilesPage {
         }
         if self.find.as_ref().is_some_and(|f| f.open_first) {
             cx.defer_in(window, |page, window, cx| page.open_first_found(window, cx));
-        }
-        if self.leave_after_save && !self.opened.as_ref().is_some_and(|o| o.saving) {
-            self.leave_after_save = false;
-            cx.defer_in(window, |page, window, cx| page.finish_edit(window, cx));
         }
         self.finding.set(
             !self.is_panel

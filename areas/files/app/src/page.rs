@@ -157,8 +157,6 @@ pub struct FilesPage {
     pub name_field: Entity<TextField>,
     /// A name renamed where it is shown.
     pub name_edit: Entity<InlineEdit>,
-    pub confirm_discard: bool,
-    pub conflict: bool,
     copy_ordinal: usize,
     /// The panel asked to close with unsaved edits: what to do with them.
     pub confirm_close_panel: bool,
@@ -250,13 +248,6 @@ pub struct FilesPage {
     pub(crate) outline_here: std::cell::Cell<Option<usize>>,
     /// Ctrl+Tab held: the tab it is on among those shown last.
     pub switching: Option<usize>,
-    /// A tab with unsaved changes asked to close: what to do with them.
-    pub closing: Option<store::tabs::Key>,
-    /// Closes once its save lands, in the window that asked.
-    close_after_save: Option<(store::tabs::Key, gpui::AnyWindowHandle)>,
-    /// Esc pressed while a save was on its way: editing ends when the save
-    /// is answered, unless it failed or more was typed.
-    pub(crate) leave_after_save: bool,
     /// A place to go to once the file is read.
     pending_place: Option<ahjo_app_kit::widgets::code::Place>,
     /// The open file's symbols.
@@ -795,8 +786,6 @@ impl FilesPage {
             naming_in: None,
             name_field,
             name_edit: name_edit.clone(),
-            confirm_discard: false,
-            conflict: false,
             copy_ordinal: 1,
             confirm_close_panel: false,
             drawn: Vec::new(),
@@ -852,9 +841,6 @@ impl FilesPage {
             outline_scroll: gpui::ScrollHandle::new(),
             outline_here: std::cell::Cell::new(None),
             switching: None,
-            closing: None,
-            close_after_save: None,
-            leave_after_save: false,
             pending_place: None,
             symbols: vec![],
             infile: None,
@@ -1822,9 +1808,6 @@ impl FilesPage {
         self.md_select.borrow_mut().selection.clear();
         self.pending_line = None;
         self.pending_column = None;
-        self.confirm_discard = false;
-        self.leave_after_save = false;
-        self.conflict = false;
         self.shown_newest = false;
         self.code
             .update(cx, |code, cx| code.edit(false, window, cx));
@@ -2089,7 +2072,7 @@ impl FilesPage {
             && self.query.read(cx).is_focused(window)
             && self.query.read(cx).text.is_empty()
         {
-            self.close_panel(window, cx);
+            self.escape_panel(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -2227,7 +2210,7 @@ impl FilesPage {
             // In the panel, Esc puts it away (its drafts are
             // asked about first), with a find under the file shown too.
             "escape" if self.is_panel && (self.find.is_none() || self.opened.is_some()) => {
-                self.close_panel(window, cx);
+                self.escape_panel(window, cx);
             }
             "escape" => {
                 if self.find.is_some() {
@@ -3173,7 +3156,7 @@ impl FilesPage {
         if let Some(o) = self
             .opened
             .as_ref()
-            .filter(|o| !matches!(o.show, Show::Reading | Show::Media(_)) && !o.saving)
+            .filter(|o| !matches!(o.show, Show::Reading | Show::Media(_)) && o.saving.is_none())
         {
             asked.push(o.path.clone());
         }

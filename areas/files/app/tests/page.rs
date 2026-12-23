@@ -1279,7 +1279,7 @@ fn an_edit_outlives_its_file_and_saves_it_back(cx: &mut TestAppContext) {
     std::fs::write(root.join("note.txt"), "theirs").unwrap();
     in_one_turn(cx, &[Gesture::Click("conflict-restore")]);
     until(cx, "asked about theirs instead", |cx| {
-        let is_saving = page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving);
+        let is_saving = page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving.is_some());
         let (copy, restore) = ("conflict-copy", "conflict-restore");
         !is_saving && cx.debug_bounds(copy).is_some() && cx.debug_bounds(restore).is_none()
     });
@@ -2775,7 +2775,9 @@ fn a_save_and_close_that_failed_closes_nothing_later(cx: &mut TestAppContext) {
     until(cx, "the save refused", |cx| {
         cx.debug_bounds("files-unsaved").is_some()
             && cx.debug_bounds("files-closing").is_none()
-            && page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| !o.saving))
+            && page.read_with(cx, |p, _| {
+                p.opened.as_ref().is_some_and(|o| o.saving.is_none())
+            })
     });
     lock(0o755);
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"before");
@@ -2785,6 +2787,289 @@ fn a_save_and_close_that_failed_closes_nothing_later(cx: &mut TestAppContext) {
     });
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"my draft");
     assert!(page.read_with(cx, |p, _| p.opened.is_some() && p.tabs.open.len() == 1));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The Files page alone on `running`, with an edit begun in each of `names`
+/// in turn: the last one is shown, the keyboard in its text.
+fn with_edits<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<()>,
+    names: &[&str],
+) -> (
+    gpui::Entity<ahjo_files_app::FilesPage>,
+    &'a mut VisualTestContext,
+) {
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    for name in names {
+        let row = leak(format!("file-row-{name}"));
+        tree(cx, row);
+        click(cx, row);
+        begin_edit(cx, &page, name);
+    }
+    (page, cx)
+}
+/// Replaces the text of the file `name`, being opened in `page`, with
+/// "edited".
+fn begin_edit(
+    cx: &mut VisualTestContext,
+    page: &gpui::Entity<ahjo_files_app::FilesPage>,
+    name: &str,
+) {
+    until(cx, "read", |cx| {
+        page.read_with(cx, |p, _| {
+            let o = p.opened.as_ref();
+            o.is_some_and(|o| o.name == name && o.editable())
+        }) && cx.debug_bounds("files-edit").is_some()
+    });
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("edited");
+    until(cx, "unsaved", |cx| {
+        cx.debug_bounds("files-unsaved").is_some()
+    });
+}
+/// Presses a key without letting the app take an answer from the node, as
+/// `simulate_keystrokes` would.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    let key = gpui::Keystroke::parse(key).unwrap();
+    cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+}
+fn text_of(cx: &mut VisualTestContext, page: &gpui::Entity<ahjo_files_app::FilesPage>) -> String {
+    page.read_with(cx, |p, cx| p.code.read(cx).text().to_owned())
+}
+fn key_of(running: &Served<()>, root: &std::path::Path, name: &str) -> (String, String) {
+    let path = root.join(name).to_string_lossy().into_owned();
+    (running.id.clone(), path)
+}
+
+/// What Esc or Save-and-close asked of one file's save is done to that
+/// file, whichever is shown when the save lands (ahjo-yjuz).
+#[gpui::test]
+fn what_follows_a_save_stays_with_its_file(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-after-save");
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(root.join(name), "before").unwrap();
+    }
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["two.txt", "one.txt"]);
+    let (one, two) = (
+        key_of(&running, &root, "one.txt"),
+        key_of(&running, &root, "two.txt"),
+    );
+    page.update(cx, |p, cx| p.save(cx));
+    press(cx, "escape");
+    page.update_in(cx, |p, w, cx| p.show_tab(two.clone(), w, cx));
+    until(cx, "the first saved", |cx| {
+        page.read_with(cx, |p, _| !p.drafts.contains_key(&one))
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let shown = p.opened.as_ref().unwrap();
+        assert_eq!(shown.key(), two);
+        assert!(shown.editing && shown.asks.is_none());
+    });
+    page.update_in(cx, |p, w, cx| p.show_tab(one.clone(), w, cx));
+    until(cx, "the first, no longer edited", |cx| {
+        cx.debug_bounds("file-view-one.txt").is_some() && cx.debug_bounds("files-edit").is_some()
+    });
+
+    // The other closes with its save, though this one is saved meanwhile.
+    begin_edit(cx, &page, "one.txt");
+    page.update_in(cx, |p, w, cx| {
+        p.close_tab(two.clone(), w, cx);
+        p.close_saving(true, w, cx);
+        p.show_tab(one.clone(), w, cx);
+        p.save(cx);
+    });
+    until(cx, "both saved", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    page.read_with(cx, |p, _| {
+        let open: Vec<_> = p.tabs.open.iter().map(|t| t.key.clone()).collect();
+        assert_eq!(open, [one.clone()]);
+        assert_eq!(p.opened.as_ref().unwrap().key(), one);
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A question goes when the edit is undone to the saved text; but undone to
+/// the old text while a save is on its way, the edit is unsaved once that
+/// lands, so the question stays (ahjo-3cd1).
+#[gpui::test]
+fn a_question_goes_when_the_edit_is_undone_unless_a_save_overtakes_it(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-undone");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let note = key_of(&running, &root, "note.txt");
+    let undo = |cx: &mut VisualTestContext| {
+        for _ in 0..10 {
+            if text_of(cx, &page) != "before" {
+                press(cx, "ctrl-z");
+            }
+        }
+        assert_eq!(text_of(cx, &page), "before");
+    };
+    for (key, question) in [
+        ("ctrl-w", "files-closing"),
+        ("escape", "files-keep-editing"),
+    ] {
+        cx.simulate_keystrokes(key);
+        until(cx, "asked", |cx| cx.debug_bounds(question).is_some());
+        undo(cx);
+        until(cx, "nothing asked, nothing unsaved", |cx| {
+            cx.debug_bounds(question).is_none() && cx.debug_bounds("files-unsaved").is_none()
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("edited");
+    }
+
+    page.update_in(cx, |p, w, cx| {
+        p.save(cx);
+        p.close_tab(note.clone(), w, cx);
+    });
+    undo(cx);
+    until(cx, "the save landed", |cx| {
+        page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving.is_none())
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"edited");
+    until(cx, "still asked, about the text undone to", |cx| {
+        cx.debug_bounds("files-closing").is_some() && cx.debug_bounds("files-unsaved").is_some()
+    });
+    click(cx, "files-close-save");
+    until(cx, "saved and closed", |cx| {
+        page.read_with(cx, |p, _| p.opened.is_none())
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"before");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The question about the panel's unsaved edits is answered by the user
+/// alone: not by a save that lands, and by Esc from the list too
+/// (ahjo-3cd1).
+#[gpui::test]
+fn the_panels_question_waits_for_an_answer(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-question");
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(root.join(name), "before").unwrap();
+    }
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), None, w, cx)
+    });
+    shell.update(cx, |s, cx| {
+        s.hub()
+            .update(cx, |h, cx| h.set_panel_width(480., false, cx))
+    });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    slid(cx);
+    let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());
+    for name in ["one.txt", "two.txt"] {
+        let row = leak(format!("file-row-{name}"));
+        if cx.debug_bounds("panel-back").is_some() {
+            click(cx, "panel-back");
+        }
+        tree(cx, row);
+        click(cx, row);
+        begin_edit(cx, &panel, name);
+    }
+    let asked = |cx: &mut VisualTestContext| cx.debug_bounds("files-close-discard").is_some();
+    panel.update(cx, |p, cx| p.save(cx));
+    press(cx, "escape");
+    panel.update_in(cx, |p, w, cx| p.close_panel(w, cx));
+    until(cx, "saved, no longer edited", |cx| {
+        panel.read_with(cx, |p, _| {
+            p.drafts.len() == 1 && p.opened.as_ref().is_some_and(|o| !o.editing)
+        })
+    });
+    until(cx, "still asked about the other", asked);
+
+    panel.update_in(cx, |p, w, cx| {
+        p.cancel_close_panel(cx);
+        p.back_to_list(cx);
+        w.focus(&p.focus, cx);
+    });
+    until(cx, "nothing asked", |cx| !asked(cx));
+    cx.simulate_keystrokes("escape");
+    until(cx, "asked from the list", asked);
+    cx.simulate_keystrokes("escape");
+    until(cx, "put away", |cx| !asked(cx));
+    assert!(shell.read_with(cx, |s, cx| s.hub().read(cx).panel.open));
+    assert!(panel.read_with(cx, |p, _| p.drafts.len() == 1));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A tab that closes with its save shows the next one, and leaves the
+/// keyboard in the second group's text when the user went there meanwhile
+/// (ahjo-3cd1).
+#[gpui::test]
+fn a_tab_closed_by_its_save_leaves_the_keyboard_beside_it(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-close-beside");
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        std::fs::write(root.join(name), "before").unwrap();
+    }
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["two.txt", "one.txt"]);
+    let three = key_of(&running, &root, "three.txt");
+    page.update_in(cx, |p, w, cx| p.split_open(Some(three), w, cx));
+    let beside = page.read_with(cx, |p, _| p.split.clone().unwrap());
+    until(cx, "the file beside read", |cx| {
+        text_of(cx, &beside) == "before"
+    });
+    let one = key_of(&running, &root, "one.txt");
+    page.update_in(cx, |p, w, cx| {
+        p.close_tab(one, w, cx);
+        p.close_saving(true, w, cx);
+        let code = beside.read(cx).code.clone();
+        ahjo_app_kit::widgets::code::Code::focus(&code, w, cx);
+    });
+    until(cx, "closed, the next shown", |cx| {
+        page.read_with(cx, |p, _| {
+            p.opened.as_ref().is_some_and(|o| o.name == "two.txt") && p.tabs.open.len() == 1
+        })
+    });
+    cx.run_until_parked();
+    assert!(beside.update_in(cx, |p, w, cx| p.code.read(cx).is_focused(w)));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A new name's box left behind the hidden side takes no Esc from the text
+/// (ahjo-3cd1).
+#[gpui::test]
+fn escape_ends_the_edit_when_the_new_names_box_is_hidden(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-name-hidden");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    click(cx, "files-new");
+    menu(cx, "New file");
+    until(cx, "naming", |cx| cx.debug_bounds("files-name").is_some());
+    click(cx, "files-side-hide");
+    until(cx, "the box hidden with the side", |cx| {
+        cx.debug_bounds("files-name").is_none()
+    });
+    page.update_in(cx, |p, w, cx| {
+        ahjo_app_kit::widgets::code::Code::focus(&p.code, w, cx)
+    });
+    cx.simulate_keystrokes("escape");
+    until(cx, "asked about the edit", |cx| {
+        cx.debug_bounds("files-keep-editing").is_some()
+    });
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
