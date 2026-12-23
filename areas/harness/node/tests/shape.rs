@@ -1400,6 +1400,149 @@ limit = 0x10
     ended(node, &w).await;
 }
 
+/// A file that is there and cannot be read, or does not parse, keeps every
+/// byte, whichever edit would write it, and so do the others that edit
+/// writes. The refusal names the file and says why.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_read_is_never_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    let hooks = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let off = node.dir().join("agents/hooks-off.json");
+    let run = |command: &str| json!({"type": "command", "command": command});
+    let with_hook = json!({"model": "x", "hooks": {"Stop": [{"hooks": [run("x")]}]}});
+    let aside = json!([{"harness": "claude", "file": claude, "event": "Stop",
+                        "matcher": null, "hook": run("x")}]);
+    let whole = [
+        (&claude, with_hook.to_string()),
+        (&codex, "model = \"x\"\n".to_owned()),
+        (&hooks, with_hook.to_string()),
+        (&off, aside.to_string()),
+    ];
+    let opened = |file: &Path, mode: u32| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let edit = |harness: &str, file: &Path, more: Value| {
+        let mut edit = json!({"harness": harness, "file": file});
+        let more = more.as_object().unwrap().clone();
+        edit.as_object_mut().unwrap().extend(more);
+        edit
+    };
+    let mut edits = vec![];
+    for (harness, settings, file) in [("claude", &claude, &claude), ("codex", &codex, &hooks)] {
+        for more in [
+            json!({"key": "model", "value": "y"}),
+            json!({"key": "gone", "unset": true}),
+        ] {
+            let edit = edit(harness, settings, more);
+            edits.push(("harness_edit_setting", edit, vec![settings]));
+        }
+        // Codex keeps each hook's switch in its settings.
+        let both = match harness {
+            "codex" => vec![file, settings],
+            _ => vec![file],
+        };
+        let new = edit(harness, file, json!({"event": "Stop", "command": "y"}));
+        edits.push(("harness_create_hook", new, both.clone()));
+        let at = json!({"event": "Stop", "group": 0, "index": 0, "was": "x"});
+        let at = edit(harness, file, at);
+        let more = |parked: bool, more: Value| {
+            let mut at = at.clone();
+            at["parked"] = json!(parked);
+            let more = more.as_object().unwrap().clone();
+            at.as_object_mut().unwrap().extend(more);
+            at
+        };
+        let timed = json!({"new_timeout": 5});
+        let switch = "harness_switch_hook";
+        edits.push((
+            "harness_edit_hook",
+            more(false, timed.clone()),
+            both.clone(),
+        ));
+        edits.push(("harness_delete_hook", more(false, json!({})), both.clone()));
+        if harness == "codex" {
+            edits.push((switch, more(false, json!({"on": false})), both));
+            continue;
+        }
+        edits.push((switch, more(false, json!({"on": false})), vec![file, &off]));
+        edits.push((switch, more(true, json!({"on": true})), vec![file, &off]));
+        edits.push(("harness_edit_hook", more(true, timed), vec![&off]));
+        edits.push(("harness_delete_hook", more(true, json!({})), vec![&off]));
+    }
+    for (command, edit, needs) in &edits {
+        for broken in needs {
+            for why in ["utf-8", "does not read as", "Permission denied"] {
+                for (file, text) in &whole {
+                    put(file, text);
+                }
+                let mut bytes = std::fs::read(broken).unwrap();
+                match why {
+                    "utf-8" => bytes.push(0xe9),
+                    "does not read as" => bytes.truncate(bytes.len() / 2),
+                    _ => {}
+                }
+                std::fs::write(broken, &bytes).unwrap();
+                if why == "Permission denied" {
+                    opened(broken, 0o000);
+                }
+                let refused = node.call(command, edit.clone()).await;
+                opened(broken, 0o644);
+                let case = format!("{command} {edit}, {}: {why}", broken.display());
+                let refused = refused.expect_err(&case);
+                assert_eq!(refused.code, "harness_invalid", "{case}: {refused:?}");
+                let named = broken.display().to_string();
+                assert!(
+                    refused.message.contains(&named) && refused.message.contains(why),
+                    "{case}: {refused:?}"
+                );
+                for (file, text) in &whole {
+                    let now = std::fs::read(file).unwrap();
+                    let was = if file == broken {
+                        &bytes
+                    } else {
+                        text.as_bytes()
+                    };
+                    assert_eq!(now, was, "{case}: {}", file.display());
+                }
+            }
+        }
+    }
+    // Nor is what is no table of settings, or a text no one could read.
+    put(&claude, r#"["mine"]"#);
+    let set = json!({"key": "model", "value": "y"});
+    let list = node.call("harness_edit_setting", edit("claude", &claude, set));
+    assert_eq!(list.await.unwrap_err().code, "harness_invalid");
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), r#"["mine"]"#);
+    let text = w.home.join(".claude/CLAUDE.md");
+    opened(&text, 0o000);
+    let new = json!({"path": text, "text": "New.\n", "etag": ""});
+    let refused = node.call("harness_write", new).await.unwrap_err();
+    opened(&text, 0o644);
+    assert!(refused.message.contains("Permission denied"), "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&text).unwrap(), "Mine.\n");
+
+    // One that is not there is made.
+    for (file, _) in &whole {
+        std::fs::remove_file(file).unwrap();
+    }
+    for (harness, settings, file) in [("claude", &claude, &claude), ("codex", &codex, &hooks)] {
+        let set = edit(harness, settings, json!({"key": "model", "value": "y"}));
+        node.call("harness_edit_setting", set).await.unwrap();
+        assert_eq!(settings_in(settings), json!({"model": "y"}));
+        std::fs::remove_file(settings).unwrap();
+        let new = edit(harness, file, json!({"event": "Stop", "command": "y"}));
+        node.call("harness_create_hook", new).await.unwrap();
+        let hooks = json!({"hooks": {"Stop": [{"hooks": [run("y")]}]}});
+        assert_eq!(settings_in(file), hooks);
+    }
+    ended(node, &w).await;
+}
+
 /// An edit of a hook leaves what it does not name, and the hook at its place;
 /// an empty matcher and a timeout of 0 take the hook's own away.
 #[tokio::test(flavor = "multi_thread")]

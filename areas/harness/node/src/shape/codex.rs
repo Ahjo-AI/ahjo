@@ -643,19 +643,6 @@ fn servers(layers: &[Layer]) -> Vec<Server> {
     out
 }
 
-/// A `hooks.json`'s value, `{"hooks":{}}` when it is not there.
-fn hooks_file(p: &Path) -> Result<Value, Error> {
-    match std::fs::read_to_string(p) {
-        Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).map_err(|e| {
-            Error::new(
-                INVALID,
-                format!("{} does not read as JSON: {e}", p.display()),
-            )
-        }),
-        _ => Ok(json!({"hooks": {}})),
-    }
-}
-
 /// The file with each hook's switch and trust: a change to any `hooks.json`
 /// writes it too.
 pub fn switches(roots: &Roots) -> PathBuf {
@@ -674,7 +661,7 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
         ));
     }
     let config = switches(roots);
-    let v = hooks_file(&file)?;
+    let v = edit::json_value(&file)?;
     let mut doc = read_doc(&config)?;
     let key_file = shown(&file);
     // Each handler of the events touched, with its state, by place.
@@ -780,11 +767,9 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
     })
 }
 
+/// A TOML file that is about to be changed, none when it is not there.
 fn read_doc(p: &Path) -> Result<Option<toml_edit::DocumentMut>, Error> {
-    match std::fs::read_to_string(p) {
-        Ok(t) => parsed(p, &t).map(Some),
-        Err(_) => Ok(None),
-    }
+    edit::text_in(p)?.map(|text| parsed(p, &text)).transpose()
 }
 
 /// The TOML `text` of the file `p`.

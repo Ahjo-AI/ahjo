@@ -437,13 +437,15 @@ pub fn json_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Val
 /// read, with the line's number and not its text, which may hold a secret.
 pub fn toml_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
-    match toml::from_str::<toml::Value>(&text) {
-        Ok(v) => serde_json::to_value(v).ok(),
-        Err(e) => {
-            notes.push(unread(path, &format!("TOML{}", line_of(&text, e.span()))));
-            None
-        }
-    }
+    let value = toml_value(path, &text);
+    value.map_err(|note| notes.push(note)).ok()
+}
+
+/// The TOML `text` of the file `path` as JSON, or the note why not.
+pub fn toml_value(path: &Path, text: &str) -> Result<serde_json::Value, String> {
+    let value = toml::from_str::<toml::Value>(text)
+        .map_err(|e| unread(path, &format!("TOML{}", line_of(text, e.span()))))?;
+    serde_json::to_value(value).map_err(|_| unread(path, "TOML"))
 }
 
 /// `: line 3`, where `span` begins in `text`.

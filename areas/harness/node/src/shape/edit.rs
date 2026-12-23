@@ -1,9 +1,10 @@
 //! Changes the page makes to what shapes an agent, each saved to the file
 //! it came from: a file's text, a hook, a setting. A write replaces the
 //! file whole (a new file beside it, renamed over it), keeps its
-//! permissions, and goes through a link to the file it leads to. A text
-//! write names the version it replaces; a hook names what it ran when it
-//! was read, so nothing changed meanwhile is overwritten. What was read may
+//! permissions, and goes through a link to the file it leads to. One that is
+//! there and cannot be read is left alone ([`bytes_in`]). A text write names
+//! the version it replaces; a hook names what it ran when it was read, so
+//! nothing changed meanwhile is overwritten. What was read may
 //! be a stand-in for a value that is not shown: it is taken for that value
 //! where it was read, and refused anywhere else ([`kept`]).
 
@@ -77,10 +78,7 @@ pub fn read_text(roots: &Roots, written: &str) -> Result<Text, Error> {
 pub fn write_text(roots: &Roots, w: &Write) -> Result<Text, Error> {
     let p = path(roots, &w.path)?;
     let _guard = lock();
-    let now = match std::fs::read(&p) {
-        Ok(bytes) => etag(&bytes),
-        Err(_) => String::new(),
-    };
+    let now = bytes_in(&p)?.map_or_else(String::new, |bytes| etag(&bytes));
     if now != w.etag {
         return Err(Error::new(
             STALE,
@@ -111,14 +109,43 @@ fn replace(p: &Path, bytes: &[u8]) -> Result<(), Error> {
     })
 }
 
-/// A JSON file's value, `{}` when it is not there.
-fn json_value(p: &Path) -> Result<Value, Error> {
-    match std::fs::read_to_string(p) {
-        Ok(text) if text.trim().is_empty() => Ok(json!({})),
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| invalid(format!("{} does not read as JSON: {e}", p.display()))),
-        Err(_) => Ok(json!({})),
+/// What is in a file that is about to be changed: none when it is not there,
+/// and only then. Any other failure refuses the change, which would replace
+/// what could not be read.
+fn bytes_in(p: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(p) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(p, e)),
     }
+}
+
+/// The text of a file that is about to be changed, as [`bytes_in`] has it.
+pub(super) fn text_in(p: &Path) -> Result<Option<String>, Error> {
+    let text = bytes_in(p)?.map(String::from_utf8).transpose();
+    text.map_err(|e| unreadable(p, e.utf8_error()))
+}
+
+fn unreadable(p: &Path, why: impl std::fmt::Display) -> Error {
+    invalid(format!(
+        "{} cannot be read, so it is left as it is: {why}",
+        p.display()
+    ))
+}
+
+/// The value of a JSON settings file that is about to be changed, `{}` when
+/// it is not there or empty.
+pub(super) fn json_value(p: &Path) -> Result<Value, Error> {
+    let text = text_in(p)?.unwrap_or_default();
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| invalid(super::unread(p, &format!("JSON: {e}"))))?;
+    if !value.is_object() {
+        return Err(invalid(super::unread(p, "a JSON object")));
+    }
+    Ok(value)
 }
 
 fn save_json(p: &Path, v: &Value) -> Result<(), Error> {
@@ -140,17 +167,22 @@ struct Parked {
 
 /// Each names its file in full, as what a chat may see goes by it; one kept
 /// under `~/` is expanded.
-fn parked_list(roots: &Roots) -> Vec<Parked> {
-    let text = std::fs::read_to_string(&roots.parked).ok();
-    let mut list: Vec<Parked> = text
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+fn parked_list(roots: &Roots) -> Result<Vec<Parked>, Error> {
+    let text = text_in(&roots.parked)?.unwrap_or_default();
+    if text.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let mut list: Vec<Parked> = serde_json::from_str(&text).map_err(|e| {
+        // Its own words can quote a hook, which may hold a secret.
+        let what = format!("the list of switched-off hooks: line {}", e.line());
+        invalid(super::unread(&roots.parked, &what))
+    })?;
     for p in &mut list {
         if let Ok(full) = path(roots, &p.file) {
             p.file = shown(&full);
         }
     }
-    list
+    Ok(list)
 }
 
 fn save_parked(roots: &Roots, list: &[Parked]) -> Result<(), Error> {
@@ -160,6 +192,7 @@ fn save_parked(roots: &Roots, list: &[Parked]) -> Result<(), Error> {
 /// The hooks of `harness` kept aside, as hooks that are off.
 pub fn parked(roots: &Roots, harness: &str) -> Vec<Hook> {
     parked_list(roots)
+        .unwrap_or_default()
         .iter()
         .enumerate()
         .filter(|(_, p)| p.harness == harness)
@@ -441,7 +474,7 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
             save_json(&file, &v)?;
         }
         HookChange::Set { at, was, hook } if at.parked => {
-            let mut list = parked_list(roots);
+            let mut list = parked_list(roots)?;
             let i = parked_at(at, was, &list)?;
             let p = &mut list[i];
             let old = (p.matcher.take(), p.hook.take());
@@ -456,7 +489,7 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
             save_json(&file, &v)?;
         }
         HookChange::Remove { at, was } if at.parked => {
-            let mut list = parked_list(roots);
+            let mut list = parked_list(roots)?;
             let i = parked_at(at, was, &list)?;
             list.remove(i);
             save_parked(roots, &list)?;
@@ -467,7 +500,7 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
             save_json(&file, &v)?;
         }
         HookChange::Switch { at, was, on: true } if at.parked => {
-            let mut list = parked_list(roots);
+            let mut list = parked_list(roots)?;
             let i = parked_at(at, was, &list)?;
             let p = list.remove(i);
             let mut v = formed(&file, json_value(&file)?, &[&p.event])?;
@@ -478,7 +511,7 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
         HookChange::Switch { at, was, on: false } if !at.parked => {
             let mut v = formed(&file, json_value(&file)?, &[&at.event])?;
             let (matcher, h) = take(&mut v, &named, at, was)?;
-            let mut list = parked_list(roots);
+            let mut list = parked_list(roots)?;
             list.push(Parked {
                 harness: "claude".into(),
                 file: named.clone(),
@@ -515,7 +548,8 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
     let _guard = lock();
     let toml = harness.id == "codex";
     let mut v = if toml {
-        super::toml_file(&file, &mut vec![]).unwrap_or_else(|| json!({}))
+        let text = text_in(&file)?.unwrap_or_default();
+        super::toml_value(&file, &text).map_err(invalid)?
     } else {
         json_value(&file)?
     };
