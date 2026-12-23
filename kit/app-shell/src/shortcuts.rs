@@ -75,6 +75,7 @@ pub fn parts(
             .child(
                 div()
                     .w(relative(pane::NAME_SHARE))
+                    .max_w(px(size::NAME_COL))
                     .flex_none()
                     .child(kit::group_label(t, name)),
             )
@@ -104,6 +105,19 @@ pub fn head(t: &Theme, cx: &App) -> Vec<AnyElement> {
         out.push(
             kit::note(t, trouble.message, Some(t.error))
                 .debug_selector(|| "shortcuts-trouble".into())
+                .into_any_element(),
+        );
+    }
+    // There is a file once something is changed.
+    if let Some(path) = held
+        .path()
+        .filter(|_| held.changed() || held.trouble().is_some())
+    {
+        let path = path.to_path_buf();
+        out.push(
+            kit::button(t, "shortcuts-file", "Show keys.toml", Kind::Quiet)
+                .debug_selector(|| "shortcuts-file".into())
+                .on_click(move |_, _, cx| cx.reveal_path(&path))
                 .into_any_element(),
         );
     }
@@ -351,11 +365,12 @@ impl Change {
         let (What::Group { group, .. }, Some(change)) = (&self.what, self.change(keys)) else {
             return vec![];
         };
-        let new = keys.under(&change).keys;
-        let same = (keys.actions().iter().zip(&new))
-            .filter(|(a, _)| a.group == Some(*group))
-            .all(|(a, (_, new))| a.id.as_deref().is_none_or(|id| keys.of(id) == new));
-        if same {
+        let new = keys.under(&change);
+        let mut members = (keys.actions().iter().zip(new.keys).zip(new.stays))
+            .filter(|((a, (from, _)), _)| a.group == Some(*group) && *from != From::Own)
+            .filter_map(|((a, (_, new)), stays)| Some((a.id.as_deref()?, new, stays)));
+        // Back from modifiers nobody could follow is a change too.
+        if members.all(|(id, new, stays)| stays.is_some() && keys.of(id) == new) {
             return vec!["This would change no key.".into()];
         }
         keys.preview(change).into_iter().map(|p| p.text).collect()
@@ -396,9 +411,11 @@ impl Change {
         };
         let new = keys.under(change);
         for ((a, (from, new)), stays) in keys.actions().iter().zip(new.keys).zip(new.stays) {
-            let (Some(id), true) = (a.id.as_deref(), a.group == Some(group)) else {
+            let Some(id) = a.id.as_deref() else { continue };
+            // Another group's, when this change moves it too.
+            if a.group != Some(group) && keys.of(id) == new {
                 continue;
-            };
+            }
             let words = |k: Option<&Combo>| k.map_or("No key".to_string(), Combo::words);
             let was = words(keys.of(id).first());
             let becomes = words(new.first());

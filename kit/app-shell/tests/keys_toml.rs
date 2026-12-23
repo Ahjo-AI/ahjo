@@ -352,6 +352,29 @@ fn a_groups_change_keeps_an_unheard_edit_and_every_own_key(cx: &mut TestAppConte
     assert_eq!(hint("brain.panel", cx).as_deref(), Some("Ctrl+Shift+B"));
 }
 
+/// A group on modifiers none of its actions can follow is said to change
+/// nothing, and can be put back where the file has it so.
+#[gpui::test]
+fn a_group_nobody_can_follow_is_refused_and_can_be_put_back(cx: &mut TestAppContext) {
+    let own = "[actions]\n\"plugins.panel\" = \"alt+b\"\n";
+    let (_shell, file, _dir, cx) = start(own, cx);
+    shortcuts(cx);
+    press("shortcuts-panels-alt", cx);
+    assert!(cx.debug_bounds("shortcut-save").is_none());
+    cx.simulate_keystrokes("escape");
+    edit(&file, &format!("{own}[groups]\npanels = \"alt\"\n"));
+    until(cx, "the edit read", |cx| {
+        cx.update(|_, cx| {
+            let keys = keys_file::keys(cx).unwrap();
+            keys.read(cx).stays("brain.panel").is_some()
+        })
+    });
+    press("shortcuts-panels-ctrl-shift", cx);
+    press("shortcut-save", cx);
+    let left = std::fs::read_to_string(&file).unwrap();
+    assert!(left.contains(own) && !left.contains("panels ="), "{left}");
+}
+
 #[gpui::test]
 fn a_change_in_settings_keeps_what_was_just_written_and_what_it_does_not_know(
     cx: &mut TestAppContext,
