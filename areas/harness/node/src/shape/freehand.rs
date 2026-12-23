@@ -161,7 +161,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
 /// The root of the Git repository `dir` is in, as `git rev-parse
 /// --show-toplevel` finds it: a `.git` folder that is no repository is
 /// passed by, a `.git` file that leads to none or to one without a work tree
-/// ends the search. Not told here: Git also refuses a repository of another
+/// ends the search, as a bare one does. Not told here: Git also refuses a repository of another
 /// user.
 fn repository(dir: &Path) -> Option<PathBuf> {
     for d in dir.ancestors() {
@@ -169,22 +169,33 @@ fn repository(dir: &Path) -> Option<PathBuf> {
         if git.is_file() {
             let text = std::fs::read_to_string(&git).ok()?;
             let to = d.join(text.trim().strip_prefix("gitdir:")?.trim());
-            // The folder around a bare repository; a worktree of one has a
-            // `commondir` instead of a `config`.
-            let config = std::fs::read_to_string(to.join("config")).unwrap_or_default();
-            let bare = config.lines().any(|line| {
-                let set = line
-                    .split_once('=')
-                    .map(|(key, on)| (key.trim(), on.trim()));
-                set == Some(("bare", "true"))
-            });
-            return (to.join("HEAD").is_file() && !bare).then(|| d.to_owned());
+            return (to.join("HEAD").is_file() && !bare(&to)).then(|| d.to_owned());
         }
         if git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir() {
-            return Some(d.to_owned());
+            return (!bare(&git)).then(|| d.to_owned());
         }
     }
     None
+}
+
+/// Whether the Git repository `at` says it has no work tree. A worktree of
+/// one has a `commondir` instead of a `config`.
+fn bare(at: &Path) -> bool {
+    let config = std::fs::read_to_string(at.join("config")).unwrap_or_default();
+    let (mut core, mut bare) = (false, false);
+    for line in config.lines() {
+        let line = line.split(['#', ';']).next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            core = line.eq_ignore_ascii_case("[core]");
+            continue;
+        }
+        let (key, on) = line.split_once('=').unwrap_or((line, "true"));
+        if core && key.trim().eq_ignore_ascii_case("bare") {
+            let on = on.trim().trim_matches('"').to_lowercase();
+            bare = ["true", "yes", "on", "1"].contains(&&*on);
+        }
+    }
+    bare
 }
 
 /// How a thing of the project's stands: when it loads, the modes that holds

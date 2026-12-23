@@ -352,4 +352,23 @@ async fn the_home_folder_lists_a_skill_once_and_a_bare_repository_has_no_root() 
     put(&main.join(".git"), &format!("gitdir: {}\n", p(&tree)));
     let v = shape(&w, &main, "freehand").await;
     assert_eq!(v["root"], p(&main));
+    // One right in a `.git` folder, too.
+    let git = w.above.join("inside/.git");
+    for folder in ["objects", "refs", "../notes"] {
+        std::fs::create_dir_all(git.join(folder)).unwrap();
+    }
+    put(&git.join("HEAD"), "ref: refs/heads/main\n");
+    let notes = w.above.join("inside/notes");
+    for (config, root) in [
+        ("[core]\n\tBare = Yes # none\n", Value::Null),
+        ("[core]\n\tbare\n", Value::Null),
+        (
+            "[core]\n\tbare = false\n[x]\n\tbare = true\n",
+            json!(p(notes.parent().unwrap())),
+        ),
+    ] {
+        put(&git.join("config"), config);
+        let v = shape(&w, &notes, "freehand").await;
+        assert_eq!(v["root"], root, "{config}");
+    }
 }

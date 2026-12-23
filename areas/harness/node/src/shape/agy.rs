@@ -26,6 +26,12 @@
 //! name from the others. A rule or skill whose front matter `agy` cannot
 //! read is passed by.
 //!
+//! A plugin is known by the name in its manifest, or else by its folder's;
+//! `config.json` and its servers go by the folder. Of one name the first
+//! that is on is used, and the project's before the user's, whose servers
+//! start all the same. Of a skill that two plugins have, file for file, the
+//! first is used, a project's before the user's.
+//!
 //! Hooks have names, and one that is switched off by name anywhere is off
 //! everywhere. One entry that makes no sense takes its whole file with it.
 //!
@@ -54,7 +60,7 @@ use ahjo_harness_contract::shape::{
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use text::{ASKED, commented, front, json, marked, strict};
 
 const SOURCE: &str = "agy 1.6.3";
@@ -134,12 +140,16 @@ impl Folder {
 
 struct Plugin {
     folder: Folder,
-    /// The name of its folder, which is what it is known by.
+    /// The name of its folder.
     name: String,
-    /// The folders of its skills.
+    /// The folders of its skills, the one every plugin has last.
     skills: Vec<PathBuf>,
     /// Why it is off.
     off: Option<String>,
+    /// One of the project's.
+    project: bool,
+    /// Off for one of the project's, which leaves its servers running.
+    replaced: bool,
 }
 
 struct Reader<'a> {
@@ -335,9 +345,15 @@ impl Reader<'_> {
         let file = self.shared.path.join("config.json");
         let said = switches(&file, &mut self.shape.notes);
         self.shape.files.push(source(&file, Origin::User, false));
-        let bases = std::iter::once(&self.shared).chain(&self.project);
-        let mut found = vec![];
-        for base in bases {
+        let bases = std::iter::once((&self.shared, false));
+        let bases = bases.chain(self.project.iter().map(|base| (base, true)));
+        let mut found: Vec<Plugin> = vec![];
+        // By folder, what the manifests of the user's say of being off.
+        let mut users: BTreeMap<String, (PathBuf, bool)> = BTreeMap::new();
+        // By name, the first that is on: of the user's and of the project's.
+        let mut holders: BTreeMap<(bool, String), PathBuf> = BTreeMap::new();
+        let mut names = vec![];
+        for (base, project) in bases {
             for path in entries(&base.path.join("plugins")) {
                 let manifests = MANIFESTS.iter().map(|at| path.join(at));
                 let manifests: Vec<PathBuf> = manifests.filter(|at| at.is_file()).collect();
@@ -359,28 +375,46 @@ impl Reader<'_> {
                     Some((at, text)) => (at, Some(text)),
                     None => (first, None),
                 };
+                if let Some(text) = text.as_ref().filter(|_| !project) {
+                    let said = (manifest.clone(), text["disabled"] == true);
+                    users.insert(name.clone(), said);
+                }
                 let switched = |by: &Path| format!("the plugin is switched off in {}", shown(by));
-                let off = match (&text, said["plugins"][&name]["enabled"].as_bool()) {
+                let mut off = match (&text, said["plugins"][&name]["enabled"].as_bool()) {
                     (None, _) => Some(format!(
                         "agy passes the plugin by: it cannot read {}",
                         shown(manifest)
                     )),
                     (_, Some(true)) => None,
                     (_, Some(false)) => Some(switched(&file)),
-                    (Some(text), None) => (text["disabled"] == true).then(|| switched(manifest)),
+                    (Some(text), None) => match users.get(&name) {
+                        Some((by, off)) => off.then(|| switched(by)),
+                        None => (text["disabled"] == true).then(|| switched(manifest)),
+                    },
                 };
-                let more = text.unwrap_or_default()["skills"].take();
+                let mut text = text.unwrap_or_default();
+                let known = text["name"].as_str().filter(|name| !name.is_empty());
+                let known = (project, known.unwrap_or(&name).to_owned());
+                if off.is_none() {
+                    match holders.get(&known) {
+                        Some(by) => off = Some(format!("{} has the same name", shown(by))),
+                        None => drop(holders.insert(known.clone(), path.clone())),
+                    }
+                }
+                names.push(known.1);
+                let more = text["skills"].take();
                 let more = match more {
                     Value::Array(list) => list,
                     one => vec![one],
                 };
-                let mut skills = vec![path.join("skills")];
-                let named = more.iter().filter_map(Value::as_str);
-                skills.extend(
-                    named
-                        .filter(|at| !at.is_empty())
-                        .map(|at| path.join(at).components().collect()),
-                );
+                let more = more.iter().filter_map(Value::as_str);
+                let more = more.filter(|at| !at.is_empty()).chain(["skills"]);
+                let mut skills = vec![];
+                for folder in more.map(|at| cleaned(&path.join(at))) {
+                    if !skills.contains(&folder) {
+                        skills.push(folder);
+                    }
+                }
                 found.push(Plugin {
                     off,
                     folder: Folder {
@@ -390,7 +424,16 @@ impl Reader<'_> {
                     },
                     name,
                     skills,
+                    project,
+                    replaced: false,
                 });
+            }
+        }
+        for (plugin, known) in found.iter_mut().zip(names) {
+            let by = holders.get(&(true, known));
+            if let Some(by) = by.filter(|_| !plugin.project && plugin.off.is_none()) {
+                plugin.off = Some(format!("{} is used in its place", shown(by)));
+                plugin.replaced = true;
             }
         }
         self.plugins = found;
@@ -608,27 +651,42 @@ impl Reader<'_> {
         let agents = self.home.join(".agents");
         let theirs = user(agents.clone());
         out.extend(skills_in(&agents.join("skills"), &theirs, notes));
-        // One that is passed by takes no name from another; one that waits to
-        // be asked for does.
-        let (mut used, mut passed): (Vec<_>, Vec<_>) = out
-            .into_iter()
-            .partition(|skill| skill.load != Load::Off || skill.why.as_deref() == Some(BY_NAME));
-        // In the home folder the user's own are the project's as well.
-        let mut seen = BTreeSet::new();
-        used.retain(|skill| seen.insert(skill.path.clone()));
-        passed.retain(|skill| seen.insert(skill.path.clone()));
-        shadow(&mut used);
-        used.append(&mut passed);
-        for plugin in &self.plugins {
+        let mut out = first_of_each(out);
+        // By name and description, those of plugins that load.
+        let mut seen: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let (theirs, users): (Vec<_>, Vec<_>) = self.plugins.iter().partition(|p| p.project);
+        for plugin in theirs.into_iter().chain(users) {
+            let mut skills = vec![];
             for folder in &plugin.skills {
-                let mut skills = skills_in(folder, &plugin.folder, &mut self.shape.notes);
-                for skill in skills.iter_mut().filter(|_| plugin.off.is_some()) {
+                let mut own = skills_of(vec![folder.clone()], &plugin.folder, notes);
+                // One that is a skill itself is not looked through, but for
+                // the folder that every plugin has.
+                if own.is_empty() || *folder == plugin.folder.path.join("skills") {
+                    own.extend(skills_in(folder, &plugin.folder, notes));
+                }
+                skills.append(&mut own);
+            }
+            let mut skills = first_of_each(skills);
+            for skill in &mut skills {
+                if plugin.off.is_some() {
                     (skill.load, skill.why) = (Load::Off, plugin.off.clone());
                 }
-                used.append(&mut skills);
+                if skill.load == Load::Off {
+                    continue;
+                }
+                let same = (skill.name.clone(), skill.description.clone());
+                let same = seen.entry(same).or_default();
+                match same.iter().find(|path| alike(path, &skill.path)) {
+                    Some(path) => {
+                        skill.load = Load::Off;
+                        skill.why = Some(format!("the same, file for file, as {path}"));
+                    }
+                    None => same.push(skill.path.clone()),
+                }
             }
+            out.append(&mut skills);
         }
-        self.shape.skills = used;
+        self.shape.skills = out;
     }
 
     fn hooks(&mut self) {
@@ -686,22 +744,21 @@ impl Reader<'_> {
 
     fn servers(&mut self) {
         // The order they are read in.
-        let mut files = vec![(&self.shared, String::new(), None)];
+        let mut files = vec![(&self.shared, String::new(), None, None)];
         for plugin in &self.plugins {
-            files.push((
-                &plugin.folder,
-                format!("{}_", plugin.name),
-                plugin.off.clone(),
-            ));
+            let (off, silent) = match plugin.replaced {
+                true => (None, plugin.off.clone()),
+                false => (plugin.off.clone(), None),
+            };
+            files.push((&plugin.folder, format!("{}_", plugin.name), off, silent));
         }
-        files.extend(self.project.iter().map(|f| (f, String::new(), None)));
+        files.extend(self.project.iter().map(|f| (f, String::new(), None, None)));
         let mut out: Vec<Server> = vec![];
-        // Of each name, the file that says whether the model is told of it, and
-        // whether it is off there: the user's, else a plugin's, else the
-        // project's last.
-        let mut last: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        // Of each name, why the model is not told of it, if so. That says the
+        // user's file, else a plugin's, else the project's last.
+        let mut told: BTreeMap<String, Option<String>> = BTreeMap::new();
         let mut firm = BTreeSet::new();
-        for (folder, prefix, off) in files {
+        for (folder, prefix, off, silent) in files {
             let path = folder.path.join("mcp_config.json");
             if folder.origin == Origin::User || path.is_file() {
                 self.shape.files.push(source(&path, folder.origin, false));
@@ -729,11 +786,16 @@ impl Reader<'_> {
                     why = Some("it has neither a command nor a url".into());
                 }
                 if why.is_none() {
-                    if !firm.contains(&name) {
-                        last.insert(name.clone(), (shown(&path), v["disabled"] == true));
-                    }
-                    if folder.origin != Origin::Project {
-                        firm.insert(name.clone());
+                    if silent.is_some() {
+                        // What it says itself does not count.
+                        told.entry(name.clone()).or_insert(silent.clone());
+                    } else if !firm.contains(&name) {
+                        let off = v["disabled"] == true;
+                        let off = off.then(|| format!("disabled in {}", shown(&path)));
+                        told.insert(name.clone(), off);
+                        if folder.origin != Origin::Project {
+                            firm.insert(name.clone());
+                        }
                     }
                     let first = out.iter().find(|s| s.name == name && s.on);
                     why = first.map(|s| format!("{} has one of the same name", s.file));
@@ -759,10 +821,10 @@ impl Reader<'_> {
             }
         }
         for server in out.iter_mut().filter(|server| server.on) {
-            if let Some((file, true)) = last.get(&server.name) {
+            if let Some(Some(why)) = told.get(&server.name) {
                 server.on = false;
                 server.why = Some(format!(
-                    "disabled in {file}: the model is not told of it, though agy starts it"
+                    "{why}: the model is not told of it, though agy starts it"
                 ));
             }
         }
@@ -989,6 +1051,11 @@ impl Reader<'_> {
 
 /// The skills right in `folder`, by the path of their files.
 fn skills_in(folder: &Path, of: &Folder, notes: &mut Vec<String>) -> Vec<SeenSkill> {
+    skills_of(entries(folder), of, notes)
+}
+
+/// Those of `folders` that are a skill, by path.
+fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec<SeenSkill> {
     let mut one = |entry: PathBuf| {
         let file = entry.join("SKILL.md");
         let text = file.is_file().then(|| std::fs::read(&file))?;
@@ -1023,8 +1090,61 @@ fn skills_in(folder: &Path, of: &Folder, notes: &mut Vec<String>) -> Vec<SeenSki
             modes: vec![],
         })
     };
-    let mut out: Vec<SeenSkill> = entries(folder).into_iter().filter_map(&mut one).collect();
+    let mut out: Vec<SeenSkill> = folders.into_iter().filter_map(&mut one).collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// `skills` with each file once and only the first of a name on. One that
+/// is passed by takes no name from another; one that waits to be asked for
+/// does. The home folder's are the user's and the project's.
+fn first_of_each(skills: Vec<SeenSkill>) -> Vec<SeenSkill> {
+    let (mut used, mut passed): (Vec<_>, Vec<_>) = skills
+        .into_iter()
+        .partition(|skill| skill.load != Load::Off || skill.why.as_deref() == Some(BY_NAME));
+    let mut seen = BTreeSet::new();
+    used.retain(|skill| seen.insert(skill.path.clone()));
+    passed.retain(|skill| seen.insert(skill.path.clone()));
+    shadow(&mut used);
+    used.append(&mut passed);
+    used
+}
+
+/// Whether the folders of these two `SKILL.md` have the same in them, file
+/// for file.
+fn alike(one: &str, other: &str) -> bool {
+    fn files(folder: &Path, out: &mut Vec<PathBuf>) {
+        for path in entries(folder) {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => files(&path, out),
+                _ => out.push(path),
+            }
+        }
+    }
+    let [one, other] = [one, other].map(|path| {
+        let folder = Path::new(path).parent().unwrap_or(Path::new(path));
+        let mut out = vec![];
+        files(folder, &mut out);
+        (folder.to_owned(), out)
+    });
+    let size = |path: &Path| std::fs::metadata(path).map(|meta| meta.len()).ok();
+    one.1.len() == other.1.len()
+        && one.1.iter().zip(&other.1).all(|(a, b)| {
+            a.strip_prefix(&one.0).ok() == b.strip_prefix(&other.0).ok()
+                && size(a) == size(b)
+                && std::fs::read(a).ok() == std::fs::read(b).ok()
+        })
+}
+
+/// `path` with its `.` and `..` worked out as written.
+fn cleaned(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(out.pop()),
+            part => out.push(part),
+        }
+    }
     out
 }
 
@@ -1067,13 +1187,14 @@ fn sound(names: &Map<String, Value>) -> bool {
     let text = |v: &Value| v.is_null() || v.is_string();
     let whole = |v: &Value| v.is_null() || v.is_i64() || v.is_u64();
     let handler = |v: &Value| {
-        let kind = v["type"].as_str().unwrap_or("command");
-        let command = v["command"].as_str().is_some_and(|text| !text.is_empty());
+        let kind = kind(v);
+        let said = |key: &str| v[key].as_str().is_some_and(|text| !text.is_empty());
         ["type", "command", "prompt"]
             .iter()
             .all(|key| text(&v[*key]))
             && whole(&v["timeout"])
-            && (kind == "prompt" || kind == "command" && command)
+            && ["command", "prompt"].contains(&kind)
+            && said(kind)
     };
     let group = |v: &Value| match &v["hooks"] {
         Value::Null => true,
@@ -1091,6 +1212,12 @@ fn sound(names: &Map<String, Value>) -> bool {
                 _ => false,
             })
     })
+}
+
+/// The type of a hook, `command` when it names none.
+fn kind(hook: &Value) -> &str {
+    let named = hook["type"].as_str().filter(|kind| !kind.is_empty());
+    named.unwrap_or("command")
 }
 
 /// Whether `agy` can match a tool's name with this. It takes what the
@@ -1114,7 +1241,7 @@ impl HookFile {
                 let matcher = entry["matcher"].as_str().filter(|_| matched);
                 let one = std::slice::from_ref(entry);
                 for (index, v) in inner.map_or(one, Vec::as_slice).iter().enumerate() {
-                    let kind = v["type"].as_str().unwrap_or("command");
+                    let kind = kind(v);
                     let run = v["command"].as_str().or_else(|| v["prompt"].as_str());
                     let mut basis = Basis::Observed;
                     let note = if off.is_some() {
@@ -1203,7 +1330,11 @@ fn misread(v: &Value) -> Option<&'static str> {
         (v, "args" | "enabledTools" | "disabledTools") => {
             v.as_array().is_some_and(|list| list.iter().all(words))
         }
-        (v, "env" | "headers" | "oauth") => table(v),
+        (v, "env" | "headers") => table(v),
+        (v, "oauth") => v.as_object().is_some_and(|map| {
+            let told = |key: &str| ["clientid", "clientsecret"].contains(&&*key.to_lowercase());
+            map.iter().all(|(key, v)| words(v) || !told(key))
+        }),
         (v, "tools") => v.is_object(),
         (v, "disabled") => v.is_boolean(),
         (v, "timeoutSeconds") => v.is_i64() || v.is_u64(),
@@ -1222,7 +1353,7 @@ mod tests {
             let names = serde_json::json!({"a": {"SessionStart": [entry]}});
             sound(names.as_object().unwrap())
         };
-        assert!(good(serde_json::json!({"command": "x"})));
+        assert!(good(serde_json::json!({"type": "", "command": "x"})));
         assert!(good(
             serde_json::json!({"type": "command", "command": "x", "matcher": "*"})
         ));
@@ -1233,6 +1364,7 @@ mod tests {
             serde_json::json!({"command": "x", "timeout": "5"}),
             serde_json::json!({"command": "x", "timeout": 1.5}),
             serde_json::json!({"type": 1, "command": "x"}),
+            serde_json::json!({"type": "prompt", "command": "x"}),
         ] {
             assert!(!good(entry.clone()), "{entry}");
         }

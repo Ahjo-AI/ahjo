@@ -40,14 +40,23 @@ fn fields(lines: &[&str], globs: &[&str]) -> Option<BTreeMap<String, String>> {
         let (key, value) = parts.or_else(last)?;
         let value = Some(value.trim()).filter(|value| !value.starts_with('#'));
         let value = value.unwrap_or_default();
-        let mut below = vec![];
-        while let Some(line) = lines
+        let start = at;
+        while lines
             .get(at)
-            .filter(|line| deeper(line) || value.is_empty() && line.starts_with("- "))
+            .is_some_and(|line| deeper(line) || value.is_empty() && line.starts_with("- "))
         {
-            below.push(line.trim());
             at += 1;
         }
+        // Quoted text, a list or a table goes on to its end, wherever its
+        // lines start.
+        let said = std::iter::once(value).chain(lines[start..].iter().map(|line| line.trim()));
+        let mut opens = said.clone().take(at - start + 1);
+        let opens = opens.find(|line| !line.is_empty());
+        if let Some(end) = opens.and_then(end_of) {
+            let chars = said.flat_map(|line| line.chars().chain(['\n']));
+            at = at.max(start + closed(chars, end)?.breaks);
+        }
+        let mut below: Vec<&str> = lines[start..at].iter().map(|line| line.trim()).collect();
         below.retain(|line| !line.is_empty());
         if deeper(key) {
             return None;
@@ -119,10 +128,13 @@ fn read_value(key: &str, value: &str, below: &[&str], text: bool) -> Option<Stri
     let good = match rest.next() {
         None => !text || !below.iter().any(|x| x.starts_with("- ") || paired(x)),
         Some(quote @ ('"' | '\'')) => {
-            let rest = closed(&whole, quote).filter(|rest| over(rest))?;
-            return unquoted(&whole[1..whole.len() - rest.len() - 1], quote);
+            let end = closed(whole.chars(), quote)?.bytes;
+            let said = unquoted(&whole[1..end - 1], quote);
+            return said.filter(|_| over(&whole[end..]));
         }
-        Some('[' | '{') => !text && closed(&whole, ']').is_some_and(over),
+        Some('[' | '{') => {
+            !text && closed(whole.chars(), ']').is_some_and(|end| over(&whole[end.bytes..]))
+        }
         Some('|' | '>') => {
             let good = rest
                 .take_while(|c| *c != ' ')
@@ -173,35 +185,64 @@ fn unquoted(text: &str, quote: char) -> Option<String> {
     Some(out)
 }
 
-/// What follows the text or list that opens `text`, none when it does not
-/// end. `end` is its quote, or `]` for a list or table.
-fn closed(text: &str, end: char) -> Option<&str> {
-    let mut depth = 0;
-    let mut quote = None;
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let rest = &text[at + c.len_utf8()..];
-        match quote {
-            Some('"') if c == '\\' => drop(chars.next()),
-            Some('\'') if c == '\'' && rest.starts_with('\'') => drop(chars.next()),
-            Some(open) if c == open => {
-                if end == open {
-                    return Some(rest);
+/// What ends a value that opens like this line, when it may take several
+/// lines: its quote, or `]` for a list or table.
+fn end_of(line: &str) -> Option<char> {
+    match line.chars().next()? {
+        '[' | '{' => Some(']'),
+        quote @ ('"' | '\'') => Some(quote),
+        _ => None,
+    }
+}
+
+/// Where quoted text, a list or a table ends.
+struct End {
+    bytes: usize,
+    /// The line breaks before it.
+    breaks: usize,
+}
+
+/// Where what opens `text` ends, none when it does not; `end` as `end_of`
+/// says.
+fn closed(text: impl Iterator<Item = char>, end: char) -> Option<End> {
+    let mut chars = text.peekable();
+    let mut at = End {
+        bytes: 0,
+        breaks: 0,
+    };
+    let (mut depth, mut before, mut quote) = (0, ' ', None);
+    let (mut escaped, mut comment) = (false, false);
+    while let Some(c) = chars.next() {
+        at.bytes += c.len_utf8();
+        at.breaks += usize::from(c == '\n');
+        let last = std::mem::replace(&mut before, c);
+        if escaped || comment {
+            escaped = false;
+            comment = comment && c != '\n';
+            continue;
+        }
+        match (quote, c) {
+            (Some('"'), '\\') => escaped = true,
+            (Some('\''), '\'') if chars.peek() == Some(&'\'') => escaped = true,
+            (Some(open), _) if c == open => {
+                if c == end {
+                    return Some(at);
                 }
                 quote = None;
             }
-            Some(_) => {}
-            None if c == end && end != ']' || end == ']' && ['"', '\''].contains(&c) => {
+            (Some(_), _) => {}
+            (None, '#') if last.is_whitespace() => comment = true,
+            (None, '"' | '\'') if last.is_whitespace() || "[{,:".contains(last) => {
                 quote = Some(c);
             }
-            None if ['[', '{'].contains(&c) => depth += 1,
-            None if [']', '}'].contains(&c) => {
+            (None, '[' | '{') => depth += 1,
+            (None, ']' | '}') => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(rest);
+                    return Some(at);
                 }
             }
-            None => {}
+            (None, _) => {}
         }
     }
     None
@@ -337,6 +378,10 @@ mod tests {
             "allowed-tools:\n- Read",
             "argument-hint: [a, \"]\"]",
             "# a\ndescription:\ta",
+            "allowed-tools: [\n\"Read\", # ]\nit's\n]\nlicense: MIT",
+            "metadata: {\"a\": [\n1\n], \"b\": {\n}\n} # c",
+            "allowed-tools:\n  [\n\"a\"\n]",
+            "license: 'one\ntwo'",
         ] {
             assert!(read(good, &[]) && read(good, &["globs"]), "{good}");
         }
@@ -355,6 +400,8 @@ mod tests {
             "description:a",
             "name: a: b",
             "argument-hint: [a] [b]",
+            "allowed-tools: [\n\"a\"\n] x",
+            "allowed-tools: [\n\"a\"",
             "other: @a",
         ] {
             assert!(!read(bad, &[]) && !read(bad, &["globs"]), "{bad}");

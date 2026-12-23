@@ -253,6 +253,88 @@ async fn the_first_skill_of_a_name_is_used_and_one_of_a_plugin_that_is_off_is_no
     assert_eq!(times, 1, "{v:#}");
 }
 
+/// A plugin with a skill, a rule, a hook and a server.
+fn plugin(at: &Path, manifest: &str, skill_text: &str) {
+    put(&at.join("plugin.json"), manifest);
+    skill(&at.join("skills"), "same", skill_text);
+    put(
+        &at.join("rules/r.md"),
+        "---\ntrigger: always_on\n---\nRule.\n",
+    );
+    let hook = json!({"h": {"Stop": [{"command": "x"}]}});
+    put(&at.join("hooks.json"), &hook.to_string());
+    let server = json!({"mcpServers": {"m": {"command": "x", "oauth": {"scopes": ["a"]}}}});
+    put(&at.join("mcp_config.json"), &server.to_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_of_the_project_takes_the_place_of_the_users_of_its_name() {
+    let w = world();
+    let (mine, theirs) = (
+        w.gemini.join("config/plugins/mine"),
+        w.project.join(".agents/plugins/theirs"),
+    );
+    let deeper = w.dir.join(".agents/plugins/deeper");
+    for at in [&mine, &theirs, &deeper] {
+        plugin(at, r#"{"name": "one"}"#, "");
+    }
+    let v = shape(&w, &w.dir).await;
+    let loads = |v: &Value, list: &str, at: &Path| -> bool {
+        let mut all = v[list].as_array().unwrap().iter();
+        let of = |i: &&Value| {
+            let path = i["path"].as_str().or_else(|| i["file"].as_str()).unwrap();
+            Path::new(path).starts_with(at)
+        };
+        let one = all.find(of).unwrap();
+        one["load"] == "start" || one["on"] == true
+    };
+    let lists = ["skills", "instructions", "hooks", "servers"];
+    for list in lists {
+        assert!(loads(&v, list, &theirs), "{list} {v:#}");
+        assert!(!loads(&v, list, &mine), "{list} {v:#}");
+        assert!(!loads(&v, list, &deeper), "{list} {v:#}");
+    }
+    // Its server is started all the same.
+    let server = |v: &Value, at: &Path| {
+        let mut all = v["servers"].as_array().unwrap().iter();
+        let file = p(&at.join("mcp_config.json"));
+        all.find(|s| s["file"] == file).unwrap()["why"].to_string()
+    };
+    let said = server(&v, &mine);
+    assert!(
+        said.contains("starts it") && said.contains(&p(&theirs)),
+        "{said}"
+    );
+    assert!(!server(&v, &deeper).contains("starts it"));
+
+    // Of other names each counts, and a skill that is the same in two only once.
+    plugin(&mine, "{}", "");
+    plugin(
+        &deeper,
+        r#"{"name": "two", "skills": "./skills/"}"#,
+        "license: MIT\n",
+    );
+    let v = shape(&w, &w.dir).await;
+    for list in &lists[1..] {
+        assert!(loads(&v, list, &mine) && loads(&v, list, &deeper), "{list}");
+    }
+    let of = |at: &Path, load| (p(&at.join("skills/same/SKILL.md")), String::from(load));
+    let skills = stand(&v, "skills");
+    let skills: Vec<_> = skills
+        .iter()
+        .filter(|(at, _)| at.contains("/plugins/"))
+        .collect();
+    let both = [of(&theirs, "start"), of(&deeper, "start"), of(&mine, "off")];
+    assert_eq!(skills, both.iter().collect::<Vec<_>>());
+
+    // The user's manifest says for both folders of one name whether they are off.
+    let namesake = w.gemini.join("config/plugins/theirs");
+    plugin(&namesake, r#"{"name": "three", "disabled": true}"#, "");
+    let v = shape(&w, &w.dir).await;
+    let said = why(&v, "skills", &theirs.join("skills/same/SKILL.md"));
+    assert!(said.contains(&p(&namesake.join("plugin.json"))), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hook_switched_off_by_name_is_off_everywhere_and_a_bad_file_counts_for_nothing() {
     let w = world();
