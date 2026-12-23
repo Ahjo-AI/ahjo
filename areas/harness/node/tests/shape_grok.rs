@@ -1191,9 +1191,7 @@ async fn linked_skill_and_instruction_load() {
 }
 
 /// Trust in a submodule is looked up by the submodule itself, not the
-/// outer repository (M4). The cause is `main_root` in `mod.rs`, fixed
-/// on main separately; this test is ignored until that lands.
-#[ignore = "main_root returns the outer repository for a submodule; fixed on main (M4)"]
+/// outer repository.
 #[tokio::test(flavor = "multi_thread")]
 async fn submodule_trust_is_its_own() {
     let home = fresh_dir("ahjo-harness-grok-sub-home");
