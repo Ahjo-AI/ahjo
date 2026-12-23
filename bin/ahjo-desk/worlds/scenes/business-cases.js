@@ -4,7 +4,9 @@ WORLDS.scene = {
   scene: PAINTED + `
 float lamp(vec3 c){return smoothstep(.40,.75,lum(c))*smoothstep(.03,.18,max(c.r,c.g)-c.b);}
 vec3 scene(vec2 p){
-  vec2 u,w; rooms(p,.55,.52,.92,u,w); const float ST=.335;
+  vec2 u,w; rooms(p,.55,.47,.92,u,w); const float ST=.335;
+  // The man stands whole at the right edge, or in a narrow room not at all: never cut.
+  float as=res.x/res.y, man=step(.78,as); if(as<1.){float m=man*max(.975-as*.5-.5,0.); u.x+=m; w.x+=m;} man=max(man,step(w.x,.80));
   // Low cloud goes by among the towers, thicker the higher.
   vec3 c0=back(u), c=c0; float high=smoothstep(.58,.95,u.y)*smoothstep(.18,.26,u.x);
   c=over(c,vec3(.27,.32,.42),mist(vec2(u.x*1.2+4.,u.y*1.1),1.9,.045)*high*.42*(1.-.8*lamp(c0)));
@@ -20,8 +22,8 @@ vec3 scene(vec2 p){
   vec3 mc=vec3(.36,.43,.48); c=over(c,mc,bank(u,.38,.050,1.8,.040,3.)*.40+bank(u,.60,.10,1.4,.025,8.)*.18);
   // The bull and the man, and the bull's breath.
   // The ground under them darkens: their own shape, pressed flat below the hooves.
-  float sh=foreLod(w+vec2(0.,.022),4.).a*.55+foreLod(w+vec2(.01,.055),5.5).a*.45; c*=1.-.62*sh*smoothstep(.42,.32,w.y);
-  vec4 f=fore(w); c=over(c,f.rgb*(.98+.05*sin(t*.7854)),f.a);
+  float sh=foreLod(w+vec2(0.,.022),4.).a*.55+foreLod(w+vec2(.01,.055),5.5).a*.45; c*=1.-.62*man*sh*smoothstep(.42,.32,w.y);
+  vec4 f=fore(w); c=over(c,f.rgb*(.98+.05*sin(t*.7854)),f.a*man);
   vec2 n=w-vec2(.660,.305); float puff=.5+.5*sin(t*1.5708); float s=length(n*vec2(.7,1.3));
   c=over(c,vec3(.62,.68,.72),exp(-s*17.)*(.10+.34*puff)*(.35+.9*mist(n*3.+vec2(-t*.02,3.),2.4,.10)));
   c=over(c,mc*.9,bank(w,.17,.040,1.7,.045,5.)*.16);
