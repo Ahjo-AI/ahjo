@@ -17,7 +17,9 @@ use ahjo_app_kit::{
 };
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, sync::Arc};
-const LAYER: &str = "media-view";
+pub(crate) const LAYER: &str = "media-view";
+/// Stops what the player's page plays.
+const PAUSE: &str = "document.querySelectorAll('video,audio').forEach(m => m.pause())";
 #[derive(serde::Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Action {
@@ -89,13 +91,16 @@ impl Media {
             content,
         })
     }
-    fn pop(&self, host: &Host, w: &mut Window, cx: &mut App) {
+    /// In a window of its own; whether it opened.
+    fn pop(&self, host: &Host, w: &mut Window, cx: &mut App) -> bool {
         let media = self.clone();
-        if let Err(e) = own_window::open(self.name.clone(), w, cx, move |_, w, cx| {
+        let opened = own_window::open(self.name.clone(), w, cx, move |_, w, cx| {
             cx.new(|cx| Viewer::new(media, None, w, cx)).into()
-        }) {
+        });
+        if let Err(e) = &opened {
             host.toast(&format!("Could not open {}: {e}", self.name), cx);
         }
+        opened.is_ok()
     }
 }
 impl FilesPage {
@@ -132,8 +137,11 @@ impl FilesPage {
         let mut rows = vec![
             MenuRow::new("Pop out", move |w, cx| {
                 let _ = me.update(cx, |p, cx| {
-                    if let Some(media) = Media::from(p, cx) {
-                        media.pop(&p.host, w, cx);
+                    if let Some(media) = Media::from(p, cx)
+                        && media.pop(&p.host, w, cx)
+                    {
+                        // It plays in its own window now: not here too.
+                        p.web.run(PAUSE);
                     }
                 });
             }),
