@@ -193,6 +193,13 @@ fn mark_area(layer: &mut gpui::VisualTestContext) {
     drag(layer, (600., 450.), (750., 550.));
 }
 
+/// The veil named `veil` lies over the whole frozen window: "pin-dark"
+/// darkens it, "pin-light" is clear again.
+fn covers(layer: &mut gpui::VisualTestContext, veil: &'static str) -> bool {
+    let window = layer.debug_bounds("pin-layer");
+    window.is_some() && layer.debug_bounds(veil) == window
+}
+
 /// Drags on the frozen window from one place to another.
 fn drag(layer: &mut gpui::VisualTestContext, from: (f32, f32), to: (f32, f32)) {
     let at = |(x, y)| gpui::point(gpui::px(x), gpui::px(y));
@@ -201,7 +208,7 @@ fn drag(layer: &mut gpui::VisualTestContext, from: (f32, f32), to: (f32, f32)) {
     layer.simulate_mouse_move(at(to), left, none);
     layer.simulate_mouse_up(at(to), left, none);
     until(layer, "the report box beside the area", |cx| {
-        cx.debug_bounds("report-goes").is_some() && cx.debug_bounds("pin-dark").is_some()
+        cx.debug_bounds("report-goes").is_some() && covers(cx, "pin-dark")
     });
 }
 
@@ -740,7 +747,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         cx.debug_bounds("report-sends-note").is_some()
     });
     to_project(&mut plain);
-    assert!(plain.debug_bounds("pin-dark").is_some());
+    assert!(covers(&mut plain, "pin-dark"));
     assert!(file_report(cx, &mut plain, &shell, "Words alone").is_empty());
     gone(cx);
     assert!(sent_since(&before).is_empty());
@@ -831,11 +838,11 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let left = gpui::MouseButton::Left;
     frozen.simulate_mouse_down(at(300.), left, none);
     frozen.simulate_mouse_move(at(500.), left, none);
-    assert!(frozen.debug_bounds("pin-dark").is_some());
+    assert!(covers(&mut frozen, "pin-dark"));
     frozen.simulate_mouse_move(at(302.), left, none);
     frozen.simulate_mouse_up(at(302.), left, none);
     assert!(frozen.debug_bounds("pin-report").is_none());
-    assert!(frozen.debug_bounds("pin-light").is_some());
+    assert!(covers(&mut frozen, "pin-light"));
     let button = frozen.debug_bounds("send-note").unwrap().center();
     frozen.simulate_click(button, none);
     until(&mut frozen, "only the note", |cx| {
@@ -849,7 +856,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     until(&mut frozen, "the whole screen", |cx| {
         cx.debug_bounds("report-sends-whole").is_some()
     });
-    assert!(frozen.debug_bounds("pin-light").is_some());
+    assert!(covers(&mut frozen, "pin-light"));
     assert!(sent_since(&before).is_empty(), "nothing went meanwhile");
     frozen.simulate_input("All of it");
     let button = frozen.debug_bounds("report-sends-whole").unwrap().center();

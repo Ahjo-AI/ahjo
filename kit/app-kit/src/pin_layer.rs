@@ -1065,12 +1065,18 @@ impl Render for PinLayer {
             light(t.accent, 0., EDGE_LINE),
             light(t.accent.opacity(0.35), EDGE_GLOW, 0.),
         ]);
-        let veil = div().absolute().inset_0().bg(gpui::black());
+        let veil = div()
+            .debug_selector(move || if dark { "pin-dark" } else { "pin-light" }.into())
+            .absolute()
+            .inset_0()
+            .bg(gpui::black());
         // A whole screen he takes is gone from under him at once.
         let fades = Duration::from_millis(if flies { 1 } else { DIMS });
+        // Its size is the layer's, or what lies in it would cover nothing.
+        let over = || div().absolute().inset_0();
         let shade = match self.was_dark {
-            false => div().child(edge).into_any_element(),
-            true => div()
+            false => over().child(edge).into_any_element(),
+            true => over()
                 .child(veil.with_animation(
                     ("pin-veil", usize::from(dark)),
                     Animation::new(fades),
@@ -1083,7 +1089,6 @@ impl Render for PinLayer {
                 ))
                 .into_any_element(),
         };
-        let shade_name = if dark { "pin-dark" } else { "pin-light" };
         let hint = (self.marks.is_empty() && !self.carrying && self.press.is_none())
             .then(|| self.hint(&t, cx));
         let area = dragging.map(|b| lit(&t, &self.picture, screen, b, b));
@@ -1179,7 +1184,7 @@ impl Render for PinLayer {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
-            .child(div().debug_selector(move || shade_name.into()).child(shade))
+            .child(shade)
             .children(hint)
             .children(area)
             .children(pins)
