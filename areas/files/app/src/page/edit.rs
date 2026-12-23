@@ -233,7 +233,13 @@ impl FilesPage {
                             p.drafts.remove(&key);
                             p.drop_answered();
                         }
-                        if status == 412 || (status == 409 && mode == open::Write::Restore) {
+                        let o = p.opened.as_ref().unwrap();
+                        let conflict =
+                            status == 412 || (status == 409 && mode == open::Write::Restore);
+                        if conflict && !o.editing && !p.drafts.contains_key(&key) {
+                            // The edit was discarded meanwhile: theirs shows.
+                            p.read(node, path, true, cx);
+                        } else if conflict {
                             p.opened.as_mut().unwrap().asks = Some(Question::Conflict);
                             p.copy_ordinal = 1;
                             // Changed, or deleted: the question says which.
@@ -272,16 +278,27 @@ impl FilesPage {
                     let o = p.opened.as_mut().unwrap();
                     after = o.saving.unwrap_or(after);
                     o.wrote(&target, &sent);
-                    let (pretty, whole) = (o.pretty.clone(), o.whole());
+                    let (pretty, whole, editing) = (o.pretty.clone(), o.whole(), o.editing);
                     p.pretty_code.update(cx, |code, cx| {
                         code.reload(pretty.as_deref().unwrap_or(&sent), cx)
                     });
                     if !whole {
                         p.read(node.clone(), target.clone(), false, cx);
-                    } else if !p.drafts.contains_key(&new_key) && p.code.read(cx).text() != sent {
-                        // Opened again, and read, before this save landed.
-                        p.symbols = store::symbols::of(paths::base_name(&target), &sent);
-                        p.code.update(cx, |code, cx| code.reload(&sent, cx));
+                    } else if !p.drafts.contains_key(&new_key) {
+                        let shown = p.code.read(cx).text().to_owned();
+                        let differs = open::acknowledged(&shown, &sent);
+                        if let Some(d) = differs.filter(|_| editing) {
+                            // Being typed: a letter still composed is not
+                            // told of until it is whole.
+                            p.drafts.insert(new_key.clone(), d);
+                        } else if shown != sent {
+                            // Opened again, and read, before this save landed.
+                            p.symbols = store::symbols::of(paths::base_name(&target), &sent);
+                            p.code.update(cx, |code, cx| code.reload(&sent, cx));
+                            if p.infile.is_some() {
+                                p.refind(false, cx);
+                            }
+                        }
                     }
                 } else {
                     // Saved while another file is shown: its tab learns the

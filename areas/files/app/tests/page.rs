@@ -2933,8 +2933,11 @@ fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestApp
             page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| o.whole()))
         });
     };
+    let shell = cx.update(|w, _| w.root::<ahjo_app_shell::Shell>().flatten().unwrap());
+    let before = said_at(&shell, cx);
     lock(0o555);
     reopened(cx);
+    until(cx, "the save refused", |cx| said_at(&shell, cx) != before);
     settled(cx);
     lock(0o755);
     assert_eq!(text_of(cx, &page), "edited");
@@ -2950,6 +2953,34 @@ fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestApp
     settled(cx);
     until(cx, "the text saved", |cx| text_of(cx, &page) == "edited");
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"edited");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A letter being composed when a save lands stays, as an edit not saved
+/// (ahjo-yjuz).
+#[gpui::test]
+fn a_letter_composed_while_a_save_lands_stays(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let root = ahjo_testkit::fresh_dir("files-composed");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let code = page.read_with(cx, |p, _| p.code.clone());
+    page.update(cx, |p, cx| p.save(cx));
+    code.update_in(cx, |c, w, cx| {
+        c.replace_and_mark_text_in_range(None, "´", None, w, cx)
+    });
+    until(cx, "the save landed", |cx| {
+        page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving.is_none())
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"edited");
+    assert_eq!(text_of(cx, &page), "edited´");
+    code.update_in(cx, |c, w, cx| c.replace_text_in_range(None, "é", w, cx));
+    until(cx, "the letter unsaved", |cx| {
+        cx.debug_bounds("files-unsaved").is_some()
+    });
+    assert_eq!(text_of(cx, &page), "editedé");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
