@@ -160,6 +160,8 @@ pub struct RelaysPage {
     new_step: Option<(board::Kind, Option<String>)>,
     /// The user asked to run this relay while it could not: what it
     /// still lacks now reads as a problem rather than as a to-do.
+    /// The write under way wires a card just added: one Undo takes both.
+    wires_new: bool,
     run_tried: bool,
     /// The card or a run's step whose panel this very click on the page
     /// closed: a step it adds comes after that card, and the way back to a
@@ -332,6 +334,7 @@ impl RelaysPage {
             run_tried: false,
             card_left: None,
             leaving: None,
+            wires_new: false,
             history_pressed: false,
             layout_reading: false,
             is_reading_slow: false,
@@ -859,6 +862,15 @@ impl RelaysPage {
             self.refresh_if_edited(cx);
         }
     }
+    /// The relay has a step, gate, end or input `id`.
+    fn on_board(&self, id: &str) -> bool {
+        self.state.relay.as_ref().is_some_and(|m| {
+            m.steps.iter().any(|c| c.id == id)
+                || m.input_cards.iter().any(|c| c.id == id)
+                || m.gates.iter().any(|c| c.id == id)
+                || m.ends.iter().any(|c| c.id == id)
+        })
+    }
     fn edit_step(&mut self, id: &str, cx: &mut Context<Self>) {
         // The card being edited stays in view beside the editor, and is
         // the one marked in Flow when the editor closes.
@@ -1233,6 +1245,7 @@ impl RelaysPage {
         };
         let text = self.comment_draft.read(cx).text.clone();
         if text.trim().is_empty() && !delete {
+                let wires_new = std::mem::take(&mut page.wires_new);
             return;
         }
         let target = self
@@ -1254,6 +1267,9 @@ impl RelaysPage {
         // a new comment otherwise.
         let answering = match &self.reply_id {
             Some(reply) => comments.comment_of(reply),
+                        if wires_new {
+                            page.history.join_last();
+                        }
             None => comments
                 .on_card(target)
                 .last()

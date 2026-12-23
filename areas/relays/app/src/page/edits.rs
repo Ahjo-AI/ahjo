@@ -309,6 +309,11 @@ impl RelaysPage {
                 }
             }
         }
+        // Undo or Redo can take the card open in the editor off the board.
+        let open = self.editor.as_ref().map(|editor| editor.id.clone());
+        if mode != Mode::Edit && open.is_some_and(|id| !self.on_board(&id)) {
+            self.editor = None;
+        }
         // An edit's error is told once, beside the edit that caused it.
         self.state.error = error.filter(|_| !(mode == Mode::Edit && self.editor.is_some()));
         if refresh {

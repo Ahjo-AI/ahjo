@@ -110,6 +110,17 @@ impl History {
         }
     }
 
+    /// The last two edits were one act of the user's (a step and the wire
+    /// to it): they are undone together.
+    pub fn join_last(&mut self) {
+        if self.undos.len() < 2 {
+            return;
+        }
+        let later = self.undos.pop().expect("two edits");
+        let first = self.undos.last_mut().expect("two edits");
+        first.steps.splice(0..0, later.steps);
+    }
+
     /// What undoing wrote, reversed: the redo.
     pub fn undone(&mut self, e: Entry) {
         if !e.steps.is_empty() {

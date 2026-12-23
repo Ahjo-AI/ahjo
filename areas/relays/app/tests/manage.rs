@@ -309,6 +309,28 @@ fn designs_a_multi_gate_relay_and_shows_findings_on_the_canvas(cx: &mut TestAppC
                 .any(|c| c["from"].as_str().unwrap().starts_with(&input))
     });
     until(cx, "next step open", |cx| has(cx, "step-title"));
+    // The step and its wire were one click, so one Undo takes both, and
+    // Undo stays where it was when Redo becomes of use.
+    let cards = |cx: &mut VisualTestContext, steps: usize, wires: usize| {
+        until(cx, "the step and its wire together", |_| {
+            let m = read();
+            let count = |of: &str| m[of].as_array().map_or(0, Vec::len);
+            (count("step"), count("wire")) == (steps, wires)
+        });
+    };
+    click(cx, "step-save");
+    until(cx, "undo ready", |cx| {
+        !has(cx, "step-title") && has(cx, "undo") && has(cx, "redo-none")
+    });
+    let undo_at = cx.debug_bounds("undo").unwrap();
+    click(cx, "undo");
+    cards(cx, 0, 0);
+    until(cx, "redo ready", |cx| has(cx, "redo"));
+    let undo_now = (cx.debug_bounds("undo")).or_else(|| cx.debug_bounds("undo-none"));
+    assert_eq!(undo_now, Some(undo_at));
+    click(cx, "redo");
+    cards(cx, 1, 1);
+    until(cx, "undo ready again", |cx| has(cx, "undo"));
     // Once something follows the Input, its + is gone: no wire runs past it.
     until(cx, "+ gone once wired", |cx| !has(cx, &next));
     for (button, field, count) in [("new-step", "step", 2), ("menu-label-Add gate", "gate", 1)] {

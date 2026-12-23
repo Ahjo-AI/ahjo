@@ -293,20 +293,27 @@ impl RelaysPage {
             acts.push(HeadAct::AddInput);
         }
         acts.push(HeadAct::AddStep);
-        // Undo and Redo only when there is something to undo or redo.
-        if self.history.can_undo() {
-            acts.push(HeadAct::Undo);
-        }
-        if self.history.can_redo() {
-            acts.push(HeadAct::Redo);
+        // Undo and Redo only when there is something to undo or redo, and
+        // then both: one that came or went would move the other from under
+        // the pointer, and the next click would take back the last.
+        let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
+        if can_undo || can_redo {
+            acts.extend([HeadAct::Undo, HeadAct::Redo]);
         }
         acts.push(HeadAct::Activity { shown: flow_shown });
         let acts = acts
             .into_iter()
             .map(|act| {
                 let id = act.id();
+                let spent = match act {
+                    HeadAct::Undo => !can_undo,
+                    HeadAct::Redo => !can_redo,
+                    _ => false,
+                };
                 let shown = pane::act(t, id, act.label())
+                    .when(spent, |d| d.opacity(0.4))
                     .debug_selector(move || match act {
+                        HeadAct::Undo | HeadAct::Redo if spent => format!("{id}-none"),
                         HeadAct::Undo | HeadAct::Redo if busy => format!("{id}-busy"),
                         _ => id.into(),
                     })
@@ -446,13 +453,18 @@ impl RelaysPage {
                             // First, together, what the head had no room for.
                             let folded = |act: HeadAct| {
                                 let (page, left) = (for_folded.clone(), left.clone());
-                                MenuRow::new(act.label(), move |_, cx| {
+                                let row = MenuRow::new(act.label(), move |_, cx| {
                                     let _ = page.update(cx, |p, cx| {
                                         p.card_left.clone_from(&left);
                                         act.run(p, cx);
                                         p.card_left = None;
                                     });
-                                })
+                                });
+                                match act {
+                                    HeadAct::Undo if !can_undo => row.refused("Nothing to undo"),
+                                    HeadAct::Redo if !can_redo => row.refused("Nothing to redo"),
+                                    _ => row,
+                                }
                             };
                             let rows = fold.menu(folded, rows);
                             p.host.menu_on(rows, at, cx);

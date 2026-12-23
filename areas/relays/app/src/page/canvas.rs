@@ -2565,6 +2565,7 @@ impl RelaysPage {
             });
             if let (Some(from), Some(end)) = (from, end) {
                 self.canvas_wire(from, None, Some(format!("{end}:in")), cx);
+                self.wires_new = self.writing;
             }
             return;
         }
@@ -2581,6 +2582,7 @@ impl RelaysPage {
         if let (Some(from), Some(port)) = (from, step.inputs.first()) {
             let to = format!("{}:{}", step.id, port.id);
             self.canvas_wire(from, None, Some(to), cx);
+            self.wires_new = self.writing;
         }
     }
 
