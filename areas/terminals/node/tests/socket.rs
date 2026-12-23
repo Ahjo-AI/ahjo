@@ -451,8 +451,9 @@ async fn a_client_claims_the_seat_and_gives_it_back_when_it_goes() {
     }
 
     drop(claimer);
+    // The key: a session's folder may have the word in its name.
     until(&mut other, "the seat free", |f| {
-        f[0] == protocol::SESSIONS && !std::str::from_utf8(&f[1..]).unwrap().contains("seat")
+        f[0] == protocol::SESSIONS && !std::str::from_utf8(&f[1..]).unwrap().contains("\"seat\":")
     })
     .await;
     let ours = tmux.run(&["list-clients", "-F", "#{client_flags}"]);
