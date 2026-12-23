@@ -369,6 +369,8 @@ impl Code {
         let len = self.text.len();
         self.selected = sel.start.min(len)..sel.end.min(len);
         self.reversed = false;
+        // Where text was being composed is no longer there.
+        self.marked = None;
         self.history.seal();
         self.reveal();
         cx.emit(CodeEvent::Changed);

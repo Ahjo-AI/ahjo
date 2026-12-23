@@ -13,9 +13,9 @@ use std::rc::Rc;
 /// Under this width the two sides do not both fit: inline.
 const SIDE_BY_SIDE: f32 = 960.;
 /// A changed line's wash.
-const WASH: f32 = 0.12;
+pub(super) const WASH: f32 = 0.12;
 /// A line's height at text `text` pixels: the code's.
-fn line(text: f32) -> f32 {
+pub(super) fn line(text: f32) -> f32 {
     (text * 1.55).round()
 }
 
@@ -175,7 +175,12 @@ impl FilesPage {
     /// Shift and the wheel (or a sideways wheel) over the changes scroll
     /// their lines sideways, before the list takes the wheel as up and
     /// down.
-    fn sideways(&self, text: f32, most: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sideways(
+        &self,
+        text: f32,
+        most: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let me = cx.entity().downgrade();
         gpui::canvas(
             |_, _, _| (),
@@ -358,11 +363,11 @@ fn fold_row(
         .into_any_element()
 }
 
-fn number_width(digits: usize, text: f32) -> f32 {
+pub(super) fn number_width(digits: usize, text: f32) -> f32 {
     size::SMALL * text / size::TEXT * ADVANCE * (digits + 2) as f32
 }
 
-fn number(t: &Theme, n: Option<usize>, digits: usize, text: f32) -> Div {
+pub(super) fn number(t: &Theme, n: Option<usize>, digits: usize, text: f32) -> Div {
     let small = size::SMALL * text / size::TEXT;
     div()
         .flex_none()
@@ -379,7 +384,7 @@ fn number(t: &Theme, n: Option<usize>, digits: usize, text: f32) -> Div {
 type Paint = Option<(&'static syntax::Lang, syntax::Carry)>;
 
 /// A line's text, `left` pixels of it scrolled out of view to the left.
-fn text_cell(t: &Theme, text: &str, paint: Paint, left: f32) -> Div {
+pub(super) fn text_cell(t: &Theme, text: &str, paint: Paint, left: f32) -> Div {
     let text = text.replace('\t', "    ");
     let cell = div()
         .flex_1()
@@ -406,7 +411,7 @@ fn text_cell(t: &Theme, text: &str, paint: Paint, left: f32) -> Div {
     )
 }
 
-fn line_box(text: f32) -> Div {
+pub(super) fn line_box(text: f32) -> Div {
     div().h(px(line(text))).w_full().flex().items_center()
 }
 

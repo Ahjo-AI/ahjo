@@ -1,0 +1,525 @@
+//! An unsaved edit and a change on disk to the same file, put together line
+//! by line: what only one side changed is taken, and where both changed the
+//! same lines the user picks.
+use similar::{Algorithm, DiffOp, TextDiff, capture_diff_slices_deadline};
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+/// The longest a comparison looks for the smallest difference; past it the
+/// difference is still right, only larger.
+const PATIENCE: Duration = Duration::from_millis(200);
+/// A line still resembles the one it was with this share of it the same.
+const RESEMBLES: f32 = 0.5;
+/// Lines both sides changed are taken one by one only in blocks up to this.
+const ONE_BY_ONE: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Mine,
+    Theirs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// As it was, or changed the same way on both sides.
+    Kept,
+    /// Changed by the edit alone.
+    Mine,
+    /// Changed on disk alone.
+    Theirs,
+    /// Changed by both, differently: the user picks.
+    Both,
+}
+
+/// Lines that belong together: where they are in the text both began from,
+/// in the edit and in the file on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub kind: Kind,
+    was: Range<usize>,
+    mine: Range<usize>,
+    theirs: Range<usize>,
+    /// The side taken where both changed it.
+    pub pick: Option<Side>,
+}
+
+/// Each line with its ending, so that joined they are the text again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge {
+    was: Vec<String>,
+    mine: Vec<String>,
+    theirs: Vec<String>,
+    pub pieces: Vec<Piece>,
+}
+
+/// A line of the file as the view shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub sign: Sign,
+    /// Its number in the file put together; a line taken out has none.
+    pub number: Option<usize>,
+    pub text: String,
+    pub piece: usize,
+    /// The first line of a side to pick.
+    pub offers: Option<Side>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    /// Of the file put together, the edit's own lines among them.
+    Plain,
+    /// Put in on disk.
+    Came,
+    /// Taken out on disk.
+    Gone,
+    /// The side not picked.
+    Left,
+    /// The side it stands for has no lines here.
+    Nothing(Side),
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.split_inclusive('\n').map(str::to_owned).collect()
+}
+
+/// A line without its ending.
+fn words(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// Where `new` differs from `old`: the lines there, and those in their place.
+fn changes(old: &[String], new: &[String]) -> Vec<(Range<usize>, Range<usize>)> {
+    let until = Instant::now() + PATIENCE;
+    let mut out: Vec<(Range<usize>, Range<usize>)> = vec![];
+    for op in capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(until)) {
+        if matches!(op, DiffOp::Equal { .. }) {
+            continue;
+        }
+        let (o, n) = (op.old_range(), op.new_range());
+        match out.last_mut() {
+            Some(last) if last.0.end == o.start && last.1.end == n.start => {
+                last.0.end = o.end;
+                last.1.end = n.end;
+            }
+            _ => out.push((o, n)),
+        }
+    }
+    out
+}
+
+/// The lines a side has for `was`, given its changes there.
+fn side_of(
+    was: &Range<usize>,
+    changes: &[(Range<usize>, Range<usize>)],
+    kept: usize,
+) -> Range<usize> {
+    match (changes.first(), changes.last()) {
+        (Some(first), Some(last)) => {
+            first.1.start - (first.0.start - was.start)..last.1.end + (was.end - last.0.end)
+        }
+        // Nothing changed: as many lines, from where the side stands.
+        _ => kept..kept + was.len(),
+    }
+}
+
+fn resembles(line: &str, was: &str) -> bool {
+    let (line, was) = (words(line).trim(), words(was).trim());
+    line == was || TextDiff::from_chars(was, line).ratio() >= RESEMBLES
+}
+
+impl Merge {
+    pub fn of(was: &str, mine: &str, theirs: &str) -> Self {
+        let (was, mine, theirs) = (lines(was), lines(mine), lines(theirs));
+        let (ours, others) = (changes(&was, &mine), changes(&was, &theirs));
+        let mut out = Merge {
+            was,
+            mine,
+            theirs,
+            pieces: vec![],
+        };
+        let (mut i, mut j) = (0, 0);
+        // The next line of each text not yet in a piece.
+        let (mut at, mut m, mut t) = (0, 0, 0);
+        while i < ours.len() || j < others.len() {
+            let start = match (ours.get(i), others.get(j)) {
+                (Some(a), Some(b)) => a.0.start.min(b.0.start),
+                (Some(a), None) => a.0.start,
+                (_, Some(b)) => b.0.start,
+                (None, None) => break,
+            };
+            out.piece(at..start, m..m + (start - at), t..t + (start - at));
+            m += start - at;
+            t += start - at;
+            // Changes that overlap are one; so is one put in right at
+            // another's edge, whose order nobody can tell.
+            let (from_i, from_j) = (i, j);
+            let mut was = start..start;
+            let joins = |was: &Range<usize>, first: bool, c: &Range<usize>| {
+                c.start < was.end || c.start == was.end && (first || c.is_empty() || was.is_empty())
+            };
+            loop {
+                let first = i == from_i && j == from_j;
+                if let Some(c) = ours.get(i).filter(|c| joins(&was, first, &c.0)) {
+                    was.end = was.end.max(c.0.end);
+                    i += 1;
+                } else if let Some(c) = others.get(j).filter(|c| joins(&was, first, &c.0)) {
+                    was.end = was.end.max(c.0.end);
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let mine = side_of(&was, &ours[from_i..i], m);
+            let theirs = side_of(&was, &others[from_j..j], t);
+            (at, m, t) = (was.end, mine.end, theirs.end);
+            out.changed(was, mine, theirs);
+        }
+        let end = out.was.len();
+        let (mine, theirs) = (m..out.mine.len(), t..out.theirs.len());
+        out.piece(at..end, mine, theirs);
+        out
+    }
+
+    /// Lines changed somewhere: one by one where each is still plainly the
+    /// line it was, else as one.
+    fn changed(&mut self, was: Range<usize>, mine: Range<usize>, theirs: Range<usize>) {
+        let n = was.len();
+        let paired = n > 1
+            && n <= ONE_BY_ONE
+            && self.kind(&was, &mine, &theirs) == Kind::Both
+            && mine.len() == n
+            && theirs.len() == n
+            && (0..n).all(|k| {
+                let line = &self.was[was.start + k];
+                resembles(&self.mine[mine.start + k], line)
+                    && resembles(&self.theirs[theirs.start + k], line)
+            });
+        if !paired {
+            return self.piece(was, mine, theirs);
+        }
+        for k in 0..n {
+            let one = |r: &Range<usize>| r.start + k..r.start + k + 1;
+            self.piece(one(&was), one(&mine), one(&theirs));
+        }
+    }
+
+    fn kind(&self, was: &Range<usize>, mine: &Range<usize>, theirs: &Range<usize>) -> Kind {
+        let (was, mine, theirs) = (
+            &self.was[was.clone()],
+            &self.mine[mine.clone()],
+            &self.theirs[theirs.clone()],
+        );
+        if mine == theirs {
+            Kind::Kept
+        } else if theirs == was {
+            Kind::Mine
+        } else if mine == was {
+            Kind::Theirs
+        } else {
+            Kind::Both
+        }
+    }
+
+    fn piece(&mut self, was: Range<usize>, mine: Range<usize>, theirs: Range<usize>) {
+        if was.is_empty() && mine.is_empty() && theirs.is_empty() {
+            return;
+        }
+        self.pieces.push(Piece {
+            kind: self.kind(&was, &mine, &theirs),
+            was,
+            mine,
+            theirs,
+            pick: None,
+        });
+    }
+
+    /// The lines `piece` puts in the file, where that is settled.
+    fn taken(&self, piece: &Piece) -> Option<&[String]> {
+        let theirs = match piece.kind {
+            Kind::Kept | Kind::Mine => false,
+            Kind::Theirs => true,
+            Kind::Both => piece.pick? == Side::Theirs,
+        };
+        Some(if theirs {
+            &self.theirs[piece.theirs.clone()]
+        } else {
+            &self.mine[piece.mine.clone()]
+        })
+    }
+
+    /// The file with both changes, once each place both changed is picked.
+    pub fn text(&self) -> Option<String> {
+        let mut out = String::new();
+        for piece in &self.pieces {
+            out.extend(self.taken(piece)?.iter().map(String::as_str));
+        }
+        Some(out)
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.pieces
+            .iter()
+            .all(|p| p.kind != Kind::Both || p.pick.is_some())
+    }
+
+    /// The edit it was worked out from.
+    pub fn mine(&self) -> String {
+        self.mine.concat()
+    }
+
+    /// Whether it puts the same things together, whatever was picked.
+    pub fn same(&self, other: &Merge) -> bool {
+        self.was == other.was && self.mine == other.mine && self.theirs == other.theirs
+    }
+
+    /// Where byte `at` of the edit is in the file put together.
+    pub fn moved(&self, at: usize) -> usize {
+        let size = |lines: &[String]| lines.iter().map(String::len).sum::<usize>();
+        let (mut before, mut after) = (0, 0);
+        for piece in &self.pieces {
+            let mine = &self.mine[piece.mine.clone()];
+            let taken = self.taken(piece).unwrap_or(mine);
+            if at < before + size(mine) {
+                return after + if taken == mine { at - before } else { 0 };
+            }
+            before += size(mine);
+            after += size(taken);
+        }
+        after
+    }
+
+    /// In a line: what changed on disk, and whether the edit changed it too.
+    pub fn says(&self) -> String {
+        let (mut all, mut both) = (0, 0);
+        for p in &self.pieces {
+            let n = p.theirs.len().max(p.was.len());
+            match p.kind {
+                Kind::Theirs => all += n,
+                Kind::Both => {
+                    all += n;
+                    both += n;
+                }
+                _ => {}
+            }
+        }
+        let count = |n: usize| if n == 1 { "line" } else { "lines" };
+        match (all, both) {
+            (0, _) => "What changed on disk is in your edit already.".into(),
+            (n, 0) => format!("{n} other {} changed on disk.", count(n)),
+            (1, _) => "1 line changed on disk, and you changed it too.".into(),
+            (n, b) if n == b => format!("{n} lines changed on disk, and you changed them too."),
+            (n, 1) => format!("{n} lines changed on disk, one of them yours too."),
+            (n, b) => format!("{n} lines changed on disk, {b} of them yours too."),
+        }
+    }
+
+    /// The whole file as the view shows it.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut out = vec![];
+        let mut next = 1;
+        for (piece, p) in self.pieces.iter().enumerate() {
+            let mut put =
+                |sign: Sign, lines: &[String], from: Option<usize>, side: Option<Side>| {
+                    for (k, line) in lines.iter().enumerate() {
+                        out.push(Row {
+                            sign,
+                            number: from.map(|n| n + k),
+                            text: words(line).to_owned(),
+                            piece,
+                            offers: side.filter(|_| k == 0),
+                        });
+                    }
+                    if let Some(side) = side.filter(|_| lines.is_empty()) {
+                        out.push(Row {
+                            sign: Sign::Nothing(side),
+                            number: None,
+                            text: String::new(),
+                            piece,
+                            offers: Some(side),
+                        });
+                    }
+                };
+            let mine = &self.mine[p.mine.clone()];
+            let theirs = &self.theirs[p.theirs.clone()];
+            match p.kind {
+                Kind::Kept | Kind::Mine => put(Sign::Plain, mine, Some(next), None),
+                Kind::Theirs => {
+                    put(Sign::Gone, &self.was[p.was.clone()], None, None);
+                    put(Sign::Came, theirs, Some(next), None);
+                }
+                Kind::Both => {
+                    let left = |side| p.pick.is_some_and(|pick| pick != side);
+                    let shown = |side, sign| match left(side) {
+                        true => (Sign::Left, None),
+                        false => (sign, Some(next)),
+                    };
+                    let (sign, from) = shown(Side::Theirs, Sign::Came);
+                    put(sign, theirs, from, Some(Side::Theirs));
+                    let (sign, from) = shown(Side::Mine, Sign::Plain);
+                    put(sign, mine, from, Some(Side::Mine));
+                }
+            }
+            next += self.taken(p).unwrap_or(mine).len();
+        }
+        out
+    }
+
+    /// The first row of each place to look at: a change on disk that is not
+    /// in the edit already.
+    pub fn stops(&self, rows: &[Row]) -> Vec<usize> {
+        let mut last = None;
+        let mut out = vec![];
+        for (i, row) in rows.iter().enumerate() {
+            let kind = self.pieces[row.piece].kind;
+            if matches!(kind, Kind::Theirs | Kind::Both) && last != Some(row.piece) {
+                out.push(i);
+            }
+            last = Some(row.piece);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(m: &Merge) -> Vec<Kind> {
+        m.pieces.iter().map(|p| p.kind).collect()
+    }
+
+    fn picked(mut m: Merge, side: Side) -> String {
+        for p in &mut m.pieces {
+            p.pick = Some(side);
+        }
+        m.text().unwrap()
+    }
+
+    #[test]
+    fn changes_to_different_lines_are_both_kept() {
+        let m = Merge::of("a\nb\nc\nd\n", "a\nb\nmine\nd\n", "theirs\nb\nc\nd\nnew\n");
+        assert_eq!(m.text().as_deref(), Some("theirs\nb\nmine\nd\nnew\n"));
+        assert_eq!(m.says(), "2 other lines changed on disk.");
+        // Touching but not overlapping: still two changes.
+        let m = Merge::of("a\nb\nc\n", "a\nmine\nc\n", "theirs\nb\nc\n");
+        assert_eq!(m.text().as_deref(), Some("theirs\nmine\nc\n"));
+        assert_eq!(m.says(), "1 other line changed on disk.");
+        // Line endings and a last line without one stay as they are.
+        let m = Merge::of("a\r\nb\r\nc", "a\r\nb\r\nmine", "theirs\r\nb\r\nc");
+        assert_eq!(m.text().as_deref(), Some("theirs\r\nb\r\nmine"));
+    }
+
+    #[test]
+    fn the_same_line_is_picked() {
+        let was = "one = 3;\ntwo = 22;\nx\nlast\n";
+        let m = Merge::of(
+            was,
+            "one = 4;\ntwo = 22;\nx\nlast\n",
+            "one = 5;\ntwo = 23;\nx\nlast\n",
+        );
+        // Each line on its own: only the first is changed by both.
+        assert_eq!(kinds(&m), [Kind::Both, Kind::Theirs, Kind::Kept]);
+        assert_eq!(m.says(), "2 lines changed on disk, one of them yours too.");
+        assert_eq!(m.text(), None);
+        assert_eq!(
+            picked(m.clone(), Side::Mine),
+            "one = 4;\ntwo = 23;\nx\nlast\n"
+        );
+        assert_eq!(picked(m, Side::Theirs), "one = 5;\ntwo = 23;\nx\nlast\n");
+    }
+
+    #[test]
+    fn lines_that_are_not_the_ones_they_were_are_picked_as_one() {
+        let m = Merge::of("a\nb\nc\n", "n\na2\nb2\n", "a3\nb\nc\n");
+        assert_eq!(kinds(&m), [Kind::Both]);
+        assert_eq!(picked(m.clone(), Side::Theirs), "a3\nb\nc\n");
+        assert_eq!(picked(m, Side::Mine), "n\na2\nb2\n");
+    }
+
+    #[test]
+    fn two_put_in_at_one_place_are_picked() {
+        let m = Merge::of("a\nb\n", "a\nmine\nb\n", "a\ntheirs\nb\n");
+        assert_eq!(kinds(&m), [Kind::Kept, Kind::Both, Kind::Kept]);
+        let m = Merge::of("a\nb\n", "a\nb\nmine\n", "a\n");
+        assert_eq!(kinds(&m), [Kind::Kept, Kind::Both]);
+        let rows = m.rows();
+        assert_eq!(rows[1].sign, Sign::Nothing(Side::Theirs));
+        assert_eq!(rows[1].offers, Some(Side::Theirs));
+        assert_eq!(picked(m, Side::Theirs), "a\n");
+    }
+
+    #[test]
+    fn the_caret_stays_with_its_letter() {
+        let m = Merge::of("a\nb\nc\n", "a\nb\nmine\n", "new\na\nb\nc\n");
+        let (mine, both) = (m.mine(), m.text().unwrap());
+        for (at, _) in mine.char_indices() {
+            assert_eq!(both[m.moved(at)..], mine[at..]);
+        }
+        assert_eq!(m.moved(mine.len()), both.len());
+    }
+
+    /// Whatever the texts, one side alone comes out as it is, picking a
+    /// side everywhere drops nothing that side changed, and every piece's
+    /// lines are each text's, in order and once.
+    #[test]
+    fn nothing_is_lost_or_made_up_in_any_texts() {
+        let mut dice = 7u64;
+        let mut roll = |n: u64| {
+            dice = dice
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (dice >> 33) % n
+        };
+        let mut text = |from: &str| {
+            let mut lines: Vec<String> = from.lines().map(str::to_owned).collect();
+            for _ in 0..roll(4) {
+                let at = roll(lines.len() as u64 + 1) as usize;
+                match roll(3) {
+                    0 if at < lines.len() => drop(lines.remove(at)),
+                    1 if at < lines.len() => lines[at] = format!("line {}", roll(5)),
+                    _ => lines.insert(at, format!("line {}", roll(5))),
+                }
+            }
+            let end = if roll(3) == 0 { "" } else { "\n" };
+            if lines.is_empty() {
+                String::new()
+            } else {
+                lines.join("\n") + end
+            }
+        };
+        for _ in 0..20_000 {
+            let was = text("line 1\nline 2\nline 1\nline 3\nline 4\n");
+            let (mine, theirs) = (text(&was), text(&was));
+            let m = Merge::of(&was, &mine, &theirs);
+            let all = |f: fn(&Piece) -> &Range<usize>, n: usize| {
+                let at = m.pieces.iter().fold(0, |at, p| {
+                    assert_eq!(f(p).start, at, "{was:?} {mine:?} {theirs:?}");
+                    f(p).end
+                });
+                assert_eq!(at, n);
+            };
+            all(|p| &p.was, m.was.len());
+            all(|p| &p.mine, m.mine.len());
+            all(|p| &p.theirs, m.theirs.len());
+            assert_eq!(Merge::of(&was, &mine, &was).text().as_ref(), Some(&mine));
+            assert_eq!(
+                Merge::of(&was, &was, &theirs).text().as_ref(),
+                Some(&theirs)
+            );
+            assert_eq!(Merge::of(&was, &mine, &mine).text().as_ref(), Some(&mine));
+            // Only a last line lacks its ending, so no two run together.
+            for side in [Side::Mine, Side::Theirs] {
+                let mut m = m.clone();
+                for p in &mut m.pieces {
+                    p.pick = Some(side);
+                }
+                let taken: Vec<&String> =
+                    m.pieces.iter().flat_map(|p| m.taken(p).unwrap()).collect();
+                for line in taken.iter().rev().skip(1) {
+                    assert!(line.ends_with('\n'), "{was:?} {mine:?} {theirs:?}");
+                }
+            }
+        }
+    }
+}

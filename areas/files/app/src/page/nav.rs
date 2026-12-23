@@ -565,6 +565,7 @@ impl FilesPage {
             return self.name_field.focus_handle(cx);
         }
         match &self.opened {
+            Some(o) if o.seeing.is_some() && self.place.is_none() => self.theirs_focus.clone(),
             Some(o) if o.editing && self.place.is_none() && matches!(o.show, Show::Text { .. }) => {
                 self.code.focus_handle(cx)
             }

@@ -1,6 +1,7 @@
 //! Page state, file requests and user actions.
 mod edit;
 mod nav;
+mod theirs;
 use crate::{
     open::{self, Draft, OnDisk, Opened, Show},
     store::{self, Side, find::Find, paths, tree::Tree},
@@ -127,6 +128,10 @@ pub struct FilesPage {
     pub host: Host,
     pub focus: FocusHandle,
     pub media_focus: FocusHandle,
+    /// What changed on disk under an edit, shown in place of the editor.
+    pub theirs_focus: FocusHandle,
+    /// That view was just opened: it takes the keyboard from the editor.
+    pub(crate) theirs_focus_due: bool,
     pub tree: Tree,
     /// No node has answered since the app started, and none answers now:
     /// the tree says so instead of reading. Kept as each draw begins.
@@ -764,6 +769,8 @@ impl FilesPage {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             media_focus: cx.focus_handle(),
+            theirs_focus: cx.focus_handle(),
+            theirs_focus_due: false,
             host,
             tree: Tree::from_kept(&kept.tree),
             query,
@@ -1862,6 +1869,7 @@ impl FilesPage {
                         && matches!(o.show, Show::Text { .. })
                     {
                         if code_of(&b).as_deref() == Some(ahjo_files_contract::NOT_FOUND) {
+                            o.same_on_disk();
                             o.on_disk = OnDisk::Deleted;
                         }
                         cx.notify();
@@ -1913,29 +1921,48 @@ impl FilesPage {
                     });
                     return;
                 }
-                let (show, text, pretty) = open::show(&name, &b);
+                let (mut show, mut text, mut pretty) = open::show(&name, &b);
                 let version = open::version(&b);
                 let key = (node.clone(), path.clone());
+                if again {
+                    p.keep_composed(cx);
+                }
                 let o = p.opened.as_mut().unwrap();
                 if again && o.base == version && !matches!(o.show, Show::Failed(_) | Show::Gone) {
                     // As the edit began from, or so again.
-                    o.on_disk = OnDisk::Same;
+                    o.same_on_disk();
+                    o.asks.take_if(|q| *q == open::Question::Conflict);
                     cx.notify();
                     return;
                 }
                 let draft = p.drafts.get(&key).cloned();
-                if again && draft.is_some() {
+                let theirs = open::Theirs {
+                    text: (matches!(show, Show::Text { part: None, .. })
+                        && text.len() <= open::MAX_EDIT)
+                        .then(|| text.clone()),
+                    version: version.clone(),
+                };
+                if again && draft.is_some() && o.whole() {
                     // Theirs changed under an edit: Save will ask.
-                    o.on_disk = OnDisk::Changed;
-                    cx.notify();
+                    p.theirs_read(theirs, cx);
                     return;
+                }
+                // Opened with an edit to an earlier version: the edit
+                // shows, and what it began from is what it is held against.
+                let earlier = draft.as_ref().filter(|d| d.base != version);
+                if let Some(d) = earlier {
+                    (show, text, pretty) = open::show(&name, d.from.as_bytes());
                 }
                 let is_text = matches!(show, Show::Text { .. });
                 o.show = show;
                 o.saved = text.clone();
                 o.base = draft.as_ref().map_or(version, |d| d.base.clone());
                 o.pretty = pretty.clone();
-                o.on_disk = OnDisk::Same;
+                o.same_on_disk();
+                if earlier.is_some() {
+                    o.on_disk = OnDisk::Changed;
+                    o.theirs = Some(theirs);
+                }
                 let lang = syntax::lang(&name);
                 let line = p.pending_line.take();
                 let column = p.pending_column.take();

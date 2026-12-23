@@ -5441,3 +5441,241 @@ fn every_open_tab_is_reached_by_a_key_however_alike_their_names(cx: &mut TestApp
         shown(cx).as_deref() == Some(last.as_str())
     });
 }
+
+const NOTE: &str = "one\ntwo\nthree\n";
+
+/// The page with note.txt open and "my " typed before its first line.
+fn with_mine<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<()>,
+) -> (
+    gpui::Entity<ahjo_files_app::FilesPage>,
+    &'a mut VisualTestContext,
+) {
+    let (page, cx) = with_edits(cx, running, &[]);
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "read", |cx| text_of(cx, &page) == NOTE);
+    until(cx, "its Edit", |cx| cx.debug_bounds("files-edit").is_some());
+    click(cx, "files-edit");
+    cx.simulate_input("my ");
+    assert_eq!(text_of(cx, &page), format!("my {NOTE}"));
+    (page, cx)
+}
+fn shows(cx: &mut VisualTestContext, what: &'static str) {
+    until(cx, what, |cx| cx.debug_bounds(what).is_some());
+}
+fn on_disk(root: &std::path::Path) -> String {
+    std::fs::read_to_string(root.join("note.txt")).unwrap()
+}
+
+/// Different lines changed on disk and in the edit: Save both writes both,
+/// and undoing it never takes theirs out unasked (ahjo-q7a5.1).
+#[gpui::test]
+fn save_both_keeps_the_edit_and_what_changed_on_disk(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-both");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    std::fs::write(root.join("note.txt"), "one\ntwo\ntheirs\n").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "files-theirs");
+    shows(cx, "conflict-both");
+    assert_eq!(on_disk(&root), "one\ntwo\ntheirs\n");
+    // The view has the keyboard: letters reach neither text nor list, and
+    // Escape goes back to the text.
+    cx.simulate_keystrokes("x n f2 enter");
+    assert_eq!(text_of(cx, &page), format!("my {NOTE}"));
+    assert!(cx.debug_bounds("files-theirs").is_some());
+    cx.simulate_keystrokes("escape");
+    until(cx, "the text again", |cx| {
+        cx.debug_bounds("files-theirs").is_none()
+    });
+    cx.simulate_input("own ");
+    assert_eq!(text_of(cx, &page), format!("my own {NOTE}"));
+    // Back through the words in the head.
+    shows(cx, "files-changed-on-disk");
+    click(cx, "files-changed-on-disk");
+    shows(cx, "conflict-both");
+    click(cx, "conflict-both");
+    let both = "my own one\ntwo\ntheirs\n";
+    until(cx, "both saved", |_| on_disk(&root) == both);
+    until(cx, "nothing unsaved", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    assert_eq!(text_of(cx, &page), both);
+    // The caret is where it was: typing goes on after "own ".
+    cx.simulate_input("!");
+    assert_eq!(text_of(cx, &page), "my own !one\ntwo\ntheirs\n");
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    assert_eq!(text_of(cx, &page), format!("my own {NOTE}"));
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "files-theirs");
+    assert_eq!(on_disk(&root), both);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The same line changed on both sides: saved together once a side is
+/// picked, and the pick can change.
+#[gpui::test]
+fn a_line_both_changed_is_picked(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-pick");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    std::fs::write(root.join("note.txt"), "their one\ntwo\ntheirs\n").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "keep-theirs-0");
+    assert!(cx.debug_bounds("conflict-both").is_none());
+    // Nothing is picked yet, so there is nothing to save.
+    cx.simulate_keystrokes("ctrl-s");
+    assert!(cx.debug_bounds("files-theirs").is_some());
+    click(cx, "keep-theirs-0");
+    shows(cx, "conflict-both");
+    click(cx, "keep-mine-0");
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "saved", |_| on_disk(&root) == "my one\ntwo\ntheirs\n");
+    until(cx, "the text", |cx| {
+        text_of(cx, &page) == "my one\ntwo\ntheirs\n" && cx.debug_bounds("files-theirs").is_none()
+    });
+    // The file goes while the view stands: Ctrl+S finds out, and the
+    // keyboard is the text's again.
+    cx.simulate_input("x");
+    std::fs::write(root.join("note.txt"), "one\n").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "files-theirs");
+    assert!(cx.debug_bounds("conflict-both").is_none());
+    std::fs::remove_file(root.join("note.txt")).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-restore");
+    cx.simulate_input("y");
+    assert!(text_of(cx, &page).starts_with("my xyone"));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A change on disk while the question stands is shown before anything is
+/// written over it, by Save both and by Overwrite theirs.
+#[gpui::test]
+fn a_later_change_on_disk_is_never_overwritten_unseen(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-later");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    let theirs = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            let o = p.opened.as_ref().unwrap();
+            let seen = o.seeing.as_ref().and(o.theirs.as_ref());
+            seen.and_then(|t| t.text.clone())
+        })
+    };
+    std::fs::write(root.join("note.txt"), "one\ntwo\nsecond\n").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-overwrite");
+    std::fs::write(root.join("note.txt"), "one\ntwo\nthird\n").unwrap();
+    click(cx, "conflict-overwrite");
+    until(cx, "the third text shown", |cx| {
+        theirs(cx).as_deref() == Some("one\ntwo\nthird\n")
+    });
+    assert_eq!(on_disk(&root), "one\ntwo\nthird\n");
+    std::fs::write(root.join("note.txt"), "one\ntwo\nthird\nfourth\n").unwrap();
+    click(cx, "conflict-both");
+    until(cx, "the fourth line shown", |cx| {
+        theirs(cx).as_deref() == Some("one\ntwo\nthird\nfourth\n")
+    });
+    assert_eq!(on_disk(&root), "one\ntwo\nthird\nfourth\n");
+    // What Save both put together is kept as the edit.
+    assert_eq!(text_of(cx, &page), "my one\ntwo\nthird\n");
+    click(cx, "conflict-both");
+    until(cx, "all of it saved", |_| {
+        on_disk(&root) == "my one\ntwo\nthird\nfourth\n"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Typing goes on while a save is refused: the editor stays, and what
+/// changed waits behind "Changed on disk".
+#[gpui::test]
+fn a_refused_save_does_not_take_the_editor_from_typing(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-typing-on");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    std::fs::write(root.join("note.txt"), "one\ntwo\ntheirs\n").unwrap();
+    press(cx, "ctrl-s");
+    press(cx, "x");
+    shows(cx, "conflict-overwrite");
+    assert!(cx.debug_bounds("files-theirs").is_none());
+    cx.simulate_input("y");
+    assert_eq!(text_of(cx, &page), format!("my xy{NOTE}"));
+    click(cx, "files-changed-on-disk");
+    shows(cx, "conflict-both");
+    click(cx, "conflict-both");
+    until(cx, "saved", |_| on_disk(&root) == "my xyone\ntwo\ntheirs\n");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// An edit read again after its file changed still knows what it began
+/// from: what changed shows, and Save both works though nothing is being
+/// edited.
+#[gpui::test]
+fn an_edit_opened_again_after_a_change_still_saves_both(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-both-again");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    std::fs::write(root.join("note.txt"), "one\ntwo\ntheirs\n").unwrap();
+    let path = root.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| {
+        p.back_to_list(cx);
+        p.code.update(cx, |c, cx| c.set("", cx));
+        p.open(path, w, cx);
+    });
+    until(cx, "the edit", |cx| {
+        text_of(cx, &page) == format!("my {NOTE}")
+    });
+    assert!(!page.read_with(cx, |p, _| p.opened.as_ref().unwrap().editing));
+    shows(cx, "files-changed-on-disk");
+    click(cx, "files-changed-on-disk");
+    shows(cx, "conflict-both");
+    click(cx, "conflict-both");
+    until(cx, "both saved", |_| {
+        on_disk(&root) == "my one\ntwo\ntheirs\n"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A first letter still being composed is an edit: a change on disk does
+/// not replace it.
+#[gpui::test]
+fn a_change_on_disk_leaves_a_letter_being_composed(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let root = ahjo_testkit::fresh_dir("files-composing");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &[]);
+    cx.update(|window, _| window.activate_window());
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "read", |cx| text_of(cx, &page) == NOTE);
+    shows(cx, "files-edit");
+    watch_once(cx);
+    click(cx, "files-edit");
+    let code = page.read_with(cx, |p, _| p.code.clone());
+    code.update_in(cx, |c, w, cx| {
+        c.replace_and_mark_text_in_range(None, "´", None, w, cx)
+    });
+    std::fs::write(root.join("note.txt"), "theirs\n").unwrap();
+    modified(&root.join("note.txt"), 0);
+    until(cx, "told it changed", |cx| {
+        watch_once(cx);
+        cx.debug_bounds("files-changed-on-disk").is_some()
+    });
+    assert_eq!(text_of(cx, &page), format!("´{NOTE}"));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}

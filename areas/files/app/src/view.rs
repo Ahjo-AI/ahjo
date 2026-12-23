@@ -3,6 +3,7 @@
 mod diffs;
 mod reader;
 mod tabs;
+mod theirs;
 mod zoomed;
 
 use crate::open::{OnDisk, Question, Show};
@@ -1114,15 +1115,28 @@ impl FilesPage {
         }
         let text = matches!(o.show, Show::Text { .. });
         let dirty = self.drafts.contains_key(&o.key());
+        match o.on_disk {
+            OnDisk::Changed if o.editing || dirty => {
+                head = head.child(
+                    pane::act(t, "files-changed-on-disk", "Changed on disk")
+                        .debug_selector(|| "files-changed-on-disk".into())
+                        .text_color(t.error)
+                        .text_size(px(size::SMALL))
+                        .tooltip(kit::tip("Show what changed"))
+                        .on_click(cx.listener(|p, _, _, cx| p.see_theirs(cx))),
+                );
+            }
+            OnDisk::Deleted if o.editing || dirty => {
+                head = head.child(
+                    pane::meta(t, "Deleted on disk", Some(t.error))
+                        .debug_selector(|| "files-deleted-on-disk".into()),
+                );
+            }
+            _ => {}
+        }
         if o.editing {
-            let theirs = match o.on_disk {
-                OnDisk::Same => None,
-                OnDisk::Changed => Some(("Changed on disk", "files-changed-on-disk")),
-                OnDisk::Deleted => Some(("Deleted on disk", "files-deleted-on-disk")),
-            };
-            if let Some((words, id)) = theirs {
-                head = head
-                    .child(pane::meta(t, words, Some(t.error)).debug_selector(move || id.into()));
+            if o.on_disk != OnDisk::Same {
+                // Said above.
             } else if dirty || o.saving.is_some() {
                 head = head.child(
                     pane::meta(
@@ -1149,7 +1163,13 @@ impl FilesPage {
                     .debug_selector(|| "files-save".into())
                     .tooltip(kit::tip("Save (Ctrl+S)"))
                     .when(!dirty, |b| b.opacity(ahjo_app_kit::theme::fade::IDLE))
-                    .on_click(cx.listener(|p, _, _, cx| p.save(cx))),
+                    .on_click(cx.listener(|p, _, w, cx| {
+                        if p.sees_theirs() {
+                            p.save_both(w, cx)
+                        } else {
+                            p.save(cx)
+                        }
+                    })),
                 )
                 .child(
                     pane::act(t, "files-discard", if dirty { "Discard" } else { "Done" })
@@ -1311,24 +1331,47 @@ impl FilesPage {
             );
         }
         if asks == Some(Question::Conflict) {
+            let o = self.opened.as_ref()?;
+            let seeing = o.seeing.as_ref();
+            let ready = seeing.is_some_and(|s| s.merge.is_settled());
+            let words = seeing.map_or_else(
+                || "It changed on disk since you began. Your edit is kept.".into(),
+                |s| s.merge.says(),
+            );
             return Some(
-                line("It changed on disk since you began. Your edit is kept.".into())
+                line(words)
+                    .children(seeing.and_then(|s| self.theirs_steps(t, s, cx)))
+                    .when(ready, |l| {
+                        l.child(
+                            kit::button(t, "conflict-both", "Save both", Kind::Primary)
+                                .debug_selector(|| "conflict-both".into())
+                                .on_click(cx.listener(|p, _, w, cx| p.save_both(w, cx))),
+                        )
+                    })
                     .child(
-                        kit::button(t, "conflict-copy", "Save as a copy", Kind::Primary)
-                            .debug_selector(|| "conflict-copy".into())
-                            .on_click(cx.listener(|p, _, w, cx| {
-                                p.settle_conflict(crate::open::Write::Copy, w, cx)
-                            })),
+                        kit::button(
+                            t,
+                            "conflict-copy",
+                            "Save as a copy",
+                            if ready { Kind::Quiet } else { Kind::Primary },
+                        )
+                        .debug_selector(|| "conflict-copy".into())
+                        .on_click(cx.listener(|p, _, w, cx| {
+                            p.settle_conflict(crate::open::Write::Copy, w, cx)
+                        })),
                     )
-                    .child(
-                        pane::act(t, "conflict-overwrite", "Overwrite theirs")
-                            .debug_selector(|| "conflict-overwrite".into())
-                            .on_click(cx.listener(|p, _, w, cx| {
-                                p.settle_conflict(crate::open::Write::Overwrite, w, cx)
-                            })),
-                    )
+                    .when(o.theirs.is_some(), |l| {
+                        l.child(
+                            pane::act(t, "conflict-overwrite", "Overwrite theirs")
+                                .debug_selector(|| "conflict-overwrite".into())
+                                .on_click(cx.listener(|p, _, w, cx| {
+                                    p.settle_conflict(crate::open::Write::Overwrite, w, cx)
+                                })),
+                        )
+                    })
                     .child(
                         pane::act(t, "conflict-cancel", "Keep editing")
+                            .debug_selector(|| "conflict-cancel".into())
                             .on_click(cx.listener(|p, _, w, cx| p.cancel_conflict(w, cx))),
                     ),
             );
@@ -1396,6 +1439,9 @@ impl FilesPage {
             )
             .into_any_element();
         };
+        if let Some(seeing) = o.seeing.clone() {
+            return self.theirs_view(seeing, cx);
+        }
         if o.diff_open
             && let Some(sides) = o.sides.clone()
         {
@@ -1733,6 +1779,25 @@ impl Render for FilesPage {
                     page.focus_file(window, cx);
                 }
                 page.focus_file_due = false;
+            });
+        }
+        if self.theirs_focus.is_focused(window) && !self.sees_theirs() {
+            // The view went, answered or because the file did.
+            cx.defer_in(window, |page, window, cx| {
+                window.focus(&page.keyboard(cx), cx);
+            });
+        }
+        if self.theirs_focus_due {
+            cx.defer_in(window, |page, window, cx| {
+                // From the editor it stands in for, never from elsewhere.
+                if std::mem::take(&mut page.theirs_focus_due)
+                    && page.sees_theirs()
+                    && (page.code.read(cx).is_focused(window)
+                        || page.focus.is_focused(window)
+                        || window.focused(cx).is_none())
+                {
+                    window.focus(&page.theirs_focus, cx);
+                }
             });
         }
         if self.edit_due

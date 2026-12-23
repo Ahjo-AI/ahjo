@@ -1,4 +1,5 @@
 //! File viewer state and decoding rules.
+use crate::store::merge::{self, Merge};
 use crate::store::{format, kinds, zoom};
 use ahjo_app_kit::widgets::markdown::{self, Block};
 use ahjo_app_kit::widgets::syntax;
@@ -135,6 +136,17 @@ pub struct Opened {
     pub diff_at: usize,
     /// What became of the file on disk under an unsaved edit.
     pub on_disk: OnDisk,
+    /// The file as it was last read on disk, while that is not what the
+    /// unsaved edit began from.
+    pub theirs: Option<Theirs>,
+    /// Their changes and the edit put together, while the view shows them
+    /// in place of the editor.
+    pub seeing: Option<std::rc::Rc<Seeing>>,
+    /// The text a save was refused with: the view opens once theirs is
+    /// read, unless something was typed since.
+    pub see_due: Option<String>,
+    /// What Save both put theirs into, to go back to when it is undone.
+    pub joined: Option<Joined>,
     /// This open of a web page was dealt with outside the app (ADR 0006):
     /// run in the system's browser, or the user told why it could not.
     pub outside_done: bool,
@@ -233,6 +245,10 @@ impl Opened {
             diff_folds: Default::default(),
             diff_at: 0,
             on_disk: OnDisk::Same,
+            theirs: None,
+            seeing: None,
+            see_due: None,
+            joined: None,
             outside_done: false,
             cannot_show: None,
             open_id: {
@@ -250,12 +266,19 @@ impl Opened {
     /// it): the file as the device now has it.
     pub fn wrote(&mut self, target: &str, sent: &str) {
         self.saving = None;
-        self.on_disk = OnDisk::Same;
+        self.same_on_disk();
         if target != self.path {
             self.path = target.to_owned();
             self.name = super::store::paths::base_name(target).to_owned();
         }
-        self.saved = sent.to_owned();
+        self.begins_from(sent, version(sent.as_bytes()));
+    }
+
+    /// The edit begins from `text`, which is version `base` on the device:
+    /// what Discard goes back to and the next save is held against, with
+    /// its rendering.
+    pub fn begins_from(&mut self, text: &str, base: String) {
+        self.saved = text.to_owned();
         if matches!(
             self.show,
             Show::Text {
@@ -264,12 +287,42 @@ impl Opened {
             }
         ) {
             self.show = Show::Text {
-                markdown: Some(markdown::parse(sent)),
+                markdown: Some(markdown::parse(text)),
                 part: None,
             };
         }
-        self.pretty = pretty(&self.name, sent);
-        self.base = version(sent.as_bytes());
+        self.pretty = pretty(&self.name, text);
+        self.base = base;
+    }
+
+    /// The file is what the edit began from: nothing of theirs to see.
+    pub fn same_on_disk(&mut self) {
+        self.on_disk = OnDisk::Same;
+        self.theirs = None;
+        self.seeing = None;
+        self.see_due = None;
+    }
+
+    /// Follows undo and redo over a Save both; once it is undone and no
+    /// save is on its way, the edit begins again from what it began from
+    /// before, so saving it asks instead of taking their lines out.
+    /// Whether it did.
+    pub fn undone(&mut self, text: &str) -> bool {
+        let Some(j) = self.joined.as_mut() else {
+            return false;
+        };
+        if text == j.mine {
+            j.undone = true;
+        } else if text == j.both {
+            j.undone = false;
+        }
+        if !j.undone || self.saving.is_some() {
+            return false;
+        }
+        let j = self.joined.take().unwrap();
+        self.begins_from(&j.from, j.base);
+        self.on_disk = OnDisk::Changed;
+        true
     }
 
     /// Its text is read and shown whole.
@@ -291,6 +344,68 @@ impl Opened {
 pub struct Draft {
     pub text: String,
     pub base: String,
+    /// The text of `base`.
+    pub from: String,
+}
+
+/// The file on disk under an unsaved edit: its version, and its text where
+/// that can be shown beside the edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theirs {
+    pub text: Option<String>,
+    pub version: String,
+}
+
+/// An edit theirs was put into: its text before and after, and what it
+/// began from before.
+#[derive(Clone, Debug)]
+pub struct Joined {
+    pub mine: String,
+    pub both: String,
+    pub from: String,
+    pub base: String,
+    pub undone: bool,
+}
+
+/// An edit and a change on disk put together, as the view shows them.
+pub struct Seeing {
+    pub merge: Merge,
+    pub rows: Vec<merge::Row>,
+    /// The rows a change to look at starts on.
+    pub stops: Vec<usize>,
+    pub lang: Option<&'static syntax::Lang>,
+    /// What each row starts inside, to colour it as code.
+    pub carries: Vec<syntax::Carry>,
+}
+
+impl Seeing {
+    /// The file called `name`.
+    pub fn of(name: &str, merge: Merge) -> Self {
+        let rows = merge.rows();
+        let stops = merge.stops(&rows);
+        let size: usize = rows.iter().map(|r| r.text.len()).sum();
+        let lang = syntax::lang(name).filter(|_| size <= syntax::MAX_BYTES);
+        let (mut now, mut gone) = (syntax::Carry::default(), syntax::Carry::default());
+        let mut carries = vec![];
+        for row in rows.iter().filter(|_| lang.is_some()) {
+            let out = matches!(row.sign, merge::Sign::Gone | merge::Sign::Left);
+            if !out && row.sign == merge::Sign::Plain {
+                gone = now;
+            }
+            let at = if out { &mut gone } else { &mut now };
+            carries.push(*at);
+            if let Some(lang) = lang {
+                *at = syntax::spans(lang, &row.text, *at).1;
+            }
+        }
+        Seeing {
+            merge,
+            rows,
+            stops,
+            lang,
+            carries,
+        }
+    }
 }
 
 /// After `sent` was saved: the edit still to keep, if the text is now
@@ -299,6 +414,7 @@ pub fn acknowledged(now: &str, sent: &str) -> Option<Draft> {
     (now != sent).then(|| Draft {
         text: now.to_string(),
         base: version(sent.as_bytes()),
+        from: sent.to_string(),
     })
 }
 
