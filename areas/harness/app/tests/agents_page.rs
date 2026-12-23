@@ -190,5 +190,33 @@ fn agents_can_be_selected_and_edited_without_losing_their_details(cx: &mut TestA
     assert!(shown.usage.complete);
     assert_eq!(shown.usage.usage.len(), 1);
     assert_eq!(shown.usage.usage[0].relay_title, "Draft relay");
+
+    // From the keyboard alone, and past a change made elsewhere meanwhile:
+    // refused, then edited from the agent as it is now.
+    let on_disk = || std::fs::read_to_string(&running.agent_path).unwrap();
+    click(cx, "agents-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Lost");
+    let elsewhere = on_disk().replace("Custom Editor", "Theirs");
+    std::fs::write(&running.agent_path, elsewhere).unwrap();
+    cx.simulate_keystrokes("enter");
+    until(cx, "the refusal", |cx| {
+        cx.debug_bounds("agents-error").is_some()
+    });
+    click(cx, "agents-cancel");
+    click(cx, "agents-edit");
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" and ours");
+    cx.simulate_keystrokes("tab ctrl-a");
+    cx.simulate_input("gpt-7");
+    cx.simulate_keystrokes("tab ctrl-end");
+    cx.simulate_input(" More.");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "the second save", |_| {
+        let text = on_disk();
+        ["Theirs and ours", "gpt-7", "evidence. More."]
+            .iter()
+            .all(|w| text.contains(w))
+    });
     std::fs::remove_dir_all(settings).unwrap();
 }

@@ -103,13 +103,14 @@ impl Inputs {
     }
 }
 
-/// Enter in any of a form's `fields` saves it; Tab and Shift+Tab go to the
+/// Enter in any of a form's `fields` saves it, and Ctrl+Enter where Enter
+/// starts a new line; Tab and Shift+Tab go to the
 /// next and the one before, in the order given.
-fn form_keys(
+pub(crate) fn form_keys<P: 'static>(
     fields: &[&Entity<TextField>],
-    save: fn(&mut HarnessPage, &mut Context<HarnessPage>),
+    save: fn(&mut P, &mut Context<P>),
     window: &mut Window,
-    cx: &mut Context<HarnessPage>,
+    cx: &mut Context<P>,
 ) {
     let len = fields.len();
     for (n, field) in fields.iter().enumerate() {
@@ -117,7 +118,7 @@ fn form_keys(
         let before = fields[(n + len - 1) % len].clone();
         cx.subscribe_in(*field, window, move |page, _, event, window, cx| {
             let to = match event {
-                FieldEvent::Submit => return save(page, cx),
+                FieldEvent::Submit | FieldEvent::SubmitAlt => return save(page, cx),
                 FieldEvent::Tab => &next,
                 FieldEvent::TabBack => &before,
                 _ => return,

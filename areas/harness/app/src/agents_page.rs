@@ -2,10 +2,11 @@
 use std::collections::BTreeMap;
 
 use ahjo_app_kit::ask::Ask;
+use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::theme::{size, theme};
 use ahjo_app_kit::widgets::{
-    field::TextField,
+    field::{self, TextField},
     kit::{self, Kind},
     pane,
 };
@@ -83,7 +84,7 @@ impl Page for AgentsPage {
 }
 
 impl AgentsPage {
-    fn new(host: Host, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = Fields {
             name: cx.new(|cx| TextField::new(cx, "Name")),
             instructions: cx.new(|cx| TextField::new(cx, "Instructions").prose()),
@@ -96,6 +97,12 @@ impl AgentsPage {
             model: cx.new(|cx| TextField::new(cx, "Harness default")),
             effort: cx.new(|cx| TextField::new(cx, "low, medium, high, xhigh, max, or ultra")),
         };
+        crate::shape_view::form_keys(
+            &[&fields.name, &fields.model, &fields.instructions],
+            Self::save,
+            window,
+            cx,
+        );
         Self {
             host,
             lists: BTreeMap::new(),
@@ -139,6 +146,8 @@ impl AgentsPage {
     }
     fn select(&mut self, node: NodeId, id: String, cx: &mut Context<Self>) {
         if self.editing || self.saving {
+            self.host
+                .report(Status::failure("Save or cancel the open edit first"), cx);
             return;
         }
         self.generation = self.generation.wrapping_add(1);
@@ -167,7 +176,7 @@ impl AgentsPage {
         .detach();
         cx.notify();
     }
-    fn edit(&mut self, cx: &mut Context<Self>) {
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(detail) = &self.detail else {
             return;
         };
@@ -182,7 +191,22 @@ impl AgentsPage {
         }
         self.editing = true;
         self.error = None;
+        field::focus(&self.fields.name, window, cx);
         cx.notify();
+    }
+    /// Leaves the edit and reads the agent again: a save refused because the
+    /// agent changed meanwhile would be refused again over the old one.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        self.editing = false;
+        self.read_chosen(cx);
+    }
+    fn read_chosen(&mut self, cx: &mut Context<Self>) {
+        if let Some((node, id)) = self.selected.clone() {
+            self.select(node, id, cx);
+        }
     }
     fn picker(
         &self,
@@ -309,7 +333,7 @@ impl AgentsPage {
                     }
                     Err(error) => {
                         page.error = Some(format!(
-                            "Could not save: {}. Your edits are still here.",
+                            "Could not save: {}. Your edits are still here; Cancel reads the agent again.",
                             error.message
                         ))
                     }
@@ -363,17 +387,23 @@ impl Render for AgentsPage {
                 .tooltip(kit::tip("Refresh saved agents"))
                 .on_click(cx.listener(|p, _, _, cx| {
                     p.read_all(cx);
-                    if let Some((node, id)) = p.selected.clone() {
-                        p.select(node, id, cx);
+                    if !p.editing {
+                        p.read_chosen(cx);
                     }
                 })),
         );
         let list = pane::list(&t, "agents-list", head, rows);
         let mut body = div().flex().flex_col().gap(px(size::HEAD_GAP));
         if let Some(error) = &self.error {
-            body = body.child(div().text_color(t.error).child(
-                ahjo_app_kit::widgets::select::label("agents-error", error.clone()),
-            ));
+            body = body.child(
+                div()
+                    .debug_selector(|| "agents-error".into())
+                    .text_color(t.error)
+                    .child(ahjo_app_kit::widgets::select::label(
+                        "agents-error",
+                        error.clone(),
+                    )),
+            );
         }
         let mut head = pane::head(&t);
         if let Some(detail) = &self.detail {
@@ -391,15 +421,11 @@ impl Render for AgentsPage {
                         .on_click(cx.listener(|p, _, _, cx| p.save(cx))),
                     )
                     .child(
-                        kit::button(&t, "agents-cancel", "Cancel", Kind::Quiet).on_click(
-                            cx.listener(|p, _, _, cx| {
-                                if !p.saving {
-                                    p.editing = false;
-                                    p.error = None;
-                                    cx.notify();
-                                }
-                            }),
-                        ),
+                        kit::button(&t, "agents-cancel", "Cancel", Kind::Quiet)
+                            .debug_selector(|| "agents-cancel".into())
+                            .on_click(cx.listener(|p, _, _, cx| {
+                                p.cancel(cx);
+                            })),
                     );
                 body = body
                     .child(pane::line(
@@ -432,7 +458,7 @@ impl Render for AgentsPage {
                 head = head.child(
                     kit::button(&t, "agents-edit", "Edit", Kind::Quiet)
                         .debug_selector(|| "agents-edit".into())
-                        .on_click(cx.listener(|p, _, _, cx| p.edit(cx))),
+                        .on_click(cx.listener(|p, _, window, cx| p.edit(window, cx))),
                 );
                 body = body
                     .child(pane::line(
@@ -517,6 +543,9 @@ impl Render for AgentsPage {
             body = body.child(pane::section(&t, "Track record"));
             let mut entries: Vec<_> = detail.agent.track_record.iter().collect();
             entries.sort_by(|a, b| b.at.cmp(&a.at));
+            if entries.is_empty() {
+                body = body.child(div().child("Nothing recorded yet."));
+            }
             for (i, entry) in entries.into_iter().enumerate() {
                 let selector = format!("agents-record-{i}");
                 let timestamp_selector = format!("agents-record-at-{}", entry.at);
