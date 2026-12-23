@@ -705,6 +705,14 @@ impl FilesPage {
             }
         })
         .detach();
+        // Come back to from another window, it looks at once, not at the
+        // watch's next turn.
+        cx.observe_window_activation(window, |page, window, cx| {
+            if window.is_window_active() && page.seen_now(cx) {
+                page.check(cx);
+            }
+        })
+        .detach();
         host.guard_close(
             &cx.entity(),
             |page: &FilesPage, _| {

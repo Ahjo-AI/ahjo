@@ -1200,6 +1200,35 @@ fn changes_on_disk_show_without_asking_and_never_replace_an_edit(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Back from another window, what changed meanwhile shows at once: the
+/// test's clock, which the watch's turns wait for, never moves.
+#[gpui::test]
+fn coming_back_to_the_window_shows_what_changed_at_once(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-window-back");
+    std::fs::write(root.join("note.txt"), "first").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-note.txt");
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let reads = |cx: &mut VisualTestContext, words: &str| {
+        page.read_with(cx, |p, cx| p.code.read(cx).text() == words)
+    };
+    click(cx, "file-row-note.txt");
+    until(cx, "read", |cx| reads(cx, "first"));
+    cx.deactivate_window();
+    std::fs::write(root.join("note.txt"), "second").unwrap();
+    modified(&root.join("note.txt"), 0);
+    cx.update(|window, _| window.activate_window());
+    until(cx, "the new text", |cx| reads(cx, "second"));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A file deleted under an unsaved edit takes nothing with it: the text
 /// stays in view, also after another tab, and Save offers to put it back.
 #[gpui::test]
