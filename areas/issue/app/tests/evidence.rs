@@ -389,6 +389,10 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         cx.debug_bounds("panel-close").is_some()
     });
 
+    // The number of the last issue a step has accounted for, counted before
+    // the first step here.
+    let mut last = filed_count(&running.store);
+
     // Picked in the Keys panel, the report waits until the window has been
     // shown without that panel, so its picture does not show it.
     cx.simulate_keystrokes("ctrl-shift-k");
@@ -406,9 +410,6 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let mut frozen = layer(cx);
     pin(&mut frozen);
     to_project(&mut frozen);
-    // The number of the last issue a step has accounted for, counted from
-    // just before the first one here files its own.
-    let mut last = filed_count(&running.store);
     file_report(cx, &mut frozen, &shell, "This panel will not close");
     gone(cx);
 
