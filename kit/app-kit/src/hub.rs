@@ -95,6 +95,8 @@ pub enum HubEvent {
     /// What page `page` lent (its section of the side panel, or its
     /// content in the panel) opened, closed or gave way.
     Lent(&'static str),
+    /// A page's key asks the panel to hide.
+    HidePanel,
     /// The link to `node` changed state; `None` when the app no longer
     /// follows that node. Every page hears it.
     Link {

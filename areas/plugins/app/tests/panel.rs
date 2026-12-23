@@ -121,7 +121,6 @@ fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut Tes
 
     // With the keyboard in it, Ctrl+Shift+U hides the panel; an agent's
     // plugin open brings one back.
-    click(cx, "panel-tab-plugins/plugin-beta");
     cx.simulate_keystrokes("ctrl-shift-u");
     until(cx, "the panel put away", |cx| {
         cx.debug_bounds("panel-right").is_none()

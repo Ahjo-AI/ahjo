@@ -290,13 +290,21 @@ impl Shell {
         }
     }
 
-    /// The panel's Close: it hides with its tabs kept.
-    /// Content there for one act (Send, a relay's card) is closed first; one
-    /// that refuses keeps the panel shown.
+    /// The keyboard goes to panel content `content`: where it says, or to
+    /// the panel, whose keys then work over it.
+    pub(crate) fn focus_panel(&self, content: &Panel, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = content.focus(cx).unwrap_or(self.panel_focus.clone());
+        window.focus(&focus, cx);
+    }
+
+    /// The panel hides with its tabs kept, by its Close or a key. Content
+    /// there for one act (Send, a relay's card) is closed first, also
+    /// behind another tab; one that refuses shows, and the panel stays.
     pub(crate) fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
-        let passing: Vec<String> = (hub.panel_on(page).filter(|p| p.passing))
+        let parts = hub.panel.parts().iter();
+        let passing: Vec<String> = (parts.flat_map(|p| p.tabs_on(page)).filter(|p| p.passing))
             .map(|p| p.name.clone())
             .collect();
         if passing
@@ -465,6 +473,7 @@ impl Shell {
             HubEvent::Show(id) => {
                 self.show_id(id, window, cx);
             }
+            HubEvent::HidePanel => self.put_panel_away(window, cx),
             HubEvent::Lent(id) => {
                 if let Some(i) = self.index_of(id) {
                     self.sync_channels(i, cx);
@@ -484,8 +493,8 @@ impl Shell {
                     && was != self.panel_was
                     && self.panel_focus.contains_focused(window, cx)
                 {
-                    match now.and_then(|p| p.focus(cx)) {
-                        Some(focus) => window.focus(&focus, cx),
+                    match now {
+                        Some(content) => self.focus_panel(&content, window, cx),
                         None => self.refocus(window, cx),
                     }
                 }

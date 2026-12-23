@@ -665,9 +665,10 @@ impl Host {
         self.update(cx, |h, cx| h.set_panel_wide(&name, wide, cx));
     }
 
-    /// Hides the panel, its tabs kept.
+    /// Hides the panel, its tabs kept, as its Close does: a relay's card
+    /// with unsaved work keeps it shown.
     pub fn put_panel_away(&self, cx: &mut App) {
-        self.update(cx, |h, cx| h.set_panel_open(false, cx));
+        self.update(cx, |_, cx| cx.emit(crate::hub::HubEvent::HidePanel));
     }
 
     /// Whether a web view should reserve its panel shortcut.

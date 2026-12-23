@@ -84,8 +84,12 @@ impl ahjo_app_kit::panel::PanelView for Panel {
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.back(window, cx);
     }
-    fn focus(&self, _: &gpui::App) -> Option<gpui::FocusHandle> {
-        Some(self.reader_focus.clone())
+    fn focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        Some(if self.reading() {
+            self.reader_focus.clone()
+        } else {
+            self.field.focus_handle(cx)
+        })
     }
 }
 

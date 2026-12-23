@@ -57,8 +57,7 @@ impl Page for PluginsPage {
             Chord::new(
                 format!("Open {}", panel::heading(name)),
                 move |window, cx| {
-                    let _ =
-                        panel.update(cx, |panel, cx| panel.open(Some(open.clone()), window, cx));
+                    let _ = panel.update(cx, |panel, cx| panel.open(Some(open.clone()), true, cx));
                 },
             )
             .opens(
@@ -70,12 +69,12 @@ impl Page for PluginsPage {
         chords
     }
 
-    fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn answer(&mut self, ask: Ask, _: &'static str, _: &mut Window, cx: &mut Context<Self>) {
         if let Ask::Reveal { what, id, .. } = ask
             && what == REVEAL
         {
             self.panel
-                .update(cx, |panel, cx| panel.open(Some(id), window, cx));
+                .update(cx, |panel, cx| panel.open(Some(id), false, cx));
         }
     }
 

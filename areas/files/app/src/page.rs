@@ -425,8 +425,22 @@ impl Page for FilesPage {
         )
         .note("Beside the open files: the folder tree, what changed by session, or nothing."),
     ];
-    fn chords(&self, _: &App) -> Vec<Chord> {
+    fn chords(&self, cx: &App) -> Vec<Chord> {
         let me = self.me.clone();
+        let mut panel = Chord::new("Files panel", {
+            let me = me.clone();
+            move |window, cx| {
+                let _ = me.update(cx, |page, cx| page.toggle_panel(false, window, cx));
+            }
+        })
+        .ctrl_shift("i")
+        .id("files.panel")
+        .group(ahjo_app_kit::keymap::group::PANELS)
+        .everywhere();
+        // Beside itself Files does not stand, so the plus leaves it out.
+        if self.host.shown_page(cx) != Some(<Self as Page>::ID) {
+            panel = panel.opens(format!("{}/{PANEL}", <Self as Page>::ID), "Files");
+        }
         let page_key = |act: fn(&mut FilesPage, &mut Window, &mut Context<FilesPage>)| {
             let me = self.me.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -445,14 +459,7 @@ impl Page for FilesPage {
             .id("files.open")
             .everywhere(),
             // I for the inventory, as games keep it.
-            Chord::new("Files panel", move |window, cx| {
-                let _ = me.update(cx, |page, cx| page.toggle_panel(false, window, cx));
-            })
-            .ctrl_shift("i")
-            .id("files.panel")
-            .opens(format!("{}/{PANEL}", <Self as Page>::ID), "Files")
-            .group(ahjo_app_kit::keymap::group::PANELS)
-            .everywhere(),
+            panel,
             // The editor's keys, as VS Code has them: while the page
             // shows they are its own, over the app's on the same keys
             // (`files_key` takes them).
@@ -2250,8 +2257,8 @@ impl FilesPage {
                 self.find_anywhere(window, cx)
             }
             "f2" => self.start_rename(window, cx),
-            // In the panel, Esc puts it away (its drafts are
-            // asked about first), with a find under the file shown too.
+            // In the panel, Esc hides it with its drafts kept, with a find
+            // under the file shown too.
             "escape" if self.is_panel && (self.find.is_none() || self.opened.is_some()) => {
                 self.escape_panel(cx);
             }

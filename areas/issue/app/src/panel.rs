@@ -54,7 +54,11 @@ impl ahjo_app_kit::panel::PanelView for Panel {
         });
     }
     fn focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
-        Some(self.work.read(cx).panel_focus.clone())
+        let work = self.work.read(cx);
+        Some(match work.panel_item {
+            Some(_) => work.panel_focus.clone(),
+            None => work.panel_search.focus_handle(cx),
+        })
     }
 }
 

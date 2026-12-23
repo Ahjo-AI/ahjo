@@ -165,6 +165,8 @@ impl Page for Alpha {
 struct Note {
     name: &'static str,
     focus: gpui::FocusHandle,
+    /// It names no place for the keyboard, as an issue does not.
+    no_keys: bool,
     unsaved: bool,
     asked: usize,
     /// Clicks on the page beside it that it heard.
@@ -176,6 +178,7 @@ impl Note {
         Self {
             name,
             focus: cx.focus_handle(),
+            no_keys: false,
             unsaved: false,
             asked: 0,
             outside: 0,
@@ -213,7 +216,7 @@ impl ahjo_app_kit::panel::PanelView for Note {
         self.outside += 1;
     }
     fn focus(&self, _: &gpui::App) -> Option<gpui::FocusHandle> {
-        Some(self.focus.clone())
+        (!self.no_keys).then(|| self.focus.clone())
     }
 }
 
@@ -1190,6 +1193,91 @@ fn the_panel_keeps_a_tab_for_each_content_and_never_keeps_the_keys(cx: &mut Test
         cx.debug_bounds("panel-right").is_none(),
         "nothing to bring back"
     );
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// What the panel must hold to beyond one tab at a time: its keys work over
+/// content that names no place for the keyboard; a page change brings back
+/// no panel the user hid; Close others keeps the tab it was asked on; and
+/// content there for one act is asked before the panel hides, also from
+/// behind another tab.
+#[gpui::test]
+fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-tabs-hold");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let hub = s.hub().read(cx);
+            hub.panel.open && hub.panel_on(s.shown_page().unwrap()).next().is_some()
+        })
+    };
+    let notes: Vec<_> = ["one", "two", "three"]
+        .map(|name| cx.new(|cx| Note::new(name, cx)))
+        .into();
+    let [one, two, three] = &notes[..] else {
+        unreachable!()
+    };
+
+    // Two that name no place for the keyboard: Ctrl+W closes each in turn.
+    for note in [one, two] {
+        note.update(cx, |n, _| n.no_keys = true);
+        let name = note.read_with(cx, |n, _| n.name);
+        cx.update(|_, cx| host.show_panel(Panel::new(name, note.clone()), cx));
+    }
+    cx.run_until_parked();
+    click(cx, "panel-tab-toy-a/two");
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("one").is_some() && cx.debug_bounds("two").is_none());
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(!is_open(cx), "the last tab closed");
+
+    // Hidden with a tab in it, the panel opens for a card of Alpha's alone:
+    // on Beta it stays hidden, and on Alpha the card shows again.
+    cx.update(|_, cx| {
+        host.show_panel(Panel::new("one", one.clone()), cx);
+        host.put_panel_away(cx);
+    });
+    cx.run_until_parked();
+    assert!(!is_open(cx));
+    let card = Panel::new("two", two.clone()).on_its_page().passing();
+    cx.update(|_, cx| host.show_panel(card, cx));
+    cx.run_until_parked();
+    assert!(is_open(cx) && cx.debug_bounds("two").is_some());
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.show_id("toy-b", window, cx)));
+    cx.run_until_parked();
+    assert!(!is_open(cx), "the page change brought back a hidden panel");
+    cx.update(|window, cx| shell.update(cx, |s, cx| s.show_id("toy-a", window, cx)));
+    cx.run_until_parked();
+    assert!(is_open(cx) && cx.debug_bounds("two").is_some());
+
+    // Close others on the tab behind it leaves that tab showing.
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/one");
+    click(cx, "menu-label-Close others");
+    cx.run_until_parked();
+    assert!(is_open(cx) && cx.debug_bounds("one").is_some());
+    assert!(cx.debug_bounds("panel-tab-toy-a/two").is_none());
+
+    // A card with unsaved work behind another tab: hiding shows it instead.
+    three.update(cx, |n, _| n.unsaved = true);
+    let card = Panel::new("three", three.clone()).on_its_page().passing();
+    cx.update(|_, cx| host.show_panel(card, cx));
+    cx.run_until_parked();
+    click(cx, "panel-tab-toy-a/one");
+    cx.update(|_, cx| host.put_panel_away(cx));
+    cx.run_until_parked();
+    assert!(is_open(cx) && cx.debug_bounds("three").is_some());
+    assert_eq!(three.read_with(cx, |n, _| n.asked), 1);
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

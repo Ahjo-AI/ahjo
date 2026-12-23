@@ -203,6 +203,7 @@ impl RelaysPage {
         }
         if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft first.".into());
+            self.is_card_chosen = true;
         } else {
             self.editor = None;
             self.run.inspect = None;

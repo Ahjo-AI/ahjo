@@ -25,6 +25,10 @@ owns the one place for things opened beside a page. Surfaces that pages owned
 themselves had each grown their own look, keys, layout and dismissal, and
 duplicated features such as Files beside the Files page.
 
+Tabs came first (ahjo-blmw.1). Parts, named panels and coming back after a
+restart are built by the other Beads under ahjo-blmw; until each is closed,
+the panel has one part and no name.
+
 ## Considered options
 
 - **One content at a time, with Back** (ADR 0001). It could not keep an issue

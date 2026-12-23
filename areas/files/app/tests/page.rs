@@ -3231,6 +3231,45 @@ fn the_panels_question_waits_for_an_answer(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A panel that was away long enough for Files to stop looking at the disk
+/// looks again when it shows by a way that is not Files' own key.
+#[gpui::test]
+fn the_panels_file_follows_the_disk_after_it_was_out_of_sight(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-out-of-sight");
+    std::fs::write(root.join("one.txt"), "before").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), None, w, cx)
+    });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    slid(cx);
+    let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-one.txt");
+    click(cx, "file-row-one.txt");
+    until(cx, "the file read", |cx| text_of(cx, &panel) == "before");
+    let open = |cx: &mut VisualTestContext, open: bool| {
+        shell.update(cx, |s, cx| {
+            s.hub().update(cx, |h, cx| h.set_panel_open(open, cx));
+        });
+        slid(cx);
+    };
+    open(cx, false);
+    // Past the look that finds nobody watching.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    std::fs::write(root.join("one.txt"), "changed meanwhile").unwrap();
+    open(cx, true);
+    until(cx, "the change on disk", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        text_of(cx, &panel) == "changed meanwhile"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A tab that closes with its save shows the next one, and leaves the
 /// keyboard in the second group's text when the user went there meanwhile
 /// (ahjo-3cd1).

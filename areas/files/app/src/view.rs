@@ -1773,6 +1773,11 @@ impl ahjo_app_kit::panel::PanelView for FilesPage {
 
 impl Render for FilesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Its tab came forward again, by whatever way: what changed on disk
+        // meanwhile is looked for.
+        if self.is_panel {
+            self.watch(window, cx);
+        }
         self.release_pictures(window);
         self.no_node = self.tree.node.is_empty() && self.host.offline(cx);
         if self.newest_due {

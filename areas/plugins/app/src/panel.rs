@@ -62,6 +62,13 @@ impl Said {
     }
 }
 
+/// A plugin asked for: by name, or the last shown or the first; and
+/// whether the user asked, whose keyboard goes with it.
+struct Wanted {
+    name: Option<String>,
+    with_keys: bool,
+}
+
 /// Every plugin's page, each drawn in a [`Tab`] of its own.
 pub struct Panel {
     host: Host,
@@ -71,9 +78,10 @@ pub struct Panel {
     opened: HashMap<String, (Reach, Entity<Tab>)>,
     /// The plugin shown last, by name.
     last: Option<String>,
-    /// A plugin to show once the plugins are read: `Some(None)` is the
-    /// last shown or the first.
-    pending: Option<Option<String>>,
+    /// A plugin to show once the plugins are read.
+    pending: Option<Wanted>,
+    /// The plugin whose tab takes the keyboard when it is next drawn.
+    takes_keys: Option<String>,
     /// Each plugin's web view, kept while the app runs so switching back
     /// finds its page as it was.
     surfaces: HashMap<String, WebSurface>,
@@ -136,6 +144,7 @@ impl Panel {
             opened: HashMap::new(),
             last: None,
             pending: None,
+            takes_keys: None,
             surfaces: HashMap::new(),
             icons: HashMap::new(),
             told: None,
@@ -216,8 +225,8 @@ impl Panel {
             let result = task.await;
             let _ = this.update(cx, |panel, cx| {
                 panel.plugins = Some(result.map(|l| l.plugins).map_err(|e| e.message));
-                if let Some(name) = panel.pending.take() {
-                    panel.show(name, cx);
+                if let Some(wanted) = panel.pending.take() {
+                    panel.show(wanted, cx);
                 }
                 cx.notify();
             });
@@ -239,17 +248,17 @@ impl Panel {
             self.host.put_panel_away(cx);
             return;
         }
-        self.open(None, window, cx);
+        self.open(None, true, cx);
     }
 
     /// Shows plugin `name` (or the last shown, or the first) in the panel,
-    /// reading the plugins afresh first.
-    pub fn open(&mut self, name: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
-        self.pending = Some(name);
+    /// reading the plugins afresh first. The keyboard goes there `with_keys`.
+    pub fn open(&mut self, name: Option<String>, with_keys: bool, cx: &mut Context<Self>) {
+        self.pending = Some(Wanted { name, with_keys });
         self.read_plugins(cx);
     }
 
-    fn show(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+    fn show(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
         let plugins = match &self.plugins {
             Some(Ok(plugins)) => plugins,
             Some(Err(why)) => {
@@ -261,7 +270,7 @@ impl Panel {
         };
         // A name asked for is found as plugin open finds it, and one not
         // there is said; else the one shown last, or the first by name.
-        let plugin = match name {
+        let plugin = match wanted.name {
             Some(name) => match ahjo_plugins_contract::find(plugins, &name) {
                 Ok(found) => Some(found.clone()),
                 Err(e) => {
@@ -286,20 +295,27 @@ impl Panel {
             return;
         };
         self.tell_all(cx);
-        self.show_tab(&plugin.name, cx);
-        self.reach(plugin, cx);
+        if wanted.with_keys {
+            self.takes_keys = Some(plugin.name.clone());
+        }
+        // One whose program answered shows as it was left.
+        let answers = |(reach, _): &(Reach, _)| *reach == Reach::Answers;
+        if self.opened.get(&plugin.name).is_some_and(answers) {
+            self.show_tab(&plugin.name, Reach::Answers, cx);
+        } else {
+            self.show_tab(&plugin.name, Reach::Checking, cx);
+            self.reach(plugin, cx);
+        }
     }
 
     /// Plugin `name`'s tab comes forward, opened when it has none.
-    fn show_tab(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn show_tab(&mut self, name: &str, reach: Reach, cx: &mut Context<Self>) {
         let me = cx.entity();
         let tab = match self.opened.get(name) {
             Some((_, tab)) => tab.clone(),
             None => cx.new(|cx| Tab::new(&me, name, cx)),
         };
-        self.opened
-            .insert(name.to_owned(), (Reach::Checking, tab.clone()));
-        self.last = Some(name.to_owned());
+        self.opened.insert(name.to_owned(), (reach, tab.clone()));
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(&content(name), tab), cx);
         cx.notify();
@@ -351,7 +367,12 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some((plugin, reach)) = self.plugin(name) else {
-            return pane::empty(t, "Reading the plugins…", None).into_any_element();
+            let why = match &self.plugins {
+                Some(Err(why)) => format!("The plugins did not read: {why}"),
+                Some(Ok(_)) => format!("{name} is no longer in the node's config.toml."),
+                None => "Reading the plugins…".into(),
+            };
+            return pane::empty(t, why, None).into_any_element();
         };
         let plugin = plugin.clone();
         match reach {
@@ -367,7 +388,7 @@ impl Panel {
                 Some(
                     kit::button(t, "plugin-retry", "Try again", kit::Kind::Plain)
                         .on_click(cx.listener(move |panel, _, _, cx| {
-                            panel.show_tab(&plugin.name, cx);
+                            panel.show_tab(&plugin.name, Reach::Checking, cx);
                             panel.reach(plugin.clone(), cx);
                         }))
                         .into_any_element(),
@@ -501,16 +522,34 @@ impl PanelView for Tab {
             .into_any_element()
     }
 
+    /// Closed, its page ends; opened again, it starts afresh.
+    fn may_close(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.panel.update(cx, |panel, _| {
+            panel.opened.remove(&self.name);
+            panel.checks.remove(&self.name);
+            panel.surfaces.remove(&self.name);
+        });
+        true
+    }
+
     fn focus(&self, _: &App) -> Option<FocusHandle> {
         Some(self.focus.clone())
     }
 }
 
 impl Render for Tab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let (name, focus) = (self.name.clone(), self.focus.clone());
-        let body = (self.panel).update(cx, |panel, cx| panel.body(&name, &focus, &t, cx));
+        let (body, takes_keys) = self.panel.update(cx, |panel, cx| {
+            // The one drawn is the one the key brings back.
+            panel.last = Some(name.clone());
+            let takes_keys = panel.takes_keys.take_if(|n| *n == name).is_some();
+            (panel.body(&name, &focus, &t, cx), takes_keys)
+        });
+        if takes_keys {
+            window.focus(&focus, cx);
+        }
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -596,7 +635,7 @@ mod tests {
                 name: "alpha".into(),
                 page: "http://127.0.0.1:1/".into(),
             }]));
-            panel.show_tab("alpha", cx);
+            panel.show_tab("alpha", Reach::Checking, cx);
         });
         let mut say = |message: &str| {
             let Some(Said::Icon(icon)) = Said::of(message) else {

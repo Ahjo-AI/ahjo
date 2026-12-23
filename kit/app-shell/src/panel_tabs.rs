@@ -96,9 +96,12 @@ impl Shell {
     /// last drawn.
     fn tabs_out_of_sight(&self, n: usize) -> usize {
         let row = self.panel_scroll.bounds();
+        // Where each tab lies before the row is scrolled.
+        let scrolled = self.panel_scroll.offset().x;
         (0..n)
             .filter_map(|i| self.panel_scroll.bounds_for_item(i))
-            .filter(|tab| tab.left() < row.left() - px(1.) || tab.right() > row.right() + px(1.))
+            .map(|tab| (tab.left() + scrolled, tab.right() + scrolled))
+            .filter(|(left, right)| *left < row.left() - px(1.) || *right > row.right() + px(1.))
             .count()
     }
 
@@ -151,9 +154,8 @@ impl Shell {
     /// Shows the tab of content `name`, the keyboard in it.
     fn show_panel_tab(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.hub.update(cx, |h, cx| h.select_panel(name, cx));
-        let focus = self.hub.read(cx).panel.get(name).and_then(|p| p.focus(cx));
-        if let Some(focus) = focus {
-            window.focus(&focus, cx);
+        if let Some(content) = self.hub.read(cx).panel.get(name).cloned() {
+            self.focus_panel(&content, window, cx);
         }
     }
 
@@ -185,23 +187,25 @@ impl Shell {
             .map(|p| p.name)
             .filter(|n| *n != rest)
             .collect();
-        let mut rows = vec![
-            MenuRow::new("Close", {
-                let me = me.clone();
-                move |window, cx| {
-                    let _ = me.update(cx, |s, cx| s.close_panel_tab(&one, window, cx));
-                }
-            })
-            .hint("Ctrl+W"),
-        ];
+        let mut rows = vec![MenuRow::new("Close", {
+            let me = me.clone();
+            move |window, cx| {
+                let _ = me.update(cx, |s, cx| s.close_panel_tab(&one, window, cx));
+            }
+        })];
+        let page = self.shown_page().unwrap_or_default();
+        if self.hub.read(cx).panel.shows(name, page) {
+            rows[0] = rows[0].clone().chord("Ctrl+W");
+        }
         if !others.is_empty() {
             rows.push(MenuRow::new("Close others", move |window, cx| {
                 let _ = me.update(cx, |s, cx| {
+                    // Shown first: a panel opened for Send alone would hide
+                    // with it.
+                    s.show_panel_tab(&rest, window, cx);
                     // One that asks first is shown asking, and those after
                     // it stay.
-                    if others.iter().all(|n| s.close_panel_tab(n, window, cx)) {
-                        s.show_panel_tab(&rest, window, cx);
-                    }
+                    let _ = others.iter().all(|n| s.close_panel_tab(n, window, cx));
                 });
             }));
         }
@@ -232,7 +236,7 @@ impl Shell {
             .filter_map(|chord| {
                 let (name, label) = chord.opens.clone()?;
                 let me = cx.weak_entity();
-                let keys = chord.keys.first().map(|k| k.to_string());
+                let id = chord.id.clone();
                 let row = MenuRow::new(label, move |window, cx| {
                     let is_open = me.update(cx, |s, cx| {
                         let is_open = s.hub.read(cx).panel.get(&name).is_some();
@@ -245,8 +249,8 @@ impl Shell {
                         (chord.run)(window, cx);
                     }
                 });
-                Some(match keys {
-                    Some(keys) => row.hint(keys),
+                Some(match id {
+                    Some(id) => row.runs_on(id),
                     None => row,
                 })
             })

@@ -519,8 +519,13 @@ impl<T: Named> Parts<T> {
 
     /// The content showing in each part while page `page` shows, also in a
     /// hidden panel, which may still be sliding out.
+    /// A panel opened for one content alone shows nothing beside a page
+    /// that content does not stand on: it was hidden there.
     pub fn shown_on(&self, page: &str) -> impl Iterator<Item = &T> {
-        self.parts.iter().filter_map(move |p| p.shown_on(page))
+        let alone = self.opened_for.as_deref().and_then(|name| self.get(name));
+        let is_hidden_here = alone.is_some_and(|c| !c.stands_on(page));
+        let parts = self.parts.iter().filter(move |_| !is_hidden_here);
+        parts.filter_map(move |p| p.shown_on(page))
     }
 
     /// Content `name`, showing or not.
