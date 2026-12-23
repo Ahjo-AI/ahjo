@@ -63,11 +63,25 @@ pub struct Screen {
     pub names_windows: bool,
 }
 
+/// Whether this app's own windows are in a picture of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnWindow {
+    /// One is, or a part of one.
+    Shown,
+    /// The system does not say: what holds for one shown holds here, but
+    /// that it shows.
+    MayShow,
+    Hidden,
+}
+
 impl Screen {
-    /// Whether any of this app's own windows may be seen in the picture:
+    /// Whether any of this app's own windows is seen in the picture:
     /// just before it was taken or just after, one stood on the monitor
     /// with no one solid window in front that covers all of it there.
-    pub fn shows_own_window(&self) -> bool {
+    pub fn own_window(&self) -> OwnWindow {
+        if !self.names_windows {
+            return OwnWindow::MayShow;
+        }
         let monitor = Bounds::new(Default::default(), self.bounds.size);
         let shows = |windows: &[Shown]| {
             windows.iter().enumerate().any(|(i, own)| {
@@ -78,7 +92,10 @@ impl Screen {
                         .any(|w| w.is_solid && seen.intersect(&w.bounds) == seen)
             })
         };
-        !self.names_windows || shows(&self.windows_before) || shows(&self.windows)
+        match shows(&self.windows_before) || shows(&self.windows) {
+            true => OwnWindow::Shown,
+            false => OwnWindow::Hidden,
+        }
     }
 }
 
@@ -131,7 +148,8 @@ mod tests {
                 windows_before,
                 names_windows: true,
             }
-            .shows_own_window()
+            .own_window()
+                == OwnWindow::Shown
         };
         let shows = |windows: Vec<Shown>| shows_across(windows.clone(), windows);
         // Maximized, a window reaches past the monitor's edges.

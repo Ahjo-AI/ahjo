@@ -83,10 +83,8 @@ mod x11 {
             .map_err(|e| failed(&e))?
             .reply()
             .map_err(|e| failed(&e))?;
-        let monitors = conn
-            .randr_get_monitors(root.root, true)
-            .map_err(|e| failed(&e))?
-            .reply();
+        let monitors =
+            (conn.randr_get_monitors(root.root, true).ok()).and_then(|asked| asked.reply().ok());
         // A server without RandR 1.5 has one monitor: its screen.
         let (x, y, width, height) = (monitors.iter())
             .flat_map(|m| &m.monitors)

@@ -2,14 +2,14 @@
 //! monitor under the pointer. Each caller has a connection of its own, since
 //! gpui keeps its own to itself.
 
-use ahjo_app_kit::keymap::Combo;
+use ahjo_app_kit::keymap::{Combo, Mods};
 use ahjo_app_shell::global_key::{Holder, Said};
 use std::sync::Arc;
 use x11rb::connection::Connection;
 use x11rb::errors::{ReplyError, ReplyOrIdError};
 use x11rb::protocol::xproto::{
-    Allow, AtomEnum, ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, GrabMode,
-    KeyButMask, Keycode, ModMask, Window, WindowClass,
+    Allow, AtomEnum, ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, Grab, GrabMode,
+    KeyButMask, KeyPressEvent, Keycode, ModMask, Window, WindowClass,
 };
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
@@ -52,7 +52,8 @@ pub fn holder() -> Result<Holder, &'static str> {
     let mailbox = mailbox(&conn, root).map_err(|e| refused(&e))?;
     let (say, said) = async_channel::unbounded();
     let (ask, asked) = async_channel::unbounded::<Option<Combo>>();
-    let grabs = Grabs {
+    let failed = say.clone();
+    let mut grabs = Grabs {
         conn: conn.clone(),
         root,
         key: None,
@@ -63,22 +64,34 @@ pub fn holder() -> Result<Holder, &'static str> {
     std::thread::Builder::new()
         .name("global-key".into())
         .spawn(move || {
-            if let Err(e) = grabs.listen(&asked, &say) {
+            let ended = grabs.listen(&asked, &say);
+            // A key nobody answers for would leave the user without a
+            // keyboard at its next press.
+            if let Err(e) = grabs.give_back() {
+                log::error!("the X server took the global key back itself: {e}");
+            }
+            if let Err(e) = ended {
                 log::error!("the global key is no longer listened for: {e}");
+                if let Some(key) = grabs.key {
+                    let _ = say.send_blocking(Said::Refused(key));
+                }
             }
         })
         .map_err(|e| refused(&e))?;
     Ok(Holder {
         hold: Box::new(move |key| {
-            let _ = ask.try_send(key);
+            let is_heard = ask.try_send(key.clone()).is_ok();
             // Any event wakes the thread, which waits for the server only.
             let wake = ClientMessageEvent::new(32, mailbox, AtomEnum::NOTICE, [0u32; 5]);
             let sent = conn
                 .send_event(false, mailbox, EventMask::NO_EVENT, wake)
                 .map(drop)
                 .and_then(|()| conn.flush());
-            if let Err(e) = sent {
+            if let Err(e) = &sent {
                 log::error!("the global key was not changed: {e}");
+            }
+            if let Some(key) = key.filter(|_| !is_heard || sent.is_err()) {
+                let _ = failed.try_send(Said::Refused(key));
             }
         }),
         said,
@@ -120,7 +133,7 @@ struct Grabs {
 
 impl Grabs {
     fn listen(
-        mut self,
+        &mut self,
         asked: &async_channel::Receiver<Option<Combo>>,
         say: &async_channel::Sender<Said>,
     ) -> Result<(), ReplyError> {
@@ -135,8 +148,8 @@ impl Grabs {
                 }
                 // Another layout has the key elsewhere.
                 Event::MappingNotify(_) => self.hold(self.key.clone())?,
-                Event::KeyPress(e) => self.pressed(e.detail, e.time)?,
-                Event::KeyRelease(e) => {
+                Event::KeyPress(e) => self.pressed(&e)?,
+                Event::KeyRelease(e) if self.codes.contains(&e.detail) => {
                     let down = self.conn.query_keymap()?.reply()?.keys;
                     self.is_down = down[usize::from(e.detail / 8)] >> (e.detail % 8) & 1 == 1;
                     None
@@ -152,17 +165,19 @@ impl Grabs {
     /// The server waits with the keyboard until it is told whose the press
     /// is. In a window of this app's it is an ordinary key, for the chord or
     /// for a popup that asks for keys.
-    fn pressed(&mut self, code: Keycode, time: u32) -> Result<Option<Said>, ReplyError> {
+    fn pressed(&mut self, e: &KeyPressEvent) -> Result<Option<Said>, ReplyError> {
         let is_ours = self.focus_is_ours();
         let whose = match is_ours {
             true => Allow::REPLAY_KEYBOARD,
             false => Allow::ASYNC_KEYBOARD,
         };
-        self.conn.allow_events(whose, time)?;
+        self.conn.allow_events(whose, e.time)?;
         self.conn.flush()?;
         let again = std::mem::replace(&mut self.is_down, !is_ours);
         // One pressed before the key changed is no press of this one.
-        let counts = !is_ours && !again && self.codes.contains(&code);
+        let mods = ModMask::from(u16::from(e.state) & 0xff);
+        let is_key = self.codes.contains(&e.detail) && self.mods.contains(&mods);
+        let counts = !is_ours && !again && is_key;
         Ok(self.key.clone().filter(|_| counts).map(Said::Pressed))
     }
 
@@ -189,11 +204,13 @@ impl Grabs {
         };
         self.find(&key)?;
         if self.codes.is_empty() {
-            log::warn!("{} was not taken: no key types it", key.words());
+            log::warn!(
+                "{} was not taken: this keyboard has no such key",
+                key.words()
+            );
             return Ok(Some(Said::Refused(key)));
         }
-        let mut is_taken = false;
-        'all: for &code in &self.codes {
+        for &code in &self.codes {
             for &mods in &self.mods {
                 let grab = self.conn.grab_key(
                     false,
@@ -203,21 +220,29 @@ impl Grabs {
                     GrabMode::ASYNC,
                     GrabMode::SYNC,
                 )?;
-                match grab.check() {
-                    Ok(()) => {}
-                    Err(ReplyError::X11Error(e)) if e.error_kind == ErrorKind::Access => {
-                        is_taken = true;
-                        break 'all;
-                    }
-                    Err(e) => return Err(e),
-                }
+                let Err(e) = grab.check() else { continue };
+                let taken =
+                    matches!(&e, ReplyError::X11Error(e) if e.error_kind == ErrorKind::Access);
+                log::warn!("{} was not taken: {e}", key.words());
+                self.let_go()?;
+                return Ok(Some(match taken {
+                    true => Said::Taken(key),
+                    false => Said::Refused(key),
+                }));
             }
         }
-        if !is_taken {
-            return Ok(Some(Said::Held(key)));
-        }
-        self.let_go()?;
-        Ok(Some(Said::Taken(key)))
+        Ok(Some(Said::Held(key)))
+    }
+
+    /// Lets go of every key and of the keyboard, whatever was held.
+    fn give_back(&self) -> Result<(), ReplyError> {
+        (self.conn)
+            .ungrab_key(Grab::ANY, self.root, ModMask::ANY)?
+            .check()?;
+        self.conn
+            .allow_events(Allow::ASYNC_KEYBOARD, x11rb::CURRENT_TIME)?
+            .check()?;
+        Ok(())
     }
 
     /// Ungrabbing what is not grabbed does nothing, and what another program
@@ -252,29 +277,46 @@ impl Grabs {
         });
         let held = self.conn.get_modifier_mapping()?.reply()?;
         let rows = usize::from(held.keycodes_per_modifier()).max(1);
-        let carries = |sym: u32| -> u16 {
-            let codes = on(sym, 0);
-            (held.keycodes.chunks(rows).enumerate())
-                .filter(|(_, row)| row.iter().any(|c| codes.contains(c)))
-                .fold(0, |mask, (i, _)| mask | 1 << i)
-        };
-        let mut mods = 0;
-        for (is_on, mask) in [
-            (key.mods.ctrl, u16::from(KeyButMask::CONTROL)),
-            (key.mods.shift, u16::from(KeyButMask::SHIFT)),
-            (key.mods.alt, carries(ALT)),
-        ] {
-            if is_on {
-                mods |= mask;
-            }
+        let carries = |sym| carries(&held.keycodes, rows, &on(sym, 0));
+        match masks(key.mods, carries(ALT), carries(NUM_LOCK)) {
+            Some(masks) => self.mods = masks.into_iter().map(ModMask::from).collect(),
+            None => self.codes.clear(),
         }
-        let (caps, num) = (u16::from(KeyButMask::LOCK), carries(NUM_LOCK));
-        self.mods = [0, caps, num, caps | num]
-            .map(|locks| ModMask::from(mods | locks))
-            .to_vec();
-        self.mods.dedup();
         Ok(())
     }
+}
+
+/// The modifiers that `codes` carry: `held` is each modifier's keys in turn,
+/// `rows` of them.
+fn carries(held: &[Keycode], rows: usize, codes: &[Keycode]) -> u16 {
+    (held.chunks(rows).enumerate())
+        .filter(|(_, row)| row.iter().any(|c| codes.contains(c)))
+        .fold(0, |mask, (i, _)| mask | 1 << i)
+}
+
+/// These modifiers under each lock that may be on. None on a keyboard with
+/// no Alt when they need it: without it the key would be one people type.
+fn masks(mods: Mods, alt: u16, num: u16) -> Option<Vec<u16>> {
+    if mods.alt && alt == 0 {
+        return None;
+    }
+    let mut mask = 0;
+    for (is_on, bit) in [
+        (mods.ctrl, u16::from(KeyButMask::CONTROL)),
+        (mods.shift, u16::from(KeyButMask::SHIFT)),
+        (mods.alt, alt),
+    ] {
+        if is_on {
+            mask |= bit;
+        }
+    }
+    let caps = u16::from(KeyButMask::LOCK);
+    let mut out = [0, caps, num, caps | num]
+        .map(|locks| mask | locks)
+        .to_vec();
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
 }
 
 /// The X name of a key a global key may be on (`Combo::not_global`).
@@ -291,7 +333,7 @@ fn keysym(key: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::keysym;
+    use super::{Mods, carries, keysym, masks};
 
     #[test]
     fn a_global_key_has_its_x_name() {
@@ -300,5 +342,21 @@ mod tests {
         assert_eq!(keysym("f12"), Some(0xffc9));
         assert_eq!(keysym("f25"), None);
         assert_eq!(keysym("tab"), None);
+    }
+
+    #[test]
+    fn its_modifiers_are_grabbed_under_every_lock_and_never_without_alt() {
+        // Two keys for each of Shift, Lock, Control, Mod1 and Mod2.
+        let held = [50, 62, 66, 0, 37, 105, 64, 108, 77, 0];
+        let (alt, num) = (carries(&held, 2, &[64]), carries(&held, 2, &[77]));
+        assert_eq!((alt, num), (8, 16));
+        let alt_shift = Mods {
+            ctrl: false,
+            alt: true,
+            shift: true,
+        };
+        assert_eq!(masks(alt_shift, alt, num), Some(vec![9, 11, 25, 27]));
+        assert_eq!(masks(Mods::CTRL_SHIFT, alt, 0), Some(vec![5, 7]));
+        assert_eq!(masks(alt_shift, 0, num), None, "Shift+R is a capital R");
     }
 }

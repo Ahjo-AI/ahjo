@@ -637,6 +637,10 @@ fn settings_says_how_the_global_key_stands() {
             Some("Another program has Ctrl+Shift+F12; it works only inside Swarm"),
         ),
         (
+            State::Refused(f12()),
+            Some("The system did not give Swarm Ctrl+Shift+F12; it works only inside Swarm"),
+        ),
+        (
             State::Unavailable("Wayland"),
             Some("Works only inside Swarm on Wayland"),
         ),

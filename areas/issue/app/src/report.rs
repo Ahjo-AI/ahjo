@@ -16,7 +16,7 @@
 use crate::{Issue, tokens::*};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::ask::Ask;
-use ahjo_app_kit::capture::Picture;
+use ahjo_app_kit::capture::{OwnWindow, Picture};
 use ahjo_app_kit::frame::{Layer, Status};
 use ahjo_app_kit::host::{Request, WindowState};
 use ahjo_app_kit::pin_layer::{self, Mark, PinLayer, PinLayerEvent};
@@ -57,6 +57,8 @@ struct Evidence {
     state: WindowState,
     /// The window before the report drew, or why there is none.
     picture: Result<Arc<Picture>, String>,
+    /// Whether the picture shows the app's window, or only may.
+    own_window: OwnWindow,
     /// The sessions the picture shows, those that may be named.
     sessions: Vec<Drawn>,
     /// Which session the picture shows that keeps it from going, in words;
@@ -71,6 +73,14 @@ const NOT_SAID: &str = "a session its node does not say is not private";
 const UNKNOWN: &str = "Ahjo Swarm before its Sessions page says what it draws";
 
 impl Evidence {
+    /// What is said of the picture and a session in the app's window.
+    fn shows(&self) -> &'static str {
+        match self.own_window {
+            OwnWindow::MayShow => "may show",
+            _ => "shows",
+        }
+    }
+
     /// What a session shown is, by what is known of it: it leaves the
     /// picture out for `why`, or may be named.
     fn judge(&mut self, session: Drawn, private: Option<bool>) {
@@ -206,15 +216,16 @@ impl Report {
     }
 
     /// A new report, with nothing of one put away unfiled: its words would
-    /// go with a picture they are not about (ahjo-35lo). `shows_window` is
+    /// go with a picture they are not about (ahjo-35lo). `own_window` is
     /// whether the picture shows this app's window at all.
     fn open(
         &mut self,
         picture: Result<Picture, String>,
-        shows_window: bool,
+        own_window: OwnWindow,
         state: WindowState,
         cx: &mut Context<Self>,
     ) {
+        let shows_window = own_window != OwnWindow::Hidden;
         self.opened += 1;
         self.held = false;
         self.filing = false;
@@ -246,6 +257,7 @@ impl Report {
         let mut evidence = Evidence {
             state,
             picture: picture.map(Arc::new),
+            own_window,
             sessions: Vec::new(),
             left_out: unsaid.then_some(UNKNOWN),
             asking: 0,
@@ -588,7 +600,7 @@ impl Report {
             if let Some(evidence) = evidence {
                 let kept = match &evidence.picture {
                     Ok(_) if let Some(why) = evidence.left_out => {
-                        Err(format!("left out, it shows {why}"))
+                        Err(format!("left out, it {} {why}", evidence.shows()))
                     }
                     Ok(picture) => keep_picture(&this, &node, picture, cx).await,
                     Err(why) => Err(format!("not taken: {why}")),
@@ -891,6 +903,9 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
     let sessions: Vec<String> = named.chain(unnamed).collect();
     lines.push(match sessions.is_empty() {
         true => "Sessions shown: none".into(),
+        false if evidence.own_window == OwnWindow::MayShow => {
+            format!("Sessions that may show: {}", sessions.join(", "))
+        }
         false => format!("Sessions shown: {}", sessions.join(", ")),
     });
     lines.join("\n")
@@ -1010,7 +1025,8 @@ impl Report {
     fn why_no_picture(&self) -> Option<String> {
         let evidence = self.evidence.as_ref()?;
         let why = evidence.left_out?;
-        (evidence.picture.is_ok()).then(|| format!("The picture is left out: it shows {why}"))
+        (evidence.picture.is_ok())
+            .then(|| format!("The picture is left out: it {} {why}", evidence.shows()))
     }
 
     /// The types of issue as a choice, the one it becomes filled. The
@@ -1113,12 +1129,12 @@ impl Issue {
             .clone();
         // Before the report draws: the monitor as he saw it where the app
         // can read the screen, else its own window.
-        let (picture, shows_window, bounds, windows) = match self.host.capture_screen(cx) {
+        let (picture, own_window, bounds, windows) = match self.host.capture_screen(cx) {
             Ok(screen) => {
-                let shows_window = screen.shows_own_window();
+                let own_window = screen.own_window();
                 (
                     Ok(screen.picture),
-                    shows_window,
+                    own_window,
                     screen.bounds,
                     screen.windows,
                 )
@@ -1129,7 +1145,7 @@ impl Issue {
                 }
                 (
                     self.host.capture(window, cx).map_err(|e| e.message),
-                    true,
+                    OwnWindow::Shown,
                     window.bounds(),
                     Vec::new(),
                 )
@@ -1138,7 +1154,7 @@ impl Issue {
         let state = self.host.window_state(window, cx);
         report.update(cx, |report, cx| {
             report.about = about;
-            report.open(picture, shows_window, state, cx)
+            report.open(picture, own_window, state, cx)
         });
         let focus = report.read(cx).field.read(cx).focus_handle(cx);
         // On the frozen window, where the user points at what it is about

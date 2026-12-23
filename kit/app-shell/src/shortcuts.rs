@@ -496,14 +496,16 @@ impl Render for Change {
                 if let Some(Ok(key)) = &self.pressed {
                     warn = match action.is_some_and(|a| a.global) {
                         // Where the system hands no key over, none is lost.
-                        true => {
-                            (!matches!(global_key::state(cx), State::Unavailable(_))).then(|| {
-                                format!(
-                                    "While Swarm holds {}, no other program gets it.",
-                                    key.words()
-                                )
-                            })
-                        }
+                        true => (!matches!(
+                            global_key::state(cx),
+                            State::Unavailable(_) | State::ShortcutsOff
+                        ))
+                        .then(|| {
+                            format!(
+                                "While Swarm holds {}, no other program gets it.",
+                                key.words()
+                            )
+                        }),
                         false => key.costs(),
                     };
                 }

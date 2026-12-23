@@ -559,6 +559,34 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let shown = format!("Sessions shown: alpha on node {}", running.id);
     assert!(text.contains(&shown), "{text}");
 
+    // A system that does not say which windows show: the app's may, so the
+    // session is checked all the same, and named as one that may show.
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |hub, _| hub.capture_screen = unnamed)
+    });
+    for (n, private) in [(8, false), (9, true)] {
+        let name = if private { PRIVATE_SESSION } else { "alpha" };
+        focus(cx, &host, &running.id, name, private);
+        cx.simulate_keystrokes("ctrl-shift-f12");
+        let mut frozen = layer(cx);
+        pin(&mut frozen);
+        to_project(&mut frozen);
+        file_report(cx, &mut frozen, &shell, "Something on X11");
+        gone(cx);
+        let text = filed(&running.store, n);
+        assert_eq!(text.contains("screen.png"), !private, "{text}");
+        assert!(!text.contains(PRIVATE_SESSION), "{text}");
+        let said = match private {
+            true => "Screenshot: left out, it may show a session in a private workspace",
+            false => "Sessions that may show: alpha on node",
+        };
+        assert!(text.contains(said), "{text}");
+    }
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |hub, _| hub.capture_screen = own_screen)
+    });
+    focus(cx, &host, &running.id, "alpha", false);
+
     // Its folder becomes private with no word to the app yet: the node is
     // asked again as the report opens, and says so (ahjo-l7r2).
     let everywhere = serde_json::json!({"roots": [{"path": "/", "why": "private"}]});
@@ -576,7 +604,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "Something about alpha again");
     gone(cx);
-    let text = filed(&running.store, 8);
+    let text = filed(&running.store, 10);
     assert!(
         text.contains("Screenshot: left out, it shows a session in a private workspace"),
         "{text}"
@@ -607,8 +635,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     plain.simulate_click(feature, gpui::Modifiers::none());
     // The text has the keyboard again after the choice.
     file_report(cx, &mut plain, &shell, "Just my words");
-    assert_eq!(filed_type(&running.store, 9), "feature");
-    let text = filed(&running.store, 9);
+    assert_eq!(filed_type(&running.store, 11), "feature");
+    let text = filed(&running.store, 11);
     let path = std::path::Path::new(text.trim().strip_prefix("Report: ").unwrap());
     let facts = std::fs::read_to_string(path.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&facts).unwrap();
@@ -639,7 +667,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     });
     drop(held);
     gone(cx);
-    assert!(!running.store.join(".beads/evidence-10").exists());
+    assert!(!running.store.join(".beads/evidence-12").exists());
 
     // While it files, the raven has the pin; refused, the pin is back and
     // Enter sends the same words again (ahjo-wjk8).
@@ -671,7 +699,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     std::fs::remove_file(&refuses).unwrap();
     file_report(cx, &mut frozen, &shell, "");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 10), "Said once, twice sent");
+    assert_eq!(filed_title(&running.store, 12), "Said once, twice sent");
 
     // Refused after Escape from the text, the status line says so.
     std::fs::write(&held, "").unwrap();
@@ -711,12 +739,12 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut newer);
     newer.simulate_input("The newer one");
     std::fs::remove_file(&held).unwrap();
-    said(cx, &shell, "Filed evidence-11");
+    said(cx, &shell, "Filed evidence-13");
     assert_eq!(cx.windows().len(), 2, "the newer report stays open");
     file_report(cx, &mut newer, &shell, " stays");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 11), "Left while filing");
-    assert_eq!(filed_title(&running.store, 12), "The newer one stays");
+    assert_eq!(filed_title(&running.store, 13), "Left while filing");
+    assert_eq!(filed_title(&running.store, 14), "The newer one stays");
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
@@ -786,6 +814,14 @@ fn covered(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
         ("Korpi - Google Chrome", "chrome.exe"),
         (OWN, "ahjo-swarm.exe"),
     ])
+}
+
+/// One of a system that names no windows, as X11.
+fn unnamed(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
+    Ok(ahjo_app_kit::capture::Screen {
+        names_windows: false,
+        ..monitor(&[])?
+    })
 }
 
 const OWN: &str = "Ahjo Swarm";

@@ -48,7 +48,9 @@ picture shows. A picture of the whole monitor shows them only when Swarm's
 window is on that monitor and no one solid window covers it, both just
 before and just after the picture is taken; where the pin stands does not
 matter, because the whole monitor goes. X11 does not tell Swarm which windows
-show, so there every picture counts as one that may show them. The node of each is asked again
+show, so there every picture counts as one that may show them: they are
+checked the same, and the report names them as sessions that may show. With no
+window titles there, no project is guessed from one. The node of each is asked again
 whether it is private, by the folders its panes are in now (ahjo-l7r2), and
 filing waits for the answers. A session that has ended, its last screen
 kept, is one no node can say this of. If one is private, or its node does
