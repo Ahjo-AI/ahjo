@@ -673,14 +673,6 @@ impl Host {
         self.update(cx, |h, cx| h.keep_panel(&name, cx));
     }
 
-    /// Whether the tab of this page's content `name` is one merely clicked,
-    /// which the next one takes the place of.
-    pub fn panel_is_preview(&self, name: &str, cx: &App) -> bool {
-        let name = self.layer_name(name);
-        self.read(cx, |h| h.panel().is_preview(&name))
-            .unwrap_or(false)
-    }
-
     /// This page's content `name` turned out to be the same thing as its
     /// content `to`: each tab of it is `to`'s, or goes where `to` has one.
     pub fn panel_gives_way(&self, name: &str, to: &str, cx: &mut App) {

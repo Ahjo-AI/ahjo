@@ -526,13 +526,12 @@ impl PanelView for Tab {
     }
 
     /// Closed, its page ends; opened again, it starts afresh.
-    fn may_close(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn closed(&mut self, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, _| {
             panel.opened.remove(&self.name);
             panel.checks.remove(&self.name);
             panel.surfaces.remove(&self.name);
         });
-        true
     }
 
     fn focus(&self, _: &App) -> Option<FocusHandle> {

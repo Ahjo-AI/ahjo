@@ -58,6 +58,10 @@ pub trait PanelView: Render {
         true
     }
 
+    /// The user closed its last tab: what it kept running ends. It may still
+    /// be open after [`PanelView::may_close`] said yes.
+    fn closed(&mut self, _: &mut Context<Self>) {}
+
     /// The page beside was clicked (pressed and let go in place with the
     /// left button, nothing open over it), heard before the page acts on
     /// the click. Content the user works beside, as most is, stays: it does
@@ -100,6 +104,7 @@ pub struct Panel {
     pub(crate) can_go_back: Rc<dyn Fn(&App) -> bool>,
     pub(crate) go_back: Run,
     pub(crate) may_close: MayClose,
+    pub(crate) closed: Rc<dyn Fn(&mut App)>,
     pub(crate) clicked_outside: Run,
     pub(crate) focus: Focus,
 }
@@ -108,7 +113,8 @@ impl Panel {
     /// `view` as content named `name` (unique within its page). Its page
     /// is set by [`crate::Host::show_panel`].
     pub fn new<T: PanelView>(name: &str, view: Entity<T>) -> Self {
-        let (label, head, back, go, close, outside, focus) = (
+        let (label, head, back, go, close, closed, outside, focus) = (
+            view.downgrade(),
             view.downgrade(),
             view.downgrade(),
             view.downgrade(),
@@ -145,6 +151,9 @@ impl Panel {
                 close
                     .update(cx, |v, cx| v.may_close(window, cx))
                     .unwrap_or(true)
+            }),
+            closed: Rc::new(move |cx| {
+                let _ = closed.update(cx, |v, cx| v.closed(cx));
             }),
             clicked_outside: Rc::new(move |window, cx| {
                 let _ = outside.update(cx, |v, cx| v.clicked_outside(window, cx));
@@ -198,6 +207,10 @@ impl Panel {
 
     pub fn may_close(&self, window: &mut Window, cx: &mut App) -> bool {
         (self.may_close)(window, cx)
+    }
+
+    pub fn closed(&self, cx: &mut App) {
+        (self.closed)(cx)
     }
 
     pub fn clicked_outside(&self, window: &mut Window, cx: &mut App) {

@@ -89,13 +89,15 @@ impl Shell {
             } else {
                 name.clone()
             };
+            let whole = self.hub.read(cx).panels.get(id);
+            let whole = whole.map_or(name, |p| p.name().to_owned());
             let tip = match (fold, id == current) {
                 (true, _) => "Every panel".to_owned(),
                 (_, true) => {
                     let act = if is_shown { "Hide" } else { "Show" };
-                    keys_file::with_hint(&format!("{act} {name}"), KEY, cx)
+                    keys_file::with_hint(&format!("{act} {whole}"), KEY, cx)
                 }
-                _ => format!("Show {name}"),
+                _ => format!("Show {whole}"),
             };
             let menu = self
                 .host
@@ -240,12 +242,15 @@ impl Shell {
         let tabs = panel.parts().parts().iter().flat_map(|p| p.contents());
         let goes = |p: &&Panel| !hub.panels.is_beside(id, &p.name);
         let going: Vec<Panel> = tabs.filter(goes).cloned().collect();
-        let asks = going.into_iter().find(|p| !p.may_close(window, cx));
-        if !self.close_passing(window, cx) {
+        let asks = going.iter().find(|p| !p.may_close(window, cx));
+        // What is there for one act closes with the panel it stands in, or
+        // to let what asks be seen.
+        if (is_current || asks.is_some()) && !self.close_passing(window, cx) {
             return;
         }
         let Some(asks) = asks else {
-            return self.hub.update(cx, |h, cx| h.drop_panel(id, cx));
+            self.hub.update(cx, |h, cx| h.drop_panel(id, cx));
+            return going.iter().for_each(|p| p.closed(cx));
         };
         if asks.on == SideOn::OwnPage {
             self.show_id(asks.page, window, cx);

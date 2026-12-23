@@ -168,6 +168,7 @@ struct Note {
     /// It names no place for the keyboard, as an issue does not.
     no_keys: bool,
     unsaved: bool,
+    is_closed: bool,
     asked: usize,
     /// Clicks on the page beside it that it heard.
     outside: usize,
@@ -180,6 +181,7 @@ impl Note {
             focus: cx.focus_handle(),
             no_keys: false,
             unsaved: false,
+            is_closed: false,
             asked: 0,
             outside: 0,
         }
@@ -211,6 +213,9 @@ impl ahjo_app_kit::panel::PanelView for Note {
     fn may_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
         self.asked += 1;
         !self.unsaved
+    }
+    fn closed(&mut self, _: &mut Context<Self>) {
+        self.is_closed = true;
     }
     fn clicked_outside(&mut self, _: &mut Window, _: &mut Context<Self>) {
         self.outside += 1;
@@ -1653,7 +1658,7 @@ fn each_of_the_users_panels_comes_back_from_its_name(cx: &mut TestAppContext) {
     show(cx, &two);
     until(cx, "the panel slid in", |cx| {
         cx.debug_bounds("panel-right")
-            .is_some_and(|b| b.right() <= px(1400.5))
+            .is_some_and(|b| b.size.width >= px(size::PANEL - 0.5))
     });
     let beside = page_width(cx);
     // Its name hides it and shows it, the keyboard given back to the page;
@@ -1677,6 +1682,15 @@ fn each_of_the_users_panels_comes_back_from_its_name(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(names(cx), ["Panel", "Review"]);
     assert!(!drawn(cx, "panel-name-field"));
+    // Hidden while empty, it gives the keyboard back to the page.
+    let offers = cx.debug_bounds("panel-offers").expect("the offers");
+    cx.simulate_click(offers.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(!cx.update(|window, cx| alpha().read(cx).focus.is_focused(window)));
+    click(cx, "panel-name-1");
+    hidden(cx);
+    assert!(cx.update(|window, cx| alpha().read(cx).focus.is_focused(window)));
+    click(cx, "panel-name-1");
     show(cx, &three);
     assert!(drawn(cx, "three") && !drawn(cx, "panel-offers"));
 
@@ -1728,8 +1742,20 @@ fn each_of_the_users_panels_comes_back_from_its_name(cx: &mut TestAppContext) {
     remove(cx);
     assert!(drawn(cx, "three"), "what keeps it is shown");
     assert_eq!(names(cx), ["Panel", "Review"]);
+    let is_closed =
+        |cx: &mut VisualTestContext, note: &Entity<Note>| note.read_with(cx, |n, _| n.is_closed);
+    assert!(!is_closed(cx, &two), "refused, nothing in it ended");
     three.update(cx, |n, _| n.unsaved = false);
+    // What is there for one act beside another panel stays.
+    click(cx, "panel-name-0");
+    let act = cx.new(|cx| Note::new("act", cx));
+    cx.update(|_, cx| host.show_panel(Panel::new("act", act.clone()).passing(), cx));
+    cx.run_until_parked();
     remove(cx);
+    assert!(is_closed(cx, &two) && is_closed(cx, &three));
+    assert!(drawn(cx, "act") && !is_closed(cx, &act));
+    cx.update(|_, cx| host.close_panel("act", cx));
+    cx.run_until_parked();
     assert_eq!(names(cx), ["Panel"]);
     assert!(panels_with(cx, "two").is_empty());
     ahjo_testkit::app::right_click(cx, "panel-name-0");

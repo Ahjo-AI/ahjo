@@ -607,7 +607,11 @@ impl Shell {
                     // Put in another part, it still shows.
                     let is_same = match of(&was.0) {
                         Some(name) => now.0.iter().any(|(_, shown)| *shown == name),
-                        None => held.is_none() && was.0 == now.0,
+                        // Empty and still open, it may have the keyboard.
+                        None => {
+                            let stands = hub.panel().tabs_stand_open(page);
+                            held.is_none() && was.0 == now.0 && stands
+                        }
                     };
                     (is_same, there)
                 };

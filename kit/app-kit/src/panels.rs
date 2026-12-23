@@ -154,14 +154,16 @@ impl<T: Named + Clone> Panels<T> {
     }
 
     /// Gives the panel shown a tab of content `name` where only another has
-    /// one, as it is given when merely clicked.
+    /// one: kept where one of them keeps it, as what was written on is.
     fn fetch(&mut self, name: &str, page: &str) {
         if self.parts().get(name).is_some() {
             return;
         }
         let found = self.all.iter().find_map(|p| p.parts.get(name)).cloned();
         if let Some(content) = found {
-            self.parts_mut().show_tab(content, false, false, page);
+            let mut all = self.all.iter().map(|p| &p.parts);
+            let is_kept = all.any(|p| p.get(name).is_some() && !p.is_preview(name));
+            self.parts_mut().show_tab(content, is_kept, false, page);
         }
     }
 
@@ -265,6 +267,15 @@ mod tests {
     }
 
     #[test]
+    fn what_one_panel_keeps_is_kept_in_the_next() {
+        let mut panels = Panels::default();
+        open(&mut panels, "written");
+        panels.add();
+        panels.bring("written", "");
+        assert!(!panels.parts().is_preview("written"));
+    }
+
+    #[test]
     fn each_panel_is_as_it_was_left() {
         let mut panels = Panels::default();
         open(&mut panels, "issue");
@@ -296,12 +307,14 @@ mod tests {
     #[test]
     fn one_thing_in_two_panels_is_one_content_with_two_tabs() {
         let mut panels = Panels::default();
-        open(&mut panels, "issue");
+        panels
+            .parts_mut()
+            .show_tab(Thing("issue", false), false, false, "");
         let first = panels.current().id();
         let second = panels.add();
         panels.bring("issue", "");
         assert_eq!(tabs(&panels), [["issue"], ["issue"]]);
-        assert!(panels.parts().is_preview("issue"), "merely clicked here");
+        assert!(panels.parts().is_preview("issue"), "merely clicked in both");
         assert!(panels.is_beside(first, "issue") && panels.is_beside(second, "issue"));
         // Closed here, the other keeps it; closed by its page, none does.
         panels.parts_mut().remove("issue");

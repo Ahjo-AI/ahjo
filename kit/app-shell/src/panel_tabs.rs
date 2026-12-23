@@ -234,6 +234,9 @@ impl Shell {
         let closes = is_beside || panel.may_close(window, cx);
         if closes {
             self.hub.update(cx, |h, cx| h.close_tab(name, cx));
+            if !is_beside {
+                panel.closed(cx);
+            }
         } else {
             // What it asks is in its own content.
             self.hub.update(cx, |h, cx| h.select_panel(name, cx));

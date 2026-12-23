@@ -620,6 +620,8 @@ impl Hub {
 
     /// Shows `panel` in a tab, and the panel with it.
     pub fn show_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
+        // Shown again with another view, it has that one in every panel.
+        (self.panels).change(&panel.name, |c| *c = panel.clone());
         // What a page shows of its own opens nothing beside other pages.
         let alone = panel.on == SideOn::OwnPage;
         self.change_panel(cx, |h| {
