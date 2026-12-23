@@ -709,9 +709,7 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
         }
         HookChange::Set { at, was, hook } => {
             edit::known_event("codex", &hook.event)?;
-            let old = edit::take(&mut v, &key_file, at, was)?;
-            let (matcher, h) = edit::changed(hook, &key_file, &at.event, old)?;
-            edit::insert(&mut v, &hook.event, matcher.as_deref(), h);
+            edit::set(&mut v, &key_file, at, was, hook)?;
         }
         HookChange::Remove { at, was } => {
             edit::take(&mut v, &key_file, at, was)?;

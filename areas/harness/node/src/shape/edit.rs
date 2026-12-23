@@ -212,7 +212,7 @@ pub fn new_hook(spec: &HookSpec) -> Result<(Option<String>, Value), Error> {
 /// The hook `h` of `event` in `file`, with its matcher, changed to what
 /// `spec` asks. What `spec` leaves out or gives back as it was answered
 /// stays, a hook that is no command too.
-pub fn changed(
+fn changed(
     spec: &HookSpec,
     file: &str,
     event: &str,
@@ -249,27 +249,27 @@ fn set_command(h: &mut Value, command: &str) -> Result<(), Error> {
 
 fn set_timeout(h: &mut Value, timeout: Option<u64>) {
     match timeout {
-        Some(t) => h["timeout"] = json!(t),
-        None => {
+        None => {}
+        Some(0) => {
             if let Some(o) = h.as_object_mut() {
-                o.remove("timeout");
+                o.shift_remove("timeout");
             }
         }
+        Some(t) => h["timeout"] = json!(t),
     }
 }
 
 /// The matcher `spec` asks for. `now` is the present one, as it is answered
 /// and as the file has it.
 fn matcher_of(spec: &HookSpec, now: Option<(String, String)>) -> Result<Option<String>, Error> {
-    let asked = spec
-        .matcher
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "*");
-    match (asked, now) {
-        (Some(asked), Some((shown, has))) if asked == shown => Ok(Some(has)),
-        (Some(asked), _) if not_shown(asked) => Err(kept::unknown()),
-        (asked, _) => Ok(asked.map(str::to_owned)),
+    let Some(asked) = spec.matcher.as_deref().map(str::trim) else {
+        return Ok(now.map(|(_, has)| has));
+    };
+    match now {
+        _ if asked.is_empty() || asked == "*" => Ok(None),
+        Some((shown, has)) if asked == shown => Ok(Some(has)),
+        _ if not_shown(asked) => Err(kept::unknown()),
+        _ => Ok(Some(asked.to_owned())),
     }
 }
 
@@ -326,6 +326,30 @@ pub fn insert(v: &mut Value, event: &str, matcher: Option<&str>, h: Value) {
         }
         groups.push(g);
     }
+}
+
+/// Changes the hook at `at` in the settings value `v` of `file` to what
+/// `spec` asks, if it still runs `was`. It stays at its place, which others
+/// know it by, unless its event or matcher changes; then it goes where a new
+/// one would.
+pub fn set(
+    v: &mut Value,
+    file: &str,
+    at: &HookAt,
+    was: &str,
+    spec: &HookSpec,
+) -> Result<(), Error> {
+    let mut without = v.clone();
+    let old = take(&mut without, file, at, was)?;
+    let had = old.0.clone();
+    let (matcher, h) = changed(spec, file, &at.event, old)?;
+    if spec.event == at.event && matcher == had {
+        v["hooks"][&at.event][at.group]["hooks"][at.index] = h;
+    } else {
+        insert(&mut without, &spec.event, matcher.as_deref(), h);
+        *v = without;
+    }
+    Ok(())
 }
 
 /// Takes the hook at `at` out of the settings value `v` of `file`, if it
@@ -428,9 +452,7 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
         HookChange::Set { at, was, hook } => {
             known_event("claude", &hook.event)?;
             let mut v = formed(&file, json_value(&file)?, &[&at.event, &hook.event])?;
-            let old = take(&mut v, &named, at, was)?;
-            let (matcher, h) = changed(hook, &named, &at.event, old)?;
-            insert(&mut v, &hook.event, matcher.as_deref(), h);
+            set(&mut v, &named, at, was, hook)?;
             save_json(&file, &v)?;
         }
         HookChange::Remove { at, was } if at.parked => {

@@ -573,7 +573,7 @@ impl HarnessPage {
                 return;
             }
         };
-        let hook = sh::HookSpec {
+        let mut hook = sh::HookSpec {
             event,
             matcher: (!matcher.is_empty()).then_some(matcher),
             command: Some(command),
@@ -582,9 +582,18 @@ impl HarnessPage {
         match self.shape.pick.clone() {
             Pick::NewHook(file) => self.hook_send(sh::HookChange::Add { hook }, file, cx),
             Pick::Hook(file, at) => {
-                let Some(was) = self.shape.hook().map(|h| h.run.clone()) else {
+                let Some(now) = self.shape.hook() else {
                     return;
                 };
+                // What is left out stays as it is: a field that was emptied
+                // says that it goes.
+                if hook.matcher.is_none() && now.matcher.is_some() {
+                    hook.matcher = Some(String::new());
+                }
+                if hook.timeout.is_none() && now.timeout.is_some() {
+                    hook.timeout = Some(0);
+                }
+                let was = now.run.clone();
                 self.hook_send(sh::HookChange::Set { at, was, hook }, file, cx)
             }
             _ => {}

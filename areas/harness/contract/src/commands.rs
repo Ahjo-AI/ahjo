@@ -129,11 +129,13 @@ pub struct EditHook {
     pub parked: Option<bool>,
     /// The replacement event. Omit it to keep the current event.
     pub new_event: Option<String>,
-    /// The match condition for the event. Omit it for none.
+    /// The match condition for the event. Omit it to keep the current one;
+    /// an empty one ("") takes it away.
     pub new_matcher: Option<String>,
     /// The command to run. Omit it to keep the current one.
     pub new_command: Option<String>,
-    /// The hook timeout in seconds. Omit it for none.
+    /// The hook timeout in seconds. Omit it to keep the current one; 0 takes
+    /// it away.
     pub new_timeout: Option<u64>,
 }
 

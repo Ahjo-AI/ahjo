@@ -743,13 +743,12 @@ async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
         let refused = node.call("harness_edit_hook", edit).await.unwrap_err();
         assert_eq!(refused.code, "harness_invalid", "{refused:?}");
         // The timeout alone, the command left out or given back as shown.
-        // The changed hook goes last, so the next is at its place.
         let edit = at(0, run(0), json!({"new_timeout": 5}));
         node.call("harness_edit_hook", edit).await.unwrap();
-        let edit = at(0, run(1), json!({"new_timeout": 6, "new_command": run(1)}));
+        let edit = at(1, run(1), json!({"new_timeout": 6, "new_command": run(1)}));
         node.call("harness_edit_hook", edit).await.unwrap();
         // A hook that is a prompt stays one.
-        let edit = at(0, run(2), json!({"new_timeout": 7}));
+        let edit = at(2, run(2), json!({"new_timeout": 7}));
         node.call("harness_edit_hook", edit).await.unwrap();
         assert_eq!(
             hooks(),
@@ -806,10 +805,11 @@ async fn a_hidden_matcher_and_codex_trust_outlive_an_edit() {
     let group = json!({"matcher": "TOKEN=wren",
                        "hooks": [hook("curl -u me:wren one"), hook("two")]});
     put(&file, &json!({"hooks": {"Stop": [group]}}).to_string());
-    let key = |index: usize| format!("{}:stop:0:{index}", file.to_string_lossy());
+    let key =
+        |group: usize, index: usize| format!("{}:stop:{group}:{index}", file.to_string_lossy());
     let state = format!(
         "[hooks.state.{:?}]\nenabled = false\ntrusted_hash = \"kept\"\n",
-        key(0)
+        key(0, 0)
     );
     put(&config, &state);
     let node = started(&w).await;
@@ -817,19 +817,28 @@ async fn a_hidden_matcher_and_codex_trust_outlive_an_edit() {
     let seen = node.call("harness_show_shape", asked).await.unwrap();
     assert!(!seen.to_string().contains("wren"), "{seen:#}");
     let matcher = &seen["hooks"][0]["matcher"];
-    let edit = json!({"harness": "codex", "file": file, "event": "Stop", "group": 0, "index": 0,
-                      "was": "curl -u me:wren one", "new_matcher": matcher, "new_timeout": 5});
-    node.call("harness_edit_hook", edit).await.unwrap();
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut edit = json!({"harness": "codex", "file": file, "event": "Stop", "group": 0,
+                          "index": 0, "was": "curl -u me:wren one", "new_matcher": matcher,
+                          "new_timeout": 5});
+    node.call("harness_edit_hook", edit.clone()).await.unwrap();
     let mut changed = hook("curl -u me:wren one");
     changed["timeout"] = json!(5);
     assert_eq!(
-        saved["hooks"]["Stop"],
-        json!([{"matcher": "TOKEN=wren", "hooks": [hook("two"), changed]}])
+        settings_in(&file)["hooks"]["Stop"],
+        json!([{"matcher": "TOKEN=wren", "hooks": [changed, hook("two")]}])
     );
-    let text = std::fs::read_to_string(&config).unwrap();
-    assert!(text.contains(&key(1)) && !text.contains(&key(0)), "{text}");
-    assert!(text.contains("trusted_hash = \"kept\""), "{text}");
+    let states = || settings_in(&config)["hooks"]["state"].clone();
+    let state = json!({"enabled": false, "trusted_hash": "kept"});
+    assert_eq!(states(), json!({key(0, 0): state}));
+    // Another matcher moves the hook, and its entry with it.
+    edit["new_matcher"] = json!("Bash");
+    node.call("harness_edit_hook", edit).await.unwrap();
+    assert_eq!(
+        settings_in(&file)["hooks"]["Stop"],
+        json!([{"matcher": "TOKEN=wren", "hooks": [hook("two")]},
+               {"matcher": "Bash", "hooks": [changed]}])
+    );
+    assert_eq!(states(), json!({key(1, 0): state}));
     ended(node, &w).await;
 }
 
@@ -1211,5 +1220,74 @@ async fn a_new_setting_goes_below_a_dotted_name_or_is_refused() {
         assert_eq!(refused.code, "harness_invalid", "{refused:?}");
         assert_eq!(std::fs::read_to_string(file).unwrap(), before, "{harness}");
     }
+    ended(node, &w).await;
+}
+
+/// An edit of a hook leaves what it does not name, and the hook at its place;
+/// an empty matcher and a timeout of 0 take the hook's own away.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_hook_keeps_what_it_leaves_out() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let hook = |run: &str| json!({"type": "command", "command": run});
+    for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+        let mut guard = hook("guard");
+        guard["timeout"] = json!(10);
+        let groups = json!([{"matcher": "Bash", "hooks": [guard, hook("second")]},
+                            {"hooks": [hook("third")]}]);
+        put(file, &json!({"hooks": {"PreToolUse": groups}}).to_string());
+        let edit = |was: &str, new: Value| {
+            let mut edit = json!({"harness": harness, "file": file, "event": "PreToolUse",
+                                  "group": 0, "index": 0, "was": was});
+            let new = new.as_object().unwrap().clone();
+            edit.as_object_mut().unwrap().extend(new);
+            node.call("harness_edit_hook", edit)
+        };
+        let mut want = json!({"hooks": {"PreToolUse": groups}});
+        edit("guard", json!({"new_command": "guard -v"}))
+            .await
+            .unwrap();
+        want["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = json!("guard -v");
+        assert_eq!(settings_in(file), want, "{harness}: the command alone");
+        edit("guard -v", json!({"new_timeout": 5})).await.unwrap();
+        want["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = json!(5);
+        assert_eq!(settings_in(file), want, "{harness}: the timeout alone");
+        // Named as it is, the matcher does not move the hook either.
+        edit("guard -v", json!({"new_matcher": "Bash", "new_timeout": 0}))
+            .await
+            .unwrap();
+        want["hooks"]["PreToolUse"][0]["hooks"][0] = hook("guard -v");
+        assert_eq!(settings_in(file), want, "{harness}: no timeout");
+        edit("guard -v", json!({"new_matcher": ""})).await.unwrap();
+        assert_eq!(
+            settings_in(file)["hooks"]["PreToolUse"],
+            json!([{"matcher": "Bash", "hooks": [hook("second")]},
+                   {"hooks": [hook("third"), hook("guard -v")]}]),
+            "{harness}: no matcher"
+        );
+    }
+
+    // One that is switched off, too.
+    let at = json!({"harness": "claude", "file": claude, "event": "PreToolUse",
+                    "group": 0, "index": 0, "was": "second"});
+    let with = |more: Value| {
+        let mut at = at.clone();
+        let more = more.as_object().unwrap().clone();
+        at.as_object_mut().unwrap().extend(more);
+        at
+    };
+    let switch = |more| node.call("harness_switch_hook", with(more));
+    switch(json!({"on": false})).await.unwrap();
+    let timed = with(json!({"parked": true, "new_timeout": 7}));
+    node.call("harness_edit_hook", timed).await.unwrap();
+    switch(json!({"parked": true, "on": true})).await.unwrap();
+    let mut second = hook("second");
+    second["timeout"] = json!(7);
+    let back = json!({"matcher": "Bash", "hooks": [second]});
+    let saved = settings_in(&claude);
+    let groups = saved["hooks"]["PreToolUse"].as_array().unwrap();
+    assert!(groups.contains(&back), "{saved:#}");
     ended(node, &w).await;
 }

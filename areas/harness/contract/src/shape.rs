@@ -466,9 +466,11 @@ pub fn not_shown(text: &str) -> bool {
 #[serde(default)]
 pub struct HookSpec {
     pub event: String,
+    /// None keeps that of a hook that is there; an empty one takes it away.
     pub matcher: Option<String>,
     /// None keeps what a hook that is there runs.
     pub command: Option<String>,
+    /// None keeps that of a hook that is there; 0 takes it away.
     pub timeout: Option<u64>,
 }
 

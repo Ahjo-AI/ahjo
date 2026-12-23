@@ -1170,6 +1170,31 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         let changed = change(door, "/mcp/assistant", command, arguments).await;
         assert_eq!(changed["isError"], false, "{changed}");
     }
+    // An empty matcher and a timeout of 0 get through, and take the hook's
+    // own away.
+    let timed = |more: Value| {
+        let mut hook = json!({ "type": "command", "command": "y" });
+        hook.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        hook
+    };
+    let group = json!({ "matcher": "Bash", "hooks": [timed(json!({ "timeout": 9 }))] });
+    let served = workshop.join(".claude/settings.json");
+    std::fs::write(
+        &served,
+        json!({ "hooks": { "PreToolUse": [group] } }).to_string(),
+    )
+    .unwrap();
+    let edit = json!({ "harness": "claude", "file": served, "event": "PreToolUse", "group": 0,
+                       "index": 0, "was": "y", "new_matcher": "", "new_timeout": 0 });
+    let changed = change(door, "/mcp/assistant", "harness_edit_hook", edit).await;
+    assert_eq!(changed["isError"], false, "{changed}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&served).unwrap()).unwrap();
+    assert_eq!(
+        saved["hooks"]["PreToolUse"],
+        json!([{ "hooks": [timed(json!({}))] }])
+    );
     // A chat reads a skill and the names of its served files only.
     let read = call(
         door,

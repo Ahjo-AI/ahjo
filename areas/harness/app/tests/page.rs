@@ -4,7 +4,7 @@ use ahjo_app_kit::{Ask, Host};
 use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 struct Fixture {
@@ -288,24 +288,13 @@ fn the_reader_follows_a_switch_of_harness(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(settings).unwrap();
 }
 
-/// Antigravity is only shown: the hook, the setting and the file of its
-/// made-up home open to be read, and nothing on the page changes them.
-#[gpui::test]
-fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppContext) {
-    let running = start();
-    let gemini = running.home.join(".gemini");
-    std::fs::create_dir_all(gemini.join("config")).unwrap();
-    std::fs::create_dir_all(gemini.join("antigravity-cli")).unwrap();
-    let mine = gemini.join("GEMINI.md");
-    std::fs::write(&mine, "# Mine\n").unwrap();
-    let hooks = r#"{"a": {"Stop": [{"type": "command", "command": "echo x"}]}}"#;
-    std::fs::write(gemini.join("config/hooks.json"), hooks).unwrap();
-    let model = r#"{"model": "One (High)"}"#;
-    std::fs::write(gemini.join("antigravity-cli/settings.json"), model).unwrap();
-    let written = || std::fs::metadata(&mine).unwrap().modified().unwrap();
-    let before = written();
-
-    let settings = fresh_dir("ahjo-harness-page-shown");
+/// The Agent subpage of a window with settings of its own, asked for the
+/// project's folder.
+fn on_the_project<'a>(
+    running: &Served<Fixture>,
+    settings: &Path,
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let url = running.url.clone();
@@ -327,6 +316,28 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
     click(cx, "shape-folder");
     cx.simulate_input(&running.home.join("proj").to_string_lossy());
     cx.simulate_keystrokes("enter");
+    cx
+}
+
+/// Antigravity is only shown: the hook, the setting and the file of its
+/// made-up home open to be read, and nothing on the page changes them.
+#[gpui::test]
+fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppContext) {
+    let running = start();
+    let gemini = running.home.join(".gemini");
+    std::fs::create_dir_all(gemini.join("config")).unwrap();
+    std::fs::create_dir_all(gemini.join("antigravity-cli")).unwrap();
+    let mine = gemini.join("GEMINI.md");
+    std::fs::write(&mine, "# Mine\n").unwrap();
+    let hooks = r#"{"a": {"Stop": [{"type": "command", "command": "echo x"}]}}"#;
+    std::fs::write(gemini.join("config/hooks.json"), hooks).unwrap();
+    let model = r#"{"model": "One (High)"}"#;
+    std::fs::write(gemini.join("antigravity-cli/settings.json"), model).unwrap();
+    let written = || std::fs::metadata(&mine).unwrap().modified().unwrap();
+    let before = written();
+
+    let settings = fresh_dir("ahjo-harness-page-shown");
+    let cx = on_the_project(&running, &settings, cx);
     // Claude Code's page has what the other's must not.
     until(cx, "Claude Code's page", |cx| {
         cx.debug_bounds("shape-hook-add").is_some()
@@ -373,5 +384,53 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
         none(cx, part);
     }
     assert_eq!(written(), before);
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// A hook saved as it is stays as it is and where it is; a matcher and a
+/// timeout that were emptied go.
+#[gpui::test]
+fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-hooks");
+    let file = running.home.join(".claude/settings.json");
+    let hook = |run: &str| serde_json::json!({"type": "command", "command": run});
+    let mut first = hook("first");
+    // No whole number of seconds, so the form shows none.
+    first["timeout"] = serde_json::json!(1.5);
+    let mut second = hook("second");
+    second["timeout"] = serde_json::json!(9);
+    let before = serde_json::json!([
+        {"matcher": "Bash", "hooks": [first, second, hook("third")]},
+    ]);
+    let text = serde_json::json!({"hooks": {"PreToolUse": before}}).to_string();
+    std::fs::write(&file, &text).unwrap();
+    let cx = on_the_project(&running, &settings, cx);
+    let saved = |cx: &mut VisualTestContext, was: &str| {
+        click(cx, "shape-hook-save");
+        until(cx, "the hook saved", |cx| {
+            cx.debug_bounds("shape-hook-save").is_none()
+                && std::fs::read_to_string(&file).unwrap() != was
+        });
+        let text = std::fs::read_to_string(&file).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        (saved["hooks"]["PreToolUse"].clone(), text)
+    };
+    click(cx, "shape-hook-PreToolUse-0-0");
+    let (hooks, text) = saved(cx, &text);
+    assert_eq!(hooks, before);
+    click(cx, "shape-hook-PreToolUse-0-1");
+    for field in ["shape-hook-field-Matching", "shape-hook-field-Timeout"] {
+        click(cx, field);
+        cx.simulate_keystrokes("ctrl-a backspace");
+    }
+    let (hooks, _) = saved(cx, &text);
+    assert_eq!(
+        hooks,
+        serde_json::json!([
+            {"matcher": "Bash", "hooks": [first, hook("third")]},
+            {"hooks": [hook("second")]},
+        ])
+    );
     std::fs::remove_dir_all(settings).unwrap();
 }
