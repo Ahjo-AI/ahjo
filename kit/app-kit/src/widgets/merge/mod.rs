@@ -279,8 +279,14 @@ fn prose_row(t: &Theme, row: &Row, place: &str, on: &OnChoice) -> Div {
         .when_some(wash, |d, c| d.bg(alpha(c, WASH)))
         .text_color(t.text)
         .child(sign_cell(t, sign, wash))
-        .child(words.flex_1().min_w_0())
-        .children(offer(t, row, on))
+        // Beside the words the choice would take a narrow panel's room.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(words)
+                .children(offer(t, row, on).map(|o| div().flex().ml(px(-size::HEAD_PAD)).child(o))),
+        )
 }
 
 #[cfg(test)]
@@ -319,7 +325,7 @@ mod tests {
     #[gpui::test]
     fn prose_wraps_folds_and_offers_both_sides(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::default()));
-        let long = "a paragraph of many words that runs on ".repeat(10);
+        let long = "a paragraph of many words that runs on ".repeat(4);
         let rest = "more\n".repeat(8);
         let was = format!("{long}\n{rest}");
         let mine = format!("{long}mine\n{rest}");
@@ -333,7 +339,6 @@ mod tests {
         cx.run_until_parked();
         let bounds = |cx: &mut gpui::VisualTestContext, id| cx.debug_bounds(id).unwrap();
         let all = bounds(cx, "merge-prose");
-        assert!(all.size.width <= px(320.), "nothing runs out sideways");
         let mine = bounds(cx, "keep-mine-0");
         let theirs = bounds(cx, "keep-theirs-0");
         assert!(

@@ -1,14 +1,14 @@
 //! File viewer state and decoding rules.
-use ahjo_app_kit::widgets::merge::{self, Merge};
-
-/// Where a file under an edit changes, in the merge's words.
-pub const ON_DISK: &str = " on disk";
 use crate::store::{format, kinds, zoom};
 use ahjo_app_kit::widgets::markdown::{self, Block};
+use ahjo_app_kit::widgets::merge::{self, Merge};
 use ahjo_app_kit::widgets::syntax;
 use gpui::{ImageFormat, RenderImage};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+
+/// Where a file under an edit changes, in the merge's words.
+pub const ON_DISK: &str = " on disk";
 
 pub fn version(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

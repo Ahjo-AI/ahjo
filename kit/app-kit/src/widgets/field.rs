@@ -121,6 +121,8 @@ pub struct TextField {
     reversed: bool,
     marked: Option<Range<usize>>,
     multiline: bool,
+    /// Written in the theme's reading face, for prose, not the mono face.
+    reading: bool,
     attachments: bool,
     /// Enter starts a new line, as in a text area, instead of submitting.
     prose: bool,
@@ -182,6 +184,7 @@ impl TextField {
             reversed: false,
             marked: None,
             multiline: false,
+            reading: false,
             attachments: false,
             prose: false,
             face: None,
@@ -270,6 +273,12 @@ impl TextField {
     /// next draw.
     pub fn set_text_size(&mut self, size: f32) {
         self.text_size = size;
+    }
+
+    /// Prose in the theme's reading face rather than the mono face.
+    pub fn reading(mut self) -> Self {
+        self.reading = true;
+        self
     }
 
     /// Written in `family` and `ink`, whatever the theme's faces are.
@@ -402,16 +411,18 @@ impl TextField {
         cx.notify();
     }
 
-    /// Puts `text` in place of what is written, as one step to undo: the
-    /// same draft goes on (somebody else's change put into it).
-    pub fn replace(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// Puts `text` in place of what is written, as one step to undo, the
+    /// caret before its byte `at`: the same draft goes on (somebody else's
+    /// change put into it).
+    pub fn replace(&mut self, text: &str, at: usize, cx: &mut Context<Self>) {
         if self.text == text {
             return;
         }
         self.history
             .record(self.state(), TextEdit::Whole, Instant::now());
         self.text = text.to_string();
-        self.selected = self.text.len()..self.text.len();
+        let at = self.text.floor_char_boundary(at);
+        self.selected = at..at;
         self.reversed = false;
         self.marked = None;
         self.goal_x = None;
@@ -1154,6 +1165,7 @@ impl TextElement {
         };
         let family = match f.face {
             Some((family, _)) => family,
+            None if f.reading => t.ty.reading,
             None => FAMILY,
         };
         let font = gpui::font(family);

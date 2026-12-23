@@ -70,11 +70,19 @@ pub(crate) struct Draft {
 /// Their change put into an edit: the edit's text without and with it, and
 /// what the edit began from without and with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Joined {
-    mine: String,
-    both: String,
+pub(crate) struct Joined {
+    pub mine: String,
+    pub both: String,
+    merge: Merge,
     was: String,
     theirs: String,
+}
+
+impl Joined {
+    /// Where byte `at` of the edit went.
+    pub fn moved(&self, at: usize) -> usize {
+        self.merge.moved(at)
+    }
 }
 
 /// An edit and somebody else's change to the text it began from, compared
@@ -120,9 +128,11 @@ impl Draft {
             self.joined += 1;
         }
     }
-    /// The text is one a Save both put here, a step the field can undo.
-    pub fn is_joined(&self) -> bool {
-        self.joined > 0 && self.joins[self.joined - 1].both == self.text
+    /// The Save both that made the text what it is: a step to undo in a
+    /// field that held the text before it, and in no other.
+    pub fn joined(&self) -> Option<&Joined> {
+        let last = self.joins.get(self.joined.checked_sub(1)?)?;
+        (last.both == self.text).then_some(last)
     }
     fn is_changed(&self) -> bool {
         self.text != self.was || self.sent.is_some() || self.state != State::Open
@@ -356,6 +366,7 @@ impl Drafts {
         }
         draft.state = State::Saving;
         draft.said = None;
+        draft.asks_discard = false;
         let (target, was, sent) = (draft.target.clone(), draft.was.clone(), draft.text.clone());
         let write = WriteIssue {
             reference: target.reference.clone(),
@@ -396,12 +407,17 @@ impl Drafts {
                 outcome: WriteOutcome::Written,
                 now,
             }) => {
-                self.land(&target.reference, part, was, now.clone());
+                self.land(&target.reference, part, was.clone(), now.clone());
                 if let Some(draft) = self.get_mut(&target.reference, field) {
                     draft.state = State::Open;
-                    draft.was = now;
-                    draft.joins.clear();
-                    draft.joined = 0;
+                    // A Save both undone while it was on its way begins
+                    // from the text before it, so the next save asks.
+                    if draft.was == was {
+                        draft.was = now.clone();
+                    }
+                    if let Some(join) = draft.joins.iter_mut().rfind(|j| j.theirs == was) {
+                        join.theirs = now;
+                    }
                     // What was typed while it was on its way is unsaved.
                     if draft.text == sent {
                         self.drafts
@@ -478,6 +494,7 @@ impl Drafts {
         let Some(both) = merge.text() else {
             return;
         };
+        let merge = Merge::clone(merge);
         let (both, theirs) = (
             both.trim_end().to_owned(),
             merge.theirs().trim_end().to_owned(),
@@ -489,6 +506,7 @@ impl Drafts {
             draft.joins.push(Joined {
                 mine: std::mem::replace(&mut draft.text, both.clone()),
                 both,
+                merge,
                 was: was.clone(),
                 theirs: theirs.clone(),
             });
@@ -690,6 +708,7 @@ impl Drafts {
             .map(|draft| {
                 draft.state = State::Saving;
                 draft.said = None;
+                draft.asks_discard = false;
                 draft.text.clone()
             });
         self.facts.insert(key.clone(), Landed { was, now });

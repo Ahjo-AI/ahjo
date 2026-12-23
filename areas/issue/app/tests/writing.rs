@@ -319,12 +319,58 @@ fn both_changes_are_saved_together_and_undo_never_drops_theirs(cx: &mut TestAppC
     write(cx, "My notes.");
     click(cx, "issue-discard");
     click(cx, "issue-keep-editing");
+    // His words are there still, with the keyboard in them.
+    cx.simulate_input(" And more.");
+    click(cx, "issue-discard");
+    assert!(shows(cx, "issue-confirm-discard"));
+    cx.simulate_keystrokes("escape");
+    until(cx, "Escape keeps them", |cx| {
+        shows(cx, "issue-field-notes") && !shows(cx, "issue-confirm-discard")
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "his notes saved", |cx| {
+        running.stored("notes") == "My notes. And more." && shows(cx, "issue-part-notes")
+    });
+    click(cx, "issue-part-notes");
+    write(cx, "Not these.");
     click(cx, "issue-discard");
     click(cx, "issue-confirm-discard");
     until(cx, "the notes as they were", |cx| {
         shows(cx, "issue-part-notes")
     });
-    assert_eq!(running.stored("notes"), "Some notes.");
+    assert_eq!(running.stored("notes"), "My notes. And more.");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+#[gpui::test]
+fn a_save_both_undone_on_its_way_asks_again(cx: &mut TestAppContext) {
+    let Some(running) = start("issue-writing-undone") else {
+        return;
+    };
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-undone-settings");
+    agent_writes(&running, "description", "One.\nTwo.\nThree.");
+    let cx = open(cx, &running.url, &settings.join("app.json"));
+    click(cx, "issue-part-description");
+    write(cx, "Mine.\nTwo.\nThree.");
+    agent_writes(&running, "description", "One.\nTwo.\nTheirs.");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "both changes", |cx| shows(cx, "conflict-both"));
+    let held = running.dir.join(".beads/held");
+    std::fs::write(&held, "").unwrap();
+    click(cx, "conflict-both");
+    until(cx, "on its way", |cx| {
+        shows(cx, "issue-field-description") && !shows(cx, "issue-save")
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    std::fs::remove_file(&held).unwrap();
+    until(cx, "both saved, his words alone in the field", |cx| {
+        running.stored("description") == "Mine.\nTwo.\nTheirs." && shows(cx, "issue-save")
+    });
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "asked, not written over", |cx| shows(cx, "issue-both"));
+    assert_eq!(running.stored("description"), "Mine.\nTwo.\nTheirs.");
     std::fs::remove_dir_all(settings).unwrap();
 }
 

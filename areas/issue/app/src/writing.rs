@@ -46,9 +46,9 @@ const COMMENT_LINES: usize = 8;
 pub(crate) struct InHand {
     reference: String,
     fields: HashMap<Field, Entity<TextField>>,
-    /// The keyboard while a text and somebody else's change to it are
-    /// shown in place of its field.
-    both: FocusHandle,
+    /// The keyboard of each text shown beside somebody else's change to it,
+    /// in place of its field.
+    both: HashMap<Field, FocusHandle>,
     pub scroll: ScrollHandle,
     /// The comments are to be brought into view at the next draw.
     jump: Rc<Cell<bool>>,
@@ -101,7 +101,7 @@ impl Issue {
             let hand = InHand {
                 reference: target.reference.clone(),
                 fields: HashMap::new(),
-                both: cx.focus_handle(),
+                both: HashMap::new(),
                 scroll,
                 jump: Rc::default(),
             };
@@ -114,11 +114,11 @@ impl Issue {
         self.want_text(row, cx);
         self.want_comments(row, cx);
         let mut written: HashMap<Field, String> = HashMap::new();
-        let (mut joined, mut clashes) = (HashSet::new(), HashSet::new());
+        let (mut joined, mut clashes) = (HashMap::new(), HashSet::new());
         for draft in self.drafts.read(cx).of(&target.reference) {
             written.insert(draft.field, draft.text.clone());
-            if draft.is_joined() {
-                joined.insert(draft.field);
+            if let Some(join) = draft.joined() {
+                joined.insert(draft.field, join.clone());
             }
             if matches!(draft.state, State::Clash(_)) {
                 clashes.insert(draft.field);
@@ -129,21 +129,26 @@ impl Issue {
         }
         let hand = self.in_hand.get_mut(&place).expect("put there above");
         hand.fields.retain(|f, _| written.contains_key(f));
+        hand.both.retain(|f, _| clashes.contains(f));
         for (what, text) in written {
             // A field over a draft written in elsewhere follows it.
             if let Some(field) = hand.fields.get(&what) {
                 if field.read(cx).text != text {
-                    field.update(cx, |f, cx| match joined.contains(&what) {
-                        true => f.replace(&text, cx),
-                        false => f.set(&text, false, cx),
+                    field.update(cx, |f, cx| match joined.get(&what) {
+                        Some(join) if join.mine == f.text => {
+                            f.replace(&text, join.moved(f.caret_index()), cx)
+                        }
+                        _ => f.set(&text, false, cx),
                     });
                 }
-                // Both texts stand where the field did, with its keyboard.
-                if clashes.contains(&what)
-                    && what != Field::Text(TextPart::Title)
-                    && field.read(cx).is_focused(window)
-                {
-                    window.focus(&hand.both, cx);
+                // Both texts come where the field was, and take its
+                // keyboard, or the page's after a press on Save.
+                if clashes.contains(&what) && !hand.both.contains_key(&what) {
+                    let both = cx.focus_handle();
+                    if field.read(cx).is_focused(window) || self.focus.is_focused(window) {
+                        window.focus(&both, cx);
+                    }
+                    hand.both.insert(what, both);
                 }
                 continue;
             }
@@ -169,6 +174,10 @@ impl Issue {
             })
             .detach();
             hand.fields.insert(what, field);
+            // Come to with both texts already up, the page keeps its keys.
+            if clashes.contains(&what) {
+                hand.both.insert(what, cx.focus_handle());
+            }
         }
     }
 
@@ -293,9 +302,30 @@ impl Issue {
         cx.notify();
     }
 
+    /// The keyboard goes to the field over `what`.
+    fn focus_field(&self, what: Field, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.in_hand.get(&place).and_then(|h| h.fields.get(&what));
+        if let Some(field) = field.cloned() {
+            field::focus(&field, window, cx);
+        }
+    }
+
     /// Escape in a field: the keyboard goes back to the item. What is
     /// written stays; an edit that changed nothing closes.
-    fn leave_field(&mut self, reference: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_field(
+        &mut self,
+        reference: &str,
+        what: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Asked whether to discard, Escape says no.
+        let asked = self.drafts.read(cx).get(reference, what);
+        if asked.is_some_and(|d| d.asks_discard) {
+            self.drafts
+                .update(cx, |d, cx| d.keep_editing(reference, what, cx));
+            return;
+        }
         self.drafts
             .update(cx, |d, cx| d.close_unchanged(reference, cx));
         window.focus(&self.focus, cx);
@@ -333,7 +363,7 @@ impl Issue {
                 .on_key_down(cx.listener(move |w, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
                         cx.stop_propagation();
-                        w.leave_field(&reference, window, cx);
+                        w.leave_field(&reference, what, window, cx);
                     }
                 }))
                 .child(field),
@@ -346,6 +376,7 @@ impl Issue {
         t: &Theme,
         reference: &str,
         field: Field,
+        place: Place,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let draft = self.drafts.read(cx).get(reference, field)?;
@@ -370,16 +401,24 @@ impl Issue {
                 .child(
                     pane::act(t, "issue-keep-editing", "Keep editing")
                         .debug_selector(|| "issue-keep-editing".into())
-                        .on_click(cx.listener(move |w, _, _, cx| {
+                        .on_click(cx.listener(move |w, _, window, cx| {
                             w.drafts
-                                .update(cx, |d, cx| d.keep_editing(&keep, field, cx))
+                                .update(cx, |d, cx| d.keep_editing(&keep, field, cx));
+                            w.focus_field(field, place, window, cx);
                         })),
                 ),
         )
     }
 
     /// Discard and Save for an edited text, or that it is being saved.
-    fn save_acts(&self, t: &Theme, reference: &str, part: TextPart, cx: &mut Context<Self>) -> Div {
+    fn save_acts(
+        &self,
+        t: &Theme,
+        reference: &str,
+        part: TextPart,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let acts = div()
             .flex_none()
             .flex()
@@ -402,9 +441,10 @@ impl Issue {
         acts.child(
             kit::button(t, "issue-discard", "Discard", Kind::Quiet)
                 .debug_selector(|| "issue-discard".into())
-                .on_click(cx.listener(move |w, _, _, cx| {
+                .on_click(cx.listener(move |w, _, window, cx| {
                     w.drafts
-                        .update(cx, |d, cx| d.ask_discard(&discard, field, cx))
+                        .update(cx, |d, cx| d.ask_discard(&discard, field, cx));
+                    w.focus_field(field, place, window, cx);
                 })),
         )
         .child(
@@ -438,7 +478,7 @@ impl Issue {
                 .items_center()
                 .gap(px(size::HEAD_GAP))
                 .child(field.flex_1().min_w_0())
-                .child(self.save_acts(t, &r.reference, TextPart::Title, cx));
+                .child(self.save_acts(t, &r.reference, TextPart::Title, place, cx));
             return (line.into_any_element(), true);
         }
         let title = self
@@ -622,14 +662,14 @@ impl Issue {
             return both;
         }
         let acts = self
-            .discard_asked(t, reference, field, cx)
+            .discard_asked(t, reference, field, place, cx)
             .unwrap_or_else(|| {
                 div()
                     .flex()
                     .items_center()
                     .gap(px(size::HEAD_GAP))
                     .child(self.said_of(t, reference, field, cx))
-                    .child(self.save_acts(t, reference, part, cx))
+                    .child(self.save_acts(t, reference, part, place, cx))
             });
         div()
             .flex()
@@ -682,7 +722,12 @@ impl Issue {
         Some(
             div()
                 .debug_selector(|| "issue-both".into())
-                .when_some(self.in_hand.get(&place), |d, h| d.track_focus(&h.both))
+                .when_some(
+                    self.in_hand
+                        .get(&place)
+                        .and_then(|h| h.both.get(&Field::Text(part))),
+                    |d, both| d.track_focus(both),
+                )
                 .on_key_down(move |e: &KeyDownEvent, window, cx| {
                     let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
                     let choice = match key {
@@ -729,13 +774,8 @@ impl Issue {
                     .read(cx)
                     .get(&reference, Field::Text(part))
                     .is_some_and(|d| matches!(d.state, State::Clash(_)));
-                let field = w
-                    .in_hand
-                    .get(&place)
-                    .and_then(|h| h.fields.get(&Field::Text(part)))
-                    .cloned();
-                if let Some(field) = field.filter(|_| !clashes) {
-                    field::focus(&field, window, cx);
+                if !clashes {
+                    w.focus_field(Field::Text(part), place, window, cx);
                 }
                 cx.notify();
             });
@@ -755,7 +795,7 @@ impl Issue {
         let title = Field::Text(TextPart::Title);
         let mut over = Vec::new();
         over.extend(self.both_texts(t, reference, TextPart::Title, place, cx));
-        over.extend(self.discard_asked(t, reference, title, cx));
+        over.extend(self.discard_asked(t, reference, title, place, cx));
         let drafts = self.drafts.read(cx);
         if drafts
             .get(reference, title)
@@ -764,7 +804,7 @@ impl Issue {
             over.push(self.said_of(t, reference, title, cx));
         }
         if let Some(finish) = drafts.get(reference, Field::Finish).cloned() {
-            let asked = self.discard_asked(t, reference, Field::Finish, cx);
+            let asked = self.discard_asked(t, reference, Field::Finish, place, cx);
             let acts = div().flex_none().flex().gap(px(size::HEAD_GAP));
             let acts = if finish.state == State::Saving {
                 acts.child(pane::meta(t, "Finishing…", None))
@@ -773,9 +813,10 @@ impl Issue {
                 acts.child(
                     kit::button(t, "issue-finish-discard", "Discard", Kind::Quiet)
                         .debug_selector(|| "issue-finish-discard".into())
-                        .on_click(cx.listener(move |w, _, _, cx| {
+                        .on_click(cx.listener(move |w, _, window, cx| {
                             w.drafts
-                                .update(cx, |d, cx| d.ask_discard(&discard, Field::Finish, cx))
+                                .update(cx, |d, cx| d.ask_discard(&discard, Field::Finish, cx));
+                            w.focus_field(Field::Finish, place, window, cx);
                         })),
                 )
                 .child(
