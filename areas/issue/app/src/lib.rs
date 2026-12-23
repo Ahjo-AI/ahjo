@@ -40,6 +40,8 @@ pub const NAME: &str = "issue";
 /// The chord that opens a report, by its label: what an app's global key
 /// runs ([`ahjo_app_shell::Shell::run_chord`]).
 pub const REPORT: &str = "Report an issue";
+/// Its name in `keys.toml`.
+pub const REPORT_ID: &str = "app.report";
 pub fn build(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
     mount(host, window, cx, Issue::new)
 }
@@ -326,6 +328,8 @@ impl Page for Issue {
                 let _ = report.update(cx, |work, cx| work.open_report(None, window, cx));
             })
             .ctrl_shift("f12")
+            .id(REPORT_ID)
+            .global()
             .everywhere()
             .pictures(),
             // J for the journal, as games keep it: Issues beside, or the

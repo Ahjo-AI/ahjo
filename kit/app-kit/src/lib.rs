@@ -9,6 +9,7 @@ pub mod clock;
 pub mod declared;
 pub mod drag;
 pub mod frame;
+pub mod global_key;
 pub mod host;
 pub mod hub;
 pub mod keymap;

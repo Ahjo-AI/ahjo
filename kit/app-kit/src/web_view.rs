@@ -415,39 +415,6 @@ impl Opening {
     }
 }
 
-/// The virtual key Windows reports for a key as `keys.toml` names it; none
-/// for a key each layout has elsewhere.
-#[cfg_attr(not(windows), allow(dead_code, reason = "only WebView2 reports them"))]
-fn virtual_key(key: &str) -> Option<u32> {
-    Some(match key {
-        "tab" => 0x09,
-        "enter" => 0x0d,
-        "space" => 0x20,
-        "pageup" => 0x21,
-        "pagedown" => 0x22,
-        "end" => 0x23,
-        "home" => 0x24,
-        "left" => 0x25,
-        "up" => 0x26,
-        "right" => 0x27,
-        "down" => 0x28,
-        "insert" => 0x2d,
-        "delete" => 0x2e,
-        "plus" => 0xbb,
-        "comma" => 0xbc,
-        "minus" => 0xbd,
-        "period" => 0xbe,
-        key => match key.as_bytes() {
-            [c] if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
-            [b'f', n @ ..] => {
-                let n: u32 = std::str::from_utf8(n).ok()?.parse().ok()?;
-                (1..=24).contains(&n).then_some(0x6f + n)?
-            }
-            _ => return None,
-        },
-    })
-}
-
 /// What the child window said to the kit.
 #[derive(Clone, Debug, PartialEq)]
 enum Said {
@@ -607,7 +574,7 @@ mod imp {
                     || held(VK_MENU) != key.mods.alt
                     || held(VK_LWIN)
                     || held(VK_RWIN)
-                    || super::virtual_key(&key.key) != Some(code)
+                    || crate::keymap::virtual_key(&key.key) != Some(code)
                 {
                     return Ok(());
                 }
@@ -946,11 +913,15 @@ mod tests {
 
     #[test]
     fn the_panel_toggle_is_a_native_key_not_a_page_message() {
-        assert_eq!(virtual_key("u"), Some(0x55));
-        assert_eq!(virtual_key("2"), Some(0x32));
-        assert_eq!(virtual_key("f12"), Some(0x7b));
-        assert_eq!(virtual_key("f25"), None);
-        assert_eq!(virtual_key("ö"), None, "each layout has it elsewhere");
+        assert_eq!(crate::keymap::virtual_key("u"), Some(0x55));
+        assert_eq!(crate::keymap::virtual_key("2"), Some(0x32));
+        assert_eq!(crate::keymap::virtual_key("f12"), Some(0x7b));
+        assert_eq!(crate::keymap::virtual_key("f25"), None);
+        assert_eq!(
+            crate::keymap::virtual_key("ö"),
+            None,
+            "each layout has it elsewhere"
+        );
         assert_eq!(Said::of("ahjo-kit:ctrl-shift-u"), None);
     }
 

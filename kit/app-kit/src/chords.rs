@@ -53,6 +53,9 @@ pub struct Chord {
     /// It takes a picture of the window, so the keys panel it is picked in
     /// must be off the screen before it runs.
     pub pictures: bool,
+    /// The system hands its key over whichever program has the keyboard
+    /// ([`crate::global_key`]).
+    pub global: bool,
 }
 
 impl Chord {
@@ -69,6 +72,7 @@ impl Chord {
             page_takes: false,
             keys_off: false,
             pictures: false,
+            global: false,
         }
     }
 
@@ -147,11 +151,18 @@ impl Chord {
         self
     }
 
+    /// The app asks the system for its key, to hear it whichever program
+    /// has the keyboard.
+    pub fn global(mut self) -> Self {
+        self.global = true;
+        self
+    }
+
     /// It works on every page the same, so no page's own key may hide it:
     /// the way back to the others, and what each surface takes for itself.
     /// `apps`: the app declares it, not a page.
     pub(crate) fn everywhere_alike(&self, apps: bool) -> bool {
-        apps && (self.keys_off || self.page_takes)
+        self.global || (apps && (self.keys_off || self.page_takes))
     }
 
     /// Whether one key could run both.

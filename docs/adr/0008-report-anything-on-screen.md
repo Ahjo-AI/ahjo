@@ -1,7 +1,10 @@
 # Report anything on screen from Swarm
 
 While Swarm runs on Windows, it registers one global key with the system
-(`bin/ahjo-swarm/src/global_key.rs`). The key freezes the monitor under the
+(`bin/ahjo-swarm/src/global_key.rs`): the one the user gave the report in
+Settings, given back while shortcuts are off. When another program has it, or
+the system hands no key over, Settings says so and the key works inside
+Swarm's window only. The key freezes the monitor under the
 pointer before anything draws, and opens the pin layer over it
 (`kit/app-kit/src/pin_layer.rs`), where the user points at what the report is
 about and writes a line. The node keeps each report whole, its picture when

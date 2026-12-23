@@ -249,6 +249,21 @@ impl Combo {
         }
     }
 
+    /// Why the system may not hand it to the app whichever program has the
+    /// keyboard: every other program would lose it.
+    pub fn not_global(&self) -> Option<&'static str> {
+        let Mods { ctrl, alt, shift } = self.mods;
+        let key = self.key.as_bytes();
+        let plain = matches!(key, [c] if c.is_ascii_alphanumeric()) || function_key(&self.key);
+        match shift && ctrl != alt && plain {
+            true => None,
+            false => Some(
+                "would be lost to every other program: this one takes Ctrl+Shift or Alt+Shift \
+                 with a letter, digit or function key",
+            ),
+        }
+    }
+
     /// What a program in a terminal loses when an action has it.
     pub fn costs(&self) -> Option<String> {
         let Mods { ctrl, alt, shift } = self.mods;
@@ -256,6 +271,38 @@ impl Combo {
         (alt || (ctrl && !shift && letter) || self.mods == Mods::default())
             .then(|| format!("Programs in a terminal no longer get {}.", self.words()))
     }
+}
+
+/// The virtual key Windows reports for a key as `keys.toml` names it; none
+/// for a key each layout has elsewhere.
+pub fn virtual_key(key: &str) -> Option<u32> {
+    Some(match key {
+        "tab" => 0x09,
+        "enter" => 0x0d,
+        "space" => 0x20,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "insert" => 0x2d,
+        "delete" => 0x2e,
+        "plus" => 0xbb,
+        "comma" => 0xbc,
+        "minus" => 0xbd,
+        "period" => 0xbe,
+        key => match key.as_bytes() {
+            [c] if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
+            [b'f', n @ ..] => {
+                let n: u32 = std::str::from_utf8(n).ok()?.parse().ok()?;
+                (1..=24).contains(&n).then_some(0x6f + n)?
+            }
+            _ => return None,
+        },
+    })
 }
 
 /// As the file writes it.
@@ -357,6 +404,8 @@ pub struct Action {
     pub needed: bool,
     /// No page's own key may hide it.
     pub solid: bool,
+    /// The system hands it over whichever program has the keyboard.
+    pub global: bool,
 }
 
 /// The user's changes, as `keys.toml` holds them. Its text is kept as
@@ -643,7 +692,8 @@ fn settle(actions: &[Action], asked: &[Asked]) -> (Vec<Asked>, Vec<(usize, Probl
                 loser: None,
                 winner: None,
             };
-            if let Some(why) = key.reserved().filter(|_| changed(i, key)) {
+            let not_global = || key.not_global().filter(|_| a.global);
+            if let Some(why) = (key.reserved().or_else(not_global)).filter(|_| changed(i, key)) {
                 problem.text = format!("{} {why}", key.words());
                 refused.push((i, problem));
                 return false;
@@ -686,6 +736,7 @@ mod tests {
             default: vec![Combo::parse(default).unwrap()],
             needed: id == "app.keys",
             solid: id == "app.keys",
+            global: id == "app.report",
         }
     }
 
@@ -735,6 +786,7 @@ mod tests {
             default: vec![Combo::parse("ctrl+s").unwrap()],
             needed: false,
             solid: false,
+            global: false,
         });
         for (id, key) in [
             ("files.symbol", "ctrl+shift+k"),
@@ -865,6 +917,34 @@ mod tests {
         assert_eq!(stays[5].as_deref(), Some("Ctrl+Shift+1 is views.1"));
         let (keys, _) = under("[groups]\ntabs = \"ctrl+shift\"\nviews = \"ctrl\"");
         assert_eq!(keys[5..], ["ctrl+shift+1", "ctrl+1"]);
+    }
+
+    /// A key the system hands over is lost to every other program, so it is
+    /// one that programs leave alone.
+    #[test]
+    fn a_global_key_takes_no_common_key_from_other_programs() {
+        for (key, may) in [
+            ("ctrl+shift+f12", true),
+            ("alt+shift+r", true),
+            ("ctrl+shift+2", true),
+            ("ctrl+s", false),
+            ("alt+f", false),
+            ("f5", false),
+            ("ctrl+shift+plus", false),
+            ("ctrl+shift+ö", false),
+        ] {
+            let all = [action(
+                "app.report",
+                None,
+                Scope::Everywhere,
+                "ctrl+shift+f12",
+            )];
+            let mut file = KeysFile::default();
+            file.set_action("app.report", Some(Some(&Combo::parse(key).unwrap())));
+            let got = resolve(&all, &file);
+            assert_eq!(got.problems.is_empty(), may, "{key}: {:?}", got.problems);
+            assert_eq!(got.keys[0].1.len(), usize::from(may), "{key}");
+        }
     }
 
     #[test]

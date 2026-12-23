@@ -6,7 +6,8 @@
 
 use ahjo_app_kit::Host;
 use ahjo_app_kit::chords::KeyLike;
-use ahjo_app_kit::keymap::{Combo, From, KeysFile, Mods, Scope, group};
+use ahjo_app_kit::global_key;
+use ahjo_app_kit::keymap::{Action, Combo, From, KeysFile, Mods, Scope, group};
 use ahjo_app_kit::keys_file::{self, Keys};
 use ahjo_app_kit::popup::{OpensPopup, Popup, PopupId, Spot};
 use ahjo_app_kit::theme::{Theme, size, theme};
@@ -50,19 +51,30 @@ pub fn parts(
     };
     let held = keys.read(cx);
     let mut out = vec![];
-    let sections = GROUPS
-        .iter()
-        .map(|&(id, name)| (Some(id), name))
-        .chain([(None, "Zoom"), (None, "Other")]);
+    let sections = GROUPS.iter().map(|&(id, name)| (Some(id), name)).chain([
+        (None, "Report"),
+        (None, "Zoom"),
+        (None, "Other"),
+    ]);
     for (group, name) in sections {
         let rows: Vec<AnyElement> = held
             .actions()
             .iter()
             .filter(|a| a.group == group)
             .filter_map(|a| Some((a.id.as_deref()?, a)))
-            .filter(|(id, _)| group.is_some() || id.starts_with("zoom.") == (name == "Zoom"))
+            .filter(|(id, a)| {
+                let own = match a.global {
+                    true => "Report",
+                    false if id.starts_with("zoom.") => "Zoom",
+                    false => "Other",
+                };
+                group.is_some() || own == name
+            })
             .filter(|(_, a)| matches(&a.label) || matches(name))
-            .map(|(id, a)| row(host, held, id, &a.label, a.scope, titles, t))
+            .map(|(id, a)| {
+                let said = (a.global).then(|| global_key::state(cx).words()).flatten();
+                row(host, held, id, a, said, titles, t)
+            })
             .collect();
         if rows.is_empty() {
             continue;
@@ -217,11 +229,12 @@ fn row(
     host: &Host,
     keys: &Keys,
     id: &str,
-    label: &str,
-    scope: Scope,
+    action: &Action,
+    said: Option<String>,
     titles: &[(&'static str, &'static str)],
     t: &Theme,
 ) -> AnyElement {
+    let (label, scope) = (&action.label, action.scope);
     let now = keys.of(id);
     let shown = match now.first() {
         Some(key) => caps(t, key),
@@ -249,6 +262,8 @@ fn row(
     );
     if let Some(problem) = problem {
         value = value.child(kit::note(t, problem.text.clone(), Some(t.error)));
+    } else if let Some(said) = said.filter(|_| !now.is_empty()) {
+        value = value.child(kit::note(t, said, Some(t.dim)));
     } else if let Some(why) = keys.stays(id) {
         value = value.child(kit::note(t, why.to_string(), Some(t.dim)));
     } else if let Some(place) = place(keys, id, scope, titles) {
@@ -475,7 +490,13 @@ impl Render for Change {
                     _ => div().text_color(t.dim).child("Press the new keys"),
                 });
                 if let Some(Ok(key)) = &self.pressed {
-                    warn = key.costs();
+                    warn = match action.is_some_and(|a| a.global) {
+                        true => Some(format!(
+                            "No other program gets {} while Swarm runs.",
+                            key.words()
+                        )),
+                        false => key.costs(),
+                    };
                 }
                 if action.is_some_and(|a| !a.needed) && !keys.of(id).is_empty() {
                     let id = id.clone();

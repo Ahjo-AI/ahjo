@@ -1,72 +1,123 @@
-//! Swarm's one global key (ADR 0008): Ctrl+Shift+F12 opens a report
-//! whichever program has the keyboard. Windows hands the key to a thread
-//! of its own here, which holds it for as long as the app runs and gives
-//! it back when the app ends. A key another program already holds is said
-//! on the status line; inside Swarm's window the same key still works as
-//! the report's chord.
+//! The system's side of Swarm's one global key (ADR 0008), which opens a
+//! report whichever program has the keyboard. The shell says which key
+//! ([`ahjo_app_shell::global_key`]); inside Swarm's window the same key is
+//! the report's chord, whatever the system answers here.
 
-use ahjo_app_kit::frame::Status;
-use ahjo_app_kit::host::Host;
-use ahjo_app_shell::Shell;
-use gpui::{App, WindowHandle};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_F12,
-};
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+use ahjo_app_shell::global_key::Holder;
 
-/// Takes the key and, each time it is pressed, runs the report's chord in
-/// `shell`'s window.
-pub fn listen(shell: WindowHandle<Shell>, cx: &mut App) {
-    let (press, presses) = async_channel::unbounded::<()>();
-    let (hold, held) = async_channel::bounded::<Result<(), String>>(1);
-    let thread = std::thread::Builder::new()
-        .name("global-key".into())
-        .spawn(move || {
-            // SAFETY: plain Win32 calls. The key is registered to this
-            // thread, whose message queue is read here until the app ends.
-            unsafe {
-                let got = RegisterHotKey(
-                    None,
-                    1,
-                    MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-                    u32::from(VK_F12.0),
-                )
-                .map_err(|e| e.message());
-                let taken = got.is_ok();
-                let _ = hold.send_blocking(got);
-                if !taken {
-                    return;
-                }
+/// Holds the key; the name of a system that hands none over as the error.
+pub fn holder() -> Result<Holder, &'static str> {
+    #[cfg(windows)]
+    return win32::holder();
+    #[cfg(not(windows))]
+    // Swarm runs under Wayland through its X server, which hears a key only
+    // while an X program has the keyboard.
+    match std::env::var_os("WAYLAND_DISPLAY") {
+        Some(_) => Err("Wayland"),
+        None => Err("this system"),
+    }
+}
+
+/// Windows hands the key to a thread of its own, which holds it until
+/// another is asked for or the app ends.
+#[cfg(windows)]
+mod win32 {
+    use super::Holder;
+    use ahjo_app_kit::keymap::{Combo, virtual_key};
+    use ahjo_app_shell::global_key::Said;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
+        UnregisterHotKey,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_HOTKEY,
+    };
+
+    /// The key's number among the thread's own.
+    const KEY: i32 = 1;
+
+    pub fn holder() -> Result<Holder, &'static str> {
+        let (say, said) = async_channel::unbounded();
+        let (ask, asked) = async_channel::unbounded::<Option<Combo>>();
+        let (ready, thread) = async_channel::bounded(1);
+        let started = std::thread::Builder::new()
+            .name("global-key".into())
+            .spawn(move || {
                 let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    if msg.message == WM_HOTKEY && press.send_blocking(()).is_err() {
-                        return;
+                // SAFETY: plain Win32 calls. The key is registered to this
+                // thread, whose message queue is read here until the app
+                // ends; the first call makes that queue, so that a message
+                // posted once `ready` is told is not lost.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    let _ = ready.send_blocking(GetCurrentThreadId());
+                    let mut held: Option<Combo> = None;
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        if msg.message == WM_HOTKEY {
+                            let Some(key) = held.clone() else { continue };
+                            if say.send_blocking(Said::Pressed(key)).is_err() {
+                                return;
+                            }
+                        }
+                        // Of several asked for since, the last counts.
+                        let Some(want) = std::iter::from_fn(|| asked.try_recv().ok()).last() else {
+                            continue;
+                        };
+                        if held.take().is_some() {
+                            let _ = UnregisterHotKey(None, KEY);
+                        }
+                        let Some(key) = want else { continue };
+                        let answer = match register(&key) {
+                            Ok(()) => {
+                                held = Some(key.clone());
+                                Said::Held(key)
+                            }
+                            Err(why) => {
+                                log::warn!("{} was not taken: {why}", key.words());
+                                Said::Taken(key)
+                            }
+                        };
+                        if say.send_blocking(answer).is_err() {
+                            return;
+                        }
                     }
                 }
-            }
-        });
-    if let Err(e) = thread {
-        log::error!("the global key did not start: {e}");
-        return;
+            });
+        let thread = started
+            .map_err(|e| e.to_string())
+            .and_then(|_| thread.recv_blocking().map_err(|e| e.to_string()))
+            .map_err(|e| {
+                log::error!("the global key is not listened for: {e}");
+                "this system"
+            })?;
+        Ok(Holder {
+            hold: Box::new(move |key| {
+                let _ = ask.try_send(key);
+                // SAFETY: a message without data, to the thread above.
+                if let Err(e) = unsafe {
+                    PostThreadMessageW(thread, WM_APP, Default::default(), Default::default())
+                } {
+                    log::error!("the global key was not changed: {e}");
+                }
+            }),
+            said,
+        })
     }
-    cx.spawn(async move |cx| {
-        if let Ok(Err(why)) = held.recv().await {
-            log::warn!("Ctrl+Shift+F12 was not taken: {why}");
-            let _ = shell.update(cx, |shell, _, cx| {
-                Host::new(shell.hub()).report(
-                    Status::failure(
-                        "Ctrl+Shift+F12 is held by another program, so it opens a report only inside Swarm",
-                    ),
-                    cx,
-                );
-            });
-            return;
+
+    fn register(key: &Combo) -> Result<(), String> {
+        let code = virtual_key(&key.key).ok_or("it has no key code")?;
+        let mut mods: HOT_KEY_MODIFIERS = MOD_NOREPEAT;
+        for (held, bit) in [
+            (key.mods.ctrl, MOD_CONTROL),
+            (key.mods.alt, MOD_ALT),
+            (key.mods.shift, MOD_SHIFT),
+        ] {
+            if held {
+                mods |= bit;
+            }
         }
-        while presses.recv().await.is_ok() {
-            let _ = shell.update(cx, |shell, window, cx| {
-                shell.run_chord(ahjo_issue_app::REPORT, window, cx);
-            });
-        }
-    })
-    .detach();
+        // SAFETY: registers to this thread, no pointers.
+        unsafe { RegisterHotKey(None, KEY, mods, code) }.map_err(|e| e.message())
+    }
 }

@@ -2,7 +2,6 @@
 //! the pages listed here. Each area's page is listed here, and nowhere else.
 
 mod capture;
-#[cfg(windows)]
 mod global_key;
 
 use ahjo_app_kit::Build;
@@ -136,8 +135,18 @@ pub fn run() {
             Ok(window) => window,
             Err(e) => panic!("the window did not open: {e}"),
         };
-        #[cfg(windows)]
-        global_key::listen(shell, cx);
+        let followed = shell.update(cx, |shell, window, cx| {
+            shell.follow_global_key(
+                ahjo_issue_app::REPORT_ID,
+                ahjo_issue_app::REPORT,
+                global_key::holder(),
+                window,
+                cx,
+            );
+        });
+        if let Err(e) = followed {
+            log::error!("the global key is not followed: {e}");
+        }
         let main = shell.window_id();
         // Swarm ends with its own window, not with one it opened over it
         // (the frozen screen of a report).

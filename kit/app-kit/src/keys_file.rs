@@ -101,6 +101,7 @@ pub fn actions(page: Option<&'static str>, chords: &[Chord]) -> Vec<Action> {
             default: c.keys.clone(),
             needed: c.keys_off,
             solid: c.everywhere_alike(page.is_none()),
+            global: c.global,
         })
         .collect()
 }
@@ -116,6 +117,7 @@ pub fn fixed(page: &'static str, keys: &[(&'static str, &'static str)]) -> Vec<A
             default: vec![Combo::parse(key).expect("a page's fixed key reads")],
             needed: false,
             solid: false,
+            global: false,
         })
         .collect()
 }

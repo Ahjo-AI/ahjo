@@ -3,9 +3,11 @@
 //! way back to the others. What it cannot do is said, and left as written.
 
 use ahjo_app_kit::chords::Chord;
+use ahjo_app_kit::global_key::State;
 use ahjo_app_kit::keymap::{Combo, Mods, group::PANELS};
 use ahjo_app_kit::{Host, Mounted, Page, keys_file, mount};
 use ahjo_app_shell::Shell;
+use ahjo_app_shell::global_key::{Holder, Said};
 use ahjo_testkit::app::until;
 use gpui::{App, Entity, FocusHandle, TestAppContext, VisualTestContext, Window, div, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -412,4 +414,162 @@ fn a_zoom_key_with_shift_works_as_the_platforms_report_it(cx: &mut TestAppContex
     cx.run_until_parked();
     let size = shell.read_with(cx, |s, cx| s.hub().read(cx).settings.size);
     assert_eq!(size, 105);
+}
+
+/// The report key's chord, on a page as the Issues page has it, and what a
+/// fake system is asked for and answers.
+struct Reports;
+
+impl Page for Reports {
+    const ID: &'static str = "reports";
+    const TITLE: &'static str = "Reports";
+
+    fn chords(&self, _: &App) -> Vec<Chord> {
+        vec![
+            Chord::new("Report", |_, _| {
+                let (x, y) = TOGGLED.get();
+                TOGGLED.set((x + 1, y));
+            })
+            .ctrl_shift("f12")
+            .id("app.report")
+            .global()
+            .everywhere(),
+        ]
+    }
+}
+
+impl Render for Reports {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+fn reports(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
+    mount(host, window, cx, |_, _, _| Reports)
+}
+
+type Asked = std::rc::Rc<RefCell<Vec<Option<String>>>>;
+
+fn followed<'a>(
+    text: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    PathBuf,
+    tempfile::TempDir,
+    Asked,
+    async_channel::Sender<Said>,
+    &'a mut VisualTestContext,
+) {
+    TOGGLED.set((0, 0));
+    let dir = tempfile::tempdir().expect("a scratch folder");
+    let file = dir.path().join("keys.toml");
+    std::fs::write(&file, text).unwrap();
+    let settings = dir.path().join("app.json");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (say, said) = async_channel::unbounded();
+    let asked = Asked::default();
+    let heard = asked.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let mut shell =
+            ahjo_app_shell::start(&[reports], Some(NODE.into()), Some(settings), window, cx);
+        let hold = move |key: Option<Combo>| {
+            heard.borrow_mut().push(key.map(|k| k.to_string()));
+        };
+        let holder = Holder {
+            hold: Box::new(hold),
+            said,
+        };
+        shell.follow_global_key("app.report", "Report", Ok(holder), window, cx);
+        shell
+    });
+    cx.run_until_parked();
+    (shell, file, dir, asked, say, cx)
+}
+
+fn key(text: &str) -> Combo {
+    Combo::parse(text).unwrap()
+}
+
+fn stands(cx: &mut VisualTestContext) -> State {
+    cx.run_until_parked();
+    cx.update(|_, cx| ahjo_app_kit::global_key::state(cx))
+}
+
+/// ahjo-59sb.10: the system is asked for the key the user chose, gives it
+/// back when it changes or shortcuts are off, and a key another program has
+/// is said once and asked for again when the user comes back to the window.
+#[gpui::test]
+fn the_global_key_is_the_one_the_user_chose(cx: &mut TestAppContext) {
+    let (shell, _file, _dir, asked, say, cx) = followed("", cx);
+    let took = |asked: &Asked| std::mem::take(&mut *asked.borrow_mut());
+    let words = |text: &str| Some(text.to_string());
+    assert_eq!(took(&asked), [words("ctrl+shift+f12")]);
+    say.try_send(Said::Held(key("ctrl+shift+f12"))).unwrap();
+    assert_eq!(stands(cx), State::Held(key("ctrl+shift+f12")));
+    say.try_send(Said::Pressed(key("ctrl+shift+f12"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(TOGGLED.get().0, 1, "a press runs the action");
+
+    let set = |to: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let keys = keys_file::keys(cx).unwrap();
+            keys.update(cx, |k, cx| {
+                k.set_action("app.report", Some(Some(&key(to))), cx)
+            });
+        });
+        cx.run_until_parked();
+    };
+    set("alt+shift+r", cx);
+    assert_eq!(took(&asked), [words("alt+shift+r")]);
+    // What the system still says of the old key counts for nothing.
+    say.try_send(Said::Pressed(key("ctrl+shift+f12"))).unwrap();
+    say.try_send(Said::Taken(key("alt+shift+r"))).unwrap();
+    assert_eq!(stands(cx), State::Taken(key("alt+shift+r")));
+    assert_eq!(TOGGLED.get().0, 1);
+    let said = shell.read_with(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.read(cx);
+        (frame.status.as_ref().map(|s| s.text.clone())).unwrap_or_default()
+    });
+    assert!(said.starts_with("Alt+Shift+R is held by another"), "{said}");
+    // It still works inside the window, and is asked for on the way back.
+    cx.simulate_keystrokes("alt-shift-r");
+    cx.run_until_parked();
+    assert_eq!(TOGGLED.get().0, 2);
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(took(&asked).last(), Some(&words("alt+shift+r")));
+
+    let hub = shell.read_with(cx, |s, _| s.hub().clone());
+    hub.update(cx, |h, cx| {
+        h.settings.keys = false;
+        cx.notify();
+    });
+    assert_eq!(stands(cx), State::Off);
+    assert_eq!(took(&asked), [None], "off, it is given back");
+}
+
+/// The system takes the key before the popup could hear it.
+#[gpui::test]
+fn the_held_key_pressed_in_settings_is_recorded_not_run(cx: &mut TestAppContext) {
+    let (_shell, file, _dir, _asked, say, cx) =
+        followed("[actions]\n\"app.report\" = \"alt+shift+r\"\n", cx);
+    say.try_send(Said::Held(key("alt+shift+r"))).unwrap();
+    shortcuts(cx);
+    cx.update(|window, _| window.activate_window());
+    press("shortcut-app.report", cx);
+    say.try_send(Said::Pressed(key("alt+shift+r"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(TOGGLED.get().0, 0);
+    assert!(cx.debug_bounds("shortcut-save").is_some());
+    // One every program uses is refused.
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("shortcut-save").is_none());
+    cx.simulate_keystrokes("ctrl-shift-r");
+    press("shortcut-save", cx);
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.contains("ctrl+shift+r"), "{written}");
 }
