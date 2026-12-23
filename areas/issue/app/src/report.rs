@@ -47,7 +47,7 @@ const KINDS: [IssueKind; 4] = [
 ];
 /// How long the picture may take to be written on the node.
 const DROP_WITHIN: Duration = Duration::from_secs(60);
-/// The least a spot's close picture shows, in the screenshot's pixels.
+/// What a spot's close picture shows, in the screenshot's pixels.
 const CLOSE: (u32, u32) = (640, 480);
 
 /// What a report attaches, gathered silently as it opened.
@@ -368,12 +368,14 @@ impl Report {
 
     /// What each pin on the frozen screen marks, in the screenshot's
     /// pixels, and the window it stands on: none while the report is not
-    /// on one.
+    /// on one. When only areas go no window is named, as its title stands
+    /// outside them.
     fn pins(&self, cx: &App) -> Vec<String> {
         let Some(layer) = &self.layer else {
             return Vec::new();
         };
         let layer = layer.read(cx);
+        let whole = sends(layer.marks()) == Sends::Whole;
         layer
             .marks()
             .iter()
@@ -381,6 +383,7 @@ impl Report {
             .map(|(i, mark)| {
                 let on = layer
                     .window_at(mark.centre())
+                    .filter(|_| whole)
                     .map(|w| match w.program.is_empty() {
                         true => format!(", on {}", w.title),
                         false => format!(", on {} ({})", w.title, w.program),
@@ -469,7 +472,7 @@ impl Report {
         let evidence = self.evidence.clone();
         let mut pins = self.pins(cx);
         let kind = self.kind;
-        let (marks, scale) = (self.layer.as_ref()).map_or((Vec::new(), 1.), |l| {
+        let (marks, scale) = (self.layer.as_ref()).map_or((Vec::new(), gpui::point(1., 1.)), |l| {
             let layer = l.read(cx);
             (layer.marks().to_vec(), layer.scale())
         });
@@ -482,35 +485,40 @@ impl Report {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
+            // The pictures he chose to send that did not reach the node.
+            let mut lost = Vec::new();
             if let Some(evidence) = evidence {
                 let areas_only = matches!(sends(&marks), Sends::Areas(_));
                 let kept = match &evidence.picture {
                     Err(why) => Err(format!("not taken: {why}")),
                     Ok(_) if areas_only => Err("not sent, only what was marked on it".into()),
-                    Ok(whole) => keep_picture(&this, &node, whole, cx).await,
+                    Ok(whole) => {
+                        let kept = keep_picture(&this, &node, whole, cx).await;
+                        lost.extend(
+                            kept.as_ref()
+                                .err()
+                                .map(|why| format!("the screenshot {why}")),
+                        );
+                        kept
+                    }
                 };
                 attached = evidence_text(&evidence, kept.as_ref().err(), areas_only);
                 picture = kept.ok();
-                // Each pin's line says which picture is its own: not every
-                // pin has one, and the node only counts them.
                 if let Ok(whole) = &evidence.picture
                     && (picture.is_some() || areas_only)
                 {
-                    let close = close_pictures(whole, &marks, scale);
-                    for (line, close) in pins.iter_mut().zip(close) {
-                        let Some(close) = close else {
-                            line.push_str(", no picture");
-                            continue;
-                        };
-                        match keep_picture(&this, &node, &Arc::new(close), cx).await {
-                            Ok(path) => {
-                                crops.push(path);
-                                let n = crops.len();
-                                line.push_str(&format!(", picture {n} (pin-{n}.png)"));
+                    let mut kept = Vec::new();
+                    for close in close_pictures(whole, &marks, scale) {
+                        kept.push(match close {
+                            Some(close) => {
+                                Some(keep_picture(&this, &node, &Arc::new(close), cx).await)
                             }
-                            Err(why) => line.push_str(&format!(", its picture {why}")),
-                        }
+                            None => None,
+                        });
                     }
+                    let (paths, not_kept) = name_pictures(&mut pins, kept);
+                    crops = paths;
+                    lost.extend(not_kept);
                 }
             }
             let request = FileReport {
@@ -539,6 +547,12 @@ impl Report {
                                 .update(cx, |field, cx| field.set("", false, cx));
                             report.close(cx);
                         }
+                        let and = |said: String| -> String {
+                            std::iter::once(said)
+                                .chain(lost)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
                         let status = match kept.reference {
                             Some(reference) => {
                                 let id = reference
@@ -553,7 +567,7 @@ impl Report {
                                     }
                                     None => format!("Filed {id}"),
                                 };
-                                Status::new(said).action("Show", move |_, cx| {
+                                Status::new(and(said)).action("Show", move |_, cx| {
                                     let _ = host.ask(
                                         Ask::Reveal {
                                             what: "item".into(),
@@ -566,7 +580,7 @@ impl Report {
                                     );
                                 })
                             }
-                            None => Status::new("Report kept, not filed"),
+                            None => Status::new(and("Report kept, not filed".into())),
                         };
                         report.host.report(status, cx);
                     }
@@ -704,7 +718,11 @@ fn sends(marks: &[Mark]) -> Sends {
 
 /// The picture that goes for each of `marks`, if one does: an area's own,
 /// and a spot's surroundings when the whole picture goes too.
-fn close_pictures(whole: &Picture, marks: &[Mark], scale: f32) -> Vec<Option<Picture>> {
+fn close_pictures(
+    whole: &Picture,
+    marks: &[Mark],
+    scale: gpui::Point<f32>,
+) -> Vec<Option<Picture>> {
     let sends = sends(marks);
     (marks.iter())
         .map(|mark| match (mark, mark.in_picture(scale), sends) {
@@ -713,6 +731,46 @@ fn close_pictures(whole: &Picture, marks: &[Mark], scale: f32) -> Vec<Option<Pic
             (Mark::Spot(_), _, Sends::Areas(_)) => None,
         })
         .collect()
+}
+
+/// Ends each pin's line with which picture is its own, by what became of
+/// the one that goes for it: not every pin has one, and the node only counts
+/// them. Answers the paths of those kept, in order, and what to say of
+/// those that were not.
+fn name_pictures(
+    pins: &mut [String],
+    kept: Vec<Option<Result<String, String>>>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut paths, mut lost) = (Vec::new(), Vec::new());
+    for (i, (line, kept)) in pins.iter_mut().zip(kept).enumerate() {
+        match kept {
+            None => line.push_str(", no picture"),
+            Some(Ok(path)) => {
+                paths.push(path);
+                let n = paths.len();
+                line.push_str(&format!(", picture {n} (pin-{n}.png)"));
+            }
+            Some(Err(why)) => {
+                line.push_str(&format!(", its picture {why}"));
+                lost.push(format!("pin {}'s picture {why}", i + 1));
+            }
+        }
+    }
+    (paths, lost)
+}
+
+/// The report box's line on which picture goes, and its name for tests:
+/// `picture_of` is what the whole picture is of, when there is one.
+fn sends_line(picture_of: Option<&str>, sends: Sends) -> (&'static str, String) {
+    match (picture_of, sends) {
+        (None, _) => ("report-sends-none", "Sends no picture".into()),
+        (_, Sends::Areas(1)) => ("report-sends-areas", "Sends only the marked area".into()),
+        (_, Sends::Areas(n)) => (
+            "report-sends-areas",
+            format!("Sends only the {n} marked areas"),
+        ),
+        (Some(of), Sends::Whole) => ("report-sends-whole", format!("Sends {of}")),
+    }
 }
 
 /// The part of `whole` around the spot at `(x, y)` in its pixels, the spot
@@ -941,15 +999,10 @@ impl Report {
     fn what_goes(&self, t: &Theme, cx: &App) -> Div {
         let picture = self.evidence.as_ref().filter(|e| e.picture.is_ok());
         let marks = self.layer.as_ref().map(|l| l.read(cx).marks());
-        let (selector, line) = match (picture, sends(marks.unwrap_or_default())) {
-            (None, _) => ("report-sends-none", "Sends no picture".to_string()),
-            (_, Sends::Areas(1)) => ("report-sends-areas", "Sends only the marked area".into()),
-            (_, Sends::Areas(n)) => (
-                "report-sends-areas",
-                format!("Sends only the {n} marked areas"),
-            ),
-            (Some(e), Sends::Whole) => ("report-sends-whole", format!("Sends {}", e.picture_of)),
-        };
+        let (selector, line) = sends_line(
+            picture.map(|e| e.picture_of),
+            sends(marks.unwrap_or_default()),
+        );
         kit::note(t, line, None).debug_selector(move || selector.into())
     }
 
@@ -1190,6 +1243,10 @@ mod tests {
         ))
     }
 
+    fn even(scale: f32) -> gpui::Point<f32> {
+        gpui::point(scale, scale)
+    }
+
     /// The first and last pixel of a picture [`part`] cut from [`numbered`].
     fn corners(p: &Picture) -> [(u8, u8); 2] {
         assert_eq!(p.rgba.len() as u32, p.width * p.height * 4);
@@ -1207,19 +1264,19 @@ mod tests {
         assert_eq!(sends(&[spot]), Sends::Whole);
         assert_eq!(sends(&[]), Sends::Whole);
 
-        let close = close_pictures(&whole, &[spot, marked], 1.);
+        let close = close_pictures(&whole, &[spot, marked], even(1.));
         assert!(close[0].is_none(), "a spot beside an area sends none");
         let cut = close[1].as_ref().unwrap();
         assert_eq!((cut.width, cut.height), (30, 40));
         assert_eq!(corners(cut), [(10, 20), (39, 59)]);
-        assert!(close_pictures(&whole, &[spot], 1.)[0].is_some());
-        assert!(close_pictures(&whole, &[], 1.).is_empty());
+        assert!(close_pictures(&whole, &[spot], even(1.))[0].is_some());
+        assert!(close_pictures(&whole, &[], even(1.)).is_empty());
     }
 
     #[test]
     fn an_area_is_cut_at_its_edges_at_any_scale_and_inside_the_picture() {
         let whole = numbered(200, 100);
-        let cut = |mark, scale| close_pictures(&whole, &[mark], scale).remove(0);
+        let cut = |mark, scale| close_pictures(&whole, &[mark], even(scale)).remove(0);
         // Edges at 15.75, 30.75 and 33, 63.75: the nearest pixels' edges.
         let scaled = cut(area(10.5, 22., 10., 20.5), 1.5).unwrap();
         assert_eq!(corners(&scaled), [(16, 33), (30, 63)]);
@@ -1231,6 +1288,44 @@ mod tests {
         let past_the_start = cut(area(-20., -5., 30., 30.), 1.).unwrap();
         assert_eq!(corners(&past_the_start), [(0, 0), (9, 24)]);
         assert!(cut(area(200., 0., 30., 30.), 1.).is_none());
+        // A picture stretched more one way than the other.
+        let stretched = [area(10., 10., 20., 20.)];
+        let cut = close_pictures(&whole, &stretched, gpui::point(2., 3.)).remove(0);
+        assert_eq!(corners(&cut.unwrap()), [(20, 30), (59, 89)]);
+    }
+
+    /// Pictures are numbered by those that reached the node, as it names
+    /// its files, whatever pins lie between.
+    #[test]
+    fn each_pin_names_its_own_picture_and_a_lost_one_is_told() {
+        let mut pins: Vec<String> = (1..=4).map(|n| format!("Pin {n}")).collect();
+        let kept = |path: &str| Some(Ok(path.to_string()));
+        let lost = Some(Err("not kept on the node: full".to_string()));
+        let (paths, lost) = name_pictures(&mut pins, vec![kept("/a"), None, lost, kept("/b")]);
+        assert_eq!(paths, ["/a", "/b"]);
+        assert_eq!(
+            pins,
+            [
+                "Pin 1, picture 1 (pin-1.png)",
+                "Pin 2, no picture",
+                "Pin 3, its picture not kept on the node: full",
+                "Pin 4, picture 2 (pin-2.png)",
+            ]
+        );
+        assert_eq!(lost, ["pin 3's picture not kept on the node: full"]);
+    }
+
+    #[test]
+    fn the_box_says_which_picture_goes() {
+        let line = |of, sends| sends_line(of, sends).1;
+        let screen = Some("the whole screen");
+        assert_eq!(line(screen, Sends::Whole), "Sends the whole screen");
+        assert_eq!(line(screen, Sends::Areas(1)), "Sends only the marked area");
+        assert_eq!(
+            line(screen, Sends::Areas(2)),
+            "Sends only the 2 marked areas"
+        );
+        assert_eq!(line(None, Sends::Whole), "Sends no picture");
     }
 
     #[test]
@@ -1293,20 +1388,17 @@ mod tests {
             width: 800,
             height: 600,
         };
-        // A spot in the corner: the least size, pushed inside.
-        let corner = close_up(&whole, (790, 590, 0, 0));
+        // A spot in the corner: the full size, pushed inside.
+        let corner = close_up(&whole, 790, 590).unwrap();
         assert_eq!((corner.width, corner.height), (640, 480));
         assert_eq!(corner.rgba.len(), 640 * 480 * 4);
         assert_eq!(corner.rgba[..2], [(160 / 4) as u8, (120 / 4) as u8]);
-        // An area larger than the least size comes whole, with room.
-        let area = close_up(&whole, (40, 40, 700, 500));
-        assert_eq!((area.width, area.height), (800, 600));
-        // A picture smaller than the least size comes as it is.
+        // A picture smaller than that comes as it is.
         let small = Picture {
             rgba: vec![7; 4 * 3 * 4],
             width: 4,
             height: 3,
         };
-        assert_eq!(close_up(&small, (1, 1, 0, 0)).rgba.len(), 4 * 3 * 4);
+        assert_eq!(close_up(&small, 1, 1).unwrap().rgba.len(), 4 * 3 * 4);
     }
 }

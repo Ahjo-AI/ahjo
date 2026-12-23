@@ -30,13 +30,15 @@ asked whether they had landed (ahjo-ldxz). Choosing a project costs a
 second, and only when the window did not name one.
 
 The user chooses what goes, and the report box says it in a line (ahjo-qcuw).
-An area he marks goes alone, cut to its edges: nothing else of the screen
-leaves the app, and no session is named, since one may stand outside the area.
-A spot marked beside an area sends its place in words. With only spots, or no
-mark, the whole picture goes. "File without screenshot" sends his words alone.
-When an area's picture cannot be kept, the report says so and the whole screen
-does not go in its place. The title of the window under a pin goes with the
-pin. Perttu, on 2026-12-23: "In the raven filing system I choose the area of
+An area he marks goes alone, cut to the edges he sees: nothing else of the
+screen leaves the app, and no session or window title is named, since those
+stand outside the area. The title may still suggest the project, inside the
+app. Any drag marks an area, one along a line of text too: only a click marks
+a spot. A spot marked beside an area sends its place in words. With only
+spots, or no mark, the whole picture goes, and each pin names the window under
+it. "File without screenshot" sends his words alone. When an area's picture
+cannot be kept, the report and the status line say so and the whole screen
+does not go in its place. Perttu, on 2026-12-23: "In the raven filing system I choose the area of
 the screen I send or whether I send the full screen or only a note. Yes? So
 even if there is something private on the screen its not filed unless I
 specifically select for it."

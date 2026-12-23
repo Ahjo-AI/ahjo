@@ -190,21 +190,34 @@ fn layer(cx: &mut gpui::VisualTestContext) -> gpui::VisualTestContext {
 
 /// Drags an area on the frozen window, clear of a box beside [`pin`]'s spot.
 fn mark_area(layer: &mut gpui::VisualTestContext) {
-    let at = |x, y| gpui::point(gpui::px(x), gpui::px(y));
+    drag(layer, (600., 450.), (750., 550.));
+}
+
+/// Drags on the frozen window from one place to another.
+fn drag(layer: &mut gpui::VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+    let at = |(x, y)| gpui::point(gpui::px(x), gpui::px(y));
     let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
-    layer.simulate_mouse_down(at(600., 450.), left, none);
-    layer.simulate_mouse_move(at(700., 500.), left, none);
-    layer.simulate_mouse_up(at(750., 550.), left, none);
+    layer.simulate_mouse_down(at(from), left, none);
+    layer.simulate_mouse_move(at(to), left, none);
+    layer.simulate_mouse_up(at(to), left, none);
     until(layer, "the report box beside the area", |cx| {
         cx.debug_bounds("report-goes").is_some()
     });
 }
 
-/// A PNG's width and height, from its header.
-fn png_size(path: &std::path::Path) -> (u32, u32) {
-    let bytes = std::fs::read(path).unwrap();
-    let at = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
-    (at(16), at(20))
+/// A picture cut from [`dense`]'s: where its first pixel stood there, and
+/// its width and height.
+type Cut = ((u32, u32), (u32, u32));
+fn cut(path: &std::path::Path) -> Cut {
+    let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let size = (reader.info().width, reader.info().height);
+    let row = reader.next_row().unwrap().unwrap();
+    let [x, y, high, _] = row.data()[..4] else {
+        panic!("a pixel is four bytes")
+    };
+    let at = |low: u8, high: u8| u32::from(low) + 256 * u32::from(high);
+    ((at(x, high >> 4), at(y, high & 15)), size)
 }
 
 /// What the node kept of the `n`th issue's report, and its pictures' names.
@@ -234,12 +247,17 @@ fn kept_report(store: &std::path::Path, n: usize) -> KeptReport {
     }
 }
 
-/// Points at a spot on the frozen window, which opens the report box.
-fn pin(layer: &mut gpui::VisualTestContext) {
+/// Clicks a spot on the frozen window.
+fn pin_at(layer: &mut gpui::VisualTestContext, (x, y): (f32, f32)) {
     layer.simulate_click(
-        gpui::point(gpui::px(120.), gpui::px(200.)),
+        gpui::point(gpui::px(x), gpui::px(y)),
         gpui::Modifiers::none(),
     );
+}
+
+/// Points at a spot on the frozen window, which opens the report box.
+fn pin(layer: &mut gpui::VisualTestContext) {
+    pin_at(layer, (120., 200.));
     until(layer, "the report box beside the pin", |cx| {
         cx.debug_bounds("pin-0").is_some() && cx.debug_bounds("report-goes").is_some()
     });
@@ -619,20 +637,22 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert_eq!(filed_title(&running.store, 9), "Left while filing");
     assert_eq!(filed_title(&running.store, 10), "The newer one stays");
 
-    // What reaches the node of the picture: the size of each PNG dropped.
+    // What reaches the node of the picture: where each PNG dropped was cut.
     let drops = running.store.parent().unwrap().join("drops");
-    let dropped = || -> Vec<(PathBuf, (u32, u32))> {
-        let files = std::fs::read_dir(&drops).unwrap();
-        (files.map(|f| f.unwrap().path()))
-            .map(|path| (path.clone(), png_size(&path)))
+    let dropped = || -> Vec<PathBuf> {
+        // Each drop has a folder of its own.
+        let folders = std::fs::read_dir(&drops).unwrap();
+        (folders.flat_map(|f| std::fs::read_dir(f.unwrap().path()).unwrap()))
+            .map(|f| f.unwrap().path())
             .collect()
     };
-    let sent_since = |before: &[(PathBuf, (u32, u32))]| -> Vec<(u32, u32)> {
+    let sent_since = |before: &[PathBuf]| -> Vec<Cut> {
         let new = dropped().into_iter().filter(|d| !before.contains(d));
-        let mut sizes: Vec<_> = new.map(|(_, size)| size).collect();
-        sizes.sort();
-        sizes
+        let mut cuts: Vec<_> = new.map(|path| cut(&path)).collect();
+        cuts.sort();
+        cuts
     };
+    let marked: Cut = ((1200, 900), (300, 200));
     shell.update(cx, |s, cx| {
         s.hub().update(cx, |hub, _| hub.capture_screen = dense)
     });
@@ -647,15 +667,15 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "Only this part");
     gone(cx);
-    assert_eq!(sent_since(&before), [(300, 200)], "only the area is sent");
+    assert_eq!(sent_since(&before), [marked], "only the area is sent");
     let report = kept_report(&running.store, 11);
     assert_eq!(report.files, ["pin-1.png"]);
     assert_eq!(
         report.pins,
-        [
-            "Pin 1: the area 300×200 at 1200,900, on Korpi - Google Chrome (chrome.exe), picture 1 (pin-1.png)"
-        ]
+        ["Pin 1: the area 300×200 at 1200,900, picture 1 (pin-1.png)"]
     );
+    let text = filed(&running.store, 11);
+    assert!(!text.contains("Korpi"), "no window is named:\n{text}");
     assert!(!report.evidence.contains("Sessions"), "{}", report.evidence);
 
     // A spot beside it sends its line, and each line says whose the
@@ -672,16 +692,20 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "This part, and there");
     gone(cx);
-    assert_eq!(sent_since(&before), [(300, 200)], "only the area is sent");
+    assert_eq!(sent_since(&before), [marked], "only the area is sent");
     let report = kept_report(&running.store, 12);
     assert_eq!(report.files, ["pin-1.png"]);
-    assert!(report.pins[0].starts_with("Pin 1: the spot at 240,400"));
-    assert!(report.pins[0].ends_with(", no picture"), "{report:?}");
-    assert!(report.pins[1].starts_with("Pin 2: the area"), "{report:?}");
-    assert!(report.pins[1].ends_with(", picture 1 (pin-1.png)"));
+    assert_eq!(
+        report.pins,
+        [
+            "Pin 1: the spot at 240,400, no picture",
+            "Pin 2: the area 300×200 at 1200,900, picture 1 (pin-1.png)"
+        ]
+    );
     let text = filed(&running.store, 12);
     assert!(text.contains("\nPicture 1: "), "{text}");
     assert!(!text.contains("Pin 1 close up"), "{text}");
+    assert!(!text.contains("Korpi"), "no window is named:\n{text}");
 
     // Only a spot: the whole screen, and the spot's surroundings.
     let before = dropped();
@@ -691,7 +715,10 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "There");
     gone(cx);
-    assert_eq!(sent_since(&before), [(640, 480), (1600, 1200)]);
+    assert_eq!(
+        sent_since(&before),
+        [((0, 0), (1600, 1200)), ((0, 160), (640, 480))]
+    );
     let report = kept_report(&running.store, 13);
     assert_eq!(report.files, ["pin-1.png", "screen.png"]);
     assert!(report.evidence.contains("Sessions in the window: "));
@@ -722,7 +749,13 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let mut frozen = layer(cx);
     mark_area(&mut frozen);
     to_project(&mut frozen);
-    file_report(cx, &mut frozen, &shell, "A part that is lost");
+    frozen.simulate_input("A part that is lost");
+    frozen.simulate_keystrokes("ctrl-enter");
+    said(
+        cx,
+        &shell,
+        "Filed evidence-15, pin 1's picture not kept on the node: ",
+    );
     gone(cx);
     let report = kept_report(&running.store, 15);
     assert!(report.files.is_empty(), "{report:?}");
@@ -730,6 +763,54 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         report.pins[0].contains(", its picture not kept"),
         "{report:?}"
     );
+    std::fs::remove_file(&drops).unwrap();
+    std::fs::rename(&away, &drops).unwrap();
+
+    // An area, a spot and a flat drag along a line of text, refused. An
+    // area marked after goes with the rest when it is sent again, each
+    // picture numbered by its own pin's line.
+    std::fs::write(&refuses, "").unwrap();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    mark_area(&mut frozen);
+    to_project(&mut frozen);
+    pin_at(&mut frozen, (120., 200.));
+    drag(&mut frozen, (100., 30.), (400., 34.));
+    frozen.simulate_input("Three places");
+    frozen.simulate_keystrokes("ctrl-enter");
+    until(&mut frozen, "the refusal", |cx| {
+        cx.debug_bounds("pin-raven-carrying").is_none() && cx.debug_bounds("pin-raven").is_some()
+    });
+    std::fs::remove_file(&refuses).unwrap();
+    drag(&mut frozen, (780., 100.), (784., 300.));
+    let before = dropped();
+    file_report(cx, &mut frozen, &shell, "");
+    gone(cx);
+    let (flat, tall): (Cut, Cut) = (((200, 44), (600, 40)), ((1544, 200), (40, 400)));
+    assert_eq!(sent_since(&before), [flat, marked, tall]);
+    let report = kept_report(&running.store, 16);
+    assert_eq!(report.files, ["pin-1.png", "pin-2.png", "pin-3.png"]);
+    assert_eq!(
+        report.pins,
+        [
+            "Pin 1: the area 300×200 at 1200,900, picture 1 (pin-1.png)",
+            "Pin 2: the spot at 240,400, no picture",
+            "Pin 3: the area 600×40 at 200,44, picture 2 (pin-2.png)",
+            "Pin 4: the area 40×400 at 1544,200, picture 3 (pin-3.png)",
+        ]
+    );
+
+    // The system gave the layer another size than the screen's: what is cut
+    // is what the user saw under the mark.
+    let before = dropped();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    frozen.simulate_resize(gpui::size(gpui::px(800.), gpui::px(400.)));
+    drag(&mut frozen, (600., 200.), (700., 300.));
+    to_project(&mut frozen);
+    file_report(cx, &mut frozen, &shell, "On a stretched layer");
+    gone(cx);
+    assert_eq!(sent_since(&before), [((1200, 600), (200, 300))]);
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
@@ -807,10 +888,14 @@ fn screen(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
 }
 
 /// The same on a dense monitor: two of its pixels for each of the app's.
+/// Every pixel holds its own place, which [`cut`] reads.
 fn dense(cx: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
     Ok(ahjo_app_kit::capture::Screen {
         picture: Picture {
-            rgba: vec![40; 1600 * 1200 * 4],
+            rgba: (0..1200u32)
+                .flat_map(|y| (0..1600u32).map(move |x| (x, y)))
+                .flat_map(|(x, y)| [x as u8, y as u8, ((x >> 8) << 4 | y >> 8) as u8, 255])
+                .collect(),
             width: 1600,
             height: 1200,
         },

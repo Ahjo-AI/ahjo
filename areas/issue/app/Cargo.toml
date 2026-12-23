@@ -33,3 +33,4 @@ ahjo-terminals = { path = "../../terminals/node" }
 ahjo-terminals-app = { path = "../../terminals/app" }
 anyhow = "1"
 async-channel = "2"
+png = "0.18"

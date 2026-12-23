@@ -159,6 +159,9 @@ const BOX_GAP_AREA: f32 = 24.;
 const EDGE: f32 = 10.;
 /// How far a press moves before it marks an area rather than a spot.
 const AREA_LEAST: f32 = 14.;
+/// The least an area is across or down: a drag along a line of text marks
+/// the line, and its box can be seen.
+const AREA_THIN: f32 = 20.;
 /// The held screen goes this much towards the ground.
 const VEIL: f32 = 0.3;
 /// The light at the screen's edge: its line and its glow.
@@ -214,20 +217,44 @@ impl Mark {
     }
 
     /// The mark in the picture's own pixels, for a picture `scale` times
-    /// the layer's size: `(x, y, width, height)`, a spot's size zero. An
-    /// area is what lies between its edges, each at the nearest pixel's.
-    pub fn in_picture(&self, scale: f32) -> (u32, u32, u32, u32) {
-        let at = |v: Pixels| (f32::from(v) * scale).max(0.).round() as u32;
+    /// the layer's size across and down: `(x, y, width, height)`, a spot's
+    /// size zero. An area is what lies between its edges, each at the
+    /// nearest pixel's.
+    pub fn in_picture(&self, scale: Point<f32>) -> (u32, u32, u32, u32) {
+        let at = |v: Pixels, scale: f32| (f32::from(v) * scale).max(0.).round() as u32;
+        let (x, y) = (|v| at(v, scale.x), |v| at(v, scale.y));
         match self {
-            Mark::Spot(p) => (at(p.x), at(p.y), 0, 0),
+            Mark::Spot(p) => (x(p.x), y(p.y), 0, 0),
             Mark::Area(b) => (
-                at(b.origin.x),
-                at(b.origin.y),
-                at(b.right()) - at(b.left()),
-                at(b.bottom()) - at(b.top()),
+                x(b.left()),
+                y(b.top()),
+                x(b.right()) - x(b.left()),
+                y(b.bottom()) - y(b.top()),
             ),
         }
     }
+}
+
+/// The area a press at `from` marks once dragged to `at` on a layer of size
+/// `screen`: any drag long enough either way, however flat, at least
+/// [`AREA_THIN`] each way. `None` while it is still a spot.
+fn dragged(from: Point<Pixels>, at: Point<Pixels>, screen: Size<Pixels>) -> Option<Bounds<Pixels>> {
+    let least = px(AREA_LEAST);
+    if (at.x - from.x).abs() <= least && (at.y - from.y).abs() <= least {
+        return None;
+    }
+    let thin = px(AREA_THIN);
+    let side = |a: Pixels, b: Pixels, long: Pixels| {
+        let (start, end) = (a.min(b), a.max(b));
+        if end - start >= thin {
+            return (start, end - start);
+        }
+        let start = (start + end - thin) / 2.;
+        (start.clamp(px(0.), (long - thin).max(px(0.))), thin)
+    };
+    let (x, width) = side(from.x, at.x, screen.width);
+    let (y, height) = side(from.y, at.y, screen.height);
+    Some(Bounds::new(point(x, y), sz(width, height)))
 }
 
 /// What the layer tells its owner.
@@ -257,8 +284,11 @@ enum Press {
 
 pub struct PinLayer {
     picture: Option<Arc<Image>>,
-    /// The picture's pixels for each of the layer's.
-    scale: f32,
+    /// The picture's width and height, in its own pixels.
+    picture_size: (u32, u32),
+    /// The layer's size as last drawn, which the picture fills: a system may
+    /// give its window another size than asked for.
+    screen: Size<Pixels>,
     windows: Vec<Shown>,
     marks: Vec<Mark>,
     pointer: Option<Point<Pixels>>,
@@ -297,6 +327,7 @@ pub fn open(
 ) -> Result<Entity<PinLayer>, Error> {
     let png = picture.png()?;
     let scale = picture.width as f32 / f32::from(bounds.size.width).max(1.);
+    let picture_size = (picture.width, picture.height);
     let raven = Raven::new();
     cx.open_window(
         WindowOptions {
@@ -316,7 +347,8 @@ pub fn open(
             crate::own_window::hold_size(window, bounds.size);
             let layer = cx.new(|cx| PinLayer {
                 picture: Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
-                scale,
+                picture_size,
+                screen: bounds.size,
                 windows,
                 marks: Vec::new(),
                 pointer: None,
@@ -394,10 +426,14 @@ impl PinLayer {
         &self.marks
     }
 
-    /// The picture's pixels for each of the layer's: a mark's
-    /// [`Mark::in_picture`] takes it.
-    pub fn scale(&self) -> f32 {
-        self.scale
+    /// The picture's pixels for each of the layer's, across and down, as
+    /// the user sees it: a mark's [`Mark::in_picture`] takes it.
+    pub fn scale(&self) -> Point<f32> {
+        let each = |pixels: u32, long: Pixels| pixels as f32 / f32::from(long).max(1.);
+        point(
+            each(self.picture_size.0, self.screen.width),
+            each(self.picture_size.1, self.screen.height),
+        )
     }
 
     /// The windows the pins stand on, the front one first, each once.
@@ -464,15 +500,8 @@ impl PinLayer {
     fn released(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match self.press.take() {
             Some(Press::Pointing(from)) => {
-                let (dx, dy) = (f32::from(at.x - from.x), f32::from(at.y - from.y));
-                let mark = if dx.abs() > AREA_LEAST && dy.abs() > AREA_LEAST {
-                    Mark::Area(Bounds::from_corners(
-                        point(from.x.min(at.x), from.y.min(at.y)),
-                        point(from.x.max(at.x), from.y.max(at.y)),
-                    ))
-                } else {
-                    Mark::Spot(from)
-                };
+                let area = dragged(from, at, window.viewport_size());
+                let mark = area.map_or(Mark::Spot(from), Mark::Area);
                 self.mark(mark, window, cx);
             }
             Some(Press::Moving { .. }) => self.marked(window, cx),
@@ -741,6 +770,7 @@ impl Render for PinLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let screen = window.viewport_size();
+        self.screen = screen;
         let me = cx.entity();
         self.raven.make_ready(window, cx);
         // Still, he stays on his perch and the pin where it is.
@@ -807,10 +837,13 @@ impl Render for PinLayer {
         });
         let area = match (self.press, self.pointer) {
             (Some(Press::Pointing(from)), Some(at)) => {
-                let b = Bounds::from_corners(
-                    point(from.x.min(at.x), from.y.min(at.y)),
-                    point(from.x.max(at.x), from.y.max(at.y)),
-                );
+                // As it will be marked, once it is an area.
+                let b = dragged(from, at, screen).unwrap_or_else(|| {
+                    Bounds::from_corners(
+                        point(from.x.min(at.x), from.y.min(at.y)),
+                        point(from.x.max(at.x), from.y.max(at.y)),
+                    )
+                });
                 Some(
                     div()
                         .absolute()
@@ -952,13 +985,45 @@ mod tests {
     #[test]
     fn a_mark_in_the_picture_is_scaled_to_its_pixels() {
         let spot = Mark::Spot(point(px(100.), px(50.)));
-        assert_eq!(spot.in_picture(1.5), (150, 75, 0, 0));
+        assert_eq!(spot.in_picture(point(1.5, 1.5)), (150, 75, 0, 0));
         let area = Mark::Area(Bounds::new(point(px(10.), px(20.)), sz(px(30.), px(40.))));
-        assert_eq!(area.in_picture(2.), (20, 40, 60, 80));
+        assert_eq!(area.in_picture(point(2., 2.)), (20, 40, 60, 80));
+        assert_eq!(area.in_picture(point(2., 3.)), (20, 60, 60, 120));
         // Its far edges are the nearest pixels' too, and none is off the
         // picture's start.
         let area = Mark::Area(Bounds::new(point(px(-3.), px(0.3)), sz(px(10.), px(1.))));
-        assert_eq!(area.in_picture(1.5), (0, 0, 11, 2));
+        assert_eq!(area.in_picture(point(1.5, 1.5)), (0, 0, 11, 2));
+    }
+
+    #[test]
+    fn a_drag_long_enough_either_way_marks_an_area() {
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let marked = |from, to| dragged(from, to, sz(px(800.), px(600.)));
+        let area = |x, y, w: f32, h: f32| Some(Bounds::new(at(x, y), sz(px(w), px(h))));
+        // Along a line of text, down a column, and either backwards.
+        assert_eq!(
+            marked(at(100., 200.), at(700., 212.)),
+            area(100., 196., 600., 20.)
+        );
+        assert_eq!(
+            marked(at(700., 212.), at(100., 200.)),
+            area(100., 196., 600., 20.)
+        );
+        assert_eq!(
+            marked(at(50., 100.), at(50., 400.)),
+            area(40., 100., 20., 300.)
+        );
+        // Thick enough, it is what was dragged; at an edge it stays inside.
+        assert_eq!(marked(at(10., 20.), at(40., 60.)), area(10., 20., 30., 40.));
+        assert_eq!(
+            marked(at(100., 599.), at(300., 599.)),
+            area(100., 580., 200., 20.)
+        );
+        assert_eq!(
+            marked(at(100., 1.), at(300., 1.)),
+            area(100., 0., 200., 20.)
+        );
+        assert_eq!(marked(at(100., 100.), at(114., 90.)), None);
     }
 
     /// The number is in his beak from the moment he has it, he only ever
