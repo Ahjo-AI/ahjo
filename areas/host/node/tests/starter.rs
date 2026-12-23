@@ -984,7 +984,10 @@ fn signals_are_not_taken_beside_another_thread() {
     let (end, ends) = std::sync::mpsc::channel::<()>();
     let other = std::thread::spawn(move || ends.recv());
     let refused = Signals::take().err().expect("there is another thread");
-    assert!(refused.to_string().contains("another thread"), "{refused}");
+    assert!(
+        refused.to_string().contains("one thing at a time"),
+        "{refused}"
+    );
     drop(end);
     let _ = other.join();
 }

@@ -42,8 +42,8 @@ impl Signals {
         let threads = std::fs::read_dir("/proc/self/task")?.count();
         if threads != 1 {
             return Err(io::Error::other(format!(
-                "A starter takes its signals before its process begins another thread, which \
-                 would be ended by them: this one has {threads} threads"
+                "A starter takes its signals while its process does one thing at a time, or they \
+                 would end it: this one does {threads}"
             )));
         }
         // SAFETY: each set is set up by the call that is first given it, and
