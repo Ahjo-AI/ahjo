@@ -665,6 +665,14 @@ impl Host {
         self.update(cx, |h, cx| h.keep_panel(&name, cx));
     }
 
+    /// Whether the tab of this page's content `name` is one merely clicked,
+    /// which the next one takes the place of.
+    pub fn panel_is_preview(&self, name: &str, cx: &App) -> bool {
+        let name = self.layer_name(name);
+        self.read(cx, |h| h.panel.is_preview(&name))
+            .unwrap_or(false)
+    }
+
     /// Closes the tab of this page's content `name`: the one shown before
     /// it shows, or the panel hides when none is left.
     pub fn close_panel(&self, name: &str, cx: &mut App) {

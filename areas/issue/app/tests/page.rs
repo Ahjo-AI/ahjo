@@ -7,10 +7,10 @@ use ahjo_app_kit::{Host, Mounted, Page, mount};
 use ahjo_app_shell::Shell;
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_terminals_app::Terminals;
-use ahjo_testkit::app::{Served, Started, click, serve, until};
+use ahjo_testkit::app::{Served, Started, click, held_still, serve, until};
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::Server;
-use gpui::{App, Context, IntoElement, Render, div, prelude::*};
+use gpui::{App, Context, IntoElement, Render, div, prelude::*, px};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, Window};
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -488,6 +488,34 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     assert_eq!(titles(cx, &shell).len(), 3);
     cx.simulate_keystrokes("ctrl-shift-j");
     until(cx, "the find as it was", is_found);
+    // So is its place, in a window too low for all of it.
+    click(cx, "issue-panel-search");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    let whole = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(whole.width, px(240.)));
+    let last = "issue-panel-row-fixture-2";
+    let before = held_still(cx, last);
+    let over = held_still(cx, "issue-panel-rows").center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    let scrolled = held_still(cx, last);
+    assert!(scrolled.top() < before.top(), "the list scrolls");
+    let (name, _) = item_tabs(cx, &shell).swap_remove(0);
+    click(cx, &format!("panel-tab-{name}"));
+    until(cx, "an item over the list", |cx| {
+        cx.debug_bounds("issue-panel-rows").is_none()
+    });
+    cx.simulate_keystrokes("ctrl-shift-j");
+    until(cx, "the list again", |cx| {
+        cx.debug_bounds("issue-panel-rows").is_some()
+    });
+    assert_eq!(held_still(cx, last), scrolled, "where it was left");
+    cx.simulate_resize(whole);
     close_items(cx, &shell);
     // The list shows again; its key hides the panel once it has the
     // keyboard.

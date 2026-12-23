@@ -260,6 +260,7 @@ impl Issue {
 fn panel_frame(head: Div, rows: Div, held: &gpui::ScrollHandle) -> Div {
     div().size_full().flex().flex_col().child(head).child(
         pane::scroll("issue-panel-rows")
+            .debug_selector(|| "issue-panel-rows".into())
             .track_scroll(held)
             .flex_1()
             .child(rows),

@@ -49,8 +49,6 @@ pub(crate) struct Card {
     at: At,
     trail: Vec<At>,
     work: Entity<Issue>,
-    /// Its tab was asked to be kept as it opened.
-    keep: bool,
     error: Option<(String, bool)>,
     loading: bool,
     /// Read alone, with what the page knew of the node's projects: the
@@ -159,7 +157,7 @@ impl Card {
             if is_new {
                 w.answered = None;
                 w.card_line = None;
-                w.read_live(cx);
+                // What is live comes with the page's own reading of it.
                 w.select(row, cx);
             }
             cx.notify();
@@ -364,7 +362,6 @@ impl Issue {
                 at,
                 trail: opening.trail.unwrap_or_default(),
                 work: work.clone(),
-                keep: opening.keep,
                 error: None,
                 loading: false,
                 alone,
@@ -425,13 +422,14 @@ impl Issue {
             let is_item = c.row(cx).is_some_and(|r| r.reference == reference);
             c.name != name && c.at.1 == read.at.1 && is_item
         };
-        let Some(twin) = open.iter().find(is_twin).map(|c| c.read(cx)) else {
+        let Some(twin) = open.iter().find(is_twin).cloned() else {
             return;
         };
-        let (other, focus) = (twin.name.clone(), twin.focus_of(cx));
+        let (other, focus) = (twin.read(cx).name.clone(), twin.read(cx).focus_of(cx));
         let has_keys = read.focus_of(cx).contains_focused(window, cx);
-        let keep = read.keep;
+        let trail = read.trail.clone();
         let host = self.host.clone();
+        let keep = !host.panel_is_preview(name, cx);
         if host.panel_shows(name, cx) {
             host.select_panel(&other, cx);
         }
@@ -441,6 +439,16 @@ impl Issue {
         if has_keys {
             window.focus(&focus, cx);
         }
+        twin.update(cx, |twin, cx| {
+            if twin.trail.is_empty() {
+                twin.trail = trail;
+                cx.notify();
+            }
+        });
+        // What the window last drew can hold it a while yet: closed, it is
+        // no twin for the other to give way to.
+        let closed = card.entity_id();
+        self.cards.retain(|c| c.entity_id() != closed);
         host.close_panel(name, cx);
     }
 }
@@ -454,6 +462,7 @@ impl Card {
         let shown = self.row(cx).map(|r| r.reference.clone());
         let reference = shown.unwrap_or_else(|| self.at.0.clone());
         self.error = None;
+        self.is_stale = false;
         self.loading = true;
         self.asked += 1;
         let asked = self.asked;

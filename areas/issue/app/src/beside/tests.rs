@@ -138,6 +138,51 @@ fn an_item_opened_by_its_id_and_its_reference_ends_in_one_tab(cx: &mut TestAppCo
     }
 }
 
+/// Two tabs still unread learn at once that they are one item: one stays,
+/// though the window's last drawing still holds the other, and it stays as
+/// the one closed was kept and with its way back.
+#[gpui::test]
+fn two_unread_tabs_of_one_item_never_both_close(cx: &mut TestAppContext) {
+    let (work, hub, cx) = page(cx);
+    open(&work, "library-zvi", false, cx);
+    let first = card(&work, 0, cx);
+    let name = first.read_with(cx, |c, _| c.name.clone());
+    work.update(cx, |w, cx| w.host.clone().keep_panel(&name, cx));
+    let back = (OLD.to_owned(), NodeId("node".into()));
+    first.update(cx, |c, _| c.trail = vec![back]);
+    open(&work, ZVI, false, cx);
+    let second = card(&work, 1, cx);
+    read(&work, "node", snapshot(), cx);
+    assert_eq!(tabs(&hub, cx), ["Grill brain ownership"]);
+    open(&work, OLD, false, cx);
+    assert_eq!(tabs(&hub, cx).len(), 2, "kept, as the one closed was");
+    let left = card(&work, 0, cx);
+    assert!([&first, &second].contains(&&left));
+    assert_eq!(left.read_with(cx, |c, _| c.trail.len()), 1);
+}
+
+/// The board comes to tabs out of sight without any of them asking a node
+/// what is live there: the page reads that for all.
+#[gpui::test]
+fn the_board_comes_to_a_hidden_tab_without_a_read_of_its_own(cx: &mut TestAppContext) {
+    let (work, _hub, cx) = page(cx);
+    open(&work, "library-zvi", true, cx);
+    open(&work, OLD, true, cx);
+    let shown = [0, 1].map(|at| card(&work, at, cx).read_with(cx, |c, _| c.work.clone()));
+    // Looked at before any answer can come.
+    work.update(cx, |w, cx| {
+        w.snapshots.insert("node".into(), Arc::new(snapshot()));
+        w.rebuild(cx);
+        cx.notify();
+    });
+    for tab in &shown {
+        tab.read_with(cx, |w, _| {
+            assert!(w.shown_row().is_some(), "it has the board");
+            assert!(w.reading_live.is_empty());
+        });
+    }
+}
+
 #[gpui::test]
 fn an_id_two_projects_have_is_not_taken_for_the_one_open(cx: &mut TestAppContext) {
     let (work, hub, cx) = page(cx);
