@@ -837,7 +837,7 @@ impl HarnessPage {
 
     /// The agent's anatomy: what it costs at the start, then each part.
     fn anatomy(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
-        let at_start = sh::start_tokens(shape);
+        let at_start = sh::about(sh::start_tokens(shape));
         // What cannot be known is in its section, and in no count.
         let seen = shape
             .skills
@@ -876,17 +876,32 @@ impl HarnessPage {
                 colour,
             ))
         };
+        // The number alone would read as all that a start costs.
+        let estimate = div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::P4))
+            .child({
+                let selector = format!("shape-tokens-{at_start}");
+                let unit = "tokens in instruction files";
+                // In a narrow column the words go below the number, whole.
+                div()
+                    .debug_selector(move || selector)
+                    .child(kit::glance(t, at_start, unit, None).flex_wrap())
+            })
+            .child(
+                kit::note(
+                    t,
+                    "Estimated from the size of those read at the start, memory included. The harness's own prompt, its tools, the list of skills and what hooks print come on top.",
+                    None,
+                )
+                .debug_selector(|| "shape-tokens-note".into()),
+            );
         let glances = div()
             .flex()
             .flex_wrap()
             .gap_x(px(size::SECTION_GAP))
             .gap_y(px(size::HEAD_GAP))
-            .child(glance(
-                sh::tokens_words(at_start),
-                "tokens at start",
-                None,
-                "shape-tokens",
-            ))
             .child(glance(
                 seen.to_string(),
                 plural(seen, "skill"),
@@ -909,6 +924,7 @@ impl HarnessPage {
             .flex()
             .flex_col()
             .gap(px(size::SECTION_GAP))
+            .child(estimate)
             .child(glances);
         if !shape.notes.is_empty() {
             let mut notes = div().flex().flex_col().gap(px(tokens::P4));

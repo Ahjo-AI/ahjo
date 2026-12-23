@@ -116,8 +116,18 @@ pub fn tokens_words(n: u64) -> String {
     }
 }
 
-/// The instruction tokens an agent reads before its first word: whole
-/// files that load at the start, the memory index at most 25 KB.
+/// An estimate, marked as one: `~840`, `~9.8k`. None is `0`.
+pub fn about(tokens: u64) -> String {
+    match tokens {
+        0 => "0".into(),
+        n => format!("~{}", tokens_words(n)),
+    }
+}
+
+/// About how many tokens of instruction files an agent reads at the start:
+/// whole files, the memory index at most 25 KB. It is no count of all the
+/// harness sends: its own prompt, its tools, the list of skills and what
+/// hooks print are in no file listed here.
 pub fn start_tokens(shape: &Shape) -> u64 {
     shape
         .instructions
@@ -384,6 +394,27 @@ mod tests {
         assert_eq!(tokens_words(tokens(3000)), "750");
         assert_eq!(tokens_words(9800), "9.8k");
         assert_eq!(tokens_words(31_400), "31k");
+    }
+
+    #[test]
+    fn the_estimate_is_of_the_files_read_at_the_start() {
+        let mut shape = Shape::default();
+        assert_eq!(about(start_tokens(&shape)), "0");
+        let file = |load, origin, bytes| Instruction {
+            load,
+            origin,
+            bytes,
+            ..Instruction::default()
+        };
+        shape.instructions = vec![
+            file(Load::Start, Origin::User, 26),
+            file(Load::Later, Origin::Project, 4000),
+            file(Load::Off, Origin::Project, 4000),
+        ];
+        assert_eq!(about(start_tokens(&shape)), "~7");
+        // Of the memory index no more is read than its first 25 KB.
+        shape.instructions = vec![file(Load::Start, Origin::Memory, 100 * 1024)];
+        assert_eq!(about(start_tokens(&shape)), "~6.4k");
     }
 
     #[test]

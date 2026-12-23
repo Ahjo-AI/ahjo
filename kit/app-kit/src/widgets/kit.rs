@@ -57,7 +57,8 @@ pub fn page_title(t: &Theme, text: impl Into<SharedString>) -> Div {
 }
 
 /// A number worth reading at a glance, in `colour` (the text's unless it
-/// is a state), with its unit small after it.
+/// is a state), with its unit small after it, on more lines where the room
+/// is short.
 pub fn glance(
     t: &Theme,
     value: impl Into<SharedString>,
@@ -70,6 +71,7 @@ pub fn glance(
         .gap(px(4.))
         .child(
             div()
+                .flex_none()
                 .font_family(t.ty.display)
                 .font_weight(t.ty.display_weight)
                 .text_size(px(ty::GLANCE))
@@ -79,6 +81,7 @@ pub fn glance(
         )
         .child(
             div()
+                .min_w_0()
                 .font_family(t.ty.display)
                 .text_size(px(ty::TITLE))
                 .text_color(t.text2)

@@ -3,7 +3,7 @@ use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::{Ask, Host};
 use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -105,7 +105,7 @@ fn agent_view_reads_a_folder_and_saves_an_instruction_in_place(cx: &mut TestAppC
     until(cx, "the instructions", |cx| {
         cx.debug_bounds("shape-instruction-1").is_some()
     });
-    assert!(cx.debug_bounds("shape-tokens").is_some());
+    assert!(cx.debug_bounds("shape-tokens-note").is_some());
     click(cx, "shape-instruction-0");
     click(cx, "shape-edit");
     cx.simulate_keystrokes("ctrl-end");
@@ -439,5 +439,44 @@ fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestApp
             {"hooks": [hook("second")]},
         ])
     );
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// The number is an estimate of the files the harness reads, and says so in
+/// a narrow window too.
+#[gpui::test]
+fn the_token_estimate_follows_the_files_and_says_what_it_is(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-tokens");
+    let cx = on_the_project(&running, &settings, cx);
+    let shows = |cx: &mut VisualTestContext, tokens: &'static str| {
+        until(cx, tokens, |cx| cx.debug_bounds(tokens).is_some());
+    };
+    // Claude Code reads the user's 18 bytes and the project's 10, Codex the
+    // project's alone.
+    shows(cx, "shape-tokens-~8");
+    click(cx, "shape-harness-codex");
+    shows(cx, "shape-tokens-~3");
+    std::fs::write(running.home.join("proj/AGENTS.md"), "x".repeat(68)).unwrap();
+    click(cx, "shape-refresh");
+    shows(cx, "shape-tokens-~17");
+    std::fs::remove_file(running.home.join("proj/AGENTS.md")).unwrap();
+    click(cx, "shape-refresh");
+    shows(cx, "shape-tokens-0");
+    let mut heights = vec![];
+    for width in [1200., 480.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        cx.run_until_parked();
+        let number = cx.debug_bounds("shape-tokens-0").unwrap();
+        let note = cx.debug_bounds("shape-tokens-note").unwrap();
+        assert!(note.top() >= number.bottom(), "{width}: {note:?}");
+        assert!(
+            note.right() <= px(width) && note.bottom() <= px(800.),
+            "{width}: {note:?}"
+        );
+        heights.push(number.size.height);
+    }
+    // Short of room, what the number counts goes on to a second line.
+    assert!(heights[1] > heights[0], "{heights:?}");
     std::fs::remove_dir_all(settings).unwrap();
 }
