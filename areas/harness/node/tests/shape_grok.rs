@@ -206,16 +206,18 @@ async fn folder_trust_gates_the_project_together() {
         .iter()
         .filter(|s| s["name"] == "alpha")
         .collect();
+    // Which entry wins a name is settled before the untrusted
+    // project's are dropped, so neither alpha starts (seen in a
+    // request; `inspect` shows the user's on).
     assert!(
-        alpha
-            .iter()
-            .any(|s| s["origin"] == "user" && s["on"] == true),
-        "{alpha:#?}"
+        alpha.iter().all(|s| s["on"] == false),
+        "neither alpha starts: {alpha:#?}"
     );
     assert!(
         alpha
             .iter()
-            .any(|s| s["origin"] == "project" && s["on"] == false),
+            .any(|s| s["origin"] == "user"
+                && s["why"].as_str().unwrap().contains("neither starts")),
         "{alpha:#?}"
     );
     assert_eq!(find(&v, "servers", "name", "beta")["on"], false);
@@ -854,8 +856,9 @@ async fn hooks_and_skills_as_grok_has_them() {
     );
     // Names outside ASCII: a letter becomes a hyphen. A name with
     // nothing left takes its folder's name, and when the folder has
-    // no ASCII letter or digit either, Grok does not list the skill
-    // at all; the same for a command file.
+    // no ASCII letter or digit either, `inspect` does not list the
+    // skill but a real request carries it; the same for a command
+    // file.
     put(
         &home.join(".grok/skills/päivä/SKILL.md"),
         "---\nname: päivä\ndescription: A day.\n---\n",
@@ -902,11 +905,7 @@ async fn hooks_and_skills_as_grok_has_them() {
     assert_eq!(find(&v, "skills", "name", "p-iv")["load"], "start");
     for name in ["日本語", "韓国語", "日本"] {
         let skill = find(&v, "skills", "name", name);
-        assert_eq!(skill["load"], "off", "{name}: {skill}");
-        assert!(
-            skill["why"].as_str().unwrap().contains("no ASCII"),
-            "{name}: {skill}"
-        );
+        assert_eq!(skill["load"], "start", "{name}: {skill}");
     }
     assert!(
         !v["skills"]
@@ -1382,6 +1381,245 @@ async fn submodule_trust_is_its_own() {
     let v = shape(&node, &sub).await;
     assert_eq!(trust_value(&v), "trusted");
     assert_eq!(instruction(&v, &sub.join("AGENTS.md"))["load"], "start");
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// What a real `grok -p` request showed and `grok inspect` did not
+/// (ahjo-qvrz.2, review round 5): a project skill linked outside the
+/// repository is not sent, one project hook source linked outside
+/// stops every hook, and in an untrusted folder the server name is
+/// settled before the project's entries are dropped. A skill with
+/// `paths:` is not in the first request and an empty instruction
+/// file is not sent.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_request_showed_and_inspect_did_not() {
+    let home = fresh_dir("ahjo-harness-grok-request-home");
+    let srv = fresh_dir("ahjo-harness-grok-request-srv");
+    let hook = |run: &str| {
+        json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": run}]}]}})
+            .to_string()
+    };
+    put(&home.join(".grok/hooks/mine.json"), &hook("mine"));
+    put(
+        &home.join(".grok/config.toml"),
+        "[mcp_servers.alpha]\ncommand = \"user-alpha\"\n\n\
+         [mcp_servers.gamma]\ncommand = \"user-gamma\"\n",
+    );
+    put(
+        &home.join(".cursor/mcp.json"),
+        &json!({"mcpServers": {"beta": {"command": "user-beta"}}}).to_string(),
+    );
+    let node = start(&home).await;
+    let server = |v: &Value, run: &str| {
+        v["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["run"] == run)
+            .unwrap_or_else(|| panic!("no server {run}: {:#}", v["servers"]))
+            .clone()
+    };
+
+    // Untrusted: the project's `.grok/config.toml` and
+    // `.cursor/mcp.json` entries win their names first and are then
+    // dropped, so neither of the pair starts. The project's
+    // `.mcp.json` ranks below the user's files, so the user's starts.
+    let repo = srv.join("servers");
+    git(&repo);
+    put(
+        &repo.join(".grok/config.toml"),
+        "[mcp_servers.alpha]\ncommand = \"proj-alpha\"\n",
+    );
+    put(
+        &repo.join(".cursor/mcp.json"),
+        &json!({"mcpServers": {"beta": {"command": "proj-beta"}}}).to_string(),
+    );
+    put(
+        &repo.join(".mcp.json"),
+        &json!({"mcpServers": {"gamma": {"command": "proj-gamma"}}}).to_string(),
+    );
+    let v = shape(&node, &repo).await;
+    assert_eq!(trust_value(&v), "not trusted");
+    for run in ["user-alpha", "proj-alpha", "user-beta", "proj-beta"] {
+        assert_eq!(server(&v, run)["on"], false, "{run}: {}", server(&v, run));
+    }
+    assert!(
+        server(&v, "user-alpha")["why"]
+            .as_str()
+            .unwrap()
+            .contains("neither starts"),
+        "{}",
+        server(&v, "user-alpha")
+    );
+    assert_eq!(server(&v, "user-gamma")["on"], true);
+    assert_eq!(server(&v, "proj-gamma")["on"], false);
+
+    // A project skill linked outside the repository is not sent; one
+    // linked inside it is. A `paths:` skill is not in the first
+    // request, and an empty instruction file is not sent.
+    let repo = srv.join("skills");
+    git(&repo);
+    put(
+        &srv.join("outside-skill/SKILL.md"),
+        "---\nname: out\ndescription: Out.\n---\n",
+    );
+    put(
+        &repo.join("inside/skill/SKILL.md"),
+        "---\nname: inside\ndescription: Inside.\n---\n",
+    );
+    std::fs::create_dir_all(repo.join(".grok/skills")).unwrap();
+    std::os::unix::fs::symlink(srv.join("outside-skill"), repo.join(".grok/skills/out")).unwrap();
+    std::os::unix::fs::symlink(repo.join("inside/skill"), repo.join(".grok/skills/inside"))
+        .unwrap();
+    put(
+        &repo.join(".grok/skills/pathed/SKILL.md"),
+        "---\nname: pathed\ndescription: Pathed.\npaths: [\"src/**\"]\n---\n",
+    );
+    put(&repo.join("AGENTS.md"), "");
+    grant(&home, &[(&repo, true)]);
+    let v = shape(&node, &repo).await;
+    let out = find(&v, "skills", "name", "out");
+    assert_eq!(out["load"], "off", "{out}");
+    assert!(
+        out["why"].as_str().unwrap().contains("linked outside"),
+        "{out}"
+    );
+    assert_eq!(find(&v, "skills", "name", "inside")["load"], "start");
+    assert_eq!(find(&v, "skills", "name", "pathed")["load"], "later");
+    let empty = instruction(&v, &repo.join("AGENTS.md"));
+    assert_eq!(empty["load"], "off", "{empty}");
+    assert!(empty["why"].as_str().unwrap().contains("empty"), "{empty}");
+
+    // One project hook source linked outside stops every hook, the
+    // user's included, in each of its shapes.
+    let poisoned = |v: &Value, what: &str| {
+        for run in ["mine", "guard"] {
+            let h = find(v, "hooks", "run", run);
+            assert_eq!(h["on"], false, "{what}: {run}: {h}");
+            assert!(
+                h["note"].as_str().unwrap().contains("no hook at all"),
+                "{what}: {run}: {h}"
+            );
+        }
+        assert!(
+            v["notes"].to_string().contains("Hooks loaded with 1 error"),
+            "{what}: {:#}",
+            v["notes"]
+        );
+    };
+    let case = |name: &str| {
+        let repo = srv.join(name);
+        git(&repo);
+        repo
+    };
+    // A `*.json` in `.grok/hooks` linked outside, with no hooks in it.
+    let repo = case("poison-json");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    put(&srv.join("poison-json-out.json"), "{}");
+    std::os::unix::fs::symlink(
+        srv.join("poison-json-out.json"),
+        repo.join(".grok/hooks/bad.json"),
+    )
+    .unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "hooks json linked out");
+    // `.claude/settings.json` linked outside.
+    let repo = case("poison-claude-settings");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    put(&srv.join("poison-settings.json"), "{}");
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(
+        srv.join("poison-settings.json"),
+        repo.join(".claude/settings.json"),
+    )
+    .unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "claude settings linked out");
+    // `.cursor/hooks.json` a link that leads nowhere.
+    let repo = case("poison-cursor-dangling");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    std::fs::create_dir_all(repo.join(".cursor")).unwrap();
+    std::os::unix::fs::symlink(srv.join("nowhere.json"), repo.join(".cursor/hooks.json")).unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "cursor hooks dangling");
+    // `.claude` itself a link outside, with no settings file in it.
+    let repo = case("poison-claude-folder");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    std::fs::create_dir_all(srv.join("poison-claude-out")).unwrap();
+    std::os::unix::fs::symlink(srv.join("poison-claude-out"), repo.join(".claude")).unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "claude folder linked out");
+    // `.grok/hooks` itself a link outside.
+    let repo = case("poison-hooks-folder");
+    put(&srv.join("poison-hooks-out/guard.json"), &hook("guard"));
+    std::fs::create_dir_all(repo.join(".grok")).unwrap();
+    std::os::unix::fs::symlink(srv.join("poison-hooks-out"), repo.join(".grok/hooks")).unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "hooks folder linked out");
+    // `.grok` itself a link outside.
+    let repo = case("poison-grok-folder");
+    put(
+        &srv.join("poison-grok-out/hooks/guard.json"),
+        &hook("guard"),
+    );
+    std::os::unix::fs::symlink(srv.join("poison-grok-out"), repo.join(".grok")).unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "grok folder linked out");
+
+    // What does not stop them: a linked file that is not JSON, a link
+    // inside the repository, a linked file in `.grok/hooks` that is
+    // no `.json`, and `.claude/skills` as a link.
+    let repo = case("poison-none");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    put(&srv.join("not-json.json"), "not json");
+    std::os::unix::fs::symlink(srv.join("not-json.json"), repo.join(".grok/hooks/bad.json"))
+        .unwrap();
+    put(&repo.join("linked-in.json"), &hook("linked-in"));
+    std::os::unix::fs::symlink(
+        repo.join("linked-in.json"),
+        repo.join(".grok/hooks/in.json"),
+    )
+    .unwrap();
+    put(&srv.join("notes.txt"), &hook("notes"));
+    std::os::unix::fs::symlink(srv.join("notes.txt"), repo.join(".grok/hooks/notes.txt")).unwrap();
+    std::fs::create_dir_all(srv.join("claude-skills-out")).unwrap();
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(srv.join("claude-skills-out"), repo.join(".claude/skills")).unwrap();
+    grant(&home, &[(&repo, true)]);
+    let v = shape(&node, &repo).await;
+    for run in ["mine", "guard", "linked-in"] {
+        assert_eq!(find(&v, "hooks", "run", run)["on"], true, "{run}");
+    }
+    assert!(
+        !v["notes"].to_string().contains("no hook at all"),
+        "{:#}",
+        v["notes"]
+    );
+
+    // It holds in an untrusted folder and with the vendor's hooks
+    // switched off in `[compat]`.
+    put(
+        &home.join(".grok/config.toml"),
+        "[compat.claude]\nhooks = false\n",
+    );
+    let repo = case("poison-untrusted");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    put(&srv.join("poison-untrusted-settings.json"), "{}");
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::os::unix::fs::symlink(
+        srv.join("poison-untrusted-settings.json"),
+        repo.join(".claude/settings.local.json"),
+    )
+    .unwrap();
+    grant(&home, &[]);
+    let v = shape(&node, &repo).await;
+    assert_eq!(trust_value(&v), "not trusted");
+    poisoned(&v, "untrusted, compat off");
+
     node.stop().await;
     for d in [&home, &srv] {
         std::fs::remove_dir_all(d).unwrap();

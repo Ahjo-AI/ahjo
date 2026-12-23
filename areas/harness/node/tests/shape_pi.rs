@@ -1453,6 +1453,8 @@ async fn switched_off_glob_and_described_packages() {
 /// the agent folder, and does not load the skill. The same for an
 /// extension and a prompt, and for `-~/...` and `!~/...` written by
 /// hand; a `+../../` line forces a skill back in over a `!` exclusion.
+/// A pattern ending in a slash matches nothing, and `**` skips a name
+/// that starts with a dot.
 #[tokio::test(flavor = "multi_thread")]
 async fn switched_off_from_a_tilde_path() {
     let home = fresh_dir("ahjo-harness-pi-tilde-home");
@@ -1461,7 +1463,9 @@ async fn switched_off_from_a_tilde_path() {
     std::fs::create_dir_all(project.join(".git")).unwrap();
     put(&project.join(".git/HEAD"), "ref: refs/heads/main\n");
     let agent = home.join(".pi/agent");
-    for name in ["c1", "c2", "c3"] {
+    for name in [
+        "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "b", "d1",
+    ] {
         put(
             &home.join(format!(".claude/skills/{name}/SKILL.md")),
             &format!("---\nname: {name}\ndescription: {name}.\n---\n"),
@@ -1482,7 +1486,25 @@ async fn switched_off_from_a_tilde_path() {
                 "-../../.claude/skills/c1/SKILL.md",
                 "-~/.claude/skills/c2",
                 "!../../.claude/skills/c3/**",
-                "+../../.claude/skills/c3/SKILL.md"
+                "+../../.claude/skills/c3/SKILL.md",
+                // A trailing slash matches nothing in Pi, `~` and
+                // absolute alike, for `-`, `!` and `+`; an absolute
+                // glob collapses only `//` and `x/..`, so a `.`
+                // segment in it matches nothing either.
+                "-~/.claude/skills/c4/",
+                "!~/.claude/skills/c5/",
+                format!("-{}/.claude/skills/c6/", home.display()),
+                format!("-{}/.claude/skills/c7", home.display()),
+                "!~/.claude/skills/c8/**",
+                "+~/.claude/skills/c8/",
+                format!("!{}//.claude/skills/c9/**", home.display()),
+                format!("!{}/x/../.claude/skills/c10/**", home.display()),
+                format!("!{}/./.claude/skills/c11/**", home.display()),
+                // `*` and `**` skip names that start with a dot, so
+                // this excludes nothing under `~/.claude/skills`; a
+                // segment written with its dot still matches.
+                "!**/b/**",
+                "!**/.claude/skills/d1/**"
             ],
             "extensions": ["~/ext", "-../../ext/off.ts"],
             "prompts": ["~/pr", "!~/pr/p.md"]
@@ -1504,6 +1526,20 @@ async fn switched_off_from_a_tilde_path() {
     );
     assert_eq!(skill(&v, "c2")["load"], "off", "{}", skill(&v, "c2"));
     assert_eq!(skill(&v, "c3")["load"], "start", "{}", skill(&v, "c3"));
+    for (name, load) in [
+        ("c4", "start"),
+        ("c5", "start"),
+        ("c6", "start"),
+        ("c7", "off"),
+        ("c8", "off"),
+        ("c9", "off"),
+        ("c10", "off"),
+        ("c11", "start"),
+        ("b", "start"),
+        ("d1", "off"),
+    ] {
+        assert_eq!(skill(&v, name)["load"], load, "{name}: {}", skill(&v, name));
+    }
     let hook = |ends: &str| {
         v["hooks"]
             .as_array()

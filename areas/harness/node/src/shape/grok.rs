@@ -1,9 +1,15 @@
 //! What Grok Build reads, from its bundled user guide (`docs/user-guide`:
 //! 05-configuration, 07-mcp-servers, 08-skills, 10-hooks, 12-project-rules,
 //! 22-permissions-and-safety, 26-config-reference) and checked with
-//! `grok inspect --json` in scratch folders, signed out, and, for the
-//! order of the instructions, a real `grok -p` request against a
-//! made-up local server. The program
+//! `grok inspect --json` in scratch folders, signed out, and with real
+//! `grok -p` requests against a made-up local model, where hooks and
+//! servers only write down that they started. The two differ, and where
+//! they do the request wins: the order of the instructions, a project
+//! skill linked outside the repository, a skill with no ASCII letter
+//! or digit in name or folder, a project hook source linked outside
+//! the repository, and which server wins a name in an untrusted folder
+//! all rest on requests, not on `inspect`, which shows each of them
+//! the other way. The program
 //! reports `grokVersion` 2.0.25 and public version 1.0.116; both names
 //! are the same build. Each thing says which of the two its state rests
 //! on, in its basis; the guide section a rule comes from is named beside
@@ -83,11 +89,17 @@
 //! with `HOME` and `GROK_HOME` pointed at the scratch home, and compare
 //! its instructions, skills, hooks and servers with this reader's
 //! answer for the same folders, trusted and not. Its limits: `inspect`
-//! shows what would load, not what a model got, and it lists the
+//! shows what would load, not what a model got. It lists the
 //! instructions the other way round from a request, the user's first;
-//! it lists an untrusted
-//! project's MCP servers, which the guide says wait for trust; and it
-//! does not show the managed-only hooks pin in JSON.
+//! it lists an untrusted project's MCP servers, which the guide says
+//! wait for trust; it leaves out a skill with no ASCII letter or digit
+//! in name or folder, which a request carries; it lists a project
+//! skill linked outside the repository, which a request does not
+//! carry; and it lists every hook without an error where a project
+//! hook source linked outside the repository stops every hook in a
+//! real run. It does not show the managed-only hooks pin in JSON
+//! either. Those five rest on `grok -p` requests against a made-up
+//! local model, not on `inspect`.
 
 use super::{
     Recorder, Roots, ancestors, below, canonical, front_matter, git_root, ignored_by, instruction,
@@ -593,6 +605,12 @@ fn real_path(i: &Instruction) -> String {
 fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: Basis) {
     if let Some(mut i) = i {
         i.basis = Some(basis);
+        // An empty instruction file is not sent (seen in a request).
+        if i.bytes == 0 && i.load != Load::Off {
+            i.load = Load::Off;
+            i.why = Some("empty, so not sent".into());
+            i.basis = Some(Basis::Observed);
+        }
         let real = real_path(&i);
         match out.iter_mut().find(|o| real_path(o) == real) {
             Some(o) if load_rank(i.load) > load_rank(o.load) => *o = i,
@@ -965,8 +983,8 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
         .unwrap_or_else(|| first_paragraph(&text));
     // A name with nothing ASCII in it leaves nothing; Grok then uses
     // the folder's name. When neither has an ASCII letter or digit,
-    // Grok does not list the skill at all (seen in `inspect`): it is
-    // shown off, under its folder's name as written.
+    // `inspect` does not list the skill, but a real request carries
+    // it, under its folder's name as written: it loads.
     let name = skill_name(
         front
             .get("name")
@@ -974,15 +992,15 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
             .map(String::as_str)
             .unwrap_or(folder_name),
     );
-    let (name, unlisted) = if name.is_empty() {
+    let name = if name.is_empty() {
         let folder = skill_name(folder_name);
         if folder.is_empty() {
-            (folder_name.to_owned(), true)
+            folder_name.to_owned()
         } else {
-            (folder, false)
+            folder
         }
     } else {
-        (name, false)
+        name
     };
     Some(SeenSkill {
         name,
@@ -990,12 +1008,16 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
         path: shown(file),
         target: file.parent().and_then(target).map(|p| shown(&p)),
         origin,
-        load: if unlisted { Load::Off } else { Load::Start },
-        why: if unlisted {
-            Some(
-                "Grok does not list a skill whose name and folder have no ASCII letter or digit"
-                    .to_owned(),
-            )
+        // A skill with `paths:` in its front matter is not in the
+        // first request (seen in a request); it loads later, when
+        // the files its paths name are in play.
+        load: if front.contains_key("paths") {
+            Load::Later
+        } else {
+            Load::Start
+        },
+        why: if front.contains_key("paths") {
+            Some("not in the first request; its paths name when it loads".to_owned())
         } else {
             (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
                 .then(|| "only when asked for by name".to_owned())
@@ -1189,6 +1211,27 @@ fn skills(
             s.load = Load::Off;
             s.basis = Some(Basis::Observed);
             s.why = Some(trust.waits());
+        } else if s.origin == Origin::Project
+            && Path::new(&s.path)
+                .file_name()
+                .is_some_and(|n| n == "SKILL.md")
+            && !canonical(Path::new(&s.path)).starts_with(canonical(&project_root))
+        {
+            // A project skill linked outside the repository, or
+            // outside the launch folder where there is none, is not
+            // sent, though `inspect` lists it on (seen in a request).
+            // Command files linked outside were not checked, so they
+            // are left as they were.
+            s.load = Load::Off;
+            s.basis = Some(Basis::Observed);
+            s.why = Some(
+                if scope.repo.is_some() {
+                    "linked outside the repository, so not sent"
+                } else {
+                    "linked outside the launch folder, so not sent"
+                }
+                .into(),
+            );
         } else if disabled.contains(&s.name) {
             s.load = Load::Off;
             s.why = Some(format!(
@@ -1419,6 +1462,77 @@ fn grok_event(written: &str) -> Option<&'static str> {
             .collect::<String>()
             == flat
     })
+}
+
+/// A project hook source linked outside the repository, or outside
+/// the launch folder where there is none, or a link that leads
+/// nowhere: a real run then runs no hook at all, not that file's, not
+/// the project's others, not the user's, and stderr says "Hooks
+/// loaded with 1 error", while `inspect` lists them all without an
+/// error (seen in requests). The sources are a `*.json` in
+/// `.grok/hooks`, the folder `.grok/hooks`, `.claude/settings.json`,
+/// `.claude/settings.local.json`, `.cursor/hooks.json`, and `.claude`
+/// or `.grok` itself as a link, even with no settings file in it. It
+/// holds when the linked file has no hooks, when the vendor's hooks
+/// are switched off in `[compat]`, and in an untrusted folder, so the
+/// check pays no attention to either. It does not hold for a link
+/// inside the repository, for the user's own files linked anywhere,
+/// for a linked file in `.grok/hooks` that is no `.json`, for
+/// `.claude/skills` as a link, or for a file that is not JSON, where
+/// only that file is left out.
+fn hook_poison(scope: &Scope) -> Option<PathBuf> {
+    if scope.no_project_hooks {
+        return None;
+    }
+    let boundary = canonical(
+        scope
+            .project_dirs
+            .first()
+            .map(PathBuf::as_path)
+            .unwrap_or(Path::new("/")),
+    );
+    let dangling = |p: &Path| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) && !p.exists()
+    };
+    let outside = |p: &Path| p.exists() && !canonical(p).starts_with(&boundary);
+    // A folder source counts as written, whatever is in it; a file
+    // source only when it is JSON, a blank file included, as a blank
+    // hook file is no error (10-hooks).
+    let folder_source = |p: &Path| dangling(p) || outside(p);
+    let file_source = |p: &Path| {
+        dangling(p)
+            || (outside(p)
+                && std::fs::read_to_string(p).is_ok_and(|text| {
+                    text.trim().is_empty() || serde_json::from_str::<Value>(&text).is_ok()
+                }))
+    };
+    for d in &scope.project_dirs {
+        for folder in [d.join(".grok"), d.join(".claude"), d.join(".grok/hooks")] {
+            if folder_source(&folder) {
+                return Some(folder);
+            }
+        }
+        let mut files = vec![
+            d.join(".claude/settings.json"),
+            d.join(".claude/settings.local.json"),
+            d.join(".cursor/hooks.json"),
+        ];
+        if let Ok(entries) = std::fs::read_dir(d.join(".grok/hooks")) {
+            let mut json: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect();
+            json.sort();
+            files.extend(json);
+        }
+        for file in files {
+            if file_source(&file) {
+                return Some(file);
+            }
+        }
+    }
+    None
 }
 
 fn hooks(
@@ -1725,6 +1839,32 @@ fn hooks(
             }
         }
     }
+    // One project hook source linked outside stops every hook, the
+    // user's and the administrator's included, whatever else says
+    // (see [`hook_poison`]).
+    if let Some(source) = hook_poison(scope) {
+        let why = format!(
+            "Grok runs no hook at all: {} is a project hook source linked outside {}",
+            shown(&source),
+            if scope.repo.is_some() {
+                "the repository"
+            } else {
+                "the launch folder"
+            }
+        );
+        rec.notes.push(format!(
+            "{why}, or a link that leads nowhere; a real run reports \"Hooks loaded with 1 error\" and `inspect` lists them without an error"
+        ));
+        for h in &mut out {
+            h.on = false;
+            h.modes = vec![];
+            h.basis = Some(Basis::Observed);
+            h.note = Some(match h.note.take() {
+                Some(n) => format!("{n}; {why}"),
+                None => why.clone(),
+            });
+        }
+    }
     out
 }
 
@@ -1874,8 +2014,13 @@ fn servers(
     // In priority order, highest first (07-mcp-servers): requirements
     // files, the project config chain deepest first, the user's and
     // managed config, Claude's, Cursor's, then `.mcp.json`. A project's
-    // server waits for folder trust; `inspect` lists it anyway, so its
-    // state here rests on the guide, not the listing.
+    // server waits for folder trust; `inspect` lists it anyway. Which
+    // entry wins a name is settled first, in the same order as in a
+    // trusted folder, and only then are the project's dropped, so an
+    // untrusted project's `.grok/config.toml` or `.cursor/mcp.json`
+    // entry keeps the user's of the same name from starting too; the
+    // project's `.mcp.json` ranks below the user's files, so there the
+    // user's starts (seen in requests, not in `inspect`).
     let (disabled, disabled_by) = match decided(layers, &["disabled_mcp_servers"]) {
         Some((v, file)) => (strings(&v), Some(file)),
         None => (vec![], None),
@@ -1888,8 +2033,11 @@ fn servers(
     });
     struct Pending {
         server: Server,
-        /// Off for a reason that does not win its name: it waits for
-        /// trust, or the import marker leaves it unread.
+        /// Off for a reason that does not win its name: the import
+        /// marker leaves it unread, or it is in the project's
+        /// `.mcp.json`, which ranks below the user's files. One that
+        /// waits for trust in the project's `.grok/config.toml` or
+        /// `.cursor/mcp.json` still wins its name first.
         passes: bool,
         enabled_off: bool,
     }
@@ -1900,6 +2048,7 @@ fn servers(
                    file: &Path,
                    origin: Origin,
                    passes: Option<String>,
+                   wins_name: bool,
                    basis: Basis,
                    out: &mut Vec<Pending>| {
         if !seen.insert(format!("{}:{origin:?}:{name}", shown(&canonical(file)))) {
@@ -1922,7 +2071,7 @@ fn servers(
                 basis: Some(basis),
                 ..Server::default()
             },
-            passes: passes_name,
+            passes: passes_name && !wins_name,
             enabled_off,
         });
     };
@@ -1934,6 +2083,7 @@ fn servers(
                 Path::new(&layer.file.path),
                 layer.file.origin,
                 None,
+                true,
                 Basis::Inferred,
                 &mut out,
             );
@@ -1947,7 +2097,12 @@ fn servers(
                 Path::new(&layer.file.path),
                 Origin::Project,
                 (!trust.trusted).then(|| trust.waits()),
-                Basis::Inferred,
+                true,
+                if trust.trusted {
+                    Basis::Inferred
+                } else {
+                    Basis::Observed
+                },
                 &mut out,
             );
         }
@@ -1964,6 +2119,7 @@ fn servers(
                 Path::new(&layer.file.path),
                 layer.file.origin,
                 None,
+                true,
                 Basis::Inferred,
                 &mut out,
             );
@@ -2010,6 +2166,7 @@ fn servers(
                         &file,
                         Origin::Local,
                         imported_why.clone(),
+                        imported.is_none(),
                         basis,
                         &mut out,
                     );
@@ -2022,6 +2179,7 @@ fn servers(
                     &file,
                     Origin::User,
                     imported_why.clone(),
+                    imported.is_none(),
                     basis,
                     &mut out,
                 );
@@ -2051,7 +2209,12 @@ fn servers(
                         &file,
                         origin,
                         passes.clone(),
-                        Basis::Inferred,
+                        true,
+                        if passes.is_some() {
+                            Basis::Observed
+                        } else {
+                            Basis::Inferred
+                        },
                         &mut out,
                     );
                 }
@@ -2070,6 +2233,7 @@ fn servers(
                     imported_why
                         .clone()
                         .or_else(|| (!trust.trusted).then(|| trust.waits())),
+                    imported.is_none() && trust.trusted,
                     if imported.is_some() {
                         Basis::Observed
                     } else {
@@ -2080,14 +2244,17 @@ fn servers(
             }
         }
     }
-    // The first entry of a name that loads or is switched off in its own
-    // file wins its name, `enabled = false` included: a trusted
-    // project's switched-off server replaces the user's, and a
-    // requirements entry keeps the project's off. One that waits for
-    // trust, or that the import marker leaves unread, does not shadow
-    // the user's. The disabled list switches a name off wherever it is
-    // set (07-mcp-servers).
-    let mut winners: Vec<(String, String)> = vec![];
+    // The first entry of a name that loads, is switched off in its own
+    // file, or waits for trust in the project's `.grok/config.toml`
+    // or `.cursor/mcp.json` wins its name, `enabled = false` included:
+    // a project's switched-off server replaces the user's, trusted or
+    // not, and a requirements entry keeps the project's off. The name
+    // is settled before the untrusted project's entries are dropped,
+    // so neither of the pair starts. One that the import marker
+    // leaves unread, or that waits for trust in the project's
+    // `.mcp.json`, does not shadow the user's. The disabled list
+    // switches a name off wherever it is set (07-mcp-servers).
+    let mut winners: Vec<(String, String, Option<String>)> = vec![];
     for p in &mut out {
         if disabled.contains(&p.server.name) {
             p.server.on = false;
@@ -2100,11 +2267,24 @@ fn servers(
         if p.passes {
             continue;
         }
-        if let Some((_, winner)) = winners.iter().find(|(n, _)| *n == p.server.name) {
+        if let Some((_, winner, winner_why)) = winners.iter().find(|(n, _, _)| *n == p.server.name)
+        {
             p.server.on = false;
-            p.server.why = Some(format!("a server of the same name in {winner} wins"));
+            p.server.why = Some(match winner_why {
+                Some(why) if why.contains("waits for folder trust") => {
+                    p.server.basis = Some(Basis::Observed);
+                    format!(
+                        "a server of the same name in {winner} wins its name first, and that one {why}, so neither starts"
+                    )
+                }
+                _ => format!("a server of the same name in {winner} wins"),
+            });
         } else {
-            winners.push((p.server.name.clone(), p.server.file.clone()));
+            winners.push((
+                p.server.name.clone(),
+                p.server.file.clone(),
+                p.server.why.clone(),
+            ));
             if p.enabled_off {
                 p.server.on = false;
             }

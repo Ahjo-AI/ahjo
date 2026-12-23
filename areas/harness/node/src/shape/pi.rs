@@ -631,24 +631,55 @@ fn relative(base: &Path, path: &Path) -> Option<String> {
     (!out.is_empty()).then(|| out.join("/"))
 }
 
-/// A pattern as Pi reads it (package-manager.js): a leading `~`
-/// expands to the home folder, for `-`, `+` and `!` alike, and an
-/// absolute pattern also stands cleaned of `..`. A relative pattern
-/// is left as written, so `!./skills/bad` still excludes nothing.
-fn pattern_forms(pattern: &str, home: &Path) -> Vec<String> {
-    let expanded = match pattern.strip_prefix("~/") {
-        Some(rest) => format!("{}/{rest}", shown(home).trim_end_matches('/')),
-        None if pattern == "~" => shown(home),
-        None => pattern.to_owned(),
-    };
-    let mut out = vec![expanded.clone()];
-    if expanded.starts_with('/') {
-        let clean = cleaned(Path::new(&expanded));
-        if clean != expanded {
-            out.push(clean);
+/// An absolute glob pattern with only `//` and a plain segment
+/// followed by `..` collapsed: a `.` segment and a trailing slash
+/// stay as written, so `/x/./skills/**` and `/x/skills/b/` match
+/// nothing, while `/x//skills/**` and `/x/y/../skills/**` match.
+fn collapsed(pattern: &str) -> String {
+    let mut parts: Vec<&str> = vec![];
+    for part in pattern.split('/') {
+        match part {
+            "" => {}
+            ".." if parts.last().is_some_and(|last| {
+                *last != ".." && !last.contains(['*', '?', '[', '{', '\\'])
+            }) =>
+            {
+                parts.pop();
+            }
+            _ => parts.push(part),
         }
     }
+    let mut out = format!("/{}", parts.join("/"));
+    if pattern.ends_with('/') && out != "/" {
+        out.push('/');
+    }
     out
+}
+
+/// A pattern as Pi reads it (package-manager.js): a leading `~`
+/// expands to the home folder, for `-`, `+` and `!` alike, and the
+/// result is cleaned of `.` and `..`, a trailing slash kept, so
+/// `-~/.claude/skills/b/` matches nothing. An absolute exact pattern
+/// (`+path`, `-path`) is compared as written; an absolute glob
+/// (`!pattern` and a plain pattern) collapses only `//` and `x/..`
+/// (see [`collapsed`]). A relative pattern is left as written, so
+/// `!./skills/bad` still excludes nothing.
+fn pattern_forms(pattern: &str, home: &Path, exact: bool) -> Vec<String> {
+    if let Some(rest) = pattern.strip_prefix("~/") {
+        let expanded = format!("{}/{rest}", shown(home).trim_end_matches('/'));
+        let mut clean = cleaned(Path::new(&expanded));
+        if pattern.ends_with('/') && !clean.ends_with('/') {
+            clean.push('/');
+        }
+        return vec![clean];
+    }
+    if pattern == "~" {
+        return vec![cleaned(home)];
+    }
+    if pattern.starts_with('/') && !exact {
+        return vec![collapsed(pattern)];
+    }
+    vec![pattern.to_owned()]
 }
 
 /// The names a settings pattern can match a resource by: its path,
@@ -732,13 +763,40 @@ fn expand_braces(pattern: &str) -> Vec<String> {
     out
 }
 
+/// A settings glob as minimatch reads it for Pi: `*` and `**` skip a
+/// name that starts with a dot, so `!**/b/**` excludes nothing under
+/// `~/.claude/skills`; a segment written with its dot still matches.
+/// `path_glob` alone also serves ignore files, where `*` does match
+/// such names, so the dot rule lives here, for Pi alone.
+fn pi_glob(pattern: &str, name: &str) -> bool {
+    fn aligned(pattern: &[&str], name: &[&str]) -> bool {
+        match pattern {
+            [] => name.is_empty(),
+            ["**", rest @ ..] => (0..=name.len())
+                .take_while(|&i| name[..i].iter().all(|seg| !seg.starts_with('.')))
+                .any(|i| aligned(rest, &name[i..])),
+            [seg, rest @ ..] => {
+                !name.is_empty()
+                    && !(seg.contains('*') && !seg.starts_with('.') && name[0].starts_with('.'))
+                    && path_glob(seg, name[0])
+                    && aligned(rest, &name[1..])
+            }
+        }
+    }
+    path_glob(pattern, name)
+        && aligned(
+            &pattern.split('/').collect::<Vec<_>>(),
+            &name.split('/').collect::<Vec<_>>(),
+        )
+}
+
 fn matches_any_pattern(patterns: &[&str], path: &Path, base: &Path, home: &Path) -> bool {
     let names = candidates(path, base);
     patterns.iter().any(|p| {
-        pattern_forms(p, home)
+        pattern_forms(p, home, false)
             .iter()
             .flat_map(|p| expand_braces(p))
-            .any(|p| names.iter().any(|n| path_glob(&p, n)))
+            .any(|p| names.iter().any(|n| pi_glob(&p, n)))
     })
 }
 
@@ -763,7 +821,7 @@ fn matches_any_exact(patterns: &[&str], path: &Path, base: &Path, home: &Path) -
     }
     patterns.iter().any(|p| {
         let p = p.strip_prefix("./").unwrap_or(p);
-        pattern_forms(p, home)
+        pattern_forms(p, home, true)
             .iter()
             .any(|p| names.iter().any(|n| n == p))
     })
