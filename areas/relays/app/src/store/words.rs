@@ -29,6 +29,7 @@ pub fn gate_reference(run: &Run, gate: &ahjo_relays_contract::WaitingGate, devic
 pub fn state_word(status: &str) -> &str {
     match status {
         "waiting_user" => "your answer",
+        "canceled" => "stopped",
         other => other,
     }
 }

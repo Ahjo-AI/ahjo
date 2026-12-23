@@ -2366,7 +2366,7 @@ fn state_words(
         Some(CardState::Waiting) => ("waiting", t.needs),
         Some(CardState::Blocked) => ("blocked", t.error),
         Some(CardState::Failed) => ("failed", t.error),
-        Some(CardState::Canceled) => ("canceled", t.dim),
+        Some(CardState::Canceled) => ("stopped", t.dim),
         None => ("not reached", t.dim),
     }
 }

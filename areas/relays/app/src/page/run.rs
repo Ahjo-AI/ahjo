@@ -828,9 +828,7 @@ impl RelaysPage {
             body = body.child(format!("{title} stops waiting for you."));
         }
         body = body
-            .child(
-                "The run ends as canceled and cannot be resumed. Its workspace and outputs stay.",
-            )
+            .child("The run ends as stopped and cannot be resumed. Its workspace and outputs stay.")
             .child("Why (optional)")
             .child(
                 div()
