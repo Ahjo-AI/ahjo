@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use ahjo::{AREAS, TOOL_SETS, install};
 use ahjo_core::Error;
 use ahjo_core::commands::VersionsListed;
+use ahjo_core::versions::build_name;
 use ahjo_node_kit::identity::Identity;
 use ahjo_node_kit::{NodeClient, NodeError, Options, Unreachable, cli, config, hook, listing, mcp};
 use anyhow::Result;
@@ -416,14 +417,14 @@ async fn version(args: &[String]) -> Result<i32> {
             Err(error) => failed(&error, true),
         });
     }
-    println!("ahjo is {}", named(ahjo_node_kit::VERSION, own));
+    println!("ahjo is {}", build_name(own, ahjo_node_kit::VERSION));
     match health {
         Ok((health, _)) => {
             let (build, number) = theirs.unwrap_or_default();
             println!(
                 "node {} on {node} runs {}",
                 health["node"].as_str().unwrap_or("?"),
-                named(&build, number)
+                build_name(number, &build)
             );
             Ok(0)
         }
@@ -435,16 +436,6 @@ async fn version(args: &[String]) -> Result<i32> {
             println!("the node on {node} did not say: {error:#}");
             Ok(1)
         }
-    }
-}
-
-/// A build as the user is shown it: `Ahjo 13`, or for a build that is no
-/// version, its commit.
-fn named(build: &str, number: Option<u32>) -> String {
-    match (number, ahjo_core::versions::commit_of(build)) {
-        (Some(n), _) => ahjo_core::versions::name_of(n),
-        (None, Some(commit)) => format!("build {commit}, not a deployed version"),
-        (None, None) => format!("build {build}"),
     }
 }
 
@@ -470,7 +461,7 @@ async fn version_list(client: &NodeClient, node: &str, json: bool) -> Result<i32
     if listed.versions.is_empty() {
         println!(
             "the node on {node} runs {}, and no version is deployed before it",
-            named(&listed.build, None)
+            build_name(None, &listed.build)
         );
         return Ok(0);
     }

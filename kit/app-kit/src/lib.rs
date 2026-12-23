@@ -24,6 +24,7 @@ pub mod panel;
 pub mod pin_layer;
 pub mod pointer;
 pub mod popup;
+pub mod screen;
 pub mod settings;
 pub mod settings_file;
 pub mod text;

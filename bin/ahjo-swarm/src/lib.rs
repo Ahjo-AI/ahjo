@@ -79,6 +79,7 @@ fn migrate_page_preferences(path: &Path) -> std::io::Result<()> {
 
 /// The app: `ahjo-swarm [--node http://host:port]`.
 pub fn run() {
+    ahjo_app_kit::screen::require("ahjo-swarm");
     let node = {
         let args: Vec<String> = std::env::args().collect();
         args.iter()

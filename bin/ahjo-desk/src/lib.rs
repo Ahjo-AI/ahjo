@@ -55,6 +55,7 @@ fn bounds(cx: &App) -> Bounds<gpui::Pixels> {
 
 /// The app: `ahjo-desk [--profile <name>] [--desk [Name=]http://127.0.0.1:8774]...`.
 pub fn run() {
+    ahjo_app_kit::screen::require("ahjo-desk");
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Which Desk this is comes first: its log, settings, drafts, size and
     // window are all its own (`desk::Profile`).

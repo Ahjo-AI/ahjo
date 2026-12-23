@@ -588,7 +588,8 @@ fn missing_required_programs_stop_it_with_the_fix() {
         .run(&[])
         .exits(4)
         .says("error: bd is missing")
-        .says("https://github.com/gastownhall/beads");
+        .says("https://github.com/gastownhall/beads")
+        .says(r#"run export PATH="$HOME/.local/bin:$PATH""#);
 
     let trial = Trial::new().with_releases();
     trial.remove("git");

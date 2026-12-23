@@ -114,7 +114,7 @@ check_programs() {
 	}
 	for program in $missing; do
 		case $program in
-		bd) fix="install Beads (bd), which keeps Ahjo's work items: https://github.com/gastownhall/beads#installation" ;;
+		bd) fix="install Beads (bd), which keeps Ahjo's work items: https://github.com/gastownhall/beads#installation; if its install script says bd is not in PATH, bd is installed: run export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
 		*) fix="install it, on Ubuntu or Debian: sudo apt-get install -y $program" ;;
 		esac
 		printf 'install.sh: error: %s is missing\ninstall.sh: fix: %s\n' "$program" "$fix" >&2

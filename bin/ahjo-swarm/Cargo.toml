@@ -36,7 +36,7 @@ ahjo-brain-app = { path = "../../areas/brain/app" }
 ahjo-relays-app = { path = "../../areas/relays/app" }
 ahjo-plugins-app = { path = "../../areas/plugins/app" }
 
-# Linux builds are for testing on an invisible X display; the product is Windows.
+# The Linux app, in the public release, opens its window through X11.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11"] }
 x11rb = { version = "0.13", features = ["randr"] }

@@ -68,6 +68,7 @@ pub fn run() {
         },
         None => None,
     };
+    ahjo_app_kit::screen::require("ahjo-brain");
     ahjo_app_kit::app_log::install(
         "ahjo-brain",
         path.as_ref().map(|p| p.with_file_name("brain.log")),

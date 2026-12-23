@@ -214,6 +214,14 @@ fn a_node_that_is_not_running_is_said_in_one_line_and_exits_3() {
     let out = ahjo(&["version", "list", "--node", &node]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
 
+    // The build is named with its version and commit, as the app names it.
+    let out = ahjo(&["version", "--node", &node]);
+    assert_eq!(out.status.code(), Some(3));
+    let said = String::from_utf8(out.stdout).unwrap();
+    let first = said.lines().next().unwrap();
+    assert!(first.starts_with("ahjo is Ahjo "), "{said}");
+    assert!(first.contains(ahjo_node_kit::VERSION), "{said}");
+
     let out = ahjo(&["version", "--json", "--node", &node]);
     assert_eq!(out.status.code(), Some(3));
     let version: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
