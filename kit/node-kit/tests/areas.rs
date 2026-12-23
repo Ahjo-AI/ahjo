@@ -2125,6 +2125,7 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
 
     let (status, body) = post_at(door, "/mcp/door", call("clock_read")).await;
     assert_eq!(status, 200, "{body}");
+    let first_answer = body.len();
     let (_, body) = post_at(door, "/mcp/door", call("clock_reset")).await;
     assert!(body.contains("\"isError\":false"), "{body}");
     // The same changes through the node's own door are neither kept nor told.
@@ -2176,6 +2177,9 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
             .iter()
             .all(|c| c["set"] == "door" && c["outcome"] == "done")
     );
+    // With the size of the message that answered it, never the answer.
+    assert_eq!(calls[0]["answer_bytes"], first_answer, "{}", calls[0]);
+    assert!(calls.iter().all(|c| c["answer_bytes"].as_u64() > Some(0)));
 
     // Search finds the change with the tool that runs it here.
     let (_, body) = post_at(
@@ -2247,7 +2251,7 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     assert!(!retry.1.contains("idempotency_conflict"), "{}", retry.1);
     assert_eq!(first, retry);
     // A tool the set has not is the chat's fumble, and is kept too.
-    post_as(door, "/mcp/door", Some("curl/8.5.0"), call("clock_melt")).await;
+    let (_, refused) = post_as(door, "/mcp/door", Some("curl/8.5.0"), call("clock_melt")).await;
     let last = std::fs::read_to_string(dir.join("connector-calls.jsonl")).unwrap();
     let last: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
     assert_eq!(
@@ -2255,6 +2259,7 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
         (Some("clock_melt"), Some("unknown tool")),
         "{last}"
     );
+    assert_eq!(last["answer_bytes"], refused.len(), "{last}");
     node.stop().await.unwrap();
     let _ = std::fs::remove_dir_all(&scratch);
 }

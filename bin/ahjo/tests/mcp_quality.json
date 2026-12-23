@@ -1,32 +1,32 @@
 {
   "sets": {
     "muse": {
-      "tools": 28,
-      "list_bytes": 27577,
+      "tools": 40,
+      "list_bytes": 41354,
       "instructions_bytes": 1455,
-      "tokens_estimate": 7258
+      "tokens_estimate": 10702
     },
     "assistant": {
-      "tools": 28,
-      "list_bytes": 27577,
+      "tools": 40,
+      "list_bytes": 41354,
       "instructions_bytes": 1455,
-      "tokens_estimate": 7258
+      "tokens_estimate": 10702
     }
   },
   "discovery": {
     "tuned": {
-      "queries": 53,
+      "queries": 54,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "precision_at_3": 0.77,
-      "mean_answer_bytes": 789
+      "mean_answer_bytes": 809
     },
     "held_out": {
       "queries": 33,
       "recall_at_1": 0.88,
       "recall_at_3": 1.0,
       "precision_at_3": 0.64,
-      "mean_answer_bytes": 946
+      "mean_answer_bytes": 966
     }
   }
 }

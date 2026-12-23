@@ -95,6 +95,11 @@ impl Node {
             .expect("the node says where its connectors' door serves")
     }
 
+    /// The node's home, gone when it drops.
+    pub fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
     /// Kills the node and waits until it has exited.
     pub fn stop(&mut self) {
         let _ = self.child.kill();

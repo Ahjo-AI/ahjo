@@ -41,7 +41,9 @@ const KEPT: usize = 64 << 10;
 /// `from`, the client as the request said (peer, User-Agent, Access user,
 /// MCP session, `_meta`); `arguments` as the chat sent them, before any mark;
 /// `result` of a change that was done (a launch's session), `null`
-/// otherwise; `truncated`, when a text in them was cut at [`KEPT`].
+/// otherwise; `truncated`, when a text in them was cut at [`KEPT`];
+/// `answer_bytes`, the size of the whole message sent back, absent in lines
+/// from before it was kept (ahjo-k1dq.1).
 const RECORD_VERSION: u32 = 1;
 
 /// The record of calls, in the node's dir.
@@ -111,8 +113,9 @@ impl Door {
 
     /// `caller` ran `tool`, which `changes` something or only reads, with the
     /// arguments `args` as the chat sent them: records them whole (each text
-    /// up to [`KEPT`]).
-    pub(super) fn called(&self, caller: &Caller, tool: &str, args: &Value, call: Call) {
+    /// up to [`KEPT`]). The message sent back is `answer_bytes` long.
+    pub(super) fn called(&self, caller: &Caller, kept_call: &Kept, answer_bytes: usize) {
+        let Kept { tool, args, call } = kept_call;
         let Call {
             id,
             started,
@@ -121,6 +124,7 @@ impl Door {
             error,
             result,
         } = call;
+        let (ok, changes) = (*ok, *changes);
         let set = caller.set.as_deref().unwrap_or("?");
         let outcome = if ok { "done" } else { "failed" };
         let (arguments, cut_arguments) = kept(args);
@@ -135,6 +139,7 @@ impl Door {
             "started_at": started.at.to_string(),
             "ended_at": jiff::Timestamp::now().to_string(),
             "took_ms": started.clock.elapsed().as_millis() as u64,
+            "answer_bytes": answer_bytes,
             "outcome": outcome,
             "changes": changes,
             "error": error,
@@ -163,6 +168,14 @@ impl Door {
             }
         });
     }
+}
+
+/// A call through the door that has ended, held until the size of its answer
+/// is known.
+pub(super) struct Kept {
+    pub tool: String,
+    pub args: Value,
+    pub call: Call,
 }
 
 /// How a call through the door went.

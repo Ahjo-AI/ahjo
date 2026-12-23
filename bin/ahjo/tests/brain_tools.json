@@ -1,0 +1,488 @@
+[
+ {
+  "name": "ask_context",
+  "title": "Ask Context",
+  "description": "Ask the company brain (what we know across the user's projects and domains, and about the user) a question and get a plain-text answer that cites the brain pages it rests on as [[slug]]; open them with show. Slower than search; use it for questions that need several pages put together. Read-only.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "question"
+   ],
+   "properties": {
+    "question": {
+     "type": "string",
+     "description": "A specific question to answer from the brain."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "propose_context",
+  "title": "Propose Context",
+  "description": "Hand the company brain one coherent piece of lasting knowledge whose place you do not know: a fact, a lesson, a preference or a decision. It is filed as a note in the brain inbox, readable at once, and an agent files it in place. To correct a page you can see, use edit_page instead. Do not send task status, transcripts, or secrets.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "text"
+   ],
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "The durable context to propose, in plain prose."
+    },
+    "provenance": {
+     "type": "string",
+     "description": "Where this came from, such as the conversation or source it was stated in."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "ingest_source",
+  "title": "Ingest Source",
+  "description": "Hand the company brain a whole source document: a conversation export, an interview transcript, an article, notes. The text is stored verbatim in the source store, a source page lands in the brain inbox, readable at once, and the nightly gardener files that page unchanged under evidence/sources/, in the subject folder you name (otherwise one it picks). Use propose_context for a single fact.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "title",
+    "text"
+   ],
+   "properties": {
+    "title": {
+     "type": "string",
+     "description": "What the source is, in a few words."
+    },
+    "text": {
+     "type": "string",
+     "description": "The complete source text."
+    },
+    "filename": {
+     "type": "string",
+     "description": "Optional original filename; its extension is kept when known."
+    },
+    "provenance": {
+     "type": "string",
+     "description": "Where the source came from and when."
+    },
+    "subject": {
+     "type": "string",
+     "maxLength": 80,
+     "description": "Optional brain subject the source belongs to, such as 'investing'; it is filed under evidence/sources/<subject>/."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "search",
+  "title": "Search the Brain",
+  "description": "Search the company brain: what we know across projects and domains (methods, research, lessons) and the original records behind it (desk answers, grilling rounds, catalogue cards, sources). Returns pages ranked topics first, with a record below the maintained pages that match as well, except when the query names a desk ID or asks for a decision. Each result has its slug (use it with show), kind, collection, one-line summary and matching snippet. A section match names its heading. Each result reports term coverage and whether it is weak. If has_match is false, only weak leads or no results were returned. Searches every current collection by default, the pages about the user (self) included; name knowledge, evidence, projects or self to search one.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 500,
+     "description": "Words to search for. Try aliases and plain synonyms if the first words find nothing."
+    },
+    "facet": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 100,
+     "description": "One facet from the brain's facet list (map returns it), such as games or writing."
+    },
+    "kind": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20,
+     "description": "Only pages of this kind.",
+     "enum": [
+      "topic",
+      "research",
+      "note",
+      "user-note",
+      "source"
+     ]
+    },
+    "collection": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20,
+     "description": "Omit for every current collection; or name knowledge, evidence, projects or self (all is the default).",
+     "enum": [
+      "knowledge",
+      "evidence",
+      "projects",
+      "self",
+      "all"
+     ]
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50,
+     "description": "Maximum results, also capped by the grant."
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "show",
+  "title": "Show a Brain Page",
+  "description": "Read one brain page by slug (or title or alias), with one-line summaries of the pages it links to and the pages that link to it, so you can follow a topic to its evidence. Typed relationships come first, by their type (about, part_of, supports, contradicts, supersedes, derived_from, same_as) or, on the page they name, by the inverse (subject_of, has_part, supported_by, contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has superseded_by and a notice: read the newer page. Content is bounded by the grant; truncated says when it was cut. With a revision from page_history, shows the page as it was then.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "slug": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "Page slug from search or map, such as a [[slug]] link target."
+    },
+    "revision": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 40,
+     "description": "A commit from page_history: show the page as it stood at that commit.",
+     "pattern": "^[0-9a-f]{7,40}$"
+    }
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "entity",
+  "title": "Find a Brain Entity",
+  "description": "Find the one canonical page for a person, organization, project, product, system, place or concept by its slug, title or alias, with summaries of the pages that link to it: \"what do we know about X\" in one call. Without a name, lists every declared Entity, optionally of one type. A name several Entities share returns them all with ambiguous true; ask again by slug or with a type. Not every subject is an Entity: search when nothing is found.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "A slug, title or alias, such as lake-ice or Ahjo. Omit to list Entities."
+    },
+    "type": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 20,
+     "description": "Only Entities of this type.",
+     "enum": [
+      "person",
+      "organization",
+      "project",
+      "product",
+      "system",
+      "place",
+      "concept"
+     ]
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50,
+     "description": "Maximum results, also capped by the grant."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "read_source",
+  "title": "Read a Stored Source",
+  "description": "Read the preserved text bytes of a source page (kind source) in character windows; cite its slug and sha256. Statuses: ok is readable; external is a reference only; binary, missing, corrupt, secret and too_large are unreadable. External references are never dereferenced. Offset defaults to 0; limit defaults to and is capped by the grant chunk limit.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "slug": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "Source page slug from search or show."
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991,
+     "default": 0,
+     "description": "Character offset into the stored text."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 8000,
+     "description": "Maximum characters, defaulting to and capped by the grant chunk limit."
+    }
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "map",
+  "title": "Map the Brain",
+  "description": "List current topics in the brain with their one-line summaries and facets, optionally for one facet. Start here to browse.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "facet": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 100,
+     "description": "One facet from the brain's facet list (map returns it), such as games or writing."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "edit_page",
+  "title": "Edit a Brain Page",
+  "description": "Correct or extend one brain page in place: each edit replaces old_text, which must appear exactly once in the page, with new_text. Use it to fix a wrong fact, update a stale line or add a paragraph. Every edit is a Git commit, so it can be read back with page_history and undone. Read the page with show first so old_text matches exactly.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "slug": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "The page to edit, as show names it."
+    },
+    "edits": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "description": "Replacements, applied in order.",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "old_text",
+       "new_text"
+      ],
+      "properties": {
+       "old_text": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20000,
+        "description": "Text that appears exactly once in the page now, long enough to be unique."
+       },
+       "new_text": {
+        "type": "string",
+        "maxLength": 20000,
+        "description": "What replaces it; empty deletes it."
+       }
+      }
+     }
+    },
+    "message": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "One line saying what this edit changes and why."
+    }
+   },
+   "required": [
+    "slug",
+    "edits",
+    "message"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "write_page",
+  "title": "Write a Brain Page",
+  "description": "Create a page, or replace a whole page, at a path under knowledge/, evidence/, projects/ or self/ ending in .md. Knowledge, Evidence and project pages need frontmatter with kind and summary (see an existing page with show). Prefer edit_page for a correction. Pass exactly one guard: new: true to create a page where there is none; base, the page's newest commit from page_history, to change it from what you read; or replace: true to overwrite it whatever it holds. Without one, an existing page is refused as base_required, naming the commit to write from. Text the page already holds is no change. Every write is a Git commit and can be undone.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 300,
+     "description": "Page path, such as knowledge/sailing/boat-maintenance.md."
+    },
+    "content": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200000,
+     "description": "The whole page as Markdown, frontmatter included."
+    },
+    "message": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "One line saying what this page is or what changed."
+    },
+    "new": {
+     "type": "boolean",
+     "description": "Create the page; refused if it exists."
+    },
+    "base": {
+     "type": "string",
+     "minLength": 0,
+     "maxLength": 64,
+     "description": "The page's newest commit as you read it (page_history's first revision), or empty for a path that never had a page (for a removed page, the commit that removed it). The write is refused if the page has changed since."
+    },
+    "replace": {
+     "type": "boolean",
+     "description": "Overwrite the page whatever it holds now."
+    }
+   },
+   "required": [
+    "path",
+    "content",
+    "message"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "page_history",
+  "title": "Brain Page History",
+  "description": "List the commits that changed one page, newest first: revision, time, author and message. Pass a revision to show to read the page as it was, and write it back with write_page to undo a change.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "slug": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "The page, as show names it."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50,
+     "description": "Maximum results, also capped by the grant."
+    }
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "record_context_gap",
+  "title": "Record a Brain Gap",
+  "description": "Record that the brain lacked context you needed. Files a note in the brain inbox for the gardener. Send no secrets or transcripts.",
+  "inputSchema": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "subject": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200,
+     "description": "The bounded subject where context was missing."
+    },
+    "question": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 2000,
+     "description": "What you were trying to find out."
+    },
+    "missing": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 2000,
+     "description": "What information was missing and why it would help."
+    }
+   },
+   "required": [
+    "subject",
+    "question",
+    "missing"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ }
+]

@@ -2,8 +2,14 @@
 //! measured on the whole binary against `mcp_quality.json`.
 //!
 //! - Context: each tool set's tool count, the bytes of its tool list and
-//!   instructions, and a token estimate. Growth past the baseline's slack
-//!   fails until the baseline is rewritten on purpose.
+//!   instructions, and a token estimate, with the brain's tools that the set
+//!   forwards, as a client loads them all. Growth past the baseline's slack
+//!   fails until the baseline is rewritten on purpose, and so does a set over
+//!   `MOST_TOKENS`. A brain of the test's own lists `brain_tools.json`, a copy
+//!   of what the live one listed on 2026-12-23, with the user's name taken
+//!   out: copy it again when the brain's tools change.
+//! - Reported, not held yet: descriptions over `LONG` characters and changes
+//!   that take no idempotency key (ahjo-k1dq.6 holds them).
 //! - Discovery: `swarm_search` on everyday intents, in words that are not
 //!   the commands' (`QUERIES`; the held-out half was never tuned on). Its
 //!   recall and precision may not fall below the baseline.
@@ -142,9 +148,21 @@ const HELD_OUT: &[Query] = &[
 
 const BASELINE: &str = include_str!("mcp_quality.json");
 
+/// The brain's tools, as its server lists them.
+const BRAIN_TOOLS: &str = include_str!("brain_tools.json");
+
+/// The most a client may have to load, in estimated tokens: today's size.
+/// ahjo-k1dq.6 brings it to 4,500.
+const MOST_TOKENS: u64 = 10_800;
+
+/// The longest description worth its place, in characters.
+const LONG: usize = 240;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
-    let Some((_tmux, node)) = fresh_node("ahjo-mcp-quality") else {
+    let brain = brain_listing_its_tools().await;
+    let config = format!("[brain]\nbridge = \"http://{brain}/mcp\"\n");
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &config) else {
         return;
     };
     let address = node.address;
@@ -175,7 +193,22 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     for set in ahjo::TOOL_SETS {
         let path = format!("/mcp/{}", set.name);
         let (_, listed) = post(address, &path, request("tools/list", json!({}))).await;
-        let tools = listed["result"]["tools"].as_array().unwrap().len();
+        let listed_tools = listed["result"]["tools"].as_array().unwrap();
+        let tools = listed_tools.len();
+        let names_of = |held: &dyn Fn(&Value) -> bool| -> Vec<Value> {
+            let of = listed_tools.iter().filter(|tool| held(tool));
+            of.map(|tool| tool["name"].clone()).collect()
+        };
+        let long = names_of(&|tool| {
+            let description = tool["description"].as_str().unwrap_or_default();
+            description.chars().count() > LONG
+        });
+        let unkeyed = names_of(&|tool| {
+            tool["annotations"]["readOnlyHint"] != true
+                && tool["inputSchema"]["properties"]["idempotency_key"].is_null()
+        });
+        measured["reported"][set.name] =
+            json!({ "long_descriptions": long, "changes_without_a_key": unkeyed });
         let list_bytes = listed["result"].to_string().len();
         let (_, said) = post(address, &path, request("initialize", json!({}))).await;
         let instructions = said["result"]["instructions"].as_str().unwrap();
@@ -236,6 +269,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     if std::env::var("AHJO_MCP_BASELINE").as_deref() == Ok("write") {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mcp_quality.json");
         let mut kept = measured.clone();
+        kept.as_object_mut().unwrap().remove("reported");
         for name in ["tuned", "held_out"] {
             kept["discovery"][name]
                 .as_object_mut()
@@ -255,6 +289,13 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             if now * 100 > was * 105 {
                 worse.push(format!("{} {key}: {was} -> {now}", set.name));
             }
+        }
+        let tokens = now["tokens_estimate"].as_u64().unwrap();
+        if tokens > MOST_TOKENS {
+            worse.push(format!(
+                "{}: a client loads about {tokens} tokens, over {MOST_TOKENS}",
+                set.name
+            ));
         }
     }
     for name in ["tuned", "held_out"] {
@@ -475,12 +516,34 @@ async fn post(address: SocketAddr, path: &str, message: Value) -> (u16, Value) {
 /// A node of the test's own with its own tmux server and a files root;
 /// `None` where there is no tmux.
 fn fresh_node(label: &str) -> Option<(Server, Node)> {
+    fresh_node_with(label, "")
+}
+
+/// A brain that lists [`BRAIN_TOOLS`] and answers nothing else.
+async fn brain_listing_its_tools() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let tools: Value = serde_json::from_str(BRAIN_TOOLS).unwrap();
+    let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools } }).to_string();
+    let app = axum::Router::new().route(
+        "/mcp",
+        axum::routing::post(move || {
+            let answer = answer.clone();
+            async move { ([("content-type", "application/json")], answer) }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+/// As [`fresh_node`], with `more` config after its own.
+fn fresh_node_with(label: &str, more: &str) -> Option<(Server, Node)> {
     let tmux = Server::start_in(label)?;
     let config = tmux.dir().join("config.toml");
     std::fs::write(
         &config,
         format!(
-            "[terminals]\nsocket = {:?}\n[files]\nroots = [{:?}]\n",
+            "[terminals]\nsocket = {:?}\n[files]\nroots = [{:?}]\n{more}",
             tmux.socket_path(),
             tmux.dir()
         ),

@@ -38,6 +38,7 @@ mod tests {
             set: None,
             connector: false,
             context: None,
+            kept: Default::default(),
         };
         assert_eq!(
             line(&caller, "session_send", "node-a", "failed"),

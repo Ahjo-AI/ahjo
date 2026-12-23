@@ -46,6 +46,9 @@ pub(super) struct Caller {
     /// comes from: its MCP session and the message's `_meta`, kept in the
     /// record so a call can be traced back to its chat (ahjo-8zt8).
     pub context: Option<serde_json::Value>,
+    /// The call it made through the connectors' door, until its answer is
+    /// ready and it is recorded.
+    pub kept: std::sync::Mutex<Option<super::notice::Kept>>,
 }
 
 /// What the HTTP request's headers said of the message, for a modern

@@ -81,6 +81,7 @@ impl Commands {
             set: None,
             connector: false,
             context: None,
+            kept: Default::default(),
         };
         let answer = mcp.invoke(&caller, None, command, args).await?;
         serde_json::from_value(answer).map_err(|error| {

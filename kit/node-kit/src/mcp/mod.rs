@@ -492,9 +492,10 @@ impl Mcp {
         }
     }
 
-    /// Records a call `caller` made through the connectors' door ([`notice`]).
+    /// Keeps a call `caller` made through the connectors' door ([`notice`])
+    /// for [`Mcp::answered`] to record.
     fn notice(&self, caller: &rpc::Caller, tool: &str, args: Option<Value>, call: notice::Call) {
-        let (Some(door), Some(args)) = (&self.door, args) else {
+        let (Some(_), Some(args)) = (&self.door, args) else {
             return;
         };
         // The shared connector record must not keep private workspaces' payloads.
@@ -505,7 +506,18 @@ impl Mcp {
         {
             return;
         }
-        door.called(caller, tool, &args, call);
+        let tool = tool.to_owned();
+        let kept = notice::Kept { tool, args, call };
+        *caller.kept.lock().unwrap_or_else(|e| e.into_inner()) = Some(kept);
+    }
+
+    /// The message that answers `caller` is ready, `bytes` long: records the
+    /// call it made through the connectors' door, if it made one.
+    fn answered(&self, caller: &rpc::Caller, bytes: usize) {
+        let kept = (caller.kept.lock().unwrap_or_else(|e| e.into_inner())).take();
+        if let (Some(door), Some(kept)) = (&self.door, kept) {
+            door.called(caller, &kept, bytes);
+        }
     }
 
     /// Marks `args` of a call of `tool` through the connectors' door, as the

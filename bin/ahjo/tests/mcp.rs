@@ -58,6 +58,20 @@ fn node_on(tmux: Server, more: &str) -> (Server, Node) {
     (tmux, node)
 }
 
+/// The files called `name` anywhere under `dir`.
+fn files_named(dir: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() && !path.is_symlink() {
+            found.extend(files_named(&path, name));
+        } else if path.file_name().is_some_and(|n| n == name) {
+            found.push(path);
+        }
+    }
+    found
+}
+
 /// One JSON-RPC request to `path`: the whole answer, `result` or `error`.
 async fn rpc(node: SocketAddr, path: &str, method: &str, params: Value) -> Value {
     rpc_as(node, path, "-", method, params).await
@@ -628,7 +642,9 @@ fn bridge_tools() -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_assistant_set_forwards_the_brains_own_tools() {
     let (bridge, serving, mut taken) = fake_bridge().await;
-    let config = format!("[brain]\nbridge = \"http://{bridge}/mcp\"\n");
+    let config = format!(
+        "[brain]\nbridge = \"http://{bridge}/mcp\"\n[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n"
+    );
     let Some((_tmux, node)) = fresh_node_with("ahjo-forward", &config) else {
         return;
     };
@@ -685,6 +701,36 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
             "message": "the page changed since base",
             "data": { "error": "the page changed since base", "current": "abc123" },
         })
+    );
+
+    // Through the chats' door each is recorded with the size of its answer,
+    // the one the bridge refused too.
+    let door = node.door();
+    let query = json!({ "query": "lake ice" });
+    let found = call(door, "/mcp/assistant", "search", query).await;
+    let edit = json!({ "slug": "x", "base": "old" });
+    let params = json!({ "name": "edit_page", "arguments": edit });
+    let refused = rpc(door, "/mcp/assistant", "tools/call", params).await;
+    let record = files_named(node.home(), "connector-calls.jsonl");
+    let lines: Vec<Value> = std::fs::read_to_string(&record[0])
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let sizes: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            (
+                line["tool"].as_str().unwrap(),
+                line["answer_bytes"].as_u64(),
+            )
+        })
+        .collect();
+    let sent = |answer: &Value| Some(answer.to_string().len() as u64);
+    let found = json!({ "jsonrpc": "2.0", "id": 1, "result": found });
+    assert_eq!(
+        sizes,
+        [("search", sent(&found)), ("edit_page", sent(&refused))]
     );
 
     // A refusal that is not a JSON-RPC answer says the bridge's status.

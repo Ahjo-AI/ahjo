@@ -125,12 +125,16 @@ pub(super) async fn answer(
         }),
     };
     match answer {
-        Some(answer) => (
-            StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK),
-            [(header::CONTENT_TYPE, "application/json")],
-            Body::from(answer.body.to_string()),
-        )
-            .into_response(),
+        Some(answer) => {
+            let body = answer.body.to_string();
+            mcp.answered(&caller, body.len());
+            (
+                StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK),
+                [(header::CONTENT_TYPE, "application/json")],
+                Body::from(body),
+            )
+                .into_response()
+        }
         None => StatusCode::ACCEPTED.into_response(),
     }
 }
@@ -252,6 +256,7 @@ fn caller(parts: &Parts, transport: &'static str) -> Caller {
         set: None,
         connector: false,
         context: None,
+        kept: Default::default(),
     }
 }
 
