@@ -2543,7 +2543,8 @@ fn a_live_scope_the_record_does_not_tell_of_holds_all_it_may() {
         );
         machine.edit(|ledger| {
             for grant in &mut ledger.granted {
-                grant.needs.windows = 0;
+                let before = grant.granted_at.checked_sub(3 * MINUTE);
+                grant.granted_at = before.expect("the machine is up for three minutes");
             }
             ledger.freed += 1;
         });
@@ -2592,14 +2593,14 @@ fn a_change_whose_line_is_cut_short_never_leaves_a_job_with_less_than_it_has() {
         let repaired = machine.breaks_and_repairs();
         let service = |job: &&ahjo_host::admission::RepairedJob| job.unit.contains("service");
         let service = repaired.jobs.iter().find(service).unwrap();
-        assert_eq!(service.figures, Figures::RecordCutShort, "cut at {cut}");
+        assert_eq!(service.figures, Figures::MayHaveChanged, "cut at {cut}");
         assert_eq!(service.needs.hold / GIB, ceiling, "cut at {cut}");
         assert!(service.needs.card.is_some(), "cut at {cut}");
         // Whose line it was can be read, or else it can be anyone's.
         let other = repaired.jobs.iter().find(|job| job.unit.contains("other"));
         let expected = match cut >= named {
             true => Figures::Record,
-            false => Figures::RecordCutShort,
+            false => Figures::MayHaveChanged,
         };
         assert_eq!(other.unwrap().figures, expected, "cut at {cut}");
     }
@@ -2614,6 +2615,100 @@ fn a_change_whose_line_is_cut_short_never_leaves_a_job_with_less_than_it_has() {
     std::fs::write(machine.dir.join("claims.jsonl"), &mended).unwrap();
     machine.breaks_and_repairs();
     assert_eq!(machine.has("service"), (8, Some(CardNeed::Memory(2))));
+}
+
+/// The change got no further than the ledger, and that is broken after it.
+#[test]
+fn a_change_that_only_the_broken_ledger_shows_gives_its_job_the_most() {
+    let machine = Machine::new("repair-unwritten", RULE);
+    runs(&machine, "service", room_to_grow(2));
+    runs(&machine, "other", memory(1));
+    let ceiling = machine.ledger().granted[0].needs.ceiling / GIB;
+    let record = machine.dir.join("claims.jsonl");
+    let aside = machine.dir.join("aside");
+    std::fs::rename(&record, &aside).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    assert_eq!(machine.changes("service", Some(12), None), "granted");
+    let whole = std::fs::read_to_string(machine.ledger_file()).unwrap();
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&aside, &record).unwrap();
+
+    let lacks = |part: &str| {
+        assert_eq!(whole.matches(part).count(), 1, "{part}");
+        whole.replace(part, "")
+    };
+    let line = whole.find("{\"v\":").unwrap();
+    let event = whole.find("\"event\":\"changed\"").unwrap();
+    let end = whole.len() - 1;
+    let (known, any) = (Figures::Record, Figures::MayHaveChanged);
+    for (text, other, what) in [
+        (whole[..end].to_owned(), known, "the last brace"),
+        (whole[..event + 9].to_owned(), known, "from the event on"),
+        (whole[..line + 9].to_owned(), any, "from the claim on"),
+        (
+            lacks("\"lost\":0,\"event\":\"changed\","),
+            known,
+            "the event",
+        ),
+        (
+            lacks("{\"v\":1,")[..end - 7].to_owned(),
+            any,
+            "the beginning",
+        ),
+    ] {
+        write_whole(&machine.ledger_file(), &text);
+        let repaired = machine.host.repair().unwrap();
+        let jobs = repaired.jobs.iter();
+        let has: Vec<_> = jobs
+            .map(|job| (job.figures, job.needs.hold / GIB))
+            .collect();
+        assert_eq!(has, [(other, 1), (any, ceiling)], "without {what}");
+    }
+
+    // Lines of anything else change no figure.
+    let asked = whole.replace("\"changed\"", "\"waited\"");
+    write_whole(&machine.ledger_file(), &asked[..end]);
+    let repaired = machine.host.repair().unwrap();
+    assert!(repaired.jobs.iter().all(|job| job.figures == known));
+}
+
+/// Of a line that is damaged within, and not only cut, no word is certain.
+#[test]
+fn a_damaged_line_may_have_changed_every_job_before_it() {
+    let machine = Machine::new("repair-damaged", RULE);
+    runs(&machine, "one", room_to_grow(2));
+    runs(&machine, "two", memory(1));
+    let record = machine.dir.join("claims.jsonl");
+    let whole = std::fs::read_to_string(&record).unwrap();
+    let begins = r#"{"v":1,"boot_id":"b","#;
+    let next = r#"{"event":"asked","v":1,"boot_id":"b","claim":"h","at":1,"lost":0}"#;
+    let nuls = "\0".repeat(200);
+    let any = Figures::MayHaveChanged;
+    for (line, expected, what) in [
+        (format!("{begins}\"claim\":\"one\",{nuls}"), any, "NULs"),
+        (
+            format!("{begins}\"claim\":\"h\",\"at\":1,\"lost\":0,\"event\":\"asked\",{nuls}"),
+            any,
+            "NULs after the event",
+        ),
+        (
+            format!("{begins}\"claim\":\"one\",{next}"),
+            any,
+            "a second claim",
+        ),
+        (format!("{begins}{next}"), any, "a second beginning"),
+        // It says of no figure, whosever it is.
+        (
+            r#"{"event":"granted","v":1,"boot"#.to_owned(),
+            Figures::Record,
+            "granted, cut before its claim",
+        ),
+    ] {
+        std::fs::write(&record, format!("{whole}{line}\n")).unwrap();
+        let repaired = machine.breaks_and_repairs();
+        let figures: Vec<_> = repaired.jobs.iter().map(|job| job.figures).collect();
+        assert_eq!(figures, [expected; 2], "{what}");
+    }
 }
 
 /// A line that says no figures is cut: they are known all the same.
@@ -2723,6 +2818,68 @@ fn a_starters_pid_used_again_is_not_the_starter() {
     }
     // Others' lines in the record are not Host's to end.
     assert_eq!(machine.released("now"), []);
+}
+
+/// The clock was set 10 minutes on since it asked.
+#[test]
+fn a_live_jobs_starter_is_known_whatever_the_clock_says() {
+    let machine = Machine::new("repair-clock", RULE);
+    let mut job = machine.gets("job", Class::Agent, memory(4));
+    let path = make_group(&machine.dir, "job");
+    job.does(Say::Confirm("job".into(), path));
+    machine.edits_record(|text| asked_earlier(&text, 10 * MINUTE));
+    machine.breaks_and_repairs();
+    remove_group(&machine.dir, "job");
+    machine.passes();
+    assert_eq!(machine.released("job"), []);
+    job.does(Say::Release("job".into(), Some(3)));
+    let itself = (Some(3), Some(EndedBy::Itself));
+    assert_eq!(machine.released("job"), [itself]);
+}
+
+/// Its pid is another's now, who lives on: here this test's.
+#[test]
+fn whoever_is_taken_for_a_live_jobs_starter_holds_no_room() {
+    let machine = Machine::new("repair-stranger", RULE);
+    runs(&machine, "job", memory(12));
+    machine.edits_record(|text| asked_earlier(&text, 60 * MINUTE));
+    machine.breaks_and_repairs();
+    assert_eq!(machine.ledger().granted[0].starter.pid, std::process::id());
+    remove_group(&machine.dir, "job");
+    machine.takes("next", memory(16));
+}
+
+/// Moves all the record's lines back in time.
+fn asked_earlier(text: &str, by: u64) -> String {
+    let lines = text.lines().map(|line| {
+        let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+        line["at"] = (line["at"].as_u64().unwrap() - by).into();
+        format!("{line}\n")
+    });
+    lines.collect()
+}
+
+/// As where settings.toml names another slice than the jobs run in.
+#[test]
+fn a_repair_tells_of_jobs_it_does_not_find_whose_starters_live() {
+    let machine = Machine::new("repair-slice", RULE);
+    runs(&machine, "runs", memory(4));
+    let mut dead = machine.gets("dead", Class::Agent, memory(1));
+    let path = make_group(&machine.dir, "dead");
+    dead.does(Say::Confirm("dead".into(), path));
+    dead.dies();
+    let cgroups = machine.dir.join("cgroup");
+    std::fs::rename(cgroups.join(SLICE), cgroups.join("other.slice")).unwrap();
+    let repaired = machine.breaks_and_repairs();
+    assert_eq!(repaired.jobs, []);
+    assert_eq!(repaired.slice, Path::new(SLICE));
+    assert_eq!((repaired.ended, repaired.ended_with_starter), (2, 1));
+
+    // Set right, as it says.
+    std::fs::rename(cgroups.join("other.slice"), cgroups.join(SLICE)).unwrap();
+    std::fs::remove_file(machine.ledger_file()).unwrap();
+    machine.host.repair().unwrap();
+    assert_eq!(machine.has("runs"), (4, None));
 }
 
 #[test]

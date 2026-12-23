@@ -1,11 +1,14 @@
 //! Makes a broken ledger again, from what is still known: the jobs' scopes
-//! that are alive now, and the record's lines of them.
+//! that are alive now, the record's lines of them, and what the broken ledger
+//! still shows of lines on their way there.
 //!
 //! The scopes say which jobs have room, the record how much. Where the record
-//! does not tell, a job is taken to have all it could have, so the new ledger
-//! never says that more is free than is. What only the broken one knew is
-//! lost: who waited, who had room and no scope yet, and what the user kept of
-//! the graphics card.
+//! does not tell, or it or the broken ledger shows that a change may be
+//! missing, a job is taken to have all it could have. So the new ledger does
+//! not say that more is free than is, as far as the record and the broken
+//! ledger tell: a change that left no trace in either is not known. What only
+//! the broken one knew is lost: who waited, who had room and no scope yet, and
+//! what the user kept of the graphics card.
 //!
 //! The lock is held throughout, so a starter that is to confirm or release its
 //! job waits, and finds the claim in the new ledger. Killed at any moment, a
@@ -33,8 +36,13 @@ pub struct Repaired {
     pub kept: Option<PathBuf>,
     /// The jobs that run, by claim. They have their room.
     pub jobs: Vec<RepairedJob>,
+    /// Where jobs were looked for, below the cgroup root.
+    pub slice: PathBuf,
     /// How many claims had room, by the record, and have no job now.
     pub ended: usize,
+    /// Of how many of these the starter still runs. It may be about to begin
+    /// its job or to say how that ended; or the job runs in another slice.
+    pub ended_with_starter: usize,
     /// Why nothing of the record was used.
     pub record_not_read: Option<String>,
 }
@@ -52,9 +60,8 @@ pub struct RepairedJob {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Figures {
     Record,
-    /// The record has lost a line that may have changed them: the job has the
-    /// most it may.
-    RecordCutShort,
+    /// The record may lack a change of them: the job has the most it may.
+    MayHaveChanged,
     /// The record does not tell of it.
     NotInRecord,
 }
@@ -65,7 +72,8 @@ struct Told {
     asked: Option<AskedLine>,
     /// After the last change.
     room: Option<Room>,
-    /// A line that is cut short may have been of another change.
+    /// A line that cannot be read, or is not in the record, may be of another
+    /// change.
     may_have_changed: bool,
     had_room: bool,
     has_ended: bool,
@@ -93,36 +101,49 @@ impl Admission {
 
     fn repair_locked(&self, behind: &mut Option<String>) -> Result<Repaired, Error> {
         let _lock = files::Lock::make(&self.folder)?;
-        let is_there = match files::read(&self.folder) {
+        let file = self.folder.join(files::LEDGER);
+        let broken = match files::read(&self.folder) {
             Ok(_) => {
-                let file = self.folder.join(files::LEDGER);
                 let why = format!("{} can be read and is not broken", file.display());
                 return Err(Error::NotEmpty(why));
             }
-            Err(Error::Broken { .. }) => true,
-            Err(Error::NoLedger(_)) => false,
+            Err(Error::Broken { .. }) => {
+                let bytes = std::fs::read(&file).map_err(|error| Error::Unreadable {
+                    file,
+                    why: error.to_string(),
+                })?;
+                Some(String::from_utf8_lossy(&bytes).into_owned())
+            }
+            Err(Error::NoLedger(_)) => None,
             Err(error) => return Err(error),
         };
         let here = self.here()?;
         let scopes = self.scopes_alive(&here.boot)?;
-        let (told, record_not_read) = match read_record(&self.record) {
+        let (mut told, record_not_read) = match read_record(&self.record) {
             Ok(told) => (told, None),
             Err(why) => (BTreeMap::new(), Some(why)),
         };
+        if let Some(broken) = &broken {
+            takes_in_unwritten(&mut told, broken);
+        }
         let (mut ledger, jobs) = self.ledger_of(scopes, &told, &here);
         let ended = ledger.ended.len();
+        let with_starter = ledger.ended.iter().filter(|ended| ended.starter.pid != 0);
+        let ended_with_starter = with_starter.count();
         self.reconcile(&mut ledger, &here);
 
-        let kept = match is_there {
-            true => Some(files::keep(&self.folder)?),
-            false => None,
+        let kept = match broken {
+            Some(_) => Some(files::keep(&self.folder)?),
+            None => None,
         };
         files::write(&self.folder, &ledger)?;
         *behind = self.move_to_record(&mut ledger);
         Ok(Repaired {
             kept,
             jobs,
+            slice: self.job_slice.clone(),
             ended,
+            ended_with_starter,
             record_not_read,
         })
     }
@@ -174,14 +195,9 @@ impl Admission {
         told: &BTreeMap<String, Told>,
         here: &Here,
     ) -> (Ledger, Vec<RepairedJob>) {
-        let starter = |claim: &str| {
+        let asked_now = |claim: &str| {
             let asked = told.get(claim).and_then(|told| told.asked.as_ref());
-            asked
-                .filter(|line| line.boot == here.boot)
-                .and_then(|line| {
-                    Process::that_asked(&self.proc, &here.boot, line.asked.pid, line.at)
-                })
-                .unwrap_or_else(Process::gone)
+            asked.filter(|line| line.boot == here.boot)
         };
         // What was read of the machine before now is of the broken ledger's
         // time: by that no room is given.
@@ -197,9 +213,12 @@ impl Admission {
         };
         for (claim, told) in told {
             if told.had_room && !told.has_ended && !scopes.contains_key(claim) {
+                let starter = asked_now(claim).and_then(|line| {
+                    Process::that_asked(&self.proc, &here.boot, line.asked.pid, line.at)
+                });
                 ledger.ended.push(Ended {
                     claim: claim.clone(),
-                    starter: starter(claim),
+                    starter: starter.unwrap_or_else(Process::gone),
                 });
             }
         }
@@ -217,8 +236,13 @@ impl Admission {
             };
             let program = asked.and_then(|line| line.asked.program.value().cloned());
             found.push((program, figures));
+            // The scope holds the room, whoever this is. Its starter lives as
+            // long as the job unless it was killed, and says how that ended:
+            // so it is not held to a clock that may have been set since.
+            let starter = asked_now(&claim)
+                .and_then(|line| Process::with_pid(&self.proc, &here.boot, line.asked.pid));
             ledger.granted.push(Grant {
-                starter: starter(&claim),
+                starter: starter.unwrap_or_else(Process::gone),
                 unit: Some(unit_of(&claim)),
                 claim,
                 class,
@@ -304,7 +328,7 @@ impl Told {
             needs.card = Some(CardNeed::Whole);
         }
         let figures = match self.may_have_changed {
-            true => Figures::RecordCutShort,
+            true => Figures::MayHaveChanged,
             false => Figures::Record,
         };
         ledger::too_large(&needs)
@@ -354,7 +378,7 @@ fn read_record(record: &Path) -> Result<BTreeMap<String, Told>, String> {
             ..
         }) = serde_json::from_slice(line)
         else {
-            is_cut_short(&mut claims, &String::from_utf8_lossy(line));
+            takes_in_unread(&mut claims, &String::from_utf8_lossy(line));
             continue;
         };
         match event {
@@ -382,17 +406,37 @@ fn read_record(record: &Path) -> Result<BTreeMap<String, Told>, String> {
     Ok(claims)
 }
 
-/// Takes in what a line that does not parse may have said. It begins with its
-/// claim and then its event, where it was not cut before them.
-fn is_cut_short(claims: &mut BTreeMap<String, Told>, line: &str) {
+/// Takes in the lines that the text of a broken ledger still shows on their
+/// way to the record, which may lack them.
+fn takes_in_unwritten(claims: &mut BTreeMap<String, Told>, broken: &str) {
+    // Each begins so, and nothing else in a ledger does.
+    let mut lines = broken.split("{\"v\":");
+    let before = lines.next().unwrap_or_default();
+    if before.contains("\"event\":\"changed\"") {
+        any_may_have_changed(claims);
+    }
+    for line in lines {
+        takes_in_unread(claims, line);
+    }
+}
+
+/// Takes in what a line may have said that does not parse, or that the record
+/// may lack. A line of Host's has its claim before its event.
+fn takes_in_unread(claims: &mut BTreeMap<String, Told>, line: &str) {
+    // The end of one line and the beginning of another can be missing between
+    // them, and any line where the disk has given NULs.
+    let keys = ["\"v\":", "\"boot_id\":\"", "\"claim\":\"", "\"event\":\""];
+    if line.contains('\0') || keys.iter().any(|key| line.matches(key).count() > 1) {
+        return any_may_have_changed(claims);
+    }
     let word = |key: &str| {
         let (_, rest) = line.split_once(&format!("\"{key}\":\""))?;
         Some(rest.split_once('"')?.0)
     };
     match (word("claim"), word("event")) {
         (_, Some("asked" | "waited" | "refused" | "released")) => {}
-        (Some(claim), Some("granted")) => {
-            if let Some(told) = claims.get_mut(claim) {
+        (claim, Some("granted")) => {
+            if let Some(told) = claim.and_then(|claim| claims.get_mut(claim)) {
                 told.had_room = true;
             }
         }
@@ -401,10 +445,12 @@ fn is_cut_short(claims: &mut BTreeMap<String, Told>, line: &str) {
                 told.may_have_changed = true;
             }
         }
-        (None, _) => {
-            for told in claims.values_mut() {
-                told.may_have_changed = true;
-            }
-        }
+        (None, _) => any_may_have_changed(claims),
+    }
+}
+
+fn any_may_have_changed(claims: &mut BTreeMap<String, Told>) {
+    for told in claims.values_mut() {
+        told.may_have_changed = true;
     }
 }

@@ -281,22 +281,38 @@ pub(super) fn repaired(repaired: &Repaired) -> Vec<String> {
         ));
     }
     if repaired.jobs.is_empty() {
-        said.push("No job runs".into());
+        said.push(format!("No job runs in {}", repaired.slice.display()));
     }
     said.extend(repaired.jobs.iter().map(keeps));
+    if repaired
+        .jobs
+        .iter()
+        .any(|job| job.figures != Figures::Record)
+    {
+        said.push(
+            "A job that has the most it may can say from inside that it needs less: ahjo host \
+             change --hold <GiB>, or --card 0"
+                .into(),
+        );
+    }
     match repaired.ended {
         0 => {}
         1 => said.push("1 job that had been given room runs no more".into()),
         n => said.push(format!("{n} jobs that had been given room run no more")),
     }
+    if repaired.ended_with_starter > 0 {
+        said.push(format!(
+            "Look: what started {} of these still runs. That is right for a job that was about to \
+             begin or has just ended. But if its job runs, it is not in {}: then settings.toml \
+             names another slice than the job's, and its room is given to others too. Set the \
+             slice right, move ledger.json away and use ahjo host repair again",
+            repaired.ended_with_starter,
+            repaired.slice.display()
+        ));
+    }
     said.push(
         "Lost: the requests that waited, and the jobs that had room but had not begun. Each ends \
          with exit code 69 or 125: start it again"
-            .into(),
-    );
-    said.push(
-        "Lost: what was kept of the graphics card for the user, if any was. It is to be kept \
-         anew"
             .into(),
     );
     said
@@ -319,13 +335,11 @@ fn keeps(job: &RepairedJob) -> String {
     let program = job.program.as_deref().unwrap_or("A job");
     let why = match job.figures {
         Figures::Record => "",
-        Figures::RecordCutShort => {
-            ". That is the most it may have: a line of the record is cut short, which may have \
-             told of a change"
+        Figures::MayHaveChanged => {
+            ". That is the most it may have: the record may lack a change of it"
         }
         Figures::NotInRecord => {
-            ". That is the most it may have, until it ends: the record does not tell what it was \
-             given"
+            ". That is the most it may have: the record does not tell what it was given"
         }
     };
     format!("{program} runs on and keeps {room} ({}){why}", job.unit)
@@ -365,6 +379,49 @@ mod tests {
         assert!(told.is_to_tell(WaitReason::Pool, true, at(62)));
         assert!(!told.is_to_tell(WaitReason::Cores, false, at(121)));
         assert!(told.is_to_tell(WaitReason::Cores, false, at(122)));
+    }
+
+    #[test]
+    fn a_repair_names_the_slice_it_looked_in_and_says_what_may_be_wrong() {
+        let mut found = Repaired {
+            kept: None,
+            jobs: Vec::new(),
+            slice: "jobs.slice".into(),
+            ended: 2,
+            ended_with_starter: 0,
+            record_not_read: None,
+        };
+        let said = repaired(&found);
+        assert_eq!(said[1], "No job runs in jobs.slice");
+        assert!(!said.iter().any(|line| line.contains("settings.toml")));
+        found.ended_with_starter = 1;
+        let said = repaired(&found);
+        assert!(said[3].contains("what started 1 of these still runs"));
+        assert!(said[3].contains("it is not in jobs.slice"), "{}", said[3]);
+
+        let job = |figures| RepairedJob {
+            program: None,
+            unit: "host-a.scope".into(),
+            needs: ahjo_admission::Needs {
+                hold: GIB,
+                ceiling: GIB,
+                windows: 0,
+                card: None,
+                all_cores: false,
+            },
+            figures,
+        };
+        let can_say_less = |figures| {
+            found.jobs = vec![job(figures)];
+            let said = repaired(&found);
+            said.iter().any(|line| line.contains("ahjo host change"))
+        };
+        let every = [
+            Figures::Record,
+            Figures::MayHaveChanged,
+            Figures::NotInRecord,
+        ];
+        assert_eq!(every.map(can_say_less), [false, true, true]);
     }
 
     #[test]

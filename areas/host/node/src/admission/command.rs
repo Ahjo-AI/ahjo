@@ -108,18 +108,25 @@ made over one that is there, or while a job runs in the folder's slice.
 
 const REPAIR_HELP: &str = "
 Make the ledger of a state folder again when it is broken or gone, with the
-jobs that run in it. They go on and keep their room, as the folder's
-claims.jsonl tells it. A job of which that does not tell keeps the most it may
-have until it ends: its memory limit or else all of the memory for jobs, and
-what is left of the graphics card.
+jobs that run in it. They go on and keep their room, as far as the folder's
+claims.jsonl and the broken ledger tell it. A job of which claims.jsonl does
+not tell, or may lack a change, has the most it may have: its memory limit or
+else all of the memory for jobs, and what is left of the graphics card.
+
+Such a job can say from inside that it needs less: ahjo host change --hold.
+If it has the whole graphics card, it gives that back with --card 0 and then
+asks for the part it needs. Where Windows' memory counts, nobody is given room
+beside a job of which claims.jsonl does not tell for the first 3 minutes
+(windows_ramp_s in settings.toml).
 
 The broken ledger is kept beside the new one. Lost are the requests that
 waited and the jobs that had room but had not begun: each ends with exit code
-69 or 125, and has to be started again. So is what was kept of the graphics
-card for the user.
+69 or 125, and has to be started again.
 
 It changes nothing where the ledger can be read, is of another version or is
-kept from it by the disk, or where it cannot see which jobs run.
+kept from it by the disk, or where it cannot see which jobs run. A ledger
+whose version number is damaged counts as one of another version: move
+ledger.json away by hand first.
 
   --state  folder: the state folder, with its settings.toml
 

@@ -1010,9 +1010,6 @@ fn a_broken_ledger_is_repaired_while_its_jobs_run() {
             "ahjo host: Lost: the requests that waited, and the jobs that had room but had not \
              begun. Each ends with exit code 69 or 125: start it again"
                 .into(),
-            "ahjo host: Lost: what was kept of the graphics card for the user, if any was. It is \
-             to be kept anew"
-                .into(),
         ]
     );
     let (code, said) = machine.told(&["repair"]);

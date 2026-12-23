@@ -49,14 +49,19 @@ impl Process {
     /// that was set since can make this wrong either way, so nothing but the
     /// end of a claim without room may hang on it.
     pub(super) fn that_asked(proc: &Path, boot: &str, pid: u32, asked_at: u64) -> Option<Process> {
-        let read = |file: String| std::fs::read_to_string(proc.join(file)).ok();
-        let booted = boot_time(&read("stat".into())?)?;
-        let started = start_ticks(&read(format!("{pid}/stat"))?)?;
-        let is_it = booted + started * 1000 / clock_ticks() <= asked_at + START_SLACK;
-        is_it.then(|| Process {
+        let booted = boot_time(&std::fs::read_to_string(proc.join("stat")).ok()?)?;
+        let found = Process::with_pid(proc, boot, pid)?;
+        let started = booted + found.started * 1000 / clock_ticks();
+        (started <= asked_at + START_SLACK).then_some(found)
+    }
+
+    /// The process that has `pid` now, whoever it is. No room may hang on it.
+    pub(super) fn with_pid(proc: &Path, boot: &str, pid: u32) -> Option<Process> {
+        let stat = std::fs::read_to_string(proc.join(format!("{pid}/stat"))).ok()?;
+        Some(Process {
             boot_id: boot.to_owned(),
             pid,
-            started,
+            started: start_ticks(&stat)?,
         })
     }
 
