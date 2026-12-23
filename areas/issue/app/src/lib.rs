@@ -4,6 +4,7 @@
 //! and the project's tree in a panel over the terminals.
 mod beside;
 mod chart;
+mod drafts;
 mod glance;
 mod layouts;
 mod live;
@@ -18,6 +19,7 @@ mod text;
 pub(crate) mod tokens;
 mod view;
 mod words;
+mod writing;
 
 use ahjo_app_kit::ask::{Answers, Ask, LaunchIssue};
 use ahjo_app_kit::widgets::cursor::{self, Step};
@@ -46,6 +48,18 @@ pub const REPORT: &str = "Report an issue";
 pub const REPORT_ID: &str = "app.report";
 pub fn build(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
     mount(host, window, cx, Issue::new)
+}
+
+/// Keeps one of the page's settings, the rest as they are.
+fn keep(host: &Host, key: &str, value: serde_json::Value, cx: &mut App) {
+    let mut settings: serde_json::Value = host.setting(cx).unwrap_or_default();
+    if !settings.is_object() {
+        settings = serde_json::json!({});
+    }
+    settings[key] = value;
+    if let Err(e) = host.set_setting(&settings, cx) {
+        host.toast(&e.message, cx);
+    }
 }
 
 /// What the list shows, in order: the rows the keys walk, and the labels
@@ -196,6 +210,15 @@ pub struct Issue {
     /// Items' text, which the snapshot leaves out, as read from their
     /// node: by reference, with the update it was read for.
     texts: HashMap<String, (Option<u64>, text::Text)>,
+    /// Beads' comments, by reference, with how many the board said there
+    /// were when they were read.
+    comments: HashMap<String, (u32, text::Comments)>,
+    /// What the user writes on items, shared by every place they show.
+    drafts: Entity<drafts::Drafts>,
+    /// The item each place shows, and the fields it writes in there.
+    in_hand: HashMap<view::Place, writing::InHand>,
+    /// The press now let go followed a link in the text.
+    followed: Rc<std::cell::Cell<bool>>,
     /// The words last searched, and the items the nodes say hold them.
     text_hits: (String, HashSet<String>),
     /// The take on the page in use; kept.
@@ -402,6 +425,13 @@ impl Issue {
         if let Some(s) = &sessions {
             cx.observe(s, |_, _, cx| cx.notify()).detach();
         }
+        let drafts = host
+            .model::<drafts::Drafts>(cx)
+            .unwrap_or_else(|| cx.new(|_| drafts::Drafts::default()));
+        drafts.update(cx, |d, cx| d.attach(&host, cx));
+        cx.observe(&drafts, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&drafts, |w: &mut Self, _, said, cx| w.said(said, cx))
+            .detach();
         let settings: serde_json::Value = host.setting(cx).unwrap_or_default();
         let now = ahjo_app_kit::hub::now_ms();
         let clock = Clock::local();
@@ -451,6 +481,10 @@ impl Issue {
             list_scroll: gpui::ScrollHandle::new(),
             reveal: false,
             texts: HashMap::new(),
+            comments: HashMap::new(),
+            drafts,
+            in_hand: HashMap::new(),
+            followed: Rc::default(),
             text_hits: Default::default(),
             layout,
             range: opening_range(layout, today),
@@ -542,6 +576,8 @@ impl Issue {
     fn set_board(&mut self, board: Board, cx: &mut Context<Self>) {
         self.dated = Rc::new(timeline::dated(&board, &self.clock));
         self.board = Rc::new(board);
+        let board = self.board.clone();
+        self.drafts.update(cx, |d, _| d.board_read(&board));
         self.restand();
         self.read_live(cx);
         self.today = self.clock.day(ahjo_app_kit::hub::now_ms());
@@ -610,6 +646,8 @@ impl Issue {
         // A text that could not be read is tried again.
         self.texts
             .retain(|_, (_, text)| !matches!(text, text::Text::Failed(_)));
+        self.comments
+            .retain(|_, (_, comments)| !matches!(comments, text::Comments::Failed(..)));
         for node in self.host.nodes(cx) {
             let done = self
                 .snapshots
@@ -1040,14 +1078,7 @@ impl Issue {
 
     /// One of the page's settings, kept for the next run.
     fn keep(&self, key: &str, value: serde_json::Value, cx: &mut Context<Self>) {
-        let mut settings: serde_json::Value = self.host.setting(cx).unwrap_or_default();
-        if !settings.is_object() {
-            settings = serde_json::json!({});
-        }
-        settings[key] = value;
-        if let Err(e) = self.host.set_setting(&settings, cx) {
-            self.host.toast(&e.message, cx);
-        }
+        keep(&self.host, key, value, cx);
     }
 
     pub fn show_moved(&mut self, moved: Moved, cx: &mut Context<Self>) {

@@ -16,6 +16,7 @@ ahjo-issue-contract = { path = "../contract" }
 ahjo-relays-contract = { path = "../../relays/contract" }
 ahjo-terminals-contract = { path = "../../terminals/contract" }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 time = { version = "0.3", features = ["parsing"] }

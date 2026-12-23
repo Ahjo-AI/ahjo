@@ -594,6 +594,26 @@ pub fn render_pictured(
     marks: &[Option<super::code::Mark>],
     picture: Option<Picture>,
 ) -> Div {
+    if let Some(s) = &look.select {
+        s.borrow_mut().begin();
+    }
+    column(look, id, blocks, marks, picture)
+}
+
+/// One of several columns selected and copied as one text: the caller
+/// begins the look's [`Selectable`] once, then draws them in order, with
+/// anything of its own between them.
+pub fn render_part(look: &Look, id: &str, blocks: &[Block]) -> Div {
+    column(look, id, blocks, &[], None)
+}
+
+fn column(
+    look: &Look,
+    id: &str,
+    blocks: &[Block],
+    marks: &[Option<super::code::Mark>],
+    picture: Option<Picture>,
+) -> Div {
     let t = look.t;
     let mut col = div()
         .flex()
@@ -602,9 +622,6 @@ pub fn render_pictured(
         .font_family(t.ty.reading)
         .text_size(px(t.ty.read))
         .text_color(t.text);
-    if let Some(s) = &look.select {
-        s.borrow_mut().begin();
-    }
     for (n, b) in blocks.iter().enumerate() {
         let eid = ElementId::Name(format!("{id}-{n}").into());
         let mark = marks.get(n).copied().flatten();

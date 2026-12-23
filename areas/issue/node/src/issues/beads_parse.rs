@@ -104,29 +104,26 @@ fn push_once(list: &mut Vec<String>, reference: String) {
 /// The description, then the other written fields under headings, and where
 /// each stands in it.
 fn body(bead: &RawBead) -> (String, Vec<(TextPart, Range<usize>)>) {
-    let mut body = bead.description.trim().to_owned();
+    let mut body = String::new();
     let mut parts = Vec::new();
-    if !body.is_empty() {
-        parts.push((TextPart::Description, 0..body.len()));
-    }
-    for (part, heading, text) in [
-        (TextPart::Design, "Design", &bead.design),
-        (
-            TextPart::Acceptance,
-            "Acceptance criteria",
-            &bead.acceptance_criteria,
-        ),
-        (TextPart::Notes, "Notes", &bead.notes),
-        (TextPart::Reason, "Close reason", &bead.close_reason),
+    for (part, text) in [
+        (TextPart::Description, Some(&bead.description)),
+        (TextPart::Design, bead.design.as_ref()),
+        (TextPart::Acceptance, bead.acceptance_criteria.as_ref()),
+        (TextPart::Notes, bead.notes.as_ref()),
+        (TextPart::Reason, bead.close_reason.as_ref()),
     ] {
-        if let Some(text) = text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            if !body.is_empty() {
-                body.push_str("\n\n");
-            }
-            body.push_str(&format!("## {heading}\n\n"));
-            parts.push((part, body.len()..body.len() + text.len()));
-            body.push_str(text);
+        let Some(text) = text.map(|t| t.trim()).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        if !body.is_empty() {
+            body.push_str("\n\n");
         }
+        if let Some(heading) = part.heading() {
+            body.push_str(&format!("## {heading}\n\n"));
+        }
+        parts.push((part, body.len()..body.len() + text.len()));
+        body.push_str(text);
     }
     (body, parts)
 }

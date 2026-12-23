@@ -633,10 +633,12 @@ pub fn detail_wide_scrolled(
 /// (its relations, its runs, its history). Where the detail has room for
 /// both, the aside stands beside the body; where it has not, above or
 /// below it as `narrow` says. Wrapping does it, so the layout needs no
-/// measure of its own and holds at every width.
+/// measure of its own and holds at every width. Its scroll is held by the
+/// page when it names one.
 pub fn detail_beside(
     t: &Theme,
     id: impl Into<ElementId>,
+    held: Option<&ScrollHandle>,
     head: Div,
     body: impl IntoElement,
     aside: Option<AnyElement>,
@@ -645,7 +647,7 @@ pub fn detail_beside(
     framed(
         t,
         Some(head),
-        scroll(id),
+        held_scroll(id, held),
         beside(body, aside, narrow),
         Some(size::MEASURE + size::ASIDE_GAP + size::ASIDE_MAX),
     )
@@ -711,12 +713,14 @@ pub fn panel_detail(
     held: Option<&ScrollHandle>,
     body: impl IntoElement,
 ) -> Div {
-    let scroller = scroll(id);
-    let scroller = match held {
-        Some(handle) => scroller.track_scroll(handle),
-        None => scroller,
-    };
-    framed(t, None, scroller, body, Some(size::READING))
+    framed(t, None, held_scroll(id, held), body, Some(size::READING))
+}
+
+fn held_scroll(id: impl Into<ElementId>, held: Option<&ScrollHandle>) -> Scroll {
+    match held {
+        Some(handle) => scroll(id).track_scroll(handle),
+        None => scroll(id),
+    }
 }
 
 /// The detail's head across the detail, over its scrolling body, `widest`

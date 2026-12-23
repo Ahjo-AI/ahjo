@@ -271,6 +271,12 @@ impl Selectable {
         Some(self.texts[at.text].piece.text.clone())
     }
 
+    /// The text under `p`, whole, and the byte of it that is there.
+    pub fn spot_at(&self, p: Point<Pixels>) -> Option<(String, usize)> {
+        let at = self.on_text(p)?;
+        Some((self.texts[at.text].piece.text.clone(), at.at))
+    }
+
     /// The web address under `p`, if a link is there.
     pub fn link_at(&self, p: Point<Pixels>) -> Option<String> {
         let (i, n) = self.link_under(p)?;

@@ -422,6 +422,12 @@ impl TextField {
         self.move_to(self.text.len(), cx);
     }
 
+    /// Puts the caret before the byte `at` of the text, or the character
+    /// holding it.
+    pub fn caret_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.move_to(self.text.floor_char_boundary(at), cx);
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(FieldEvent::Changed);
         cx.notify();

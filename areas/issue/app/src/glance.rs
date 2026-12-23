@@ -118,7 +118,7 @@ impl Issue {
                 .map(|o| o.title.clone())
         });
         let (text, unread) = match self.text_of(row) {
-            crate::text::Text::Read(t) | crate::text::Text::Reading(Some(t)) => (t, None),
+            crate::text::Text::Read(t, _) | crate::text::Text::Reading(Some((t, _))) => (t, None),
             crate::text::Text::Failed(why) => (String::new(), Some(why)),
             crate::text::Text::Reading(None) => (String::new(), None),
         };

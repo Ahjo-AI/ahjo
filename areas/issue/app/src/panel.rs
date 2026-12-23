@@ -27,8 +27,9 @@ impl Panel {
     }
 }
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.work.update(cx, |work, cx| work.render_panel(cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.work
+            .update(cx, |work, cx| work.render_panel(window, cx))
     }
 }
 impl ahjo_app_kit::panel::PanelView for Panel {
@@ -186,7 +187,7 @@ impl Issue {
             .into_any_element()
     }
 
-    fn render_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let item = self
             .panel_item
@@ -194,7 +195,7 @@ impl Issue {
             .and_then(|key| self.board.position(key));
         let inner = match item {
             Some(row) => {
-                self.want_text(row, cx);
+                self.take_in_hand(row, Place::Panel, window, cx);
                 self.detail(&t, row, Place::Panel, cx)
             }
             None if self.panel_picking => self.panel_projects(&t, cx),

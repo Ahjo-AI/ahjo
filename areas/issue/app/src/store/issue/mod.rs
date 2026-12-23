@@ -116,6 +116,8 @@ pub struct Row {
     /// A Bead's own date to wait for, as its store writes it.
     pub until: Option<String>,
     pub body: String,
+    /// How many comments a Bead has.
+    pub comments: u32,
     pub family: Family,
     /// An issue's pull requests, by number.
     pub pulls: Vec<u32>,
@@ -269,6 +271,7 @@ impl Board {
                             closed: i.closed.as_deref().and_then(when::parse),
                             until: i.until,
                             body: i.body,
+                            comments: i.comment_count,
                             family: i.family,
                             pulls: vec![],
                             pull: None,
@@ -329,6 +332,7 @@ impl Board {
                             closed: None,
                             until: None,
                             body: i.body,
+                            comments: 0,
                             family: Family {
                                 pulls: i.pulls.iter().map(|p| reference(*p)).collect(),
                                 ..Family::default()
@@ -370,6 +374,7 @@ impl Board {
                             closed: None,
                             until: None,
                             body: p.body,
+                            comments: 0,
                             family: Family {
                                 blocking: p.closes.iter().map(|c| reference(*c)).collect(),
                                 ..Family::default()

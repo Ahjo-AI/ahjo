@@ -12,7 +12,7 @@
 # on a line of its own, a call of it gets no answer; .beads/busy-after-change becomes that file once an
 # update is made.
 # A test holds back a create with .beads/held, until it takes it away, and
-# has one refused with .beads/refuses.
+# has a create or a comment refused with .beads/refuses.
 set -eu
 actor=node-user
 while :; do
@@ -67,6 +67,8 @@ show() {
   [ -n "$(field "$id" assignee)" ] && printf ',"assignee":"%s"' "$(field "$id" assignee)"
   [ -n "$(field "$id" parent)" ] && printf ',"parent":"%s"' "$(field "$id" parent)"
   [ -n "$(field "$id" reason)" ] && printf ',"close_reason":"%s"' "$(written "$id" reason)"
+  comments=$(ls ".beads/$id/comments" 2>/dev/null | wc -l)
+  [ "$comments" -eq 0 ] || printf ',"comment_count":%d' "$comments"
   printf ',"labels":['
   sep=''
   while IFS= read -r label; do
@@ -275,6 +277,7 @@ case "$1" in
     if [ "$2" = add ]; then
       id=$3
       need "$id"
+      [ ! -e .beads/refuses ] || { printf 'Error: the store is locked\n' >&2; exit 1; }
       shift 3
       author=$actor
       case "$1" in --author=*) author=${1#--author=}; shift ;; esac

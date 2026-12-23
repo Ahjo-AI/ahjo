@@ -69,6 +69,19 @@ pub enum TextPart {
     Reason,
 }
 
+impl TextPart {
+    /// What it stands under in an item's text; the description opens it.
+    pub fn heading(self) -> Option<&'static str> {
+        match self {
+            Self::Title | Self::Description => None,
+            Self::Design => Some("Design"),
+            Self::Acceptance => Some("Acceptance criteria"),
+            Self::Notes => Some("Notes"),
+            Self::Reason => Some("Close reason"),
+        }
+    }
+}
+
 /// The items an item is linked with, by canonical reference; a Bead in
 /// another store by its bare id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

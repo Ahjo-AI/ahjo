@@ -1,0 +1,632 @@
+//! What the user writes on items and has not saved: the texts being
+//! edited, the comments, and why one is finished. One store for the page,
+//! its panel and every card, so a draft is the same wherever its item
+//! shows, and a save is answered whether or not anything shows it. Drafts
+//! are kept with the page's settings: only a save that arrived, Discard, or
+//! taking the other text ends one.
+use crate::store::issue::Board;
+use ahjo_app_kit::Host;
+use ahjo_app_kit::frame::Status;
+use ahjo_core::{Error, NodeId};
+use ahjo_issue_contract::commands::{
+    CommentIssue, EditIssue, IssueComment, IssueShown, IssueWritten, WriteIssue, WriteOutcome,
+};
+use ahjo_issue_contract::{CHANGE_UNKNOWN, TextPart};
+use ahjo_terminals_contract::commands::SessionSend;
+use gpui::{Context, EventEmitter};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// The settings key the drafts are kept under.
+const KEPT: &str = "drafts";
+
+/// What a draft is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Field {
+    Text(TextPart),
+    Comment,
+    /// Why the item is finished; saving it closes the item.
+    Finish,
+}
+
+/// The item a draft or a change is on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Target {
+    pub reference: String,
+    pub node: String,
+    /// Its id as the user reads it.
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Draft {
+    #[serde(flatten)]
+    pub target: Target,
+    pub field: Field,
+    /// What the text said when the edit started; nothing for a comment.
+    pub was: String,
+    pub text: String,
+    /// A comment on its way, out of the field so the next can be written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+    #[serde(skip)]
+    pub state: State,
+    /// Why the last save did not arrive.
+    #[serde(skip)]
+    pub said: Option<String>,
+}
+
+impl Draft {
+    fn new(target: Target, field: Field, was: String) -> Self {
+        Self {
+            target,
+            field,
+            text: was.clone(),
+            was,
+            sent: None,
+            state: State::Open,
+            said: None,
+        }
+    }
+    fn is_changed(&self) -> bool {
+        self.text != self.was || self.sent.is_some() || self.state != State::Open
+    }
+    /// Puts a comment that did not arrive back before what was written since.
+    fn take_back(&mut self) {
+        if let Some(sent) = self.sent.take() {
+            self.text = match self.text.trim() {
+                "" => sent,
+                since => format!("{sent}\n\n{since}"),
+            };
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum State {
+    #[default]
+    Open,
+    Saving,
+    /// Somebody changed the text since the edit started: what it says now.
+    Clash(String),
+}
+
+/// A fact a menu changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Fact {
+    State,
+    Kind,
+    Priority,
+}
+
+impl Fact {
+    fn name(self) -> &'static str {
+        match self {
+            Fact::State => "state",
+            Fact::Kind => "type",
+            Fact::Priority => "priority",
+        }
+    }
+}
+
+/// A comment that was saved and did not reach the session it was for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Untold {
+    target: Target,
+    pub session: String,
+    message: String,
+    pub why: String,
+}
+
+/// What the board said before a save, and what stands in its place until
+/// the board says something else.
+struct Landed {
+    was: String,
+    now: String,
+}
+
+pub(crate) enum Said {
+    /// A comment arrived: the item's latest, and how many came before them.
+    Commented {
+        reference: String,
+        comments: Vec<IssueComment>,
+        earlier: usize,
+    },
+    /// The item changed, or a comment on it may have arrived.
+    Changed(String),
+}
+
+#[derive(Default)]
+pub(crate) struct Drafts {
+    host: Option<Host>,
+    drafts: Vec<Draft>,
+    texts: HashMap<(String, TextPart), Landed>,
+    facts: HashMap<(String, Fact), Landed>,
+    untold: HashMap<String, Untold>,
+}
+
+impl EventEmitter<Said> for Drafts {}
+
+impl Drafts {
+    /// Reads the drafts kept by the last run, the first time a page asks.
+    pub fn attach(&mut self, host: &Host, cx: &mut Context<Self>) {
+        if self.host.is_some() {
+            return;
+        }
+        let settings: serde_json::Value = host.setting(cx).unwrap_or_default();
+        for kept in settings[KEPT].as_array().into_iter().flatten() {
+            match serde_json::from_value::<Draft>(kept.clone()) {
+                Ok(mut draft) => {
+                    if draft.sent.is_some() {
+                        draft.take_back();
+                        draft.said = Some(
+                            "Swarm closed before it was answered: it may have been saved. Look at the comments before sending it again.".into(),
+                        );
+                    }
+                    self.drafts.push(draft);
+                }
+                Err(error) => log::warn!("A kept draft did not read: {error}"),
+            }
+        }
+        self.host = Some(host.clone());
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let kept: Vec<&Draft> = self.drafts.iter().filter(|d| d.is_changed()).collect();
+        if let Some(host) = &self.host {
+            crate::keep(host, KEPT, serde_json::json!(kept), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn of<'a>(&'a self, reference: &'a str) -> impl Iterator<Item = &'a Draft> {
+        self.drafts
+            .iter()
+            .filter(move |d| d.target.reference == reference)
+    }
+    pub fn get(&self, reference: &str, field: Field) -> Option<&Draft> {
+        self.drafts
+            .iter()
+            .find(|d| d.target.reference == reference && d.field == field)
+    }
+    fn get_mut(&mut self, reference: &str, field: Field) -> Option<&mut Draft> {
+        self.drafts
+            .iter_mut()
+            .find(|d| d.target.reference == reference && d.field == field)
+    }
+    pub fn is_unsaved(&self, reference: &str) -> bool {
+        self.of(reference).any(Draft::is_changed)
+    }
+    pub fn untold(&self, reference: &str) -> Option<&Untold> {
+        self.untold.get(reference)
+    }
+
+    /// Starts an edit of a text that says `was`, or goes on with the one
+    /// there is; edits of the item that changed nothing close.
+    pub fn open(&mut self, target: &Target, field: Field, was: &str, cx: &mut Context<Self>) {
+        self.drafts.retain(|d| {
+            d.target.reference != target.reference || d.field == field || d.is_changed()
+        });
+        if self.get(&target.reference, field).is_none() {
+            self.drafts
+                .push(Draft::new(target.clone(), field, was.to_owned()));
+        }
+        self.changed(cx);
+    }
+
+    /// Closes the item's edits that changed nothing.
+    pub fn close_unchanged(&mut self, reference: &str, cx: &mut Context<Self>) {
+        let before = self.drafts.len();
+        self.drafts
+            .retain(|d| d.target.reference != reference || d.is_changed());
+        if self.drafts.len() != before {
+            self.changed(cx);
+        }
+    }
+
+    pub fn typed(&mut self, target: &Target, field: Field, text: &str, cx: &mut Context<Self>) {
+        match self.get_mut(&target.reference, field) {
+            Some(draft) if draft.text == text => return,
+            Some(draft) => {
+                draft.text = text.to_owned();
+                draft.said = None;
+            }
+            // Only the comment's field stands without a draft.
+            None if field == Field::Comment && !text.is_empty() => {
+                let mut draft = Draft::new(target.clone(), field, String::new());
+                draft.text = text.to_owned();
+                self.drafts.push(draft);
+            }
+            None => return,
+        }
+        self.changed(cx);
+    }
+
+    pub fn discard(&mut self, reference: &str, field: Field, cx: &mut Context<Self>) {
+        self.drafts
+            .retain(|d| d.target.reference != reference || d.field != field);
+        self.changed(cx);
+    }
+
+    /// Saves an edited text over the one it started from.
+    pub fn save(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let field = Field::Text(part);
+        let Some(draft) = self.get_mut(reference, field) else {
+            return;
+        };
+        if draft.state != State::Open {
+            return;
+        }
+        if draft.text.trim() == draft.was.trim() {
+            return self.discard(reference, field, cx);
+        }
+        draft.state = State::Saving;
+        draft.said = None;
+        let (target, was, sent) = (draft.target.clone(), draft.was.clone(), draft.text.clone());
+        let write = WriteIssue {
+            reference: target.reference.clone(),
+            part,
+            text: sent.clone(),
+            was: was.clone(),
+        };
+        let answer = host.call(NodeId(target.node.clone()), write, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |d, cx| d.saved(&target, part, was, sent, answer, cx));
+        })
+        .detach();
+        self.changed(cx);
+    }
+
+    fn saved(
+        &mut self,
+        target: &Target,
+        part: TextPart,
+        was: String,
+        sent: String,
+        answer: Result<IssueWritten, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let field = Field::Text(part);
+        let mut failed = None;
+        match answer {
+            Ok(IssueWritten {
+                outcome: WriteOutcome::Written,
+                now,
+            }) => {
+                self.land(&target.reference, part, was, now.clone());
+                if let Some(draft) = self.get_mut(&target.reference, field) {
+                    draft.state = State::Open;
+                    draft.was = now;
+                    // What was typed while it was on its way is unsaved.
+                    if draft.text == sent {
+                        self.drafts
+                            .retain(|d| d.target != *target || d.field != field);
+                    }
+                }
+                cx.emit(Said::Changed(target.reference.clone()));
+            }
+            Ok(IssueWritten {
+                outcome: WriteOutcome::Changed,
+                now,
+            }) => {
+                if let Some(draft) = self.get_mut(&target.reference, field) {
+                    draft.state = State::Clash(now);
+                }
+            }
+            Err(error) => {
+                let why = not_saved(&error, "Save again to make sure.");
+                if let Some(draft) = self.get_mut(&target.reference, field) {
+                    draft.state = State::Open;
+                    draft.said = Some(why.clone());
+                }
+                failed = Some(why);
+            }
+        }
+        self.changed(cx);
+        if let Some(why) = failed {
+            self.report(target, &why, cx);
+        }
+    }
+
+    /// The board still says `was` where `now` stands: the text shown until
+    /// it is read again.
+    fn land(&mut self, reference: &str, part: TextPart, was: String, now: String) {
+        let key = (reference.to_owned(), part);
+        let was = match self.texts.remove(&key) {
+            Some(before) if before.now == was => before.was,
+            _ => was,
+        };
+        self.texts.insert(key, Landed { was, now });
+    }
+
+    /// Ends the edit and takes the other text.
+    pub fn keep_theirs(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
+        if let Some(draft) = self.get(reference, Field::Text(part))
+            && let State::Clash(theirs) = &draft.state
+        {
+            let (was, theirs) = (draft.was.clone(), theirs.clone());
+            self.land(reference, part, was, theirs);
+            self.discard(reference, Field::Text(part), cx);
+        }
+    }
+
+    /// Saves over the other text just shown; one changed again clashes again.
+    pub fn replace_theirs(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
+        let mut before = None;
+        if let Some(draft) = self.get_mut(reference, Field::Text(part))
+            && let State::Clash(theirs) = std::mem::take(&mut draft.state)
+        {
+            before = Some((std::mem::replace(&mut draft.was, theirs.clone()), theirs));
+        }
+        if let Some((was, theirs)) = before {
+            self.land(reference, part, was, theirs);
+            self.save(reference, part, cx);
+        }
+    }
+
+    /// Saves the comment written, and once it is saved gives it to
+    /// `session`, introduced by `about`, when one is named.
+    pub fn comment(
+        &mut self,
+        reference: &str,
+        tell: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let Some(draft) = self.get_mut(reference, Field::Comment) else {
+            return;
+        };
+        if draft.state != State::Open || draft.text.trim().is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut draft.text).trim().to_owned();
+        draft.sent = Some(text.clone());
+        draft.state = State::Saving;
+        draft.said = None;
+        let target = draft.target.clone();
+        let comment = CommentIssue {
+            reference: target.reference.clone(),
+            text: text.clone(),
+            author: None,
+        };
+        let answer = host.call(NodeId(target.node.clone()), comment, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |d, cx| {
+                let saved = answer.is_ok();
+                d.commented(&target, answer, cx);
+                if let Some((session, about)) = tell.filter(|_| saved) {
+                    let message = format!("{about}\n\n{text}");
+                    d.tell(target, session, message, cx);
+                }
+            });
+        })
+        .detach();
+        self.changed(cx);
+    }
+
+    fn commented(
+        &mut self,
+        target: &Target,
+        answer: Result<IssueShown, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let reference = target.reference.clone();
+        let draft = self.get_mut(&reference, Field::Comment);
+        match answer {
+            Ok(shown) => {
+                if let Some(draft) = draft {
+                    draft.state = State::Open;
+                    draft.sent = None;
+                    if draft.text.is_empty() {
+                        self.discard(&reference, Field::Comment, cx);
+                    }
+                }
+                cx.emit(Said::Commented {
+                    reference,
+                    comments: shown.comments,
+                    earlier: shown.earlier_comments,
+                });
+                self.changed(cx);
+            }
+            Err(error) => {
+                // Sent again, a comment that did arrive stands twice.
+                let why = not_saved(&error, "Look at the comments before sending it again.");
+                if let Some(draft) = draft {
+                    draft.state = State::Open;
+                    draft.take_back();
+                    draft.said = Some(why.clone());
+                }
+                cx.emit(Said::Changed(reference));
+                self.changed(cx);
+                self.report(target, &why, cx);
+            }
+        }
+    }
+
+    fn tell(&mut self, target: Target, session: String, message: String, cx: &mut Context<Self>) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        self.untold.remove(&target.reference);
+        cx.notify();
+        let send = SessionSend {
+            session: session.clone(),
+            text: message.clone(),
+            pane: None,
+            enter: None,
+            issue: None,
+        };
+        let answer = host.call(NodeId(target.node.clone()), send, cx);
+        cx.spawn(async move |this, cx| {
+            let why = match answer.await {
+                Ok(sent) if sent.sent => return,
+                Ok(_) => "the session did not take it".to_owned(),
+                Err(error) => error.message,
+            };
+            let _ = this.update(cx, |d, cx| {
+                let said = format!("The comment is saved, but {session} did not get it: {why}");
+                d.report(&target, &said, cx);
+                let untold = Untold {
+                    session,
+                    message,
+                    why: said,
+                    target: target.clone(),
+                };
+                d.untold.insert(target.reference, untold);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Gives a saved comment to its session once more.
+    pub fn tell_again(&mut self, reference: &str, cx: &mut Context<Self>) {
+        if let Some(untold) = self.untold.remove(reference) {
+            self.tell(untold.target, untold.session, untold.message, cx);
+        }
+    }
+    pub fn leave_untold(&mut self, reference: &str, cx: &mut Context<Self>) {
+        self.untold.remove(reference);
+        cx.notify();
+    }
+
+    /// Changes one fact as `edit` says; `now` stands in place of the
+    /// board's `was` until the board says something else.
+    pub fn change(
+        &mut self,
+        target: &Target,
+        fact: Fact,
+        was: String,
+        now: String,
+        edit: EditIssue,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let key = (target.reference.clone(), fact);
+        self.facts.insert(key.clone(), Landed { was, now });
+        let answer = host.call(NodeId(target.node.clone()), edit, cx);
+        let target = target.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |d, cx| {
+                let finishing = fact == Fact::State;
+                match answer {
+                    Ok(_) => {
+                        if finishing {
+                            d.discard(&target.reference, Field::Finish, cx);
+                        }
+                        cx.emit(Said::Changed(target.reference.clone()));
+                    }
+                    Err(error) => {
+                        d.facts.remove(&key);
+                        let why = not_saved(&error, "Look at the issue again.");
+                        if let Some(draft) = d.get_mut(&target.reference, Field::Finish)
+                            && finishing
+                        {
+                            draft.state = State::Open;
+                            draft.said = Some(why.clone());
+                        }
+                        d.report(&target, &format!("its {}: {why}", fact.name()), cx);
+                        d.changed(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Closes the item with the reason written, if any.
+    pub fn finish(&mut self, reference: &str, was: String, cx: &mut Context<Self>) {
+        let Some(draft) = self.get_mut(reference, Field::Finish) else {
+            return;
+        };
+        if draft.state != State::Open {
+            return;
+        }
+        draft.state = State::Saving;
+        draft.said = None;
+        let reason = Some(draft.text.trim().to_owned()).filter(|r| !r.is_empty());
+        let target = draft.target.clone();
+        let edit = EditIssue {
+            reference: target.reference.clone(),
+            status: Some("closed".into()),
+            reason,
+            ..EditIssue::default()
+        };
+        self.change(&target, Fact::State, was, "Finishing…".into(), edit, cx);
+    }
+
+    /// `read`, or what was saved in its place since it was read.
+    pub fn text(&self, reference: &str, part: TextPart, read: &str) -> String {
+        match self.texts.get(&(reference.to_owned(), part)) {
+            Some(landed) if landed.was.trim() == read.trim() => landed.now.clone(),
+            _ => read.to_owned(),
+        }
+    }
+    /// What stands in place of the board's `read` while a change is on its
+    /// way.
+    pub fn fact(&self, reference: &str, fact: Fact, read: &str) -> Option<&str> {
+        self.facts
+            .get(&(reference.to_owned(), fact))
+            .filter(|landed| landed.was == read)
+            .map(|landed| landed.now.as_str())
+    }
+
+    /// The board was read again: what it says now stands.
+    pub fn board_read(&mut self, board: &Board) {
+        self.facts.retain(|(reference, fact), landed| {
+            board
+                .find(reference)
+                .is_none_or(|row| fact_of(&board.rows[row], *fact) == landed.was)
+        });
+        self.texts.retain(|(reference, part), landed| {
+            *part != TextPart::Title
+                || board
+                    .find(reference)
+                    .is_none_or(|row| board.rows[row].title == landed.was)
+        });
+    }
+    /// The item's text was read again: what it says now stands.
+    pub fn text_read(&mut self, reference: &str, read: impl Fn(TextPart) -> String) {
+        self.texts.retain(|(r, part), landed| {
+            r != reference || *part == TextPart::Title || read(*part).trim() == landed.was.trim()
+        });
+    }
+
+    fn report(&self, target: &Target, why: &str, cx: &mut Context<Self>) {
+        if let Some(host) = &self.host {
+            host.report(Status::failure(format!("{}: {why}", target.id)), cx);
+        }
+    }
+}
+
+/// A fact as the board's row says it.
+pub(crate) fn fact_of(row: &crate::store::issue::Row, fact: Fact) -> String {
+    match fact {
+        Fact::State => row.raw_status.clone(),
+        Fact::Kind => row.kind.clone(),
+        Fact::Priority => row.priority.map(|p| p.to_string()).unwrap_or_default(),
+    }
+}
+
+/// Why a save failed, and for one that may have arrived `then`, what to do.
+fn not_saved(error: &Error, then: &str) -> String {
+    // The node waited for its tracker in vain, or the app for the node.
+    if error.code == CHANGE_UNKNOWN || error.code == "unanswered" {
+        format!("It may have been saved, but no answer came. {then}")
+    } else {
+        format!("Not saved: {}", error.message)
+    }
+}

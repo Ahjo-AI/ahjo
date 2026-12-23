@@ -3,6 +3,7 @@
 //! projects to choose from; the item beside it, read as a page reads. The
 //! same item view stands beside a terminal and in the panel.
 
+use crate::drafts::Fact;
 use crate::store::issue::timeline::{Range, range_label};
 use crate::store::issue::{RowKey, Status, Tracker, prose, when};
 use crate::text::Text;
@@ -27,7 +28,7 @@ use std::rc::Rc;
 
 /// Where an item view stands: on the page, beside the page that named it,
 /// or in the Issue panel over the terminals.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Place {
     Page,
     Beside,
@@ -69,7 +70,7 @@ impl Render for Issue {
         let list = self.list_column(&t, viewport, window, cx);
         let detail = match self.shown_row() {
             Some(row) => {
-                self.want_text(row, cx);
+                self.take_in_hand(row, Place::Page, window, cx);
                 self.detail(&t, row, Place::Page, cx)
             }
             // The list says why it holds nothing; the detail stays clear.
@@ -443,6 +444,7 @@ impl Issue {
         let project = away.then(|| self.board.projects[r.project].label.clone());
         let standing = &self.stands[row];
         let on_user = standing.is_on_user();
+        let unsaved = self.drafts.read(cx).is_unsaved(&r.reference);
         let quiet =
             !on_user && matches!(standing.stand, Stand::Waits | Stand::PutOff | Stand::Done);
         // The marks say the rest; these are what the user may act on.
@@ -473,6 +475,7 @@ impl Issue {
                     .when(quiet && !chosen, |d| d.text_color(t.dim))
                     .when(!quiet && !chosen, |d| d.text_color(t.text)),
             )
+            .children(unsaved.then(|| pane::meta(t, "Unsaved", Some(t.needs))))
             .children(said.map(|(word, ink)| pane::meta(t, word, Some(ink))))
             .children(progress.map(|(done, all)| meter(t, done, all, true)))
             .children(project.map(|p| {
@@ -544,8 +547,9 @@ impl Issue {
 
     /// What the item is, in words anyone reads: its state, its kind and
     /// its priority, each saying what it means when hovered, and for a
-    /// group how far its items have come.
-    fn what_it_is(&self, t: &Theme, row: usize) -> Div {
+    /// group how far its items have come. A press on a word opens a menu
+    /// to change it.
+    fn what_it_is(&self, t: &Theme, row: usize, place: Place, cx: &mut Context<Self>) -> Div {
         let r = &self.board.rows[row];
         let standing = &self.stands[row];
         let ink = match standing.stand {
@@ -562,6 +566,11 @@ impl Issue {
             }
         }
         let (kind, kind_means) = words::kind(&r.kind);
+        let kind = words::capital(&kind);
+        // A change on its way stands where the word was.
+        let [now_state, now_kind, now_priority] =
+            [Fact::State, Fact::Kind, Fact::Priority].map(|fact| self.changing(row, fact, cx));
+        let ink = if now_state.is_some() { t.dim } else { ink };
         let dot = || div().text_color(t.dim).child("·");
         let mut line = div()
             .debug_selector(|| "issue-what".into())
@@ -571,29 +580,39 @@ impl Issue {
             .gap(px(size::HEAD_GAP))
             .child(self.glyph(t, row))
             .child(
-                div()
-                    .id("issue-what-state")
+                self.fact_word(div().id("issue-what-state"), row, Fact::State, place, cx)
+                    .debug_selector(|| "issue-what-state".into())
                     .text_color(ink)
-                    .child(state)
+                    .child(now_state.unwrap_or(state))
                     .tooltip(kit::tip(words::stand_means(standing.stand))),
             )
             .child(dot())
             .child(
-                div()
-                    .id("issue-what-kind")
-                    .text_color(t.text2)
-                    .child(words::capital(&kind))
+                self.fact_word(div().id("issue-what-kind"), row, Fact::Kind, place, cx)
+                    .debug_selector(|| "issue-what-kind".into())
+                    .text_color(if now_kind.is_some() { t.dim } else { t.text2 })
+                    .child(now_kind.unwrap_or(kind))
                     .when_some(kind_means, |d, m| d.tooltip(kit::tip(m))),
             );
         if let Some(p) = r.priority {
             let (word, means) = words::priority(p);
             line = line.child(dot()).child(
-                div()
-                    .id("issue-what-priority")
-                    .text_color(if p <= 1 { t.text } else { t.text2 })
-                    .when(p == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(format!("{} priority", words::capital(word)))
-                    .tooltip(kit::tip(means)),
+                self.fact_word(
+                    div().id("issue-what-priority"),
+                    row,
+                    Fact::Priority,
+                    place,
+                    cx,
+                )
+                .debug_selector(|| "issue-what-priority".into())
+                .text_color(match now_priority {
+                    Some(_) => t.dim,
+                    None if p <= 1 => t.text,
+                    None => t.text2,
+                })
+                .when(p == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(now_priority.unwrap_or_else(|| format!("{} priority", words::capital(word))))
+                .tooltip(kit::tip(means)),
             );
         }
         if let Some((done, all)) = self.progress(row) {
@@ -678,7 +697,6 @@ impl Issue {
         place: Place,
         cx: &mut Context<Self>,
     ) -> Div {
-        let r = &self.board.rows[row];
         let mut head = match place {
             Place::Page => pane::head(t),
             Place::Beside | Place::Panel => div()
@@ -697,26 +715,30 @@ impl Issue {
                     .on_click(cx.listener(|w, _, _, cx| w.back(cx))),
             );
         }
-        let title = r.title.clone();
-        head = head
-            .child(
-                pane::title(t, r.title.clone())
-                    .debug_selector(move || format!("issue-card-title-{title}")),
-            )
-            .child(
-                pane::send(t, "issue-send", &self.host, self.line_of(row))
-                    .debug_selector(|| "issue-send".into()),
-            );
+        let (title, open) = self.title_part(t, row, place, cx);
+        head = head.child(title);
+        // The field takes the head while the title is written.
+        if open {
+            return head;
+        }
+        head = head.child(
+            pane::send(t, "issue-send", &self.host, self.line_of(row))
+                .debug_selector(|| "issue-send".into()),
+        );
         let key = RowKey::of(&self.board.rows[row]);
         head = head.child(
             pane::act(t, "issue-more", "…")
                 .debug_selector(|| "issue-more".into())
-                .tooltip(kit::tip("Start a session on it, copy its id"))
+                .tooltip(kit::tip(
+                    "Write its texts, start a session on it, copy its id",
+                ))
                 .on_popup(
                     MouseButton::Left,
                     self.host
                         .menu_from(cx.entity().downgrade(), move |w, _, cx| {
-                            w.item_menu(&key, cx)
+                            let mut rows = w.item_menu(&key, cx);
+                            rows.extend(w.writing_rows(&key, place, cx));
+                            rows
                         }),
                 ),
         );
@@ -733,22 +755,25 @@ impl Issue {
         cx: &mut Context<Self>,
     ) -> Div {
         let (body, aside) = self.item_body(t, row, place, cx);
-        match place {
+        let held = self.scroll_in(place);
+        let detail = match place {
             // On the page the item's relations and children stand in a
             // column of their own beside its text, where the window has
             // the room.
             Place::Page => pane::detail_beside(
                 t,
                 "issue-detail",
+                held,
                 self.detail_head(t, row, place, cx),
                 body,
                 aside.map(|a| a.into_any_element()),
                 pane::Narrow::Above,
             ),
             // Beside the page its head stands in the panel's header.
-            Place::Beside => pane::panel_detail(t, "issue-beside-detail", None, body),
-            Place::Panel => pane::panel_detail(t, "issue-panel-detail", None, body),
-        }
+            Place::Beside => pane::panel_detail(t, "issue-beside-detail", held, body),
+            Place::Panel => pane::panel_detail(t, "issue-panel-detail", held, body),
+        };
+        detail.children(self.comment_foot(t, row, place, cx))
     }
 
     /// The item's facts and text, and what it stands among (what it is
@@ -797,7 +822,7 @@ impl Issue {
                 .flex()
                 .flex_col()
                 .gap(px(SPACE_XS))
-                .child(self.what_it_is(t, row))
+                .child(self.what_it_is(t, row, place, cx))
                 .child(
                     div()
                         .flex()
@@ -813,9 +838,13 @@ impl Issue {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(i, f)| if i == 0 { f } else { format!("· {f}") }),
-                        ),
+                        )
+                        .children(self.comments_link(t, row, place, cx).map(|link| {
+                            div().flex().gap(px(size::HEAD_GAP)).child("·").child(link)
+                        })),
                 ),
         );
+        body = body.children(self.over_text(t, row, place, cx));
         body = body.children(on_it);
         if let Some(pf) = &r.pull {
             let mut line = div()
@@ -852,60 +881,74 @@ impl Issue {
         if !on_page {
             body = body.children(relations.take());
         }
-        let (words, missing) = match self.text_of(row) {
-            Text::Read(text) | Text::Reading(Some(text)) => (text, "No description.".to_string()),
-            Text::Reading(None) => (String::new(), "Reading the text…".to_string()),
-            Text::Failed(error) => (String::new(), format!("Could not read the text: {error}")),
+        let (words, parts, missing) = match self.text_of(row) {
+            Text::Read(text, parts) | Text::Reading(Some((text, parts))) => {
+                (text, parts, "No description.".to_string())
+            }
+            Text::Reading(None) => (String::new(), Vec::new(), "Reading the text…".to_string()),
+            Text::Failed(error) => {
+                let missing = format!("Could not read the text: {error}");
+                (String::new(), Vec::new(), missing)
+            }
         };
-        let text = prose::link_ids(words.trim(), &|id| {
-            self.board.find_from(id, r.project).is_some()
+        let is_read = matches!(self.text_of(row), Text::Read(..) | Text::Reading(Some(_)));
+        // A text whose pieces are not known is read whole, not written.
+        let is_written = is_read && r.pull.is_none() && (!parts.is_empty() || words.is_empty());
+        let me = cx.entity().downgrade();
+        let project = r.project;
+        let followed = self.followed.clone();
+        let on_link: markdown::OnLink = Rc::new(move |link: &str, _, cx| {
+            followed.set(true);
+            let link = link.to_string();
+            let _ = me.update(cx, |w, cx| w.follow_link_in(&link, project, place, cx));
         });
-        if !text.is_empty() {
-            let blocks = markdown::parse(&text);
-            let me = cx.entity().downgrade();
-            let project = r.project;
-            let on_link: markdown::OnLink = Rc::new(move |link: &str, _, cx| {
-                let link = link.to_string();
-                let _ = me.update(cx, |w, cx| w.follow_link_in(&link, project, place, cx));
-            });
-            let look = markdown::Look {
-                t,
-                refs: p.tracker == Tracker::Github,
-                on_link: Some(on_link),
-                select: Some(self.prose.clone()),
-            };
-            let prose_area = div()
-                .id("issue-card")
-                .debug_selector(|| "issue-card".into())
-                // Ctrl+C reaches the page, which copies the selection.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|w, _, window, cx| {
-                        if !w.focus.is_focused(window) {
-                            window.focus(&w.focus, cx);
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "issue-text".into())
-                        .child(markdown::render(&look, "issue-body", &blocks)),
-                );
-            body = body.child(select::track(
-                prose_area,
-                &self.prose,
-                cx.entity_id(),
-                select::copy,
-            ));
+        let look = markdown::Look {
+            t,
+            refs: p.tracker == Tracker::Github,
+            on_link: Some(on_link),
+            select: Some(self.prose.clone()),
+        };
+        self.prose.borrow_mut().begin();
+        let text = if is_written {
+            self.texts_part(t, row, &parts, &look, place, cx)
+        } else if words.trim().is_empty() {
+            div().text_color(t.dim).child(missing)
         } else {
-            body = body.child(
-                div()
-                    .id("issue-card")
-                    .debug_selector(|| "issue-card".into())
-                    .text_color(t.dim)
-                    .child(missing),
-            );
-        }
+            let text = prose::link_ids(words.trim(), &|id| {
+                self.board.find_from(id, r.project).is_some()
+            });
+            div()
+                .debug_selector(|| "issue-text".into())
+                .child(markdown::render_part(
+                    &look,
+                    "issue-body",
+                    &markdown::parse(&text),
+                ))
+        };
+        let prose_area = div()
+            .id("issue-card")
+            .debug_selector(|| "issue-card".into())
+            .flex()
+            .flex_col()
+            .gap(px(size::SECTION_GAP))
+            // Ctrl+C reaches the page, which copies the selection.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|w, _, window, cx| {
+                    w.followed.set(false);
+                    if !w.focus.is_focused(window) {
+                        window.focus(&w.focus, cx);
+                    }
+                }),
+            )
+            .child(text)
+            .children(self.comments_part(t, row, &look, place));
+        body = body.child(select::track(
+            prose_area,
+            &self.prose,
+            cx.entity_id(),
+            select::copy,
+        ));
         let pulls_label = if r.pull.is_some() {
             "Closes"
         } else {

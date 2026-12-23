@@ -11,7 +11,7 @@ use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, prel
 
 use crate::Issue;
 use crate::live::NodeLive;
-use crate::store::issue::{RowKey, Status, Tracker, when};
+use crate::store::issue::{Row, RowKey, Status, Tracker, when};
 use crate::tokens::ON_IT_W;
 use crate::view::{Place, mark};
 
@@ -114,12 +114,7 @@ impl Issue {
             .iter()
             .filter(|s| s.issue.as_deref().is_some_and(is_on))
             .collect();
-        // An assignee is written `<session> · <harness> · …`.
-        let named = r
-            .assignees
-            .first()
-            .and_then(|a| a.split(" · ").next())
-            .map(|name| name.trim().to_string());
+        let named = named(r);
         let lead = match (&named, on.as_slice()) {
             (Some(name), _) => Some(name.clone()),
             (None, [only]) => Some(only.name.clone()),
@@ -288,6 +283,14 @@ impl Issue {
             self.host.toast(&error.message, cx);
         }
     }
+}
+
+/// The session an item is assigned to, by its name: an assignee is written
+/// `<session> · <harness> · …`.
+pub(crate) fn named(r: &Row) -> Option<String> {
+    let assignee = r.assignees.first()?;
+    let name = assignee.split(" · ").next()?;
+    Some(name.trim().to_string())
 }
 
 /// A live session on `reference`'s item, or its lead gone to another.

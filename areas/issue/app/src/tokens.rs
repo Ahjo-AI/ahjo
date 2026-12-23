@@ -110,6 +110,8 @@ pub const TOTAL_PAD: f32 = 12.;
 pub const CARD_MIN: f32 = 240.;
 pub const CARD_MAX: f32 = 320.;
 pub const CARD_PAD: f32 = 10.;
+/// How far the pointer moves in a press before it selects words.
+pub const DRAG: f32 = 3.;
 
 // Finished and under way are the theme's own `done` and `running`.
 

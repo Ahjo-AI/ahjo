@@ -2,6 +2,7 @@
 //! terminal's Bead id): from the board the page holds when it holds the
 //! item, at once; else read from its node with its family's titles.
 use crate::Issue;
+use crate::drafts::Said;
 use crate::store::issue::Board;
 use crate::view::Place;
 use ahjo_app_kit::theme::{FAMILY, theme};
@@ -57,11 +58,11 @@ impl ahjo_app_kit::panel::PanelView for Card {
 }
 
 impl Render for Card {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let detail = self.work.update(cx, |work, cx| {
             work.shown_row().map(|row| {
-                work.want_text(row, cx);
+                work.take_in_hand(row, Place::Beside, window, cx);
                 work.detail(&t, row, Place::Beside, cx)
             })
         });
@@ -108,6 +109,7 @@ impl Issue {
         let card_work = cx.new(|cx| Issue::new(host.clone(), window, cx));
         // The page's board holds the item: it shows now, family and all.
         if let Some(row) = self.find_on(&id, Some(node.as_str())) {
+            let page = cx.entity();
             let (board, snapshots) = (self.board.clone(), self.snapshots.clone());
             let (stands, live) = (self.stands.clone(), self.live.clone());
             card_work.update(cx, |w, cx| {
@@ -120,6 +122,24 @@ impl Issue {
             });
             let card = cx.new(|cx| {
                 cx.observe(&card_work, |_, _, cx| cx.notify()).detach();
+                // What the page reads later shows here too.
+                cx.observe(&page, |card: &mut Card, page, cx| {
+                    let page = page.read(cx);
+                    let (board, stands) = (page.board.clone(), page.stands.clone());
+                    let work = card.work.read(cx);
+                    if Rc::ptr_eq(&board, &work.board) && Rc::ptr_eq(&stands, &work.stands) {
+                        return;
+                    }
+                    let (snapshots, live) = (page.snapshots.clone(), page.live.clone());
+                    card.work.update(cx, |w, cx| {
+                        w.board = board;
+                        w.stands = stands;
+                        w.snapshots = snapshots;
+                        w.live = live;
+                        cx.notify();
+                    });
+                })
+                .detach();
                 Card {
                     work: card_work.clone(),
                     error: None,
@@ -138,29 +158,51 @@ impl Issue {
             }
         });
         host.show_panel(ahjo_app_kit::panel::Panel::new(CARD, card.clone()), cx);
-        let task = host.call(
-            node.clone(),
-            ShowIssue {
-                reference: id.clone(),
-            },
-            cx,
-        );
         // Whatever the page knows of the node's projects names a GitHub
         // item's checkout.
-        let mut projects: Vec<ProjectView> = self
+        let projects: Vec<ProjectView> = self
             .snapshots
             .get(node.as_str())
             .map(|s| s.projects.clone())
             .unwrap_or_default();
-        cx.spawn(async move |_, cx| {
+        card.update(cx, |card, cx| {
+            // No page reads this item again: a change made here does.
+            let drafts = card.work.read(cx).drafts.clone();
+            let (at, from) = (node.clone(), projects.clone());
+            cx.subscribe(&drafts, move |card: &mut Card, _, said, cx| {
+                let (Said::Changed(reference) | Said::Commented { reference, .. }) = said;
+                if card.work.read(cx).is_in_hand(reference) {
+                    card.read_alone(at.clone(), reference.clone(), from.clone(), cx);
+                }
+            })
+            .detach();
+            card.read_alone(node, id, projects, cx);
+        });
+    }
+}
+
+impl Card {
+    /// Reads the item from its node, with what the page knows of the
+    /// node's projects; one shown already stays while it is read again.
+    fn read_alone(
+        &mut self,
+        node: NodeId,
+        reference: String,
+        mut projects: Vec<ProjectView>,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.work.read(cx).host.clone();
+        let task = host.call(node.clone(), ShowIssue { reference }, cx);
+        cx.spawn(async move |this, cx| {
             let result = task
                 .await
                 .map(|answer| (answer.shown, answer.standing))
                 .map(|(shown, standing)| (shown.item, shown.line, shown.family, standing))
                 .map_err(|error| (error.message, error.code == "not_found"));
-            card.update(cx, |card, cx| {
+            let _ = this.update(cx, |card, cx| {
                 card.loading = false;
                 match result {
+                    Err(_) if card.work.read(cx).shown_row().is_some() => {}
                     Err(error) => card.error = Some(error),
                     Ok((item, line, family, standing)) => {
                         let unread: Vec<ProjectView> = family_stores(family)
@@ -191,6 +233,8 @@ impl Issue {
                             let reference = w.board.rows[0].reference.clone();
                             w.answered = standing.map(|s| (reference.clone(), s));
                             w.card_line = Some((reference, line));
+                            let board = w.board.clone();
+                            w.drafts.update(cx, |d, _| d.board_read(&board));
                             w.restand();
                             w.read_live(cx);
                             w.select(0, cx);
