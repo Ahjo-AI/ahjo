@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Installs Ahjo Desk alone on a machine that has never seen Ahjo, and checks
+# that an agent there can ask and hear the answer (ahjo-ssz1.3.4). As
+# scripts/fresh-machine-check does for Ahjo Swarm, it builds a release of
+# this checkout in the release workflow's format, boots a throwaway Ubuntu
+# 24.04 cloud image under QEMU, and there, as a user without sudo on a
+# machine without tmux, git and bd, runs the release's install.sh desk and
+# checks:
+#
+#   - it stops with exit 5 while lingering is off, then installs, and run
+#     again changes nothing;
+#   - Desk's server answers on its port, and no node of Ahjo Swarm runs;
+#   - desk ask posts an ask, an agent waiting in desk wait gets the answer
+#     given to it, and the browser page opens;
+#   - the app opens on an Xvfb display and reaches the server without being
+#     told where it is, with a screenshot;
+#   - nothing Desk answered, logged or printed names Perttu's machine
+#     (the names in fresh-machine-guest);
+#   - ahjo uninstall desk removes the unit, desk, ahjo-desk and ahjo, keeps
+#     the asks, and install.sh desk brings them back.
+#
+# Run it from the repository's root, through heavy (the build wants 9 GiB,
+# the VM about 5):
+#
+#   heavy run --memory 9 -- scripts/fresh-desk-check --dir <scratch folder>
+#
+# --dir, --image, --dist and --keep are as for scripts/fresh-machine-check,
+# and so are the VM's network and its use of KVM. Exit 0 when every check
+# passed.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir='' image='' dist='' keep=no
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--dir) dir=$2; shift 2 ;;
+	--image) image=$2; shift 2 ;;
+	--dist) dist=$2; shift 2 ;;
+	--keep) keep=yes; shift ;;
+	-h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+	*) echo "fresh-desk-check: unknown argument $1 (see --help)" >&2; exit 2 ;;
+	esac
+done
+[[ -n $dir ]] || { echo "fresh-desk-check: --dir is required (see --help)" >&2; exit 2; }
+case $(realpath -m "$dir")/ in "$root"/*)
+	echo "fresh-desk-check: --dir must be outside the repository" >&2; exit 2 ;;
+esac
+# A folder of this run's own, as everything in it is made and removed here.
+if [[ -e $dir && -n $(ls -A "$dir") ]]; then
+	echo "fresh-desk-check: --dir $dir is not empty; name a new folder" >&2
+	exit 2
+fi
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+
+log=$dir/check.log
+exec > >(tee "$log") 2>&1
+started=$(date +%s)
+# shellcheck source=scripts/fresh-machine-vm
+. "$root/scripts/fresh-machine-vm"
+vm_needs
+
+vm_release
+vm_image
+vm_make desk
+vm_boot desk 4096
+trap vm_stop_all EXIT
+vm_memory_watch
+as() { vm_as desk "$@"; }
+vm_wait desk
+
+# The cloud image carries both, and a machine for Desk needs neither.
+step "without tmux and git (keeper, apt)"
+as keeper 'sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q tmux git >/dev/null && echo removed'
+
+vm_put desk stranger "$releases" "$root/scripts/fresh-machine-guest"
+guest() { as stranger "bash -lc './fresh-machine-guest $*'"; }
+results=$dir/results.txt
+timings=$dir/timings.txt
+: >"$results"
+: >"$timings"
+run() { guest "$@" | tee -a "$results"; }
+# expect NAME CODE WORDS WHAT: the last install exited CODE and said WORDS.
+expect() {
+	if [[ $(tail -1 <<<"$out") == "exit $2" ]] && grep -q -- "$3" <<<"$out"; then
+		echo "PASS $1: $4" | tee -a "$results"
+	else
+		echo "FAIL $1: $(tail -1 <<<"$out")" | tee -a "$results"
+	fi
+}
+
+step "before: what the machine has"
+run desk-before
+
+step "install.sh desk with lingering off (expect exit 5)"
+out=$(guest install desk)
+echo "$out"
+expect install-needs-linger 5 enable-linger "exit 5, naming loginctl enable-linger"
+step "lingering on, as install.sh says"
+as stranger 'loginctl enable-linger' 2>&1 || as keeper 'sudo loginctl enable-linger stranger'
+
+step "install.sh desk"
+began=$(vm_now)
+out=$(guest install desk)
+echo "TIME install: $(vm_took "$began") s, install.sh desk from start to Desk's server answering" | tee -a "$timings"
+echo "$out"
+expect install-desk 0 "Ahjo Desk $version is installed" "exit 0"
+as stranger "cat > answers/install-desk.txt" <<<"$out"
+step "install.sh desk again (nothing changes)"
+out=$(guest install desk)
+echo "$out"
+expect install-again 0 "Already installed" "exit 0, already installed"
+
+step "checks: the server, and no node"
+run desk-checks
+step "an ask, and its answer"
+run desk-ask
+
+step "app: libraries, Xvfb and Mesa's software Vulkan (keeper, apt)"
+as keeper 'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb x11-apps libxkbcommon-x11-0 libxcb-xkb1 mesa-vulkan-drivers >/dev/null && echo installed'
+step "app: ahjo-desk, told nothing"
+run desk-app
+if vm_get desk stranger app/shot.xwd "$dir/shot.xwd"; then
+	ffmpeg -loglevel error -y -i "$dir/shot.xwd" "$dir/shot.png" && rm "$dir/shot.xwd"
+	echo "screenshot: $dir/shot.png"
+fi
+# An empty display is one colour; the app's page has many shades.
+shades=$(ffmpeg -loglevel error -i "$dir/shot.png" -f rawvideo -pix_fmt gray - 2>/dev/null |
+	od -An -v -tu1 -w4096 | tr -s ' ' '\n' | sort -u | grep -c . || true)
+if [[ $shades -gt 16 ]]; then
+	echo "PASS app-drawn: the screenshot has $shades shades of grey" | tee -a "$results"
+else
+	echo "FAIL app-drawn: the screenshot has $shades shades of grey: nothing drawn" | tee -a "$results"
+fi
+
+step "uninstall"
+run desk-uninstall
+step "install.sh desk once more: the asks come back"
+out=$(guest install desk)
+echo "$out"
+expect install-after 0 "Ahjo Desk $version is installed" "exit 0 after an uninstall"
+run desk-kept
+
+step "answers: copied to $dir/answers"
+vm_get desk stranger answers "$dir/answers"
+
+step "result"
+passed=$(grep -c '^PASS' "$results" || true)
+failed=$(grep -c '^FAIL' "$results" || true)
+grep '^FAIL' "$results" || true
+{
+	echo "TIME whole-run: $(($(date +%s) - started)) s"
+	echo "MEMORY the VM's peak resident: $(vm_memory_peak) GiB (given 4 GiB)"
+} >>"$timings"
+cat "$timings"
+echo "$passed passed, $failed failed, in $(($(date +%s) - started)) s; log $log"
+if [[ $failed == 0 && $passed -gt 0 ]]; then exit 0; else exit 1; fi

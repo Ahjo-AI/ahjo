@@ -28,7 +28,7 @@ jobs:
       # The one install command (ahjo-ssz1.2.3); shellcheck is on the runner image.
       - run: shellcheck -s sh bin/ahjo/install.sh
       # The release's build and the new-machine checks (ahjo-ssz1.2.5, ahjo-ssz1.18).
-      - run: shellcheck scripts/release-build scripts/fresh-machine-check scripts/fresh-machine-guest scripts/fresh-machine-vm scripts/follow-machine-check scripts/brain-model
+      - run: shellcheck scripts/release-build scripts/fresh-machine-check scripts/fresh-machine-guest scripts/fresh-machine-vm scripts/follow-machine-check scripts/fresh-desk-check scripts/brain-model
       # What Ahjo Brain searches by meaning with (ahjo-ssz1.5.8), pinned by
       # hash in the script.
       - run: scripts/brain-model "$RUNNER_TEMP/brain-model"

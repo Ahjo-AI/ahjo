@@ -26,6 +26,15 @@
 #   fresh-machine-guest follow-refuses   follower: an update from a node the
 #                                        stand-in names as another peer
 #
+# and for scripts/fresh-desk-check (ahjo-ssz1.3.4), Ahjo Desk alone:
+#
+#   fresh-machine-guest desk-before      no tmux, git, bd or ahjo, and a snapshot of ~
+#   fresh-machine-guest desk-checks      Desk's server and programs, no node
+#   fresh-machine-guest desk-ask         an ask, an agent waiting, the answer
+#   fresh-machine-guest desk-app         the app on an Xvfb display, and its screenshot
+#   fresh-machine-guest desk-uninstall   ahjo uninstall desk, and what it leaves
+#   fresh-machine-guest desk-kept        installed again, the ask is still there
+#
 # Each check prints "PASS <name>: ..." or "FAIL <name>: ..."; the driver
 # counts them. Everything the node answered is kept in ~/answers for the
 # names check and for the driver to copy out.
@@ -573,15 +582,201 @@ follow_refuses() {
 	fi
 }
 
+# Ahjo Desk alone (ahjo-ssz1.3.4).
+
+desk_port=7320
+desk_at=http://127.0.0.1:$desk_port
+desk_unit=ahjo-desk-main.service
+
+# lacks PROGRAM...: a check that each is not on PATH.
+lacks() {
+	local program
+	for program in "$@"; do
+		if command -v "$program" >/dev/null; then
+			fail "lacks-$program" "$(command -v "$program") is here"
+		else
+			pass "lacks-$program" "not on PATH"
+		fi
+	done
+}
+
+desk_before() {
+	mkdir -p "$answers"
+	home_files >"$answers/home-before.txt"
+	lacks tmux git bd ahjo desk ahjo-desk
+	if sudo -n true 2>/dev/null; then fail no-sudo "$USER can sudo"; else pass no-sudo "$USER cannot sudo"; fi
+}
+
+desk_checks() {
+	if curl -fsS -m 10 "$desk_at/api/health" >"$answers/desk-health.json"; then
+		pass desk-answers "$desk_at/api/health: $(cat "$answers/desk-health.json")"
+	else
+		fail desk-answers "nothing answers on $desk_at"
+	fi
+	if systemctl --user is-active --quiet "$desk_unit" && systemctl --user is-enabled --quiet "$desk_unit"; then
+		pass desk-unit "$desk_unit is active, and starts with the machine"
+	else
+		fail desk-unit "$desk_unit is $(systemctl --user is-active "$desk_unit"), $(systemctl --user is-enabled "$desk_unit" 2>&1)"
+	fi
+	local program
+	for program in ahjo desk ahjo-desk; do
+		if [[ -x $HOME/.local/bin/$program ]]; then
+			pass "has-$program" "$HOME/.local/bin/$program"
+		else
+			fail "has-$program" "no $HOME/.local/bin/$program"
+		fi
+	done
+	if [[ ! -e $HOME/.local/bin/ahjo-swarm && ! -e $HOME/.config/systemd/user/ahjo.service ]] &&
+		! curl -fsS -m 5 "$node/api/health" >/dev/null 2>&1; then
+		pass no-node "no ahjo-swarm, no ahjo.service, and nothing answers on $port"
+	else
+		fail no-node "Ahjo Swarm or a node of it is here"
+	fi
+	if ahjo installed >"$answers/installed.txt" 2>&1 && grep -q 'Ahjo Desk' "$answers/installed.txt"; then
+		pass installed "ahjo installed names Ahjo Desk"
+	else
+		fail installed "ahjo installed: $(head -c 300 "$answers/installed.txt")"
+	fi
+	sed 's/^/  /' "$answers/installed.txt"
+}
+
+# An agent posts an ask and waits; the answer, typed as the user would,
+# reaches it. A second ask stays open for the app to show.
+desk_ask() {
+	local id waiting page
+	if desk ask --bead lamps-1 --kind decide --title "Which wood for the lamp?" \
+		--question "The lamp by the gate needs a new post. Which wood should it be?" \
+		--option "Oak — it lasts outdoors" --option "Ash — it is lighter" \
+		--recommend "Oak, as it stands in the rain." >"$answers/desk-ask.txt" 2>&1; then
+		id=$(head -1 "$answers/desk-ask.txt" | cut -d' ' -f1)
+		pass desk-ask "posted: $(head -1 "$answers/desk-ask.txt")"
+	else
+		fail desk-ask "$(head -c 300 "$answers/desk-ask.txt")"
+		return
+	fi
+	echo "$id" >"$answers/desk-id.txt"
+	page=$answers/desk-page.html
+	if curl -fsSL -m 20 "$desk_at/" >"$page" && grep -q "Which wood for the lamp?" "$page"; then
+		pass desk-page "the browser page shows the ask"
+	else
+		fail desk-page "the browser page does not show the ask: $(head -c 200 "$page")"
+	fi
+	desk wait "$id" --timeout 90 >"$answers/desk-wait.txt" 2>&1 &
+	waiting=$!
+	sleep 2
+	if ! kill -0 "$waiting" 2>/dev/null; then
+		fail desk-waits "desk wait ended before there was an answer: $(head -c 300 "$answers/desk-wait.txt")"
+	fi
+	desk answer "$id" --pick Oak --comment "Oak, then." >"$answers/desk-answer.txt" 2>&1 ||
+		fail desk-answer "$(head -c 300 "$answers/desk-answer.txt")"
+	if wait "$waiting" && grep -q "Oak, then." "$answers/desk-wait.txt"; then
+		pass desk-heard "the waiting agent got the answer"
+	else
+		fail desk-heard "desk wait: $(head -c 300 "$answers/desk-wait.txt")"
+	fi
+	desk ask --bead lamps-2 --kind decide --title "What colour for the shade?" \
+		--question "The lamp has a new shade. Which colour should it be?" \
+		--option "Green" --option "White" >"$answers/desk-ask-2.txt" 2>&1 ||
+		fail desk-ask-2 "$(head -c 300 "$answers/desk-ask-2.txt")"
+	lacks tmux git bd
+}
+
+# The app finds the server by the address install wrote for it, with no
+# argument here.
+desk_app() {
+	local shot=$HOME/app/shot.xwd icd app_pid reached=no
+	mkdir -p "$HOME/app"
+	Xvfb :7 -screen 0 1600x1000x24 -nolisten tcp >"$HOME/app/xvfb.log" 2>&1 &
+	sleep 3
+	icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+	env DISPLAY=:7 VK_ICD_FILENAMES="${icd[0]}" AHJO_DESK_BOUNDS=0,0,1600,1000 \
+		ahjo-desk >"$answers/desk-app.log" 2>&1 &
+	app_pid=$!
+	for _ in $(seq 1 1200); do
+		kill -0 "$app_pid" 2>/dev/null || break
+		if ss -tnpH dst "127.0.0.1:$desk_port" | grep -q "pid=$app_pid,"; then
+			reached=yes
+			break
+		fi
+		sleep 0.2
+	done
+	if [[ $reached == yes ]]; then
+		pass desk-app-reaches "ahjo-desk connected to $desk_at by itself"
+	else
+		fail desk-app-reaches "ahjo-desk never connected to $desk_at: $(tail -5 "$answers/desk-app.log"); desk.json: $(cat "$HOME/.config/ahjo/desk.json" 2>&1)"
+	fi
+	# Let it draw, under software rendering.
+	sleep 30
+	if kill -0 "$app_pid" 2>/dev/null; then
+		pass desk-app-runs "it still runs after 30 s"
+	else
+		fail desk-app-runs "it ended: $(tail -5 "$answers/desk-app.log")"
+	fi
+	if xwd -root -display :7 -out "$shot"; then pass desk-app-screenshot "taken"; else fail desk-app-screenshot "xwd failed"; fi
+	kill "$app_pid" %1 2>/dev/null
+	wait 2>/dev/null
+	journalctl --user -u "$desk_unit" --no-pager >"$answers/desk-server.log" 2>&1
+	if grep -qi 'panicked' "$answers/desk-server.log" "$answers/desk-app.log"; then
+		fail desk-logs "a panic: $(grep -him1 'panicked' "$answers/desk-server.log" "$answers/desk-app.log")"
+	else
+		pass desk-logs "no panic in the server's or the app's log"
+	fi
+	names_check
+}
+
+desk_uninstall() {
+	local out code left=() program data=$HOME/.local/share/ahjo/desk extra
+	out=$(ahjo uninstall desk 2>&1)
+	code=$?
+	sed 's/^/  /' <<<"$out"
+	if [[ $code == 0 ]]; then pass uninstall-exit "ahjo uninstall desk exited 0"; else fail uninstall-exit "ahjo uninstall desk exited $code"; fi
+	for program in ahjo desk ahjo-desk; do
+		[[ -e $HOME/.local/bin/$program ]] && left+=("$program")
+	done
+	[[ -e $HOME/.config/systemd/user/$desk_unit ]] && left+=(unit)
+	curl -fsS -m 5 "$desk_at/api/health" >/dev/null 2>&1 && left+=(answering)
+	if [[ ${#left[@]} == 0 ]]; then
+		pass uninstall-removes "no unit, no programs, nothing answers on $desk_port"
+	else
+		fail uninstall-removes "still here: ${left[*]}"
+	fi
+	if [[ -n $(find "$data" -type f 2>/dev/null | head -1) ]]; then
+		pass uninstall-keeps-asks "$data stays"
+	else
+		fail uninstall-keeps-asks "nothing is left in $data"
+	fi
+	home_files >"$answers/home-after.txt"
+	extra=$(comm -13 "$answers/home-before.txt" "$answers/home-after.txt" |
+		grep -vE "^$HOME/\.config(/ahjo(/.*)?|/systemd(/user)?)?$" |
+		grep -vE "^$HOME/\.local(/bin|/state|/share(/ahjo(/desk(/.*)?)?)?)?$" |
+		grep -vE "^$HOME/\.cache(/mesa_shader_cache(/.*)?)?$")
+	if [[ -z $extra ]]; then
+		pass uninstall-leaves-nothing "beside its settings, its asks, empty folders and Mesa's cache, ~ is as before"
+	else
+		fail uninstall-leaves-nothing "left in $HOME: $(head -40 <<<"$extra" | sed 's/^/  /')"
+	fi
+	echo "settings left: $(find "$HOME/.config/ahjo" -type f | tr '\n' ' ')"
+}
+
+desk_kept() {
+	local id
+	id=$(cat "$answers/desk-id.txt")
+	if desk show "$id" >"$answers/desk-kept.txt" 2>&1 && grep -q "Oak, then." "$answers/desk-kept.txt"; then
+		pass asks-come-back "$id and its answer are there after uninstall and install"
+	else
+		fail asks-come-back "desk show $id: $(head -c 300 "$answers/desk-kept.txt")"
+	fi
+}
+
 case ${1-} in
 before | install | checks | app | uninstall | listen | deploy | follow | followed) "$@" ;;
-follow-before | follow-checks | follow-refuses)
+follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-app | desk-uninstall | desk-kept)
 	command=${1//-/_}
 	shift
 	"$command" "$@"
 	;;
 *)
-	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses" >&2
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-app|desk-uninstall|desk-kept" >&2
 	exit 2
 	;;
 esac

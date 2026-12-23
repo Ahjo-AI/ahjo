@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Throwaway Ubuntu 24.04 machines under QEMU for scripts/fresh-machine-check
-# and scripts/follow-machine-check: this checkout's release, the image, and
+# Throwaway Ubuntu 24.04 machines under QEMU for scripts/fresh-machine-check,
+# scripts/fresh-desk-check and scripts/follow-machine-check: this checkout's release, the image, and
 # VMs that reach the internet through QEMU's user network and the host only
 # through one forwarded ssh port each on 127.0.0.1. Sourced, not run.
 #
