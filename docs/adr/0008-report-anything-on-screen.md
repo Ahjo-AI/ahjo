@@ -98,7 +98,8 @@ becomes a bug as before.
   filing and can file the report without it.
 - A surface that starts drawing a session's words must be published as
   `drawn.rs` and the Relays page's `publish_seats` do, or the picture can
-  show a private one.
+  show a private one. A test (`bin/ahjo/tests/layout.rs`) fails when another
+  file starts to read a session's words.
 - The picture is left out more often than strictly needed: for a row or
   card scrolled out of sight, for a window seen only at its edge, and for a
   window behind a program not known to be solid, such as a terminal that may
