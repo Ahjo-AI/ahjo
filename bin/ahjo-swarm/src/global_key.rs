@@ -25,6 +25,9 @@ mod win32 {
     use super::Holder;
     use ahjo_app_kit::keymap::{Combo, virtual_key};
     use ahjo_app_shell::global_key::Said;
+    use windows::Win32::Foundation::{
+        ERROR_HOTKEY_ALREADY_REGISTERED, ERROR_INVALID_PARAMETER, LPARAM,
+    };
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
@@ -40,6 +43,7 @@ mod win32 {
     pub fn holder() -> Result<Holder, &'static str> {
         let (say, said) = async_channel::unbounded();
         let (ask, asked) = async_channel::unbounded::<Option<Combo>>();
+        let failed = say.clone();
         let (ready, thread) = async_channel::bounded(1);
         let started = std::thread::Builder::new()
             .name("global-key".into())
@@ -55,7 +59,12 @@ mod win32 {
                     let mut held: Option<Combo> = None;
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                         if msg.message == WM_HOTKEY {
-                            let Some(key) = held.clone() else { continue };
+                            // One pressed before the key changed is no
+                            // press of the key held now.
+                            let Some(key) = held.clone().filter(|k| is_press_of(msg.lParam, k))
+                            else {
+                                continue;
+                            };
                             if say.send_blocking(Said::Pressed(key)).is_err() {
                                 return;
                             }
@@ -75,7 +84,10 @@ mod win32 {
                             }
                             Err(why) => {
                                 log::warn!("{} was not taken: {why}", key.words());
-                                Said::Taken(key)
+                                match why.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
+                                    true => Said::Taken(key),
+                                    false => Said::Refused(key),
+                                }
                             }
                         };
                         if say.send_blocking(answer).is_err() {
@@ -93,21 +105,24 @@ mod win32 {
             })?;
         Ok(Holder {
             hold: Box::new(move |key| {
-                let _ = ask.try_send(key);
+                let _ = ask.try_send(key.clone());
                 // SAFETY: a message without data, to the thread above.
                 if let Err(e) = unsafe {
                     PostThreadMessageW(thread, WM_APP, Default::default(), Default::default())
                 } {
                     log::error!("the global key was not changed: {e}");
+                    if let Some(key) = key {
+                        let _ = failed.try_send(Said::Refused(key));
+                    }
                 }
             }),
             said,
         })
     }
 
-    fn register(key: &Combo) -> Result<(), String> {
-        let code = virtual_key(&key.key).ok_or("it has no key code")?;
-        let mut mods: HOT_KEY_MODIFIERS = MOD_NOREPEAT;
+    /// The key as Windows names it: its modifiers and its code.
+    fn named(key: &Combo) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+        let mut mods = HOT_KEY_MODIFIERS::default();
         for (held, bit) in [
             (key.mods.ctrl, MOD_CONTROL),
             (key.mods.alt, MOD_ALT),
@@ -117,7 +132,20 @@ mod win32 {
                 mods |= bit;
             }
         }
+        Some((mods, virtual_key(&key.key)?))
+    }
+
+    /// Whether a hotkey message with this parameter, the modifiers in its
+    /// low word and the code in its high, says `key` was pressed.
+    fn is_press_of(param: LPARAM, key: &Combo) -> bool {
+        let param = param.0 as u32;
+        named(key).is_some_and(|(mods, code)| (param & 0xffff, param >> 16) == (mods.0, code))
+    }
+
+    fn register(key: &Combo) -> windows::core::Result<()> {
+        let (mods, code) =
+            named(key).ok_or_else(|| windows::core::Error::from(ERROR_INVALID_PARAMETER))?;
         // SAFETY: registers to this thread, no pointers.
-        unsafe { RegisterHotKey(None, KEY, mods, code) }.map_err(|e| e.message())
+        unsafe { RegisterHotKey(None, KEY, mods | MOD_NOREPEAT, code) }
     }
 }

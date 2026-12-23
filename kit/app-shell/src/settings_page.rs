@@ -83,6 +83,9 @@ impl Page for SettingsPage {
     /// The fields show what is kept now, and the node's config is read.
     fn shown(&mut self, shown: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        if shown {
+            crate::global_key::ask_again(cx);
+        }
         if !shown {
             self.theme_at.cancel(cx);
         }

@@ -452,6 +452,7 @@ type Asked = std::rc::Rc<RefCell<Vec<Option<String>>>>;
 
 fn followed<'a>(
     text: &str,
+    hands_none_over: Option<&'static str>,
     cx: &'a mut TestAppContext,
 ) -> (
     Entity<Shell>,
@@ -481,7 +482,13 @@ fn followed<'a>(
             hold: Box::new(hold),
             said,
         };
-        shell.follow_global_key("app.report", "Report", Ok(holder), window, cx);
+        shell.follow_global_key(
+            "app.report",
+            "Report",
+            hands_none_over.map_or(Ok(holder), Err),
+            window,
+            cx,
+        );
         shell
     });
     cx.run_until_parked();
@@ -502,7 +509,7 @@ fn stands(cx: &mut VisualTestContext) -> State {
 /// is said once and asked for again when the user comes back to the window.
 #[gpui::test]
 fn the_global_key_is_the_one_the_user_chose(cx: &mut TestAppContext) {
-    let (shell, _file, _dir, asked, say, cx) = followed("", cx);
+    let (shell, _file, _dir, asked, say, cx) = followed("", None, cx);
     let took = |asked: &Asked| std::mem::take(&mut *asked.borrow_mut());
     let words = |text: &str| Some(text.to_string());
     assert_eq!(took(&asked), [words("ctrl+shift+f12")]);
@@ -528,10 +535,13 @@ fn the_global_key_is_the_one_the_user_chose(cx: &mut TestAppContext) {
     say.try_send(Said::Taken(key("alt+shift+r"))).unwrap();
     assert_eq!(stands(cx), State::Taken(key("alt+shift+r")));
     assert_eq!(TOGGLED.get().0, 1);
-    let said = shell.read_with(cx, |s, cx| {
-        let frame = s.hub().read(cx).frame.read(cx);
-        (frame.status.as_ref().map(|s| s.text.clone())).unwrap_or_default()
-    });
+    let line = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            (frame.status.as_ref().map(|s| s.text.clone())).unwrap_or_default()
+        })
+    };
+    let said = line(cx);
     assert!(said.starts_with("Alt+Shift+R is held by another"), "{said}");
     // It still works inside the window, and is asked for on the way back.
     cx.simulate_keystrokes("alt-shift-r");
@@ -541,13 +551,33 @@ fn the_global_key_is_the_one_the_user_chose(cx: &mut TestAppContext) {
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     assert_eq!(took(&asked).last(), Some(&words("alt+shift+r")));
+    // Said once: the user closed the line, and it is still so.
+    shell.update(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.clone();
+        frame.update(cx, |f, _| f.status = None);
+    });
+    say.try_send(Said::Taken(key("alt+shift+r"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(line(cx), "");
+    // Another key is another matter; Settings asks for it again too, and
+    // what the line said goes once the key is held.
+    set("alt+shift+t", cx);
+    say.try_send(Said::Taken(key("alt+shift+t"))).unwrap();
+    cx.run_until_parked();
+    assert!(line(cx).starts_with("Alt+Shift+T is held"), "{}", line(cx));
+    took(&asked);
+    shortcuts(cx);
+    assert_eq!(took(&asked), [words("alt+shift+t")]);
+    say.try_send(Said::Held(key("alt+shift+t"))).unwrap();
+    assert_eq!(stands(cx), State::Held(key("alt+shift+t")));
+    assert_eq!(line(cx), "");
 
     let hub = shell.read_with(cx, |s, _| s.hub().clone());
     hub.update(cx, |h, cx| {
         h.settings.keys = false;
         cx.notify();
     });
-    assert_eq!(stands(cx), State::Off);
+    assert_eq!(stands(cx), State::ShortcutsOff);
     assert_eq!(took(&asked), [None], "off, it is given back");
 }
 
@@ -555,7 +585,7 @@ fn the_global_key_is_the_one_the_user_chose(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_held_key_pressed_in_settings_is_recorded_not_run(cx: &mut TestAppContext) {
     let (_shell, file, _dir, _asked, say, cx) =
-        followed("[actions]\n\"app.report\" = \"alt+shift+r\"\n", cx);
+        followed("[actions]\n\"app.report\" = \"alt+shift+r\"\n", None, cx);
     say.try_send(Said::Held(key("alt+shift+r"))).unwrap();
     shortcuts(cx);
     cx.update(|window, _| window.activate_window());
@@ -572,4 +602,45 @@ fn the_held_key_pressed_in_settings_is_recorded_not_run(cx: &mut TestAppContext)
     press("shortcut-save", cx);
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(written.contains("ctrl+shift+r"), "{written}");
+}
+
+/// ahjo-59sb.11: a system that hands no key over leaves the key to Swarm's
+/// window, and Settings says so.
+#[gpui::test]
+fn where_no_key_is_handed_over_it_works_inside_the_window(cx: &mut TestAppContext) {
+    let (shell, _file, _dir, asked, _say, cx) = followed("", Some("Wayland"), cx);
+    assert_eq!(stands(cx), State::Unavailable("Wayland"));
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    cx.run_until_parked();
+    assert_eq!(TOGGLED.get().0, 1);
+    shortcuts(cx);
+    assert!(cx.debug_bounds("global-key-stands").is_some());
+    let hub = shell.read_with(cx, |s, _| s.hub().clone());
+    hub.update(cx, |h, cx| {
+        h.settings.keys = false;
+        cx.notify();
+    });
+    assert_eq!(stands(cx), State::ShortcutsOff);
+    assert!(asked.borrow().is_empty());
+}
+
+#[test]
+fn settings_says_how_the_global_key_stands() {
+    let f12 = || key("ctrl+shift+f12");
+    for (state, words) in [
+        (State::Off, None),
+        (State::Asked(f12()), None),
+        (State::ShortcutsOff, Some("Off with shortcuts")),
+        (State::Held(f12()), Some("Works in every program")),
+        (
+            State::Taken(f12()),
+            Some("Another program has Ctrl+Shift+F12; it works only inside Swarm"),
+        ),
+        (
+            State::Unavailable("Wayland"),
+            Some("Works only inside Swarm on Wayland"),
+        ),
+    ] {
+        assert_eq!(state.words().as_deref(), words);
+    }
 }

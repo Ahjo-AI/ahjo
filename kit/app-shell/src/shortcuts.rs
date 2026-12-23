@@ -6,7 +6,7 @@
 
 use ahjo_app_kit::Host;
 use ahjo_app_kit::chords::KeyLike;
-use ahjo_app_kit::global_key;
+use ahjo_app_kit::global_key::{self, State};
 use ahjo_app_kit::keymap::{Action, Combo, From, KeysFile, Mods, Scope, group};
 use ahjo_app_kit::keys_file::{self, Keys};
 use ahjo_app_kit::popup::{OpensPopup, Popup, PopupId, Spot};
@@ -263,7 +263,11 @@ fn row(
     if let Some(problem) = problem {
         value = value.child(kit::note(t, problem.text.clone(), Some(t.error)));
     } else if let Some(said) = said.filter(|_| !now.is_empty()) {
-        value = value.child(kit::note(t, said, Some(t.dim)));
+        value = value.child(
+            div()
+                .debug_selector(|| "global-key-stands".into())
+                .child(kit::note(t, said, Some(t.dim))),
+        );
     } else if let Some(why) = keys.stays(id) {
         value = value.child(kit::note(t, why.to_string(), Some(t.dim)));
     } else if let Some(place) = place(keys, id, scope, titles) {
@@ -491,10 +495,15 @@ impl Render for Change {
                 });
                 if let Some(Ok(key)) = &self.pressed {
                     warn = match action.is_some_and(|a| a.global) {
-                        true => Some(format!(
-                            "No other program gets {} while Swarm runs.",
-                            key.words()
-                        )),
+                        // Where the system hands no key over, none is lost.
+                        true => {
+                            (!matches!(global_key::state(cx), State::Unavailable(_))).then(|| {
+                                format!(
+                                    "While Swarm holds {}, no other program gets it.",
+                                    key.words()
+                                )
+                            })
+                        }
                         false => key.costs(),
                     };
                 }
