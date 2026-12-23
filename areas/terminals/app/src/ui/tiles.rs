@@ -832,6 +832,8 @@ impl Terminals {
                     .map(|at| format!("Away since {at}. "))
                     .unwrap_or_default();
                 let note = div()
+                    // Within the window's width: in a narrow one it wraps.
+                    .max_w_full()
                     .px(px(14.))
                     .py(px(8.))
                     .rounded(px(size::RADIUS))
@@ -845,11 +847,15 @@ impl Terminals {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("Waiting for {device}")),
                     )
-                    .child(kit::note(
-                        &t,
-                        format!("{since}The session is kept; it comes back by itself."),
-                        Some(t.dim),
-                    ));
+                    .child(
+                        kit::note(
+                            &t,
+                            format!("{since}The session is kept; it comes back by itself."),
+                            Some(t.dim),
+                        )
+                        .max_w_full()
+                        .text_center(),
+                    );
                 self.detached_body(last, note.into_any_element(), &t)
             }
             TileState::Ended(name) => {
