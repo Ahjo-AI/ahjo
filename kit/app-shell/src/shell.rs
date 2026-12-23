@@ -58,9 +58,10 @@ pub struct Shell {
     /// What the open panel showed when the hub last said so: when it goes
     /// with the keyboard in it, the keyboard goes where it can be used.
     panel_was: Option<String>,
-    /// The row of the panel's tabs, and the tab it was last brought to.
+    /// The row of the panel's tabs, and the tab it was last brought to
+    /// with the panel's width then.
     pub(crate) panel_scroll: gpui::ScrollHandle,
-    pub(crate) panel_tab_was: Option<String>,
+    pub(crate) panel_tab_was: Option<(String, f32)>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
     /// Where the page beside the open panel is pressed now.

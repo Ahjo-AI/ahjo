@@ -496,7 +496,7 @@ impl Shell {
         // A window too narrow for the width kept still leaves the page its
         // least: the panel gives way, the kept width stays for a wider window.
         let width = width.min(most);
-        let tabs = self.panel_tabs(&shown, t, cx);
+        let tabs = self.panel_tabs(&shown, width, t, cx);
         let (close, escape) = (cx.weak_entity(), cx.weak_entity());
         let hub = self.hub.clone();
         let column = EdgeColumn {

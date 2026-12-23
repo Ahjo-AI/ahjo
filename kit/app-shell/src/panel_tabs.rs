@@ -29,17 +29,28 @@ impl Shell {
     pub(crate) fn panel_tabs(
         &mut self,
         shown: &Panel,
+        width: f32,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Tabbed {
         let open = self.panel_contents(cx);
         let at = open.iter().position(|p| p.name == shown.name);
-        // The tab shown is brought into sight when it changes, not held
-        // there: the row can be scrolled.
-        if self.panel_tab_was.as_ref() != Some(&shown.name) {
-            self.panel_tab_was = Some(shown.name.clone());
+        // The tab shown is brought into sight when it or the panel's width
+        // changes, not held there: the row can be scrolled.
+        let now = Some((shown.name.clone(), width));
+        if self.panel_tab_was != now {
+            self.panel_tab_was = now;
             if let Some(at) = at {
                 self.panel_scroll.scroll_to_item(at);
+                // That goes by the row as last drawn: once more when it is
+                // drawn at its new width.
+                let me = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = me.update(cx, |s, cx| {
+                        s.panel_scroll.scroll_to_item(at);
+                        cx.notify();
+                    });
+                });
             }
         }
         let mut row = pane::scroll_x("panel-tabs")

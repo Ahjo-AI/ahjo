@@ -1312,6 +1312,15 @@ fn every_one_of_thirty_tabs_can_be_reached(cx: &mut TestAppContext) {
         in_sight(cx, "panel-tab-toy-a/many-29")
     });
     assert!(!in_sight(cx, "panel-tab-toy-a/many-0"));
+    // A narrower window narrows the panel: the tab shown stays in sight.
+    let wide = cx.debug_bounds("panel-tabs").expect("the row").size.width;
+    let before = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(900.), before.height));
+    until(cx, "it in sight in a narrower panel", |cx| {
+        let row = cx.debug_bounds("panel-tabs").expect("the row");
+        row.size.width < wide && in_sight(cx, "panel-tab-toy-a/many-29")
+    });
+    cx.simulate_resize(before);
     click(cx, "panel-open-list");
     click(cx, "menu-label-many-0");
     until(cx, "the first in sight", |cx| {
