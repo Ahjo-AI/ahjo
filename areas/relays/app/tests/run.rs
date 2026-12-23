@@ -1334,9 +1334,9 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
     cx.simulate_input("Keep this draft");
     cx.run_until_parked();
     cx.simulate_keystrokes("ctrl-shift-r");
-    until(cx, "the panel over the editor", |cx| {
+    until(cx, "the panel's tab over the editor", |cx| {
         cx.debug_bounds("relays-panel-relay-gated").is_some()
-            && cx.debug_bounds("step-goal").is_none()
+            && cx.debug_bounds("step-goal").is_some()
     });
     click(cx, "relays-panel-relay-gated");
     until(cx, "Start", |cx| {
@@ -1360,10 +1360,10 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
         cx.debug_bounds("run-abort").is_none(),
         "the page keeps its draft rather than open the run"
     );
-    click(cx, "panel-tab-relays/card");
-    until(cx, "the editor again", |cx| {
-        cx.debug_bounds("step-goal").is_some()
-    });
+    assert!(
+        cx.debug_bounds("step-goal").is_some(),
+        "the editor is there"
+    );
     click(cx, "step-save");
     until(cx, "saved", |cx| cx.debug_bounds("step-goal").is_none());
     until(cx, "the run asked for, once the draft is saved", |cx| {

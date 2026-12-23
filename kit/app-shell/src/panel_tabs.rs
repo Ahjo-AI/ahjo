@@ -211,8 +211,8 @@ impl Shell {
         if !others.is_empty() {
             rows.push(MenuRow::new("Close others", move |window, cx| {
                 let _ = me.update(cx, |s, cx| {
-                    // Shown first: a panel opened for Send alone would hide
-                    // with it.
+                    // Shown first: a panel opened for one tab alone would
+                    // hide with it.
                     s.show_panel_tab(&rest, window, cx);
                     // One that asks first is shown asking, and those after
                     // it stay.

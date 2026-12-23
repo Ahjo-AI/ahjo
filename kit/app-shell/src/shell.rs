@@ -13,6 +13,7 @@ use ahjo_app_kit::hub::HubEvent;
 use ahjo_app_kit::keymap;
 use ahjo_app_kit::keys_file::{self, Trouble};
 use ahjo_app_kit::page::Meta;
+use ahjo_app_kit::panel::Panel;
 use ahjo_app_kit::theme::size;
 use ahjo_app_kit::zoom::{self, Zoom};
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
@@ -55,15 +56,22 @@ pub struct Shell {
     pub(crate) app_wheel: std::rc::Rc<std::cell::Cell<ahjo_app_kit::zoom::Wheel>>,
     /// How the panel slides as it opens and goes.
     pub(crate) panel_slide: ahjo_app_kit::panel::Slide,
-    /// What the open panel showed when the hub last said so: when it goes
-    /// with the keyboard in it, the keyboard goes where it can be used.
-    panel_was: Option<String>,
+    /// What the panel showed when the hub last said so, in its tab and
+    /// under it: when that goes with the keyboard in it, the keyboard goes
+    /// where it can be used.
+    panel_was: (Option<String>, Option<String>),
+    /// The panel drew its tabs when it last showed: they slide out with it.
+    pub(crate) panel_drew_tabs: bool,
+    /// The tabs cover what is there for one act, for want of room.
+    pub(crate) is_passing_covered: bool,
     /// The row of the panel's tabs, and the tab it was last brought to
     /// with the panel's width then.
     pub(crate) panel_scroll: gpui::ScrollHandle,
     pub(crate) panel_tab_was: Option<(String, f32)>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
+    /// The part of it that holds what is there for one act.
+    pub(crate) passing_focus: FocusHandle,
     /// Where the page beside the open panel is pressed now.
     page_press: Option<Point<Pixels>>,
     /// This app's updates, when it runs from an install (`update`).
@@ -209,6 +217,7 @@ impl Shell {
         let size = hub.read(cx).settings.size;
         window.set_ui_scale(ahjo_app_kit::zoom::app::scale(size), cx);
         let panel_focus = hub.read(cx).panel_focus.clone();
+        let passing_focus = hub.read(cx).passing_focus.clone();
         let mut shell = Self {
             hub,
             host,
@@ -227,10 +236,13 @@ impl Shell {
             veils: Default::default(),
             app_wheel: Default::default(),
             panel_slide: Default::default(),
-            panel_was: None,
+            panel_was: Default::default(),
+            panel_drew_tabs: false,
+            is_passing_covered: false,
             panel_scroll: Default::default(),
             panel_tab_was: None,
             panel_focus,
+            passing_focus,
             page_press: None,
             updates: None,
             _subscriptions: subscriptions,
@@ -292,25 +304,24 @@ impl Shell {
     }
 
     /// The keyboard goes to panel content `content`: where it says, or to
-    /// the panel, whose keys then work over it.
-    pub(crate) fn focus_panel(
-        &self,
-        content: &ahjo_app_kit::panel::Panel,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focus = content.focus(cx).unwrap_or(self.panel_focus.clone());
+    /// its part of the panel, whose keys then work over it.
+    pub(crate) fn focus_panel(&self, content: &Panel, window: &mut Window, cx: &mut Context<Self>) {
+        let area = if content.passing {
+            &self.passing_focus
+        } else {
+            &self.panel_focus
+        };
+        let focus = content.focus(cx).unwrap_or(area.clone());
         window.focus(&focus, cx);
     }
 
     /// The panel hides with its tabs kept, by its Close or a key. Content
-    /// there for one act (Send, a relay's card) is closed first, also
-    /// behind another tab; one that refuses shows, and the panel stays.
+    /// there for one act (Send, a relay's card) is closed first; one that
+    /// refuses shows, and the panel stays.
     pub(crate) fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
-        let parts = hub.panel.parts().iter();
-        let passing: Vec<String> = (parts.flat_map(|p| p.tabs_on(page)).filter(|p| p.passing))
+        let passing: Vec<String> = (hub.panel.all_passing_on(page))
             .map(|p| p.name.clone())
             .collect();
         if passing
@@ -318,8 +329,8 @@ impl Shell {
             .all(|name| self.close_panel_tab(name, window, cx))
         {
             self.hub.update(cx, |h, cx| {
-                // Hidden here already once those closed, it may still show
-                // what another page has open.
+                // Its tabs, where hidden here, may still show beside the
+                // page they were opened on alone.
                 if h.panel_on(page).next().is_some() {
                     h.set_panel_open(false, cx);
                 }
@@ -327,12 +338,12 @@ impl Shell {
         }
     }
 
-    /// Escape in the panel: content there for one act closes alone, any
-    /// other hides the panel.
+    /// Escape in the panel: what is there for one act closes first, alone
+    /// (unless the tabs cover it); without it the panel hides.
     pub(crate) fn panel_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.shown_page().unwrap_or_default();
-        let passing = (self.hub.read(cx).panel_on(page).next())
-            .filter(|p| p.passing)
+        let passing = (self.hub.read(cx).panel.passing_on(page))
+            .filter(|_| !self.is_passing_covered)
             .map(|p| p.name.clone());
         match passing {
             Some(name) => {
@@ -352,12 +363,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let hub = self.hub.read(cx);
-        let is_beside = hub.panel.open
-            && hub
-                .panel_on(self.shown_page().unwrap_or_default())
-                .next()
-                .is_some()
-            && hub.frame.read(cx).stack.top().is_none();
+        let is_beside = hub.panel_is_open() && hub.frame.read(cx).stack.top().is_none();
         self.page_press = (is_beside && e.button == MouseButton::Left).then_some(e.position);
     }
 
@@ -378,9 +384,7 @@ impl Shell {
         }
         let shown = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
-        let beside: Vec<_> = (hub.panel_on(shown).filter(|_| hub.panel.open))
-            .cloned()
-            .collect();
+        let beside: Vec<_> = hub.panel_on(shown).cloned().collect();
         for content in beside {
             content.clicked_outside(window, cx);
         }
@@ -496,15 +500,18 @@ impl Shell {
                 // there now, else back to the page or the layer on top.
                 let hub = self.hub.read(cx);
                 let page = self.shown_page().unwrap_or_default();
-                let now = (hub.panel_on(page).next())
-                    .filter(|_| hub.panel.open)
-                    .cloned();
-                let was =
-                    std::mem::replace(&mut self.panel_was, now.as_ref().map(|p| p.name.clone()));
-                if was.is_some()
-                    && was != self.panel_was
-                    && self.panel_focus.contains_focused(window, cx)
-                {
+                let tab = hub.panel.tabbed_on(page).next().cloned();
+                let passing = hub.panel.passing_on(page).cloned();
+                let name = |p: &Option<Panel>| p.as_ref().map(|p| p.name.clone());
+                let now = (name(&tab), name(&passing));
+                let was = std::mem::replace(&mut self.panel_was, now.clone());
+                // What the keyboard is in, and what is there first now.
+                let (is_same, now) = if self.passing_focus.contains_focused(window, cx) {
+                    (was.1 == now.1, passing.or(tab))
+                } else {
+                    (was.0 == now.0, tab.or(passing))
+                };
+                if !is_same && self.panel_focus.contains_focused(window, cx) {
                     match now {
                         Some(content) => self.focus_panel(&content, window, cx),
                         None => self.refocus(window, cx),

@@ -345,8 +345,8 @@ fn a_click_outside_keeps_what_was_not_saved(cx: &mut TestAppContext) {
         )
     });
     assert!(has(cx, "card-panel"));
-    // Behind another tab, it comes forward when another card is clicked,
-    // which waits for it.
+    // Under a tab it stays, also when another card is clicked, which waits
+    // for it.
     let cover = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             let shell = window
@@ -359,24 +359,28 @@ fn a_click_outside_keeps_what_was_not_saved(cx: &mut TestAppContext) {
         });
     };
     cover(cx);
-    until(cx, "covered", |cx| {
-        has(cx, "cover") && !has(cx, "card-panel")
+    until(cx, "a tab over it", |cx| {
+        has(cx, "cover") && has(cx, "card-panel")
     });
     click(cx, "relay-card-gate_review");
-    until(cx, "the unsaved card in front", |cx| has(cx, "port-label"));
+    until(cx, "the unsaved card kept", |cx| has(cx, "port-label"));
     click(cx, "panel-tab-close-relays/cover");
     until(cx, "alone again", |cx| !has(cx, "panel-tab-relays/cover"));
     click(cx, "port-label");
     cx.simulate_keystrokes("ctrl-a backspace");
     beside(cx);
     until(cx, "closed once it is cleared", |cx| !has(cx, "card-panel"));
-    // A card closed over another tab leaves the keyboard in the panel: the
-    // same key closes that tab next.
+    // A card closed under a tab leaves the keyboard in the panel: the same
+    // key closes that tab next.
     cover(cx);
     until(cx, "something else open", |cx| has(cx, "cover"));
     click(cx, "relay-card-fmn_fix");
-    until(cx, "the card over it", |cx| has(cx, "card-panel"));
-    click(cx, "panel-tab-relays/card");
+    until(cx, "the card under it", |cx| has(cx, "card-panel"));
+    assert!(has(cx, "cover") && !has(cx, "panel-tab-relays/card"));
+    let card = ahjo_testkit::app::held_still(cx, "panel-under");
+    // Clear of the grip on the panel's edge.
+    let corner = card.origin + gpui::point(px(30.), px(4.));
+    cx.simulate_click(corner, gpui::Modifiers::none());
     cx.simulate_keystrokes("ctrl-w");
     until(cx, "the card closed", |cx| {
         has(cx, "cover") && !has(cx, "card-panel")

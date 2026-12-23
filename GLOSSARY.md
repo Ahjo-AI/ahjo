@@ -149,8 +149,9 @@ operation's owner says.
 
 **Panel**:
 The one column at the edge of the window. What a page opens next to itself
-stands there in a tab of its own, and so does a plugin's page. Hidden, it
-keeps its tabs. In code, `Host::show_panel` with a `PanelView` (ADR 0011).
+stands there in a tab of its own, and so does a plugin's page. What is there
+for one act, Send or a relay's card, stands under the tabs without one.
+Hidden, it keeps its tabs. In code, `Host::show_panel` with a `PanelView` (ADR 0011).
 _Avoid_: dock, drawer, side panel, edge panel, beside view, view beside, beside panel
 
 **Plugin**:

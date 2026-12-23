@@ -18,6 +18,9 @@ column for it, the panel, which the shell owns (`Host::show_panel`,
   A step opened from a run keeps its own wider width.
 - A file that was only clicked is replaced by the next one clicked, until it
   is kept.
+- Send, and a relay's card, stand in a part of their own without tabs, under
+  what they were started from, and go when they are done. In a window too low
+  for both, the one asked for last shows.
 
 This replaces ADR 0001, where the panel showed one content at a time and Back
 brought back the content it opened over. What still holds from it: the shell
@@ -25,7 +28,8 @@ owns the one place for things opened beside a page. Surfaces that pages owned
 themselves had each grown their own look, keys, layout and dismissal, and
 duplicated features such as Files beside the Files page.
 
-Tabs came first (ahjo-blmw.1). Parts, named panels and coming back after a
+Tabs came first (ahjo-blmw.1), then Send and a relay's card under them
+(ahjo-blmw.5). Parts, named panels and coming back after a
 restart are built by the other Beads under ahjo-blmw; until each is closed,
 the panel has one part and no name.
 

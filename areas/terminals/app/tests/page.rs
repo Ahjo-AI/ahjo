@@ -985,15 +985,15 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     cx.simulate_keystrokes("ctrl-shift-f");
     closed(cx, "Ctrl+Shift+F again");
 
-    // Files (Ctrl+Shift+I), and Send opened from it: its tab shows, and
-    // closed it leaves Files.
+    // Files (Ctrl+Shift+I), and Send opened from it: it stands under Files,
+    // and closed it leaves them.
     cx.simulate_keystrokes("ctrl-shift-i");
     opened(cx, "files-list", "Files");
     cx.simulate_keystrokes("ctrl-shift-enter");
-    opened(cx, "send-drawer", "Send over Files");
-    assert!(cx.debug_bounds("files-list").is_none(), "only Send shows");
-    click(cx, "panel-tab-close-sessions/send".into());
-    opened(cx, "files-list", "Files back from Send");
+    opened(cx, "send-drawer", "Send under Files");
+    assert!(cx.debug_bounds("files-list").is_some(), "Files stay");
+    click(cx, "panel-under-close".into());
+    opened(cx, "files-list", "Files after Send");
     assert!(cx.debug_bounds("send-drawer").is_none());
     cx.simulate_keystrokes("ctrl-shift-i");
     closed(cx, "Ctrl+Shift+I in Files");
@@ -1308,7 +1308,7 @@ fn what_lies_over_the_windows_takes_every_click_inside_it(cx: &mut TestAppContex
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(
-            shell.read_with(cx, |s, cx| s.hub().read(cx).panel.open),
+            shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open()),
             "the first Esc cleared {drawn}, the panel stays"
         );
         cx.simulate_keystrokes("escape");
@@ -3571,8 +3571,8 @@ fn a_mermaid_diagram_a_session_prints_draws_small_and_opens_beside(cx: &mut Test
         })
     });
     until_drawn(cx, &shell, DrawnAt::Panel("send"), &["alpha"]);
-    // Send's tab closed, the diagram it was opened from shows.
-    click(cx, "panel-tab-close-sessions/send".into());
+    // Send closed, the diagram it was opened from stands.
+    click(cx, "panel-under-close".into());
     until(cx, "Send closed, the diagram back", |cx| {
         cx.debug_bounds("send-drawer").is_none() && cx.debug_bounds("diagram-beside").is_some()
     });
@@ -5758,7 +5758,7 @@ fn send_from_the_panel_gives_the_keyboard_back_to_what_it_opened_over(cx: &mut T
     };
     // Closed unsent.
     ask(cx, "echo beside-back");
-    click(cx, "panel-tab-close-sessions/send".into());
+    click(cx, "panel-under-close".into());
     until(cx, "Send closed", |cx| {
         cx.debug_bounds("send-drawer").is_none()
     });

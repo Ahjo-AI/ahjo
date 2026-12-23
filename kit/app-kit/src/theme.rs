@@ -77,6 +77,12 @@ pub mod size {
     /// attempt on a run: what came in, its brief, what it gave), as it
     /// first opens; dragged, it keeps its own width.
     pub const PANEL_WIDE: f32 = 900.;
+    /// The share of the panel's height that what is there for one act takes
+    /// under the tabs (Send, a relay's card), and the least it needs.
+    pub const PASSING_SHARE: f32 = 0.4;
+    pub const PASSING_MIN: f32 = 360.;
+    /// The least height of a part of the panel.
+    pub const PART_MIN: f32 = 200.;
     /// The least a page keeps beside a panel dragged wide.
     pub const PANEL_PAGE_MIN: f32 = 400.;
     /// How far a press may stray and still be a click, not a drag.

@@ -8,6 +8,9 @@
 //! it open, unless its content is about one thing on the page and closes
 //! itself then ([`PanelView::clicked_outside`]). A tab closes with its ×, a
 //! middle click, its menu, or Ctrl+W, and the one shown before it shows.
+//! Content there for one act ([`Panel::passing`]: Send, a relay's card) has
+//! no tab: it stands under the tabs, or alone while they are hidden, and
+//! goes when its act is done, with its × or with Escape.
 
 use crate::chords::Run;
 use crate::hub::SideOn;
@@ -82,7 +85,8 @@ pub struct Panel {
     /// width ([`crate::theme::size::PANEL_WIDE`]) while it shows.
     pub wide: bool,
     /// It is there for one act and closes when that is done (Send, a
-    /// relay's card): hiding the panel closes it.
+    /// relay's card): it stands under the tabs, and hiding the panel closes
+    /// it.
     pub passing: bool,
     pub(crate) label: Rc<dyn Fn(&App) -> SharedString>,
     pub(crate) head: Head,
@@ -264,6 +268,8 @@ pub struct EdgeColumn {
     pub tabs: Option<Tabbed>,
     pub head: AnyElement,
     pub content: AnyElement,
+    /// What stands under that, and how high it is.
+    pub under: Option<(AnyElement, f32)>,
     /// What has the keyboard while it is within.
     pub focus: FocusHandle,
     /// Back, when it applies.
@@ -290,6 +296,7 @@ impl EdgeColumn {
             tabs,
             head,
             content,
+            under,
             focus,
             back,
             close,
@@ -364,7 +371,15 @@ impl EdgeColumn {
                     )
                     .children(beside),
             )
-            .child(div().flex_1().min_h_0().flex().flex_col().child(content));
+            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+            .children(under.map(|(under, height)| {
+                div()
+                    .flex_none()
+                    .h(px(height))
+                    .border_t_1()
+                    .border_color(t.divider)
+                    .child(under)
+            }));
         // The grip lies outside the frame, which clips its column as it
         // slides, and is drawn over the page beside.
         let grip = kit::grip(
@@ -424,6 +439,10 @@ pub trait Named {
     fn stands_on(&self, _shown: &str) -> bool {
         true
     }
+    /// Whether it is there for one act, under the tabs.
+    fn is_passing(&self) -> bool {
+        false
+    }
 }
 
 impl Named for Panel {
@@ -435,6 +454,9 @@ impl Named for Panel {
     }
     fn stands_on(&self, shown: &str) -> bool {
         self.shows_on(shown)
+    }
+    fn is_passing(&self) -> bool {
+        self.passing
     }
 }
 
@@ -492,15 +514,23 @@ impl<T: Named> Part<T> {
 
 /// What the panel holds and whether it shows. Its parts stand one above
 /// another, each with tabs of its own; it has one part until it can split.
-/// Hidden, it keeps everything open in it.
+/// Hidden, it keeps every tab. Content there for one act stands under them,
+/// whether they show or are hidden.
 #[derive(Clone)]
 pub struct Parts<T = Panel> {
     parts: Vec<Part<T>>,
-    pub open: bool,
-    /// What opened a hidden panel for itself alone. The panel is still
-    /// hidden but for these: on a page where none of them stands, and once
-    /// all have closed. Empty when the user has the panel open.
+    /// The tabs show; what is there for one act shows without them too.
+    open: bool,
+    /// The tabs that opened a hidden panel for themselves alone. The tabs
+    /// are still hidden but for these: on a page where none of them stands,
+    /// and once all have closed. Empty when the user has the panel open.
     alone: Vec<String>,
+    /// What is there for one act, the last opened on top: Send opened over
+    /// a relay's card gives the card back.
+    passing: Vec<T>,
+    /// A tab was asked for after what is there for one act: where there is
+    /// no room for both, the last asked for shows.
+    tabs_last: bool,
 }
 
 impl<T> Default for Parts<T> {
@@ -509,6 +539,8 @@ impl<T> Default for Parts<T> {
             parts: Vec::new(),
             open: false,
             alone: Vec::new(),
+            passing: Vec::new(),
+            tabs_last: false,
         }
     }
 }
@@ -518,35 +550,74 @@ impl<T: Named> Parts<T> {
         &self.parts
     }
 
-    /// The content showing in each part while page `page` shows, also in a
-    /// hidden panel, which may still be sliding out.
-    /// A hidden panel opened for some content alone shows nothing beside a
-    /// page where none of it stands.
-    pub fn shown_on(&self, page: &str) -> impl Iterator<Item = &T> {
+    /// Whether the tabs show beside page `page`. Those that opened a hidden
+    /// panel for themselves alone open nothing where none of them stands.
+    fn tabs_open(&self, page: &str) -> bool {
         let mut alone = self.alone.iter().filter_map(|name| self.get(name));
-        let is_hidden_here = !self.alone.is_empty() && !alone.any(|c| c.stands_on(page));
-        let parts = self.parts.iter().filter(move |_| !is_hidden_here);
-        parts.filter_map(move |p| p.shown_on(page))
+        self.open && (self.alone.is_empty() || alone.any(|c| c.stands_on(page)))
+    }
+
+    /// The content of the tab showing in each part beside page `page`.
+    pub fn tabbed_on(&self, page: &str) -> impl Iterator<Item = &T> {
+        self.kept_on(page).filter(|_| self.tabs_open(page))
+    }
+
+    /// [`Self::tabbed_on`], also while the tabs are hidden, as they are
+    /// drawn while the panel slides out.
+    pub fn kept_on(&self, page: &str) -> impl Iterator<Item = &T> {
+        self.parts.iter().filter_map(move |p| p.shown_on(page))
+    }
+
+    /// The content there for one act that shows beside page `page`.
+    pub fn passing_on(&self, page: &str) -> Option<&T> {
+        self.all_passing_on(page).next()
+    }
+
+    /// Every content there for one act that stands on page `page`, the one
+    /// that shows first.
+    pub fn all_passing_on(&self, page: &str) -> impl Iterator<Item = &T> {
+        let last_first = self.passing.iter().rev();
+        last_first.filter(move |c| c.stands_on(page))
+    }
+
+    /// Everything that shows beside page `page`: the tabs' contents, then
+    /// what is there for one act.
+    pub fn shown_on(&self, page: &str) -> impl Iterator<Item = &T> {
+        self.tabbed_on(page).chain(self.passing_on(page))
+    }
+
+    /// Where there is no room for the tabs and what is there for one act:
+    /// whether the tabs show, asked for last.
+    pub fn tabs_last(&self) -> bool {
+        self.tabs_last
     }
 
     /// Content `name`, showing or not.
     pub fn get(&self, name: &str) -> Option<&T> {
-        self.parts.iter().find_map(|p| p.content(name))
+        let passing = self.passing.iter().find(|c| c.name() == name);
+        passing.or_else(|| self.parts.iter().find_map(|p| p.content(name)))
     }
 
     /// Content `name`, to change in place.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut T> {
-        self.parts
-            .iter_mut()
-            .flat_map(|p| p.contents.iter_mut())
+        let tabbed = self.parts.iter_mut().flat_map(|p| p.contents.iter_mut());
+        tabbed
+            .chain(self.passing.iter_mut())
             .find(|c| c.name() == name)
     }
 
-    /// Shows `content` in a tab, its own where it has one, and the panel
-    /// with it. One that comes `alone` (Send, what a page shows of its own)
-    /// leaves a hidden panel hidden but for itself; any other opens it.
+    /// Shows `content`: under the tabs when it is there for one act, else in
+    /// a tab, its own where it has one, and the panel with it. A tab that
+    /// comes `alone` (what a page shows of its own) leaves a hidden panel
+    /// hidden but for itself.
     pub fn show(&mut self, content: T, alone: bool) {
         let name = content.name().to_owned();
+        self.tabs_last = !content.is_passing();
+        if content.is_passing() {
+            self.passing.retain(|c| c.name() != name);
+            self.passing.push(content);
+            return;
+        }
         let was_hidden = !self.open || !self.alone.is_empty();
         if !alone {
             self.alone.clear();
@@ -565,11 +636,18 @@ impl<T: Named> Parts<T> {
         self.open = true;
     }
 
-    /// Shows the tab of `name`, if it is open.
+    /// Brings content `name` forward, if it is open: its tab, or over what
+    /// else is there for one act.
     pub fn select(&mut self, name: &str) {
+        if let Some(at) = self.passing.iter().position(|c| c.name() == name) {
+            let content = self.passing.remove(at);
+            self.passing.push(content);
+            self.tabs_last = false;
+        }
         for part in &mut self.parts {
             if part.content(name).is_some() {
                 part.tabs.show(name.to_owned(), true, None);
+                self.tabs_last = true;
                 if !self.alone.iter().any(|n| n == name) {
                     self.alone.clear();
                 }
@@ -577,16 +655,18 @@ impl<T: Named> Parts<T> {
         }
     }
 
-    /// Shows or hides the panel; an empty one stays hidden.
+    /// Shows or hides the tabs; without any they stay hidden. What is there
+    /// for one act stays: the shell closes it first.
     pub fn set_open(&mut self, open: bool) {
         self.open = open && !self.parts.is_empty();
         self.alone.clear();
     }
 
-    /// Closes the tab of `name`: the one shown before it shows. The panel
-    /// hides when none is left, or when the last it was opened for alone
-    /// closes.
+    /// Closes content `name`: of tabs, the one shown before it shows. The
+    /// tabs hide when none is left, or when the last they were opened for
+    /// alone closes.
     pub fn remove(&mut self, name: &str) {
+        self.passing.retain(|c| c.name() != name);
         for part in &mut self.parts {
             part.close(name);
         }
@@ -598,15 +678,14 @@ impl<T: Named> Parts<T> {
         }
     }
 
-    /// Content `name` shows beside page `page`, the panel open.
+    /// Content `name` shows beside page `page`.
     pub fn shows(&self, name: &str, page: &str) -> bool {
-        self.open && self.shown_on(page).any(|c| c.name() == name)
+        self.shown_on(page).any(|c| c.name() == name)
     }
 
-    /// Whether content of page `lender` shows beside page `page`, the panel
-    /// open.
+    /// Whether content of page `lender` shows beside page `page`.
     pub fn lends(&self, lender: &str, page: &str) -> bool {
-        self.open && self.shown_on(page).any(|c| c.page() == lender)
+        self.shown_on(page).any(|c| c.page() == lender)
     }
 }
 
@@ -614,26 +693,35 @@ impl<T: Named> Parts<T> {
 mod tests {
     use super::*;
 
-    struct Content(&'static str, &'static str);
+    /// Content by its name; its page, when it stands on that one alone;
+    /// whether it is there for one act.
+    struct Content(&'static str, Option<&'static str>, bool);
     impl Named for Content {
         fn name(&self) -> &str {
             self.0
         }
         fn page(&self) -> &str {
-            self.1
+            self.0.split('/').next().unwrap_or_default()
+        }
+        fn stands_on(&self, shown: &str) -> bool {
+            self.1.is_none_or(|page| page == shown)
+        }
+        fn is_passing(&self) -> bool {
+            self.2
         }
     }
-    const FILES: Content = Content("files/files", "files");
-    const ISSUES: Content = Content("issue/list", "issue");
-    const SEND: Content = Content("sessions/send", "sessions");
+    const FILES: Content = Content("files/files", None, false);
+    const ISSUES: Content = Content("issue/list", None, false);
+    const TEXT: Content = Content("relays/text", Some("relays"), false);
+    const CARD: Content = Content("relays/card", Some("relays"), true);
+    const SEND: Content = Content("sessions/send", None, true);
 
     fn tabs(parts: &Parts<Content>) -> Vec<&str> {
-        parts
-            .parts
-            .iter()
-            .flat_map(|p| p.tabs_on(""))
-            .map(|c| c.0)
-            .collect()
+        let tabs = parts.parts.iter().flat_map(|p| p.tabs_on(""));
+        tabs.map(|c| c.0).collect()
+    }
+    fn shown<'a>(parts: &'a Parts<Content>, page: &'a str) -> Vec<&'a str> {
+        parts.shown_on(page).map(|c| c.0).collect()
     }
 
     #[test]
@@ -643,7 +731,7 @@ mod tests {
         assert!(!parts.open, "nothing to show");
         parts.show(FILES, false);
         parts.show(ISSUES, false);
-        assert!(parts.shows("issue/list", "") && !parts.shows("files/files", ""));
+        assert_eq!(shown(&parts, ""), ["issue/list"]);
         assert!(parts.lends("issue", "") && !parts.lends("files", ""));
         // Shown again, a content comes forward where its tab stands.
         parts.show(FILES, false);
@@ -660,64 +748,61 @@ mod tests {
         assert_eq!(tabs(&parts), ["files/files", "issue/list"]);
         parts.remove("issue/list");
         parts.remove("files/files");
-        assert!(!parts.open && parts.shown_on("").next().is_none());
+        assert!(!parts.open && shown(&parts, "").is_empty());
     }
 
     #[test]
-    fn a_hidden_panel_shows_only_what_opened_it_and_only_where_that_stands() {
-        struct On(&'static str, Option<&'static str>);
-        impl Named for On {
-            fn name(&self) -> &str {
-                self.0
-            }
-            fn page(&self) -> &str {
-                self.1.unwrap_or_default()
-            }
-            fn stands_on(&self, shown: &str) -> bool {
-                self.1.is_none_or(|page| page == shown)
-            }
-        }
-        let shown = |parts: &Parts<On>, page: &str| {
-            let first = parts.shown_on(page).next().map(|c| c.0);
-            first.filter(|_| parts.open)
-        };
+    fn a_page_showing_its_own_text_opens_a_hidden_panel_there_alone() {
         let mut parts = Parts::default();
-        parts.show(On("issues", None), false);
+        parts.show(ISSUES, false);
         parts.set_open(false);
-        // A card and a text of Relays' own, then Send beside the terminals.
-        parts.show(On("card", Some("relays")), true);
-        parts.show(On("text", Some("relays")), true);
-        assert_eq!(shown(&parts, "terminals"), None);
-        parts.show(On("send", None), true);
-        assert_eq!(shown(&parts, "terminals"), Some("send"));
-        parts.remove("send");
-        assert_eq!(shown(&parts, "terminals"), None);
-        parts.remove("text");
-        assert_eq!(shown(&parts, "relays"), Some("card"));
+        parts.show(TEXT, true);
+        assert_eq!(shown(&parts, "relays"), ["relays/text"]);
+        assert!(shown(&parts, "sessions").is_empty());
+        parts.remove("relays/text");
+        assert!(shown(&parts, "relays").is_empty());
         // The user takes up what was hidden: it is open everywhere.
-        parts.select("issues");
-        assert_eq!(shown(&parts, "terminals"), Some("issues"));
-        parts.remove("card");
-        assert_eq!(shown(&parts, "terminals"), Some("issues"));
+        parts.show(TEXT, true);
+        parts.select("issue/list");
+        parts.remove("relays/text");
+        assert_eq!(shown(&parts, "sessions"), ["issue/list"]);
     }
 
     #[test]
-    fn a_panel_opened_for_send_alone_hides_with_it_and_keeps_its_tabs() {
+    fn what_is_there_for_one_act_stands_under_the_tabs_and_leaves_them() {
         let mut parts = Parts::default();
+        parts.show(ISSUES, false);
         parts.show(FILES, false);
+        parts.show(SEND, true);
+        assert_eq!(shown(&parts, ""), ["files/files", "sessions/send"]);
+        assert_eq!(tabs(&parts), ["issue/list", "files/files"]);
+        assert!(!parts.tabs_last());
+        // Another tab above leaves it as it is.
+        parts.select("issue/list");
+        assert_eq!(shown(&parts, ""), ["issue/list", "sessions/send"]);
+        assert!(parts.tabs_last());
+        parts.remove("sessions/send");
+        assert_eq!(shown(&parts, ""), ["issue/list"]);
+        // From a hidden panel it shows alone, and the tabs stay hidden.
         parts.set_open(false);
         parts.show(SEND, true);
+        assert_eq!(shown(&parts, ""), ["sessions/send"]);
         parts.remove("sessions/send");
-        assert!(!parts.open);
-        assert_eq!(tabs(&parts), ["files/files"]);
-        // Something else shown meanwhile: the panel stays.
+        assert!(shown(&parts, "").is_empty());
+        assert_eq!(tabs(&parts), ["issue/list", "files/files"]);
+    }
+
+    #[test]
+    fn a_card_is_there_after_send_and_after_the_panel_hid_beside_another_page() {
+        let mut parts = Parts::default();
+        parts.show(CARD, true);
         parts.show(SEND, true);
-        parts.select("files/files");
+        assert_eq!(shown(&parts, "relays"), ["sessions/send"]);
         parts.remove("sessions/send");
-        assert!(parts.shows("files/files", ""));
-        // Open before Send, it stays too.
-        parts.show(SEND, true);
-        parts.remove("sessions/send");
-        assert!(parts.shows("files/files", ""));
+        assert_eq!(shown(&parts, "relays"), ["relays/card"]);
+        assert!(shown(&parts, "sessions").is_empty());
+        parts.show(ISSUES, false);
+        parts.set_open(false);
+        assert_eq!(shown(&parts, "relays"), ["relays/card"]);
     }
 }

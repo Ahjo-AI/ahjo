@@ -272,7 +272,7 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
         Some(format!("path {}", file.display()))
     );
     let panel_open =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel.open);
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open());
     // With the keyboard in the panel, its key puts it away.
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
@@ -3233,7 +3233,7 @@ fn the_panels_question_waits_for_an_answer(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-w");
     until(cx, "asked from the list", asked);
     let is_open =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel.open);
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open());
     cx.simulate_keystrokes("escape");
     until(cx, "the question put away", |cx| !asked(cx));
     assert!(is_open(cx));

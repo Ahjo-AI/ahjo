@@ -1214,12 +1214,8 @@ fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
-    let is_open = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| {
-            let hub = s.hub().read(cx);
-            hub.panel.open && hub.panel_on(s.shown_page().unwrap()).next().is_some()
-        })
-    };
+    let is_open =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open());
     let notes: Vec<_> = ["one", "two", "three"]
         .map(|name| cx.new(|cx| Note::new(name, cx)))
         .into();
@@ -1262,23 +1258,122 @@ fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(is_open(cx) && cx.debug_bounds("two").is_some());
 
-    // Close others on the tab behind it leaves that tab showing.
-    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/one");
+    // Close others leaves the tab it was asked on, and the card under it.
+    cx.update(|_, cx| {
+        host.show_panel(Panel::new("three", three.clone()), cx);
+        host.show_panel(Panel::new("one", one.clone()), cx);
+    });
+    cx.run_until_parked();
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/three");
     ahjo_testkit::app::click(cx, "menu-label-Close others");
     cx.run_until_parked();
-    assert!(is_open(cx) && cx.debug_bounds("one").is_some());
-    assert!(cx.debug_bounds("panel-tab-toy-a/two").is_none());
+    assert!(cx.debug_bounds("three").is_some() && cx.debug_bounds("two").is_some());
+    assert!(cx.debug_bounds("panel-tab-toy-a/one").is_none());
 
-    // A card with unsaved work behind another tab: hiding shows it instead.
-    three.update(cx, |n, _| n.unsaved = true);
-    let card = Panel::new("three", three.clone()).on_its_page().passing();
-    cx.update(|_, cx| host.show_panel(card, cx));
-    cx.run_until_parked();
-    ahjo_testkit::app::click(cx, "panel-tab-toy-a/one");
+    // A card with unsaved work is asked before the panel hides, and keeps it.
+    let asked = two.read_with(cx, |n, _| n.asked);
+    two.update(cx, |n, _| n.unsaved = true);
     cx.update(|_, cx| host.put_panel_away(cx));
     cx.run_until_parked();
     assert!(is_open(cx) && cx.debug_bounds("three").is_some());
-    assert_eq!(three.read_with(cx, |n, _| n.asked), 1);
+    assert_eq!(two.read_with(cx, |n, _| n.asked), asked + 1);
+    // Without it both go.
+    two.update(cx, |n, _| n.unsaved = false);
+    cx.update(|_, cx| host.put_panel_away(cx));
+    cx.run_until_parked();
+    assert!(!is_open(cx));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// What is there for one act (Send) stands under the tabs and leaves them
+/// and the page as they are. In a window too low for both, the one asked
+/// for last shows, and the other is back when it goes.
+#[gpui::test]
+fn what_is_there_for_one_act_stands_under_the_tabs(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-under");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    let high = gpui::size(px(1400.), px(900.));
+    cx.simulate_resize(high);
+    let [issue, file, send] =
+        ["issue", "file", "send"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    let show = |cx: &mut VisualTestContext, note: &Entity<Note>, passing: bool| {
+        cx.update(|window, cx| {
+            let panel = Panel::new(note.read(cx).name, note.clone());
+            host.show_panel(if passing { panel.passing() } else { panel }, cx);
+            let focus = note.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    };
+    let focused = |cx: &mut VisualTestContext, note: &Entity<Note>| {
+        cx.update(|window, cx| note.read(cx).focus.is_focused(window))
+    };
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).is_some();
+    show(cx, &file, false);
+    show(cx, &issue, false);
+    let slid_in = |cx: &mut VisualTestContext| {
+        let panel = cx.debug_bounds("panel-right");
+        panel.is_some_and(|b| b.size.width == px(size::PANEL))
+    };
+    until(cx, "the panel slid in", slid_in);
+    let page = cx.debug_bounds("toy-a-page").expect("the page").size;
+
+    show(cx, &send, true);
+    let (above, under) = (
+        cx.debug_bounds("issue").expect("the issue"),
+        cx.debug_bounds("send").expect("Send"),
+    );
+    assert!(above.bottom() <= under.top(), "one under the other");
+    assert!(!drawn(cx, "panel-tab-toy-a/send"), "it has no tab");
+    assert_eq!(cx.debug_bounds("toy-a-page").expect("the page").size, page);
+    // Another tab above leaves it as it is.
+    click(cx, "panel-tab-toy-a/file");
+    assert!(drawn(cx, "file") && drawn(cx, "send") && !drawn(cx, "issue"));
+    // Escape above closes it first, and then hides the panel.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(drawn(cx, "file") && !drawn(cx, "send"));
+    assert!(focused(cx, &file), "the keyboard stays where it was");
+
+    // With the keyboard in it, it goes alone, by Ctrl+W too.
+    show(cx, &send, true);
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(drawn(cx, "file") && !drawn(cx, "send") && focused(cx, &file));
+
+    // Too low for both: Send covers the tabs until it closes.
+    cx.simulate_resize(gpui::size(high.width, px(480.)));
+    show(cx, &send, true);
+    assert!(drawn(cx, "send") && !drawn(cx, "file"));
+    // A tab asked for is seen, and Escape then hides what is in sight.
+    show(cx, &issue, false);
+    assert!(drawn(cx, "issue") && !drawn(cx, "send"));
+    show(cx, &send, true);
+    assert!(drawn(cx, "send") && !drawn(cx, "issue"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(drawn(cx, "issue") && !drawn(cx, "send") && focused(cx, &issue));
+
+    // From a hidden panel it opens alone, and leaves it hidden.
+    cx.simulate_resize(high);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    show(cx, &send, true);
+    assert!(drawn(cx, "send") && !drawn(cx, "issue"));
+    until(cx, "the panel slid in again", slid_in);
+    click(cx, "panel-close");
+    assert!(!drawn(cx, "send"));
+    assert!(!shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open()));
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

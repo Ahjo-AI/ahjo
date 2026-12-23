@@ -8,12 +8,12 @@ use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
-use ahjo_app_kit::panel::{Act, EdgeColumn};
+use ahjo_app_kit::panel::{Act, EdgeColumn, Panel};
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{self, Theme, size, theme};
-use ahjo_app_kit::widgets::{boundary, kit};
+use ahjo_app_kit::widgets::{boundary, kit, pane};
 use ahjo_app_kit::zoom::Zoom;
-use gpui::{AnyElement, Context, MouseButton, Window, deferred, div, prelude::*, px};
+use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*, px};
 use std::rc::Rc;
 
 /// The padding of the words at the bar's right end (Keys, a link that is
@@ -462,11 +462,12 @@ impl Shell {
 
 impl Shell {
     /// The panel at the window's edge (the right unless the settings say
-    /// left), while content open in it stands beside the page shown: its
-    /// tabs, the head of the content that shows with Back where that has a
-    /// step to go back, and the content, sized by its inner edge. It opens
-    /// and hides with a slide, and the page beside takes its room or gives
-    /// it back. Escape with the keyboard in it hides it.
+    /// left), while anything in it shows beside the page shown: its tabs,
+    /// the head of the content that shows with Back where that has a step
+    /// to go back, and the content, sized by its inner edge. What is there
+    /// for one act stands under them, or alone while they are hidden; where
+    /// both do not fit, the one asked for last shows. It opens and hides
+    /// with a slide, and the page beside takes its room or gives it back.
     fn render_panel(
         &mut self,
         edge: Edge,
@@ -480,24 +481,58 @@ impl Shell {
             return None;
         }
         let off = hub.areas_off();
-        let shown = hub.panel_on(page).next().cloned().filter(|p| {
-            !self.pages.iter().any(|m| {
+        let is_on = |p: &&Panel| {
+            let mut pages = self.pages.iter();
+            !pages.any(|m| {
                 m.meta.id == p.page && m.meta.area.is_some_and(|a| off.iter().any(|o| o == a))
             })
-        });
-        let open = hub.panel.open && shown.is_some();
-        let kept = hub.panel_room(page);
+        };
+        let mut tab = hub.panel.tabbed_on(page).find(is_on).cloned();
+        let mut passing = hub.panel.passing_on(page).filter(is_on).cloned();
+        let kept = hub.panel.kept_on(page).find(is_on).cloned();
+        let tabs_last = hub.panel.tabs_last();
         let side = hub.side_room();
+        let widths = (hub.settings.panel_width, hub.settings.wide_panel_width);
+        let open = tab.is_some() || passing.is_some();
         let share = self.panel_slide.share(open, window);
-        let (shown, share, width) = (shown?, share?, kept?);
-        let wide = shown.wide;
-        let room = window.viewport_size().width / px(1.);
-        let most = size::PANEL_MAX.min(room - side - size::PANEL_PAGE_MIN);
+        if open {
+            self.panel_drew_tabs = tab.is_some();
+        } else if self.panel_drew_tabs {
+            tab = kept;
+        }
+        let share = share?;
+        let wide = tab.iter().chain(&passing).any(|p| p.wide);
+        let view = window.viewport_size();
+        let most = size::PANEL_MAX.min(view.width / px(1.) - side - size::PANEL_PAGE_MIN);
         // A window too narrow for the width kept still leaves the page its
         // least: the panel gives way, the kept width stays for a wider window.
-        let width = width.min(most);
-        let tabs = self.panel_tabs(&shown, width, t, cx);
+        let width = if wide { widths.1 } else { widths.0 }.min(most);
+        let height = view.height / px(1.) - size::TAB_BAR;
+        let low = (height * size::PASSING_SHARE).max(size::PASSING_MIN);
+        self.is_passing_covered = false;
+        if tab.is_some() && passing.is_some() && height - low < size::PART_MIN {
+            self.is_passing_covered = tabs_last;
+            if tabs_last {
+                passing = None;
+            } else {
+                tab = None;
+            }
+        }
+        // The content on top, and what stands under it.
+        let (shown, under) = match tab {
+            Some(tab) => (tab, passing),
+            None => (passing?, None),
+        };
+        let tabs = (!shown.passing).then(|| self.panel_tabs(&shown, width, t, cx));
+        let content = shown.view.clone().into_any_element();
+        let content = if shown.passing {
+            self.passing_area(&shown, content, cx)
+        } else {
+            content
+        };
+        let under = under.map(|p| (self.render_under(&p, t, window, cx), low));
         let (close, escape) = (cx.weak_entity(), cx.weak_entity());
+        let alone = shown.passing.then(|| shown.name.clone());
         let hub = self.hub.clone();
         let column = EdgeColumn {
             id: "panel",
@@ -505,16 +540,23 @@ impl Shell {
             width,
             range: (size::PANEL_MIN.min(most), most),
             first_width: if wide { size::PANEL_WIDE } else { size::PANEL },
-            tabs: Some(tabs),
+            tabs,
             head: shown.head(window, cx),
-            content: shown.view.clone().into_any_element(),
+            content,
+            under,
             focus: self.panel_focus.clone(),
             back: shown.can_go_back(cx).then(|| {
                 let back: Act = Rc::new(move |window, cx| shown.go_back(window, cx));
                 back
             }),
             close: Rc::new(move |window, cx| {
-                let _ = close.update(cx, |s, cx| s.put_panel_away(window, cx));
+                let _ = close.update(cx, |s, cx| match &alone {
+                    // What it covers or stands over comes back.
+                    Some(name) => {
+                        s.close_panel_tab(name, window, cx);
+                    }
+                    None => s.put_panel_away(window, cx),
+                });
             }),
             escape: Some(Rc::new(move |window, cx| {
                 let _ = escape.update(cx, |s, cx| s.panel_escape(window, cx));
@@ -531,6 +573,79 @@ impl Shell {
             }),
         };
         Some(column.render(t, share, window, cx))
+    }
+
+    /// What is there for one act, under the tabs: its head with its own
+    /// Close, and its content.
+    fn render_under(
+        &self,
+        panel: &Panel,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = panel.name.clone();
+        let close = kit::close(t, "panel-under-close", Some("Esc")).on_click(cx.listener(
+            move |s, _, window, cx| {
+                s.close_panel_tab(&name, window, cx);
+            },
+        ));
+        let head = pane::head(t)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(size::HEAD_GAP))
+                    .child(panel.head(window, cx)),
+            )
+            .child(close);
+        let content = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(panel.view.clone()),
+            )
+            .into_any_element();
+        self.passing_area(panel, content, cx)
+    }
+
+    /// The part of the panel that holds what is there for one act: Escape
+    /// and Ctrl+W with the keyboard in it close it alone.
+    fn passing_area(
+        &self,
+        panel: &Panel,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = panel.name.clone();
+        div()
+            .id("panel-under")
+            .debug_selector(|| "panel-under".into())
+            .track_focus(&self.passing_focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, window, cx| {
+                let key = &e.keystroke;
+                let closes = (key.key == "escape" && !key.modifiers.modified())
+                    || (key.key == "w" && key.modifiers == gpui::Modifiers::control());
+                if closes {
+                    cx.stop_propagation();
+                    s.close_panel_tab(&name, window, cx);
+                }
+            }))
+            .child(content)
+            .into_any_element()
     }
 }
 

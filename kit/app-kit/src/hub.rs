@@ -128,6 +128,8 @@ pub struct Hub {
     pub panel: crate::panel::Parts,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub panel_focus: gpui::FocusHandle,
+    /// The part of it that holds what is there for one act (Send).
+    pub passing_focus: gpui::FocusHandle,
     /// The page the window shows, as the shell last drew it.
     shown: Option<&'static str>,
     /// The views that may hold unsaved work, each with the page it is from.
@@ -206,6 +208,7 @@ impl Hub {
             side: HashMap::new(),
             panel: Default::default(),
             panel_focus: cx.focus_handle(),
+            passing_focus: cx.focus_handle(),
             shown: None,
             guards: vec![],
             build: "",
@@ -589,9 +592,9 @@ impl Hub {
             || self.panel.lends(page, self.shown.unwrap_or_default())
     }
 
-    /// The content showing in each part of the panel beside page `page`,
-    /// whether the panel is open or hidden and still sliding (`open` says
-    /// which).
+    /// Everything the panel shows beside page `page`: the content of the
+    /// tab showing, and under it what is there for one act. Nothing while
+    /// it is hidden.
     pub fn panel_on<'a>(&'a self, page: &'a str) -> impl Iterator<Item = &'a crate::panel::Panel> {
         self.panel.shown_on(page)
     }
@@ -608,33 +611,35 @@ impl Hub {
     /// Shows `panel` in a tab, and the panel with it.
     pub fn show_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
         // What a page shows of its own opens nothing beside other pages.
-        let alone = panel.passing || panel.on == SideOn::OwnPage;
+        let alone = panel.on == SideOn::OwnPage;
         self.change_panel(cx, |h| h.panel.show(panel, alone));
     }
 
-    /// Shows the tab of content `name`, if it is open.
+    /// Whether the panel shows anything beside the page shown.
+    pub fn panel_is_open(&self) -> bool {
+        let page = self.shown.unwrap_or_default();
+        self.panel_on(page).next().is_some()
+    }
+
+    /// Brings content `name` forward, if it is open.
     pub fn select_panel(&mut self, name: &str, cx: &mut Context<Self>) {
         self.change_panel(cx, |h| h.panel.select(name));
     }
 
-    /// Closes the tab of content `name`: the one shown before it shows, or
+    /// Closes content `name`: of tabs, the one shown before it shows, or
     /// the panel hides when none is left.
     pub fn remove_panel(&mut self, name: &str, cx: &mut Context<Self>) {
         self.change_panel(cx, |h| h.panel.remove(name));
     }
 
-    /// Shows or hides the panel, which keeps its tabs.
+    /// Shows or hides the panel's tabs, all kept. What is there for one act
+    /// stays: the shell closes it first.
     pub fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.panel.open != open {
-            self.change_panel(cx, |h| h.panel.set_open(open));
-        }
+        self.change_panel(cx, |h| h.panel.set_open(open));
     }
 
-    /// The pages whose content shows in the open panel.
+    /// The pages whose content shows in the panel.
     fn panel_pages(&self) -> Vec<&'static str> {
-        if !self.panel.open {
-            return Vec::new();
-        }
         self.panel_on(self.shown.unwrap_or_default())
             .map(|p| p.page)
             .collect()
@@ -668,7 +673,7 @@ impl Hub {
 
     /// The panel's width beside page `page`: the wide one as dragged while
     /// content that shows stands in columns, else the one as dragged;
-    /// `None` while nothing open in it stands there.
+    /// `None` while it shows nothing there.
     pub fn panel_room(&self, page: &str) -> Option<f32> {
         let mut shown = self.panel_on(page).peekable();
         shown.peek()?;

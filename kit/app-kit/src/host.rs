@@ -683,14 +683,16 @@ impl Host {
             .unwrap_or(false)
     }
 
-    /// This page's content `name` shows in the open panel with the keyboard
-    /// in it: its key then hides the panel, and brings the content forward
-    /// otherwise.
+    /// The tab of this page's content `name` shows in the panel with the
+    /// keyboard in it: its key then hides the panel, and brings the content
+    /// forward otherwise. A keyboard in what stands under the tabs (Send)
+    /// is not in the tab.
     pub fn panel_has_keys(&self, name: &str, window: &gpui::Window, cx: &App) -> bool {
-        self.panel_shows(name, cx)
-            && self
-                .read(cx, |h| h.panel_focus.clone())
-                .is_some_and(|f| f.contains_focused(window, cx))
+        let has_keys = |h: &crate::hub::Hub| {
+            h.panel_focus.contains_focused(window, cx)
+                && !h.passing_focus.contains_focused(window, cx)
+        };
+        self.panel_shows(name, cx) && self.read(cx, has_keys).unwrap_or(false)
     }
 
     /// The panel's width.
@@ -725,8 +727,7 @@ impl Host {
                         .panel_on(h.shown().unwrap_or_default())
                         .map(|p| p.name.clone())
                         .collect(),
-                    panel_is_open: h.panel.open
-                        && h.panel_on(h.shown().unwrap_or_default()).next().is_some(),
+                    panel_is_open: h.panel_is_open(),
                     side_is_open: h.settings.side_open,
                     ..WindowState::default()
                 }
@@ -768,8 +769,7 @@ impl Host {
         let page = self.page;
         self.read(cx, |h| {
             let side = h.side_room();
-            let panel = h.panel_room(page).filter(|_| h.panel.open);
-            side + panel.unwrap_or(0.)
+            side + h.panel_room(page).unwrap_or(0.)
         })
         .unwrap_or(crate::theme::size::SIDE)
     }
