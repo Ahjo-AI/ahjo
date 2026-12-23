@@ -143,9 +143,12 @@ fn facts<'a>(v: &'a Value, about: &str) -> Vec<&'a Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_trusted_project_gives_a_file_a_folder_from_its_root_and_its_skills_go_first() {
     let w = world(&[("proj", "trusted")]);
+    let own = w.home.join(".freehand");
+    // A copy beside it goes first: folders are sorted by name.
+    let copy = own.join("skills/tidy.bak/SKILL.md");
+    put(&copy, "---\nname: tidy\ndescription: a\x0cb: c\n---\n");
     let v = shape(&w, &w.dir, "Freehand").await;
     assert_eq!(v["root"], p(&w.project));
-    let own = w.home.join(".freehand");
     assert_eq!(
         stand(&v, "instructions"),
         want(&[
@@ -164,12 +167,14 @@ async fn a_trusted_project_gives_a_file_a_folder_from_its_root_and_its_skills_go
             (w.dir.join(".freehand/skills/both/SKILL.md"), "start"),
             (w.dir.join(".agents/skills/both/SKILL.md"), "off"),
             (w.project.join(".agents/skills/both/SKILL.md"), "off"),
-            (own.join("skills/tidy/SKILL.md"), "start"),
+            (copy, "start"),
+            (own.join("skills/tidy/SKILL.md"), "off"),
             (own.join("skills/quiet/SKILL.md"), "off"),
             (own.join("skills/both/SKILL.md"), "off"),
         ])
     );
     assert_eq!(v["skills"][0]["description"], "Two lines.");
+    assert_eq!(v["skills"][3]["description"], "a");
     assert_eq!(facts(&v, "trust").len(), 1);
     assert_eq!(facts(&v, "trust")[0]["value"], "trusted");
 }
@@ -288,6 +293,12 @@ async fn hooks_settings_and_servers_come_from_the_users_file_alone() {
         .collect();
     assert_eq!(servers, [("beds-mcp, and 1 more word", true), ("", false)]);
     assert_eq!(facts(&v, "model")[0]["value"], "one");
+    assert_eq!(facts(&v, "effort")[0]["value"], "low");
+    // What a reader says itself is never taken for a secret.
+    for fact in v["facts"].as_array().unwrap() {
+        let why = fact["why"].as_str().unwrap_or_default();
+        assert!(!why.contains("not shown)"), "{fact:#}");
+    }
     // Everything shown says how it is known.
     for list in ["instructions", "skills", "hooks", "settings", "servers"] {
         for item in v[list].as_array().unwrap() {
@@ -312,4 +323,33 @@ async fn hooks_settings_and_servers_come_from_the_users_file_alone() {
         !v["facts"].to_string().contains(&p(&file)),
         "a chat is told only of files that are there: {v:#}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_home_folder_lists_a_skill_once_and_a_bare_repository_has_no_root() {
+    let w = world(&[]);
+    let v = shape(&w, &w.home, "freehand").await;
+    let own = w.home.join(".freehand/skills");
+    assert_eq!(
+        stand(&v, "skills"),
+        want(&[
+            (own.join("tidy/SKILL.md"), "start"),
+            (own.join("quiet/SKILL.md"), "off"),
+            (own.join("both/SKILL.md"), "start"),
+        ])
+    );
+    // The folder around a bare repository, where its worktrees are.
+    let (around, bare) = (w.above.join("around"), w.above.join("around/.bare"));
+    put(&bare.join("HEAD"), "ref: refs/heads/main\n");
+    put(&bare.join("config"), "[core]\n\tbare = true\n");
+    put(&around.join(".git"), "gitdir: ./.bare\n");
+    let v = shape(&w, &around, "freehand").await;
+    assert_eq!(v["root"], Value::Null);
+    let tree = bare.join("worktrees/main");
+    put(&tree.join("HEAD"), "ref: refs/heads/main\n");
+    put(&tree.join("commondir"), "../..\n");
+    let main = around.join("main");
+    put(&main.join(".git"), &format!("gitdir: {}\n", p(&tree)));
+    let v = shape(&w, &main, "freehand").await;
+    assert_eq!(v["root"], p(&main));
 }

@@ -185,6 +185,14 @@ async fn the_first_skill_of_a_name_is_used_and_one_of_a_plugin_that_is_off_is_no
     skill(&theirs, "quiet", "");
     skill(&w.project.join(".agents/skills"), "both", "");
     skill(&w.dir.join("_agents/skills"), "both", "");
+    // A copy beside it goes first: `-` comes before `/`.
+    let copy = theirs.join("spare-old/SKILL.md");
+    put(&copy, "---\nname: spare\ndescription: a # b\n---\n");
+    let odd = "---\nname: spare\ndescription: x\ndisable-model-invocation: maybe\n---\n";
+    put(&own.join("odd/SKILL.md"), odd);
+    let spare = "---\nname: spare\ndescription: x\n---\n";
+    put(&theirs.join("spare/SKILL.md"), spare);
+    skill(&theirs, "wait", "disable-model-invocation: 'Yes' # c\n");
     put(
         &w.dir.join(".agents/skills/tidy/SKILL.md"),
         "No front matter.\n",
@@ -208,14 +216,41 @@ async fn the_first_skill_of_a_name_is_used_and_one_of_a_plugin_that_is_off_is_no
             of(config.join("skills/both"), "off"),
             of(config.join("skills/tidy"), "start"),
             of(theirs.join("quiet"), "off"),
+            of(theirs.join("spare-old"), "start"),
+            of(theirs.join("spare"), "off"),
+            of(theirs.join("wait"), "off"),
+            of(own.join("odd"), "off"),
             of(w.dir.join(".agents/skills/tidy"), "off"),
             of(off.clone(), "off"),
             of(config.join("plugins/on/skills/both"), "start"),
         ])
     );
     assert_eq!(v["skills"][1]["description"], "Use it: often");
+    assert_eq!(v["skills"][6]["description"], "a");
     let said = why(&v, "skills", &off.join("SKILL.md"));
     assert!(said.contains(&p(&switch)), "{said}");
+
+    // One switch that makes no sense and none counts; a manifest that makes
+    // none, and the plugin is out.
+    put(
+        &switch,
+        "{\"plugins\": {\"off\": {\"enabled\": false}, \"on\": 1}}",
+    );
+    let manifest = config.join("plugins/on/plugin.json");
+    put(&manifest, "{\"name\": \"x\", \"version\": 1}");
+    let v = shape(&w, &w.dir).await;
+    assert!(stand(&v, "skills").contains(&(p(&off.join("SKILL.md")), "start".into())));
+    let on = config.join("plugins/on/skills/both/SKILL.md");
+    let said = why(&v, "skills", &on);
+    assert!(said.contains(&p(&manifest)), "{said}");
+    assert!(v["notes"].to_string().contains(&p(&switch)), "{v:#}");
+
+    // In the home folder the user's own are the project's, and listed once.
+    let v = shape(&w, &w.home).await;
+    let skills = stand(&v, "skills");
+    let mine = p(&copy);
+    let times = skills.iter().filter(|(path, _)| *path == mine).count();
+    assert_eq!(times, 1, "{v:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -223,11 +258,14 @@ async fn a_hook_switched_off_by_name_is_off_everywhere_and_a_bad_file_counts_for
     let w = world();
     let shared = w.gemini.join("config/hooks.json");
     let say = |word: &str| json!([{"type": "command", "command": word}]);
-    let tool = json!([{"matcher": "run_command", "hooks": say("guard")}]);
+    let tool = json!([
+        {"matcher": "run_command", "hooks": say("guard")},
+        {"matcher": "*_command", "hooks": say("glob")}
+    ]);
     put(
         &shared,
         &json!({
-            "one": {"SessionStart": say("one"), "PreToolUse": tool, "Never": say("never")},
+            "one": {"sessionstart": say("one"), "PreToolUse": tool, "Never": say("never")},
             "two": {"Stop": say("two")}
         })
         .to_string(),
@@ -255,6 +293,11 @@ async fn a_hook_switched_off_by_name_is_off_everywhere_and_a_bad_file_counts_for
             ("", false, spoiled),
             ("flat", false, "it runs only inside a group with a matcher"),
             ("four", false, spoiled),
+            (
+                "glob",
+                false,
+                "agy cannot read its matcher, so it never runs"
+            ),
             ("guard", true, ""),
             ("never", false, "Antigravity has no such event"),
             ("one", true, ""),
@@ -305,6 +348,27 @@ async fn a_server_is_told_of_by_the_users_file_else_by_the_projects_last() {
     }
     assert_eq!(on, [("a", &*p(&shared)), ("d", &*p(&root))]);
     assert!(!v.to_string().contains("wren"), "{v:#}");
+
+    // One with a value of the wrong type is dropped and takes no name.
+    put(
+        &shared,
+        r#"{"mcpServers": {"d": {"command": "x", "env": {"PORT": 80}}}}"#,
+    );
+    let v = shape(&w, &w.dir).await;
+    let of_d = |v: &Value| -> Vec<(bool, String)> {
+        let all = v["servers"].as_array().unwrap().iter();
+        all.filter(|s| s["name"] == "d")
+            .map(|s| (s["on"] == true, s["file"].as_str().unwrap().to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        of_d(&v),
+        [(false, p(&shared)), (true, p(&root)), (false, p(&here))]
+    );
+    // The empty file that agy leaves is no fault.
+    put(&shared, "");
+    let v = shape(&w, &w.dir).await;
+    assert_eq!(v["notes"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -321,7 +385,16 @@ async fn settings_and_trust_say_what_they_rest_on_and_what_is_not_read_is_said()
     put(&file, &said.to_string());
     put(&own.join("hooks.json"), "{}");
     put(&w.gemini.join("config/hooks.json"), "{\"a\": wren");
+    let switches = w.gemini.join("config/config.json");
+    std::fs::write(&switches, b"{\"x\": \"\xe4\"}").unwrap();
     let v = shape(&w, &w.dir).await;
+    // What a reader says itself is never taken for a secret.
+    let hidden = |f: &Value| {
+        f["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("not shown)"))
+    };
+    assert!(!v["facts"].as_array().unwrap().iter().any(hidden), "{v:#}");
     let model = fact(&v, "model", "headless");
     assert_eq!(model["value"], "Gemini 4 Argon (High)");
     assert_eq!(model["from"], p(&file));
@@ -334,6 +407,7 @@ async fn settings_and_trust_say_what_they_rest_on_and_what_is_not_read_is_said()
     for (path, what) in [
         (own.join("hooks.json"), "is not read"),
         (w.gemini.join("config/hooks.json"), "JSON"),
+        (switches, "text"),
     ] {
         let mut notes = v["notes"].as_array().unwrap().iter();
         let of = |note: &Value| {
@@ -355,4 +429,25 @@ async fn settings_and_trust_say_what_they_rest_on_and_what_is_not_read_is_said()
     assert_eq!(fact(&v, "model", "headless")["basis"], "unknown");
     assert_eq!(fact(&v, "trust", "interactive")["value"], "not decided");
     assert!(!v["facts"].to_string().contains(&p(&file)), "{v:#}");
+}
+
+/// A `.agents` that leads out of the repository brings its two rules alone.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_folder_that_leads_out_brings_only_its_instructions() {
+    let w = world();
+    let away = w.project.parent().unwrap().join("away");
+    put(&away.join("AGENTS.md"), "Shared.\n");
+    put(
+        &away.join("rules/r.md"),
+        "---\ntrigger: always_on\n---\nA rule.\n",
+    );
+    skill(&away.join("skills"), "far", "");
+    let link = w.dir.join(".agents");
+    std::os::unix::fs::symlink(&away, &link).unwrap();
+    let v = shape(&w, &w.dir).await;
+    let rules = stand(&v, "instructions");
+    assert!(rules.contains(&(p(&link.join("AGENTS.md")), "start".into())));
+    assert!(!v.to_string().contains("r.md") && !v.to_string().contains("far"));
+    assert!(v["notes"].to_string().contains(&p(&link)), "{v:#}");
 }

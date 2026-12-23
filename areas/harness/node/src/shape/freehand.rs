@@ -31,7 +31,7 @@ use ahjo_harness_contract::shape::{
     events,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The characters of an instruction file that go into the first message
@@ -150,7 +150,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         _ => Trust::Open,
     };
     shape.instructions = instructions(&home, &dir, &project, trust, &config, &mut shape.notes);
-    shape.skills = skills(&home, &dir, &project, trust, &config);
+    shape.skills = skills(&home, &dir, &project, trust, &config, &mut shape.notes);
     shape.hooks = hooks(&config);
     shape.settings = settings(&config);
     shape.servers = servers(&config);
@@ -160,15 +160,25 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
 
 /// The root of the Git repository `dir` is in, as `git rev-parse
 /// --show-toplevel` finds it: a `.git` folder that is no repository is
-/// passed by, a `.git` file that leads to none ends the search. Not told
-/// here: Git also refuses a repository of another user.
+/// passed by, a `.git` file that leads to none or to one without a work tree
+/// ends the search. Not told here: Git also refuses a repository of another
+/// user.
 fn repository(dir: &Path) -> Option<PathBuf> {
     for d in dir.ancestors() {
         let git = d.join(".git");
         if git.is_file() {
             let text = std::fs::read_to_string(&git).ok()?;
             let to = d.join(text.trim().strip_prefix("gitdir:")?.trim());
-            return to.join("HEAD").is_file().then(|| d.to_owned());
+            // The folder around a bare repository; a worktree of one has a
+            // `commondir` instead of a `config`.
+            let config = std::fs::read_to_string(to.join("config")).unwrap_or_default();
+            let bare = config.lines().any(|line| {
+                let set = line
+                    .split_once('=')
+                    .map(|(key, on)| (key.trim(), on.trim()));
+                set == Some(("bare", "true"))
+            });
+            return (to.join("HEAD").is_file() && !bare).then(|| d.to_owned());
         }
         if git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir() {
             return Some(d.to_owned());
@@ -259,7 +269,9 @@ fn instructions(
 /// the value before it.
 fn front_matter(text: &str) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    let mut lines = text.lines();
+    // What ends a line for Python.
+    let ends = |c| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let mut lines = text.split(ends);
     if lines.next().map(str::trim) != Some("---") {
         return out;
     }
@@ -290,7 +302,7 @@ fn front_matter(text: &str) -> BTreeMap<String, String> {
 
 /// The skills right under `folder`, by path. One without a name or a
 /// description counts too, by its folder's name.
-fn skills_in(folder: &Path, origin: Origin) -> Vec<SeenSkill> {
+fn skills_in(folder: &Path, origin: Origin, notes: &mut Vec<String>) -> Vec<SeenSkill> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return vec![];
     };
@@ -298,7 +310,11 @@ fn skills_in(folder: &Path, origin: Origin) -> Vec<SeenSkill> {
         .flatten()
         .filter_map(|entry| {
             let file = entry.path().join("SKILL.md");
-            let bytes = std::fs::read(&file).ok()?;
+            let bytes = file.is_file().then(|| std::fs::read(&file))?;
+            let Ok(bytes) = bytes else {
+                notes.push(super::unread(&file, "text"));
+                return None;
+            };
             let text: String = String::from_utf8_lossy(&bytes)
                 .chars()
                 .take(FRONT)
@@ -326,7 +342,8 @@ fn skills_in(folder: &Path, origin: Origin) -> Vec<SeenSkill> {
             })
         })
         .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
+    // Folder by folder, as Python sorts paths: `web` before `web.bak`.
+    out.sort_by(|a, b| Path::new(&a.path).cmp(Path::new(&b.path)));
     out
 }
 
@@ -337,6 +354,7 @@ fn skills(
     project: &Path,
     trust: Trust,
     config: &Config,
+    notes: &mut Vec<String>,
 ) -> Vec<SeenSkill> {
     let mut theirs = vec![];
     let mut bases = vec![project];
@@ -345,17 +363,21 @@ fn skills(
     }
     for base in bases {
         for folder in [".agents/skills", ".freehand/skills"] {
-            theirs.extend(skills_in(&base.join(folder), Origin::Project));
+            theirs.extend(skills_in(&base.join(folder), Origin::Project, notes));
         }
     }
-    let mut out = skills_in(&home.join("skills"), Origin::User);
+    let mut out = skills_in(&home.join("skills"), Origin::User, notes);
     if trust == Trust::Yes {
         out.append(&mut theirs);
     }
     out.reverse();
+    // In the home folder the user's own are the project's as well.
+    let mut seen = BTreeSet::new();
+    out.retain(|skill| seen.insert(skill.path.clone()));
     shadow(&mut out);
     // Left out, they take no name from the user's own.
     theirs.reverse();
+    theirs.retain(|skill| seen.insert(skill.path.clone()));
     for skill in &mut theirs {
         (skill.load, skill.modes, skill.why) = standing(trust, config);
     }
@@ -498,7 +520,15 @@ fn settings(config: &Config) -> Vec<Setting> {
 }
 
 fn servers(config: &Config) -> Vec<Server> {
-    let said = |v: &Value| v.as_str().is_some_and(|text| !text.is_empty());
+    // Anything but nothing counts, a list too, whether or not it starts.
+    let said = |v: &Value| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(list) => !list.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.),
+        Value::Bool(true) => true,
+    };
     let map = config.value["mcp_servers"].as_object();
     map.into_iter()
         .flatten()
@@ -541,6 +571,16 @@ fn facts(config: &Config, project: &Path, trust: Trust, moved: Option<&String>) 
         &from,
         why.unwrap_or_default(),
     ));
+    let of_model = &config.value["model_options"][model.unwrap_or_default()]["reasoning_effort"];
+    if let Some(effort) = of_model.as_str().or(config.text("reasoning_effort")) {
+        out.push(fact(
+            "effort",
+            Some(effort),
+            Basis::Inferred,
+            &from,
+            "Freehand takes the nearest level that the model offers",
+        ));
+    }
     let whole = "for exactly this folder; one above it does not count";
     let main = main_root(project);
     out.push(match trust {
@@ -604,8 +644,8 @@ fn facts(config: &Config, project: &Path, trust: Trust, moved: Option<&String>) 
         None,
         Basis::Unknown,
         "freehand-ai 0.1.5, cli.py",
-        "--model, --effort, --provider, --api-base and --api-key-env go before the file, and a \
-         session that is continued keeps what it started with",
+        "what the command line says (the model, its effort, the provider and its address) goes \
+         before the file, and a session that is continued keeps what it started with",
     ));
     out.push(fact(
         "mode",

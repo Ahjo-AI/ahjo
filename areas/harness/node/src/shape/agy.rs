@@ -29,9 +29,12 @@
 //! Hooks have names, and one that is switched off by name anywhere is off
 //! everywhere. One entry that makes no sense takes its whole file with it.
 //!
-//! A server is started as the first file defines it, the user's before the
-//! project's from the root down. Whether the model is told of it says the
-//! user's file when it names it, else the project's last that does.
+//! A server is started as the first file defines it: the user's, a plugin's,
+//! then the project's from the root down. Whether the model is told of it
+//! says the user's file when it names it, else the plugin's, else the
+//! project's last that does. One with a field `agy` cannot read is dropped alone.
+//!
+//! In both files a key counts in any letter case, and the last of two.
 //!
 //! `antigravity-cli/hooks.json` and `antigravity-cli/mcp_config.json` are not
 //! read: where `config/.migrated` is not there yet, the next start of `agy`
@@ -42,9 +45,9 @@
 //! Workflows and other slash commands are messages someone sends, and what
 //! ships with `agy` is no one's setting: neither is shown.
 
-use super::{
-    Roots, ancestors, front_matter, instruction, json_file, shadow, shown, source, target, unread,
-};
+mod text;
+
+use super::{Roots, ancestors, instruction, shadow, shown, source, target, unread};
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
     events,
@@ -52,6 +55,7 @@ use ahjo_harness_contract::shape::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use text::{ASKED, commented, front, json, marked, strict};
 
 const SOURCE: &str = "agy 1.6.2";
 /// The names of a project's folder for `agy`, in the order they are read.
@@ -72,6 +76,24 @@ const BUDGET: usize = 60_000;
 const TIMEOUT: u64 = 30;
 /// The events whose hooks are in groups with a matcher.
 const MATCHED: &[&str] = &["PreToolUse", "PostToolUse"];
+
+/// What `agy` knows of a server.
+const SERVER: &[&str] = &[
+    "command",
+    "args",
+    "env",
+    "cwd",
+    "serverUrl",
+    "url",
+    "headers",
+    "authProviderType",
+    "oauth",
+    "disabled",
+    "enabledTools",
+    "disabledTools",
+    "tools",
+    "timeoutSeconds",
+];
 
 /// The settings that reach a session, those of the screen left out.
 const SETTINGS: &[&str] = &[
@@ -220,127 +242,6 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// What the front matter of a skill or, with these `globs`, of a rule says;
-/// none when there is none or `agy` cannot read it.
-fn front(text: &str, globs: &[&str]) -> Option<BTreeMap<String, String>> {
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    let mut lines = text.lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
-    }
-    let lines: Vec<&str> = lines.collect();
-    let end = lines.iter().position(|line| line.trim_end() == "---")?;
-    readable(&lines[..end], globs).then(|| front_matter(text))
-}
-
-/// Whether `agy` can read these lines of front matter: they are YAML, or are
-/// not only for a colon in the one line of a description or for what a glob
-/// opens with. Tables and lists are looked into only where they may not be.
-fn readable(lines: &[&str], globs: &[&str]) -> bool {
-    let deeper = |line: &str| line.trim().is_empty() || line.starts_with([' ', '\t']);
-    let mut keys = BTreeSet::new();
-    let mut at = 0;
-    while let Some(line) = lines.get(at) {
-        at += 1;
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let parts = line.split_once(": ").or_else(|| line.split_once(":\t"));
-        let last = || line.trim_end().strip_suffix(':').map(|key| (key, ""));
-        let Some((key, value)) = parts.or_else(last) else {
-            return false;
-        };
-        let value = value.trim();
-        let mut below = vec![];
-        while let Some(line) = lines
-            .get(at)
-            .filter(|line| deeper(line) || value.is_empty() && line.starts_with("- "))
-        {
-            below.push(line.trim());
-            at += 1;
-        }
-        below.retain(|line| !line.is_empty());
-        if deeper(key) || !keys.insert(key) {
-            return false;
-        }
-        let glob = globs.contains(&key);
-        let good = if glob && !value.starts_with(['[', '{', '"', '\'']) && !value.is_empty() {
-            below.is_empty() && !paired(value)
-        } else {
-            sensible(key, value, &below, glob)
-        };
-        if !good {
-            return false;
-        }
-    }
-    true
-}
-
-/// Whether plain text would be a key and its value to YAML.
-fn paired(text: &str) -> bool {
-    text.contains(": ") || text.ends_with(':')
-}
-
-/// Whether `value` and the lines `below` it can be the value of `key`, which
-/// is `text` when it may be no list and no table.
-fn sensible(key: &str, value: &str, below: &[&str], text: bool) -> bool {
-    let text = text || ["name", "description"].contains(&key);
-    let over = |rest: &str| rest.trim().is_empty() || rest.trim_start().starts_with('#');
-    let whole = format!("{value} {}", below.join(" "));
-    let mut rest = value.chars();
-    match rest.next() {
-        None => !text || !below.iter().any(|x| x.starts_with("- ") || paired(x)),
-        Some(quote @ ('"' | '\'')) => closed(&whole, quote).is_some_and(over),
-        Some('[' | '{') => !text && closed(&whole, ']').is_some_and(over),
-        Some('|' | '>') => {
-            rest.take_while(|c| *c != ' ')
-                .all(|c| c.is_ascii_digit() || "+-".contains(c))
-                && value.split_once(' ').is_none_or(|(_, rest)| over(rest))
-        }
-        Some('@' | '`' | '%' | '*' | ',' | ']' | '}') => false,
-        Some('-' | '?') if matches!(rest.next(), None | Some(' ')) => false,
-        Some(_) => {
-            let said = value.split(" #").next().unwrap_or_default().trim_end();
-            !below.iter().any(|x| paired(x))
-                && (!paired(said) || key == "description" && below.is_empty())
-        }
-    }
-}
-
-/// What follows the text or list that opens `text`, none when it does not
-/// end. `end` is its quote, or `]` for a list or table.
-fn closed(text: &str, end: char) -> Option<&str> {
-    let mut depth = 0;
-    let mut quote = None;
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let rest = &text[at + c.len_utf8()..];
-        match quote {
-            Some('"') if c == '\\' => drop(chars.next()),
-            Some('\'') if c == '\'' && rest.starts_with('\'') => drop(chars.next()),
-            Some(open) if c == open => {
-                if end == open {
-                    return Some(rest);
-                }
-                quote = None;
-            }
-            Some(_) => {}
-            None if c == end && end != ']' || end == ']' && ['"', '\''].contains(&c) => {
-                quote = Some(c);
-            }
-            None if ['[', '{'].contains(&c) => depth += 1,
-            None if [']', '}'].contains(&c) => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(rest);
-                }
-            }
-            None => {}
-        }
-    }
-    None
-}
-
 /// A rule's text without the front matter that opens it.
 fn body(text: &str) -> &str {
     let Some(rest) = text
@@ -366,13 +267,17 @@ fn inlined(text: &str, base: &Path, bound: Option<&Path>, home: &Path) -> (Strin
     let (mut out, mut files) = (String::new(), vec![]);
     let mut rest = text;
     while let Some(at) = rest.find("@[") {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let written = rest.split_once("](").and_then(|(label, after)| {
-            let (to, after) = after.split_once(')')?;
-            (!label.contains([']', '\n']) && !to.contains('\n')).then_some((to, after))
+        // Up to the bracket that ends its label it stands or falls as one.
+        let Some(end) = rest[at..].find([']', '\n']).map(|end| at + end) else {
+            break;
+        };
+        // No path is longer than this.
+        let address = rest[end..].strip_prefix("](").and_then(|after| {
+            let mut near = after.char_indices().take(4096);
+            let (to, c) = near.find(|(_, c)| [')', '\n'].contains(c))?;
+            (c == ')').then(|| (&after[..to], &after[to + 1..]))
         });
-        let file = written.and_then(|(to, after)| {
+        let file = address.and_then(|(to, after)| {
             let to = match to.strip_prefix("~/") {
                 Some(rest) => home.join(rest),
                 None => base.join(to),
@@ -383,13 +288,14 @@ fn inlined(text: &str, base: &Path, bound: Option<&Path>, home: &Path) -> (Strin
         });
         match file {
             Some((file, text, after)) => {
+                out.push_str(&rest[..at]);
                 out.push_str(body(&text).trim_end());
                 files.push(file);
                 rest = after;
             }
             None => {
-                out.push_str("@[");
-                rest = &rest[2..];
+                out.push_str(&rest[..=end]);
+                rest = &rest[end + 1..];
             }
         }
     }
@@ -427,35 +333,59 @@ enum Kind {
 impl Reader<'_> {
     fn plugins(&mut self) {
         let file = self.shared.path.join("config.json");
-        let said = json_file(&file, &mut self.shape.notes).unwrap_or_default();
+        let said = switches(&file, &mut self.shape.notes);
         self.shape.files.push(source(&file, Origin::User, false));
         let bases = std::iter::once(&self.shared).chain(&self.project);
         let mut found = vec![];
         for base in bases {
             for path in entries(&base.path.join("plugins")) {
-                let mut manifests = MANIFESTS.iter().map(|at| path.join(at));
-                let Some(manifest) = manifests.find(|at| at.is_file()) else {
+                let manifests = MANIFESTS.iter().map(|at| path.join(at));
+                let manifests: Vec<PathBuf> = manifests.filter(|at| at.is_file()).collect();
+                let Some(first) = manifests.first() else {
                     continue;
                 };
                 if !base.holds(&path) {
                     continue;
                 }
                 let name = name_of(&path);
-                let text = json_file(&manifest, &mut self.shape.notes).unwrap_or_default();
-                let off = match said["plugins"][&name]["enabled"].as_bool() {
-                    Some(true) => None,
-                    Some(false) => Some(&file),
-                    None => (text["disabled"] == true).then_some(&manifest),
+                let origin = Origin::Plugin;
+                // The first that agy can read.
+                let read = manifests.iter().find_map(|at| {
+                    self.shape.files.push(source(at, origin, false));
+                    let text = json(at, &mut self.shape.notes, commented);
+                    Some((at, text.filter(manifested)?))
+                });
+                let (manifest, text) = match read {
+                    Some((at, text)) => (at, Some(text)),
+                    None => (first, None),
+                };
+                let switched = |by: &Path| format!("the plugin is switched off in {}", shown(by));
+                let off = match (&text, said["plugins"][&name]["enabled"].as_bool()) {
+                    (None, _) => Some(format!(
+                        "agy passes the plugin by: it cannot read {}",
+                        shown(manifest)
+                    )),
+                    (_, Some(true)) => None,
+                    (_, Some(false)) => Some(switched(&file)),
+                    (Some(text), None) => (text["disabled"] == true).then(|| switched(manifest)),
+                };
+                let more = text.unwrap_or_default()["skills"].take();
+                let more = match more {
+                    Value::Array(list) => list,
+                    one => vec![one],
                 };
                 let mut skills = vec![path.join("skills")];
-                for more in text["skills"].as_array().into_iter().flatten() {
-                    skills.extend(more.as_str().map(|more| path.join(more)));
-                }
+                let named = more.iter().filter_map(Value::as_str);
+                skills.extend(
+                    named
+                        .filter(|at| !at.is_empty())
+                        .map(|at| path.join(at).components().collect()),
+                );
                 found.push(Plugin {
-                    off: off.map(|by| format!("the plugin is switched off in {}", shown(by))),
+                    off,
                     folder: Folder {
                         path,
-                        origin: Origin::Plugin,
+                        origin,
                         bound: base.bound.clone(),
                     },
                     name,
@@ -492,7 +422,7 @@ impl Reader<'_> {
                 return Some(rule);
             };
             let said = |key: &str| front.get(key).filter(|value| !value.is_empty());
-            match said("trigger").map(String::as_str) {
+            match said("trigger").map(|when| when.trim()) {
                 Some("always_on") => {}
                 Some("model_decision") => {
                     let why =
@@ -573,8 +503,9 @@ impl Reader<'_> {
             bound: Some(bound.to_owned()),
         });
         for level in self.levels.iter().rev() {
-            let inner = self.project.iter().map(|folder| &folder.path);
-            for at in std::iter::once(level).chain(inner.filter(|p| p.parent() == Some(level))) {
+            // These count when the folder is a link out of the repository, too.
+            let inner = FOLDERS.iter().map(|name| level.join(name));
+            for at in std::iter::once(level.clone()).chain(inner) {
                 for name in ["GEMINI.md", "AGENTS.md"] {
                     found.push((at.join(name), project, Kind::Always));
                 }
@@ -662,28 +593,35 @@ impl Reader<'_> {
             bound: None,
         };
         let gemini = self.home.join(".gemini");
-        let mut out = skills_in(&self.own.path.join("skills"), &self.own);
-        out.extend(skills_in(&gemini.join("skills"), &user(gemini.clone())));
-        let mut project: Vec<SeenSkill> = self
-            .project
-            .iter()
-            .flat_map(|folder| skills_in(&folder.path.join("skills"), folder))
-            .collect();
-        project.sort_by(|a, b| a.path.cmp(&b.path));
+        let notes = &mut self.shape.notes;
+        let mut out = skills_in(&self.own.path.join("skills"), &self.own, notes);
+        let own = user(gemini.clone());
+        out.extend(skills_in(&gemini.join("skills"), &own, notes));
+        let mut project = vec![];
+        for folder in &self.project {
+            project.extend(skills_in(&folder.path.join("skills"), folder, notes));
+        }
+        project.sort_by(|a: &SeenSkill, b| a.path.cmp(&b.path));
         out.append(&mut project);
-        out.extend(skills_in(&self.shared.path.join("skills"), &self.shared));
+        let shared = self.shared.path.join("skills");
+        out.extend(skills_in(&shared, &self.shared, notes));
         let agents = self.home.join(".agents");
-        out.extend(skills_in(&agents.join("skills"), &user(agents.clone())));
+        let theirs = user(agents.clone());
+        out.extend(skills_in(&agents.join("skills"), &theirs, notes));
         // One that is passed by takes no name from another; one that waits to
         // be asked for does.
         let (mut used, mut passed): (Vec<_>, Vec<_>) = out
             .into_iter()
             .partition(|skill| skill.load != Load::Off || skill.why.as_deref() == Some(BY_NAME));
+        // In the home folder the user's own are the project's as well.
+        let mut seen = BTreeSet::new();
+        used.retain(|skill| seen.insert(skill.path.clone()));
+        passed.retain(|skill| seen.insert(skill.path.clone()));
         shadow(&mut used);
         used.append(&mut passed);
         for plugin in &self.plugins {
             for folder in &plugin.skills {
-                let mut skills = skills_in(folder, &plugin.folder);
+                let mut skills = skills_in(folder, &plugin.folder, &mut self.shape.notes);
                 for skill in skills.iter_mut().filter(|_| plugin.off.is_some()) {
                     (skill.load, skill.why) = (Load::Off, plugin.off.clone());
                 }
@@ -711,9 +649,11 @@ impl Reader<'_> {
             if path.is_file() && !folder.holds(&path) {
                 why = Some("the file leads out of the repository".into());
             }
-            let Some(Value::Object(names)) = json_file(&path, &mut self.shape.notes) else {
+            let value = json(&path, &mut self.shape.notes, marked);
+            let Some(Value::Object(mut names)) = value else {
                 continue;
             };
+            names.values_mut().for_each(spelled_hook);
             if why.is_none() && !sound(&names) {
                 why = Some("agy passes the whole file by: an entry in it is not a hook".into());
             }
@@ -747,7 +687,6 @@ impl Reader<'_> {
     fn servers(&mut self) {
         // The order they are read in.
         let mut files = vec![(&self.shared, String::new(), None)];
-        files.extend(self.project.iter().map(|f| (f, String::new(), None)));
         for plugin in &self.plugins {
             files.push((
                 &plugin.folder,
@@ -755,11 +694,13 @@ impl Reader<'_> {
                 plugin.off.clone(),
             ));
         }
+        files.extend(self.project.iter().map(|f| (f, String::new(), None)));
         let mut out: Vec<Server> = vec![];
         // Of each name, the file that says whether the model is told of it, and
-        // whether it is off there: the user's, else the project's last.
+        // whether it is off there: the user's, else a plugin's, else the
+        // project's last.
         let mut last: BTreeMap<String, (String, bool)> = BTreeMap::new();
-        let mut users = BTreeSet::new();
+        let mut firm = BTreeSet::new();
         for (folder, prefix, off) in files {
             let path = folder.path.join("mcp_config.json");
             if folder.origin == Origin::User || path.is_file() {
@@ -769,21 +710,30 @@ impl Reader<'_> {
             if path.is_file() && !folder.holds(&path) {
                 off = Some("the file leads out of the repository".into());
             }
-            let value = commented(&path, &mut self.shape.notes).unwrap_or_default();
-            for (name, v) in value["mcpServers"].as_object().into_iter().flatten() {
+            let value = json(&path, &mut self.shape.notes, commented);
+            let mut value = value.unwrap_or_default();
+            // Those of two spellings count together.
+            let maps = value.as_object_mut().into_iter().flatten();
+            let maps = maps.filter(|(key, _)| key.eq_ignore_ascii_case("mcpServers"));
+            for (name, v) in maps.filter_map(|(_, map)| map.as_object_mut()).flatten() {
+                spelled(v, SERVER);
+                let v = &*v;
                 let name = format!("{prefix}{name}");
                 let said = |key: &str| v[key].as_str().filter(|text| !text.is_empty());
                 let address = said("serverUrl").or_else(|| said("url"));
                 let mut why = off.clone();
+                if why.is_none() {
+                    why = misread(v).map(|key| format!("agy cannot read its `{key}`"));
+                }
                 if why.is_none() && address.is_none() && said("command").is_none() {
                     why = Some("it has neither a command nor a url".into());
                 }
                 if why.is_none() {
-                    if !users.contains(&name) {
+                    if !firm.contains(&name) {
                         last.insert(name.clone(), (shown(&path), v["disabled"] == true));
                     }
-                    if folder.origin == Origin::User && prefix.is_empty() {
-                        users.insert(name.clone());
+                    if folder.origin != Origin::Project {
+                        firm.insert(name.clone());
                     }
                     let first = out.iter().find(|s| s.name == name && s.on);
                     why = first.map(|s| format!("{} has one of the same name", s.file));
@@ -830,10 +780,11 @@ impl Reader<'_> {
                 .files
                 .push(source(&admin, Origin::Managed, false));
         }
-        let own = json_file(&file, &mut self.shape.notes).unwrap_or_default();
-        let managed = json_file(&admin, &mut self.shape.notes).unwrap_or_default();
+        let notes = &mut self.shape.notes;
+        let own = json(&file, notes, strict).unwrap_or_default();
+        let managed = json(&admin, notes, strict).unwrap_or_default();
         // It was read for the plugins, where a note says if it does not read.
-        let switches = json_file(&shared, &mut vec![]).unwrap_or_default();
+        let switches = switches(&shared, &mut vec![]);
         let mut out = vec![];
         let mut add = |value: &Value, file: &Path, origin, all: bool| {
             for (key, value) in value.as_object().into_iter().flatten() {
@@ -893,7 +844,7 @@ impl Reader<'_> {
             Some(model) => add(
                 "model",
                 Some(model),
-                Basis::Observed,
+                Basis::Inferred,
                 &from,
                 "agy takes a model of its own choice when it does not know this label",
                 vec![],
@@ -998,6 +949,16 @@ impl Reader<'_> {
                 format!("{old} takes the place of the one in {new} when agy next starts, which is not shown here")
             });
         }
+        for level in &self.levels {
+            for path in FOLDERS.iter().map(|name| level.join(name)) {
+                if path.is_dir() && !inside(Some(bound), &path) {
+                    self.shape.notes.push(format!(
+                        "{} leads out of the repository, so only its AGENTS.md and GEMINI.md count",
+                        shown(&path)
+                    ));
+                }
+            }
+        }
         for folder in std::iter::once(&self.shared).chain(&self.project) {
             for what in ["rules", "skills", "plugins"] {
                 let file = folder.path.join(format!("{what}.json"));
@@ -1026,20 +987,24 @@ impl Reader<'_> {
     }
 }
 
-/// The skills right in `folder`, by path.
-fn skills_in(folder: &Path, of: &Folder) -> Vec<SeenSkill> {
-    let one = |entry: PathBuf| {
+/// The skills right in `folder`, by the path of their files.
+fn skills_in(folder: &Path, of: &Folder, notes: &mut Vec<String>) -> Vec<SeenSkill> {
+    let mut one = |entry: PathBuf| {
         let file = entry.join("SKILL.md");
-        let text = std::fs::read(&file).ok()?;
+        let text = file.is_file().then(|| std::fs::read(&file))?;
+        let Ok(text) = text else {
+            notes.push(unread(&file, "text"));
+            return None;
+        };
         let front = front(&String::from_utf8_lossy(&text), &[]);
         let said = |key: &str| front.as_ref()?.get(key).filter(|v| !v.is_empty()).cloned();
-        let asked = said("disable-model-invocation").unwrap_or_default();
+        let asked = said(ASKED).unwrap_or_default().to_lowercase();
         let why = if !of.holds(&file) {
             Some("it leads out of the repository")
         } else if front.is_none() {
             Some("it has no front matter that agy can read, so agy passes it by")
         } else {
-            let yes = ["true", "yes"].contains(&asked.to_lowercase().as_str());
+            let yes = ["true", "yes", "on", "y"].contains(&&*asked);
             yes.then_some(BY_NAME)
         };
         Some(SeenSkill {
@@ -1058,7 +1023,9 @@ fn skills_in(folder: &Path, of: &Folder) -> Vec<SeenSkill> {
             modes: vec![],
         })
     };
-    entries(folder).into_iter().filter_map(one).collect()
+    let mut out: Vec<SeenSkill> = entries(folder).into_iter().filter_map(&mut one).collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
 
 /// A `hooks.json`: hooks by name.
@@ -1070,25 +1037,66 @@ struct HookFile {
     off: Option<String>,
 }
 
-/// Whether `agy` takes a file of these hooks at all.
+/// `value` with the spelling of `known` for its keys, which `agy` takes in
+/// any letter case; the last of several is used.
+fn spelled(value: &mut Value, known: &[&str]) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    let all = std::mem::take(map).into_iter().map(|(key, value)| {
+        let own = known.iter().find(|own| own.eq_ignore_ascii_case(&key));
+        (own.map_or(key, |own| (*own).to_owned()), value)
+    });
+    *map = all.collect();
+}
+
+fn spelled_hook(hook: &mut Value) {
+    const ENTRY: &[&str] = &["matcher", "hooks", "type", "command", "prompt", "timeout"];
+    spelled(hook, &[events("agy"), &["enabled"]].concat());
+    let lists = hook.as_object_mut().into_iter().flat_map(Map::values_mut);
+    for entry in lists.filter_map(Value::as_array_mut).flatten() {
+        spelled(entry, ENTRY);
+        let inner = entry.get_mut("hooks").and_then(Value::as_array_mut);
+        inner.into_iter().flatten().for_each(|v| spelled(v, ENTRY));
+    }
+}
+
+/// Whether `agy` takes a file of these hooks at all: one value of the wrong
+/// type is enough that it does not.
 fn sound(names: &Map<String, Value>) -> bool {
+    let text = |v: &Value| v.is_null() || v.is_string();
+    let whole = |v: &Value| v.is_null() || v.is_i64() || v.is_u64();
     let handler = |v: &Value| {
         let kind = v["type"].as_str().unwrap_or("command");
         let command = v["command"].as_str().is_some_and(|text| !text.is_empty());
-        let limit = v["timeout"].is_null() || v["timeout"].is_number();
-        limit && (kind == "prompt" || kind == "command" && command)
+        ["type", "command", "prompt"]
+            .iter()
+            .all(|key| text(&v[*key]))
+            && whole(&v["timeout"])
+            && (kind == "prompt" || kind == "command" && command)
     };
+    let group = |v: &Value| match &v["hooks"] {
+        Value::Null => true,
+        Value::Array(inner) => inner.iter().all(handler),
+        _ => false,
+    };
+    let group = |v: &Value| v.is_null() || v.is_object() && text(&v["matcher"]) && group(v);
     names.values().all(|hook| {
-        events("agy").iter().all(|event| match &hook[*event] {
-            Value::Null => true,
-            Value::Array(entries) if MATCHED.contains(event) => entries.iter().all(|group| {
-                let inner = group["hooks"].as_array();
-                inner.into_iter().flatten().all(handler)
-            }),
-            Value::Array(entries) => entries.iter().all(handler),
-            _ => false,
-        })
+        (hook.is_null() || hook.is_object())
+            && (hook["enabled"].is_null() || hook["enabled"].is_boolean())
+            && events("agy").iter().all(|event| match &hook[*event] {
+                Value::Null => true,
+                Value::Array(entries) if MATCHED.contains(event) => entries.iter().all(group),
+                Value::Array(entries) => entries.iter().all(handler),
+                _ => false,
+            })
     })
+}
+
+/// Whether `agy` can match a tool's name with this. It takes what the
+/// `regex` crate takes, but no repeat of a repeat.
+fn matches(matcher: &str) -> bool {
+    matcher == "*" || !matcher.contains("**") && regex::Regex::new(matcher).is_ok()
 }
 
 impl HookFile {
@@ -1103,6 +1111,7 @@ impl HookFile {
             let matched = MATCHED.contains(&event.as_str());
             for (group, entry) in entries.as_array().into_iter().flatten().enumerate() {
                 let inner = entry["hooks"].as_array().filter(|_| matched);
+                let matcher = entry["matcher"].as_str().filter(|_| matched);
                 let one = std::slice::from_ref(entry);
                 for (index, v) in inner.map_or(one, Vec::as_slice).iter().enumerate() {
                     let kind = v["type"].as_str().unwrap_or("command");
@@ -1114,6 +1123,10 @@ impl HookFile {
                         Some("Antigravity has no such event".into())
                     } else if matched && inner.is_none() {
                         Some("it runs only inside a group with a matcher".into())
+                    } else if matcher.is_some_and(|matcher| !matches(matcher)) {
+                        Some("agy cannot read its matcher, so it never runs".into())
+                    } else if kind == "command" && run.unwrap_or_default().trim().is_empty() {
+                        Some("no command, so nothing runs".into())
                     } else if kind == "prompt" {
                         basis = Basis::Unknown;
                         Some("agy takes it, and no run showed what it does".into())
@@ -1123,10 +1136,7 @@ impl HookFile {
                     let place = if matched { (group, index) } else { (0, group) };
                     out.push(Hook {
                         event: event.clone(),
-                        matcher: entry["matcher"]
-                            .as_str()
-                            .filter(|_| matched)
-                            .map(Into::into),
+                        matcher: matcher.map(Into::into),
                         kind: kind.into(),
                         run: run.unwrap_or_default().into(),
                         timeout: Some(v["timeout"].as_u64().unwrap_or(TIMEOUT)),
@@ -1151,136 +1161,60 @@ impl HookFile {
     }
 }
 
-/// A JSON file that may have comments and a comma after the last entry, as
-/// `agy` takes its servers' files, and no other.
-fn commented(path: &Path, notes: &mut Vec<String>) -> Option<Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str(&plain(&text)) {
-        Ok(value) => Some(value),
-        Err(e) => {
-            notes.push(unread(path, &format!("JSON: {e}")));
-            None
-        }
-    }
+/// Which plugins the user switched, from `config.json`. One entry that makes
+/// no sense and `agy` passes the file by.
+fn switches(file: &Path, notes: &mut Vec<String>) -> Value {
+    let value = json(file, notes, strict).unwrap_or_default();
+    let mut plugins = value["plugins"].as_object().into_iter().flatten();
+    let bad = plugins.find(|(_, plugin)| {
+        let on = &plugin["enabled"];
+        !plugin.is_object() || !on.is_null() && !on.is_boolean()
+    });
+    let Some((name, _)) = bad else {
+        return value;
+    };
+    notes.push(format!(
+        "{} counts for nothing: agy cannot read what it says of the plugin {name}",
+        shown(file)
+    ));
+    Value::Null
 }
 
-/// `text` with spaces for its comments and for a comma before a bracket
-/// that closes, so that lines and columns stay.
-fn plain(text: &str) -> String {
-    let mut out: Vec<char> = Vec::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut comma = None;
-    while let Some(c) = chars.next() {
-        match (c, chars.peek()) {
-            ('"', _) => {
-                comma = None;
-                out.push(c);
-                while let Some(c) = chars.next() {
-                    out.push(c);
-                    match c {
-                        '\\' => out.extend(chars.next()),
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            ('/', Some('/')) => {
-                out.push(' ');
-                while let Some(c) = chars.next_if(|c| *c != '\n') {
-                    out.push(if c == '\r' { c } else { ' ' });
-                }
-            }
-            ('/', Some('*')) => {
-                chars.next();
-                out.extend([' ', ' ']);
-                let mut before = ' ';
-                for c in chars.by_ref() {
-                    out.push(if c == '\n' { c } else { ' ' });
-                    if before == '*' && c == '/' {
-                        break;
-                    }
-                    before = c;
-                }
-            }
-            (',', _) => {
-                comma = Some(out.len());
-                out.push(c);
-            }
-            ('}' | ']', _) => {
-                if let Some(at) = comma.take() {
-                    out[at] = ' ';
-                }
-                out.push(c);
-            }
-            _ => {
-                if !c.is_whitespace() {
-                    comma = None;
-                }
-                out.push(c);
-            }
+/// Whether `agy` takes a plugin with this manifest.
+fn manifested(text: &Value) -> bool {
+    let words = |v: &Value| v.is_null() || v.is_string();
+    let mut texts = ["name", "description", "version"].iter();
+    (text.is_null() || text.is_object())
+        && texts.all(|key| words(&text[*key]))
+        && (text["disabled"].is_null() || text["disabled"].is_boolean())
+        && match &text["skills"] {
+            Value::Array(list) => list.iter().all(words),
+            one => words(one),
         }
-    }
-    out.into_iter().collect()
+}
+
+/// The first field of a server that has a value `agy` cannot read, for which
+/// it drops the server.
+fn misread(v: &Value) -> Option<&'static str> {
+    let words = |v: &Value| v.is_null() || v.is_string();
+    let table = |v: &Value| v.as_object().is_some_and(|map| map.values().all(words));
+    let good = |key: &str| match (&v[key], key) {
+        (Value::Null, _) => true,
+        (v, "args" | "enabledTools" | "disabledTools") => {
+            v.as_array().is_some_and(|list| list.iter().all(words))
+        }
+        (v, "env" | "headers" | "oauth") => table(v),
+        (v, "tools") => v.is_object(),
+        (v, "disabled") => v.is_boolean(),
+        (v, "timeoutSeconds") => v.is_i64() || v.is_u64(),
+        (v, _) => v.is_string(),
+    };
+    SERVER.iter().copied().find(|key| !good(key))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn comments_and_last_commas_go_and_texts_stay() {
-        let text = "// a\n{\"a\": [1, /* , */ 2,], \"b\": \"//,]\\\"\",}";
-        let value: Value = serde_json::from_str(&plain(text)).unwrap();
-        assert_eq!(value, serde_json::json!({"a": [1, 2], "b": "//,]\""}));
-        assert_eq!(plain(text).len(), text.len());
-    }
-
-    /// Each was put in a skill and a rule and `agy` run with them.
-    #[test]
-    fn front_matter_reads_as_agy_reads_it() {
-        let read = |text: &str, globs: &[&str]| {
-            front(&format!("---\nx: y\n{text}\n---\nBody.\n"), globs).is_some()
-        };
-        for good in [
-            "description: Use it when: a, b",
-            "description: ab:",
-            "description: it's \"a\" b #c",
-            "description: \"a\n  b\" # c",
-            "description:\n  a b",
-            "description: >-\n  a: b",
-            "description: a\n  b",
-            "description: a\n\nmetadata:\n  a: b",
-            "allowed-tools: Read, Bash(git:*)",
-            "allowed-tools:\n- Read",
-            "argument-hint: [a, \"]\"]",
-            "# a\ndescription:\ta",
-        ] {
-            assert!(read(good, &[]) && read(good, &["globs"]), "{good}");
-        }
-        for bad in [
-            "description: \"a\" b",
-            "description: 'a",
-            "description: [a]",
-            "description: **a** b",
-            "description: `a`",
-            "description: - a",
-            "description: > a",
-            "description: a: b\n  c",
-            "description: a\n  b: c",
-            "description:\n  - a",
-            "description: a\ndescription: b",
-            "description:a",
-            "name: a: b",
-            "argument-hint: [a] [b]",
-            "other: @a",
-        ] {
-            assert!(!read(bad, &[]) && !read(bad, &["globs"]), "{bad}");
-        }
-        assert!(read("globs: **/*.ts, *.js", &["globs"]) && !read("globs: *.ts", &[]));
-        assert!(!read("globs: [\"*.ts\"]", &["globs"]) && read("globs: [\"*.ts\"]", &[]));
-        assert!(front("\u{feff}\n---\n---\nBody.\n", &[]).is_some());
-        assert!(front("---\ndescription: a\n", &[]).is_none());
-    }
 
     #[test]
     fn an_entry_that_is_no_hook_spoils_its_file() {
@@ -1297,8 +1231,36 @@ mod tests {
             serde_json::json!({"matcher": "*", "hooks": [{"command": "x"}]}),
             serde_json::json!({"type": "http", "command": "x"}),
             serde_json::json!({"command": "x", "timeout": "5"}),
+            serde_json::json!({"command": "x", "timeout": 1.5}),
+            serde_json::json!({"type": 1, "command": "x"}),
         ] {
             assert!(!good(entry.clone()), "{entry}");
+        }
+        for beside in ["\"text\"", "[]", "1", "{\"enabled\": \"true\"}"] {
+            let text = format!("{{\"$schema\": {beside}, \"a\": null}}");
+            assert!(!sound(&serde_json::from_str(&text).unwrap()), "{beside}");
+        }
+    }
+
+    #[test]
+    fn keys_count_in_any_case_and_an_import_ends_with_its_line() {
+        let mut hook = serde_json::json!({
+            "stop": [{"Command": "a", "command": "b"}],
+            "PreToolUse": [{"Hooks": [{"COMMAND": "c"}]}, 5, null]
+        });
+        spelled_hook(&mut hook);
+        assert_eq!(hook["Stop"][0]["command"], "b");
+        assert_eq!(hook["PreToolUse"][0]["hooks"][0]["command"], "c");
+        for (text, good) in [("*", true), ("a|b", true), ("*_x", false), ("(?!x)", false)] {
+            assert_eq!(matches(text), good, "{text}");
+        }
+        let at = Path::new("/nowhere");
+        for text in ["@[a\n](b) @[c](d", "@[@[a](b)]", "@[", "a"] {
+            assert_eq!(
+                inlined(text, at, None, at),
+                (text.to_owned(), vec![]),
+                "{text}"
+            );
         }
     }
 }
