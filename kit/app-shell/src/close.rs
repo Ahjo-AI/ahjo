@@ -74,7 +74,7 @@ impl Render for CloseGuard {
                                 kit::button(&t, "close-leave", "Close without saving", Kind::Plain)
                                     .debug_selector(|| "close-leave".into())
                                     .on_click(move |_, window, cx| {
-                                        let _ = shell.update(cx, |s, _| s.leave(window));
+                                        let _ = shell.update(cx, |s, cx| s.leave(window, cx));
                                     }),
                             )
                             .child(

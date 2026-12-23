@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// What a settings file holds: plain data that reads and writes as JSON.
@@ -51,6 +52,10 @@ pub struct SettingsFile<T> {
     /// The app is writing the file: what is there until it is done is
     /// not an edit.
     writing: bool,
+    /// What a write that ended left in the file.
+    kept: Arc<Mutex<Kept>>,
+    /// The latest write's number.
+    turn: u64,
     save_task: Option<Task<()>>,
     /// Watches the file's folder while the file is held.
     watcher: Option<notify::RecommendedWatcher>,
@@ -95,10 +100,16 @@ impl<T: SettingsValue> SettingsFile<T> {
                 Err(e) => (T::default(), None, Some(e)),
             },
         };
+        let kept = Kept {
+            turn: 0,
+            text: known.clone(),
+        };
         let file = Self {
             value,
             path,
             known,
+            kept: Arc::new(Mutex::new(kept)),
+            turn: 0,
             writing: false,
             save_task: None,
             watcher: None,
@@ -125,13 +136,14 @@ pub fn save<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
     }
     file.save_task = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(SETTLE).await;
-        let Ok(Some((path, text))) = this.update(cx, |e, _| {
+        let Ok(Some((path, text, kept, turn))) = this.update(cx, |e, _| {
             let file = e.settings_file();
             let path = file.path.clone()?;
             let text = file.text();
             file.known = Some(text.clone());
             file.writing = true;
-            Some((path, text))
+            file.turn += 1;
+            Some((path, text, file.kept.clone(), file.turn))
         }) else {
             return;
         };
@@ -139,20 +151,61 @@ pub fn save<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
             .background_executor()
             .spawn({
                 let path = path.clone();
-                async move { write(&path, &text) }
+                async move { keep(&kept, &path, &text, turn) }
             })
             .await;
         let _ = this.update(cx, |e, cx| {
             e.settings_file().writing = false;
             if let Err(why) = saved {
-                let error = Error::new(
-                    "settings_unwritable",
-                    format!("{} could not be saved: {why}", path.display()),
-                );
-                e.settings_failed(error, cx);
+                e.settings_failed(unwritable(&path, &why), cx);
             }
         });
     }));
+}
+
+/// Writes `owner`'s settings now if a change to them is not in the file
+/// yet: the app is closing, and the wait would not end. A write under way
+/// is waited for.
+pub fn save_now<E: KeepsSettings>(owner: &mut E) -> Result<(), Error> {
+    let file = owner.settings_file();
+    let Some(path) = file.path.clone().filter(|_| file.save_task.is_some()) else {
+        return Ok(());
+    };
+    let text = file.text();
+    file.known = Some(text.clone());
+    file.turn += 1;
+    keep(&file.kept, &path, &text, file.turn).map_err(|why| unwritable(&path, &why))
+}
+
+/// What the file is known to hold, and which write put it there.
+#[derive(Default)]
+struct Kept {
+    turn: u64,
+    text: Option<String>,
+}
+
+/// Writes `text` as the settings' write number `turn`, one write at a time;
+/// one that comes after a later one's is dropped.
+fn keep(kept: &Mutex<Kept>, path: &Path, text: &str, turn: u64) -> std::io::Result<()> {
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if kept.turn > turn {
+        return Ok(());
+    }
+    if kept.text.as_deref() != Some(text) {
+        write(path, text)?;
+    }
+    *kept = Kept {
+        turn,
+        text: Some(text.to_owned()),
+    };
+    Ok(())
+}
+
+fn unwritable(path: &Path, why: &std::io::Error) -> Error {
+    Error::new(
+        "settings_unwritable",
+        format!("{} could not be saved: {why}", path.display()),
+    )
 }
 
 /// Reads `owner`'s settings again whenever their file changes on disk, as
@@ -236,7 +289,11 @@ pub fn reload<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
     if file.known.as_deref() == Some(text.as_str()) {
         return;
     }
-    file.known = Some(text);
+    file.known = Some(text.clone());
+    file.kept
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .text = Some(text);
     if new == file.value {
         return;
     }
@@ -295,6 +352,7 @@ pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::settings::Settings;
+    use gpui::AppContext;
 
     #[test]
     fn a_broken_file_is_set_aside_not_lost_and_a_kept_one_reads_back() {
@@ -321,5 +379,50 @@ mod tests {
         let (file, notice) = SettingsFile::<Settings>::load(Some(path));
         assert!(notice.is_none());
         assert_eq!(*file, kept);
+    }
+
+    struct Owner(SettingsFile<Settings>, Vec<Error>);
+    impl KeepsSettings for Owner {
+        type Value = Settings;
+        fn settings_file(&mut self) -> &mut SettingsFile<Settings> {
+            &mut self.0
+        }
+        fn settings_failed(&mut self, error: Error, _: &mut Context<Self>) {
+            self.1.push(error);
+        }
+        fn settings_reloaded(&mut self, _: Settings, _: &mut Context<Self>) {}
+    }
+
+    #[gpui::test]
+    fn closing_writes_what_a_failed_write_left_out(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the folder should be: nothing can be written there.
+        let folder = dir.path().join("settings");
+        std::fs::write(&folder, "").unwrap();
+        let path = folder.join("app.json");
+        let owner = cx.new(|_| Owner(SettingsFile::load(None).0, Vec::new()));
+        owner.update(cx, |o, cx| {
+            o.0.path = Some(path.clone());
+            o.0.keys = false;
+            save(o, cx);
+        });
+        cx.executor().advance_clock(SETTLE);
+        cx.run_until_parked();
+        assert_eq!(owner.read_with(cx, |o, _| o.1.len()), 1);
+        let refused = owner.update(cx, |o, _| save_now(o)).unwrap_err();
+        assert_eq!(refused.code, "settings_unwritable");
+        std::fs::remove_file(&folder).unwrap();
+        owner.update(cx, |o, _| save_now(o)).unwrap();
+        assert!(!read::<Settings>(&path).unwrap().unwrap().0.keys);
+    }
+
+    #[test]
+    fn a_write_that_comes_late_leaves_the_later_ones_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        let kept = Mutex::new(Kept::default());
+        keep(&kept, &path, "the last words", 2).unwrap();
+        keep(&kept, &path, "the last", 1).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "the last words");
     }
 }

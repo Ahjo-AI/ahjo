@@ -75,6 +75,11 @@ fn ink(host: Host, window: &mut Window, cx: &mut gpui::App) -> Mounted {
     })
 }
 
+/// A page nothing outside the window holds.
+fn blank(host: Host, window: &mut Window, cx: &mut gpui::App) -> Mounted {
+    mount(host, window, cx, |_, _, _| Ink { dirty: None })
+}
+
 const PAGES: &[Build] = &[pen, ink];
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -181,4 +186,24 @@ fn unsaved_work_holds_the_window_until_the_user_leaves_it(cx: &mut TestAppContex
     assert_eq!(cx.windows().len(), 1);
     click(cx, "close-leave");
     assert!(cx.windows().is_empty(), "the user chose to leave");
+}
+
+#[gpui::test]
+fn a_closed_window_leaves_no_hub_on_its_node(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let hub = {
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            // Nobody answers there.
+            let node = Some("http://127.0.0.1:9".to_string());
+            ahjo_app_shell::start(&[blank], node, None, window, cx)
+        });
+        cx.run_until_parked();
+        let hub = shell.read_with(cx, |s, _| s.hub().downgrade());
+        drop(shell);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        hub
+    };
+    assert!(hub.upgrade().is_none(), "something still holds the hub");
 }

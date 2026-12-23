@@ -170,7 +170,7 @@ impl Issue {
             let drafts = card.work.read(cx).drafts.clone();
             let (at, from) = (node.clone(), projects.clone());
             cx.subscribe(&drafts, move |card: &mut Card, _, said, cx| {
-                let (Said::Changed(reference) | Said::Commented { reference, .. }) = said;
+                let (Said::Changed { reference, .. } | Said::Commented { reference, .. }) = said;
                 if card.work.read(cx).is_in_hand(reference) {
                     card.read_alone(at.clone(), reference.clone(), from.clone(), cx);
                 }

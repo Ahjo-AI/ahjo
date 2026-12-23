@@ -11,11 +11,11 @@ use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::{
     CommentIssue, EditIssue, IssueComment, IssueShown, IssueWritten, WriteIssue, WriteOutcome,
 };
-use ahjo_issue_contract::{CHANGE_UNKNOWN, TextPart};
+use ahjo_issue_contract::{CHANGE_MADE, CHANGE_UNKNOWN, TextPart};
 use ahjo_terminals_contract::commands::SessionSend;
 use gpui::{Context, EventEmitter};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The settings key the drafts are kept under.
 const KEPT: &str = "drafts";
@@ -52,8 +52,8 @@ pub(crate) struct Draft {
     pub sent: Option<String>,
     #[serde(skip)]
     pub state: State,
-    /// Why the last save did not arrive.
-    #[serde(skip)]
+    /// Why the last save did not arrive, until it is sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }
 
@@ -133,16 +133,21 @@ pub(crate) enum Said {
         comments: Vec<IssueComment>,
         earlier: usize,
     },
-    /// The item changed, or a comment on it may have arrived.
-    Changed(String),
+    /// The item changed; with `comments`, one on it may have arrived.
+    Changed { reference: String, comments: bool },
 }
 
 #[derive(Default)]
 pub(crate) struct Drafts {
     host: Option<Host>,
     drafts: Vec<Draft>,
+    /// Kept drafts this version cannot read, kept on as they are.
+    unread: Vec<serde_json::Value>,
     texts: HashMap<(String, TextPart), Landed>,
     facts: HashMap<(String, Fact), Landed>,
+    /// The facts whose change is not answered yet: a second one waits for
+    /// it, as two at once could arrive in either order.
+    changing: HashSet<(String, Fact)>,
     untold: HashMap<String, Untold>,
 }
 
@@ -166,14 +171,21 @@ impl Drafts {
                     }
                     self.drafts.push(draft);
                 }
-                Err(error) => log::warn!("A kept draft did not read: {error}"),
+                Err(error) => {
+                    log::warn!("A kept draft did not read: {error}");
+                    self.unread.push(kept.clone());
+                }
             }
         }
         self.host = Some(host.clone());
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        let kept: Vec<&Draft> = self.drafts.iter().filter(|d| d.is_changed()).collect();
+        let kept = self.drafts.iter().filter(|d| d.is_changed());
+        let kept: Vec<serde_json::Value> = kept
+            .map(|d| serde_json::json!(d))
+            .chain(self.unread.iter().cloned())
+            .collect();
         if let Some(host) = &self.host {
             crate::keep(host, KEPT, serde_json::json!(kept), cx);
         }
@@ -230,7 +242,6 @@ impl Drafts {
             Some(draft) if draft.text == text => return,
             Some(draft) => {
                 draft.text = text.to_owned();
-                draft.said = None;
             }
             // Only the comment's field stands without a draft.
             None if field == Field::Comment && !text.is_empty() => {
@@ -293,6 +304,14 @@ impl Drafts {
     ) {
         let field = Field::Text(part);
         let mut failed = None;
+        // Made, though the node could not read it back.
+        let answer = match answer {
+            Err(error) if error.code == CHANGE_MADE => Ok(IssueWritten {
+                outcome: WriteOutcome::Written,
+                now: sent.clone(),
+            }),
+            answer => answer,
+        };
         match answer {
             Ok(IssueWritten {
                 outcome: WriteOutcome::Written,
@@ -308,7 +327,10 @@ impl Drafts {
                             .retain(|d| d.target != *target || d.field != field);
                     }
                 }
-                cx.emit(Said::Changed(target.reference.clone()));
+                cx.emit(Said::Changed {
+                    reference: target.reference.clone(),
+                    comments: false,
+                });
             }
             Ok(IssueWritten {
                 outcome: WriteOutcome::Changed,
@@ -400,7 +422,7 @@ impl Drafts {
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |d, cx| {
-                let saved = answer.is_ok();
+                let saved = answer.as_ref().err().is_none_or(is_made);
                 d.commented(&target, answer, cx);
                 if let Some((session, about)) = tell.filter(|_| saved) {
                     let message = format!("{about}\n\n{text}");
@@ -420,6 +442,10 @@ impl Drafts {
     ) {
         let reference = target.reference.clone();
         let draft = self.get_mut(&reference, Field::Comment);
+        let answer = match answer {
+            Err(error) if !is_made(&error) => Err(error),
+            saved => Ok(saved.ok()),
+        };
         match answer {
             Ok(shown) => {
                 if let Some(draft) = draft {
@@ -429,10 +455,16 @@ impl Drafts {
                         self.discard(&reference, Field::Comment, cx);
                     }
                 }
-                cx.emit(Said::Commented {
-                    reference,
-                    comments: shown.comments,
-                    earlier: shown.earlier_comments,
+                cx.emit(match shown {
+                    Some(shown) => Said::Commented {
+                        reference,
+                        comments: shown.comments,
+                        earlier: shown.earlier_comments,
+                    },
+                    None => Said::Changed {
+                        reference,
+                        comments: true,
+                    },
                 });
                 self.changed(cx);
             }
@@ -444,7 +476,10 @@ impl Drafts {
                     draft.take_back();
                     draft.said = Some(why.clone());
                 }
-                cx.emit(Said::Changed(reference));
+                cx.emit(Said::Changed {
+                    reference,
+                    comments: true,
+                });
                 self.changed(cx);
                 self.report(target, &why, cx);
             }
@@ -466,13 +501,19 @@ impl Drafts {
         };
         let answer = host.call(NodeId(target.node.clone()), send, cx);
         cx.spawn(async move |this, cx| {
-            let why = match answer.await {
+            let said = match answer.await {
                 Ok(sent) if sent.sent => return,
-                Ok(_) => "the session did not take it".to_owned(),
-                Err(error) => error.message,
+                Ok(_) => format!("The comment is saved, but {session} did not take it"),
+                Err(error) if is_unanswered(&error) => format!(
+                    "The comment is saved. {session} may have got it, but no answer came: look \
+                     there before telling it again"
+                ),
+                Err(error) => format!(
+                    "The comment is saved, but {session} did not get it: {}",
+                    error.message
+                ),
             };
             let _ = this.update(cx, |d, cx| {
-                let said = format!("The comment is saved, but {session} did not get it: {why}");
                 d.report(&target, &said, cx);
                 let untold = Untold {
                     session,
@@ -513,33 +554,57 @@ impl Drafts {
             return;
         };
         let key = (target.reference.clone(), fact);
+        if !self.changing.insert(key.clone()) {
+            let why = format!(
+                "its {} is still being changed; try again in a moment",
+                fact.name()
+            );
+            return self.report(target, &why, cx);
+        }
+        // Closing it with the draft's words is the draft's own save.
+        let finish = (edit.status.as_deref() == Some("closed"))
+            .then(|| self.get_mut(&target.reference, Field::Finish))
+            .flatten()
+            .map(|draft| {
+                draft.state = State::Saving;
+                draft.said = None;
+                draft.text.clone()
+            });
         self.facts.insert(key.clone(), Landed { was, now });
         let answer = host.call(NodeId(target.node.clone()), edit, cx);
         let target = target.clone();
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |d, cx| {
-                let finishing = fact == Fact::State;
-                match answer {
-                    Ok(_) => {
-                        if finishing {
-                            d.discard(&target.reference, Field::Finish, cx);
-                        }
-                        cx.emit(Said::Changed(target.reference.clone()));
-                    }
-                    Err(error) => {
-                        d.facts.remove(&key);
-                        let why = not_saved(&error, "Look at the issue again.");
-                        if let Some(draft) = d.get_mut(&target.reference, Field::Finish)
-                            && finishing
-                        {
-                            draft.state = State::Open;
-                            draft.said = Some(why.clone());
-                        }
-                        d.report(&target, &format!("its {}: {why}", fact.name()), cx);
-                        d.changed(cx);
+                d.changing.remove(&key);
+                let failed = answer.err().filter(|error| !is_made(error));
+                let why = failed.map(|error| not_saved(&error, "Look at the issue again."));
+                if why.is_some() {
+                    d.facts.remove(&key);
+                }
+                // Refused too: the item may stand otherwise than it shows.
+                cx.emit(Said::Changed {
+                    reference: target.reference.clone(),
+                    comments: false,
+                });
+                if let Some(sent) = finish
+                    && let Some(draft) = d.get_mut(&target.reference, Field::Finish)
+                {
+                    draft.state = State::Open;
+                    draft.said = why.clone();
+                    if why.is_none() && draft.text == sent {
+                        d.discard(&target.reference, Field::Finish, cx);
+                    } else if why.is_none() {
+                        draft.said = Some(
+                            "It is finished, with what was written before you went on. Add the rest as a comment."
+                                .into(),
+                        );
                     }
                 }
+                if let Some(why) = why {
+                    d.report(&target, &format!("its {}: {why}", fact.name()), cx);
+                }
+                d.changed(cx);
                 cx.notify();
             });
         })
@@ -555,8 +620,6 @@ impl Drafts {
         if draft.state != State::Open {
             return;
         }
-        draft.state = State::Saving;
-        draft.said = None;
         let reason = Some(draft.text.trim().to_owned()).filter(|r| !r.is_empty());
         let target = draft.target.clone();
         let edit = EditIssue {
@@ -621,10 +684,20 @@ pub(crate) fn fact_of(row: &crate::store::issue::Row, fact: Fact) -> String {
     }
 }
 
+/// The change was made, and only reading it back failed.
+fn is_made(error: &Error) -> bool {
+    error.code == CHANGE_MADE
+}
+
+/// The node waited for its tracker in vain, the app for the node, or the
+/// answer did not read: it may have arrived.
+fn is_unanswered(error: &Error) -> bool {
+    [CHANGE_UNKNOWN, "unanswered", "invalid_response"].contains(&error.code.as_str())
+}
+
 /// Why a save failed, and for one that may have arrived `then`, what to do.
 fn not_saved(error: &Error, then: &str) -> String {
-    // The node waited for its tracker in vain, or the app for the node.
-    if error.code == CHANGE_UNKNOWN || error.code == "unanswered" {
+    if is_unanswered(error) {
         format!("It may have been saved, but no answer came. {then}")
     } else {
         format!("Not saved: {}", error.message)

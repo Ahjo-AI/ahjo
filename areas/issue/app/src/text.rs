@@ -24,18 +24,21 @@ pub(crate) enum Text {
     Failed(String),
 }
 
+/// Held in place of a count for comments that are to be read again.
+const STALE: u32 = u32::MAX;
+
 /// A Bead's comments as the page has them, oldest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Comments {
-    /// Being read; those read before meanwhile.
-    Reading(Vec<IssueComment>),
+    /// Being read, by the read of this number; those read before meanwhile.
+    Reading(Vec<IssueComment>, u64),
     Read(Vec<IssueComment>),
     Failed(Vec<IssueComment>, String),
 }
 impl Comments {
     fn held(&self) -> &Vec<IssueComment> {
         match self {
-            Self::Reading(held) | Self::Read(held) | Self::Failed(held, _) => held,
+            Self::Reading(held, _) | Self::Read(held) | Self::Failed(held, _) => held,
         }
     }
 }
@@ -120,6 +123,12 @@ impl Issue {
         let r = &self.board.rows[row];
         let older = match self.comments.get(&r.reference) {
             Some((count, _)) if *count == r.comments => return,
+            // One written here is shown before the board counts it.
+            Some((count, Comments::Read(all)))
+                if *count != STALE && all.len() == r.comments as usize =>
+            {
+                return;
+            }
             Some((_, comments)) => comments.held().clone(),
             None if r.comments == 0 => return,
             None => Vec::new(),
@@ -131,8 +140,10 @@ impl Issue {
             return;
         };
         let (reference, count) = (r.reference.clone(), r.comments);
+        self.comment_reads += 1;
+        let read = self.comment_reads;
         self.comments
-            .insert(reference.clone(), (count, Comments::Reading(older)));
+            .insert(reference.clone(), (count, Comments::Reading(older, read)));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLES).await;
             let asked = this.update(cx, |w, cx| {
@@ -154,7 +165,8 @@ impl Issue {
                 // meanwhile, stands instead.
                 if let Some((read_for, comments)) = w.comments.get_mut(&reference)
                     && *read_for == count
-                    && let Comments::Reading(older) = comments
+                    && let Comments::Reading(older, by) = comments
+                    && *by == read
                 {
                     *comments = match answer {
                         Ok(answer) => Comments::Read(answer.comments),
@@ -203,9 +215,17 @@ impl Issue {
                     self.comments.remove(reference);
                 }
             }
-            Said::Changed(reference) => {
-                if let Some((count, _)) = self.comments.get_mut(reference) {
-                    *count = u32::MAX;
+            Said::Changed {
+                reference,
+                comments,
+            } => {
+                // Read again whatever the board counts: a busy store may
+                // hold one it has not sent on.
+                if *comments {
+                    self.comments
+                        .entry(reference.clone())
+                        .or_insert_with(|| (STALE, Comments::Read(Vec::new())))
+                        .0 = STALE;
                 }
             }
         }

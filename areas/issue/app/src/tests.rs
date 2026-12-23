@@ -878,3 +878,39 @@ fn the_list_and_the_item_say_how_work_stands(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("issue-start").is_none());
 }
+
+/// A comment that may have been saved has to show before it is sent again,
+/// also while a busy store has not sent on that there is one more.
+#[gpui::test]
+fn comments_are_read_again_after_one_that_may_have_arrived(cx: &mut TestAppContext) {
+    use crate::drafts::Said;
+    use crate::text::Comments;
+    use ahjo_issue_contract::commands::IssueComment;
+    let (work, cx) = page(cx);
+    work.update(cx, |w, cx| {
+        let find = |w: &Issue, id: &str| w.board.rows.iter().position(|r| r.id == id).unwrap();
+        let (some, none) = (find(w, "library-zvi"), find(w, "library-zvi.2"));
+        std::rc::Rc::make_mut(&mut w.board).rows[some].comments = 1;
+        let held = vec![IssueComment {
+            author: "alpha".into(),
+            text: "The first".into(),
+            created: "2026-11-02T00:00:00Z".into(),
+        }];
+        let reference = w.board.rows[some].reference.clone();
+        w.comments
+            .insert(reference, (1, Comments::Read(held.clone())));
+        for row in [some, none] {
+            w.want_comments(row, cx);
+            assert!(!matches!(w.comments_of(row), Some(Comments::Reading(..))));
+            let said = Said::Changed {
+                reference: w.board.rows[row].reference.clone(),
+                comments: true,
+            };
+            w.said(&said, cx);
+            w.want_comments(row, cx);
+        }
+        // Those read before stay in sight meanwhile.
+        assert_eq!(w.comments_of(some), Some(&Comments::Reading(held, 1)));
+        assert_eq!(w.comments_of(none), Some(&Comments::Reading(Vec::new(), 2)));
+    });
+}

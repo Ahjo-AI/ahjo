@@ -10,9 +10,11 @@
 # status, a cycle, a pair already linked another way, a claim on a Bead
 # someone else holds or a closed one. While .beads/busy names a command
 # on a line of its own, a call of it gets no answer; .beads/busy-after-change becomes that file once an
-# update is made.
-# A test holds back a create with .beads/held, until it takes it away, and
+# update or a comment is made.
+# A test holds back a create or a close with .beads/held, until it takes it away, and
 # has a create or a comment refused with .beads/refuses.
+# Where a test made the store a Dolt manifest, a write changes it, as real bd's
+# does, so a node that watches the store reads it again.
 set -eu
 actor=node-user
 while :; do
@@ -22,12 +24,13 @@ while :; do
     *) break ;;
   esac
 done
+asked="$1 ${2:-}"
 printf '%s\n' "$*" >> .beads/calls
 printf '%s\t%s\n' "$actor" "$1 ${2:-}" >> .beads/actors
 prefix=$(cat .beads/prefix)
 touch .beads/links
 if grep -qxF -- "$1" .beads/busy 2>/dev/null; then exec sleep 600; fi
-if [ "$1" = update ] && [ -f .beads/busy-after-change ]; then
+if [ -f .beads/busy-after-change ] && { [ "$1" = update ] || [ "$1 ${2:-}" = 'comments add' ]; }; then
   trap 'mv .beads/busy-after-change .beads/busy' EXIT
 fi
 
@@ -201,6 +204,7 @@ case "$1" in
     ;;
   close)
     need "$2"
+    while [ -e .beads/held ]; do sleep 0.02; done
     printf 'closed' > ".beads/$2/status"
     case "${3:-}" in --reason=*) printf '%s' "${3#--reason=}" > ".beads/$2/reason" ;; esac
     printf '['
@@ -305,3 +309,11 @@ case "$1" in
     ;;
   *) printf 'unexpected bd command: %s\n' "$*" >&2; exit 1 ;;
 esac
+
+case "$asked" in
+  'comments add') ;;
+  config*|list*|comments*|'dep list') exit 0 ;;
+esac
+for manifest in .beads/embeddeddolt/*/.dolt/noms/manifest; do
+  [ ! -f "$manifest" ] || printf '%s\n' "$asked" >> "$manifest"
+done

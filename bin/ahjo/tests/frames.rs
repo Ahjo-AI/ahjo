@@ -471,6 +471,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                             started: Some("2026-01-01T00:00:00Z".into()),
                             until: Some("2026-02-01T00:00:00Z".into()),
                             body: "left out".into(),
+                            parts: vec![(TextPart::Description, 0..8)],
+                            comment_count: 2,
                             family: Family {
                                 parent: Some("a-0".into()),
                                 children: strings("a-2"),

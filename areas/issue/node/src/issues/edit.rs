@@ -9,9 +9,9 @@ use ahjo_issue_contract::commands::{
 };
 use ahjo_issue_contract::issue_ref::IssueRef;
 use ahjo_issue_contract::{
-    BAD_REQUEST, CHANGE_UNKNOWN, CLAIMED, CYCLE, INVALID_REFERENCE, INVALID_VALUE, LINK_CONFLICT,
-    NO_STORE, NOT_CLAIMABLE, NOT_FOUND, NOT_LINKED, NOT_SUPPORTED, OTHER_STORE, TRACKER_ERROR,
-    TextPart,
+    BAD_REQUEST, CHANGE_MADE, CHANGE_UNKNOWN, CLAIMED, CYCLE, INVALID_REFERENCE, INVALID_VALUE,
+    LINK_CONFLICT, NO_STORE, NOT_CLAIMABLE, NOT_FOUND, NOT_LINKED, NOT_SUPPORTED, OTHER_STORE,
+    TRACKER_ERROR, TextPart,
 };
 
 use super::beads::{TRY_AGAIN, change_unknown};
@@ -117,6 +117,27 @@ impl Issues {
             github_takes(edit)?;
         }
         let current = self.read(&reference).await?;
+        // Somebody closed it first: these words would be kept nowhere. A
+        // retry finds its own, but GitHub keeps them as a comment.
+        if let Some(reason) = &edit.reason
+            && current.status == "closed"
+            && !is_same_text(current.written(TextPart::Reason), reason)
+        {
+            let next = match reference {
+                IssueRef::Bead { .. } => {
+                    "with another reason, so nothing was changed; add this one as a comment, \
+                     and give any other field without it"
+                }
+                IssueRef::Issue { .. } => {
+                    "so nothing was changed; look for this reason in its comments and add it if \
+                     it is not there, and give any other field without it"
+                }
+            };
+            return Err(Error::new(
+                INVALID_VALUE,
+                format!("{} is already closed, {next}", current.id),
+            ));
+        }
         match &reference {
             IssueRef::Bead { folder, id, .. } => self.edit_bead(folder, id, &current, edit).await?,
             IssueRef::Issue {
@@ -644,7 +665,7 @@ pub(crate) fn github_lacks(fields: &[(&str, bool)]) -> Result<(), Error> {
 pub(crate) fn change_stands(reference: &str, error: &Error) -> Error {
     let why = error.message.trim_end_matches(TRY_AGAIN);
     Error::new(
-        error.code.clone(),
+        CHANGE_MADE,
         format!(
             "the change to {reference} was made, so do not repeat it; only reading it back \
              failed ({why}), and issue_show shows it in a minute"

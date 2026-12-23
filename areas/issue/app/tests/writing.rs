@@ -23,6 +23,22 @@ fn build_work(setup: &Setup) -> anyhow::Result<Built> {
         ahjo_issue::Gh::new("gh-is-not-used"),
     )
 }
+/// Gives a tracker that does not answer up within the test.
+fn build_impatient(setup: &Setup) -> anyhow::Result<Built> {
+    ahjo_issue::build_with(
+        setup,
+        ahjo_issue::Bd::new(BD.get().unwrap())
+            .giving_up_after(ahjo_testkit::timeout(Duration::from_secs(4))),
+        ahjo_issue::Gh::new("gh-is-not-used"),
+    )
+}
+const IMPATIENT: &[Listing] = &[
+    ahjo_terminals::LISTING,
+    Listing {
+        build: &build_impatient,
+        ..ahjo_issue::LISTING
+    },
+];
 const WORK: Listing = Listing {
     build: &build_work,
     ..ahjo_issue::LISTING
@@ -53,9 +69,23 @@ impl Fixture {
     fn issue(&self) -> PathBuf {
         self.dir.join(".beads/demo-1")
     }
+    /// Says the store changed, after a test wrote in it by itself: the node
+    /// reads it again only when its manifest has changed.
+    fn changed(&self) {
+        let mut text = std::fs::read_to_string(manifest(&self.dir)).unwrap();
+        text.push_str("by the test\n");
+        std::fs::write(manifest(&self.dir), text).unwrap();
+    }
+}
+
+fn manifest(dir: &Path) -> PathBuf {
+    dir.join(".beads/embeddeddolt/demo/.dolt/noms/manifest")
 }
 
 fn start(name: &str) -> Option<Served<Fixture>> {
+    start_with(name, AREAS)
+}
+fn start_with(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> {
     let tmux = Server::start_in(name)?;
     let name = name.to_owned();
     Some(serve(move || async move {
@@ -64,6 +94,8 @@ fn start(name: &str) -> Option<Served<Fixture>> {
         let issue = dir.join(".beads/demo-1");
         std::fs::create_dir_all(&issue).unwrap();
         std::fs::write(dir.join(".beads/prefix"), "demo").unwrap();
+        std::fs::create_dir_all(manifest(&dir).parent().unwrap()).unwrap();
+        std::fs::write(manifest(&dir), "made\n").unwrap();
         for (field, text) in [
             ("title", "Read the notes"),
             ("description", "First words."),
@@ -86,7 +118,7 @@ fn start(name: &str) -> Option<Served<Fixture>> {
             tmux.socket_path(),
             format!("beads {}", dir.display()),
         );
-        let node = Node::start(AREAS, &config).await.unwrap();
+        let node = Node::start(areas, &config).await.unwrap();
         let fixture = Fixture {
             dir: dir.clone(),
             socket: tmux.socket_path(),
@@ -98,8 +130,18 @@ fn start(name: &str) -> Option<Served<Fixture>> {
     }))
 }
 
-/// Swarm on the node, its settings at `settings`, the issue shown.
+/// Swarm on the node, its settings at `settings`, the issue chosen.
 fn open<'a>(cx: &'a mut TestAppContext, url: &str, settings: &Path) -> &'a mut VisualTestContext {
+    let cx = launch(cx, url, settings);
+    click(cx, "issue-row-demo-1");
+    until(cx, "the issue's text", |cx| {
+        shows(cx, "issue-part-description")
+    });
+    cx
+}
+
+/// Swarm on the node, the Issues page shown.
+fn launch<'a>(cx: &'a mut TestAppContext, url: &str, settings: &Path) -> &'a mut VisualTestContext {
     let (url, path) = (url.to_owned(), settings.to_owned());
     let (shell, cx) = cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(&[ahjo_issue_app::build], Some(url), Some(path), window, cx)
@@ -112,10 +154,6 @@ fn open<'a>(cx: &'a mut TestAppContext, url: &str, settings: &Path) -> &'a mut V
     });
     click(cx, "tab-issue");
     until(cx, "the issue's row", |cx| shows(cx, "issue-row-demo-1"));
-    click(cx, "issue-row-demo-1");
-    until(cx, "the issue's text", |cx| {
-        shows(cx, "issue-part-description")
-    });
     cx
 }
 
@@ -165,12 +203,14 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     click(cx, "issue-part-description");
     write(cx, "Mine.");
     std::fs::write(running.issue().join("description"), "The agent's.").unwrap();
+    running.changed();
     click(cx, "issue-save");
     until(cx, "both texts", |cx| shows(cx, "issue-clash"));
     assert!(shows(cx, "issue-field-description"));
     assert_eq!(running.stored("description"), "The agent's.");
     // Changed once more, replacing it asks again.
     std::fs::write(running.issue().join("description"), "The agent's second.").unwrap();
+    running.changed();
     click(cx, "issue-mine");
     until(cx, "asked again", |cx| shows(cx, "issue-clash"));
     assert_eq!(running.stored("description"), "The agent's second.");
@@ -182,6 +222,7 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     click(cx, "issue-part-notes");
     write(cx, "My notes.");
     std::fs::write(running.issue().join("notes"), "The agent's notes.").unwrap();
+    running.changed();
     click(cx, "issue-save");
     until(cx, "both notes", |cx| shows(cx, "issue-clash"));
     click(cx, "issue-theirs");
@@ -313,5 +354,149 @@ fn state_type_and_priority_change_from_their_words(cx: &mut TestAppContext) {
         running.stored("status") == "closed" && !shows(cx, "issue-field-finish")
     });
     assert_eq!(running.stored("reason"), "It reads well");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// Opens the state's menu and chooses `choice` there.
+fn choose_state(cx: &mut VisualTestContext, choice: &'static str) {
+    until(cx, choice, |cx| {
+        if !shows(cx, choice) {
+            click(cx, "issue-what-state");
+        }
+        shows(cx, choice)
+    });
+    click(cx, choice);
+}
+
+#[gpui::test]
+fn why_it_is_finished_is_kept_until_it_is_stored(cx: &mut TestAppContext) {
+    let Some(running) = start("issue-writing-finish") else {
+        return;
+    };
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-finish-settings");
+    let cx = open(cx, &running.url, &settings.join("app.json"));
+
+    // Another change of its state leaves the words alone.
+    choose_state(cx, "menu-label-Finish…");
+    until(cx, "why", |cx| shows(cx, "issue-field-finish"));
+    cx.simulate_input("It reads well");
+    choose_state(cx, "menu-label-Put off");
+    until(cx, "put off", |_| running.stored("status") == "deferred");
+
+    // Words typed while it is being finished are not dropped with it.
+    let held = running.dir.join(".beads/held");
+    std::fs::write(&held, "").unwrap();
+    // It is taken once the other change was answered.
+    until(cx, "on its way", |cx| {
+        if shows(cx, "issue-finish") {
+            click(cx, "issue-finish");
+        }
+        !shows(cx, "issue-finish")
+    });
+    assert!(shows(cx, "issue-field-finish"));
+    click(cx, "issue-field-finish");
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" and more");
+    std::fs::remove_file(&held).unwrap();
+    until(cx, "finished, the rest still there", |cx| {
+        running.stored("status") == "closed" && shows(cx, "issue-finish")
+    });
+    assert_eq!(running.stored("reason"), "It reads well");
+    // It is closed already: saying so keeps the words too.
+    click(cx, "issue-finish");
+    until(cx, "refused", |cx| {
+        shows(cx, "issue-finish") && shows(cx, "issue-not-saved")
+    });
+    assert!(shows(cx, "issue-field-finish"));
+    assert_eq!(running.stored("reason"), "It reads well");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+#[gpui::test]
+fn a_comment_only_not_read_back_is_saved_and_told_once(cx: &mut TestAppContext) {
+    let Some(running) = start_with("issue-writing-unread", IMPATIENT) else {
+        return;
+    };
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-unread-settings");
+    let cx = open(cx, &running.url, &settings.join("app.json"));
+    std::fs::write(running.dir.join(".beads/busy-after-change"), "comments\n").unwrap();
+    click(cx, "issue-field-comment");
+    cx.simulate_input("Only once");
+    until(cx, "the session to tell", |cx| {
+        shows(cx, "issue-comment-tell")
+    });
+    click(cx, "issue-comment-tell");
+    until(cx, "the session told", |_| {
+        running.in_session().contains("Only once")
+    });
+    // Not back in the field to be sent again.
+    until(cx, "the field empty", |cx| !shows(cx, "issue-comment"));
+    assert_eq!(running.stored("comments/1/text"), "Only once");
+    assert_eq!(running.stored("comments/2/text"), "");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+#[gpui::test]
+fn the_item_written_on_stays_and_closing_keeps_the_last_words(cx: &mut TestAppContext) {
+    let Some(running) = start("issue-writing-close") else {
+        return;
+    };
+    let other = running.dir.join(".beads/demo-2");
+    std::fs::create_dir_all(&other).unwrap();
+    for (field, text) in [
+        ("title", "Later first"),
+        ("description", "Other."),
+        ("type", "task"),
+        // As the first item stands, so that only priority orders them.
+        ("status", "in_progress"),
+        ("assignee", "alpha · claude-code · medium"),
+        ("priority", "4"),
+        ("labels", ""),
+    ] {
+        std::fs::write(other.join(field), text).unwrap();
+    }
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-close-settings");
+    let kept = settings.join("app.json");
+    // Shown as the list's first, never clicked in the list.
+    let cx = launch(cx, &running.url, &kept);
+    until(cx, "both rows", |cx| {
+        shows(cx, "issue-row-demo-1") && shows(cx, "issue-row-demo-2")
+    });
+    until(cx, "the first item's text", |cx| {
+        shows(cx, "issue-card-title-Read the notes") && shows(cx, "issue-part-description")
+    });
+    click(cx, "issue-field-comment");
+    cx.simulate_input("The last");
+    // The other becomes the more urgent, and the list's first.
+    std::fs::write(running.issue().join("priority"), "4").unwrap();
+    std::fs::write(other.join("priority"), "0").unwrap();
+    running.changed();
+    until(cx, "the list in its new order", |cx| {
+        let first = cx.debug_bounds("issue-row-demo-1").unwrap().top();
+        cx.debug_bounds("issue-row-demo-2").unwrap().top() < first
+    });
+    assert!(shows(cx, "issue-card-title-Read the notes"));
+    cx.simulate_input(" words");
+    // Nowhere to write them: it stays and says so, for new words anew, and
+    // closes when asked once more.
+    let aside = settings.with_extension("aside");
+    std::fs::rename(&settings, &aside).unwrap();
+    std::fs::write(&settings, "").unwrap();
+    assert!(!cx.simulate_close());
+    cx.simulate_input(" of all");
+    assert!(!cx.simulate_close());
+    assert!(cx.simulate_close());
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::rename(&aside, &settings).unwrap();
+    // At once: nothing waited for the settings to settle.
+    assert!(cx.simulate_close());
+    let settled = std::fs::read_to_string(&kept).unwrap();
+    assert!(settled.contains("The last words of all"), "{settled}");
     std::fs::remove_dir_all(settings).unwrap();
 }

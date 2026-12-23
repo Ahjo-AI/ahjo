@@ -174,6 +174,7 @@ impl Issue {
     ) {
         match ev {
             FieldEvent::Changed => {
+                self.hold(&target.reference, place, cx);
                 let text = field.read(cx).text.clone();
                 self.drafts
                     .update(cx, |d, cx| d.typed(target, what, &text, cx));
@@ -189,6 +190,17 @@ impl Issue {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The page stays on the item written on: shown only as the list's
+    /// first, another could take its place under the hand.
+    fn hold(&mut self, reference: &str, place: Place, cx: &mut Context<Self>) {
+        if place == Place::Page
+            && self.selected_row().is_none()
+            && let Some(row) = self.board.find(reference)
+        {
+            self.select(row, cx);
         }
     }
 
@@ -216,7 +228,7 @@ impl Issue {
     }
 
     /// The session a comment on `row` is worth telling: its lead when that
-    /// runs, else the one on it that said something last.
+    /// runs and is not on another item, else the one on it that said something last.
     fn session_on(&self, row: usize) -> Option<String> {
         let r = &self.board.rows[row];
         let node = self.node_for_project(r.project)?;
@@ -229,7 +241,7 @@ impl Issue {
         let named = crate::on_it::named(r);
         sessions
             .iter()
-            .find(|s| named.as_ref() == Some(&s.name))
+            .find(|s| named.as_ref() == Some(&s.name) && (s.issue.is_none() || on(s)))
             .or_else(|| sessions.iter().filter(on).max_by_key(|s| s.last_output))
             .map(|s| s.name.clone())
     }
@@ -253,6 +265,7 @@ impl Issue {
         let Some(target) = self.target(row) else {
             return;
         };
+        self.hold(&target.reference, place, cx);
         self.drafts
             .update(cx, |d, cx| d.open(&target, what, was, cx));
         self.take_in_hand(row, place, window, cx);
@@ -291,6 +304,7 @@ impl Issue {
         let hand = self.in_hand.get(&place)?;
         let field = hand.fields.get(&what)?.clone();
         let reference = hand.reference.clone();
+        let held = reference.clone();
         let name = match what {
             Field::Text(TextPart::Title) => "issue-field-title",
             Field::Text(TextPart::Description) => "issue-field-description",
@@ -306,7 +320,13 @@ impl Issue {
                 .debug_selector(move || name.into())
                 .w_full()
                 // A press in it is not one on the text around it.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |w, _, _, cx| {
+                        cx.stop_propagation();
+                        w.hold(&held, place, cx);
+                    }),
+                )
                 .on_key_down(cx.listener(move |w, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
                         cx.stop_propagation();
@@ -413,8 +433,8 @@ impl Issue {
         let drafts = self.drafts.read(cx);
         let title = drafts.text(&r.reference, TextPart::Title, &r.title);
         let mut starts = vec![(TextPart::Title, "Edit the title", title)];
-        if let Text::Read(_, parts) = self.text_of(row)
-            && (!parts.is_empty() || r.body.is_empty())
+        if let Text::Read(whole, parts) = self.text_of(row)
+            && (!parts.is_empty() || whole.trim().is_empty())
         {
             for (part, words) in STARTS {
                 let empty = self.part_text(row, part, &parts, cx).trim().is_empty();
@@ -871,7 +891,7 @@ impl Issue {
     ) -> Option<Stateful<Div>> {
         let count = match self.comments_of(row)? {
             Comments::Read(all) => all.len(),
-            Comments::Reading(_) | Comments::Failed(..) => self.board.rows[row].comments as usize,
+            Comments::Reading(..) | Comments::Failed(..) => self.board.rows[row].comments as usize,
         };
         let words = match count {
             0 => return None,
@@ -901,7 +921,7 @@ impl Issue {
         let (comments, note): (&[IssueComment], _) = match self.comments_of(row)? {
             Comments::Read(all) if all.is_empty() => return None,
             Comments::Read(all) => (all, None),
-            Comments::Reading(older) => (
+            Comments::Reading(older, _) => (
                 older,
                 older.is_empty().then(|| "Reading the comments…".into()),
             ),

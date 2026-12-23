@@ -44,6 +44,8 @@ pub struct Shell {
     channels_on: HashSet<&'static str>,
     /// The user chose to close the window over unsaved work.
     leaving: bool,
+    /// The settings the user was told could not be written at closing.
+    told_unsaved: Option<String>,
     /// Each page's own chord, made once from its key: the page and its
     /// function key's name.
     page_keys: Vec<(usize, &'static str)>,
@@ -215,6 +217,7 @@ impl Shell {
             view: ViewControl::default(),
             channels_on: HashSet::new(),
             leaving: false,
+            told_unsaved: None,
             page_keys,
             veils: Default::default(),
             app_wheel: Default::default(),
@@ -539,9 +542,45 @@ impl Shell {
     }
 
     /// Closes the window over the unsaved work, as the user chose.
-    pub fn leave(&mut self, window: &mut Window) {
+    pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.saved(cx) {
+            // The guard's card would cover what was said.
+            self.host.close_layer(crate::close::LAYER, cx);
+            return;
+        }
         self.leaving = true;
         window.remove_window();
+    }
+
+    /// Whether Swarm may restart by itself as to its settings: only with
+    /// them written.
+    pub fn saved_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        let Err(why) = self.hub.update(cx, |h, _| h.save_now()) else {
+            return true;
+        };
+        let said = format!("{}. Swarm did not restart.", why.message);
+        self.hub
+            .update(cx, |h, cx| h.report(Status::failure(said), cx));
+        false
+    }
+
+    /// Whether the window may close as to its settings: written now, or not
+    /// writable and the user, told so, closes it once more.
+    pub fn saved(&mut self, cx: &mut Context<Self>) -> bool {
+        let Err(why) = self.hub.update(cx, |h, _| h.save_now()) else {
+            return true;
+        };
+        // What changed since is another loss, told anew.
+        let text = Some(self.hub.read(cx).settings.text());
+        if self.told_unsaved == text {
+            log::warn!("closed all the same: {}", why.message);
+            return true;
+        }
+        self.told_unsaved = text;
+        let said = format!("{}. Close again to leave without it.", why.message);
+        self.hub
+            .update(cx, |h, cx| h.report(Status::failure(said), cx));
+        false
     }
 
     /// Another page shows, or the panel went with the keyboard in it: the

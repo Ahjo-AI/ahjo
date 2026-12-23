@@ -213,6 +213,8 @@ pub struct Issue {
     /// Beads' comments, by reference, with how many the board said there
     /// were when they were read.
     comments: HashMap<String, (u32, text::Comments)>,
+    /// The reads of comments begun, to tell a late answer.
+    comment_reads: u64,
     /// What the user writes on items, shared by every place they show.
     drafts: Entity<drafts::Drafts>,
     /// The item each place shows, and the fields it writes in there.
@@ -482,6 +484,7 @@ impl Issue {
             reveal: false,
             texts: HashMap::new(),
             comments: HashMap::new(),
+            comment_reads: 0,
             drafts,
             in_hand: HashMap::new(),
             followed: Rc::default(),

@@ -38,6 +38,9 @@ pub const TRACKER_ERROR: &str = "tracker_error";
 /// A change its tracker never answered: it may have been made or not, so look
 /// before making it again.
 pub const CHANGE_UNKNOWN: &str = "change_unknown";
+/// A change that was made, and only reading it back failed: do not make it
+/// again.
+pub const CHANGE_MADE: &str = "change_made";
 /// A reference that names no item this node can place: not a reference, a
 /// Bead id no configured store's prefix matches, or one several share.
 pub const INVALID_REFERENCE: &str = "invalid_reference";

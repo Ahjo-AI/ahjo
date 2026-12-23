@@ -56,9 +56,19 @@ pub fn start(
     follow_clicks(&hub, window, cx);
     let me = cx.weak_entity();
     window.on_window_should_close(cx, move |window, cx| {
-        me.update(cx, |s, cx| s.may_close(window, cx))
+        me.update(cx, |s, cx| s.may_close(window, cx) && s.saved(cx))
             .unwrap_or(true)
     });
+    // Left over unsaved work, or restarted by an update, it ends without
+    // being asked whether it may close. The handler holds no hub: it outlives
+    // the window, and a hub it held would stay on its node.
+    cx.on_app_quit(|s: &mut Shell, cx| {
+        if let Err(why) = s.hub().clone().update(cx, |h, _| h.save_now()) {
+            log::warn!("{}", why.message);
+        }
+        async {}
+    })
+    .detach();
     let pages = shell::mount(builds, &hub, window, cx)
         .unwrap_or_else(|e| panic!("Ahjo Swarm refuses to start: {e}"));
     let shell = Shell::new(hub.clone(), pages, window, cx);

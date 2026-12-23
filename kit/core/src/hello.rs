@@ -16,7 +16,7 @@ use crate::json::push_string;
 /// At an unchanged version that refuses any sample whose bytes differ or
 /// that is new; for a sample added or changed with the wire as it was, add
 /// `AHJO_BLESS_SAMPLES=1`.
-pub const PROTOCOL: u32 = 25;
+pub const PROTOCOL: u32 = 26;
 
 /// A node's hello, as it sends it and an app reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

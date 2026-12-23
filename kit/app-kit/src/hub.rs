@@ -513,6 +513,11 @@ impl Hub {
         settings_file::save(self, cx);
     }
 
+    /// Writes what is still to be written of them now, as the app closes.
+    pub fn save_now(&mut self) -> Result<(), Error> {
+        settings_file::save_now(self)
+    }
+
     /// Reads the settings again whenever their file changes on disk, as an
     /// agent edits it.
     pub fn watch(&mut self, cx: &mut Context<Self>) {

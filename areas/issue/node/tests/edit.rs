@@ -137,6 +137,17 @@ async fn an_edit_changes_only_the_fields_it_names() {
             .unwrap()
             .contains("Done in 1a2b")
     );
+    // Closed already, other words would be kept nowhere: it says so, and a
+    // retry with the same ones is answered.
+    calls(&dir);
+    let close = |reason: &str| json!({"ref": "ed-1", "status": "closed", "reason": reason});
+    let refused = node.call("issue_edit", close("Mine")).await.unwrap_err();
+    assert_eq!(refused.code, "invalid_value");
+    assert!(refused.message.contains("already closed"), "{refused:?}");
+    node.call("issue_edit", close("Done in 1a2b"))
+        .await
+        .unwrap();
+    assert!(writes(&dir).is_empty());
     node.call(
         "issue_edit",
         json!({"ref": "ed-1", "status": "in_progress"}),
@@ -737,7 +748,7 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
         let _ = std::fs::remove_file(&busy);
         std::fs::write(dir.join(".beads/busy-after-change"), unread).unwrap();
         let edit = json!({"ref": id, "title": format!("Not {unread}")});
-        let said = refused("tracker_error", "issue_edit", edit).await;
+        let said = refused("change_made", "issue_edit", edit).await;
         assert!(said.contains("was made, so do not repeat it"), "{said}");
         assert!(!said.contains("try again"), "{said}");
         assert_eq!(stored(&dir, &id, "title").trim(), format!("Not {unread}"));

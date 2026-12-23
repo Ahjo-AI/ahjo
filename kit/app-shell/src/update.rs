@@ -40,8 +40,10 @@ impl Shell {
         let me = cx.weak_entity();
         updates.update(cx, |u, _| {
             u.set_guard(Rc::new(move |window, cx| {
-                me.update(cx, |s, cx| s.may_close(window, cx))
-                    .unwrap_or(true)
+                me.update(cx, |s, cx| {
+                    s.may_close(window, cx) && s.saved_for_restart(cx)
+                })
+                .unwrap_or(true)
             }))
         });
         let mut link = None;
