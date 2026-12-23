@@ -5463,8 +5463,10 @@ fn typing_while_reading_history_reaches_the_program_and_keeps_the_history(cx: &m
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     cx.simulate_input("seq 1 300");
     cx.simulate_keystrokes("enter");
+    // The last number on a line of its own: the typed command says 300 too,
+    // and a history opened before the numbers fills in below its first line.
     until(cx, "output reached the terminal", |cx| {
-        shown(cx).contains("300")
+        shown(cx).lines().any(|line| line == "300")
     });
     cx.simulate_keystrokes("shift-pageup");
     until(cx, "the history open, the input docked below it", |cx| {
