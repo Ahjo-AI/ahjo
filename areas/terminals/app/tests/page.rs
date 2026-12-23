@@ -852,12 +852,6 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
     let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
-    let grid = |cx: &mut VisualTestContext| {
-        page.read_with(cx, |p, _| {
-            let g = p.geo.borrow()[0];
-            (g.cols, g.rows)
-        })
-    };
     let width = || -> usize {
         tmux(
             &running,
@@ -868,11 +862,17 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
         .expect("a width")
     };
     // A new grid is sent once it has held a moment, on the test's clock.
+    // The size is the one the page asked for: until tmux has taken it, the
+    // screen the page shows and tmux agree on the old one.
     let sized = |cx: &mut VisualTestContext, what: &str| {
         until(cx, what, |cx| {
             cx.executor().advance_clock(Duration::from_millis(100));
-            let (cols, _) = grid(cx);
-            page.read_with(cx, |p, _| p.resizing.is_empty()) && width() == cols
+            let asked = page.read_with(cx, |p, _| {
+                let at = p.slot_pane(0).filter(|_| p.resizing.is_empty())?;
+                let claimed = p.fleet.claimed(&at.node, at.pane)?;
+                Some(claimed.cols as usize)
+            });
+            asked == Some(width())
         });
     };
     sized(cx, "alpha sized to its window");
