@@ -851,13 +851,11 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
                 ),
             )
         })?;
-    // The `ahjo` a product alone had here is the node's from now on, and
-    // one it had elsewhere is not needed beside the node's.
+    // The `ahjo` a product alone had here is the node's from now on. One it
+    // has in another folder stays, and goes with the last product.
     let alone = placed::Record::ahjo()?;
     if alone.file().as_ref() == Some(&binary) {
         alone.forget()?;
-    } else if let Some(removed) = alone.remove()? {
-        did.push(removed.said());
     }
     // Only once its build serves does the machine follow the node.
     if let Some(record) = &follows {

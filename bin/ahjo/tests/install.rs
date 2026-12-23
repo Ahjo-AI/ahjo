@@ -2229,6 +2229,98 @@ async fn two_products_without_a_node_share_one_ahjo() {
     assert!(!installed.exists());
 }
 
+/// `--from` that names another program than `ahjo` is refused, with
+/// nothing changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_never_puts_another_program_in_ahjos_place() {
+    let Some(tmux) = Server::start_in("ahjo-from-desk") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.desk_build("first");
+    machine.succeeded(&machine.install_desk_build(&first, &["--listen", &another_address()]));
+    let desk = machine.desk_build("second").with_file_name("desk");
+    let out = machine.ahjo(
+        &machine.placed("ahjo"),
+        "upgrade",
+        &["--from", desk.to_str().unwrap()],
+    );
+    assert!(!out.status.success());
+    assert_eq!(machine.has_all_of(&first), [true; 3]);
+    assert_eq!(machine.leftovers(), ["ahjo-desk"]);
+}
+
+/// A node installed in another folder leaves Desk's `ahjo` where it is, and
+/// each goes with its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_elsewhere_leaves_desks_ahjo() {
+    let Some(tmux) = Server::start_in("ahjo-node-elsewhere") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.desk_build("first");
+    let other = machine.dir.join("other");
+    let root = ["--root", other.to_str().unwrap()];
+    let install = |extra: &[&str]| {
+        let mut args = vec!["install", "desk", "main", "--timeout", HEALTHY_WITHIN];
+        args.extend(extra);
+        machine.succeeded(&machine.product(&build, &args));
+    };
+    let at = another_address();
+    install(&[root[0], root[1], "--listen", &at]);
+    machine.succeeded(&machine.install(&build));
+    let desks = other.join("bin/ahjo");
+    assert!(desks.exists() && machine.installed().exists());
+    machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
+    assert!(!desks.exists());
+    assert!(machine.installed().exists());
+}
+
+/// An upgrade killed once its files are in place leaves them known as
+/// install's own: the next upgrade replaces them, and uninstall removes
+/// them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_killed_midway_leaves_nothing_the_next_refuses() {
+    let Some(tmux) = Server::start_in("ahjo-upgrade-killed") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.desk_build("first");
+    machine.succeeded(&machine.install_desk_build(&first, &["--listen", &another_address()]));
+    // Its server never answers, so the upgrade waits with all in place.
+    let second = machine.desk_build("second");
+    let version = Command::new(desk_program()).arg("--version").output();
+    let version = String::from_utf8(version.unwrap().stdout).unwrap();
+    let silent = second.with_file_name("desk");
+    std::fs::remove_file(&silent).unwrap();
+    write_script(
+        &silent,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo '{}' && exit\nexec sleep 300\n",
+            version.trim()
+        ),
+    );
+    let mut upgrade = machine.command(&second);
+    upgrade.args(["upgrade", "desk", "--timeout", "120", "--unit-dir"]);
+    upgrade.arg(machine.dir.join("units"));
+    upgrade.stdout(std::process::Stdio::null());
+    let mut upgrade = upgrade.spawn().unwrap();
+    within(60, "the new files to be in place", || {
+        (machine.has_all_of(&second) == [true; 3]).then_some(())
+    })
+    .await;
+    upgrade.kill().unwrap();
+    upgrade.wait().unwrap();
+
+    let third = machine.desk_build("third");
+    machine.succeeded(&machine.ahjo(&third, "upgrade", &[]));
+    assert_eq!(machine.has_all_of(&third), [true; 3]);
+    machine.succeeded(&machine.product(&third, &["uninstall", "desk", "main"]));
+    for name in ["ahjo", "desk", "ahjo-desk"] {
+        assert!(!machine.placed(name).exists(), "{name} is left");
+    }
+}
+
 /// Settings of the Desk app that do not read as its own stop neither an
 /// install nor an uninstall, and stay as they are; a link to them is
 /// written through.

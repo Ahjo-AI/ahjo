@@ -131,6 +131,20 @@ impl Record {
         Ok(removed)
     }
 
+    /// The record as it stands, for [`Record::restore`].
+    pub fn text(&self) -> Option<String> {
+        std::fs::read_to_string(&self.0).ok()
+    }
+
+    /// Puts back the record [`Record::text`] answered, or that there was
+    /// none.
+    pub fn restore(&self, before: Option<&str>) -> Result<(), Error> {
+        match before {
+            Some(text) => write_text(&self.0, text),
+            None => self.forget(),
+        }
+    }
+
     /// Takes the record away; the file stays.
     pub fn forget(&self) -> Result<(), Error> {
         match std::fs::remove_file(&self.0) {
@@ -187,18 +201,32 @@ pub(super) fn app_beside(product: Product, program: &Path) -> PathBuf {
 /// Whether a node is installed here: some unit in `units` runs
 /// `ahjo serve`.
 pub(super) fn has_node(units: &Path) -> bool {
+    !nodes(units).is_empty()
+}
+
+/// Whether a node here may run `file`.
+pub(super) fn a_node_runs(units: &Path, file: &Path) -> bool {
+    (nodes(units).iter()).any(|binary| binary.as_deref().is_none_or(|binary| binary == file))
+}
+
+/// The `ahjo` each node's unit in `units` runs; none for a unit too old to
+/// say.
+fn nodes(units: &Path) -> Vec<Option<PathBuf>> {
     let Ok(entries) = std::fs::read_dir(units) else {
-        return false;
+        return Vec::new();
     };
     (entries.flatten().map(|entry| entry.path()))
         .filter(|path| path.extension().is_some_and(|end| end == "service"))
-        .any(|path| {
+        .filter_map(|path| {
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             match Unit::parse(&text, &path) {
-                Ok(unit) => unit.binary.file_name().is_some_and(|name| name == "ahjo"),
-                Err(error) => error.code == "unit_kills_sessions" && text.contains("/ahjo"),
+                Ok(unit) => (unit.binary.file_name()? == "ahjo").then_some(Some(unit.binary)),
+                Err(error) => {
+                    (error.code == "unit_kills_sessions" && text.contains("/ahjo")).then_some(None)
+                }
             }
         })
+        .collect()
 }
 
 /// Whether an instance of any product is set up here.

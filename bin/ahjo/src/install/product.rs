@@ -1074,8 +1074,11 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     let mut removed_program = None;
     if files(&folder)?.is_empty() {
         let mut records = vec![Record::program(product)?, Record::app(product)?];
-        if !placed::has_node(&units) && !placed::has_product() {
-            records.push(Record::ahjo()?);
+        let ahjo = Record::ahjo()?;
+        if !placed::has_product()
+            && (ahjo.file()).is_some_and(|file| !placed::a_node_runs(&units, &file))
+        {
+            records.push(ahjo);
         }
         for (n, record) in records.iter().enumerate() {
             let Some(removed) = record.remove()? else {

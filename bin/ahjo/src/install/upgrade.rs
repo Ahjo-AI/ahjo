@@ -79,6 +79,8 @@ struct Swap {
     name: &'static str,
     /// Where it is recorded as install's own, once the upgrade held.
     record: Option<Record>,
+    /// That record as it was before the upgrade.
+    record_before: Option<String>,
     from: PathBuf,
     to: PathBuf,
     /// Its old bytes are kept at `previous(to)`.
@@ -93,6 +95,7 @@ impl Swap {
     fn new(name: &'static str, from: PathBuf, to: PathBuf, record: Option<Record>) -> Swap {
         Swap {
             name,
+            record_before: record.as_ref().and_then(Record::text),
             record,
             from,
             to,
@@ -122,10 +125,7 @@ impl Swap {
             // The record made before it was placed names both builds, so
             // the old one is known as install's own even if this fails.
             if let Some(record) = &self.record {
-                let _ = match self.kept {
-                    true => record.keep(&self.to),
-                    false => record.forget(),
-                };
+                let _ = record.restore(self.record_before.as_deref());
             }
         }
     }
@@ -418,17 +418,25 @@ pub(super) async fn upgrade(
     if !has_node(&units)
         && let Some(part) = parts.first_mut()
     {
+        let running = || {
+            std::env::current_exe()
+                .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))
+        };
         let new = match (&release, scope, &flags.from) {
             (Some(release), ..) => release.ahjo.clone(),
-            (None, Scope::Product(_), Some(program))
-                if program.with_file_name("ahjo").is_file() =>
-            {
-                program.with_file_name("ahjo")
+            // Beside the program `--from` names, when it is of its build.
+            (None, Scope::Product(_), Some(program)) => {
+                let beside = program.with_file_name("ahjo");
+                match version_of(&beside).is_ok_and(|version| version == part.version) {
+                    true => beside,
+                    false => running()?,
+                }
             }
-            (None, Scope::Product(_), _) | (None, _, None) => std::env::current_exe()
-                .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?,
             (None, _, Some(ahjo)) => ahjo.clone(),
+            (None, _, None) => running()?,
         };
+        // `--from` may name another program: nothing else is `ahjo`.
+        version_of(&new)?;
         let (record, to) = ahjo_for(&part.program)?;
         go_along("ahjo", new, to, record, &mut part.swaps, &mut part.left);
     }
