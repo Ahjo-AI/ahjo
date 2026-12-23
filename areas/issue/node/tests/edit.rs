@@ -697,3 +697,31 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The fake bd answers valid JSON for text of many lines, as bd does.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_of_several_lines_with_quotes_and_backslashes_reads_back() {
+    let (node, dir) = start("issue-text", "ln", 0).await;
+    let title = r#"Say "no" to C:\new"#;
+    let text = "First \"line\"\nC:\\new\\table\n\nlast";
+    let filed = json!({"project": dir.display().to_string(), "title": title,
+        "description": text, "type": "task"});
+    node.call("issue_create", filed).await.unwrap();
+    let comment = json!({"ref": "ln-1", "text": text, "author": "agent-a"});
+    node.call("issue_comment", comment).await.unwrap();
+    let shown = node.call("issue_show", json!({"ref": "ln-1"})).await;
+    let shown = shown.unwrap();
+    assert_eq!(shown["item"]["title"], title, "{shown}");
+    assert_eq!(shown["comments"][0]["text"], text, "{shown}");
+    assert!(
+        shown.to_string().contains(&json!(text).to_string()),
+        "{shown}"
+    );
+    let listed = node.call("issue_list", json!({})).await.unwrap();
+    assert!(
+        listed.to_string().contains(&json!(title).to_string()),
+        "{listed}"
+    );
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}

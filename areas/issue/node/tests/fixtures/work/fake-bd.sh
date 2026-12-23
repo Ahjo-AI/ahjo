@@ -39,10 +39,15 @@ field() {
   cat ".beads/$1/$2" 2>/dev/null || true
 }
 
-# A field as JSON holds it: a handoff has lines and quotes.
+# Its input as a JSON string holds it: text has lines, quotes and backslashes.
+json() {
+  sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+}
+
+# A field as JSON holds it.
 written() {
   [ -s ".beads/$1/$2" ] || return 0
-  sed 's/\\/\\\\/g; s/"/\\"/g' ".beads/$1/$2" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+  json < ".beads/$1/$2"
 }
 
 # Keeps the text of a --field=text flag as that field.
@@ -54,14 +59,14 @@ text() {
 show() {
   id=$1
   printf '{"id":"%s","title":"%s","status":"%s","issue_type":"%s","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"' \
-    "$id" "$(field "$id" title)" "$(field "$id" status)" "$(field "$id" type)"
+    "$id" "$(written "$id" title)" "$(field "$id" status)" "$(field "$id" type)"
   printf ',"priority":%s' "$(field "$id" priority)"
-  printf ',"description":"%s"' "$(field "$id" description)"
+  printf ',"description":"%s"' "$(written "$id" description)"
   printf ',"acceptance_criteria":"%s","notes":"%s","design":"%s"' \
     "$(written "$id" acceptance)" "$(written "$id" notes)" "$(written "$id" design)"
   [ -n "$(field "$id" assignee)" ] && printf ',"assignee":"%s"' "$(field "$id" assignee)"
   [ -n "$(field "$id" parent)" ] && printf ',"parent":"%s"' "$(field "$id" parent)"
-  [ -n "$(field "$id" reason)" ] && printf ',"close_reason":"%s"' "$(field "$id" reason)"
+  [ -n "$(field "$id" reason)" ] && printf ',"close_reason":"%s"' "$(written "$id" reason)"
   printf ',"labels":['
   sep=''
   while IFS= read -r label; do
@@ -280,7 +285,7 @@ case "$1" in
       mkdir -p "$comment"
       printf '%s' "$author" > "$comment/author"
       printf '%s' "$2" > "$comment/text"
-      printf '{"issue_id":"%s","author":"%s","text":"%s","created_at":"2026-11-02T00:00:00Z"}\n' "$id" "$author" "$2"
+      printf '{"issue_id":"%s","author":"%s","text":"%s","created_at":"2026-11-02T00:00:00Z"}\n' "$id" "$author" "$(printf '%s' "$2" | json)"
     else
       need "$2"
       printf '['
@@ -288,7 +293,7 @@ case "$1" in
       n=1
       while [ -d ".beads/$2/comments/$n" ]; do
         printf '%s{"issue_id":"%s","author":"%s","text":"%s","created_at":"2026-11-02T00:%02d:00Z"}' \
-          "$sep" "$2" "$(cat ".beads/$2/comments/$n/author")" "$(cat ".beads/$2/comments/$n/text")" "$n"
+          "$sep" "$2" "$(cat ".beads/$2/comments/$n/author")" "$(json < ".beads/$2/comments/$n/text")" "$n"
         sep=,
         n=$((n + 1))
       done
