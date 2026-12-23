@@ -528,11 +528,7 @@ fn samples<'a>(
 impl Most {
     fn add(&mut self, s: &GroupSample) {
         self.sampled = true;
-        if let (Some(anon), Some(shmem), Some(kernel)) =
-            (s.anon.value(), s.shmem.value(), s.kernel.value())
-        {
-            self.held = self.held.max(Some(anon + shmem + kernel));
-        }
+        self.held = self.held.max(s.held()).max(s.held_peak);
         self.touched = self.touched.max(s.memory_peak.value().copied());
         self.cpu = self.cpu.max(s.cpu_usec.value().copied());
     }
@@ -548,7 +544,8 @@ fn measure(job: &mut PastJob, scope: &Scope, most: Option<&Most>) {
         _ => "it has not been sampled yet",
     };
     let measured = |value: Option<u64>| value.map_or_else(|| Measured::not(why), Measured::Value);
-    job.held_at_least = measured(most.and_then(|m| m.held));
+    let held = most.and_then(|m| m.held);
+    job.held_at_least = measured(held.max(scope.ended.as_ref().and_then(|end| end.held_peak)));
     let touched = most.and_then(|m| m.touched);
     job.touched = measured(touched.max(ending.and_then(|e| e.memory_peak)));
     let cpu = most.and_then(|m| m.cpu);

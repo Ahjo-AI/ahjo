@@ -130,6 +130,7 @@ pub fn sample(dir: &Path, group: &str, t: u64) -> Result<GroupSample, Gone> {
         kernel: stat("kernel"),
         file: stat("file"),
         file_mapped: stat("file_mapped"),
+        held_peak: None,
         swap: from(&f.swap, number, "memory.swap.current"),
         swap_peak: from(&f.swap_peak, number, "memory.swap.peak"),
         ceiling: from(&f.max, ceiling, "memory.max"),
@@ -143,6 +144,13 @@ pub fn sample(dir: &Path, group: &str, t: u64) -> Result<GroupSample, Gone> {
         cpu_usec: from(&f.cpu, |s| keyed(s, "usage_usec"), "usage_usec"),
         pids: from(&f.pids, number, "pids.current"),
     })
+}
+
+/// What the group at `dir` holds now that cannot be dropped (anonymous,
+/// shared and kernel memory), or `None` when it cannot be read whole.
+pub fn held(dir: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(dir.join("memory.stat")).ok()?;
+    Some(keyed(&text, "anon")? + keyed(&text, "shmem")? + keyed(&text, "kernel")?)
 }
 
 /// A slice's totals, or [`Gone`] if it was removed meanwhile.

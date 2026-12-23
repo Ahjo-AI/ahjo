@@ -120,8 +120,8 @@ pub struct PastJob {
     pub gpu: Option<GpuNeed>,
     /// The most memory its samples show that could not be dropped
     /// (anonymous, shared and kernel), in bytes. It held at least this:
-    /// samples are two seconds apart, and a build's short peaks fall
-    /// between them. For a gpu-lock job this and the next two are those
+    /// a peak shorter than the time between two reads is missed, a fifth of
+    /// a second, and two seconds for jobs from before 2026-12-23. For a gpu-lock job this and the next two are those
     /// of the heavy job it ran through.
     pub held_at_least: Measured<u64>,
     /// The most memory it reached, file cache included.

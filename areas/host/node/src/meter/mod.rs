@@ -66,6 +66,12 @@ use tree::{Change, Tree};
 /// How often a running job is read.
 pub const JOB_EVERY: Duration = Duration::from_secs(2);
 
+/// How often a running job's held memory is read, for its peak. Against a
+/// reader every 0.1 s over 68 real jobs, reads 2 s apart missed over half
+/// of the peaks by more than 256 MiB or 5 %; reads 0.2 s apart missed none
+/// by that much (ahjo-xzfe, 2026-12-23).
+pub const HELD_EVERY: Duration = Duration::from_millis(200);
+
 /// What the meter reads and where it writes; [`Settings::of_this_machine`]
 /// is the real machine, a test points each at a fake.
 #[derive(Clone, Debug)]
@@ -92,6 +98,8 @@ pub struct Settings {
     pub powershell: Option<PathBuf>,
     pub sources: Sources,
     pub job_every: Duration,
+    /// How often a job's held memory is read, for its peak.
+    pub held_every: Duration,
     /// The least time between two machine lines.
     pub minute: Duration,
     pub attribute_after: Duration,
@@ -118,6 +126,7 @@ impl Settings {
             powershell: found(POWERSHELL),
             sources: Sources::of_this_machine(),
             job_every: JOB_EVERY,
+            held_every: HELD_EVERY,
             minute: Duration::from_secs(55),
             attribute_after: Duration::from_secs(1),
             ending_after: Duration::from_secs(3),
@@ -228,6 +237,8 @@ struct Live {
     /// for its end.
     since: u64,
     last_sample_at: Option<u64>,
+    /// The most memory a job held, over every read of it.
+    held_peak: Option<u64>,
 }
 
 /// A group gone, waiting for the journal.
@@ -235,6 +246,7 @@ struct Gone {
     at: Option<u64>,
     noticed_at: u64,
     last_sample_at: Option<u64>,
+    held_peak: Option<u64>,
 }
 
 /// What a task beside the loop has for it to write.
@@ -250,6 +262,7 @@ enum Done {
 enum Wake {
     Changes(Vec<Change>),
     Jobs,
+    Held,
     Minute(Reading),
     Done(Done),
 }
@@ -326,6 +339,8 @@ async fn run(
     );
     let mut jobs = tokio::time::interval(meter.settings.job_every);
     jobs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut holding = tokio::time::interval(meter.settings.held_every);
+    holding.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let any_job = meter
             .live
@@ -334,6 +349,7 @@ async fn run(
         let wake = tokio::select! {
             changes = tree.next() => Wake::Changes(changes),
             _ = jobs.tick(), if any_job => Wake::Jobs,
+            _ = holding.tick(), if any_job => Wake::Held,
             Some(reading) = readings.recv() => Wake::Minute(reading),
             Some(done) = finished.recv() => Wake::Done(done),
         };
@@ -344,6 +360,7 @@ async fn run(
                 }
             }
             Wake::Jobs => meter.sample(SampleCadence::Job, &tree)?,
+            Wake::Held => meter.hold(),
             Wake::Minute(reading) => meter.minute(&reading, &tree)?,
             Wake::Done(done) => meter.write(done)?,
         }
@@ -435,6 +452,7 @@ impl State {
             cadence: self.cadence(rel),
             since,
             last_sample_at: None,
+            held_peak: None,
         }
     }
 
@@ -509,6 +527,7 @@ impl State {
                     at: None,
                     noticed_at: now,
                     last_sample_at: None,
+                    held_peak: None,
                 },
             );
             self.ask_journal(open.group, &rel, tree::uid(&rel), from, now);
@@ -707,6 +726,7 @@ impl State {
                 at,
                 noticed_at,
                 last_sample_at: live.last_sample_at,
+                held_peak: live.held_peak,
             },
         );
         self.ask_journal(
@@ -750,6 +770,19 @@ impl State {
         });
     }
 
+    /// Reads what each job holds now, for its peak. A job gone or replaced
+    /// is left for its event or the next sample to end.
+    fn hold(&mut self) {
+        let jobs = |cadence| cadence == SampleCadence::Job;
+        for (rel, live) in self.live.iter_mut().filter(|(_, l)| jobs(l.cadence)) {
+            let dir = self.settings.root.join(rel);
+            let held = cgroup::held(&dir);
+            if held > live.held_peak && inode_at(&dir) == Some(live.inode) {
+                live.held_peak = held;
+            }
+        }
+    }
+
     /// Reads each live group of `cadence`. One found gone, or replaced by
     /// another at its path, is ended.
     fn sample(&mut self, cadence: SampleCadence, tree: &Tree) -> Result<(), String> {
@@ -763,7 +796,11 @@ impl State {
                 continue;
             }
             match cgroup::sample(&dir, &live.group, t) {
-                Ok(sample) if inode_at(&dir) == Some(live.inode) => {
+                Ok(mut sample) if inode_at(&dir) == Some(live.inode) => {
+                    if cadence == SampleCadence::Job {
+                        live.held_peak = live.held_peak.max(sample.held());
+                        sample.held_peak = live.held_peak;
+                    }
                     self.store.sample(&sample).map_err(written)?;
                     live.last_sample_at = Some(t);
                     written_samples.push(sample);
@@ -855,6 +892,7 @@ impl State {
                     at: gone.at,
                     noticed_at: gone.noticed_at,
                     last_sample_at: gone.last_sample_at,
+                    held_peak: gone.held_peak,
                     ending,
                 });
                 self.store.group(&line).map_err(written)?;

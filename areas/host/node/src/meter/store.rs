@@ -421,6 +421,7 @@ mod tests {
                     at: Some(12),
                     noticed_at: 12,
                     last_sample_at: Some(11),
+                    held_peak: None,
                     ending: Measured::not("x"),
                 }))
                 .unwrap();
@@ -464,6 +465,7 @@ mod tests {
                         at: Some(4 + n),
                         noticed_at: 4 + n,
                         last_sample_at: None,
+                        held_peak: None,
                         ending: Measured::not("x"),
                     }))
                     .unwrap();

@@ -170,6 +170,10 @@ pub struct GroupEnded {
     /// When the meter noticed: `at`, or the next start.
     pub noticed_at: u64,
     pub last_sample_at: Option<u64>,
+    /// A job's [`GroupSample::held_peak`] as it ended: what it held after
+    /// its last sample is here only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_peak: Option<u64>,
     pub ending: Measured<GroupEnding>,
 }
 
@@ -227,6 +231,13 @@ pub struct GroupSample {
     pub kernel: Measured<u64>,
     pub file: Measured<u64>,
     pub file_mapped: Measured<u64>,
+    /// A job's most anonymous, shared and kernel memory at one moment since
+    /// this meter began to read it, in bytes: read several times between
+    /// samples, since a build's peaks are shorter than the time between
+    /// two. Not there for a group read each minute, for a job's sample
+    /// beside its attribution, and in records from before 2026-12-23.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_peak: Option<u64>,
     /// `memory.swap.current`.
     pub swap: Measured<u64>,
     /// `memory.swap.peak`.
@@ -251,6 +262,14 @@ pub struct GroupSample {
     pub cpu_usec: Measured<u64>,
     /// `pids.current`.
     pub pids: Measured<u64>,
+}
+
+impl GroupSample {
+    /// What it held at `t` that could not be dropped: anonymous, shared and
+    /// kernel memory, where all three were measured.
+    pub fn held(&self) -> Option<u64> {
+        Some(self.anon.value()? + self.shmem.value()? + self.kernel.value()?)
+    }
 }
 
 /// Who a group belongs to, from heavy's and gpu-lock's files and the
@@ -596,6 +615,7 @@ mod tests {
             at: None,
             noticed_at: 5,
             last_sample_at: Some(3),
+            held_peak: None,
             ending: Measured::not("another user's journal"),
         });
         let json = serde_json::to_value(&line).unwrap();

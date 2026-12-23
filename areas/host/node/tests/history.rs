@@ -158,6 +158,24 @@ fn job<'a>(shown: &'a HeavyListed, claim: &str) -> &'a PastJob {
     shown.jobs.iter().find(|j| j.claim == claim).unwrap()
 }
 
+/// What the meter read of a job between and after its samples counts too.
+#[test]
+fn a_job_held_what_its_end_says_it_held() {
+    let r = Records::new("history-held-peak");
+    r.asked("a", NOW - HOUR, "heavy", json!("/w/ahjo"));
+    r.granted("a", NOW - HOUR + 1000, Some("heavy-a.scope"));
+    r.appeared("heavy-a.scope", NOW - HOUR + 1100, "lead");
+    r.sample("heavy-a.scope", NOW - HOUR + 2000, 300 * MIB, 400 * MIB);
+    r.add(
+        "groups.jsonl",
+        json!({"event": "ended", "v": 1, "group": "g-heavy-a.scope", "at": NOW - HOUR + 3000,
+               "noticed_at": NOW - HOUR + 3000, "last_sample_at": NOW - HOUR + 2000,
+               "held_peak": 700 * MIB, "ending": {"not_measured": "x"}}),
+    );
+    let shown = r.show(HeavyList::default());
+    assert_eq!(job(&shown, "a").held_at_least, Measured::Value(700 * MIB));
+}
+
 #[test]
 fn a_job_tells_who_asked_its_wait_what_it_held_and_how_it_ended() {
     let r = Records::new("history-job");
