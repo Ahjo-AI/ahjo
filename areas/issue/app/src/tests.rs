@@ -579,6 +579,24 @@ fn the_time_page_draws_before_any_work_is_read(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_week_the_time_page_opens_on_filters_no_other_layout(cx: &mut TestAppContext) {
+    let (work, cx) = on(crate::Layout::Strip, cx);
+    let turn = |to, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| work.update(cx, |w, cx| w.set_layout(to, false, cx)));
+        work.read_with(cx, |w, _| w.range)
+    };
+    assert!(turn(crate::Layout::Time, cx).is_some());
+    assert_eq!(turn(crate::Layout::Strip, cx), None);
+    assert_eq!(listed(&work, cx), tree());
+    // Days the user chose go along.
+    drag_days(&work, "2026-10-19", "2026-10-20", cx);
+    let chosen = work.read_with(cx, |w, _| w.range);
+    assert!(chosen.is_some());
+    assert_eq!(turn(crate::Layout::Time, cx), chosen);
+    assert_eq!(turn(crate::Layout::Strip, cx), chosen);
+}
+
+#[gpui::test]
 fn a_drag_on_the_strip_lists_what_moved_and_a_click_on_the_day_lets_it_go(cx: &mut TestAppContext) {
     let (work, cx) = on(crate::Layout::Strip, cx);
     // No range: the chosen project's tree.

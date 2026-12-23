@@ -227,6 +227,8 @@ pub struct Issue {
     layout: Layout,
     /// The days chosen on the chart.
     range: Option<Range>,
+    /// The days a layout chose by itself as it opened, not the user.
+    opened_on: Option<Range>,
     /// The press on the chart that chooses days.
     choosing: Held<Press>,
     /// The day under the mouse on the chart.
@@ -491,6 +493,7 @@ impl Issue {
             text_hits: Default::default(),
             layout,
             range: opening_range(layout, today),
+            opened_on: opening_range(layout, today),
             choosing: Held::new(cx),
             hover: None,
             clock,
@@ -971,9 +974,15 @@ impl Issue {
 
     /// Uses another layout, kept when `keep`.
     pub fn set_layout(&mut self, layout: Layout, keep: bool, cx: &mut Context<Self>) {
-        self.layout = layout;
+        let turned = std::mem::replace(&mut self.layout, layout) != layout;
+        // The days Time opened on by itself are not the user's choice, so
+        // they do not filter the next layout's list.
+        if turned && self.range == self.opened_on {
+            self.range = None;
+        }
         if layout == Layout::Time && self.range.is_none() {
             self.range = opening_range(layout, self.today);
+            self.opened_on = self.range;
         }
         if keep {
             self.keep("layout", serde_json::json!(layout.key()), cx);
