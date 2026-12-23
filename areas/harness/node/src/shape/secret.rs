@@ -360,15 +360,20 @@ pub fn tells_secret(text: &str) -> bool {
         || words.iter().enumerate().any(|(at, word)| {
             let next = words.get(at + 1).copied().unwrap_or_default();
             let rest = words.get(at + 1..).unwrap_or_default();
-            // `-u me:x`, `-ume:x`, `-su me:x`, `--user=me:x`.
+            // `-u me:x`, `-ume:x`, `-su me:x`, `--user=me:x`; a key goes
+            // alone, `-u x:`.
+            let signs_in = |given: &str| {
+                let alone = given.strip_suffix(':');
+                is_login(given) || alone.is_some_and(|key| !key.is_empty() && !is_reference(key))
+            };
             let login = match word.split_once('=') {
-                Some(("--user" | "--proxy-user", login)) => is_login(login),
+                Some(("--user" | "--proxy-user", login)) => signs_in(login),
                 _ if ["--user", "--proxy-user"].contains(word) || ends_cluster(word, "uU") => {
-                    is_login(next)
+                    signs_in(next)
                 }
                 _ => ["-u", "-U"]
                     .iter()
-                    .any(|option| word.strip_prefix(option).is_some_and(is_login)),
+                    .any(|option| word.strip_prefix(option).is_some_and(signs_in)),
             };
             let encoded = encodes && !word.contains("://") && is_login(word);
             // `-H "X-Team: x"` and as above.
@@ -381,7 +386,7 @@ pub fn tells_secret(text: &str) -> bool {
                     .strip_prefix("-H")
                     .is_some_and(|h| is_own_header(h, rest)),
             };
-            let password = passwords.iter().any(|Password(_, option, apart)| {
+            let password = passwords.iter().any(|Password(name, option, apart)| {
                 let given = match word.strip_prefix(option) {
                     Some("") if *apart => next,
                     Some(attached) => attached,
@@ -391,7 +396,7 @@ pub fn tells_secret(text: &str) -> bool {
                 // `curl -b cookies.txt`.
                 let port = |c: char| c.is_ascii_digit() || c == '.' || c == ':';
                 let other = matches!(given, "" | "https" | "ssh")
-                    || given.contains(':') && given.chars().all(port)
+                    || name.starts_with("mongo") && given.contains(':') && given.chars().all(port)
                     || option.ends_with(['b', 'e']) && !given.contains('=');
                 !other && !given.starts_with('-') && !is_reference(given)
             });
@@ -448,12 +453,12 @@ fn ends_cluster(word: &str, letters: &str) -> bool {
     })
 }
 
-/// `me:password`; not the numbers of a user and a group, `1000:1000`.
+/// `me:password`; not the numbers of a user and a group, `1000:1000`, which
+/// are small.
 fn is_login(word: &str) -> bool {
+    let number = |word: &str| word.parse::<u16>().is_ok();
     word.split_once(':').is_some_and(|(user, password)| {
-        !password.is_empty()
-            && !is_reference(password)
-            && !(user.parse::<u32>().is_ok() && password.parse::<u32>().is_ok())
+        !password.is_empty() && !is_reference(password) && !(number(user) && number(password))
     })
 }
 

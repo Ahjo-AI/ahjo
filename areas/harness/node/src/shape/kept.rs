@@ -439,5 +439,19 @@ mod tests {
         ] {
             assert_eq!(command(FILE, "Stop", run), run);
         }
+        // A login or a password of digits alone, and a key with no password.
+        for (run, kept) in [
+            ("http -a 1001:4829 https://x.example", "4829"),
+            ("redis-cli -a 12:3407 ping", "3407"),
+            ("docker login -u me -p 12:3407", "3407"),
+            ("curl -u 4829131:99887766 x", "99887766"),
+            ("curl -u wren: x", "wren"),
+            ("curl --user=wren: x", "wren"),
+        ] {
+            let shown = command(FILE, "Stop", run);
+            assert!(not_shown(&shown) && !shown.contains(kept), "{shown}");
+        }
+        let run = "docker run -u 1000:1000 -p 80:80 mongo";
+        assert_eq!(command(FILE, "Stop", run), run);
     }
 }
