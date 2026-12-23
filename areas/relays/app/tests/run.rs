@@ -605,7 +605,10 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         .expect("the other boards fall in a later section");
     assert!(relay.origin.y < next, "the board before the next section");
     until(cx, "user gate", |cx| cx.debug_bounds("run-gate").is_some());
-    assert!(cx.debug_bounds("run-relay-Gated").is_some());
+    // Its file name stands in until the relay is read.
+    until(cx, "the relay's title", |cx| {
+        cx.debug_bounds("run-relay-Gated").is_some()
+    });
     assert!(cx.debug_bounds("gate-title-Review").is_some());
     until(cx, "waiting sentence", |cx| {
         cx.debug_bounds("run-sentence-waiting for you at Review")
