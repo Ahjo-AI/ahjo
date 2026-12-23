@@ -1,46 +1,75 @@
 //! What Grok Build reads, from its bundled user guide (`docs/user-guide`:
 //! 05-configuration, 07-mcp-servers, 08-skills, 10-hooks, 12-project-rules,
-//! 26-config-reference) and checked with `grok inspect --json` from Grok
-//! 1.0.116 in scratch folders, signed out. Each thing says which of the
-//! two its state rests on.
+//! 22-permissions-and-safety, 26-config-reference) and checked with
+//! `grok inspect --json` in scratch folders, signed out. The program
+//! reports `grokVersion` 2.0.25 and public version 1.0.116; both names
+//! are the same build. Each thing says which of the two its state rests
+//! on, in its basis; the guide section a rule comes from is named beside
+//! the code, not in the answer.
 //!
 //! Folder trust gates the project together: its instructions, skills,
 //! hooks and repo-local MCP servers load only in a trusted folder, and
 //! the user's own hooks wait for trust in an interactive session but run
 //! headless (10-hooks). A grant is `[folders."<path>"] trusted = true` in
-//! `$GROK_HOME/trusted_folders.toml` (observed: `--trust` writes it) and
-//! covers subdirectories of the same repository, not a nested checkout.
-//! `GROK_FOLDER_TRUST=0` or `[folder_trust] enabled = false` ungates all
-//! of it, unless a requirements file locks it on.
+//! `$GROK_HOME/trusted_folders.toml`, and Grok looks up exactly one key:
+//! the repository root (the main checkout, for a worktree), or outside a
+//! repository exactly the launch folder, paths resolved first. No
+//! nearest grant above the folder counts. `GROK_FOLDER_TRUST` alone
+//! decides when it is set; else `[folder_trust] enabled = false` in a
+//! config file ungates all of it. A requirements file never ungates: it
+//! only locks trust on, and one that cannot be read, or whose value is
+//! not a boolean, keeps trust on too.
+//!
+//! When the repository is rooted at home or above it, at `/`, or at or
+//! above the shared temporary folder, the launch folder is the only
+//! project folder and the trust key, and starting in home, `/` or the
+//! temporary folder itself reads no project hooks (10-hooks).
 //!
 //! Instructions: the home sources first (`$GROK_HOME`, then `~/.claude`
 //! and `~/.cursor` while their compatibility cells are on, then
 //! `[paths] extra_rule_dirs`), each its named files then `rules/*.md`;
-//! then every folder from the repository root down to the folder (only
-//! the folder outside a repository), its named files, `.claude/CLAUDE*.md`
-//! and rules directories. Files `.gitignore` leaves out are skipped, and
-//! a project file linked outside the repository is not loaded at start
-//! (12-project-rules; the gitignore skip and the untrusted and non-repo
-//! cases were seen in `inspect`).
+//! then the project's `.cursorrules`, then every folder from the
+//! repository root down to the folder (only the folder outside a
+//! repository), its named files, `.claude/CLAUDE*.md` and rules
+//! directories, Cursor's `*.md` and `*.mdc` sorted together. Files
+//! `.gitignore` leaves out are skipped, and a project file linked
+//! outside the repository is not loaded at start (12-project-rules).
+//! The same file under two names loads once, under the first name
+//! checked. Grok also follows the user's `core.excludesFile`; that is
+//! not read here, and a note says so when a `~/.gitconfig` is there.
 //!
 //! Configuration layers, lowest first: `managed_config.toml` (`/etc/grok`,
 //! then `$GROK_HOME`), `$GROK_HOME/config.toml`, each `.grok/config.toml`
 //! from the root down (only its `[mcp_servers]`, `[plugins]`, `[env]`,
-//! `[permission]` and `[mcp]` load), then `requirements.toml`
+//! `[permission]` and `[mcp]` load, and those but `[mcp_servers]` and
+//! `[plugins]` only when trusted), then `requirements.toml`
 //! (`$GROK_HOME`, then `/etc/grok`), which clamps the rest
-//! (05-configuration). Remote settings, MDM and experiments can change
-//! all of this and are in no file here, so they are named in a note.
-//! Plugins' skills, hooks and servers are not shown either.
+//! (05-configuration). Tables merge down to their values; a later list
+//! replaces an earlier one, except permission rules, which are joined
+//! (22-permissions-and-safety). Remote settings, MDM and experiments
+//! can change all of this and are in no file here, so they are named in
+//! a note. Plugins' skills, hooks and servers are not shown either.
+//! Claude's permission rules do reach Grok and are shown as settings.
+//!
+//! Checking this reader against Grok itself needs no sign-in: make a
+//! scratch home and project, run `grok inspect --json` in the project
+//! with `HOME` and `GROK_HOME` pointed at the scratch home, and compare
+//! its instructions, skills, hooks and servers with this reader's
+//! answer for the same folders, trusted and not. Its limits: `inspect`
+//! shows what would load, not what a model got; it lists an untrusted
+//! project's MCP servers, which the guide says wait for trust; and it
+//! does not show the managed-only hooks pin in JSON.
 
 use super::{
-    Roots, ancestors, below, front_matter, git_root, glob, instruction, json_file, shown, source,
-    target, toml_file,
+    Recorder, Roots, ancestors, below, canonical, front_matter, git_root, ignored_by, instruction,
+    leaves, main_root, shown, target,
 };
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
-    Source,
+    Source, events,
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The named instruction files, in the order Grok checks them in a folder
@@ -53,8 +82,6 @@ const NAMED: &[&str] = &[
     "AGENT.md",
     "AGENTS.md",
 ];
-
-const SEEN: &str = "grok inspect 1.0.116";
 
 fn grok_home(roots: &Roots) -> PathBuf {
     match roots.env.get("GROK_HOME") {
@@ -71,12 +98,17 @@ fn expand(roots: &Roots, written: &str) -> PathBuf {
     }
 }
 
-/// A configuration layer: its file, its value, and whether it is a
-/// project's (which loads only some sections, some only when trusted).
+/// A configuration layer: its file, its value, and what kind it is. A
+/// project's layer loads only some sections, some only when trusted. A
+/// requirements layer clamps the rest and never ungates folder trust.
 struct Layer {
     file: Source,
     value: Value,
     project: bool,
+    requirements: bool,
+    /// Under `/etc/grok`: the administrator's, which the managed-only
+    /// hooks pin exempts.
+    etc: bool,
 }
 
 /// The value of `key` that wins among the layers that load it, and the
@@ -86,6 +118,19 @@ fn decided(layers: &[Layer], key: &[&str]) -> Option<(Value, String)> {
         let v = key.iter().fold(&l.value, |v, k| &v[*k]);
         (!v.is_null()).then(|| (v.clone(), l.file.path.clone()))
     })
+}
+
+/// As [`decided`], leaving requirements files out: they never switch
+/// folder trust off (10-hooks).
+fn decided_plain(layers: &[Layer], key: &[&str]) -> Option<(Value, String)> {
+    layers
+        .iter()
+        .rev()
+        .filter(|l| !l.project && !l.requirements)
+        .find_map(|l| {
+            let v = key.iter().fold(&l.value, |v, k| &v[*k]);
+            (!v.is_null()).then(|| (v.clone(), l.file.path.clone()))
+        })
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -98,20 +143,49 @@ fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether a compatibility cell is on: its variable, then the user's
-/// `[compat.<vendor>]`, then on (05-configuration).
-fn compat(roots: &Roots, layers: &[Layer], vendor: &str, surface: &str) -> bool {
+/// Whether a compatibility cell is on, and what decided it: its
+/// variable, then the user's `[compat.<vendor>]`, then on
+/// (05-configuration).
+fn compat(roots: &Roots, layers: &[Layer], vendor: &str, surface: &str) -> (bool, Option<String>) {
     let var = format!(
         "GROK_{}_{}_ENABLED",
         vendor.to_uppercase(),
         surface.to_uppercase()
     );
     if let Some(v) = roots.env.get(&var) {
-        return !matches!(v.as_str(), "0" | "false" | "no" | "off");
+        return (
+            !matches!(v.as_str(), "0" | "false" | "no" | "off"),
+            Some(var),
+        );
     }
-    decided(layers, &["compat", vendor, surface])
-        .and_then(|(v, _)| v.as_bool())
-        .unwrap_or(true)
+    match decided(layers, &["compat", vendor, surface]) {
+        Some((v, file)) => (v.as_bool().unwrap_or(true), Some(file)),
+        None => (true, None),
+    }
+}
+
+fn compat_on(roots: &Roots, layers: &[Layer], vendor: &str, surface: &str) -> bool {
+    compat(roots, layers, vendor, surface).0
+}
+
+/// A cell that is off removes what is there with no word at all unless
+/// this says so, naming what switched it off.
+fn compat_note(
+    rec: &mut Recorder,
+    roots: &Roots,
+    layers: &[Layer],
+    vendor: &str,
+    surface: &str,
+    there: bool,
+    what: &str,
+) {
+    let (on, by) = compat(roots, layers, vendor, surface);
+    if !on && there {
+        rec.notes.push(format!(
+            "{what} are switched off by {}",
+            by.unwrap_or_else(|| "the compatibility setting".into())
+        ));
+    }
 }
 
 /// How the folder stands with folder trust, and what decided it.
@@ -121,380 +195,564 @@ struct Trust {
     ungated: bool,
     from: String,
     why: String,
+    /// The folder-trust store, named in every reason that rests on it.
+    store: PathBuf,
 }
 
-fn trust(roots: &Roots, home: &Path, dir: &Path, root: Option<&Path>, layers: &[Layer]) -> Trust {
+impl Trust {
+    /// The reason a project thing waits, naming the store it rests on.
+    fn waits(&self) -> String {
+        format!("waits for folder trust; no grant in {}", shown(&self.store))
+    }
+}
+
+/// `key` is the one path Grok looks up in the store (see the module
+/// note). `requirements` is each requirements file and whether it read.
+fn trust(
+    rec: &mut Recorder,
+    roots: &Roots,
+    home: &Path,
+    dir: &Path,
+    key: &Path,
+    layers: &[Layer],
+    requirements: &[(PathBuf, bool)],
+) -> Trust {
     let store = home.join("trusted_folders.toml");
-    let locked = layers
+    // A requirements file locks trust on when it says so, when it cannot
+    // be read, and when its value is not a boolean (10-hooks).
+    let locked = requirements
         .iter()
-        .filter(|l| l.file.path.ends_with("requirements.toml"))
-        .any(|l| l.value["folder_trust"]["enabled"] == Value::Bool(true));
-    let off = roots
-        .env
-        .get("GROK_FOLDER_TRUST")
-        .is_some_and(|v| matches!(v.as_str(), "0" | "false" | "no" | "off"))
-        || decided(layers, &["folder_trust", "enabled"])
-            .is_some_and(|(v, _)| v == Value::Bool(false));
+        .any(|(path, read)| path.is_file() && !read)
+        || layers.iter().filter(|l| l.requirements).any(|l| {
+            let v = &l.value["folder_trust"]["enabled"];
+            !v.is_null() && v.as_bool() != Some(false)
+        });
+    // The variable alone decides when it is set; else the config files,
+    // requirements files left out (10-hooks).
+    let (off, off_from) = match roots.env.get("GROK_FOLDER_TRUST") {
+        Some(v) => (
+            matches!(v.as_str(), "0" | "false" | "no" | "off"),
+            Some("GROK_FOLDER_TRUST".to_owned()),
+        ),
+        None => match decided_plain(layers, &["folder_trust", "enabled"]) {
+            Some((v, file)) => (v == Value::Bool(false), Some(file)),
+            None => (false, None),
+        },
+    };
     if off && !locked {
         return Trust {
             trusted: true,
             ungated: true,
-            from: if roots.env.contains_key("GROK_FOLDER_TRUST") {
-                "GROK_FOLDER_TRUST".into()
-            } else {
-                decided(layers, &["folder_trust", "enabled"])
-                    .map(|(_, f)| f)
-                    .unwrap_or_else(|| shown(&store))
-            },
-            why: "folder trust is switched off, so nothing waits for it (docs 10-hooks)".into(),
+            from: off_from.unwrap_or_else(|| shown(&store)),
+            why: "folder trust is switched off, so nothing waits for it".into(),
+            store,
         };
     }
-    // Home and the filesystem root count as trusted (docs 10-hooks).
-    if dir == roots.home.dir || dir.parent().is_none() {
+    // Home and the filesystem root count as trusted (10-hooks).
+    if canonical(dir) == canonical(&roots.home.dir) || dir.parent().is_none() {
         return Trust {
             trusted: true,
             ungated: false,
             from: shown(&store),
-            why: "the home folder and the filesystem root count as trusted (docs 10-hooks)".into(),
+            why: "the home folder and the filesystem root count as trusted".into(),
+            store,
         };
     }
-    let mut notes = vec![];
-    let grants = toml_file(&store, &mut notes);
+    let grants = rec.toml(&store, Origin::User, false);
     let mut decided_grant: Option<bool> = None;
     if let Some(folders) = grants.as_ref().and_then(|g| g["folders"].as_object()) {
-        // The nearest grant that covers the folder: an ancestor grant
-        // covers its repository's subdirectories, not a nested checkout.
-        let mut best: Option<(usize, bool)> = None;
         for (path, grant) in folders {
-            let at = Path::new(path);
-            let covers = dir.starts_with(at)
-                && (at == dir || git_root(at).as_deref() == root || root.is_none());
-            if covers && let Some(t) = grant["trusted"].as_bool() {
-                let depth = at.components().count();
-                if best.is_none_or(|(d, _)| depth >= d) {
-                    best = Some((depth, t));
-                }
+            if canonical(Path::new(path)) == key
+                && let Some(t) = grant["trusted"].as_bool()
+            {
+                decided_grant = Some(t);
             }
         }
-        decided_grant = best.map(|(_, t)| t);
     }
     Trust {
         trusted: decided_grant == Some(true),
         ungated: false,
         from: shown(&store),
         why: match decided_grant {
-            Some(true) => format!("a grant in the folder-trust store covers it; {SEEN}"),
-            Some(false) => {
-                "the folder-trust store records it as not trusted (docs 10-hooks)".into()
-            }
+            Some(true) => format!("a grant for {} in the folder-trust store", shown(key)),
+            Some(false) => format!(
+                "the folder-trust store records {} as not trusted",
+                shown(key)
+            ),
             None => format!(
-                "no grant covers it, and an untrusted folder's project files do not load; {SEEN}"
+                "no grant for {} in the folder-trust store, and an untrusted folder's project files do not load",
+                shown(key)
             ),
         },
+        store,
+    }
+}
+
+/// Where the project is read from, which path trust is looked up by, and
+/// whether project hooks are read at all.
+struct Scope {
+    project_dirs: Vec<PathBuf>,
+    trust_key: PathBuf,
+    no_project_hooks: bool,
+    /// The repository root, when there is one, for `.gitignore` and
+    /// links out of it.
+    repo: Option<PathBuf>,
+}
+
+fn scope(roots: &Roots, dir: &Path, root: Option<&Path>) -> Scope {
+    let home = canonical(&roots.home.dir);
+    let temp = canonical(
+        &roots
+            .env
+            .get("TMPDIR")
+            .map(|d| expand(roots, d))
+            .unwrap_or_else(|| PathBuf::from("/tmp")),
+    );
+    let here = canonical(dir);
+    let no_project_hooks = here == home || here.parent().is_none() || here == temp;
+    let Some(root) = root else {
+        return Scope {
+            project_dirs: vec![dir.to_owned()],
+            trust_key: here,
+            no_project_hooks,
+            repo: None,
+        };
+    };
+    let root_real = canonical(root);
+    // A repository rooted at home or above it, at `/`, or at or above
+    // the shared temporary folder: the launch folder alone is the
+    // project, and the trust key (10-hooks).
+    let shared = root_real.parent().is_none()
+        || home.starts_with(&root_real)
+        || temp.starts_with(&root_real);
+    if shared {
+        return Scope {
+            project_dirs: vec![dir.to_owned()],
+            trust_key: here,
+            no_project_hooks,
+            repo: Some(root.to_owned()),
+        };
+    }
+    Scope {
+        project_dirs: ancestors(dir)
+            .into_iter()
+            .filter(|d| d.starts_with(root))
+            .collect(),
+        trust_key: canonical(&main_root(root)),
+        no_project_hooks,
+        repo: Some(root.to_owned()),
     }
 }
 
 pub fn read(roots: &Roots, dir: &Path) -> Shape {
     let mut shape = Shape::default();
+    let mut rec = Recorder::default();
     let home = grok_home(roots);
     let root = git_root(dir);
     shape.root = root.as_ref().map(|r| shown(r));
-    // The folders Grok reads project files from: root down to the folder,
-    // or the folder alone outside a repository.
-    let project_dirs: Vec<PathBuf> = match &root {
-        Some(r) => ancestors(dir)
-            .into_iter()
-            .filter(|d| d.starts_with(r))
-            .collect(),
-        None => vec![dir.to_owned()],
-    };
+    let scope = scope(roots, dir, root.as_deref());
 
-    let mut layers: Vec<Layer> = vec![];
     let etc = roots.etc.join("grok");
-    let mut layer_paths: Vec<(PathBuf, Origin, bool)> = vec![
-        (etc.join("managed_config.toml"), Origin::Managed, false),
-        (home.join("managed_config.toml"), Origin::Managed, false),
-        (home.join("config.toml"), Origin::User, false),
+    let mut layer_paths: Vec<(PathBuf, Origin, bool, bool, bool)> = vec![
+        (
+            etc.join("managed_config.toml"),
+            Origin::Managed,
+            false,
+            false,
+            true,
+        ),
+        (
+            home.join("managed_config.toml"),
+            Origin::Managed,
+            false,
+            false,
+            false,
+        ),
+        (home.join("config.toml"), Origin::User, false, false, false),
     ];
-    for d in &project_dirs {
-        if d.join(".grok") != home {
-            layer_paths.push((d.join(".grok/config.toml"), Origin::Project, true));
-        }
+    for d in &scope.project_dirs {
+        layer_paths.push((
+            d.join(".grok/config.toml"),
+            Origin::Project,
+            true,
+            false,
+            false,
+        ));
     }
-    layer_paths.push((home.join("requirements.toml"), Origin::Managed, false));
-    layer_paths.push((etc.join("requirements.toml"), Origin::Managed, false));
-    for (path, origin, project) in layer_paths {
-        if let Some(value) = toml_file(&path, &mut shape.notes) {
+    layer_paths.push((
+        home.join("requirements.toml"),
+        Origin::Managed,
+        false,
+        true,
+        false,
+    ));
+    layer_paths.push((
+        etc.join("requirements.toml"),
+        Origin::Managed,
+        false,
+        true,
+        true,
+    ));
+    let mut layers: Vec<Layer> = vec![];
+    let mut requirements: Vec<(PathBuf, bool)> = vec![];
+    let mut seen_layers: BTreeSet<String> = BTreeSet::new();
+    for (path, origin, project, is_requirements, is_etc) in layer_paths {
+        // The same file reached twice, as home's config is from home
+        // itself, is one layer.
+        if !seen_layers.insert(shown(&canonical(&path))) {
+            continue;
+        }
+        let value = rec.toml(&path, origin, false);
+        if is_requirements {
+            requirements.push((path.clone(), value.is_some()));
+        }
+        if let Some(value) = value {
             layers.push(Layer {
-                file: source(&path, origin, false),
+                file: Source {
+                    path: shown(&path),
+                    origin,
+                    present: true,
+                    hooks: false,
+                },
                 value,
                 project,
+                requirements: is_requirements,
+                etc: is_etc,
             });
         }
     }
+    // Where a new setting would go, present or not.
+    rec.record(&home.join("config.toml"), Origin::User, true, true);
+    rec.record(&dir.join(".grok/config.toml"), Origin::Project, false, true);
 
-    let trust = trust(roots, &home, dir, root.as_deref(), &layers);
-    shape.files = vec![
-        source(&home.join("config.toml"), Origin::User, true),
-        source(&dir.join(".grok/config.toml"), Origin::Project, false),
-    ];
-    for layer in &layers {
-        if layer.file.origin == Origin::Managed
-            && !shape.files.iter().any(|f| f.path == layer.file.path)
-        {
-            shape.files.push(layer.file.clone());
-        }
-    }
-
-    shape.instructions = instructions(roots, &home, dir, &project_dirs, &trust, &layers);
-    shape.skills = skills(roots, &home, dir, &project_dirs, &trust, &layers);
-    shape.hooks = hooks(
+    let trust = trust(
+        &mut rec,
         roots,
         &home,
-        &project_dirs,
-        &trust,
+        dir,
+        &scope.trust_key,
         &layers,
-        &mut shape.notes,
+        &requirements,
     );
-    shape.settings = settings(&layers, trust.trusted);
-    shape.servers = servers(roots, dir, &project_dirs, &trust, &layers, &mut shape.notes);
+    shape.instructions = instructions(&mut rec, roots, &home, dir, &scope, &trust, &layers);
+    shape.skills = skills(&mut rec, roots, &home, dir, &scope, &trust, &layers);
+    shape.hooks = hooks(&mut rec, roots, &home, &scope, &trust, &layers);
+    shape.settings = settings(&mut rec, roots, &scope, &trust, &layers);
+    shape.servers = servers(&mut rec, roots, dir, &scope, &trust, &layers);
     shape.facts = facts(roots, &home, &trust, &layers);
-    if home.join("disabled-hooks").is_file() {
-        shape.notes.push(
-            "A disabled-hooks file is present; which hooks it disables cannot be told from it here"
-                .into(),
-        );
+    let disabled_hooks = home.join("disabled-hooks");
+    if disabled_hooks.is_file() {
+        rec.record(&disabled_hooks, Origin::User, true, false);
+        rec.notes.push(format!(
+            "A disabled-hooks file is present at {}; which hooks it disables cannot be told from it here",
+            shown(&disabled_hooks)
+        ));
     }
-    if decided(&layers, &["plugins", "enabled"]).is_some()
-        || decided(&layers, &["plugins", "paths"]).is_some()
-        || home.join("installed-plugins").is_dir()
-    {
-        shape
-            .notes
-            .push("Plugins may be on: their skills, hooks and servers are not shown".into());
+    plugins_note(&mut rec, roots, &home, &layers);
+    let gitconfig = roots.home.dir.join(".gitconfig");
+    if scope.repo.is_some() && gitconfig.is_file() {
+        rec.notes.push(format!(
+            "Grok also follows core.excludesFile in {}; it is not read here, so a file it leaves out may be shown as loading",
+            shown(&gitconfig)
+        ));
     }
-    shape.notes.push(
+    rec.notes.push(
         "Remote settings, MDM and experiments can change this and are in no file here".into(),
     );
+    let mut notes: Vec<String> = vec![];
+    for note in rec.notes {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    shape.notes = notes;
+    shape.files = rec.files;
     shape
 }
 
-/// The `*.md` files directly in a folder, alphabetical.
-fn rule_files(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return vec![];
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md") && p.is_file())
-        .collect();
-    out.sort();
-    out
-}
-
-/// Whether `.gitignore` files from the root down leave `path` out. Only
-/// the plain shapes are read: a name, a path from the root, `*` and `**`,
-/// a leading `!` to take it back. The last matching line decides.
-fn gitignored(root: &Path, dir: &Path, path: &Path) -> bool {
-    let mut ignored = false;
-    for d in ancestors(dir).into_iter().filter(|d| d.starts_with(root)) {
-        let Ok(text) = std::fs::read_to_string(d.join(".gitignore")) else {
-            continue;
-        };
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (negated, pattern) = match line.strip_prefix('!') {
-                Some(rest) => (true, rest),
-                None => (false, line),
-            };
-            let pattern = pattern.trim_end_matches('/');
-            let rel = shown(path.strip_prefix(&d).unwrap_or(path));
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let hit = if pattern.contains('/') {
-                let p = pattern.trim_start_matches('/');
-                glob(p, &rel) || glob(&format!("**/{p}"), &rel)
-            } else {
-                glob(pattern, &name)
-            };
-            if hit {
-                ignored = !negated;
-            }
+/// Plugins' skills, hooks and servers are not shown; when plugins may
+/// be on, say so and name what says it. Claude's enabled plugins load
+/// in Grok too (08-skills).
+fn plugins_note(rec: &mut Recorder, roots: &Roots, home: &Path, layers: &[Layer]) {
+    let mut by: Vec<String> = vec![];
+    for key in [["plugins", "enabled"], ["plugins", "paths"]] {
+        if let Some((_, file)) = decided(layers, &key)
+            && !by.contains(&file)
+        {
+            by.push(file);
         }
     }
-    ignored
+    let installed = home.join("installed-plugins");
+    if installed.is_dir() {
+        by.push(shown(&installed));
+    }
+    let claude_settings = roots.home.dir.join(".claude/settings.json");
+    if let Some(v) = rec.json(&claude_settings, Origin::User, true)
+        && v["enabledPlugins"]
+            .as_object()
+            .is_some_and(|m| m.values().any(|x| x == &Value::Bool(true)))
+    {
+        by.push(shown(&claude_settings));
+    }
+    if !by.is_empty() {
+        rec.notes.push(format!(
+            "Plugins may be on, by {}; their skills, hooks and servers are not shown",
+            by.join("; ")
+        ));
+    }
 }
 
-fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: Basis, why: &str) {
+/// The same file reached twice loads once, under the first name checked
+/// (12-project-rules; the same of hook files, 10-hooks).
+fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: Basis) {
     if let Some(mut i) = i {
         i.basis = Some(basis);
-        i.why = Some(match i.why {
-            Some(w) => format!("{w}; {why}"),
-            None => why.to_owned(),
-        });
-        // The same file reached twice loads once.
-        if !out.iter().any(|o| o.path == i.path) {
+        let real = shown(&canonical(Path::new(&i.path)));
+        if !out
+            .iter()
+            .any(|o| shown(&canonical(Path::new(&o.path))) == real)
+        {
             out.push(i);
         }
     }
 }
 
+/// The rule files directly in a folder, alphabetical. Cursor's `*.md`
+/// and `*.mdc` sort together; a `*.mdc` loads by its frontmatter
+/// (12-project-rules).
+fn rule_instructions(folder: &Path, origin: Origin, cursor: bool) -> Vec<Instruction> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return vec![];
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && (p.extension().is_some_and(|x| x == "md")
+                    || (cursor && p.extension().is_some_and(|x| x == "mdc")))
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|p| {
+            let mut i = instruction(&p, origin, Load::Start)?;
+            if p.extension().is_some_and(|x| x == "mdc") {
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                let front = front_matter(&text);
+                if front.get("alwaysApply").map(String::as_str) == Some("true") {
+                    i.why = Some("a Cursor rule that always applies".into());
+                } else if front.contains_key("globs") || front.contains_key("description") {
+                    i.load = Load::Later;
+                    i.why = Some(
+                        "its description and path load; the model reads it when it applies".into(),
+                    );
+                } else {
+                    i.load = Load::Off;
+                    i.why = Some(
+                        "a Cursor rule with no alwaysApply, globs or description loads nothing"
+                            .into(),
+                    );
+                }
+            }
+            Some(i)
+        })
+        .collect()
+}
+
+fn any_there(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| p.exists())
+}
+
 fn instructions(
+    rec: &mut Recorder,
     roots: &Roots,
     home: &Path,
     dir: &Path,
-    project_dirs: &[PathBuf],
+    scope: &Scope,
     trust: &Trust,
     layers: &[Layer],
 ) -> Vec<Instruction> {
     let mut out: Vec<Instruction> = vec![];
-    // Home sources, in table order (docs 12-project-rules).
+    // Home sources, in table order (12-project-rules).
     let user_home = &roots.home.dir;
-    let mut home_sources: Vec<(PathBuf, Basis, &str)> =
-        vec![(home.to_owned(), Basis::Observed, SEEN)];
-    if compat(roots, layers, "claude", "agents") || compat(roots, layers, "claude", "rules") {
-        home_sources.push((user_home.join(".claude"), Basis::Observed, SEEN));
+    let mut home_sources: Vec<(PathBuf, Basis)> = vec![(home.to_owned(), Basis::Observed)];
+    if compat_on(roots, layers, "claude", "agents") || compat_on(roots, layers, "claude", "rules") {
+        home_sources.push((user_home.join(".claude"), Basis::Observed));
     }
-    if compat(roots, layers, "cursor", "agents") || compat(roots, layers, "cursor", "rules") {
-        home_sources.push((
-            user_home.join(".cursor"),
-            Basis::Inferred,
-            "docs 12-project-rules",
-        ));
+    if compat_on(roots, layers, "cursor", "agents") || compat_on(roots, layers, "cursor", "rules") {
+        home_sources.push((user_home.join(".cursor"), Basis::Inferred));
     }
-    for (folder, basis, why) in &home_sources {
+    for vendor in ["claude", "cursor"] {
+        let folder = user_home.join(format!(".{vendor}"));
+        compat_note(
+            rec,
+            roots,
+            layers,
+            vendor,
+            "agents",
+            any_there(&NAMED.iter().map(|n| folder.join(n)).collect::<Vec<_>>()),
+            &format!("{vendor}'s instruction files"),
+        );
+        compat_note(
+            rec,
+            roots,
+            layers,
+            vendor,
+            "rules",
+            folder.join("rules").is_dir(),
+            &format!("{vendor}'s rules"),
+        );
+    }
+    for (folder, basis) in &home_sources {
         let vendor = folder
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .trim_start_matches('.')
             .to_owned();
-        let agents_on = *folder == home || compat(roots, layers, &vendor, "agents");
-        let rules_on = *folder == home || compat(roots, layers, &vendor, "rules");
+        let agents_on = *folder == home || compat_on(roots, layers, &vendor, "agents");
+        let rules_on = *folder == home || compat_on(roots, layers, &vendor, "rules");
         if agents_on {
             for name in NAMED {
                 push_instruction(
                     &mut out,
                     instruction(&folder.join(name), Origin::User, Load::Start),
                     *basis,
-                    why,
                 );
             }
         }
         if rules_on {
-            for rule in rule_files(&folder.join("rules")) {
-                push_instruction(
-                    &mut out,
-                    instruction(&rule, Origin::User, Load::Start),
-                    *basis,
-                    why,
-                );
-            }
-            if vendor == "cursor" {
-                for rule in cursor_rules(&folder.join("rules"), Origin::User) {
-                    push_instruction(
-                        &mut out,
-                        Some(rule),
-                        Basis::Inferred,
-                        "docs 12-project-rules",
-                    );
-                }
+            for rule in rule_instructions(&folder.join("rules"), Origin::User, vendor == "cursor") {
+                push_instruction(&mut out, Some(rule), *basis);
             }
         }
     }
     // `[paths] extra_rule_dirs`: every `*.md` directly inside, whatever
-    // the trust (docs 12-project-rules).
+    // the trust (12-project-rules).
     if let Some((dirs, from)) = decided(layers, &["paths", "extra_rule_dirs"]) {
         for written in strings(&dirs) {
             if !written.starts_with('/') && !written.starts_with("~/") {
                 continue;
             }
-            for rule in rule_files(&expand(roots, &written)) {
-                let mut i = instruction(&rule, Origin::User, Load::Start);
-                if let Some(i) = &mut i {
-                    i.from = Some(from.clone());
-                }
-                push_instruction(&mut out, i, Basis::Inferred, "docs 12-project-rules");
+            for rule in rule_instructions(&expand(roots, &written), Origin::User, false) {
+                let mut rule = rule;
+                rule.from = Some(from.clone());
+                push_instruction(&mut out, Some(rule), Basis::Inferred);
             }
         }
     }
-    // The project, root down to the folder.
-    let root = project_dirs
+    // The project: `.cursorrules` first of its files, then root down to
+    // the folder.
+    let project_root = scope
+        .project_dirs
         .first()
         .cloned()
         .unwrap_or_else(|| dir.to_owned());
-    for d in project_dirs {
-        let mut here: Vec<Instruction> = vec![];
+    let mut here: Vec<(Instruction, PathBuf)> = vec![];
+    if compat_on(roots, layers, "cursor", "rules")
+        && let Some(i) = instruction(
+            &project_root.join(".cursorrules"),
+            Origin::Project,
+            Load::Start,
+        )
+    {
+        here.push((i, project_root.clone()));
+    }
+    compat_note(
+        rec,
+        roots,
+        layers,
+        "cursor",
+        "rules",
+        project_root.join(".cursorrules").is_file(),
+        "Cursor's project rules",
+    );
+    compat_note(
+        rec,
+        roots,
+        layers,
+        "claude",
+        "agents",
+        scope
+            .project_dirs
+            .iter()
+            .any(|d| d.join(".claude/CLAUDE.md").is_file()),
+        "Claude's project instruction files",
+    );
+    for d in &scope.project_dirs {
         for name in NAMED {
             if let Some(i) = instruction(&d.join(name), Origin::Project, Load::Start) {
-                here.push(i);
+                here.push((i, d.clone()));
             }
         }
-        if compat(roots, layers, "claude", "agents") {
+        if compat_on(roots, layers, "claude", "agents") {
             for name in ["CLAUDE.md", "CLAUDE.local.md"] {
                 if let Some(i) =
                     instruction(&d.join(".claude").join(name), Origin::Project, Load::Start)
                 {
-                    here.push(i);
+                    here.push((i, d.clone()));
                 }
             }
         }
-        for (folder, on) in [
-            (d.join(".grok/rules"), true),
+        for (folder, on, cursor) in [
+            (d.join(".grok/rules"), true, false),
             (
                 d.join(".claude/rules"),
-                compat(roots, layers, "claude", "rules"),
+                compat_on(roots, layers, "claude", "rules"),
+                false,
             ),
             (
                 d.join(".cursor/rules"),
-                compat(roots, layers, "cursor", "rules"),
+                compat_on(roots, layers, "cursor", "rules"),
+                true,
             ),
         ] {
             if on {
-                for rule in rule_files(&folder) {
-                    if let Some(i) = instruction(&rule, Origin::Project, Load::Start) {
-                        here.push(i);
-                    }
+                for rule in rule_instructions(&folder, Origin::Project, cursor) {
+                    here.push((rule, d.clone()));
                 }
-                if folder.ends_with(".cursor/rules") {
-                    here.extend(cursor_rules(&folder, Origin::Project));
-                }
-            }
-        }
-        if *d == root
-            && compat(roots, layers, "cursor", "rules")
-            && let Some(i) = instruction(&d.join(".cursorrules"), Origin::Project, Load::Start)
-        {
-            here.push(i);
-        }
-        for mut i in here {
-            let path = PathBuf::from(&i.path);
-            if !trust.trusted {
-                i.load = Load::Off;
-                i.why = Some("waits for folder trust".into());
-                push_instruction(&mut out, Some(i), Basis::Observed, SEEN);
-            } else if git_root(dir).is_some() && gitignored(&root, d, &path) {
-                i.load = Load::Off;
-                i.why = Some("left out by .gitignore".into());
-                push_instruction(&mut out, Some(i), Basis::Observed, SEEN);
-            } else if i
-                .target
-                .as_ref()
-                .is_some_and(|t| !Path::new(t).starts_with(&root))
-            {
-                i.load = Load::Off;
-                i.why = Some("linked outside the repository, so not loaded at start".into());
-                push_instruction(&mut out, Some(i), Basis::Inferred, "docs 12-project-rules");
-            } else {
-                push_instruction(&mut out, Some(i), Basis::Observed, SEEN);
             }
         }
     }
-    // Folders below: read when the agent works there (docs
-    // 12-project-rules), and only once the folder is trusted.
+    for (mut i, folder) in here {
+        let path = PathBuf::from(&i.path);
+        if !trust.trusted {
+            i.load = Load::Off;
+            i.why = Some(trust.waits());
+            push_instruction(&mut out, Some(i), Basis::Observed);
+        } else if let Some(repo) = &scope.repo
+            && let Some(by) = ignored_by(
+                &ancestors(&folder)
+                    .into_iter()
+                    .filter(|d| d.starts_with(repo))
+                    .map(|d| {
+                        let f = d.join(".gitignore");
+                        (d, f)
+                    })
+                    .collect::<Vec<_>>(),
+                &path,
+                false,
+            )
+        {
+            i.load = Load::Off;
+            i.why = Some(format!("left out by {}", shown(&by)));
+            push_instruction(&mut out, Some(i), Basis::Observed);
+        } else if let Some(repo) = &scope.repo
+            && i.target
+                .as_ref()
+                .is_some_and(|t| !Path::new(t).starts_with(canonical(repo)))
+        {
+            i.load = Load::Off;
+            i.why = Some("linked outside the repository, so not loaded at start".into());
+            push_instruction(&mut out, Some(i), Basis::Inferred);
+        } else {
+            push_instruction(&mut out, Some(i), Basis::Observed);
+        }
+    }
+    // Folders below: read when the agent works there (12-project-rules),
+    // and only once the folder is trusted.
     for d in below(dir, 3, 4000) {
         for name in NAMED {
             if let Some(mut i) = instruction(&d.join(name), Origin::Project, Load::Later) {
@@ -504,54 +762,58 @@ fn instructions(
                 ));
                 if !trust.trusted {
                     i.load = Load::Off;
-                    i.why = Some("waits for folder trust".into());
+                    i.why = Some(trust.waits());
                 }
-                push_instruction(&mut out, Some(i), Basis::Inferred, "docs 12-project-rules");
+                push_instruction(&mut out, Some(i), Basis::Inferred);
             }
         }
     }
     out
 }
 
-/// Cursor `*.mdc` rules directly in a rules folder, by frontmatter
-/// (docs 12-project-rules).
-fn cursor_rules(folder: &Path, origin: Origin) -> Vec<Instruction> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return vec![];
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "mdc") && p.is_file())
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .filter_map(|p| {
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let front = front_matter(&text);
-            let mut i = instruction(&p, origin, Load::Start)?;
-            if front.get("alwaysApply").map(String::as_str) == Some("true") {
-                i.why = Some("a Cursor rule that always applies".into());
-            } else if front.contains_key("globs") || front.contains_key("description") {
-                i.load = Load::Later;
-                i.why = Some(
-                    "its description and path load; the model reads it when it applies".into(),
-                );
-            } else {
-                i.load = Load::Off;
-                i.why = Some(
-                    "a Cursor rule with no alwaysApply, globs or description loads nothing".into(),
-                );
+/// A skill's name as Grok writes it: lower case, and anything that is
+/// not a letter or a digit a hyphen (08-skills).
+fn skill_name(written: &str) -> String {
+    let mut out = String::new();
+    for c in written.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
+}
+
+/// The first paragraph of a skill's body, for one with no description
+/// in its frontmatter (08-skills).
+fn first_paragraph(text: &str) -> String {
+    let mut lines = text.lines().peekable();
+    if lines.peek().map(|l| l.trim()) == Some("---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line.trim() == "---" {
+                break;
             }
-            Some(i)
-        })
-        .collect()
+        }
+    }
+    let mut paragraph: Vec<&str> = vec![];
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            if paragraph.is_empty() {
+                continue;
+            }
+            break;
+        }
+        paragraph.push(line);
+    }
+    paragraph.join(" ")
 }
 
 /// The skills under a skills folder, nested folders included. A skill's
-/// name is its frontmatter `name` or its folder's.
-fn scan_skills(folder: &Path, origin: Origin, depth: usize) -> Vec<SeenSkill> {
+/// name is its frontmatter `name` or its folder's, as Grok writes it.
+fn scan_skills(folder: &Path, origin: Origin, depth: usize, leave_out: &[&str]) -> Vec<SeenSkill> {
     let mut out = vec![];
     let Ok(entries) = std::fs::read_dir(folder) else {
         return out;
@@ -560,7 +822,7 @@ fn scan_skills(folder: &Path, origin: Origin, depth: usize) -> Vec<SeenSkill> {
     entries.sort();
     for path in entries {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with('.') {
+        if name.starts_with('.') || leave_out.contains(&name.as_ref()) {
             continue;
         }
         if path.join("SKILL.md").is_file() {
@@ -568,7 +830,7 @@ fn scan_skills(folder: &Path, origin: Origin, depth: usize) -> Vec<SeenSkill> {
                 out.push(s);
             }
         } else if path.is_dir() && depth < 6 {
-            out.extend(scan_skills(&path, origin, depth + 1));
+            out.extend(scan_skills(&path, origin, depth + 1, &[]));
         }
     }
     out
@@ -577,13 +839,20 @@ fn scan_skills(folder: &Path, origin: Origin, depth: usize) -> Vec<SeenSkill> {
 fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkill> {
     let text = std::fs::read_to_string(file).ok()?;
     let front = front_matter(&text);
+    let description = front
+        .get("description")
+        .filter(|d| !d.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| first_paragraph(&text));
     Some(SeenSkill {
-        name: front
-            .get("name")
-            .filter(|n| !n.is_empty())
-            .cloned()
-            .unwrap_or_else(|| folder_name.to_owned()),
-        description: front.get("description").cloned().unwrap_or_default(),
+        name: skill_name(
+            front
+                .get("name")
+                .filter(|n| !n.is_empty())
+                .map(String::as_str)
+                .unwrap_or(folder_name),
+        ),
+        description,
         path: shown(file),
         target: file.parent().and_then(target).map(|p| shown(&p)),
         origin,
@@ -595,17 +864,18 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
 }
 
 /// The slash commands in a `commands` folder: each `*.md` directly in it
-/// (docs 08-skills).
+/// (08-skills).
 fn commands_in(folder: &Path, origin: Origin) -> Vec<SeenSkill> {
-    rule_files(folder)
+    rule_instructions(folder, origin, false)
         .into_iter()
         .filter_map(|command| {
-            let stem = command
+            let path = PathBuf::from(&command.path);
+            let stem = path
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let mut s = skill_file(&command, origin, &stem)?;
+            let mut s = skill_file(&path, origin, &stem)?;
             s.why = Some(match s.why {
                 Some(w) => format!("a slash command; {w}"),
                 None => "a slash command".into(),
@@ -616,32 +886,61 @@ fn commands_in(folder: &Path, origin: Origin) -> Vec<SeenSkill> {
 }
 
 fn skills(
+    rec: &mut Recorder,
     roots: &Roots,
     home: &Path,
     dir: &Path,
-    project_dirs: &[PathBuf],
+    scope: &Scope,
     trust: &Trust,
     layers: &[Layer],
 ) -> Vec<SeenSkill> {
-    // Priority order (docs 08-skills): the folder, each parent to the
-    // root, `[skills] paths` inside the repository, home, the rest of
+    // Priority order (08-skills): the folder, each parent to the root,
+    // `[skills] paths` inside the repository, home, the rest of
     // `[skills] paths`, bundled. At each level `.grok`, `.agents`, then
     // the vendor folders while their cells are on.
     let mut all: Vec<SeenSkill> = vec![];
-    for d in project_dirs.iter().rev() {
+    for vendor in ["claude", "cursor"] {
+        compat_note(
+            rec,
+            roots,
+            layers,
+            vendor,
+            "skills",
+            scope
+                .project_dirs
+                .iter()
+                .any(|d| d.join(format!(".{vendor}/skills")).is_dir())
+                || roots.home.dir.join(format!(".{vendor}/skills")).is_dir(),
+            &format!("{vendor}'s skills"),
+        );
+    }
+    for d in scope.project_dirs.iter().rev() {
+        // Starting in home, its folders are the user's own, read below
+        // as such; reading them as the project's too would keep the
+        // project origin and lose the Cursor leave-out list.
+        if canonical(d) == canonical(&roots.home.dir) {
+            continue;
+        }
         for (folder, on) in [
             (d.join(".grok"), true),
             (d.join(".agents"), true),
-            (d.join(".claude"), compat(roots, layers, "claude", "skills")),
-            (d.join(".cursor"), compat(roots, layers, "cursor", "skills")),
+            (
+                d.join(".claude"),
+                compat_on(roots, layers, "claude", "skills"),
+            ),
+            (
+                d.join(".cursor"),
+                compat_on(roots, layers, "cursor", "skills"),
+            ),
         ] {
             if on {
-                all.extend(scan_skills(&folder.join("skills"), Origin::Project, 0));
+                all.extend(scan_skills(&folder.join("skills"), Origin::Project, 0, &[]));
                 all.extend(commands_in(&folder.join("commands"), Origin::Project));
             }
         }
     }
-    let root = project_dirs
+    let project_root = scope
+        .project_dirs
         .first()
         .cloned()
         .unwrap_or_else(|| dir.to_owned());
@@ -656,7 +955,7 @@ fn skills(
             } else {
                 dir.join(&path)
             };
-            if path.starts_with(&root) != inside {
+            if canonical(&path).starts_with(canonical(&project_root)) != inside {
                 continue;
             }
             if path.is_file() {
@@ -670,65 +969,98 @@ fn skills(
                     all.push(s);
                 }
             } else {
-                all.extend(scan_skills(&path, Origin::User, 0));
+                all.extend(scan_skills(&path, Origin::User, 0, &[]));
             }
         }
     };
     extra(true, &mut all);
-    // Home: `$GROK_HOME` itself, then the folders beside it.
-    all.extend(scan_skills(&home.join("skills"), Origin::User, 0));
+    // Home: `$GROK_HOME` itself, then the folders beside it. Grok never
+    // lists `shell`, `canvas` or `statusline` from `~/.cursor/skills`
+    // (seen in `inspect`).
+    all.extend(scan_skills(&home.join("skills"), Origin::User, 0, &[]));
     all.extend(commands_in(&home.join("commands"), Origin::User));
     let user_home = &roots.home.dir;
-    for (folder, on) in [
-        (user_home.join(".agents"), true),
+    for (folder, on, leave_out) in [
+        (user_home.join(".agents"), true, &[][..]),
         (
             user_home.join(".claude"),
-            compat(roots, layers, "claude", "skills"),
+            compat_on(roots, layers, "claude", "skills"),
+            &[][..],
         ),
         (
             user_home.join(".cursor"),
-            compat(roots, layers, "cursor", "skills"),
+            compat_on(roots, layers, "cursor", "skills"),
+            &["shell", "canvas", "statusline"][..],
         ),
     ] {
         if on {
-            all.extend(scan_skills(&folder.join("skills"), Origin::User, 0));
+            all.extend(scan_skills(
+                &folder.join("skills"),
+                Origin::User,
+                0,
+                leave_out,
+            ));
             all.extend(commands_in(&folder.join("commands"), Origin::User));
         }
     }
     extra(false, &mut all);
-    let mut bundled = scan_skills(&home.join("bundled/skills"), Origin::Plugin, 0);
-    for s in &mut bundled {
-        s.why = Some("comes with Grok".into());
-    }
-    all.extend(bundled);
+    all.extend(scan_skills(
+        &home.join("bundled/skills"),
+        Origin::Plugin,
+        0,
+        &[],
+    ));
 
-    let disabled = decided(layers, &["skills", "disabled"])
-        .map(|(v, _)| strings(&v))
-        .unwrap_or_default();
-    let ignored: Vec<PathBuf> = decided(layers, &["skills", "ignore"])
-        .map(|(v, _)| strings(&v).iter().map(|p| expand(roots, p)).collect())
-        .unwrap_or_default();
+    // The same skill reached twice, as a folder named twice in
+    // `[skills] paths` is, is one skill.
+    let mut seen_files: BTreeSet<String> = BTreeSet::new();
+    all.retain(|s| seen_files.insert(shown(&canonical(Path::new(&s.path)))));
+
+    let (disabled, disabled_by) = match decided(layers, &["skills", "disabled"]) {
+        Some((v, file)) => (
+            strings(&v)
+                .iter()
+                .map(|n| skill_name(n))
+                .collect::<Vec<_>>(),
+            Some(file),
+        ),
+        None => (vec![], None),
+    };
+    let (ignored, ignored_by_file) = match decided(layers, &["skills", "ignore"]) {
+        Some((v, file)) => (
+            strings(&v)
+                .iter()
+                .map(|p| canonical(&expand(roots, p)))
+                .collect::<Vec<_>>(),
+            Some(file),
+        ),
+        None => (vec![], None),
+    };
     for s in &mut all {
         s.basis = Some(Basis::Inferred);
         if s.origin == Origin::Project && !trust.trusted {
             s.load = Load::Off;
             s.basis = Some(Basis::Observed);
-            s.why = Some(format!("waits for folder trust; {SEEN}"));
+            s.why = Some(trust.waits());
         } else if disabled.contains(&s.name) {
             s.load = Load::Off;
-            s.why = Some("disabled in the skills setting; docs 08-skills".into());
-        } else if ignored.iter().any(|p| Path::new(&s.path).starts_with(p)) {
+            s.why = Some(format!(
+                "disabled in the skills setting in {}",
+                disabled_by.as_deref().unwrap_or_default()
+            ));
+        } else if ignored
+            .iter()
+            .any(|p| canonical(Path::new(&s.path)).starts_with(p))
+        {
             s.load = Load::Off;
-            s.why = Some("under a path the skills setting ignores; docs 08-skills".into());
-        } else {
-            s.why = Some(match s.why.take() {
-                Some(w) => format!("{w}; docs 08-skills"),
-                None => "docs 08-skills".into(),
-            });
+            s.why = Some(format!(
+                "under a path the skills setting in {} ignores",
+                ignored_by_file.as_deref().unwrap_or_default()
+            ));
         }
     }
     // A higher-priority skill of the same name wins; one that is off
-    // does not shadow the next (docs 08-skills).
+    // does not shadow the next (08-skills).
     let mut seen: Vec<(String, String)> = vec![];
     for s in &mut all {
         if s.load == Load::Off {
@@ -736,7 +1068,7 @@ fn skills(
         }
         if let Some((_, first)) = seen.iter().find(|(n, _)| *n == s.name) {
             s.load = Load::Off;
-            s.why = Some(format!("shadowed by {first}; docs 08-skills"));
+            s.why = Some(format!("shadowed by {first}"));
         } else {
             seen.push((s.name.clone(), s.path.clone()));
         }
@@ -744,21 +1076,55 @@ fn skills(
     all
 }
 
-/// The hooks in a JSON file, matcher groups and Cursor's flat entries.
-fn hooks_json(file: &Path, origin: Origin, notes: &mut Vec<String>) -> Vec<Hook> {
-    let Some(v) = json_file(file, notes) else {
-        return vec![];
-    };
-    hooks_value(&shown(file), origin, &v)
+/// A hook and where it sits, for the rules that treat one file's hooks
+/// apart from another's.
+struct PendingHook {
+    hook: Hook,
+    project: bool,
+    /// From a file under `/etc/grok`, which the managed-only pin
+    /// exempts (10-hooks).
+    etc: bool,
+    /// From an unsigned `$GROK_HOME/requirements.toml`: the user's own
+    /// for trust, and a signature on it cannot be checked here
+    /// (10-hooks).
+    home_requirements: bool,
 }
 
-fn hooks_value(file: &str, origin: Origin, v: &Value) -> Vec<Hook> {
+/// How Cursor's flat entries in one file stand: they run only from
+/// `~/.cursor/hooks.json`, the project root's `.cursor/hooks.json` and
+/// the administrator's, and only while their switch is on (10-hooks).
+enum Flat {
+    Runs,
+    /// The switch is off; what decided it.
+    SwitchedOff(String),
+    /// This file's flat entries are not read.
+    WrongFile,
+}
+
+/// The hooks in one value: matcher groups, and Cursor's flat entries
+/// straight under the event.
+fn hooks_value(file: &str, origin: Origin, v: &Value, flat: &Flat) -> Vec<Hook> {
     let mut out = super::claude::hooks_in(file, origin, v, true);
-    // Cursor's own entries sit straight under the event, no group.
     if let Some(events) = v["hooks"].as_object() {
         for (event, entries) in events {
             for (i, h) in entries.as_array().into_iter().flatten().enumerate() {
                 if h.get("hooks").is_none() && h["command"].is_string() {
+                    let (on, note) = match flat {
+                        Flat::Runs => (true, None),
+                        Flat::SwitchedOff(by) => (
+                            false,
+                            Some(format!(
+                                "a Cursor entry, which runs only while cursor_hook_entries is on; it is off by {by}"
+                            )),
+                        ),
+                        Flat::WrongFile => (
+                            false,
+                            Some(
+                                "a Cursor entry, which Grok reads only from the user's, the project root's and the administrator's hooks file"
+                                    .into(),
+                            ),
+                        ),
+                    };
                     out.push(Hook {
                         event: event.clone(),
                         matcher: None,
@@ -768,8 +1134,8 @@ fn hooks_value(file: &str, origin: Origin, v: &Value) -> Vec<Hook> {
                         status: None,
                         file: file.to_owned(),
                         origin,
-                        on: true,
-                        note: Some("a Cursor entry".into()),
+                        on,
+                        note,
                         at: HookAt {
                             event: event.clone(),
                             group: 0,
@@ -785,7 +1151,38 @@ fn hooks_value(file: &str, origin: Origin, v: &Value) -> Vec<Hook> {
     out
 }
 
-fn hooks_in_folder(folder: &Path, origin: Origin, notes: &mut Vec<String>) -> Vec<Hook> {
+/// The hooks in a JSON file. A blank file is no error (10-hooks).
+fn hooks_json(
+    rec: &mut Recorder,
+    file: &Path,
+    origin: Origin,
+    flat: &Flat,
+    seen: &mut BTreeSet<String>,
+) -> Vec<Hook> {
+    if !seen.insert(shown(&canonical(file))) {
+        return vec![];
+    }
+    let Some(text) = rec.text(file, origin, true) else {
+        return vec![];
+    };
+    if text.trim().is_empty() {
+        return vec![];
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => hooks_value(&shown(file), origin, &v, flat),
+        Err(e) => {
+            rec.notes.push(super::unread(file, &format!("JSON: {e}")));
+            vec![]
+        }
+    }
+}
+
+fn hooks_in_folder(
+    rec: &mut Recorder,
+    folder: &Path,
+    origin: Origin,
+    seen: &mut BTreeSet<String>,
+) -> Vec<Hook> {
     let mut out = vec![];
     if let Ok(entries) = std::fs::read_dir(folder) {
         let mut files: Vec<PathBuf> = entries
@@ -795,119 +1192,300 @@ fn hooks_in_folder(folder: &Path, origin: Origin, notes: &mut Vec<String>) -> Ve
             .collect();
         files.sort();
         for f in files {
-            out.extend(hooks_json(&f, origin, notes));
+            out.extend(hooks_json(rec, &f, origin, &Flat::WrongFile, seen));
         }
     }
     out
 }
 
+fn pending(
+    hooks: Vec<Hook>,
+    project: bool,
+    etc: bool,
+    home_requirements: bool,
+) -> Vec<PendingHook> {
+    hooks
+        .into_iter()
+        .map(|hook| PendingHook {
+            hook,
+            project,
+            etc,
+            home_requirements,
+        })
+        .collect()
+}
+
 fn hooks(
+    rec: &mut Recorder,
     roots: &Roots,
     home: &Path,
-    project_dirs: &[PathBuf],
+    scope: &Scope,
     trust: &Trust,
     layers: &[Layer],
-    notes: &mut Vec<String>,
 ) -> Vec<Hook> {
-    let mut out: Vec<Hook> = vec![];
-    // The user's own: `$GROK_HOME/hooks/*.json`, the config layers'
-    // `[[hooks.<Event>]]`, and the vendor files while their cells are on.
-    let mut own: Vec<Hook> = hooks_in_folder(&home.join("hooks"), Origin::User, notes);
+    // Cursor's flat entries run only while their switch is on, off by
+    // default (10-hooks).
+    let flat_switch = match roots.env.get("GROK_CURSOR_HOOK_ENTRIES") {
+        Some(v) => (
+            matches!(v.as_str(), "1" | "true" | "yes" | "on"),
+            "GROK_CURSOR_HOOK_ENTRIES".to_owned(),
+        ),
+        None => match decided(layers, &["features", "cursor_hook_entries"]) {
+            Some((v, file)) => (v == Value::Bool(true), file),
+            None => (false, "the default".to_owned()),
+        },
+    };
+    let flat_for = |allowed: bool| {
+        if !allowed {
+            Flat::WrongFile
+        } else if flat_switch.0 {
+            Flat::Runs
+        } else {
+            Flat::SwitchedOff(flat_switch.1.clone())
+        }
+    };
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut all: Vec<PendingHook> = vec![];
+    // The user's own: `$GROK_HOME/hooks/*.json`, the folders
+    // `$GROK_HOME/hooks-paths` names, the config layers'
+    // `[[hooks.<Event>]]`, and the vendor files while their cells are
+    // on (10-hooks).
+    all.extend(pending(
+        hooks_in_folder(rec, &home.join("hooks"), Origin::User, &mut seen),
+        false,
+        false,
+        false,
+    ));
+    let hooks_paths = home.join("hooks-paths");
+    if let Some(text) = rec.text(&hooks_paths, Origin::User, true) {
+        let named: Vec<String> = match serde_json::from_str::<Value>(&text) {
+            Ok(v) if v.is_array() => strings(&v),
+            _ => text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned)
+                .collect(),
+        };
+        for written in named {
+            let folder = expand(roots, &written);
+            let folder = if folder.is_absolute() {
+                folder
+            } else {
+                home.join(&folder)
+            };
+            if folder.is_dir() {
+                all.extend(pending(
+                    hooks_in_folder(rec, &folder, Origin::User, &mut seen),
+                    false,
+                    false,
+                    false,
+                ));
+            } else {
+                rec.notes.push(format!(
+                    "{} names {}, which is not there; its hooks are not shown",
+                    shown(&hooks_paths),
+                    shown(&folder)
+                ));
+            }
+        }
+    }
     for layer in layers.iter().filter(|l| !l.project) {
-        if layer.value["hooks"].is_object() {
-            own.extend(hooks_value(
-                &layer.file.path,
-                layer.file.origin,
-                &layer.value,
+        if layer.value["hooks"].is_object()
+            && seen.insert(shown(&canonical(Path::new(&layer.file.path))))
+        {
+            // An unsigned requirements file in `$GROK_HOME` waits for
+            // folder trust as the user's own (10-hooks).
+            let home_requirements = layer.requirements && !layer.etc;
+            let origin = if home_requirements {
+                Origin::User
+            } else {
+                layer.file.origin
+            };
+            rec.record(Path::new(&layer.file.path), origin, true, false);
+            all.extend(pending(
+                hooks_value(&layer.file.path, origin, &layer.value, &Flat::WrongFile),
+                false,
+                layer.etc,
+                home_requirements,
             ));
         }
     }
     let user_home = &roots.home.dir;
-    if compat(roots, layers, "claude", "hooks") {
+    for vendor in ["claude", "cursor"] {
+        compat_note(
+            rec,
+            roots,
+            layers,
+            vendor,
+            "hooks",
+            user_home.join(format!(".{vendor}")).is_dir()
+                || scope
+                    .project_dirs
+                    .iter()
+                    .any(|d| d.join(format!(".{vendor}")).is_dir()),
+            &format!("{vendor}'s hooks"),
+        );
+    }
+    if compat_on(roots, layers, "claude", "hooks") {
         for name in ["settings.json", "settings.local.json"] {
-            own.extend(hooks_json(
-                &user_home.join(".claude").join(name),
-                Origin::User,
-                notes,
+            all.extend(pending(
+                hooks_json(
+                    rec,
+                    &user_home.join(".claude").join(name),
+                    Origin::User,
+                    &Flat::WrongFile,
+                    &mut seen,
+                ),
+                false,
+                false,
+                false,
             ));
         }
     }
-    if compat(roots, layers, "cursor", "hooks") {
-        own.extend(hooks_json(
-            &user_home.join(".cursor/hooks.json"),
-            Origin::User,
-            notes,
+    if compat_on(roots, layers, "cursor", "hooks") {
+        all.extend(pending(
+            hooks_json(
+                rec,
+                &user_home.join(".cursor/hooks.json"),
+                Origin::User,
+                &flat_for(true),
+                &mut seen,
+            ),
+            false,
+            false,
+            false,
         ));
     }
-    for mut h in own {
-        h.basis = Some(Basis::Inferred);
-        if h.origin != Origin::Managed && !trust.trusted {
-            // Headless counts the folder as trusted for the user's own
-            // hooks; interactive waits (docs 10-hooks).
-            h.on = false;
-            h.modes = vec![Mode::Interactive];
-            h.note = Some(
-                "waits for folder trust interactively; a headless run runs it (docs 10-hooks)"
-                    .into(),
-            );
-        } else {
-            h.note = Some(match h.note {
-                Some(n) => format!("{n}; docs 10-hooks"),
-                None => "docs 10-hooks".into(),
-            });
-        }
-        out.push(h);
+    // The administrator's Cursor file, when there is one.
+    let etc_cursor = roots.etc.join("grok/hooks.json");
+    if etc_cursor.is_file() {
+        all.extend(pending(
+            hooks_json(
+                rec,
+                &etc_cursor,
+                Origin::Managed,
+                &flat_for(true),
+                &mut seen,
+            ),
+            false,
+            true,
+            false,
+        ));
     }
-    // The project's, root down to the folder.
-    for d in project_dirs {
-        let mut here = hooks_in_folder(&d.join(".grok/hooks"), Origin::Project, notes);
-        if compat(roots, layers, "claude", "hooks") {
-            for name in ["settings.json", "settings.local.json"] {
-                here.extend(hooks_json(
-                    &d.join(".claude").join(name),
-                    Origin::Project,
-                    notes,
+    // The project's, root down to the folder. Starting in home, `/` or
+    // the temporary folder reads none of them (10-hooks).
+    if !scope.no_project_hooks {
+        for (i, d) in scope.project_dirs.iter().enumerate() {
+            all.extend(pending(
+                hooks_in_folder(rec, &d.join(".grok/hooks"), Origin::Project, &mut seen),
+                true,
+                false,
+                false,
+            ));
+            if compat_on(roots, layers, "claude", "hooks") {
+                for name in ["settings.json", "settings.local.json"] {
+                    all.extend(pending(
+                        hooks_json(
+                            rec,
+                            &d.join(".claude").join(name),
+                            Origin::Project,
+                            &Flat::WrongFile,
+                            &mut seen,
+                        ),
+                        true,
+                        false,
+                        false,
+                    ));
+                }
+            }
+            if compat_on(roots, layers, "cursor", "hooks") {
+                all.extend(pending(
+                    hooks_json(
+                        rec,
+                        &d.join(".cursor/hooks.json"),
+                        Origin::Project,
+                        &flat_for(i == 0),
+                        &mut seen,
+                    ),
+                    true,
+                    false,
+                    false,
                 ));
             }
         }
-        if compat(roots, layers, "cursor", "hooks") {
-            here.extend(hooks_json(
-                &d.join(".cursor/hooks.json"),
-                Origin::Project,
-                notes,
+    }
+
+    let known = events("grok");
+    let mut out: Vec<Hook> = vec![];
+    let mut etc_flags: Vec<bool> = vec![];
+    for p in all {
+        let mut h = p.hook;
+        h.basis = Some(Basis::Inferred);
+        if p.project && !trust.trusted {
+            h.on = false;
+            h.basis = Some(Basis::Observed);
+            h.note = Some(trust.waits());
+        } else if !p.project && h.origin != Origin::Managed && !trust.trusted && h.on {
+            // Headless counts the folder as trusted for the user's own
+            // hooks; interactive waits (10-hooks).
+            h.on = false;
+            h.modes = vec![Mode::Interactive];
+            h.note = Some(format!(
+                "waits for folder trust interactively, as no grant is in {}; a headless run runs it",
+                shown(&trust.store)
             ));
         }
-        for mut h in here {
-            if trust.trusted {
-                h.basis = Some(Basis::Inferred);
-                h.note = Some(match h.note {
-                    Some(n) => format!("{n}; docs 10-hooks"),
-                    None => "docs 10-hooks".into(),
-                });
-            } else {
-                h.on = false;
-                h.basis = Some(Basis::Observed);
-                h.note = Some(format!("waits for folder trust; {SEEN}"));
+        if !known.contains(&h.event.as_str()) {
+            // Grok skips an event name it does not know (10-hooks).
+            h.on = false;
+            h.modes = vec![];
+            h.note = Some(format!("Grok does not know the event {}", h.event));
+        }
+        if p.home_requirements {
+            let signature = format!("a signature on {} cannot be checked here", h.file);
+            h.note = Some(match h.note {
+                Some(n) => format!("{n}; {signature}"),
+                None => signature,
+            });
+        }
+        etc_flags.push(p.etc);
+        out.push(h);
+    }
+
+    // The managed-only pin skips every hook outside the administrator's
+    // files, `$GROK_HOME`'s managed files included. Any value but
+    // `false` engages it, and Claude's managed settings can set it too
+    // (10-hooks).
+    let mut pin: Option<String> = None;
+    for layer in layers.iter().filter(|l| !l.project) {
+        for key in ["allow_managed_hooks_only", "allowManagedHooksOnly"] {
+            let v = &layer.value[key];
+            if !v.is_null() && v != &Value::Bool(false) {
+                pin = Some(layer.file.path.clone());
             }
-            out.push(h);
         }
     }
-    // The managed-only pin skips every hook outside managed policy
-    // (docs 10-hooks).
-    let pin = layers.iter().any(|l| {
-        !l.project
-            && (l.value["allow_managed_hooks_only"] == Value::Bool(true)
-                || l.value["allowManagedHooksOnly"] == Value::Bool(true))
-    });
-    if pin {
-        for h in &mut out {
-            if h.origin != Origin::Managed {
+    let claude_managed = roots.claude_managed.join("managed-settings.json");
+    if let Some(v) = rec.json(&claude_managed, Origin::Managed, false) {
+        let pin_value = &v["allowManagedHooksOnly"];
+        if !pin_value.is_null() && pin_value != &Value::Bool(false) {
+            pin = Some(shown(&claude_managed));
+        }
+    }
+    if let Some(by) = pin {
+        for (h, etc) in out.iter_mut().zip(&etc_flags) {
+            if !etc && known.contains(&h.event.as_str()) {
                 h.on = false;
                 h.modes = vec![];
-                h.note = Some(
-                    "hooks outside managed policy are disabled by the allow_managed_hooks_only pin (docs 10-hooks)"
-                        .into(),
+                let pin_note = format!(
+                    "hooks outside managed policy are disabled by the allow_managed_hooks_only pin in {by}"
                 );
+                h.note = Some(match h.note.take() {
+                    Some(n) => format!("{n}; {pin_note}"),
+                    None => pin_note,
+                });
             }
         }
     }
@@ -915,101 +1493,176 @@ fn hooks(
 }
 
 /// Every setting each layer makes, but hooks and servers (shown as
-/// those). Objects are opened one level. A later layer's value wins;
-/// lists merge, so none is overridden. A project's layer loads only
-/// some sections, and some of those only in a trusted folder.
-fn settings(layers: &[Layer], trusted: bool) -> Vec<Setting> {
+/// those), opened down to their values. A later layer's value wins; a
+/// later list replaces an earlier one, except permission rules, which
+/// are joined. A project's layer loads only some sections, and some of
+/// those only in a trusted folder (05-configuration).
+fn settings(
+    rec: &mut Recorder,
+    roots: &Roots,
+    scope: &Scope,
+    trust: &Trust,
+    layers: &[Layer],
+) -> Vec<Setting> {
     const PROJECT_LOADS: &[&str] = &["mcp_servers", "plugins", "env", "permission", "mcp"];
     let mut out: Vec<Setting> = vec![];
     for layer in layers {
-        let Some(map) = layer.value.as_object() else {
-            continue;
-        };
-        for (key, value) in map {
-            if key == "hooks" || key == "mcp_servers" {
+        for (key, value) in leaves(&layer.value) {
+            let top = key.split('.').next().unwrap_or_default();
+            if top == "hooks" || top == "mcp_servers" {
                 continue;
             }
-            let why = if layer.project && !PROJECT_LOADS.contains(&key.as_str()) {
-                Some("a project config loads only its mcp_servers, plugins, env, permission and mcp sections (docs 05-configuration)".into())
-            } else if layer.project
-                && !trusted
-                && matches!(key.as_str(), "env" | "permission" | "mcp")
+            let why = if layer.requirements
+                && key == "folder_trust.enabled"
+                && value == Value::Bool(false)
             {
-                Some("waits for folder trust (docs 05-configuration)".into())
+                // It does nothing there; trust stays on (10-hooks).
+                Some("a requirements file cannot switch folder trust off".into())
+            } else if layer.project && !PROJECT_LOADS.contains(&top) {
+                Some(
+                    "a project config loads only its mcp_servers, plugins, env, permission and mcp sections"
+                        .into(),
+                )
+            } else if layer.project
+                && !trust.trusted
+                && matches!(top, "env" | "permission" | "mcp" | "plugins")
+            {
+                Some(trust.waits())
             } else {
                 None
             };
-            let add = |key: String, value: &Value, out: &mut Vec<Setting>| {
-                out.push(Setting {
-                    key,
-                    value: value.clone(),
-                    file: layer.file.path.clone(),
-                    origin: layer.file.origin,
-                    overridden: why.is_some(),
-                    why: why.clone().or_else(|| Some("docs 05-configuration".into())),
-                    basis: Some(Basis::Inferred),
-                    ..Setting::default()
-                });
-            };
-            match value.as_object() {
-                Some(inner) if !inner.is_empty() => {
-                    for (k, x) in inner {
-                        add(format!("{key}.{k}"), x, &mut out);
-                    }
-                }
-                _ => add(key.clone(), value, &mut out),
-            }
+            out.push(Setting {
+                key,
+                value,
+                file: layer.file.path.clone(),
+                origin: layer.file.origin,
+                overridden: false,
+                why,
+                basis: Some(Basis::Inferred),
+                ..Setting::default()
+            });
         }
     }
+    // Claude's permission rules reach Grok, the user's and the
+    // project's (22-permissions-and-safety).
+    let mut permission_files: Vec<(PathBuf, Origin)> =
+        vec![(roots.home.dir.join(".claude/settings.json"), Origin::User)];
+    for d in &scope.project_dirs {
+        permission_files.push((d.join(".claude/settings.json"), Origin::Project));
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for (file, origin) in permission_files {
+        if !seen.insert(shown(&canonical(&file))) {
+            continue;
+        }
+        let Some(v) = rec.json(&file, origin, true) else {
+            continue;
+        };
+        for (key, value) in leaves(&v["permissions"]) {
+            if key.is_empty() {
+                continue;
+            }
+            out.push(Setting {
+                key: format!("permissions.{key}"),
+                value,
+                file: shown(&file),
+                origin,
+                overridden: false,
+                why: (origin == Origin::Project && !trust.trusted).then(|| trust.waits()),
+                basis: Some(Basis::Inferred),
+                ..Setting::default()
+            });
+        }
+    }
+    // Only the rule lists are joined; a scalar permission setting is
+    // overridden like any other (22-permissions-and-safety).
+    let joined = |s: &Setting| {
+        s.value.is_array()
+            && matches!(
+                s.key.rsplit('.').next(),
+                Some("allow" | "deny" | "ask" | "rules")
+            )
+            && (s.key.starts_with("permission.") || s.key.starts_with("permissions."))
+    };
     let n = out.len();
     for i in 0..n {
-        if out[i].overridden || out[i].value.is_array() {
+        if out[i].why.is_some() || joined(&out[i]) {
             continue;
         }
         out[i].overridden = out[i + 1..]
             .iter()
-            .any(|s| s.key == out[i].key && !s.overridden);
+            .any(|s| s.key == out[i].key && s.why.is_none());
     }
     out
 }
 
 fn servers(
+    rec: &mut Recorder,
     roots: &Roots,
     dir: &Path,
-    project_dirs: &[PathBuf],
+    scope: &Scope,
     trust: &Trust,
     layers: &[Layer],
-    notes: &mut Vec<String>,
 ) -> Vec<Server> {
-    // In priority order, highest first (docs 07-mcp-servers): the
-    // project config chain deepest first, the user's and managed
-    // config, Claude's, Cursor's, then `.mcp.json`. A project's server
-    // waits for folder trust; `inspect` lists it anyway (1.0.116), so
-    // its state here rests on the docs, not the listing.
-    let disabled = decided(layers, &["disabled_mcp_servers"])
-        .map(|(v, _)| strings(&v))
-        .unwrap_or_default();
-    let mut out: Vec<Server> = vec![];
-    let add =
-        |name: &str, v: &Value, file: &Path, origin: Origin, waits: bool, out: &mut Vec<Server>| {
-            let off = v["enabled"] == Value::Bool(false);
-            out.push(Server {
+    // In priority order, highest first (07-mcp-servers): requirements
+    // files, the project config chain deepest first, the user's and
+    // managed config, Claude's, Cursor's, then `.mcp.json`. A project's
+    // server waits for folder trust; `inspect` lists it anyway, so its
+    // state here rests on the guide, not the listing.
+    let (disabled, disabled_by) = match decided(layers, &["disabled_mcp_servers"]) {
+        Some((v, file)) => (strings(&v), Some(file)),
+        None => (vec![], None),
+    };
+    struct Pending {
+        server: Server,
+        waits: bool,
+        enabled_off: bool,
+    }
+    let mut out: Vec<Pending> = vec![];
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut add = |name: &str,
+                   v: &Value,
+                   file: &Path,
+                   origin: Origin,
+                   waits: bool,
+                   out: &mut Vec<Pending>| {
+        if !seen.insert(format!("{}:{name}", shown(&canonical(file)))) {
+            return;
+        }
+        let enabled_off = v["enabled"] == Value::Bool(false);
+        out.push(Pending {
+            server: Server {
                 name: name.to_owned(),
                 run: super::claude::server_run(v),
                 file: shown(file),
                 origin,
-                on: !off && !waits,
-                why: Some(if waits {
-                    "waits for folder trust (docs 07-mcp-servers)".into()
-                } else if off {
-                    "enabled is false (docs 07-mcp-servers)".into()
+                on: !enabled_off && !waits,
+                why: if waits {
+                    Some(trust.waits())
+                } else if enabled_off {
+                    Some("enabled is false".into())
                 } else {
-                    "docs 07-mcp-servers".into()
-                }),
+                    None
+                },
                 basis: Some(Basis::Inferred),
                 ..Server::default()
-            });
-        };
+            },
+            waits,
+            enabled_off,
+        });
+    };
+    for layer in layers.iter().rev().filter(|l| l.requirements) {
+        for (name, v) in layer.value["mcp_servers"].as_object().into_iter().flatten() {
+            add(
+                name,
+                v,
+                Path::new(&layer.file.path),
+                layer.file.origin,
+                false,
+                &mut out,
+            );
+        }
+    }
     for layer in layers.iter().rev().filter(|l| l.project) {
         for (name, v) in layer.value["mcp_servers"].as_object().into_iter().flatten() {
             add(
@@ -1022,7 +1675,11 @@ fn servers(
             );
         }
     }
-    for layer in layers.iter().rev().filter(|l| !l.project) {
+    for layer in layers
+        .iter()
+        .rev()
+        .filter(|l| !l.project && !l.requirements)
+    {
         for (name, v) in layer.value["mcp_servers"].as_object().into_iter().flatten() {
             add(
                 name,
@@ -1035,62 +1692,92 @@ fn servers(
         }
     }
     let user_home = &roots.home.dir;
-    if compat(roots, layers, "claude", "mcps") {
+    compat_note(
+        rec,
+        roots,
+        layers,
+        "claude",
+        "mcps",
+        user_home.join(".claude.json").is_file(),
+        "Claude's MCP servers",
+    );
+    compat_note(
+        rec,
+        roots,
+        layers,
+        "cursor",
+        "mcps",
+        user_home.join(".cursor/mcp.json").is_file() || dir.join(".cursor/mcp.json").is_file(),
+        "Cursor's MCP servers",
+    );
+    if compat_on(roots, layers, "claude", "mcps") {
         let file = user_home.join(".claude.json");
-        if let Some(v) = json_file(&file, notes) {
+        if let Some(v) = rec.json(&file, Origin::User, false) {
             for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
                 add(name, s, &file, Origin::User, false, &mut out);
             }
         }
     }
-    if compat(roots, layers, "cursor", "mcps") {
-        for (file, origin, waits) in [
-            (
+    if compat_on(roots, layers, "cursor", "mcps") {
+        // Cursor's file may hold comments and trailing commas, and
+        // Grok accepts them (07-mcp-servers).
+        // The project's file is the launch folder's alone (seen in
+        // `inspect` from a subfolder); in home it is the user's file.
+        let mut cursor_files = vec![];
+        if canonical(dir) != canonical(user_home) {
+            cursor_files.push((
                 dir.join(".cursor/mcp.json"),
                 Origin::Project,
                 !trust.trusted,
-            ),
-            (user_home.join(".cursor/mcp.json"), Origin::User, false),
-        ] {
-            if let Some(v) = json_file(&file, notes) {
+            ));
+        }
+        cursor_files.push((user_home.join(".cursor/mcp.json"), Origin::User, false));
+        for (file, origin, waits) in cursor_files {
+            if let Some(v) = rec.jsonc(&file, origin, false) {
                 for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
                     add(name, s, &file, origin, waits, &mut out);
                 }
             }
         }
     }
-    for d in project_dirs.iter().rev() {
+    for d in scope.project_dirs.iter().rev() {
         let file = d.join(".mcp.json");
-        if let Some(v) = json_file(&file, notes) {
+        if let Some(v) = rec.json(&file, Origin::Project, false) {
             for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
                 add(name, s, &file, Origin::Project, !trust.trusted, &mut out);
             }
         }
     }
-    // The first server of a name that is on wins; one that waits for
-    // trust does not shadow the user's. The disabled list switches a
-    // name off wherever it is set.
-    let mut winners: Vec<String> = vec![];
-    for s in &mut out {
-        if disabled.contains(&s.name) {
-            s.on = false;
-            s.why = Some("named in disabled_mcp_servers (docs 07-mcp-servers)".into());
+    // The first entry of a name that does not wait for trust wins its
+    // name, `enabled = false` included: a trusted project's switched-off
+    // server replaces the user's, and a requirements entry keeps the
+    // project's off. One that waits does not shadow the user's. The
+    // disabled list switches a name off wherever it is set
+    // (07-mcp-servers).
+    let mut winners: Vec<(String, String)> = vec![];
+    for p in &mut out {
+        if disabled.contains(&p.server.name) {
+            p.server.on = false;
+            p.server.why = Some(format!(
+                "named in disabled_mcp_servers in {}",
+                disabled_by.as_deref().unwrap_or_default()
+            ));
             continue;
         }
-        if !s.on {
+        if p.waits {
             continue;
         }
-        if winners.contains(&s.name) {
-            s.on = false;
-            s.why = Some(
-                "a server of the same name from a higher-priority source wins (docs 07-mcp-servers)"
-                    .into(),
-            );
+        if let Some((_, winner)) = winners.iter().find(|(n, _)| *n == p.server.name) {
+            p.server.on = false;
+            p.server.why = Some(format!("a server of the same name in {winner} wins"));
         } else {
-            winners.push(s.name.clone());
+            winners.push((p.server.name.clone(), p.server.file.clone()));
+            if p.enabled_off {
+                p.server.on = false;
+            }
         }
     }
-    out
+    out.into_iter().map(|p| p.server).collect()
 }
 
 fn facts(roots: &Roots, home: &Path, trust: &Trust, layers: &[Layer]) -> Vec<Fact> {
@@ -1114,7 +1801,9 @@ fn facts(roots: &Roots, home: &Path, trust: &Trust, layers: &[Layer]) -> Vec<Fac
             value: v.as_str().map(str::to_owned),
             basis: Basis::Inferred,
             from,
-            why: Some("the models default; a --model flag or a pick in the session can change it (docs 05-configuration)".into()),
+            why: Some(
+                "the models default; a --model flag or a pick in the session can change it".into(),
+            ),
             modes: vec![],
         }),
         None => out.push(Fact {
@@ -1122,31 +1811,50 @@ fn facts(roots: &Roots, home: &Path, trust: &Trust, layers: &[Layer]) -> Vec<Fac
             value: None,
             basis: Basis::Unknown,
             from: shown(&home.join("config.toml")),
-            why: Some("no models default is set, and the built-in or remote default is in no file here (docs 05-configuration)".into()),
+            why: Some(
+                "no models default is set, and the built-in or remote default is in no file here"
+                    .into(),
+            ),
             modes: vec![],
         }),
     }
-    if let Some((v, from)) = decided(layers, &["agent", "name"]) {
+    // The profile: `GROK_AGENT`, then `[agent] definition`, then
+    // `[agent] name` (05-configuration).
+    if let Some(agent) = roots.env.get("GROK_AGENT") {
+        out.push(Fact {
+            about: "profile".into(),
+            value: Some(agent.clone()),
+            basis: Basis::Inferred,
+            from: "GROK_AGENT".into(),
+            why: Some("the agent GROK_AGENT names; a terminal has its own environment".into()),
+            modes: vec![],
+        });
+    } else if let Some((v, from)) =
+        decided(layers, &["agent", "definition"]).or_else(|| decided(layers, &["agent", "name"]))
+    {
         out.push(Fact {
             about: "profile".into(),
             value: v.as_str().map(str::to_owned),
             basis: Basis::Inferred,
             from,
-            why: Some("the agent name (docs 05-configuration)".into()),
+            why: Some("the agent definition or name in the config".into()),
             modes: vec![],
         });
     }
     if roots.env.contains_key("GROK_CONFIG") || roots.env.contains_key("GROK_CONFIG_PATH") {
         out.push(Fact {
             about: "override".into(),
-            value: Some("a config overlay is set".into()),
+            value: Some("a config layer is set".into()),
             basis: Basis::Unknown,
             from: if roots.env.contains_key("GROK_CONFIG") {
                 "GROK_CONFIG".into()
             } else {
                 "GROK_CONFIG_PATH".into()
             },
-            why: Some("the overlay's soft settings are not read here, and a terminal has its own environment (docs 05-configuration)".into()),
+            why: Some(
+                "that layer's soft settings are not read here, and a terminal has its own environment"
+                    .into(),
+            ),
             modes: vec![],
         });
     }
@@ -1165,7 +1873,10 @@ fn facts(roots: &Roots, home: &Path, trust: &Trust, layers: &[Layer]) -> Vec<Fac
         value: None,
         basis: Basis::Unknown,
         from: "docs/user-guide/15-agent-mode.md".into(),
-        why: Some("the relay (agent stdio and daemon) route was not observed; interactive and headless differ on the user's own hooks in an untrusted folder (docs 10-hooks)".into()),
+        why: Some(
+            "the relay (agent stdio and daemon) route was not observed; interactive and headless differ on the user's own hooks in an untrusted folder"
+                .into(),
+        ),
         modes: vec![Mode::Relay],
     });
     out

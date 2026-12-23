@@ -99,6 +99,44 @@ fn instruction<'a>(v: &'a Value, path: &Path) -> &'a Value {
     find(v, "instructions", "path", &path.to_string_lossy())
 }
 
+async fn start(home: &Path) -> Node {
+    let config = format!("[harness]\nhome = {:?}\npath = []\n", home);
+    Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
+        .await
+        .unwrap()
+}
+
+async fn shape(node: &Node, dir: &Path) -> Value {
+    node.call(
+        "harness_show_shape",
+        json!({"dir": dir.to_string_lossy(), "harness": "grok"}),
+    )
+    .await
+    .unwrap()
+}
+
+fn trust_value(v: &Value) -> &str {
+    find(v, "facts", "about", "trust")["value"]
+        .as_str()
+        .unwrap()
+}
+
+fn grant(home: &Path, entries: &[(&Path, bool)]) {
+    let mut text = String::new();
+    for (path, trusted) in entries {
+        text.push_str(&format!(
+            "[folders.{:?}]\ntrusted = {trusted}\n",
+            path.to_string_lossy()
+        ));
+    }
+    put(&home.join(".grok/trusted_folders.toml"), &text);
+}
+
+fn git(path: &Path) {
+    std::fs::create_dir_all(path.join(".git")).unwrap();
+    put(&path.join(".git/HEAD"), "ref: refs/heads/main\n");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn folder_trust_gates_the_project_together() {
     let w = world();
@@ -195,10 +233,35 @@ async fn folder_trust_gates_the_project_together() {
             .any(|s| s["value"] == "grok-4" && s["overridden"] == false)
     );
     assert!(
-        models
-            .iter()
-            .any(|s| s["value"] == "project-model" && s["overridden"] == true)
+        models.iter().any(|s| s["value"] == "project-model"
+            && s["overridden"] == false
+            && s["why"].as_str().unwrap().contains("loads only")),
+        "a project section that does not load says so, not overridden: {models:#?}"
     );
+    // Every file read is listed, the trust store included once planted.
+    let files: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    for planted in [
+        w.home.join(".grok/config.toml"),
+        w.home.join(".grok/hooks/mine.json"),
+        w.project.join(".grok/config.toml"),
+        w.project.join(".grok/hooks/guard.json"),
+    ] {
+        assert!(
+            files.contains(&p(&planted).as_str()),
+            "{planted:?} in {files:#?}"
+        );
+    }
+    // A skill's description is its own, not a citation.
+    assert_eq!(
+        find(&v, "skills", "name", "userone")["description"],
+        "The user's."
+    );
+    assert!(find(&v, "skills", "name", "userone")["why"].is_null());
     // Facts: trust, model, MCP, and the unobserved relay mode.
     assert_eq!(find(&v, "facts", "about", "trust")["value"], "not trusted");
     assert_eq!(find(&v, "facts", "about", "model")["value"], "grok-4");
@@ -337,6 +400,535 @@ async fn folder_trust_switched_off_ungates() {
     assert!(model.get("value").is_none());
     node.stop().await;
     for d in [&w.home, &w.srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// The seven rows of the trust-key table: one key is looked up, never
+/// the nearest grant above the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn trust_looks_up_one_key() {
+    let home = fresh_dir("ahjo-harness-grok-trust-home");
+    let srv = fresh_dir("ahjo-harness-grok-trust-srv");
+    let plain = srv.join("plain");
+    std::fs::create_dir_all(plain.join("sub")).unwrap();
+    let repo = srv.join("repo");
+    git(&repo);
+    std::fs::create_dir_all(repo.join("sub/deep")).unwrap();
+    // A worktree of the repo, and a link that leads to it.
+    let worktree = srv.join("worktree");
+    std::fs::create_dir_all(repo.join(".git/worktrees/worktree")).unwrap();
+    std::fs::create_dir_all(&worktree).unwrap();
+    put(
+        &worktree.join(".git"),
+        &format!(
+            "gitdir: {}\n",
+            repo.join(".git/worktrees/worktree").display()
+        ),
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&repo, srv.join("link")).unwrap();
+    let node = start(&home).await;
+
+    grant(&home, &[(&plain, true)]);
+    assert_eq!(
+        trust_value(&shape(&node, &plain.join("sub")).await),
+        "not trusted"
+    );
+    grant(&home, &[(&srv, true)]);
+    assert_eq!(trust_value(&shape(&node, &plain).await), "not trusted");
+    grant(&home, &[(Path::new("/"), true)]);
+    assert_eq!(trust_value(&shape(&node, &plain).await), "not trusted");
+    grant(&home, &[(&repo.join("sub"), true)]);
+    assert_eq!(
+        trust_value(&shape(&node, &repo.join("sub/deep")).await),
+        "not trusted"
+    );
+    grant(&home, &[(&repo, false), (&repo.join("sub"), true)]);
+    assert_eq!(
+        trust_value(&shape(&node, &repo.join("sub")).await),
+        "not trusted"
+    );
+    grant(&home, &[(&repo, true), (&repo.join("sub"), false)]);
+    assert_eq!(
+        trust_value(&shape(&node, &repo.join("sub/deep")).await),
+        "trusted"
+    );
+    grant(&home, &[(&repo, true)]);
+    assert_eq!(trust_value(&shape(&node, &worktree).await), "trusted");
+    #[cfg(unix)]
+    assert_eq!(
+        trust_value(&shape(&node, &srv.join("link")).await),
+        "trusted"
+    );
+
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Home as a repository reads only the launch folder's project files,
+/// and starting in home lists each of the user's things once.
+#[tokio::test(flavor = "multi_thread")]
+async fn home_repository_reads_the_launch_folder_alone() {
+    let home = fresh_dir("ahjo-harness-grok-home-repo");
+    git(&home);
+    put(&home.join("AGENTS.md"), "Home rules.\n");
+    put(&home.join("work/AGENTS.md"), "Work rules.\n");
+    put(&home.join("work/inhome/AGENTS.md"), "Launch rules.\n");
+    put(&home.join(".grok/AGENTS.md"), "Mine.\n");
+    put(
+        &home.join(".grok/hooks/mine.json"),
+        &json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "mine"}]}]}})
+            .to_string(),
+    );
+    put(
+        &home.join(".claude/settings.json"),
+        &json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "claude-mine"}]}]}})
+            .to_string(),
+    );
+    put(
+        &home.join(".grok/skills/one/SKILL.md"),
+        "---\nname: one\ndescription: One.\n---\n",
+    );
+    put(
+        &home.join(".cursor/skills/shell/SKILL.md"),
+        "---\nname: shell\ndescription: Shell.\n---\n",
+    );
+    put(
+        &home.join(".grok/config.toml"),
+        "[models]\ndefault = \"grok-4\"\n",
+    );
+    let node = start(&home).await;
+    let launch = home.join("work/inhome");
+
+    grant(&home, &[(&launch, true)]);
+    let v = shape(&node, &launch).await;
+    assert_eq!(trust_value(&v), "trusted");
+    assert_eq!(instruction(&v, &launch.join("AGENTS.md"))["load"], "start");
+    for absent in [home.join("AGENTS.md"), home.join("work/AGENTS.md")] {
+        assert!(
+            !v["instructions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["path"] == absent.to_string_lossy().as_ref()),
+            "{absent:?} is not read: {:#}",
+            v["instructions"]
+        );
+    }
+    grant(&home, &[(&home, true)]);
+    assert_eq!(trust_value(&shape(&node, &launch).await), "not trusted");
+
+    let v = shape(&node, &home).await;
+    for run in ["mine", "claude-mine"] {
+        assert_eq!(
+            v["hooks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|h| h["run"] == run)
+                .count(),
+            1,
+            "{run} once: {:#}",
+            v["hooks"]
+        );
+    }
+    let ones: Vec<_> = v["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "one")
+        .collect();
+    assert_eq!(ones.len(), 1);
+    assert_eq!(ones[0]["origin"], "user", "home skills are the user's");
+    assert!(
+        !v["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "shell"),
+        "Cursor's shell skill is never listed: {:#}",
+        v["skills"]
+    );
+    assert_eq!(
+        v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["path"] == home.join(".grok/config.toml").to_string_lossy().as_ref())
+            .count(),
+        1
+    );
+
+    node.stop().await;
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// A requirements file never ungates folder trust, a trust file that
+/// cannot be read is noted, and every file read is listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn requirements_never_ungate_and_unread_files_are_noted() {
+    let w = world();
+    put(
+        &w.home.join(".grok/requirements.toml"),
+        "[folder_trust]\nenabled = false\n",
+    );
+    put(&w.home.join(".grok/trusted_folders.toml"), "not [ toml");
+    let node = start(&w.home).await;
+    let v = shape(&node, &w.dir).await;
+    assert_eq!(trust_value(&v), "not trusted");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("trusted_folders.toml") && notes.contains("does not read as"),
+        "{notes}"
+    );
+    let files: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    for planted in [
+        w.home.join(".grok/requirements.toml"),
+        w.home.join(".grok/trusted_folders.toml"),
+        w.project.join(".grok/config.toml"),
+    ] {
+        assert!(
+            files.contains(&planted.to_string_lossy().as_ref()),
+            "{planted:?} in {files:#?}"
+        );
+    }
+    node.stop().await;
+    for d in [&w.home, &w.srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Reading order, one file under two names, and `.gitignore` in both
+/// directions.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn order_dedup_and_gitignore() {
+    let home = fresh_dir("ahjo-harness-grok-order-home");
+    let srv = fresh_dir("ahjo-harness-grok-order-srv");
+    let repo = srv.join("repo");
+    git(&repo);
+    put(&repo.join(".cursorrules"), "Cursor first.\n");
+    put(&repo.join("AGENTS.md"), "Shared rules.\n");
+    std::os::unix::fs::symlink(repo.join("AGENTS.md"), repo.join("CLAUDE.md")).unwrap();
+    put(&repo.join("sub/AGENTS.md"), "Deeper rules.\n");
+    put(&repo.join("gen/AGENTS.md"), "Generated rules.\n");
+    put(
+        &repo.join(".cursor/rules/y.mdc"),
+        "---\nalwaysApply: true\n---\nY.\n",
+    );
+    put(&repo.join(".cursor/rules/z.md"), "Z.\n");
+    put(&repo.join(".gitignore"), "gen/\n/AGENTS.md\n");
+    grant(&home, &[(&repo, true)]);
+    let node = start(&home).await;
+    let v = shape(&node, &repo).await;
+    let paths: Vec<&str> = v["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["path"].as_str().unwrap())
+        .collect();
+    let at = |path: &Path| {
+        paths
+            .iter()
+            .position(|x| *x == path.to_string_lossy().as_ref())
+            .unwrap_or_else(|| panic!("{path:?} in {paths:#?}"))
+    };
+    assert!(at(&repo.join(".cursorrules")) < at(&repo.join("CLAUDE.md")));
+    assert!(
+        at(&repo.join(".cursor/rules/y.mdc")) < at(&repo.join(".cursor/rules/z.md")),
+        "md and mdc sort together: {paths:#?}"
+    );
+    // The linked pair is one file, under the first name checked, and
+    // the anchored ignore line leaves the deeper one loading.
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|x| **x == repo.join("AGENTS.md").to_string_lossy().as_ref()
+                || **x == repo.join("CLAUDE.md").to_string_lossy().as_ref())
+            .count(),
+        1
+    );
+    assert_eq!(
+        instruction(&v, &repo.join("sub/AGENTS.md"))["load"],
+        "later"
+    );
+    // The deeper file is not left out by the anchored line.
+    let v = shape(&node, &repo.join("sub")).await;
+    assert_eq!(
+        instruction(&v, &repo.join("sub/AGENTS.md"))["load"],
+        "start"
+    );
+    // Start in the generated folder: the
+    // folder pattern leaves it out, naming the ignore file.
+    let v = shape(&node, &repo.join("gen")).await;
+    let generated = instruction(&v, &repo.join("gen/AGENTS.md"));
+    assert_eq!(generated["load"], "off");
+    assert!(
+        generated["why"]
+            .as_str()
+            .unwrap()
+            .contains(repo.join(".gitignore").to_string_lossy().as_ref()),
+        "{generated}"
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Which server wins, which list wins, Cursor's commented `mcp.json`,
+/// and Claude's permission rules.
+#[tokio::test(flavor = "multi_thread")]
+async fn server_and_setting_winners() {
+    let home = fresh_dir("ahjo-harness-grok-win-home");
+    let srv = fresh_dir("ahjo-harness-grok-win-srv");
+    let repo = srv.join("repo");
+    git(&repo);
+    put(
+        &home.join(".grok/managed_config.toml"),
+        "[skills]\ndisabled = [\"b\"]\n\n[compat.claude]\nhooks = false\n",
+    );
+    put(
+        &home.join(".grok/config.toml"),
+        "[skills]\ndisabled = [\"a\"]\n\n[compat.claude]\nskills = false\n\n\
+         [mcp_servers.alpha]\ncommand = \"user-alpha\"\n\n\
+         [mcp_servers.beta]\ncommand = \"user-beta\"\n\n\
+         [mcp_servers.gamma]\ncommand = \"user-gamma\"\n",
+    );
+    put(
+        &home.join(".grok/requirements.toml"),
+        "[mcp_servers.alpha]\ncommand = \"req-alpha\"\n\n\
+         [mcp_servers.beta]\ncommand = \"req-beta\"\nenabled = false\n",
+    );
+    put(
+        &repo.join(".grok/config.toml"),
+        "[mcp_servers.gamma]\ncommand = \"proj-gamma\"\nenabled = false\n",
+    );
+    put(
+        &repo.join(".cursor/mcp.json"),
+        "// a comment\n{\"mcpServers\": {\"epsilon\": {\"command\": \"eps\",},},}\n",
+    );
+    put(
+        &home.join(".claude/skills/one/SKILL.md"),
+        "---\nname: one\ndescription: One.\n---\n",
+    );
+    put(
+        &home.join(".claude/settings.json"),
+        &json!({"permissions": {"deny": ["WebFetch"]}}).to_string(),
+    );
+    put(
+        &repo.join(".claude/settings.json"),
+        &json!({"permissions": {"allow": ["Bash(ls)"]}}).to_string(),
+    );
+    grant(&home, &[(&repo, true)]);
+    let node = start(&home).await;
+    let v = shape(&node, &repo).await;
+    let server = |name: &str, run: &str| {
+        v["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name && s["run"] == run)
+            .unwrap_or_else(|| panic!("no server {name}/{run}: {:#}", v["servers"]))
+            .clone()
+    };
+    assert_eq!(server("alpha", "req-alpha")["on"], true);
+    assert_eq!(server("alpha", "user-alpha")["on"], false);
+    assert!(
+        server("alpha", "user-alpha")["why"]
+            .as_str()
+            .unwrap()
+            .contains("requirements.toml"),
+        "the winner's file is named"
+    );
+    assert_eq!(server("beta", "user-beta")["on"], false);
+    assert_eq!(server("gamma", "user-gamma")["on"], false);
+    assert_eq!(server("epsilon", "eps")["on"], true);
+    let setting = |key: &str, value: Value| {
+        v["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == key && s["value"] == value)
+            .unwrap_or_else(|| panic!("no setting {key}={value}: {:#}", v["settings"]))
+            .clone()
+    };
+    assert_eq!(setting("skills.disabled", json!(["b"]))["overridden"], true);
+    assert_eq!(
+        setting("skills.disabled", json!(["a"]))["overridden"],
+        false
+    );
+    assert_eq!(
+        setting("compat.claude.hooks", json!(false))["overridden"],
+        false
+    );
+    assert_eq!(
+        setting("compat.claude.skills", json!(false))["overridden"],
+        false
+    );
+    assert_eq!(
+        setting("permissions.deny", json!(["WebFetch"]))["origin"],
+        "user"
+    );
+    assert_eq!(
+        setting("permissions.allow", json!(["Bash(ls)"]))["origin"],
+        "project"
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Hooks that never run, hooks from `hooks-paths`, and skill names and
+/// descriptions as Grok has them.
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_and_skills_as_grok_has_them() {
+    let home = fresh_dir("ahjo-harness-grok-hooks-home");
+    let srv = fresh_dir("ahjo-harness-grok-hooks-srv");
+    let repo = srv.join("repo");
+    git(&repo);
+    put(
+        &home.join(".grok/hooks/mine.json"),
+        &json!({"hooks": {
+            "SessionStart": [{"hooks": [{"type": "command", "command": "mine"}]}],
+            "NoSuchEvent": [{"hooks": [{"type": "command", "command": "never"}]}]
+        }})
+        .to_string(),
+    );
+    put(&home.join(".grok/hooks/blank.json"), "");
+    put(
+        &home.join(".grok/requirements.toml"),
+        "[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"req-hook\"\n",
+    );
+    let extra = srv.join("extra-hooks");
+    put(
+        &extra.join("x.json"),
+        &json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "extra"}]}]}})
+            .to_string(),
+    );
+    put(
+        &home.join(".grok/hooks-paths"),
+        &format!("{}\n", extra.display()),
+    );
+    let flat = json!({"hooks": {"SessionStart": [{"command": "flat"}]}}).to_string();
+    put(&home.join(".cursor/hooks.json"), &flat);
+    put(
+        &repo.join("sub/.cursor/hooks.json"),
+        &flat.replace("flat", "sub-flat"),
+    );
+    put(
+        &home.join(".grok/skills/My Skill_two/SKILL.md"),
+        "---\nname: My Skill_two\n---\nDoes a thing.\n\nMore.\n",
+    );
+    put(
+        &home.join(".cursor/skills/shell/SKILL.md"),
+        "---\nname: shell\ndescription: Cursor's shell.\n---\n",
+    );
+    put(
+        &home.join(".claude/settings.json"),
+        &json!({"enabledPlugins": {"mine@market": true}}).to_string(),
+    );
+    grant(&home, &[(&repo, true)]);
+    let node = start(&home).await;
+    let v = shape(&node, &repo.join("sub")).await;
+    assert_eq!(find(&v, "hooks", "run", "never")["on"], false);
+    assert_eq!(find(&v, "hooks", "run", "extra")["on"], true);
+    assert_eq!(find(&v, "hooks", "run", "flat")["on"], false);
+    assert_eq!(find(&v, "hooks", "run", "sub-flat")["on"], false);
+    let req = find(&v, "hooks", "run", "req-hook");
+    assert_eq!(req["on"], true);
+    assert_eq!(req["origin"], "user");
+    assert!(req["note"].as_str().unwrap().contains("signature"));
+    assert!(
+        !v["notes"].to_string().contains("blank.json"),
+        "a blank hook file is no error: {:#}",
+        v["notes"]
+    );
+    assert!(
+        v["notes"].to_string().contains("Plugins may be on"),
+        "{:#}",
+        v["notes"]
+    );
+    let skill = find(&v, "skills", "name", "my-skill-two");
+    assert_eq!(skill["description"], "Does a thing.");
+    assert!(
+        !v["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "shell"),
+        "Cursor's shell skill is never listed"
+    );
+
+    // Untrusted, the requirements hook waits as the user's own.
+    grant(&home, &[]);
+    let v = shape(&node, &repo).await;
+    let req = find(&v, "hooks", "run", "req-hook");
+    assert_eq!(req["on"], false);
+    assert_eq!(req["modes"], json!(["interactive"]));
+
+    // The managed-only pin, engaged by a value that is not a boolean,
+    // skips the user's hooks and names its file.
+    put(
+        &home.join(".grok/managed_config.toml"),
+        "allow_managed_hooks_only = \"yes\"\n",
+    );
+    grant(&home, &[(&repo, true)]);
+    let v = shape(&node, &repo).await;
+    let mine = find(&v, "hooks", "run", "mine");
+    assert_eq!(mine["on"], false);
+    assert!(
+        mine["why"].is_null()
+            && mine["note"]
+                .as_str()
+                .unwrap()
+                .contains("managed_config.toml"),
+        "{mine}"
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// A folder where only the user's own files apply.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_users_files_apply() {
+    let home = fresh_dir("ahjo-harness-grok-user-home");
+    let srv = fresh_dir("ahjo-harness-grok-user-srv");
+    let plain = srv.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    put(&home.join(".grok/AGENTS.md"), "Mine.\n");
+    put(
+        &home.join(".grok/skills/one/SKILL.md"),
+        "---\nname: one\ndescription: One.\n---\n",
+    );
+    put(
+        &home.join(".grok/config.toml"),
+        "[mcp_servers.alpha]\ncommand = \"alpha-mcp\"\n",
+    );
+    grant(&home, &[(&plain, true)]);
+    let node = start(&home).await;
+    let v = shape(&node, &plain).await;
+    assert_eq!(trust_value(&v), "trusted");
+    for list in ["instructions", "skills", "hooks", "servers"] {
+        for item in v[list].as_array().unwrap() {
+            assert_ne!(item["origin"], "project", "{list}: {item}");
+        }
+    }
+    assert_eq!(find(&v, "skills", "name", "one")["load"], "start");
+    assert_eq!(find(&v, "servers", "name", "alpha")["on"], true);
+    node.stop().await;
+    for d in [&home, &srv] {
         std::fs::remove_dir_all(d).unwrap();
     }
 }

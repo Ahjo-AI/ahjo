@@ -422,8 +422,22 @@ pub fn noted(note: &str) -> Vec<&str> {
 
 /// A JSON file as a value: none when it is not there; a note when it does
 /// not read.
+/// A file's text: none when it is not there; a note when it is there
+/// but cannot be read, so what could not be read is never silent.
+pub fn read_text(path: &Path, notes: &mut Vec<String>) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(_) => {
+            if path.exists() {
+                notes.push(unread(path, "cannot be read"));
+            }
+            None
+        }
+    }
+}
+
 pub fn json_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = read_text(path, notes)?;
     match serde_json::from_str(&text) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -436,7 +450,7 @@ pub fn json_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Val
 /// A TOML file as JSON: none when it is not there; a note when it does not
 /// read, with the line's number and not its text, which may hold a secret.
 pub fn toml_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = read_text(path, notes)?;
     let value = toml_value(path, &text);
     value.map_err(|note| notes.push(note)).ok()
 }
@@ -541,6 +555,343 @@ pub fn with_imports(home: &Home, file: Instruction, hops: usize, out: &mut Vec<I
     }
 }
 
+/// A path with every link on the way to it followed, when it is there.
+pub fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// `pattern` matches `path` the way ignore files and Pi's settings
+/// patterns mean it: `**` crosses folders, `*`, `?` and `[...]` do not,
+/// and a backslash takes the next character as written.
+pub fn path_glob(pattern: &str, path: &str) -> bool {
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match p {
+            [] => s.is_empty(),
+            [b'*', b'*', rest @ ..] => {
+                let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+                (0..=s.len()).any(|i| go(rest, &s[i..]))
+            }
+            [b'*', rest @ ..] => (0..=s.len())
+                .take_while(|&i| i == 0 || s[i - 1] != b'/')
+                .any(|i| go(rest, &s[i..])),
+            [b'?', rest @ ..] => !s.is_empty() && s[0] != b'/' && go(rest, &s[1..]),
+            [b'\\', c, rest @ ..] => s.first() == Some(c) && go(rest, &s[1..]),
+            [b'[', rest @ ..] => {
+                if s.is_empty() || s[0] == b'/' {
+                    return false;
+                }
+                let (negated, rest) = match rest {
+                    [b'!', r @ ..] | [b'^', r @ ..] => (true, r),
+                    _ => (false, rest),
+                };
+                let Some(end) = rest.iter().position(|&c| c == b']') else {
+                    return s[0] == b'[' && go(rest, &s[1..]);
+                };
+                let class = &rest[..end];
+                let mut hit = false;
+                let mut i = 0;
+                while i < class.len() {
+                    if i + 2 < class.len() && class[i + 1] == b'-' {
+                        hit |= (class[i]..=class[i + 2]).contains(&s[0]);
+                        i += 3;
+                    } else {
+                        hit |= class[i] == s[0];
+                        i += 1;
+                    }
+                }
+                hit != negated && go(&rest[end + 1..], &s[1..])
+            }
+            [c, rest @ ..] => s.first() == Some(c) && go(rest, &s[1..]),
+        }
+    }
+    go(pattern.as_bytes(), path.as_bytes())
+}
+
+/// One line of an ignore file, as Git reads it.
+struct IgnoreLine {
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+    pattern: String,
+}
+
+fn ignore_lines(text: &str) -> Vec<IgnoreLine> {
+    let mut out = vec![];
+    for raw in text.lines() {
+        let mut line = raw.trim_end().to_owned();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut negated = false;
+        if let Some(rest) = line
+            .strip_prefix("\\#")
+            .or_else(|| line.strip_prefix("\\!"))
+        {
+            line = format!("{}{rest}", &line[1..2]);
+        } else if let Some(rest) = line.strip_prefix('!') {
+            negated = true;
+            line = rest.to_owned();
+        }
+        let dir_only = line.ends_with('/');
+        let pattern = line.trim_end_matches('/').to_owned();
+        if pattern.is_empty() {
+            continue;
+        }
+        // A slash anywhere but at the end anchors the pattern to the
+        // folder the ignore file is in; without one it matches a name
+        // at any depth below it.
+        let anchored = pattern.contains('/');
+        out.push(IgnoreLine {
+            negated,
+            dir_only,
+            anchored,
+            pattern: pattern.trim_start_matches('/').to_owned(),
+        });
+    }
+    out
+}
+
+impl IgnoreLine {
+    fn hits(&self, rel: &str, is_dir: bool) -> bool {
+        if self.dir_only && !is_dir {
+            return false;
+        }
+        if self.anchored {
+            path_glob(&self.pattern, rel)
+        } else {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            path_glob(&self.pattern, name)
+        }
+    }
+}
+
+/// Whether the ignore files leave `path` out, and the file that decided
+/// it. `files` is `(the folder a file governs, the ignore file)`, the
+/// shallowest first: a deeper file's lines come after a shallower one's,
+/// and the last line that matches decides. A folder left out takes
+/// everything under it with it, whatever a later line says of a file
+/// inside, as Git has it.
+pub fn ignored_by(files: &[(PathBuf, PathBuf)], path: &Path, is_dir: bool) -> Option<PathBuf> {
+    let read: Vec<(&Path, PathBuf, Vec<IgnoreLine>)> = files
+        .iter()
+        .filter_map(|(base, file)| {
+            let text = std::fs::read_to_string(file).ok()?;
+            Some((base.as_path(), file.clone(), ignore_lines(&text)))
+        })
+        .collect();
+    if read.is_empty() {
+        return None;
+    }
+    // Each folder on the way to `path`, then `path` itself: once one is
+    // left out, nothing under it is read again.
+    let mut prefixes: Vec<PathBuf> = path.ancestors().skip(1).map(Path::to_owned).collect();
+    prefixes.reverse();
+    prefixes.push(path.to_owned());
+    for (i, prefix) in prefixes.iter().enumerate() {
+        let prefix_is_dir = i + 1 < prefixes.len() || is_dir;
+        let mut decision: Option<(bool, PathBuf)> = None;
+        for (base, file, lines) in &read {
+            let Ok(rel) = prefix.strip_prefix(base) else {
+                continue;
+            };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let rel = shown(rel);
+            for line in lines {
+                if line.hits(&rel, prefix_is_dir) {
+                    decision = Some((!line.negated, file.clone()));
+                }
+            }
+        }
+        if let Some((true, file)) = decision {
+            return Some(file);
+        }
+    }
+    None
+}
+
+/// A settings value opened down to its leaves: each dotted key and the
+/// value under it. An array and an empty object are leaves.
+pub fn leaves(value: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    fn go(key: String, value: &serde_json::Value, out: &mut Vec<(String, serde_json::Value)>) {
+        match value.as_object() {
+            Some(map) if !map.is_empty() => {
+                for (k, v) in map {
+                    let key = if key.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{key}.{k}")
+                    };
+                    go(key, v, out);
+                }
+            }
+            _ => out.push((key, value.clone())),
+        }
+    }
+    let mut out = vec![];
+    go(String::new(), value, &mut out);
+    out
+}
+
+/// The files a reader read and what it could not read, kept together so
+/// the two cannot part: every read through here lists its file in
+/// `files` when it is there, and a file that does not read is noted
+/// once, however often it is asked for.
+#[derive(Default)]
+pub struct Recorder {
+    pub files: Vec<Source>,
+    pub notes: Vec<String>,
+    read: BTreeMap<String, Option<serde_json::Value>>,
+}
+
+impl Recorder {
+    /// Lists `path` in `files`, once by where it leads. A file that is
+    /// not there is listed only when `force` says it is where a new one
+    /// would go.
+    pub fn record(&mut self, path: &Path, origin: Origin, hooks: bool, force: bool) {
+        if !force && !path.is_file() {
+            return;
+        }
+        let key = shown(&canonical(path));
+        if let Some(found) = self
+            .files
+            .iter_mut()
+            .find(|f| shown(&canonical(Path::new(&f.path))) == key)
+        {
+            found.hooks |= hooks;
+            found.present = path.is_file();
+            return;
+        }
+        self.files.push(source(path, origin, hooks));
+    }
+
+    /// A JSON file as a value, listed and noted as above.
+    pub fn json(&mut self, path: &Path, origin: Origin, hooks: bool) -> Option<serde_json::Value> {
+        self.record(path, origin, hooks, false);
+        let key = format!("json:{}", shown(&canonical(path)));
+        if let Some(value) = self.read.get(&key) {
+            return value.clone();
+        }
+        let value = json_file(path, &mut self.notes);
+        self.read.insert(key, value.clone());
+        value
+    }
+
+    /// A JSON file that may hold comments and trailing commas, as
+    /// Cursor's `mcp.json` may.
+    pub fn jsonc(&mut self, path: &Path, origin: Origin, hooks: bool) -> Option<serde_json::Value> {
+        self.record(path, origin, hooks, false);
+        let key = format!("jsonc:{}", shown(&canonical(path)));
+        if let Some(value) = self.read.get(&key) {
+            return value.clone();
+        }
+        let value = read_text(path, &mut self.notes).and_then(|text| {
+            match serde_json::from_str(&strip_jsonc(&text)) {
+                Ok(value) => Some(value),
+                Err(e) => {
+                    self.notes.push(unread(path, &format!("JSON: {e}")));
+                    None
+                }
+            }
+        });
+        self.read.insert(key, value.clone());
+        value
+    }
+
+    /// A TOML file as JSON, listed and noted as above.
+    pub fn toml(&mut self, path: &Path, origin: Origin, hooks: bool) -> Option<serde_json::Value> {
+        self.record(path, origin, hooks, false);
+        let key = format!("toml:{}", shown(&canonical(path)));
+        if let Some(value) = self.read.get(&key) {
+            return value.clone();
+        }
+        let value = toml_file(path, &mut self.notes);
+        self.read.insert(key, value.clone());
+        value
+    }
+
+    /// A file's text, listed as above.
+    pub fn text(&mut self, path: &Path, origin: Origin, hooks: bool) -> Option<String> {
+        self.record(path, origin, hooks, false);
+        read_text(path, &mut self.notes)
+    }
+}
+
+/// JSON with comments and trailing commas, as plain JSON: what is inside
+/// a string is left as it is.
+fn strip_jsonc(text: &str) -> String {
+    let bytes: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_string {
+            out.push(c);
+            if c == '\\' && i + 1 < bytes.len() {
+                out.push(bytes[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+                i += 1;
+            }
+            '/' if bytes.get(i + 1) == Some(&'/') => {
+                while i < bytes.len() && bytes[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if bytes.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == '*' && bytes[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            ',' => {
+                // A comma before a closing bracket is trailing, with
+                // only whitespace and comments between.
+                let mut j = i + 1;
+                loop {
+                    while j < bytes.len() && bytes[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&'/') && bytes.get(j + 1) == Some(&'/') {
+                        while j < bytes.len() && bytes[j] != '\n' {
+                            j += 1;
+                        }
+                    } else if bytes.get(j) == Some(&'/') && bytes.get(j + 1) == Some(&'*') {
+                        j += 2;
+                        while j + 1 < bytes.len() && !(bytes[j] == '*' && bytes[j + 1] == '/') {
+                            j += 1;
+                        }
+                        j = (j + 2).min(bytes.len());
+                    } else {
+                        break;
+                    }
+                }
+                if !matches!(bytes.get(j), Some('}') | Some(']')) {
+                    out.push(c);
+                }
+                i += 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +951,47 @@ mod tests {
         assert_eq!(f["description"], "Two lines.");
         assert_eq!(f["user-invocable"], "false");
         assert!(!f.contains_key("body"));
+    }
+
+    #[test]
+    fn ignore_lines_anchor_and_take_folders_with_them() {
+        let dir = std::env::temp_dir().join(format!("ahjo-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("gen/in")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(
+            dir.join(".gitignore"),
+            "gen/\n/AGENTS.md\n*.local.md\n!keep.local.md\n",
+        )
+        .unwrap();
+        let files = vec![(dir.clone(), dir.join(".gitignore"))];
+        let left_out = |rel: &str| ignored_by(&files, &dir.join(rel), false).is_some();
+        assert!(
+            left_out("gen/in/AGENTS.md"),
+            "a folder pattern takes its files"
+        );
+        assert!(left_out("AGENTS.md"));
+        assert!(
+            !left_out("sub/AGENTS.md"),
+            "an anchored pattern stays at the root"
+        );
+        assert!(left_out("sub/x.local.md"));
+        assert!(!left_out("sub/keep.local.md"), "a later line takes it back");
+        // A file inside a folder left out stays out, negation or not.
+        std::fs::write(dir.join(".gitignore"), "gen/\n!gen/in/AGENTS.md\n").unwrap();
+        assert!(left_out("gen/in/AGENTS.md"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn jsonc_comments_and_trailing_commas_read_as_json() {
+        let text = r#"{"a": "http://x", /* gone */ "b": [1, 2, // two
+        ],}"#;
+        let value: serde_json::Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
+        assert_eq!(value["a"], "http://x");
+        assert_eq!(value["b"][1], 2);
+        let text = r#"{"a": 1, /* gone */}"#;
+        let value: serde_json::Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
+        assert_eq!(value["a"], 1);
     }
 }
