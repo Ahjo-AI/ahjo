@@ -526,11 +526,12 @@ fn needs_more(ask: &Ask, outer: &Grant) -> Option<String> {
         (_, None) => ask.needs.card.is_some(),
         _ => false,
     };
+    let of_windows = ask.asker.declared_of_windows();
     let what = [
         (declared.wsl_memory > Some(has.hold), "memory"),
         (declared.wsl_ceiling > Some(has.ceiling), "memory at most"),
         (
-            ask.asker.declared_of_windows() > Some(has.windows),
+            of_windows > Some(has.windows) || has.windows == 0 && ask.needs.windows > 0,
             "Windows memory",
         ),
         (card, "of the graphics card"),

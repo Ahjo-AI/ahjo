@@ -30,6 +30,11 @@ const VERSION: u32 = 2;
 /// WSL memory for a job on the graphics card that nobody knows more of.
 const CARD_JOB: u64 = 11 << 30;
 
+/// Windows' memory for a Windows program that nobody knows more of. While
+/// builds with cargo.exe ran, Windows was seen to lose up to 5 GiB, read once
+/// a minute.
+const WINDOWS_PROGRAM: u64 = 8 << 30;
+
 /// By project, then program.
 pub(super) type Kinds = BTreeMap<String, BTreeMap<String, Kind>>;
 
@@ -85,7 +90,7 @@ impl Admission {
             },
         };
         let unknown_of_windows = match asker.is_windows_program() {
-            true => ceiling,
+            true => WINDOWS_PROGRAM.min(ceiling),
             false => 0,
         };
         let needs = Needs {
@@ -98,7 +103,7 @@ impl Admission {
         let from = AppliedFrom {
             wsl_memory: hold_from,
             wsl_ceiling: ceiling_from,
-            windows_memory: of(declared.windows_memory.is_some()),
+            windows_memory: of(asker.declared_of_windows().is_some()),
             gpu: of(card.is_some()),
         };
         (needs, from)

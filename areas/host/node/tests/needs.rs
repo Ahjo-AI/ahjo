@@ -10,7 +10,7 @@ use std::time::Duration;
 use ahjo_admission::{CardNeed, Needs, Settings};
 use ahjo_host::admission::{Admission, Ages, Asker};
 use ahjo_host::meter::hours;
-use ahjo_host_contract::claims::{self, GpuNeed};
+use ahjo_host_contract::claims::{self, FigureFrom, GpuNeed};
 use ahjo_host_contract::record::{Measured, UserRef};
 use serde_json::{Value, json};
 
@@ -199,10 +199,11 @@ fn a_windows_program_needs_of_windows_what_it_declares_or_the_cautious_most() {
             program: Measured::Value(program.into()),
             ..asker(Some("/w/x"), declared)
         };
-        machine.host.needs(&asker).0.windows / GIB
+        let (needs, from) = machine.host.needs(&asker);
+        (needs.windows / GIB, from.windows_memory)
     };
     let memory = claims::Needs {
-        wsl_ceiling: Some(8 * GIB),
+        wsl_ceiling: Some(9 * GIB),
         ..NOTHING
     };
     let hold = claims::Needs {
@@ -214,14 +215,14 @@ fn a_windows_program_needs_of_windows_what_it_declares_or_the_cautious_most() {
         ..memory.clone()
     };
     for program in ["cargo.exe", "CARGO.EXE"] {
-        assert_eq!(gives(program, NOTHING), 16);
-        assert_eq!(gives(program, memory.clone()), 8);
-        assert_eq!(gives(program, hold.clone()), 3);
-        assert_eq!(gives(program, both.clone()), 5);
+        assert_eq!(gives(program, NOTHING), (8, FigureFrom::Default));
+        assert_eq!(gives(program, memory.clone()), (9, FigureFrom::Declared));
+        assert_eq!(gives(program, hold.clone()), (3, FigureFrom::Declared));
+        assert_eq!(gives(program, both.clone()), (5, FigureFrom::Declared));
     }
-    assert_eq!(gives("cargo", NOTHING), 0);
-    assert_eq!(gives("cargo", memory), 0);
-    assert_eq!(gives("cargo", both), 5);
+    assert_eq!(gives("cargo", NOTHING), (0, FigureFrom::Default));
+    assert_eq!(gives("cargo", memory), (0, FigureFrom::Default));
+    assert_eq!(gives("cargo", both), (5, FigureFrom::Declared));
 
     // Past ones held almost nothing in WSL, which tells nothing of Windows.
     for n in 0..5 {
@@ -235,7 +236,7 @@ fn a_windows_program_needs_of_windows_what_it_declares_or_the_cautious_most() {
         );
     }
     machine.host.make_estimates().unwrap();
-    assert_eq!(gives("cargo.exe", NOTHING), 16);
+    assert_eq!(gives("cargo.exe", NOTHING), (8, FigureFrom::Default));
 }
 
 #[test]

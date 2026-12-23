@@ -811,13 +811,16 @@ fn a_windows_program_inside_a_job_needs_that_the_job_has_as_much_of_windows() {
     machine.script("tool.exe", "#!/bin/sh\nexit 7\n");
     let dir = machine.dir.display();
     machine.settings(&format!("windows = \"{dir}/bin/windows\"\n"));
-    let inside = r#"cd /; sh -c "$ENTER" sh "$AHJO" host run --memory 1 -- "$D/bin/tool.exe""#;
-    for (options, code) in [
-        (&["--memory=1"][..], 75),
-        (&["--memory=1", "--windows-memory=1"], 7),
-    ] {
-        let mut job = machine.start(options, inside);
-        assert_eq!(job.ends().code(), Some(code), "{}", machine.said());
+    for memory in ["", "--memory 1"] {
+        let inside =
+            format!(r#"cd /; sh -c "$ENTER" sh "$AHJO" host run {memory} -- "$D/bin/tool.exe""#);
+        for (options, code) in [
+            (&["--memory=1"][..], 75),
+            (&["--memory=1", "--windows-memory=1"], 7),
+        ] {
+            let mut job = machine.start(options, &inside);
+            assert_eq!(job.ends().code(), Some(code), "{}", machine.said());
+        }
     }
     machine.until_said("needs more Windows memory than the job it runs in has");
     let alone = format!("{dir}/bin/tool.exe");
