@@ -29,22 +29,32 @@ project. Nobody did: six waited for up to five days, unread, until the user
 asked whether they had landed (ahjo-ldxz). Choosing a project costs a
 second, and only when the window did not name one.
 
-A report carries the picture the user froze and names the sessions Swarm's
-window showed, in a private workspace or not (ahjo-qcuw). It checks nothing
-for privacy, leaves nothing out and waits for no node's answer. Perttu
-decided this on 2026-12-23: "I do not understand why we need this. When I file
-something I choose what I submit and I do not need any process to remove any
-data for me. I am in control of what I file and to whom." He sees the frozen
-picture before he files, and can file the report without it. Until then a
-report left out its picture and the session's name when a private workspace's
-session was, or might be, on screen (ahjo-dgkg). When a picture could not be
-taken or kept, the report says why.
+The user chooses what goes, and the report box says it in a line (ahjo-qcuw).
+An area he marks goes alone, cut to its edges: nothing else of the screen
+leaves the app, and no session is named, since one may stand outside the area.
+A spot marked beside an area sends its place in words. With only spots, or no
+mark, the whole picture goes. "File without screenshot" sends his words alone.
+When an area's picture cannot be kept, the report says so and the whole screen
+does not go in its place. The title of the window under a pin goes with the
+pin. Perttu, on 2026-12-23: "In the raven filing system I choose the area of
+the screen I send or whether I send the full screen or only a note. Yes? So
+even if there is something private on the screen its not filed unless I
+specifically select for it."
+
+Nothing else decides for him: a report checks nothing for privacy, leaves
+nothing he chose out and waits for no node's answer. The same day he said: "I
+do not understand why we need this. When I file something I choose what I
+submit and I do not need any process to remove any data for me. I am in
+control of what I file and to whom." Until then a report left out its picture
+and the session's name when a private workspace's session was, or might be, on
+screen (ahjo-dgkg). When a picture could not be taken or kept, the report says
+why.
 
 The Sessions page publishes which sessions' words it draws and where
 (`areas/terminals/app/src/ui/drawn.rs`), and the Relays page those of its open
-step's live seats. As the report opens, it names the ones on the page, panel
-and layers Swarm's window has open. They are facts about that window, as its
-page and panel are: another program may stand in front of it.
+step's live seats. When the whole picture goes, the report names the ones on
+the page, panel and layers Swarm's window had open. They are facts about that
+window, as its page and panel are: another program may stand in front of it.
 
 No report reads or carries a conversation's text (AH137). It used to carry
 the focused session's last lines, which had often nothing to do with what

@@ -2,8 +2,8 @@
 //! has a folder of its own under the node's `reports` folder, named by the
 //! time and a random id so they sort by time. It holds `report.json` (the
 //! words, the pins, what the app knew), `screen.png` when a picture came
-//! and `pin-1.png` onwards, a close picture of each pin; none is written
-//! again. A report that has become an issue gains
+//! and `pin-1.png` onwards, the pictures of what pins mark, numbered as
+//! they came: a pin's line says which is its own. None is written again. A report that has become an issue gains
 //! `filed.json`, naming the project and the issue; one without it is
 //! unsorted.
 
@@ -201,7 +201,7 @@ pub fn issue(report: &Report) -> (String, String) {
             .crops
             .iter()
             .enumerate()
-            .map(|(i, path)| format!("Pin {} close up: {path}", i + 1)),
+            .map(|(i, path)| format!("Picture {}: {path}", i + 1)),
     );
     parts.push(kept.join("\n"));
     if !report.evidence.is_empty() {
@@ -239,7 +239,7 @@ fn short_title(line: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// The file of pin `index`'s close picture, counted from 0.
+/// The file of the close picture that came at `index`, counted from 0.
 fn crop_name(index: usize) -> String {
     format!("pin-{}.png", index + 1)
 }
@@ -344,7 +344,7 @@ mod tests {
             &kept.folder,
             "screen.png",
             "Pin 1: the spot",
-            "Pin 1 close up: ",
+            "Picture 1: ",
             "pin-1.png",
         ] {
             assert!(description.contains(named), "{named:?} in:\n{description}");

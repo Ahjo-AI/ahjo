@@ -3,8 +3,9 @@
 //! the window taken before the report drew, the builds, the page, panel
 //! and open surfaces, and the sessions whose words the window drew, so
 //! whoever takes the issue up needs to ask nothing. No conversation's text
-//! is ever read for it. The user decides what goes: nothing is left out for
-//! him (ADR 0008).
+//! is ever read for it. The user decides what goes: only the areas he
+//! marks when he marks any, else the whole picture, or his words alone
+//! ([`sends`]); the box says which (ADR 0008).
 //! The user chooses the type of issue it becomes, a task unless changed.
 //! The node keeps the report whole in a folder of its own
 //! (`report_create`) and files it in a project at once, so its lead reads
@@ -46,7 +47,7 @@ const KINDS: [IssueKind; 4] = [
 ];
 /// How long the picture may take to be written on the node.
 const DROP_WITHIN: Duration = Duration::from_secs(60);
-/// The least a pin's close picture shows, in the screenshot's pixels.
+/// The least a spot's close picture shows, in the screenshot's pixels.
 const CLOSE: (u32, u32) = (640, 480);
 
 /// What a report attaches, gathered silently as it opened.
@@ -55,6 +56,8 @@ struct Evidence {
     state: WindowState,
     /// The window before the report drew, or why there is none.
     picture: Result<Arc<Picture>, String>,
+    /// What the whole picture is of, as the box says it.
+    picture_of: &'static str,
     /// The sessions whose words the window drew.
     sessions: Vec<Drawn>,
 }
@@ -183,6 +186,7 @@ impl Report {
     fn open(
         &mut self,
         picture: Result<Picture, String>,
+        picture_of: &'static str,
         state: WindowState,
         cx: &mut Context<Self>,
     ) {
@@ -212,6 +216,7 @@ impl Report {
         self.evidence = Some(Evidence {
             state,
             picture: picture.map(Arc::new),
+            picture_of,
             sessions,
         });
         self.error = None;
@@ -462,12 +467,11 @@ impl Report {
         let node = project.node.clone();
         let text = self.words(cx);
         let evidence = self.evidence.clone();
-        let pins = self.pins(cx);
+        let mut pins = self.pins(cx);
         let kind = self.kind;
-        let marked: Vec<(u32, u32, u32, u32)> = self.layer.as_ref().map_or(Vec::new(), |l| {
+        let (marks, scale) = (self.layer.as_ref()).map_or((Vec::new(), 1.), |l| {
             let layer = l.read(cx);
-            let scale = layer.scale();
-            layer.marks().iter().map(|m| m.in_picture(scale)).collect()
+            (layer.marks().to_vec(), layer.scale())
         });
         self.filing = true;
         self.error = None;
@@ -479,24 +483,32 @@ impl Report {
         cx.spawn(async move |this, cx| {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
             if let Some(evidence) = evidence {
+                let areas_only = matches!(sends(&marks), Sends::Areas(_));
                 let kept = match &evidence.picture {
-                    Ok(picture) => keep_picture(&this, &node, picture, cx).await,
                     Err(why) => Err(format!("not taken: {why}")),
+                    Ok(_) if areas_only => Err("not sent, only what was marked on it".into()),
+                    Ok(whole) => keep_picture(&this, &node, whole, cx).await,
                 };
-                attached = evidence_text(&evidence, kept.as_ref().err());
+                attached = evidence_text(&evidence, kept.as_ref().err(), areas_only);
                 picture = kept.ok();
-                // A close picture of each pin: a model reads it better
-                // than a spot on a whole screen. One that is not kept is
-                // left out, and those after it, so they stay in order.
-                if let (Some(_), Ok(whole)) = (&picture, &evidence.picture) {
-                    for mark in marked {
-                        let close = Arc::new(close_up(whole, mark));
-                        match keep_picture(&this, &node, &close, cx).await {
-                            Ok(path) => crops.push(path),
-                            Err(why) => {
-                                log::warn!("a pin's close picture was {why}");
-                                break;
+                // Each pin's line says which picture is its own: not every
+                // pin has one, and the node only counts them.
+                if let Ok(whole) = &evidence.picture
+                    && (picture.is_some() || areas_only)
+                {
+                    let close = close_pictures(whole, &marks, scale);
+                    for (line, close) in pins.iter_mut().zip(close) {
+                        let Some(close) = close else {
+                            line.push_str(", no picture");
+                            continue;
+                        };
+                        match keep_picture(&this, &node, &Arc::new(close), cx).await {
+                            Ok(path) => {
+                                crops.push(path);
+                                let n = crops.len();
+                                line.push_str(&format!(", picture {n} (pin-{n}.png)"));
                             }
+                            Err(why) => line.push_str(&format!(", its picture {why}")),
                         }
                     }
                 }
@@ -672,27 +684,66 @@ fn named(projects: &[Project], name: &str, node: Option<&NodeId>) -> Option<Proj
     }
 }
 
-/// The part of `whole` around a pin at `(x, y)` of size `(w, h)` in its
-/// pixels (a spot has none): the pin in the middle with room around it,
-/// at least [`CLOSE`] wide and high, kept inside the picture.
-fn close_up(whole: &Picture, (x, y, w, h): (u32, u32, u32, u32)) -> Picture {
-    let span = |at: u32, size: u32, least: u32, most: u32| {
-        let long = (size + least / 4).max(least).min(most);
-        let from = (at + size / 2).saturating_sub(long / 2).min(most - long);
-        (from, long)
+/// Which of the picture goes with a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sends {
+    /// Only this many marked areas, each cut to its edges.
+    Areas(usize),
+    /// All of it, with a close picture of each spot.
+    Whole,
+}
+
+/// What `marks` choose: the areas alone once there is one, so nothing
+/// outside them leaves the app; else the whole picture.
+fn sends(marks: &[Mark]) -> Sends {
+    match marks.iter().filter(|m| matches!(m, Mark::Area(_))).count() {
+        0 => Sends::Whole,
+        areas => Sends::Areas(areas),
+    }
+}
+
+/// The picture that goes for each of `marks`, if one does: an area's own,
+/// and a spot's surroundings when the whole picture goes too.
+fn close_pictures(whole: &Picture, marks: &[Mark], scale: f32) -> Vec<Option<Picture>> {
+    let sends = sends(marks);
+    (marks.iter())
+        .map(|mark| match (mark, mark.in_picture(scale), sends) {
+            (Mark::Area(_), area, _) => part(whole, area),
+            (Mark::Spot(_), (x, y, _, _), Sends::Whole) => close_up(whole, x, y),
+            (Mark::Spot(_), _, Sends::Areas(_)) => None,
+        })
+        .collect()
+}
+
+/// The part of `whole` around the spot at `(x, y)` in its pixels, the spot
+/// in the middle: [`CLOSE`] wide and high, kept inside the picture.
+fn close_up(whole: &Picture, x: u32, y: u32) -> Option<Picture> {
+    let span = |at: u32, long: u32, most: u32| {
+        let long = long.min(most);
+        (at.saturating_sub(long / 2).min(most - long), long)
     };
-    let (left, width) = span(x, w, CLOSE.0, whole.width);
-    let (top, height) = span(y, h, CLOSE.1, whole.height);
-    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-    for row in top..top + height {
-        let from = ((row * whole.width + left) * 4) as usize;
-        rgba.extend_from_slice(&whole.rgba[from..from + (width * 4) as usize]);
+    let (left, width) = span(x, CLOSE.0, whole.width);
+    let (top, height) = span(y, CLOSE.1, whole.height);
+    part(whole, (left, top, width, height))
+}
+
+/// `whole` cut to `(x, y, width, height)`, what of it is inside the
+/// picture; `None` when nothing is.
+fn part(whole: &Picture, (x, y, width, height): (u32, u32, u32, u32)) -> Option<Picture> {
+    let (right, bottom) = ((x + width).min(whole.width), (y + height).min(whole.height));
+    if x >= right || y >= bottom {
+        return None;
     }
-    Picture {
+    let mut rgba = Vec::with_capacity(((right - x) * (bottom - y) * 4) as usize);
+    for row in y..bottom {
+        let at = |column: u32| ((row * whole.width + column) * 4) as usize;
+        rgba.extend_from_slice(&whole.rgba[at(x)..at(right)]);
+    }
+    Some(Picture {
         rgba,
-        width,
-        height,
-    }
+        width: right - x,
+        height: bottom - y,
+    })
 }
 
 /// Writes the picture as a PNG on `node`, where an agent on that machine
@@ -727,8 +778,9 @@ async fn keep_picture(
 
 /// What the filed issue says of what went with it: where the picture is
 /// kept (`picture`, its path on the project's node or why there is none)
-/// and what the window showed.
-fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
+/// and what the window showed. With `areas_only` it names no session: one
+/// may stand outside what the user marked.
+fn evidence_text(evidence: &Evidence, no_picture: Option<&String>, areas_only: bool) -> String {
     let state = &evidence.state;
     let or = |text: &str, none: &str| {
         if text.is_empty() {
@@ -774,6 +826,9 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
     } else {
         format!("Popups and layers: {}", state.surfaces.join(", "))
     });
+    if areas_only {
+        return lines.join("\n");
+    }
     // Which session had the keyboard says nothing of what the report is
     // about; which ones he saw may.
     let sessions: Vec<String> = (evidence.sessions.iter())
@@ -870,16 +925,9 @@ impl Render for Report {
                                     }
                                 })),
                         )
-                        .child(kit::note(
-                            &t,
-                            if self.evidence.is_none() {
-                                "Text only · Enter files"
-                            } else {
-                                "Enter files"
-                            },
-                            None,
-                        )),
+                        .child(kit::note(&t, "Enter files", None)),
                 )
+                .child(self.what_goes(&t, cx))
                 .children(projects)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(kit::note(&t, error, Some(t.error)))
@@ -889,6 +937,22 @@ impl Render for Report {
 }
 
 impl Report {
+    /// The line saying which picture goes, as the marks stand.
+    fn what_goes(&self, t: &Theme, cx: &App) -> Div {
+        let picture = self.evidence.as_ref().filter(|e| e.picture.is_ok());
+        let marks = self.layer.as_ref().map(|l| l.read(cx).marks());
+        let (selector, line) = match (picture, sends(marks.unwrap_or_default())) {
+            (None, _) => ("report-sends-none", "Sends no picture".to_string()),
+            (_, Sends::Areas(1)) => ("report-sends-areas", "Sends only the marked area".into()),
+            (_, Sends::Areas(n)) => (
+                "report-sends-areas",
+                format!("Sends only the {n} marked areas"),
+            ),
+            (Some(e), Sends::Whole) => ("report-sends-whole", format!("Sends {}", e.picture_of)),
+        };
+        kit::note(t, line, None).debug_selector(move || selector.into())
+    }
+
     /// The types of issue as a choice, the one it becomes filled. The
     /// keyboard goes back to the text, or the search while that shows.
     fn kinds(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
@@ -989,9 +1053,10 @@ impl Issue {
             .clone();
         // Before the report draws: the monitor as he saw it where the app
         // can read the screen, else its own window.
-        let (picture, bounds, display, windows) = match self.host.capture_screen(cx) {
+        let (picture, picture_of, bounds, display, windows) = match self.host.capture_screen(cx) {
             Ok(screen) => (
                 Ok(screen.picture),
+                "the whole screen",
                 screen.bounds,
                 screen.display,
                 screen.windows,
@@ -1002,6 +1067,7 @@ impl Issue {
                 }
                 (
                     self.host.capture(window, cx).map_err(|e| e.message),
+                    "all of Swarm's window",
                     window.bounds(),
                     window.display(cx).map(|d| d.id()),
                     Vec::new(),
@@ -1011,7 +1077,7 @@ impl Issue {
         let state = self.host.window_state(window, cx);
         report.update(cx, |report, cx| {
             report.about = about;
-            report.open(picture, state, cx)
+            report.open(picture, picture_of, state, cx)
         });
         let focus = report.read(cx).field.read(cx).focus_handle(cx);
         // On the frozen window, where the user points at what it is about
@@ -1103,6 +1169,68 @@ mod tests {
         // Part of a word names nothing, and two projects named leave it open.
         assert_eq!(named("Korpimaa.txt - Notepad"), None);
         assert_eq!(named("korpi and ahjo side by side"), None);
+    }
+
+    /// A picture whose every pixel holds its own column and row.
+    fn numbered(width: u32, height: u32) -> Picture {
+        let rgba = (0..height)
+            .flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 0, 255]))
+            .collect();
+        Picture {
+            rgba,
+            width,
+            height,
+        }
+    }
+
+    fn area(x: f32, y: f32, w: f32, h: f32) -> Mark {
+        Mark::Area(gpui::Bounds::new(
+            gpui::point(px(x), px(y)),
+            gpui::size(px(w), px(h)),
+        ))
+    }
+
+    /// The first and last pixel of a picture [`part`] cut from [`numbered`].
+    fn corners(p: &Picture) -> [(u8, u8); 2] {
+        assert_eq!(p.rgba.len() as u32, p.width * p.height * 4);
+        let last = p.rgba.len() - 4;
+        [(p.rgba[0], p.rgba[1]), (p.rgba[last], p.rgba[last + 1])]
+    }
+
+    #[test]
+    fn a_marked_area_goes_alone_and_nothing_else_of_the_screen() {
+        let whole = numbered(200, 100);
+        let spot = Mark::Spot(gpui::point(px(5.), px(5.)));
+        let marked = area(10., 20., 30., 40.);
+        assert_eq!(sends(&[marked]), Sends::Areas(1));
+        assert_eq!(sends(&[spot, marked, marked]), Sends::Areas(2));
+        assert_eq!(sends(&[spot]), Sends::Whole);
+        assert_eq!(sends(&[]), Sends::Whole);
+
+        let close = close_pictures(&whole, &[spot, marked], 1.);
+        assert!(close[0].is_none(), "a spot beside an area sends none");
+        let cut = close[1].as_ref().unwrap();
+        assert_eq!((cut.width, cut.height), (30, 40));
+        assert_eq!(corners(cut), [(10, 20), (39, 59)]);
+        assert!(close_pictures(&whole, &[spot], 1.)[0].is_some());
+        assert!(close_pictures(&whole, &[], 1.).is_empty());
+    }
+
+    #[test]
+    fn an_area_is_cut_at_its_edges_at_any_scale_and_inside_the_picture() {
+        let whole = numbered(200, 100);
+        let cut = |mark, scale| close_pictures(&whole, &[mark], scale).remove(0);
+        // Edges at 15.75, 30.75 and 33, 63.75: the nearest pixels' edges.
+        let scaled = cut(area(10.5, 22., 10., 20.5), 1.5).unwrap();
+        assert_eq!(corners(&scaled), [(16, 33), (30, 63)]);
+        // To the picture's last pixel, and dragged past each edge.
+        let whole_of_it = cut(area(0., 0., 100., 50.), 2.).unwrap();
+        assert_eq!(corners(&whole_of_it), [(0, 0), (199, 99)]);
+        let past_the_end = cut(area(190., 90., 30., 30.), 1.).unwrap();
+        assert_eq!(corners(&past_the_end), [(190, 90), (199, 99)]);
+        let past_the_start = cut(area(-20., -5., 30., 30.), 1.).unwrap();
+        assert_eq!(corners(&past_the_start), [(0, 0), (9, 24)]);
+        assert!(cut(area(200., 0., 30., 30.), 1.).is_none());
     }
 
     #[test]

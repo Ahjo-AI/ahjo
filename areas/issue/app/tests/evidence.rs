@@ -5,7 +5,7 @@
 //! shown, never what a session says, and points to the window's picture on the node,
 //! and the frozen window goes away. Removed, nothing goes with it. A session
 //! in a private workspace is named and pictured as any other: the user
-//! decides what he files (ADR 0008). Linux and macOS
+//! decides what he files, and an area he marks goes alone (ADR 0008). Linux and macOS
 //! only; skips without tmux unless AHJO_REQUIRE_TMUX is set.
 #![cfg(unix)]
 use ahjo_app_kit::ask::Ask;
@@ -186,6 +186,52 @@ fn layer(cx: &mut gpui::VisualTestContext) -> gpui::VisualTestContext {
         cx.debug_bounds("pin-layer").is_some()
     });
     layer
+}
+
+/// Drags an area on the frozen window, clear of a box beside [`pin`]'s spot.
+fn mark_area(layer: &mut gpui::VisualTestContext) {
+    let at = |x, y| gpui::point(gpui::px(x), gpui::px(y));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    layer.simulate_mouse_down(at(600., 450.), left, none);
+    layer.simulate_mouse_move(at(700., 500.), left, none);
+    layer.simulate_mouse_up(at(750., 550.), left, none);
+    until(layer, "the report box beside the area", |cx| {
+        cx.debug_bounds("report-goes").is_some()
+    });
+}
+
+/// A PNG's width and height, from its header.
+fn png_size(path: &std::path::Path) -> (u32, u32) {
+    let bytes = std::fs::read(path).unwrap();
+    let at = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+    (at(16), at(20))
+}
+
+/// What the node kept of the `n`th issue's report, and its pictures' names.
+#[derive(Debug)]
+struct KeptReport {
+    pins: Vec<String>,
+    evidence: String,
+    files: Vec<String>,
+}
+fn kept_report(store: &std::path::Path, n: usize) -> KeptReport {
+    let text = filed(store, n);
+    let folder = (text.lines())
+        .find_map(|l| l.strip_prefix("Report: "))
+        .map(PathBuf::from)
+        .expect("the issue names the report's folder");
+    let facts = std::fs::read_to_string(folder.join("report.json")).unwrap();
+    let facts: serde_json::Value = serde_json::from_str(&facts).unwrap();
+    let mut files: Vec<String> = (std::fs::read_dir(&folder).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".png"))
+        .collect();
+    files.sort();
+    KeptReport {
+        pins: serde_json::from_value(facts["pins"].clone()).unwrap(),
+        evidence: facts["evidence"].as_str().unwrap().into(),
+        files,
+    }
 }
 
 /// Points at a spot on the frozen window, which opens the report box.
@@ -572,6 +618,118 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     gone(cx);
     assert_eq!(filed_title(&running.store, 9), "Left while filing");
     assert_eq!(filed_title(&running.store, 10), "The newer one stays");
+
+    // What reaches the node of the picture: the size of each PNG dropped.
+    let drops = running.store.parent().unwrap().join("drops");
+    let dropped = || -> Vec<(PathBuf, (u32, u32))> {
+        let files = std::fs::read_dir(&drops).unwrap();
+        (files.map(|f| f.unwrap().path()))
+            .map(|path| (path.clone(), png_size(&path)))
+            .collect()
+    };
+    let sent_since = |before: &[(PathBuf, (u32, u32))]| -> Vec<(u32, u32)> {
+        let new = dropped().into_iter().filter(|d| !before.contains(d));
+        let mut sizes: Vec<_> = new.map(|(_, size)| size).collect();
+        sizes.sort();
+        sizes
+    };
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |hub, _| hub.capture_screen = dense)
+    });
+
+    // An area marked: it goes alone, cut to its edges in the screen's own
+    // pixels, and no session outside it is named.
+    let before = dropped();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    mark_area(&mut frozen);
+    assert!(frozen.debug_bounds("report-sends-areas").is_some());
+    to_project(&mut frozen);
+    file_report(cx, &mut frozen, &shell, "Only this part");
+    gone(cx);
+    assert_eq!(sent_since(&before), [(300, 200)], "only the area is sent");
+    let report = kept_report(&running.store, 11);
+    assert_eq!(report.files, ["pin-1.png"]);
+    assert_eq!(
+        report.pins,
+        [
+            "Pin 1: the area 300×200 at 1200,900, on Korpi - Google Chrome (chrome.exe), picture 1 (pin-1.png)"
+        ]
+    );
+    assert!(!report.evidence.contains("Sessions"), "{}", report.evidence);
+
+    // A spot beside it sends its line, and each line says whose the
+    // picture is.
+    let before = dropped();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    assert!(frozen.debug_bounds("report-sends-whole").is_some());
+    mark_area(&mut frozen);
+    until(&mut frozen, "the box says only the area goes", |cx| {
+        cx.debug_bounds("report-sends-areas").is_some()
+    });
+    to_project(&mut frozen);
+    file_report(cx, &mut frozen, &shell, "This part, and there");
+    gone(cx);
+    assert_eq!(sent_since(&before), [(300, 200)], "only the area is sent");
+    let report = kept_report(&running.store, 12);
+    assert_eq!(report.files, ["pin-1.png"]);
+    assert!(report.pins[0].starts_with("Pin 1: the spot at 240,400"));
+    assert!(report.pins[0].ends_with(", no picture"), "{report:?}");
+    assert!(report.pins[1].starts_with("Pin 2: the area"), "{report:?}");
+    assert!(report.pins[1].ends_with(", picture 1 (pin-1.png)"));
+    let text = filed(&running.store, 12);
+    assert!(text.contains("\nPicture 1: "), "{text}");
+    assert!(!text.contains("Pin 1 close up"), "{text}");
+
+    // Only a spot: the whole screen, and the spot's surroundings.
+    let before = dropped();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    to_project(&mut frozen);
+    file_report(cx, &mut frozen, &shell, "There");
+    gone(cx);
+    assert_eq!(sent_since(&before), [(640, 480), (1600, 1200)]);
+    let report = kept_report(&running.store, 13);
+    assert_eq!(report.files, ["pin-1.png", "screen.png"]);
+    assert!(report.evidence.contains("Sessions in the window: "));
+
+    // Without the screenshot, nothing is sent.
+    let before = dropped();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut plain = layer(cx);
+    let button = plain.debug_bounds("without-screenshot").unwrap().center();
+    plain.simulate_click(button, gpui::Modifiers::none());
+    until(&mut plain, "the box says no picture goes", |cx| {
+        cx.debug_bounds("report-sends-none").is_some()
+    });
+    to_project(&mut plain);
+    file_report(cx, &mut plain, &shell, "Words alone");
+    gone(cx);
+    assert!(sent_since(&before).is_empty());
+    let report = kept_report(&running.store, 14);
+    assert!(report.files.is_empty() && report.pins.is_empty());
+    assert_eq!(report.evidence, "");
+
+    // The node cannot keep the area's picture: the report says so, and the
+    // whole screen does not go in its place.
+    let away = drops.with_extension("away");
+    std::fs::rename(&drops, &away).unwrap();
+    std::fs::write(&drops, "").unwrap();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    mark_area(&mut frozen);
+    to_project(&mut frozen);
+    file_report(cx, &mut frozen, &shell, "A part that is lost");
+    gone(cx);
+    let report = kept_report(&running.store, 15);
+    assert!(report.files.is_empty(), "{report:?}");
+    assert!(
+        report.pins[0].contains(", its picture not kept"),
+        "{report:?}"
+    );
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
@@ -645,6 +803,18 @@ fn screen(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
             program: "chrome.exe".into(),
             project: None,
         }],
+    })
+}
+
+/// The same on a dense monitor: two of its pixels for each of the app's.
+fn dense(cx: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
+    Ok(ahjo_app_kit::capture::Screen {
+        picture: Picture {
+            rgba: vec![40; 1600 * 1200 * 4],
+            width: 1600,
+            height: 1200,
+        },
+        ..screen(cx)?
     })
 }
 

@@ -214,7 +214,8 @@ impl Mark {
     }
 
     /// The mark in the picture's own pixels, for a picture `scale` times
-    /// the layer's size: `(x, y, width, height)`, a spot's size zero.
+    /// the layer's size: `(x, y, width, height)`, a spot's size zero. An
+    /// area is what lies between its edges, each at the nearest pixel's.
     pub fn in_picture(&self, scale: f32) -> (u32, u32, u32, u32) {
         let at = |v: Pixels| (f32::from(v) * scale).max(0.).round() as u32;
         match self {
@@ -222,8 +223,8 @@ impl Mark {
             Mark::Area(b) => (
                 at(b.origin.x),
                 at(b.origin.y),
-                at(b.size.width),
-                at(b.size.height),
+                at(b.right()) - at(b.left()),
+                at(b.bottom()) - at(b.top()),
             ),
         }
     }
@@ -954,6 +955,10 @@ mod tests {
         assert_eq!(spot.in_picture(1.5), (150, 75, 0, 0));
         let area = Mark::Area(Bounds::new(point(px(10.), px(20.)), sz(px(30.), px(40.))));
         assert_eq!(area.in_picture(2.), (20, 40, 60, 80));
+        // Its far edges are the nearest pixels' too, and none is off the
+        // picture's start.
+        let area = Mark::Area(Bounds::new(point(px(-3.), px(0.3)), sz(px(10.), px(1.))));
+        assert_eq!(area.in_picture(1.5), (0, 0, 11, 2));
     }
 
     /// The number is in his beak from the moment he has it, he only ever
