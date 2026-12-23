@@ -292,16 +292,7 @@ pub(crate) fn prepare_turn(
         ),
     )?;
     if !path.exists() {
-        git(
-            workspace,
-            &[
-                "worktree".as_ref(),
-                "add".as_ref(),
-                "--detach".as_ref(),
-                path.as_os_str(),
-                base.as_ref(),
-            ],
-        )?;
+        crate::workspaces::add_worktree(workspace, &path, &["--detach"], base.as_ref())?;
     }
     Ok(path)
 }
@@ -611,15 +602,11 @@ pub(crate) fn commit_turn(
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| io::Error::other("turn base is missing"))?;
                 let head = commits.last().map(String::as_str).unwrap_or(base);
-                git(
+                crate::workspaces::add_worktree(
                     workspace,
-                    &[
-                        "worktree".as_ref(),
-                        "add".as_ref(),
-                        "--detach".as_ref(),
-                        snapshot.as_os_str(),
-                        head.as_ref(),
-                    ],
+                    &snapshot,
+                    &["--detach"],
+                    head.as_ref(),
                 )?;
             }
             if turn("workspace_selection").is_none() {

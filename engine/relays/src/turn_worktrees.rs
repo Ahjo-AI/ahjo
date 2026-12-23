@@ -173,15 +173,11 @@ impl TurnWorktrees {
                 git(&path, ["reset", "--keep", &turn.commit])?;
             } else {
                 fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
-                git(
+                crate::workspaces::add_worktree(
                     checkout,
-                    [
-                        OsStr::new("worktree"),
-                        OsStr::new("add"),
-                        OsStr::new("--detach"),
-                        path.as_os_str(),
-                        OsStr::new(&turn.commit),
-                    ],
+                    &path,
+                    &["--detach"],
+                    OsStr::new(&turn.commit),
                 )?;
             }
             crate::write::atomic(&base, turn.commit.as_bytes())?;
