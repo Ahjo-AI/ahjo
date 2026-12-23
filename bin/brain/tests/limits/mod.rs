@@ -26,6 +26,7 @@ struct Limits {
     word_search: Duration,
     commit: Duration,
     start: Duration,
+    map: Duration,
     /// All words indexed, from nothing.
     indexed: Duration,
     /// Somebody's edit of a file is found.
@@ -41,6 +42,7 @@ const EVERY_RUN: Limits = Limits {
     // It waits for the disk, which a busy machine shares: 3.5 s was seen.
     commit: Duration::from_secs(10),
     start: Duration::from_millis(5000),
+    map: Duration::from_secs(2),
     indexed: Duration::from_secs(180),
     edit_found: Duration::from_secs(5),
     // Some 210 were seen.
@@ -53,6 +55,7 @@ const PROMISED: Limits = Limits {
     word_search: Duration::from_millis(100),
     commit: Duration::from_millis(1000),
     start: Duration::from_millis(2000),
+    map: Duration::from_secs(1),
     indexed: Duration::from_secs(300),
     edit_found: Duration::from_secs(2),
     memory: 1000,
@@ -98,6 +101,15 @@ fn memory(serving: &Serving) -> u64 {
     let line = status.lines().find(|line| line.starts_with("VmHWM:"));
     let kilobytes = line.unwrap().split_whitespace().nth(1).unwrap();
     kilobytes.parse::<u64>().unwrap() / 1000
+}
+
+/// What the server has read that was not in the system's memory, in MB.
+fn from_disk(serving: &Serving) -> u64 {
+    let told = std::fs::read_to_string(format!("/proc/{}/io", serving.0.id())).unwrap();
+    let read = told
+        .lines()
+        .find_map(|line| line.strip_prefix("read_bytes: "));
+    read.unwrap().parse::<u64>().unwrap() / 1_000_000
 }
 
 /// Asks it to end, as a service manager does, so that it keeps what it has
@@ -153,14 +165,24 @@ fn a_large_brain_answers_within_its_limits() {
     stop(serving);
 
     let (took, serving) = timed(|| {
-        let serving = home.serve_at_once();
-        assert!(!is_partial(&home), "a whole index was made again");
+        // A search, as the map of a large brain takes long to send.
+        let serving = home.serve_until(home.command(&["serve"]), &["search", &word(100)]);
+        assert!(found(&home, &word(100)), "a page that it holds");
         serving
     });
     measured.is(
-        "start on that index, to the first answer",
+        "start with most of that index in the system's memory, to a page found",
         took,
         limits.start,
+    );
+    assert!(!is_partial(&home), "a whole index was made again");
+    let (took, _) = timed(|| home.brain(&["map"]));
+    measured.is("the map of all pages", took, limits.map);
+
+    println!(
+        "read from the disk by then: {} MB; load {}",
+        from_disk(&serving),
+        std::fs::read_to_string("/proc/loadavg").unwrap().trim()
     );
 
     let mut dice = Dice::new();
@@ -222,6 +244,7 @@ fn a_large_brain_answers_within_its_limits() {
     measured.are("commit of one page", commits, limits.commit);
     measured.are("an edit found", edits, limits.edit_found);
 
+    println!("read from the disk in all: {} MB", from_disk(&serving));
     let memory = memory(&serving);
     println!("memory at most: {memory} MB, limit {} MB", limits.memory);
     if memory > limits.memory {

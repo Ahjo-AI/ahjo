@@ -131,13 +131,18 @@ impl Home {
         self.serve_by(self.command(&["serve"]))
     }
 
-    fn serve_by(&self, mut command: Command) -> Serving {
+    fn serve_by(&self, command: Command) -> Serving {
+        self.serve_until(command, &["map"])
+    }
+
+    /// Returns once `asked` is answered.
+    fn serve_until(&self, mut command: Command, asked: &[&str]) -> Serving {
         let said = self.dir.path().join("server-said");
         let log = std::fs::File::create(&said).unwrap();
         let child = command.stderr(log).spawn().unwrap();
         let mut serving = Serving(child);
         let started = Instant::now();
-        while self.run(&["map"]).2 != 0 {
+        while self.run(asked).2 != 0 {
             let ended = serving.0.try_wait().unwrap();
             assert!(
                 ended.is_none() && started.elapsed() < PATIENCE,
