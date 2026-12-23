@@ -1,5 +1,8 @@
 //! File viewer state and decoding rules.
-use crate::store::merge::{self, Merge};
+use ahjo_app_kit::widgets::merge::{self, Merge};
+
+/// Where a file under an edit changes, in the merge's words.
+pub const ON_DISK: &str = " on disk";
 use crate::store::{format, kinds, zoom};
 use ahjo_app_kit::widgets::markdown::{self, Block};
 use ahjo_app_kit::widgets::syntax;
@@ -443,7 +446,7 @@ impl Seeing {
             }
         }
         Seeing {
-            says: merge.says(),
+            says: merge.says(ON_DISK),
             merge,
             version,
             rows,

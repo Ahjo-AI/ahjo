@@ -12,6 +12,7 @@ pub mod fit;
 pub mod inline_edit;
 pub mod kit;
 pub mod markdown;
+pub mod merge;
 pub mod pane;
 pub mod path_picker;
 pub mod pick;

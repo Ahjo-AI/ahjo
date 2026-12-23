@@ -6,7 +6,6 @@ pub mod format;
 pub mod kinds;
 pub mod listing;
 pub mod marks;
-pub mod merge;
 pub mod paths;
 pub mod symbols;
 pub mod tree;

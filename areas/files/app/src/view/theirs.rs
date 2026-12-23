@@ -1,14 +1,29 @@
 //! A file changed on disk under an unsaved edit, drawn as the changes view
 //! draws: their lines in the file, and the two sides to pick from where
 //! both changed the same lines.
-use super::diffs::{WASH, line, line_box, number, number_width, text_cell};
 use super::*;
-use crate::open::Seeing;
-use crate::store::merge::{Row, Side, Sign};
-use ahjo_app_kit::theme::{FAMILY, alpha};
+use crate::open::{ON_DISK, Seeing};
+use ahjo_app_kit::theme::FAMILY;
+use ahjo_app_kit::widgets::merge::{
+    self, Choice, OnChoice,
+    rows::{number_width, text_cell},
+};
 use std::rc::Rc;
 
 impl FilesPage {
+    /// What a press in the view or on the line over it does.
+    pub(super) fn on_theirs(&self, cx: &mut Context<Self>) -> OnChoice {
+        let me = cx.entity().downgrade();
+        Rc::new(move |choice, w, cx| {
+            let _ = me.update(cx, |p, cx| match choice {
+                Choice::Pick(piece, side) => p.pick_side(piece, side, cx),
+                Choice::SaveBoth => p.save_both(w, cx),
+                Choice::Overwrite => p.settle_conflict(crate::open::Write::Overwrite, w, cx),
+                Choice::KeepEditing => p.cancel_conflict(w, cx),
+            });
+        })
+    }
+
     /// The way to the next change on disk and the one before, while the
     /// file is too long to see whole.
     pub(super) fn theirs_steps(
@@ -68,6 +83,7 @@ impl FilesPage {
         let most_left = (longest * ADVANCE * text + size::PAD - room).max(0.);
         let left = self.diff_left.get().min(most_left);
         self.diff_left.set(left);
+        let on = self.on_theirs(cx);
         let list = pane::long_list(
             "files-theirs-rows",
             seeing.rows.len(),
@@ -79,7 +95,7 @@ impl FilesPage {
                     .map(|(i, row)| {
                         let paint = seeing.lang.zip(seeing.carries.get(i).copied());
                         let words = text_cell(&t, &row.text, paint, left);
-                        theirs_row(&t, row, words, digits, text, cx)
+                        merge::code_row(&t, row, words, digits, text, ON_DISK, &on)
                     })
                     .collect()
             }),
@@ -101,61 +117,4 @@ impl FilesPage {
             .child(div().flex_1().min_h_0().child(list))
             .into_any_element()
     }
-}
-
-fn theirs_row(
-    t: &Theme,
-    row: &Row,
-    words: Div,
-    digits: usize,
-    text: f32,
-    cx: &mut Context<FilesPage>,
-) -> AnyElement {
-    let (sign, wash) = match row.sign {
-        Sign::Came => ("+", Some(t.done)),
-        Sign::Gone => ("-", Some(t.error)),
-        _ => ("", None),
-    };
-    let nothing = match row.sign {
-        Sign::Nothing(Side::Theirs) => Some("Taken out on disk"),
-        Sign::Nothing(Side::Mine) => Some("Taken out by you"),
-        _ => None,
-    };
-    let offer = row.offers.map(|side| {
-        let (label, id) = match side {
-            Side::Theirs => ("Keep theirs", "keep-theirs"),
-            Side::Mine => ("Keep mine", "keep-mine"),
-        };
-        let piece = row.piece;
-        div()
-            .id((id, piece))
-            .debug_selector(move || format!("{id}-{piece}"))
-            .flex_none()
-            .px(px(size::HEAD_PAD))
-            .text_color(t.accent)
-            .cursor_pointer()
-            .hover(|s| s.text_color(t.text))
-            .child(label)
-            .on_click(cx.listener(move |p, _, _, cx| p.pick_side(piece, side, cx)))
-    });
-    line_box(text)
-        .min_h(px(line(text)))
-        .when_some(wash, |d, c| d.bg(alpha(c, WASH)))
-        .text_color(t.text)
-        .child(number(t, row.number, digits, text))
-        .child(
-            div()
-                .flex_none()
-                .w(px(size::HEAD_PAD))
-                .text_color(wash.unwrap_or(t.dim))
-                .child(sign),
-        )
-        .child(match nothing {
-            Some(words) => div().flex_1().min_w_0().text_color(t.dim).child(words),
-            None => words.when(row.sign == Sign::Left, |d| {
-                d.opacity(ahjo_app_kit::theme::fade::IDLE)
-            }),
-        })
-        .children(offer)
-        .into_any_element()
 }

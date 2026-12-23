@@ -322,6 +322,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Text field | any typed text, one line or a wrapping note, with undo and an edit menu | `widgets::field::TextField`, `widgets::undo`, `frame::of` |
 | Code | a file's text: line numbers, syntax colours, find, edits | `widgets::code::Code` |
 | Rename in place | a name renamed where it is shown | `widgets::inline_edit::InlineEdit` |
+| Merge | a text somebody else changed under an unsaved edit: what changed shown in it, a side picked where both changed it, as code or as prose | `widgets::merge::Merge`, `merge::choices`, `merge::code_row`, `merge::prose`, `merge::rows` |
 | Fitted name | a name in a row too narrow for it at times | `widgets::fit::words`, `fit::fit` |
 | Search | every filter of a list | `text::fuzzy::filter`, `fuzzy::matches` |
 | Paths in prose | a path written in text, offered as a link that opens it in Files | `text::paths::find`, `kit::linked_text` |

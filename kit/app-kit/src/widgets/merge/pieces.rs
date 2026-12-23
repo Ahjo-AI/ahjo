@@ -1,6 +1,6 @@
-//! An unsaved edit and a change on disk to the same file, put together line
-//! by line: what only one side changed is taken, and where both changed the
-//! same lines the user picks.
+//! An unsaved edit and somebody else's change to the same text, put together
+//! line by line: what only one side changed is taken, and where both changed
+//! the same lines the user picks.
 use similar::{Algorithm, DiffOp, TextDiff, capture_diff_slices_deadline};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -25,14 +25,14 @@ pub enum Kind {
     Kept,
     /// Changed by the edit alone.
     Mine,
-    /// Changed on disk alone.
+    /// Changed by somebody else alone.
     Theirs,
     /// Changed by both, differently: the user picks.
     Both,
 }
 
 /// Lines that belong together: where they are in the text both began from,
-/// in the edit and in the file on disk.
+/// in the edit and in theirs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub kind: Kind,
@@ -52,11 +52,11 @@ pub struct Merge {
     pub pieces: Vec<Piece>,
 }
 
-/// A line of the file as the view shows it.
+/// A line of the text as the view shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub sign: Sign,
-    /// Its number in the file put together; a line taken out has none.
+    /// Its number in the text put together; a line taken out has none.
     pub number: Option<usize>,
     pub text: String,
     pub piece: usize,
@@ -64,15 +64,18 @@ pub struct Row {
     pub mine: Option<usize>,
     /// The first line of a side to pick.
     pub offers: Option<Side>,
+    /// The words of `text` that differ from the line it was, or that it
+    /// became, where the lines can be paired.
+    pub changed: Range<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sign {
-    /// Of the file put together, the edit's own lines among them.
+    /// Of the text put together, the edit's own lines among them.
     Plain,
-    /// Put in on disk.
+    /// Put in by them.
     Came,
-    /// Taken out on disk.
+    /// Taken out by them.
     Gone,
     /// The side not picked.
     Left,
@@ -132,6 +135,38 @@ fn resembles(line: &str, was: &str, until: Instant) -> bool {
         compared.ratio() >= RESEMBLES
     };
     line == was || Instant::now() < until && close()
+}
+
+/// What of `now` is not in `was`: from the first word they differ in to
+/// the last.
+fn difference(was: &str, now: &str) -> Range<usize> {
+    let ahead = was
+        .chars()
+        .zip(now.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    let behind = was[ahead..]
+        .chars()
+        .rev()
+        .zip(now[ahead..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    let start = now[..ahead]
+        .rfind(char::is_whitespace)
+        .map_or(0, |i| i + now[i..].chars().next().map_or(0, char::len_utf8));
+    let end = now.len() - behind;
+    // To the end of a word cut in two, and no space after a whole one.
+    let whole = now[..end].trim_end();
+    let end = if whole.len() < end {
+        whole.len().max(start)
+    } else {
+        now[end..]
+            .find(char::is_whitespace)
+            .map_or(now.len(), |i| end + i)
+    };
+    start.min(end)..end
 }
 
 impl Merge {
@@ -241,7 +276,7 @@ impl Merge {
         });
     }
 
-    /// The lines `piece` puts in the file, where that is settled.
+    /// The lines `piece` puts in the text, where that is settled.
     fn taken(&self, piece: &Piece) -> Option<&[String]> {
         let theirs = match piece.kind {
             Kind::Kept | Kind::Mine => false,
@@ -255,7 +290,7 @@ impl Merge {
         })
     }
 
-    /// The file with both changes, once each place both changed is picked.
+    /// The text with both changes, once each place both changed is picked.
     pub fn text(&self) -> Option<String> {
         let mut out = String::new();
         for piece in &self.pieces {
@@ -270,7 +305,7 @@ impl Merge {
             .all(|p| p.kind != Kind::Both || p.pick.is_some())
     }
 
-    /// The file on disk it was worked out from.
+    /// Their text it was worked out from.
     pub fn theirs(&self) -> String {
         self.theirs.concat()
     }
@@ -285,7 +320,7 @@ impl Merge {
         self.was == other.was && self.mine == other.mine && self.theirs == other.theirs
     }
 
-    /// Where byte `at` of the edit is in the file put together.
+    /// Where byte `at` of the edit is in the text put together.
     pub fn moved(&self, at: usize) -> usize {
         let size = |lines: &[String]| lines.iter().map(String::len).sum::<usize>();
         let (mut before, mut after) = (0, 0);
@@ -301,8 +336,9 @@ impl Merge {
         after
     }
 
-    /// In a line: what changed on disk, and whether the edit changed it too.
-    pub fn says(&self) -> String {
+    /// In a line: what changed, and whether the edit changed it too.
+    /// `place` is where it changed, as " on disk", or nothing.
+    pub fn says(&self, place: &str) -> String {
         let (mut all, mut both) = (0, 0);
         for p in &self.pieces {
             if !matches!(p.kind, Kind::Theirs | Kind::Both) {
@@ -320,31 +356,41 @@ impl Merge {
         }
         let count = |n: usize| if n == 1 { "line" } else { "lines" };
         match (all, both) {
-            (0, _) => "What changed on disk is in your edit already.".into(),
-            (n, 0) => format!("{n} other {} changed on disk.", count(n)),
-            (1, _) => "1 line changed on disk, and you changed it too.".into(),
-            (n, b) if n == b => format!("{n} lines changed on disk, and you changed them too."),
-            (n, 1) => format!("{n} lines changed on disk, one of them yours too."),
-            (n, b) => format!("{n} lines changed on disk, {b} of them yours too."),
+            (0, _) => format!("What changed{place} is in your edit already."),
+            (n, 0) => format!("{n} other {} changed{place}.", count(n)),
+            (1, _) => format!("1 line changed{place}, and you changed it too."),
+            (n, b) if n == b => format!("{n} lines changed{place}, and you changed them too."),
+            (n, 1) => format!("{n} lines changed{place}, one of them yours too."),
+            (n, b) => format!("{n} lines changed{place}, {b} of them yours too."),
         }
     }
 
-    /// The whole file as the view shows it.
+    /// The whole text as the view shows it.
     pub fn rows(&self) -> Vec<Row> {
         let mut out = vec![];
         let mut next = 1;
         for (piece, p) in self.pieces.iter().enumerate() {
             let mut put =
                 |sign: Sign, lines: &[String], from: Option<usize>, side: Option<Side>| {
+                    // The lines these are held against, one for one.
+                    let beside = match (p.kind, sign) {
+                        (Kind::Theirs, Sign::Gone) => &self.theirs[p.theirs.clone()],
+                        (Kind::Theirs | Kind::Both, _) => &self.was[p.was.clone()],
+                        _ => &[],
+                    };
+                    let beside = Some(beside).filter(|b| b.len() == lines.len());
                     for (k, line) in lines.iter().enumerate() {
+                        let text = words(line);
+                        let changed = beside.map_or(0..0, |b| difference(words(&b[k]), text));
                         out.push(Row {
                             sign,
                             number: from.map(|n| n + k),
-                            text: words(line).to_owned(),
+                            text: text.to_owned(),
                             piece,
                             mine: (sign != Sign::Came && side != Some(Side::Theirs))
                                 .then_some(p.mine.start + k),
                             offers: side.filter(|_| k == 0),
+                            changed,
                         });
                     }
                     if let Some(side) = side.filter(|_| lines.is_empty()) {
@@ -355,6 +401,7 @@ impl Merge {
                             piece,
                             mine: None,
                             offers: Some(side),
+                            changed: 0..0,
                         });
                     }
                 };
@@ -383,7 +430,7 @@ impl Merge {
         out
     }
 
-    /// The first row of each place to look at: a change on disk that is not
+    /// The first row of each place to look at: a change of theirs that is not
     /// in the edit already.
     pub fn stops(&self, rows: &[Row]) -> Vec<usize> {
         let mut last = None;
@@ -418,11 +465,11 @@ mod tests {
     fn changes_to_different_lines_are_both_kept() {
         let m = Merge::of("a\nb\nc\nd\n", "a\nb\nmine\nd\n", "theirs\nb\nc\nd\nnew\n");
         assert_eq!(m.text().as_deref(), Some("theirs\nb\nmine\nd\nnew\n"));
-        assert_eq!(m.says(), "2 other lines changed on disk.");
+        assert_eq!(m.says(" on disk"), "2 other lines changed on disk.");
         // Touching but not overlapping: still two changes.
         let m = Merge::of("a\nb\nc\n", "a\nmine\nc\n", "theirs\nb\nc\n");
         assert_eq!(m.text().as_deref(), Some("theirs\nmine\nc\n"));
-        assert_eq!(m.says(), "1 other line changed on disk.");
+        assert_eq!(m.says(" on disk"), "1 other line changed on disk.");
         // Line endings and a last line without one stay as they are.
         let m = Merge::of("a\r\nb\r\nc", "a\r\nb\r\nmine", "theirs\r\nb\r\nc");
         assert_eq!(m.text().as_deref(), Some("theirs\r\nb\r\nmine"));
@@ -438,7 +485,10 @@ mod tests {
         );
         // Each line on its own: only the first is changed by both.
         assert_eq!(kinds(&m), [Kind::Both, Kind::Theirs, Kind::Kept]);
-        assert_eq!(m.says(), "2 lines changed on disk, one of them yours too.");
+        assert_eq!(
+            m.says(" on disk"),
+            "2 lines changed on disk, one of them yours too."
+        );
         assert_eq!(m.text(), None);
         assert_eq!(
             picked(m.clone(), Side::Mine),
@@ -451,7 +501,10 @@ mod tests {
     fn lines_that_are_not_the_ones_they_were_are_picked_as_one() {
         let m = Merge::of("a\nb\nc\n", "n\na2\nb2\n", "a3\nb\nc\n");
         assert_eq!(kinds(&m), [Kind::Both]);
-        assert_eq!(m.says(), "1 line changed on disk, and you changed it too.");
+        assert_eq!(
+            m.says(" on disk"),
+            "1 line changed on disk, and you changed it too."
+        );
         assert_eq!(picked(m.clone(), Side::Theirs), "a3\nb\nc\n");
         assert_eq!(picked(m, Side::Mine), "n\na2\nb2\n");
     }
@@ -466,6 +519,34 @@ mod tests {
         assert_eq!(rows[1].sign, Sign::Nothing(Side::Theirs));
         assert_eq!(rows[1].offers, Some(Side::Theirs));
         assert_eq!(picked(m, Side::Theirs), "a\n");
+    }
+
+    #[test]
+    fn the_words_that_changed_are_marked() {
+        let of = |was: &str, now: &str| now[difference(was, now)].to_owned();
+        assert_eq!(of("four words here", "four other words here"), "other");
+        // Taken out, added at an end, emptied, and letters of several bytes.
+        assert!(of("a b c", "a c").len() <= 1);
+        assert_eq!(of("a b", "a b c"), "b c");
+        assert_eq!(of("a", ""), "");
+        assert_eq!(
+            of("y\u{f6} \u{e4}\u{e4}", "y\u{f6} \u{e4}\u{f6}"),
+            "\u{e4}\u{f6}"
+        );
+        // Theirs beside what it was, and each side where both changed it.
+        let marked = |m: &Merge| -> Vec<String> {
+            let rows = m.rows();
+            rows.iter()
+                .map(|r| r.text[r.changed.clone()].to_owned())
+                .collect()
+        };
+        let m = Merge::of("same\none two\n", "same\none two\n", "same\none new\n");
+        assert_eq!(marked(&m), ["", "two", "new"]);
+        let m = Merge::of("one two\n", "one mine\n", "one theirs\n");
+        assert_eq!(marked(&m), ["theirs", "mine"]);
+        // Lines that cannot be paired are not marked.
+        let m = Merge::of("a\n", "a\n", "b\nc\n");
+        assert_eq!(marked(&m), ["", "", ""]);
     }
 
     #[test]

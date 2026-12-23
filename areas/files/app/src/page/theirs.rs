@@ -2,7 +2,7 @@
 //! the file, places both changed are picked, and both are saved together.
 use super::*;
 use crate::open::{Question, Seeing, Theirs};
-use crate::store::merge::{Kind, Merge, Side};
+use ahjo_app_kit::widgets::merge::{Kind, Merge, Side};
 use std::rc::Rc;
 
 impl FilesPage {

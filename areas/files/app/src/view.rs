@@ -6,6 +6,7 @@ mod tabs;
 mod theirs;
 mod zoomed;
 
+use crate::open::ON_DISK;
 use crate::open::{OnDisk, Question, Show};
 use crate::page::{FilesPage, Naming, Pick, Rename, RenameIn};
 use crate::store::{self, Side};
@@ -14,6 +15,7 @@ use ahjo_app_kit::drag::NodeFile;
 use ahjo_app_kit::popup::{OpensPopup, Spot};
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::merge;
 use ahjo_app_kit::widgets::pane;
 use ahjo_core::NodeId;
 use ahjo_files_contract::{Changed, Match};
@@ -1338,47 +1340,25 @@ impl FilesPage {
             let o = self.opened.as_ref()?;
             let seeing = o.sees();
             let ready = seeing.is_some_and(|s| s.merge.is_settled());
-            let words = seeing.map_or_else(
-                || "It changed on disk since you began. Your edit is kept.".into(),
-                |s| s.says.clone(),
+            let words = seeing.map_or_else(|| merge::began(ON_DISK), |s| s.says.clone());
+            let copy = kit::button(
+                t,
+                "conflict-copy",
+                "Save as a copy",
+                if ready { Kind::Quiet } else { Kind::Primary },
+            )
+            .debug_selector(|| "conflict-copy".into())
+            .on_click(
+                cx.listener(|p, _, w, cx| p.settle_conflict(crate::open::Write::Copy, w, cx)),
             );
-            return Some(
-                line(words)
-                    .children(seeing.and_then(|s| self.theirs_steps(t, s, cx)))
-                    .when(ready, |l| {
-                        l.child(
-                            kit::button(t, "conflict-both", "Save both", Kind::Primary)
-                                .debug_selector(|| "conflict-both".into())
-                                .on_click(cx.listener(|p, _, w, cx| p.save_both(w, cx))),
-                        )
-                    })
-                    .child(
-                        kit::button(
-                            t,
-                            "conflict-copy",
-                            "Save as a copy",
-                            if ready { Kind::Quiet } else { Kind::Primary },
-                        )
-                        .debug_selector(|| "conflict-copy".into())
-                        .on_click(cx.listener(|p, _, w, cx| {
-                            p.settle_conflict(crate::open::Write::Copy, w, cx)
-                        })),
-                    )
-                    .when(o.theirs.is_some(), |l| {
-                        l.child(
-                            pane::act(t, "conflict-overwrite", "Overwrite theirs")
-                                .debug_selector(|| "conflict-overwrite".into())
-                                .on_click(cx.listener(|p, _, w, cx| {
-                                    p.settle_conflict(crate::open::Write::Overwrite, w, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        pane::act(t, "conflict-cancel", "Keep editing")
-                            .debug_selector(|| "conflict-cancel".into())
-                            .on_click(cx.listener(|p, _, w, cx| p.cancel_conflict(w, cx))),
-                    ),
-            );
+            let steps = seeing.and_then(|s| self.theirs_steps(t, s, cx));
+            return Some(line(words).children(steps).children(merge::choices(
+                t,
+                ready,
+                Some(copy.into_any_element()),
+                o.theirs.is_some(),
+                &self.on_theirs(cx),
+            )));
         }
         if asks == Some(Question::Discard) {
             return Some(
