@@ -953,9 +953,19 @@ impl Issue {
                             .items_baseline()
                             .gap(px(size::HEAD_GAP))
                             .child(
+                                // An agent signs `<session> · <harness> · …`.
                                 div()
+                                    .id(SharedString::from(format!("issue-comment-by-{i}")))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(comment.author.clone()),
+                                    .child(
+                                        comment
+                                            .author
+                                            .split(" · ")
+                                            .next()
+                                            .unwrap_or_default()
+                                            .to_owned(),
+                                    )
+                                    .tooltip(kit::tip(comment.author.clone())),
                             )
                             .child(pane::meta(t, age, None)),
                     )
