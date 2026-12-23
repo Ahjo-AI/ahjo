@@ -47,6 +47,9 @@
 //! besides = ["decided", "we"]      # its words that name no subject
 //! weight = 2.4                     # of a record on the question's subject
 //! numbered = true                  # "ab12" in a search means the page x-ab12
+//!
+//! [tending]                        # what the gardener does, once it is on
+//! sources = "records/sources/{subject}" # where stored sources leave the inbox for; else they stay
 //! ```
 
 use std::collections::BTreeMap;
@@ -76,6 +79,7 @@ pub struct Policy {
     pub retired: BTreeMap<String, String>,
     pub weights: BTreeMap<String, f64>,
     pub lifts: Vec<Lift>,
+    pub tending: Tending,
     /// `volatile`, any of them.
     #[serde(skip)]
     pub is_volatile: Option<Regex>,
@@ -90,6 +94,12 @@ pub struct Kind {
     pub weight: Option<f64>,
     pub folder: Option<String>,
     pub template: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tending {
+    pub sources: Option<String>,
 }
 
 /// Records that rank higher when a search asks about them.
@@ -139,6 +149,7 @@ impl Default for Policy {
             retired: BTreeMap::new(),
             weights: BTreeMap::new(),
             lifts: Vec::new(),
+            tending: Tending::default(),
             is_volatile: None,
         }
     }
@@ -156,6 +167,7 @@ impl Policy {
             .chain(policy.retired.keys())
             .chain(policy.weights.keys())
             .chain(policy.lifts.iter().map(|lift| &lift.folder))
+            .chain(&policy.tending.sources)
             .chain(
                 (policy.kinds.iter().flat_map(BTreeMap::values))
                     .filter_map(|it| it.folder.as_ref()),

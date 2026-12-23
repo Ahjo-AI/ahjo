@@ -257,6 +257,7 @@ fn a_process_that_dies() {
     } else if does == "push" || does == "push none" {
         let brain = brain.unwrap();
         let message = Message {
+            is_trial: false,
             text: "a change",
             is_local: does == "push none",
         };

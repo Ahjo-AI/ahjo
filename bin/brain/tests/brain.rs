@@ -6,6 +6,7 @@ mod apps;
 mod ask;
 mod connector;
 mod corpus;
+mod tend;
 mod writes;
 
 use std::path::{Path, PathBuf};

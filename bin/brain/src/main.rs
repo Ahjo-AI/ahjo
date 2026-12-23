@@ -52,7 +52,7 @@ usage:
                                           move or rename a page with the links to it, and commit that
   brain delete PAGE -m MESSAGE --base VERSION
                                           delete a page that nothing links to, and commit that
-  brain new KIND SUBJECT TITLE [--summary S] [--facets A,B] [--aliases A,B] [--origin O] [--expires DAY]
+  brain new KIND SUBJECT TITLE [--summary S] [--facets A,B] [--aliases A,B] [--origin O] [--expires DAY|90d]
                                           make a page to write in, where this brain has such pages;
                                           commit it once it is written
   brain add-source SUBJECT FILE|FOLDER|URL [--external] [--title T] [flags of new]
@@ -70,6 +70,8 @@ usage:
                                           files as last committed, or leave them as they are
   brain status                            what needs you: commits that could not be pushed, writes that
                                           wait to be settled, and edits that are kept
+  brain tend                              what the gardener does each day, and how that last ended
+  brain tend now [JOB] [--dry-run]        have it work now; --dry-run: say what it would do
   brain pull                              merge what the remote has and this brain lacks, then push;
                                           use it and not git pull, which commits may fall inside of
   brain repair                            with the server stopped, settle what a commit or a write that
@@ -184,7 +186,7 @@ const COMMON: &[&str] = &["--json"];
 async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
     let is_read_only = std::env::var("BRAIN_READ_ONLY").is_ok_and(|set| set == "1");
     let is_map_write = command == "map" && words.iter().any(|word| word == "--write");
-    let is_list = command == "kept" && words.iter().all(|word| word == "--json")
+    let is_list = ["kept", "tend"].contains(&command) && words.iter().all(|word| word == "--json")
         || command == "connector" && connector::is_list(words);
     if is_read_only && (is_map_write || !(is_list || READS.contains(&command))) {
         let write = if is_map_write { " --write" } else { "" };
@@ -233,6 +235,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "kept" => write::kept(words).await,
         "settle" => write::settle(words).await,
         "status" => write::status(words).await,
+        "tend" => write::tend(words).await,
         "pull" => write::pull(words).await,
         "connector" => connector::run(words).await,
         "ask" => {

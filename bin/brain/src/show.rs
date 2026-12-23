@@ -3,7 +3,7 @@
 use ahjo_brain_contract::pages::{
     BrainStatus, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine, PageShown,
     PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound, PagesPulled,
-    QuestionAnswered, RelationsListed,
+    QuestionAnswered, RelationsListed, TendingShown,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -362,11 +362,54 @@ pub fn status(status: &BrainStatus) -> String {
     let needs = !status.kept.stopped.is_empty() || !status.kept.edits.is_empty();
     let kept = needs.then(|| kept(&status.kept));
     let meaning = status.meaning_fault.clone();
-    let lines: Vec<String> = unpushed.chain(kept).chain(meaning).collect();
+    let tending = status.tending_fault.clone();
+    let lines: Vec<String> = (unpushed.chain(kept))
+        .chain(meaning)
+        .chain(tending)
+        .collect();
     match lines.is_empty() {
         true => "nothing needs you".to_owned(),
         false => lines.join("\n"),
     }
+}
+
+pub fn tending(shown: &TendingShown, is_trial: bool) -> String {
+    let mut lines = vec![match &shown.at {
+        Some(at) => format!("the gardener works each day at {at}"),
+        None => "the gardener is off; to turn it on: [brain.gardener] at = \"03:30\" in the \
+                 server's file, and restart it"
+            .to_owned(),
+    }];
+    for job in &shown.jobs {
+        lines.push(format!("\n{}: {}", job.name, job.does));
+        if let Some(why) = &job.idle {
+            lines.push(format!("  nothing to do: {why}"));
+            continue;
+        }
+        let Some(last) = &job.last else {
+            lines.push("  has not run".to_owned());
+            continue;
+        };
+        lines.push(match (&last.fault, &last.ended) {
+            (Some(why), _) => format!("  failed, begun {}: {why}", last.began),
+            (None, None) => format!("  works since {}", last.began),
+            (None, Some(_)) if is_trial => "  it would do this:".to_owned(),
+            (None, Some(ended)) => format!("  ended well {ended}"),
+        });
+        if last.done.is_empty() && last.ended.is_some() && last.fault.is_none() {
+            lines.push("  no page to move".to_owned());
+        }
+        lines.extend(last.done.iter().map(|page| {
+            let parts = page.parts.map(|count| format!("{count} part(s) of "));
+            let parts = parts.unwrap_or_default();
+            format!("  move    {parts}{} -> {}", page.path, page.to)
+        }));
+        lines.extend(
+            (last.left.iter()).map(|page| format!("  stays   {}: {}", page.path, page.why)),
+        );
+        lines.extend(last.told.iter().map(|found| format!("  also    {found}")));
+    }
+    lines.join("\n")
 }
 
 pub fn pulled(pulled: &PagesPulled) -> String {

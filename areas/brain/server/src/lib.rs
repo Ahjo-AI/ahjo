@@ -12,10 +12,14 @@
 //! model = "sonnet"
 //! effort = "medium"
 //! seconds = 240
+//!
+//! [brain.gardener]           # tends the pages each day; off without it
+//! at = "03:30"               # by this machine's time
 //! ```
 
 mod agent;
 mod ask;
+mod gardener;
 mod settings;
 mod wire;
 
@@ -31,12 +35,12 @@ use ahjo_brain_contract::pages::{
     PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync, PageVersionShow, PageVersionShown,
     PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted, PagesPulled,
     QuestionAnswered, QuestionAsk, RelationList, RelationsListed, STAGED_OTHERWISE, Settling,
-    SourceAdd, StatusShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE,
-    UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    SourceAdd, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION,
+    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
-use ahjo_node_kit::{AgentTools, Area, Built, Command, Effect, Listing, Setup, mcp};
+use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup, mcp};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
 
@@ -57,6 +61,9 @@ struct Server {
     asker: Arc<ask::Asker>,
     /// This machine's folders that a refusal may name, the longest first.
     folders: Arc<[String]>,
+    gardener: Arc<gardener::Gardener>,
+    /// What it does at its own time, which ends with the server.
+    _tasks: tokio::task::JoinSet<()>,
 }
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
@@ -69,16 +76,27 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let real: Vec<PathBuf> = (own.iter())
         .filter_map(|folder| folder.canonicalize().ok())
         .collect();
+    let folders = folders(own.into_iter().chain(&real));
+    let brain = Arc::new(Brain::open(&ahjo_brain_engine::Places {
+        pages: places.pages,
+        sources: places.sources,
+        index: places.index,
+        model: Some(places.model),
+        policy: String::new(),
+    })?);
+    let gardener = Arc::new(gardener::Gardener::open(
+        brain.clone(),
+        settings::tending_at(&setup.config)?,
+        setup.dir.join("tending.json"),
+    ));
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(gardener.clone().keep_tending());
     Built::now(Server {
-        folders: folders(own.into_iter().chain(&real)),
+        folders,
         asker: Arc::new(asker),
-        brain: Arc::new(Brain::open(&ahjo_brain_engine::Places {
-            pages: places.pages,
-            sources: places.sources,
-            index: places.index,
-            model: Some(places.model),
-            policy: String::new(),
-        })?),
+        brain,
+        gardener,
+        _tasks: tasks,
     })
 }
 
@@ -92,11 +110,16 @@ impl Area for Server {
         let unpushed = self.brain.unpushed().map(|unpushed| unpushed.told());
         (unpushed.into_iter())
             .chain(meaning_fault(&self.brain))
+            .chain(self.gardener.fault())
             .collect()
     }
 
     fn agent_tools(&self) -> Option<AgentTools> {
         Some(agent::tools(self))
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.gardener.clone().stop())
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -226,13 +249,21 @@ impl Area for Server {
                 let (kept, stopped) = brain.kept()?;
                 Ok(wire::kept(kept, stopped))
             }),
-            self.reads(|brain, _: StatusShow| {
+            self.tends(Effect::Reads, |gardener, _: StatusShow| {
+                let brain = &gardener.brain;
                 let (kept, stopped) = brain.kept()?;
                 Ok(BrainStatus {
                     unpushed: brain.unpushed().map(wire::unpushed),
                     kept: wire::kept(kept, stopped),
                     meaning_fault: meaning_fault(brain),
+                    tending_fault: gardener.fault(),
                 })
+            }),
+            self.tends(Effect::Reads, |gardener, _: TendingShow| {
+                Ok(gardener.shown())
+            }),
+            self.tends(Effect::Writes, |gardener, asked: TendingRun| {
+                gardener.tend(asked.job.as_deref(), asked.trial)
             }),
             self.runs(Effect::Writes, |brain, _: PagePull| {
                 let (commits, checked) = brain.pull()?;
@@ -297,28 +328,47 @@ impl Server {
         self.runs(Effect::Reads, run)
     }
 
-    /// The command that `run` does, off the server's own threads. One that
-    /// began is done to its end, also when nobody waits for the answer.
     fn runs<C, F>(&self, effect: Effect, run: F) -> Command
     where
         C: TypedCommand + JsonSchema + Send,
         C::Output: JsonSchema,
         F: Fn(&Brain, C) -> Result<C::Output, Error> + Send + Sync + 'static,
     {
-        let (brain, run) = (self.brain.clone(), Arc::new(run));
-        let folders = self.folders.clone();
-        Command::for_request(effect, move |asked: C| {
-            let (brain, run, folders) = (brain.clone(), run.clone(), folders.clone());
-            async move {
-                // The chat that a call is from goes with it.
-                mcp::blocking(move || run(&brain, asked))
-                    .await
-                    .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
-                    .map_err(|error| told(error, &folders))
-            }
-        })
-        .with_error_status(status)
+        runs(&self.brain, &self.folders, effect, run)
     }
+
+    /// The command that `run` does with the gardener.
+    fn tends<C, F>(&self, effect: Effect, run: F) -> Command
+    where
+        C: TypedCommand + JsonSchema + Send,
+        C::Output: JsonSchema,
+        F: Fn(&gardener::Gardener, C) -> Result<C::Output, Error> + Send + Sync + 'static,
+    {
+        runs(&self.gardener, &self.folders, effect, run)
+    }
+}
+
+/// The command that `run` does with `of`, off the server's own threads. One
+/// that began is done to its end, also when nobody waits for the answer.
+fn runs<T, C, F>(of: &Arc<T>, folders: &Arc<[String]>, effect: Effect, run: F) -> Command
+where
+    T: Send + Sync + 'static,
+    C: TypedCommand + JsonSchema + Send,
+    C::Output: JsonSchema,
+    F: Fn(&T, C) -> Result<C::Output, Error> + Send + Sync + 'static,
+{
+    let (of, folders, run) = (of.clone(), folders.clone(), Arc::new(run));
+    Command::for_request(effect, move |asked: C| {
+        let (of, folders, run) = (of.clone(), folders.clone(), run.clone());
+        async move {
+            // The chat that a call is from goes with it.
+            mcp::blocking(move || run(&of, asked))
+                .await
+                .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
+                .map_err(|error| told(error, &folders))
+        }
+    })
+    .with_error_status(status)
 }
 
 /// The folders `own` and those above them that are more than a disk's top,
@@ -403,7 +453,11 @@ fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {
 }
 
 fn message(text: &str, is_local: bool) -> Message<'_> {
-    Message { text, is_local }
+    Message {
+        text,
+        is_local,
+        is_trial: false,
+    }
 }
 
 /// A commit that names nothing hears what there is to name.
@@ -436,7 +490,7 @@ fn status(error: &Error) -> Option<StatusCode> {
         UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE => StatusCode::NOT_FOUND,
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
         | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
-        | "merge_conflict" | NO_AGENT => StatusCode::CONFLICT,
+        | "merge_conflict" | "tending" | NO_AGENT => StatusCode::CONFLICT,
         "no_inbox" => StatusCode::CONFLICT,
         "no_source" => StatusCode::NOT_FOUND,
         CHECK_REFUSED => StatusCode::UNPROCESSABLE_ENTITY,

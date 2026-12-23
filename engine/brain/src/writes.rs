@@ -73,13 +73,13 @@ pub struct New {
 pub type Version = commits::Version;
 
 /// What one change is to do.
-struct Plan {
-    path: String,
-    writes: Vec<Write>,
-    relinked: Vec<(String, usize)>,
+pub(crate) struct Plan {
+    pub path: String,
+    pub writes: Vec<Write>,
+    pub relinked: Vec<(String, usize)>,
     /// Why it must not, said once nobody's uncommitted work is found to be
     /// the reason.
-    refused: Option<Error>,
+    pub refused: Option<Error>,
 }
 
 /// What stands for `text`, as [`Brain::show`]'s reader names it.
@@ -333,7 +333,7 @@ impl Brain {
         }
     }
 
-    fn change(
+    pub(crate) fn change(
         &self,
         message: Message,
         plan: impl FnOnce(&Moment) -> Result<Plan, Error>,
@@ -389,15 +389,18 @@ impl Brain {
             written.committed.checked = checked;
             return Ok(written);
         }
-        let made = turn.write(message.text, &plan.writes)?;
         written.version = version();
+        if message.is_trial {
+            return Ok(written);
+        }
+        let made = turn.write(message.text, &plan.writes)?;
         written.committed = self.finish(turn, made, settled, checked, Vec::new());
         written.relinked = plan.relinked;
         Ok(written)
     }
 
     /// The bytes of the file at `path` now.
-    fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    pub(crate) fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>, Error> {
         match pages::read(&self.folder.root.join(path)) {
             Ok((_, bytes)) => Ok(Some(bytes)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -511,6 +514,7 @@ impl Brain {
             Message {
                 text: &message,
                 is_local,
+                is_trial: false,
             },
             Plan {
                 path: (writes.iter().rfind(|write| write.new.is_some()))
@@ -543,13 +547,16 @@ impl Brain {
             let known: Vec<&str> = known.keys().map(String::as_str).collect();
             return Err(bad(format!("a page's kind is one of {}", known.join(", "))));
         }
-        if let Some(day) = &new.expires
-            && !expiry::is_date(day)
-        {
-            return Err(bad(format!(
-                "{day}: a page holds until a day, such as 2031-02-03"
-            )));
-        }
+        let expires = (new.expires.as_deref())
+            .map(|day| {
+                expiry::day_of(day, &expiry::today()).ok_or_else(|| {
+                    bad(format!(
+                        "{day}: a page holds until a day, such as 2031-02-03, or for some days, \
+                         such as 90d"
+                    ))
+                })
+            })
+            .transpose()?;
         let title = new.title.split_whitespace().collect::<Vec<_>>().join(" ");
         let folder = folder_for(&now, new)?;
         let name = folder.rsplit('/').next().unwrap_or(&folder);
@@ -590,7 +597,7 @@ impl Brain {
             ("origin", one(&new.origin)),
         ];
         fields.extend(more);
-        fields.extend(new.expires.iter().map(|day| ("expires", one(day))));
+        fields.extend(expires.iter().map(|day| ("expires", one(day))));
         fields.push(("updated", one(&expiry::today())));
         let template = (now.policy.kinds.as_ref())
             .and_then(|kinds| kinds.get(&new.kind)?.template.as_deref())

@@ -6,6 +6,7 @@ use ahjo_brain_contract::pages::ANSWERING;
 use ahjo_core::Error;
 use ahjo_node_kit::Config;
 use ahjo_node_kit::agent::Kind;
+use jiff::civil::Time;
 use serde::Deserialize;
 
 /// The area's section of the instance's file.
@@ -16,6 +17,24 @@ struct Section {
     sources: Option<PathBuf>,
     model: Option<PathBuf>,
     ask: Ask,
+    gardener: Tending,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Tending {
+    at: Option<String>,
+}
+
+/// The time of day at which the brain is tended, if it is.
+pub fn tending_at(config: &Config) -> Result<Option<Time>, Error> {
+    let Some(at) = config.section::<Section>(crate::SECTION)?.gardener.at else {
+        return Ok(None);
+    };
+    Time::strptime("%H:%M", &at).map(Some).map_err(|_| {
+        let message = format!("[brain.gardener] at is a time such as 03:30, not {at}");
+        Error::new("bad_config", message)
+    })
 }
 
 /// Who answers questions: the user's coding agent on this machine.

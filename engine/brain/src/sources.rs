@@ -222,29 +222,30 @@ pub fn text(sources: &Path, name: &str) -> Option<String> {
     Some(text)
 }
 
-/// All the text of the stored file `name`.
-pub fn read(sources: &Path, name: &str) -> Result<String, Unread> {
-    let (hash, _) = name.split_once('.').ok_or(Unread::Missing)?;
-    let (_, kind) = name.rsplit_once('.').ok_or(Unread::Missing)?;
+/// Where the stored file `name` would be, and the hash it is named by. None
+/// for what names no file of the store.
+fn shelved<'a>(sources: &Path, name: &'a str) -> Option<(PathBuf, &'a str)> {
+    let (hash, _) = name.split_once('.')?;
     let is_hash = hash.len() == 64
         && hash
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     if !is_hash || name.contains(['/', '\\']) {
-        return Err(Unread::Missing);
-    }
-    if !is_text(kind) {
-        return Err(Unread::Binary);
+        return None;
     }
     let store = sources.join("sha256");
     let shelf = store.join(&hash[..2]);
-    if ![&store, &shelf]
-        .iter()
-        .all(|folder| folder.symlink_metadata().is_ok_and(|it| it.is_dir()))
-    {
-        return Err(Unread::Missing);
+    let is_plain = |folder: &PathBuf| folder.symlink_metadata().is_ok_and(|it| it.is_dir());
+    ([&store, &shelf].into_iter().all(is_plain)).then(|| (shelf.join(name), hash))
+}
+
+/// All the text of the stored file `name`.
+pub fn read(sources: &Path, name: &str) -> Result<String, Unread> {
+    let (file, hash) = shelved(sources, name).ok_or(Unread::Missing)?;
+    let (_, kind) = name.rsplit_once('.').ok_or(Unread::Missing)?;
+    if !is_text(kind) {
+        return Err(Unread::Binary);
     }
-    let file = shelf.join(name);
     let found = file.symlink_metadata().map_err(|_| Unread::Missing)?;
     if found.len() > MOST_READ {
         return Err(Unread::TooLarge);
@@ -260,6 +261,30 @@ pub fn read(sources: &Path, name: &str) -> Result<String, Unread> {
     match holds_secret(&text) {
         true => Err(Unread::Secret),
         false => Ok(text.into_owned()),
+    }
+}
+
+/// All the text of the stored file `name`, or none when it is of a kind that
+/// holds none; an error when it is not whole.
+pub fn whole(sources: &Path, name: &str) -> Result<Option<String>, Error> {
+    let stays = |why: &str| Err(Error::new("stays", why));
+    match read(sources, name) {
+        Ok(text) => Ok(Some(text)),
+        Err(Unread::Missing) => stays("its stored file is not there"),
+        Err(Unread::Corrupt) => stays("its stored file is not as it was stored"),
+        Err(Unread::Secret) => stays("its file seems to hold a password or a key"),
+        Err(Unread::TooLarge) => stays("its stored file is too large to be looked through"),
+        Err(Unread::Binary) => {
+            let found = shelved(sources, name)
+                .and_then(|(file, hash)| Some((pages::open(&file).ok()?.0, hash)));
+            let Some((mut file, hash)) = found else {
+                return stays("its stored file is not there");
+            };
+            match copied(&mut file, &mut io::sink()) {
+                Ok(found) if found == hash => Ok(None),
+                _ => stays("its stored file is not as it was stored"),
+            }
+        }
     }
 }
 

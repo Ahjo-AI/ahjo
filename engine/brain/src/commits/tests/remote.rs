@@ -57,6 +57,7 @@ impl Pair {
     fn commits(&mut self, brain: &Brain, words: &str, is_local: bool) {
         self.home.write("page", words);
         let message = Message {
+            is_trial: false,
             text: "a change",
             is_local,
         };

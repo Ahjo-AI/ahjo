@@ -271,7 +271,7 @@ pub struct NewFields {
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
-    /// The last day it holds, such as 2031-02-03.
+    /// The last day it holds, such as 2031-02-03, or for how many days, such as 90d.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
 }
@@ -834,6 +834,83 @@ pub struct BrainStatus {
     /// wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meaning_fault: Option<String>,
+    /// What the gardener's last work failed on, until it ends well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tending_fault: Option<String>,
+}
+
+/// What the gardener does, and how each of its jobs last ended.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TendingShow {}
+
+/// Has the gardener work now.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TendingRun {
+    /// The one job to do; else all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// Say what it would do, and change nothing.
+    #[serde(default)]
+    pub trial: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TendingShown {
+    /// When it works each day, such as 03:30 by its machine's time. None when
+    /// it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    pub jobs: Vec<TendingJob>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TendingJob {
+    pub name: String,
+    /// What it does, in a few words.
+    pub does: String,
+    /// Why it has nothing to do in this brain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<String>,
+    /// None when it never ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Tending>,
+}
+
+/// One time that a job was done.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Tending {
+    /// Such as 2026-12-19T05:30:00Z.
+    pub began: String,
+    /// None while it works, and when it was cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    /// Why it did not end well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    pub done: Vec<TendedPage>,
+    pub left: Vec<LeftPage>,
+    /// What its commits found beside these pages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<String>,
+}
+
+/// A page, or parts of one, that the gardener moved.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TendedPage {
+    pub path: String,
+    pub to: String,
+    /// How many parts of the page were moved. None when it was all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+/// A page that the gardener left as it is.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct LeftPage {
+    pub path: String,
+    pub why: String,
 }
 
 /// Commits that could not be pushed. It is shown until a push succeeds.
@@ -896,6 +973,8 @@ const COMMITTING: Duration = Duration::from_secs(120);
 /// A pull waits for a push under way, then fetches and pushes, and the server
 /// gives each two minutes.
 const PULLING: Duration = Duration::from_secs(500);
+/// A commit for each page, of what may be many.
+const TENDING: Duration = Duration::from_secs(1800);
 /// The most a coding agent may be given to answer a question in. Agents' tools
 /// wait 300 s for any answer.
 pub const ANSWERING: Duration = Duration::from_secs(270);
@@ -927,6 +1006,8 @@ ahjo_core::typed_commands! {
     FiledList => "filed_list", FiledListed, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;
     StatusShow => "status_show", BrainStatus, timeout CHECKING;
+    TendingShow => "tending_show", TendingShown;
+    TendingRun => "tending_run", TendingShown, timeout TENDING;
     PagePull => "page_pull", PagesPulled, timeout PULLING;
     KeptClear => "kept_clear", KeptCleared, timeout COMMITTING;
     WriteSettle => "write_settle", PageWritten, timeout COMMITTING;

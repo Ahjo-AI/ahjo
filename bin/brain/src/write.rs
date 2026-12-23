@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use ahjo_brain_contract::pages::{
     KeptClear, KeptList, NewFields, PageCommit, PageDelete, PageEdit, PageHistory, PageMove,
     PageNew, PagePull, PageVersionShow, PageWrite, PageWritten, Settling, SourceAdd, StatusShow,
-    TextEdit, WriteSettle,
+    TendingJob, TendingRun, TendingShow, TextEdit, WriteSettle,
 };
 use ahjo_node_kit::product::Args;
 use serde::Serialize;
@@ -299,6 +299,26 @@ pub async fn status(words: &[String]) -> Result<ExitCode, Failed> {
     let status = meant(None)?.call(&StatusShow {}).await?;
     print(&args, &status, show::status(&status))?;
     Ok(ExitCode::SUCCESS)
+}
+
+pub async fn tend(words: &[String]) -> Result<ExitCode, Failed> {
+    const USAGE: &str = "brain tend, or brain tend now [JOB] [--dry-run]";
+    let args = read(words, &["--dry-run"], 0..=2, USAGE)?;
+    let trial = args.has("--dry-run");
+    let shown = match args.named() {
+        [] if !trial => meant(None)?.call(&TendingShow {}).await?,
+        [now, job @ ..] if now == "now" => {
+            let job = job.first().cloned();
+            meant(None)?.call(&TendingRun { job, trial }).await?
+        }
+        _ => return Err(Failed::usage(USAGE)),
+    };
+    print(&args, &shown, show::tending(&shown, trial))?;
+    let has_failed = |job: &TendingJob| job.last.as_ref().is_some_and(|last| last.fault.is_some());
+    Ok(match shown.jobs.iter().any(has_failed) {
+        false => ExitCode::SUCCESS,
+        true => ExitCode::from(NOT_SO),
+    })
 }
 
 pub async fn pull(words: &[String]) -> Result<ExitCode, Failed> {

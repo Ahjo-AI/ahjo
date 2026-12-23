@@ -35,6 +35,7 @@ mod relation;
 mod remote;
 mod search;
 mod sources;
+mod tend;
 mod vectors;
 mod watch;
 mod writes;
@@ -48,7 +49,7 @@ use ahjo_core::Error;
 
 pub use changes::{Changed, Changes, Mark};
 pub use check::{Checked, Finding};
-pub use commits::{Cleared, Kept, Settle, Stopped};
+pub use commits::{Cleared, Kept, Settle, Stopped, replace};
 use commits::{Made, Turn};
 pub use expiry::Part;
 use folder::{Folder, Moment};
@@ -67,6 +68,7 @@ use remote::Remote;
 pub use remote::Unpushed;
 pub use search::{Found, Partial, Results, Search};
 pub use sources::Unread;
+pub use tend::{Left, Moved, Tended, Way};
 pub use writes::{From, New, Version, Written};
 
 /// A brain's folder, open for reading.
@@ -88,6 +90,8 @@ pub struct Message<'a> {
     pub text: &'a str,
     /// It is not pushed for its own sake: it waits for another that is.
     pub is_local: bool,
+    /// Everything is looked at and checked, and nothing is changed.
+    pub is_trial: bool,
 }
 
 impl<'a> std::convert::From<&'a str> for Message<'a> {
@@ -95,6 +99,7 @@ impl<'a> std::convert::From<&'a str> for Message<'a> {
         Message {
             text,
             is_local: false,
+            is_trial: false,
         }
     }
 }
