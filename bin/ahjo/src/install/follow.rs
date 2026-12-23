@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 
 use super::release::{self, Fetched, Origin, Release};
 use super::upgrade::{self, Hears, Scope};
-use super::{Flags, Identity, Unit, io, systemctl, unit_dir, write_text};
+use super::{Flags, Identity, Unit, halfway, io, systemctl, unit_dir, write_text};
 
 /// The record's name in the config folder.
 pub const RECORD: &str = "follow.json";
@@ -82,6 +82,7 @@ const DOWNLOAD_LONGEST: Duration = Duration::from_secs(300);
 const PASSING: &[&str] = &[
     "node_unreachable",
     "upgrade_busy",
+    "upgrade_halfway",
     "no_apps",
     "no_file",
     "io",
@@ -585,7 +586,24 @@ pub fn automatic(flags: &Flags, on: bool) -> Result<Value, Error> {
 /// time: the watch's, or one by hand, from the node or from a build named.
 pub struct Lock(#[allow(dead_code)] std::fs::File);
 
+///
+/// Refused where an upgrade was stopped halfway, so nothing is built on
+/// what it left: a command puts that right as it starts
+/// (`halfway::first`), and finds here one stopped since.
 pub fn lock() -> Result<Lock, Error> {
+    let held = hold()?;
+    match halfway::is_left() {
+        true => Err(Error::new(
+            "upgrade_halfway",
+            "another ahjo upgrade was stopped halfway just now; nothing was changed. Run the \
+             command again: it first puts that right",
+        )),
+        false => Ok(held),
+    }
+}
+
+/// The lock alone, for what looks at an upgrade stopped halfway.
+pub(super) fn hold() -> Result<Lock, Error> {
     let path = path()?.with_extension("lock");
     // Not there yet on a first install.
     if let Some(dir) = path.parent() {
@@ -762,6 +780,9 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
     // Each update reports; the first comes at once.
     let mut reported = Instant::now();
     loop {
+        // One by hand may have been killed since: then this puts it right
+        // and starts over in this process's place.
+        halfway::first(Some(flags), flags.json).await?;
         let record = load()?.ok_or_else(not_following)?;
         if !record.automatic {
             return Ok(json!({

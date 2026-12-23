@@ -946,6 +946,7 @@ fn keep(parts: &mut [Part]) -> Result<(), Error> {
                 std::fs::File::open(&kept)
                     .and_then(|file| file.sync_all())
                     .map_err(|e| io("writing", &kept, e))?;
+                super::settle_folder(&kept)?;
             }
         }
     }

@@ -177,7 +177,10 @@ the check, to ask whether the node runs a commit.
 The upgrade restarts the node, and any Desk or Brain server `ahjo install`
 put here, and nothing else, so every tmux session lives on. A build that is not healthy in time is put back, with
 everything else the upgrade replaced, and the upgrade fails with
-`upgrade_failed`. `ahjo version` names
+`upgrade_failed`. So does an upgrade stopped with SIGTERM, SIGHUP or
+Ctrl+C before all servers answer. After one that was killed, `ahjo installed`
+says it was stopped halfway, and `ahjo upgrade` from the installed build puts
+the old build back. `ahjo version` names
 the build both the CLI and the node run. `--windows-apps` refuses builds
 of another commit (`apps_mismatch`) before anything changes; the apps go
 in `~/.local/share/ahjo/apps/windows/<version>/` and the upgrade checks the

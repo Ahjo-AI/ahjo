@@ -264,12 +264,11 @@ async fn put_right(verb: &str, args: &[String], json: bool) -> Result<Option<Val
         return Ok(None);
     }
     if verb == "upgrade" {
-        let rest = if names_product(args) {
-            &args[1..]
-        } else {
-            args
+        let flags = match names_product(args) {
+            true => parse_one(args).map(|(flags, _)| flags),
+            false => parse(verb, args),
         };
-        let Ok(flags) = parse(verb, rest) else {
+        let Ok(flags) = flags else {
             return Ok(None);
         };
         return halfway::first(Some(&flags), json).await;
@@ -411,6 +410,11 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
 
 /// `ahjo upgrade swarm|desk|brain ...`: one of them alone.
 async fn upgrade_one(args: &[String]) -> Result<Value, Error> {
+    let (flags, scope) = parse_one(args)?;
+    upgrade(&flags, scope).await
+}
+
+fn parse_one(args: &[String]) -> Result<(Flags, upgrade::Scope), Error> {
     let bad = |why: String| Error::new("bad_arguments", format!("{why}\n{UPGRADE_USAGE}"));
     let (named, rest) = args.split_first().expect("a product is named");
     let scope = upgrade::Scope::named(named).ok_or_else(|| {
@@ -430,7 +434,7 @@ async fn upgrade_one(args: &[String]) -> Result<Value, Error> {
             "--automatic and --watch cover everything installed here: name no product".into(),
         ));
     }
-    upgrade(&flags, scope).await
+    Ok((flags, scope))
 }
 
 /// `ahjo upgrade`: from the build the flags name; on a machine following a
@@ -597,6 +601,15 @@ fn io(what: &str, path: &Path, error: std::io::Error) -> Error {
     Error::new("io", format!("{what} {}: {error}", path.display()))
 }
 
+/// Writes out the folder `file` is in, so what was just renamed or linked
+/// there is there also after the machine went down.
+fn settle_folder(file: &Path) -> Result<(), Error> {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    std::fs::File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| io("writing", dir, e))
+}
+
 /// Where process `pid` writes the file it is about to put at `to`.
 fn unplaced(to: &Path, pid: u32) -> PathBuf {
     let name = to.file_name().unwrap_or_default().to_string_lossy();
@@ -625,7 +638,8 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
         std::fs::File::open(&next)
             .and_then(|file| file.sync_all())
             .map_err(|e| io("writing", &next, e))?;
-        std::fs::rename(&next, to).map_err(|e| io("replacing", to, e))
+        std::fs::rename(&next, to).map_err(|e| io("replacing", to, e))?;
+        settle_folder(to)
     })();
     placed.map_err(|error| match std::fs::remove_file(&next) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Error::new(

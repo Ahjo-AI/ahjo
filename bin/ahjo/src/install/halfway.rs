@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::upgrade::{self, Handout, Part};
-use super::{Flags, Identity, apps, follow, io, main_pid, previous, release};
+use super::{Flags, Identity, apps, follow, io, main_pid, previous, release, systemctl};
 
 /// How far an upgrade is.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,10 +178,16 @@ pub(super) fn over() -> Result<(), Error> {
     }
 }
 
+/// Whether there is a journal: of an upgrade that runs now, or, for whoever
+/// holds the lock, of one that was stopped halfway.
+pub(super) fn is_left() -> bool {
+    path().is_ok_and(|path| path.exists())
+}
+
 /// What `ahjo installed` says of an upgrade that was stopped halfway, if
 /// one was. One that runs now holds the lock, and is not one.
 pub(super) fn told() -> Option<String> {
-    if !path().ok()?.exists() || follow::lock().is_err() {
+    if !is_left() || follow::hold().is_err() {
         return None;
     }
     Some(match Journal::read() {
@@ -214,24 +220,28 @@ pub(super) fn mended() -> Option<String> {
 /// was run from one just put back. Answers instead when that was all there
 /// was to do: `ahjo upgrade` naming no build, run from an installed program.
 pub(super) async fn first(flags: Option<&Flags>, json: bool) -> Result<Option<Value>, Error> {
-    if !path()?.exists() {
+    if !is_left() {
         return Ok(None);
     }
     // An upgrade that runs now is not one that was stopped.
-    let Ok(held) = follow::lock() else {
+    let Ok(held) = follow::hold() else {
         return Ok(None);
     };
     let Some(journal) = Journal::read()? else {
         return Ok(None);
     };
-    let running = std::env::current_exe().and_then(std::fs::canonicalize);
-    let running =
-        running.map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
+    let running = std::env::current_exe()
+        .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
+    // As Linux names one replaced since it started: the watch's may be.
+    let running = match running.to_string_lossy().strip_suffix(" (deleted)") {
+        Some(replaced) => PathBuf::from(replaced),
+        None => running,
+    };
     let installed = (journal.parts.iter().flat_map(|part| &part.swaps))
         .map(|swap| swap.to.clone())
-        .find(|to| std::fs::canonicalize(to).is_ok_and(|to| to == running));
+        .find(|to| super::placed::same_file(to, &running));
     let mut stops = Stops::new()?;
-    let said = mend(journal).await?;
+    let said = mend(journal, &mut stops).await?;
     drop(held);
     if let Some(signal) = stops.heard() {
         return Err(Error::new(
@@ -279,16 +289,30 @@ fn go_on(_program: &Path, _tell: Option<&String>, said: &str) -> Error {
     Error::new("unsupported", said)
 }
 
-/// Puts the upgrade of `journal` right, and says how. The journal goes
-/// however that ends: a server that does not come back is said here, and
-/// trying again would only do the same.
-async fn mend(mut journal: Journal) -> Result<String, Error> {
+/// Puts the upgrade of `journal` right, and says how. The journal stays
+/// where trying again may do better: systemd does not answer, a stop came
+/// meanwhile, or what was put in place could not be recorded. It goes where
+/// a server did not come back on its old build: that is said here, and an
+/// upgrade to another build must be free to mend it.
+async fn mend(mut journal: Journal, stops: &mut Stops) -> Result<String, Error> {
+    let version = journal.version().to_owned();
+    let stopped = format!("The upgrade to {version} was stopped before it was over");
+    let again = |error: Error| {
+        Error::new(
+            error.code,
+            format!(
+                "{stopped}, and could not be put right: {}. The next ahjo upgrade tries again",
+                error.message
+            ),
+        )
+    };
+    if journal.phase == Phase::Placing {
+        systemctl(&["show-environment"]).map_err(again)?;
+    }
     journal.sweep();
     // What this process half-writes, if it is killed too, is its own.
     journal.pid = std::process::id();
     journal.save()?;
-    let version = journal.version().to_owned();
-    let stopped = format!("The upgrade to {version} was stopped before it was over");
     let mut left = Vec::new();
     let done = match journal.phase {
         Phase::Keeping => {
@@ -304,21 +328,29 @@ async fn mend(mut journal: Journal) -> Result<String, Error> {
             journal
                 .parts
                 .retain_mut(|part| as_it_stands(part, &mut left));
+            // Which servers ran the new build is lost once files go back.
+            journal.save()?;
+            step("read");
             drop_windows(&journal);
             let parts = std::mem::take(&mut journal.parts);
             match parts.is_empty() {
                 true => Ok(format!("{stopped}.")),
                 false => {
-                    let ended = upgrade::roll_back(parts, stopped, timeout).await;
+                    let ended = upgrade::roll_back(parts, stopped.clone(), timeout).await;
                     match ended.code == "upgrade_failed" {
                         true => Ok(ended.message),
+                        false if stops.heard().is_some() => return Err(again(ended)),
                         false => Err(ended),
                     }
                 }
             }
         }
-        Phase::Held => finish(&journal, &mut left)
-            .map(|()| format!("{stopped}, once the new build served: it stays, and is finished.")),
+        Phase::Held => {
+            finish(&journal, &mut left).map_err(again)?;
+            Ok(format!(
+                "{stopped}, once the new build served: it stays, and is finished."
+            ))
+        }
     };
     let left = match left.is_empty() {
         true => String::new(),
@@ -344,41 +376,45 @@ fn drop_windows(journal: &Journal) {
 }
 
 /// Reads off the disk how far `part` got, for the rollback. Answers whether
-/// there is anything of it to put back: not where its program is neither
-/// build, so something else replaced it since.
+/// there is anything of it to put back: not where its program was replaced
+/// since, or is the new build with no old one kept, as another upgrade
+/// leaves it. Such a part stays as it is, with its servers running.
 fn as_it_stands(part: &mut Part, left: &mut Vec<String>) -> bool {
     let program = part.program.clone();
-    let mut replaced_since = false;
+    let mut stays = false;
     part.swaps.retain_mut(|swap| {
         let now = release::sha256(&swap.to).ok();
         let kept = previous(&swap.to);
-        swap.kept = kept.exists();
+        swap.kept = swap.old.is_some() && kept.exists();
         swap.placed = false;
         if now == swap.old {
             return true;
         }
-        if now.as_ref() != Some(&swap.new) {
-            left.push(format!(
-                "{} is of neither build, so it was replaced since: it is left as it is.",
-                swap.to.display()
-            ));
-            replaced_since |= swap.to == program;
-            return false;
-        }
-        match swap.old.is_none() || release::sha256(&kept).ok() == swap.old {
-            true => swap.placed = true,
-            false => {
-                swap.kept = false;
-                swap.back = Err("the kept copy of the previous one is gone".into());
+        let why = if now.as_ref() != Some(&swap.new) {
+            "is of neither build, so it was replaced since"
+        } else if swap.old.is_some() && release::sha256(&kept).ok() != swap.old {
+            "is the new build, and the one before it is no longer kept"
+        } else {
+            swap.placed = true;
+            return true;
+        };
+        left.push(format!("{} {why}: it is left as it is.", swap.to.display()));
+        stays |= swap.to == program;
+        false
+    });
+    if stays {
+        // One the upgrade had stopped would stay so.
+        for server in &part.servers {
+            if server.restarted && super::is_down(&super::state(&server.service)) {
+                left.push(match systemctl(&["start", &server.service]) {
+                    Ok(_) => format!("Started {}, which it had stopped.", server.service),
+                    Err(error) => format!("{} is stopped: {}.", server.service, error.message),
+                });
             }
         }
-        true
-    });
-    if replaced_since {
         return false;
     }
-    let is_new =
-        (part.swaps.iter()).any(|swap| swap.to == program && (swap.placed || swap.back.is_err()));
+    let is_new = (part.swaps.iter()).any(|swap| swap.to == program && swap.placed);
     for server in &mut part.servers {
         // Started since the program was replaced, by the upgrade, by
         // systemd after a crash, or with the machine: it runs the new one.
@@ -405,11 +441,19 @@ fn finish(journal: &Journal, left: &mut Vec<String>) -> Result<(), Error> {
         }
         let _ = std::fs::remove_file(previous(&swap.to));
     }
-    if let Some((dir, version)) = &journal.windows {
-        apps::prune(dir, version)?;
+    if let Some((dir, version)) = &journal.windows
+        && let Err(error) = apps::prune(dir, version)
+    {
+        left.push(format!("{}.", error.message));
     }
-    if let (Some((dir, programs, version)), true) = (&journal.handout, all_new) {
-        apps::hand_out(programs, dir, version, true)?;
+    if let (Some((dir, programs, version)), true) = (&journal.handout, all_new)
+        && let Err(error) = apps::hand_out(programs, dir, version, true)
+    {
+        left.push(format!(
+            "It is not handed out to the machines that follow this one: {}; ahjo install hands \
+             it out.",
+            error.message
+        ));
     }
     Ok(())
 }

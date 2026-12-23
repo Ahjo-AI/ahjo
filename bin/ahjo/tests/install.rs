@@ -3325,6 +3325,9 @@ impl AllInstalled {
         // restarted and its own file has been replaced since.
         let runs = format!("/proc/{}/exe", machine.node_pid().unwrap());
         assert_eq!(digest(Path::new(&runs)), programs[0], "{at}: the node");
+        let desk = machine.pid_of("ahjo-desk-main.service").unwrap();
+        let runs = format!("/proc/{desk}/exe");
+        assert_eq!(digest(Path::new(&runs)), programs[1], "{at}: the desk");
     }
 }
 
@@ -3420,6 +3423,107 @@ async fn a_rollback_killed_midway_is_ended_by_the_next_command() {
         "answered ahjo-install-test.service=TERM,started ahjo-install-test.service=KILL",
     ];
     killed_then_put_back("ahjo-upgrade-kill-rollback", &steps).await;
+}
+
+/// The machine goes down once the new files are in place and comes up on
+/// them, and the command that puts the old ones back is killed too: the
+/// next still starts every server on its old build.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repair_killed_too_is_ended_by_the_next_command() {
+    let Some(all) = all_to_stop("ahjo-upgrade-kill-repair").await else {
+        return;
+    };
+    for stops in ["read=KILL", "stopped=KILL", "files back=KILL"] {
+        let out = all.upgrade_stopped("placed ahjo=KILL");
+        assert_eq!(out.status.code(), None, "{out:?}");
+        for service in [
+            "ahjo-desk-main.service",
+            "ahjo-brain-main.service",
+            "ahjo-install-test.service",
+        ] {
+            all.machine.systemctl(&["restart", service]);
+        }
+        let out = all.upgrade_stopped(stops);
+        assert_eq!(out.status.code(), None, "{stops}: {out:?}");
+        let upgraded = all.machine.upgrade(&all.machine.installed(), &[]);
+        all.machine.succeeded(&upgraded);
+        all.is_whole(&all.old, 1, stops).await;
+    }
+}
+
+/// While systemd does not answer, an upgrade that was killed is left as it
+/// is, for the next command; a command line that does not read touches
+/// nothing either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repair_waits_for_systemd_and_for_a_command_that_reads() {
+    let Some(all) = all_to_stop("ahjo-upgrade-kill-offline").await else {
+        return;
+    };
+    let machine = &all.machine;
+    let out = all.upgrade_stopped("placed brain=KILL");
+    assert_eq!(out.status.code(), None, "{out:?}");
+    let halfway = machine.programs();
+    for wrong in [&["upgrade", "nosuch"][..], &["upgrade", "desk", "--watch"]] {
+        let out = machine.product(&machine.installed(), wrong);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+    let offline = machine.dir.join("systemd/offline");
+    std::fs::write(&offline, "").unwrap();
+    let out = machine.upgrade(&machine.installed(), &[]);
+    std::fs::remove_file(&offline).unwrap();
+    let said = machine.refused(&out, "systemctl_failed");
+    assert!(said.contains("tries again"), "{said}");
+    assert!(machine.programs() == halfway, "it was touched");
+    machine.succeeded(&machine.upgrade(&machine.installed(), &[]));
+    all.is_whole(&all.old, 1, "offline").await;
+}
+
+/// An upgrade by hand is killed on a machine whose watch waits for its
+/// node: the watch does not build on what that left, but puts it right,
+/// and then takes the node's next build.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followers_watch_puts_a_killed_upgrade_right_before_it_updates() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-halfway") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-halfway") else {
+        return;
+    };
+    let (home, one, _) = a_home(&home_tmux);
+    let follower = Machine::new(&tmux);
+    follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    assert!(follower.runs(&one));
+    let mine = follower.deployable("mine");
+    // Refused as busy while the watch is still at its first check.
+    within(60, "the upgrade by hand to be killed", || {
+        let mut command = follower.command(&mine);
+        command
+            .args(["upgrade", "--json", "--unit", UNIT, "--from"])
+            .arg(&mine)
+            .arg("--unit-dir")
+            .arg(follower.dir.join("units"))
+            .env("AHJO_UPGRADE_STOPS", "placed ahjo=KILL");
+        let killed = command.output().unwrap().status.code().is_none();
+        killed.then_some(())
+    })
+    .await;
+    assert!(follower.runs(&mine));
+
+    let (two, app_two) = (home.deployable("two"), home.app("app-two"));
+    home.deploy(&two, &app_two);
+    within(90, "the watch to update", || {
+        (follower.runs(&two) && follower.follows()["last"]["outcome"] == "updated").then_some(())
+    })
+    .await;
+    assert!(!follower.dir.join("xdg/ahjo/upgrade.json").exists());
+    let log = follower
+        .dir
+        .join(format!("systemd/{UNIT}-follow.service.log"));
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.contains("was stopped before it was over"), "{log}");
+    assert_eq!(follower.leftovers(), Vec::<String>::new());
+    assert_eq!(health(&follower.listen()).await["status"], "ok");
 }
 
 /// Killed once everything had answered, the upgrade is finished by the next

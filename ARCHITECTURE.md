@@ -271,6 +271,12 @@ commit to the user's other machines, which so stay in step with it. A Linux
 machine that follows the node updates from it by itself
 (`bin/ahjo/src/install/follow.rs`).
 
+An upgrade that is stopped ends whole, on the old builds or the new. It
+answers a stop it can hear itself. For one it cannot, such as the machine
+going down, it keeps a journal in the config folder, and the next install,
+upgrade or uninstall first puts right what it left
+(`bin/ahjo/src/install/halfway.rs`).
+
 ## Kit
 
 **Every interaction has one element in the kit, the same in Swarm, Brain and
