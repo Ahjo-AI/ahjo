@@ -160,6 +160,20 @@ fn start() -> Option<Served<Fixture>> {
     }))
 }
 
+/// How many issues the store holds, which is also the newest one's number:
+/// the fake bd numbers them from one.
+fn filed_count(store: &std::path::Path) -> usize {
+    std::fs::read_to_string(store.join(".beads/count")).map_or(0, |n| n.parse().unwrap())
+}
+
+/// The newest issue's number, checked to be the only one filed since the
+/// store held `last`, which moves on to it.
+fn one_more(store: &std::path::Path, last: &mut usize) -> usize {
+    assert_eq!(filed_count(store), *last + 1, "exactly one issue was filed");
+    *last += 1;
+    *last
+}
+
 fn filed(store: &std::path::Path, n: usize) -> String {
     std::fs::read_to_string(store.join(format!(".beads/evidence-{n}/description")))
         .expect("the issue was filed")
@@ -392,10 +406,14 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let mut frozen = layer(cx);
     pin(&mut frozen);
     to_project(&mut frozen);
+    // The number of the last issue a step has accounted for, counted from
+    // just before the first one here files its own.
+    let mut last = filed_count(&running.store);
     file_report(cx, &mut frozen, &shell, "This panel will not close");
     gone(cx);
 
-    let text = filed(&running.store, 1);
+    let first = one_more(&running.store, &mut last);
+    let text = filed(&running.store, first);
     for named in [
         "Pin 1: the spot at",
         "Page: toy",
@@ -406,7 +424,11 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     ] {
         assert!(text.contains(named), "the report names {named:?}:\n{text}");
     }
-    assert_eq!(filed_type(&running.store, 1), "task", "a task by default");
+    assert_eq!(
+        filed_type(&running.store, first),
+        "task",
+        "a task by default"
+    );
     let picture = text
         .lines()
         .find_map(|l| l.strip_prefix("Screenshot: "))
@@ -462,7 +484,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     gone(cx);
     assert_eq!(kept(folder), 1, "the report is kept on the node");
     assert!(
-        filed(&running.store, 2)
+        filed(&running.store, one_more(&running.store, &mut last))
             .contains(&format!("Report: {}", folder.parent().unwrap().display())),
         "and filed in the project"
     );
@@ -474,10 +496,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     frozen.simulate_input("Never mind");
     frozen.simulate_keystrokes("escape");
     gone(cx);
-    assert!(
-        !running.store.join(".beads/evidence-3").exists(),
-        "Escape filed nothing"
-    );
+    assert_eq!(filed_count(&running.store), last, "Escape filed nothing");
 
     // Escape before any pin does the same, and the report opens again
     // after, with nothing of what was put away (ahjo-35lo): the next one
@@ -503,7 +522,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     pin(&mut frozen);
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "The label is cut off");
-    let text = filed(&running.store, 3);
+    let text = filed(&running.store, one_more(&running.store, &mut last));
     assert!(
         text.contains("Pin 1: the spot at 120,200, on Korpi - Google Chrome (chrome.exe)"),
         "the report names the window under the pin:\n{text}"
@@ -523,14 +542,14 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "The toy is off");
     gone(cx);
-    let text = filed(&running.store, 4);
+    let text = filed(&running.store, one_more(&running.store, &mut last));
     assert!(text.contains("screen.png"), "the picture goes:\n{text}");
     assert!(text.contains("Sessions in the window: none"), "{text}");
 
     // The window shows a session, in a private workspace or not: the
     // picture and its name go, and nothing is said of leaving anything out
     // (ahjo-qcuw).
-    for (n, name, private) in [(5, PRIVATE_SESSION, true), (6, "alpha", false)] {
+    for (name, private) in [(PRIVATE_SESSION, true), ("alpha", false)] {
         focus(cx, &host, &running.id, name, private);
         cx.simulate_keystrokes("ctrl-shift-f12");
         let mut frozen = layer(cx);
@@ -538,7 +557,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         to_project(&mut frozen);
         file_report(cx, &mut frozen, &shell, "Something about a session");
         gone(cx);
-        let text = filed(&running.store, n);
+        let text = filed(&running.store, one_more(&running.store, &mut last));
         let shown = format!("Sessions in the window: {name} on node {}", running.id);
         assert!(text.contains(&shown), "{text}");
         assert!(!text.contains("left out"), "{text}");
@@ -565,8 +584,9 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     plain.simulate_click(feature, gpui::Modifiers::none());
     // The text has the keyboard again after the choice.
     file_report(cx, &mut plain, &shell, "Just my words");
-    assert_eq!(filed_type(&running.store, 7), "feature");
-    let text = filed(&running.store, 7);
+    let n = one_more(&running.store, &mut last);
+    assert_eq!(filed_type(&running.store, n), "feature");
+    let text = filed(&running.store, n);
     let path = std::path::Path::new(text.trim().strip_prefix("Report: ").unwrap());
     let facts = std::fs::read_to_string(path.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&facts).unwrap();
@@ -609,7 +629,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     std::fs::remove_file(&refuses).unwrap();
     file_report(cx, &mut frozen, &shell, ", twice sent");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 8), "Said once, twice sent");
+    let n = one_more(&running.store, &mut last);
+    assert_eq!(filed_title(&running.store, n), "Said once, twice sent");
 
     // Refused after Escape from the text, the status line says so.
     std::fs::write(&held, "").unwrap();
@@ -649,12 +670,14 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut newer);
     newer.simulate_input("The newer one");
     std::fs::remove_file(&held).unwrap();
-    said(cx, &shell, "Filed evidence-9");
+    said(cx, &shell, &format!("Filed evidence-{}", last + 1));
+    let left = one_more(&running.store, &mut last);
     assert_eq!(cx.windows().len(), 2, "the newer report stays open");
     file_report(cx, &mut newer, &shell, " stays");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 9), "Left while filing");
-    assert_eq!(filed_title(&running.store, 10), "The newer one stays");
+    let stays = one_more(&running.store, &mut last);
+    assert_eq!(filed_title(&running.store, left), "Left while filing");
+    assert_eq!(filed_title(&running.store, stays), "The newer one stays");
 
     // What reaches the node of the picture: where each PNG dropped was cut.
     let drops = running.store.parent().unwrap().join("drops");
@@ -688,13 +711,14 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert_eq!(shown, [(168, 112)], "the area that was sent is shown");
     gone(cx);
     assert_eq!(sent_since(&before), [marked], "only the area is sent");
-    let report = kept_report(&running.store, 11);
+    let n = one_more(&running.store, &mut last);
+    let report = kept_report(&running.store, n);
     assert_eq!(report.files, ["pin-1.png"]);
     assert_eq!(
         report.pins,
         ["Pin 1: the area 300×200 at 1200,900, picture 1 (pin-1.png)"]
     );
-    let text = filed(&running.store, 11);
+    let text = filed(&running.store, n);
     assert!(!text.contains("Korpi"), "no window is named:\n{text}");
     assert!(!report.evidence.contains("Sessions"), "{}", report.evidence);
 
@@ -713,13 +737,14 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     file_report(cx, &mut frozen, &shell, "This part, and there");
     gone(cx);
     assert_eq!(sent_since(&before), [marked], "only the area is sent");
-    let report = kept_report(&running.store, 12);
+    let n = one_more(&running.store, &mut last);
+    let report = kept_report(&running.store, n);
     assert_eq!(report.files, ["pin-1.png"]);
     assert_eq!(
         report.pins,
         ["Pin 1: the area 300×200 at 1200,900, picture 1 (pin-1.png)"]
     );
-    let text = filed(&running.store, 12);
+    let text = filed(&running.store, n);
     assert!(text.contains("\nPicture 1: "), "{text}");
     assert!(!text.contains("Pin 1 close up"), "{text}");
     assert!(!text.contains("Korpi"), "no window is named:\n{text}");
@@ -736,7 +761,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         sent_since(&before),
         [((0, 0), (1600, 1200)), ((0, 160), (640, 480))]
     );
-    let report = kept_report(&running.store, 13);
+    let report = kept_report(&running.store, one_more(&running.store, &mut last));
     assert_eq!(report.files, ["pin-1.png", "screen.png"]);
     assert!(report.evidence.contains("Sessions in the window: "));
 
@@ -754,7 +779,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(file_report(cx, &mut plain, &shell, "Words alone").is_empty());
     gone(cx);
     assert!(sent_since(&before).is_empty());
-    let report = kept_report(&running.store, 14);
+    let report = kept_report(&running.store, one_more(&running.store, &mut last));
     assert!(report.files.is_empty() && report.pins.is_empty());
     assert_eq!(report.evidence, "");
 
@@ -772,10 +797,13 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     said(
         cx,
         &shell,
-        "Filed evidence-15, pin 1's picture not kept on the node: ",
+        &format!(
+            "Filed evidence-{}, pin 1's picture not kept on the node: ",
+            last + 1
+        ),
     );
     gone(cx);
-    let report = kept_report(&running.store, 15);
+    let report = kept_report(&running.store, one_more(&running.store, &mut last));
     assert!(report.files.is_empty(), "{report:?}");
     assert!(
         report.pins[0].contains(", its picture not kept"),
@@ -807,7 +835,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     gone(cx);
     let (flat, tall): (Cut, Cut) = (((200, 44), (600, 40)), ((1544, 200), (40, 400)));
     assert_eq!(sent_since(&before), [flat, marked, tall]);
-    let report = kept_report(&running.store, 16);
+    let report = kept_report(&running.store, one_more(&running.store, &mut last));
     assert_eq!(report.files, ["pin-1.png", "pin-2.png", "pin-3.png"]);
     assert_eq!(
         report.pins,
@@ -864,10 +892,11 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     frozen.simulate_input("All of it");
     let button = frozen.debug_bounds("report-sends-whole").unwrap().center();
     frozen.simulate_click(button, none);
-    said(cx, &shell, "Filed evidence-17");
+    said(cx, &shell, &format!("Filed evidence-{}", last + 1));
     gone(cx);
     assert_eq!(sent_since(&before), [((0, 0), (1600, 1200))]);
-    assert!(kept_report(&running.store, 17).pins.is_empty());
+    let n = one_more(&running.store, &mut last);
+    assert!(kept_report(&running.store, n).pins.is_empty());
 
     // A mark taken away while it is held stays away, and leaves the others
     // as they are; with the last one gone, Escape still leaves.
