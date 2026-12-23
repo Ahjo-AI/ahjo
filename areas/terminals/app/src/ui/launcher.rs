@@ -511,7 +511,7 @@ impl Launcher {
                 },
             };
             s.report(&format!("Launching {name}…"), false, None);
-            s.track_launch(&node, id, l, lands);
+            s.track_launch(&node, id, l, lands, cx);
             s.remember_folder_of(&node, id);
             if index == SEND {
                 s.send_launching(&node, id);

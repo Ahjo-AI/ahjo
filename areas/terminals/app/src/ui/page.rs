@@ -201,6 +201,8 @@ pub struct Geo {
 pub struct PendingLaunch {
     launch: Launch,
     lands: Lands,
+    /// The page that showed when it was asked for.
+    over: Option<&'static str>,
     status_revision: u64,
     /// A launcher's launch: its folder joins the recent ones once it
     /// started, so a folder that failed is not offered again.
@@ -233,8 +235,8 @@ pub enum Lands {
     /// Peek, over whichever page shows: a start from another page, so the
     /// user stays where they were (desk AH138). From the start form
     /// (`form`), only while the form is still open; a quick shell's or one
-    /// another page asked for (`Ask::Launch`), unless the Sessions page
-    /// shows with one of its layers open.
+    /// another page asked for (`Ask::Launch`), only while the page it was
+    /// asked from still shows.
     Peek { form: bool },
     /// Nowhere: a restart or copy keeps its windows, Send pastes into its
     /// own, another page's ask only starts it.
@@ -283,10 +285,10 @@ pub struct Terminals {
     pub diagram_of: Option<Key>,
     /// What the name field names, while it is open.
     pub naming: Option<Naming>,
-    /// Status lines said since the page last handed them to the app.
-    said: Vec<Status>,
     /// How many times the name field has been given something to name.
     namings: u64,
+    /// Status lines said since the page last handed them to the app.
+    said: Vec<Status>,
     pub geo: Rc<RefCell<[Geo; SLOTS]>>,
     /// The small pictures each window last drew, for the pointer.
     pub chips: Rc<RefCell<[Vec<super::tiles::pictures::Chip>; SLOTS]>>,
@@ -505,9 +507,9 @@ impl Terminals {
             diagram_of: None,
             send_area: cx.focus_handle(),
             naming: None,
+            namings: 0,
             said,
             geo: Rc::new(RefCell::new([Geo::default(); SLOTS])),
-            namings: 0,
             chips: Rc::default(),
             pictures: Default::default(),
             launch_grids: Rc::default(),
@@ -902,6 +904,7 @@ impl Terminals {
                 let Some(PendingLaunch {
                     launch,
                     lands,
+                    over,
                     status_revision,
                     remember_folder,
                 }) = self.launches.remove(&(node.to_string(), id))
@@ -941,14 +944,16 @@ impl Terminals {
                         self.save(cx);
                         // The user it launched as: the launcher's may have
                         // changed while it waited.
-                        let peeked = self.land_started(lands, key.clone(), window, cx);
+                        let peeked = self.land_started(lands, over, key.clone(), window, cx);
                         let peek = (!peeked && matches!(lands, Lands::Peek { .. }))
                             .then(|| ("Peek".to_string(), Act::Peek(key)));
                         match started.warning {
                             Some(warning) => {
                                 self.report(&format!("Launched {name}, but {warning}"), true, peek)
                             }
-                            None if self.status_revision == status_revision => {
+                            // Whatever was said meanwhile, a session not
+                            // shown is told of: this is the way to it.
+                            None if peek.is_some() || self.status_revision == status_revision => {
                                 self.report(&format!("Launched {name}"), false, peek)
                             }
                             None => {}
@@ -1119,12 +1124,20 @@ impl Terminals {
         at
     }
 
-    pub(super) fn track_launch(&mut self, node: &str, id: u32, launch: Launch, lands: Lands) {
+    pub(super) fn track_launch(
+        &mut self,
+        node: &str,
+        id: u32,
+        launch: Launch,
+        lands: Lands,
+        cx: &App,
+    ) {
         self.launches.insert(
             (node.to_string(), id),
             PendingLaunch {
                 launch,
                 lands,
+                over: self.host.shown_page(cx),
                 status_revision: self.status_revision,
                 remember_folder: false,
             },
@@ -1314,6 +1327,7 @@ impl Terminals {
     fn land_started(
         &mut self,
         lands: Lands,
+        over: Option<&'static str>,
         key: Key,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1328,9 +1342,10 @@ impl Terminals {
                 let wanted = if form {
                     self.is_open(surface::START, cx)
                 } else {
-                    // On another page this page's own layers (the start
-                    // form) give way; here one open stays on top.
-                    !self.shown || !self.host.has_open(cx)
+                    // A start can take seconds: once the user is on another
+                    // page, Peek would cover it and take what they type
+                    // there. The notice offers Peek instead.
+                    over == self.host.shown_page(cx)
                 };
                 if !wanted {
                     return false;
@@ -1390,6 +1405,7 @@ impl Terminals {
     /// one's dismiss comes later and must not end this one, so each is
     /// numbered.
     fn name_in_field(&mut self, naming: Naming, cx: &mut Context<Self>) {
+        self.namings += 1;
         match self.naming.replace(naming) {
             Some(Naming::Tab(_)) => self.host.close_layer(surface::RENAME_TAB, cx),
             Some(Naming::Session(..)) => self.host.close_layer(surface::RENAME_SESSION, cx),
@@ -1403,7 +1419,6 @@ impl Terminals {
         let name = s.name();
         let focus = match &s {
             Surface::Overview => self.focus.clone(),
-        self.namings += 1;
             Surface::Peek => self.peek_focus.clone(),
             Surface::Tidy => self.tidy_focus(cx),
             Surface::Start => self.launchers[super::launcher::PEEK].read(cx).keyboard(cx),
@@ -1545,6 +1560,8 @@ impl Terminals {
                 self.chips.borrow_mut()[PEEK_SLOT].clear();
                 self.sync(cx);
             }
+            // Another name has the field now.
+            surface::RENAME_TAB | surface::RENAME_SESSION if naming != self.namings => {}
             // Escape closed the rename: the name stays as it was.
             surface::RENAME_TAB if matches!(self.naming, Some(Naming::Tab(_))) => {
                 self.name_edit.update(cx, |e, cx| e.revert(cx));
@@ -1558,8 +1575,6 @@ impl Terminals {
     }
 
     /// Opens the app's menu at `at` with these rows.
-            // Another name has the field now.
-            surface::RENAME_TAB | surface::RENAME_SESSION if naming != self.namings => {}
     pub fn menu(&mut self, rows: Vec<MenuRow>, at: Spot, cx: &mut Context<Self>) {
         self.menu_at = at;
         self.host.menu_on(rows, at, cx);
@@ -1806,7 +1821,7 @@ impl Terminals {
                     .update(cx, |e, cx| e.start(&name, window, cx));
                 return;
             }
-            Act::Copy(k) => self.copy_session(&k),
+            Act::Copy(k) => self.copy_session(&k, cx),
             Act::Kill(k) => self.kill_sessions(&[k], false),
             Act::KillPicked => {
                 let targets = self.pick_targets();
@@ -1858,7 +1873,7 @@ impl Terminals {
                 self.zoom_slot(w, ahjo_app_kit::zoom::Zoom::Reset, 1, cx);
                 return;
             }
-            Act::Restart(k) => self.restart(k),
+            Act::Restart(k) => self.restart(k, cx),
             Act::OpenPrinted(opening) => return self.ask_link(opening.ask(), cx),
         }
         self.sync(cx);
@@ -1934,7 +1949,7 @@ impl Terminals {
 
     /// Makes an ended session again under the same name and user. A witnessed
     /// launch keeps its recipe; other sessions use a shell in their last folder.
-    fn restart(&mut self, k: Key) {
+    fn restart(&mut self, k: Key, cx: &App) {
         if self.restarting.contains(&k) {
             return;
         }
@@ -1948,7 +1963,7 @@ impl Terminals {
         match self.fleet.launch_on(&k.node, launch.clone(), None) {
             Some(id) => {
                 self.report(&format!("Restarting {}…", k.name), false, None);
-                self.track_launch(&k.node, id, launch, Lands::Stays);
+                self.track_launch(&k.node, id, launch, Lands::Stays, cx);
                 self.restarting.insert(k);
             }
             None => self.report(
@@ -2504,7 +2519,7 @@ impl Page for Terminals {
                 folder,
                 issue,
             } => {
-                self.launch_asked(node.as_str(), &folder, issue);
+                self.launch_asked(node.as_str(), &folder, issue, cx);
                 self.flush(cx);
                 cx.notify();
             }

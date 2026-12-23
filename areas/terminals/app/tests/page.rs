@@ -598,6 +598,30 @@ fn sessions_open_and_start_in_peek_over_another_page(cx: &mut TestAppContext) {
         peeked(cx).as_deref() == Some("asked")
     });
     on_toy(cx, "a page's Launch");
+    cx.simulate_keystrokes("shift-escape");
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+
+    // The user went to another page before the node answered: the session
+    // starts, and Peek does not open over what they do now.
+    let ask = Ask::Launch {
+        node: NodeId(running.node.clone()),
+        folder: folder_named(&settings, "late").to_string(),
+        issue: None,
+    };
+    let waits = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| !p.launches.is_empty());
+    ahjo_testkit::app::held_still(cx, "tab-sessions-0");
+    cx.update(|_, cx| toy.ask(ask, cx)).expect("answered");
+    // Before the node's answer is taken.
+    ahjo_testkit::app::in_one_turn(cx, &[ahjo_testkit::app::Gesture::Click("tab-sessions-0")]);
+    until(cx, "the late session to start", |cx| {
+        !waits(cx) && page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "late"))
+    });
+    assert_eq!(peeked(cx), None, "Peek opened over another page");
+    click(cx, "tab-toy".into());
+    click(cx, format!("row-{}::asked", running.node));
+    until(cx, "asked in Peek again", |cx| {
+        peeked(cx).as_deref() == Some("asked")
+    });
 
     // Scheduling a prompt from Peek hands the session to the page that
     // schedules, and Peek does not stay over it.

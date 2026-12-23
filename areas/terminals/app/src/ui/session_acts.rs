@@ -11,7 +11,7 @@ use crate::store::sessions::Key;
 use ahjo_app_kit::ask::LaunchIssue;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_terminals_contract::session_name;
-use gpui::{Context, KeyDownEvent, Pixels, Point, Window};
+use gpui::{App, Context, KeyDownEvent, Pixels, Point, Window};
 
 /// How a click on a rail row changes the pick: Ctrl (or Cmd) flips it,
 /// Shift adds a range, a plain click empties it and peeks.
@@ -60,7 +60,7 @@ impl Terminals {
     /// Launches what the session runs again, in its folder, on its node and
     /// Unix user, named next in its family: the node's `session copy`, which
     /// knows the folder the session is in now.
-    pub fn copy_session(&mut self, k: &Key) {
+    pub fn copy_session(&mut self, k: &Key, cx: &App) {
         let Some(s) = self.fleet.session(k).cloned() else {
             self.report(
                 &format!("Could not copy {}: it is gone", k.name),
@@ -102,7 +102,7 @@ impl Terminals {
         match self.fleet.copy_on(&k.node, &s.id, hooks, launch.size) {
             Some(id) => {
                 self.report(&format!("Copying {} as {name}…", k.name), false, None);
-                self.track_launch(&k.node, id, launch, Lands::Stays);
+                self.track_launch(&k.node, id, launch, Lands::Stays, cx);
             }
             None => self.report(
                 &format!("Could not copy {}: its device is away", k.name),
@@ -117,7 +117,7 @@ impl Terminals {
     /// here), named `shell` or the next free `shell-N`, beside the focused
     /// window once it starts, or in Peek when another page shows. Its
     /// tile's × takes it out like any other.
-    pub fn quick_shell(&mut self) {
+    pub fn quick_shell(&mut self, cx: &App) {
         let focused = self
             .focused_key()
             .and_then(|k| self.fleet.session(&k).cloned());
@@ -179,7 +179,7 @@ impl Terminals {
                 } else {
                     Lands::Peek { form: false }
                 };
-                self.track_launch(&node, id, launch, lands);
+                self.track_launch(&node, id, launch, lands, cx);
             }
             None => self.report(&format!("No shell: {node} is away"), true, None),
         }
@@ -189,7 +189,7 @@ impl Terminals {
     /// in `folder`, named for its issue or else its folder, with the harness
     /// last launched (else the node's first) and its kept flags; once
     /// started it opens in Peek over the page that asked.
-    pub fn launch_asked(&mut self, node: &str, folder: &str, issue: Option<LaunchIssue>) {
+    pub fn launch_asked(&mut self, node: &str, folder: &str, issue: Option<LaunchIssue>, cx: &App) {
         let Some(c) = self.fleet.get(node) else {
             let why = match self.where_is(node) {
                 Some(p) => format!("{} is away", p.device),
@@ -264,7 +264,7 @@ impl Terminals {
                 } else {
                     Lands::Peek { form: false }
                 };
-                self.track_launch(node, id, launch, lands);
+                self.track_launch(node, id, launch, lands, cx);
             }
             None => self.report(
                 &format!("Could not start {name}: its device is away"),

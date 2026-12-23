@@ -203,7 +203,7 @@ impl Terminals {
             }
             // From another page both start a session in Peek there, so the
             // user stays where they were (desk AH138).
-            Action::QuickShell => self.quick_shell(),
+            Action::QuickShell => self.quick_shell(cx),
             Action::Launcher => {
                 // The launcher starts where the focused window's session runs.
                 let near = ws.shown(ws.focus).map(|b| b.key.node.clone());
