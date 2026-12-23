@@ -763,6 +763,8 @@ impl FilesPage {
             match event {
                 InlineEditEvent::Committed(name) => page.give_name(name.trim(), window, cx),
                 InlineEditEvent::Reverted => page.stop_naming(window, cx),
+                // Told only by an edit kept as a draft.
+                InlineEditEvent::Typed(_) => {}
             }
         })
         .detach();

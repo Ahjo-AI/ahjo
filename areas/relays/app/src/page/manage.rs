@@ -285,6 +285,8 @@ impl RelaysPage {
         let subscription = cx.subscribe(&edit, |page, _, event, cx| match event {
             InlineEditEvent::Committed(name) => page.submit_rename(name.trim(), cx),
             InlineEditEvent::Reverted => page.end_rename(cx),
+            // Told only by an edit kept as a draft.
+            InlineEditEvent::Typed(_) => {}
         });
         edit.update(cx, |edit, cx| edit.start(&relay.title, window, cx));
         self.manage.rename = Some(Rename {
