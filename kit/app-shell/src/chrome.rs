@@ -767,6 +767,7 @@ impl Render for Shell {
             .font_family(theme::FAMILY)
             .text_size(px(size::TEXT))
             .capture_key_down(cx.listener(Self::capture_key))
+            .capture_any_mouse_down(cx.listener(Self::pressed))
             .on_key_down(cx.listener(Self::zoom_key))
             .child(self.render_tab_bar(window, cx))
             .child(

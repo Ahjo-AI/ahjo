@@ -1534,6 +1534,24 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     assert!(drawn(cx, "file") && !drawn(cx, "issue") && focused(cx, &file));
     assert!(drawn(cx, "panel-tab-toy-a/issue"), "in one part again");
 
+    // With no room for two, none is offered, nor does a drop make one.
+    cx.simulate_resize(gpui::size(high.width, px(400.)));
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/file");
+    assert!(drawn(cx, "menu-label-Close"), "the tab's menu");
+    assert!(!drawn(cx, "menu-label-Put below"));
+    cx.simulate_keystrokes("escape");
+    let from = ahjo_testkit::app::held_still(cx, "panel-tab-toy-a/file").center();
+    let low = place(cx, "panel-right");
+    let to = gpui::point(low.center().x, low.bottom() - px(40.));
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(from + gpui::point(px(12.), px(12.)), left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    cx.simulate_resize(high);
+    cx.run_until_parked();
+    assert!(!(drawn(cx, "issue") && drawn(cx, "file")), "still one part");
+    show(cx, &file);
+
     // Dragged to the lower half, it has a part of its own there.
     let from = ahjo_testkit::app::held_still(cx, "panel-tab-toy-a/file").center();
     let low = place(cx, "panel-right");
@@ -1604,6 +1622,30 @@ fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppConte
     }
     assert_eq!(drawn(cx), ["one", "two", "three"]);
 
+    // With the lowest at its least height, the line above the middle one
+    // goes as far as it is dragged, and the lowest keeps its height.
+    let height = |cx: &mut VisualTestContext, name: &'static str| {
+        f32::from(cx.debug_bounds(name).expect("drawn").size.height)
+    };
+    let drag = |cx: &mut VisualTestContext, name: &str, by: f32| {
+        let line = shell.read_with(cx, |s, cx| {
+            let part = s.hub().read(cx).panel.holding(&format!("toy-a/{name}"));
+            format!("panel-line-{}", part.expect("its part"))
+        });
+        let from = ahjo_testkit::app::held_still(cx, &line).center();
+        let to = gpui::point(from.x, from.y + px(by));
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        cx.run_until_parked();
+    };
+    drag(cx, "three", 400.);
+    let (one_was, least) = (height(cx, "one"), height(cx, "three"));
+    drag(cx, "two", 30.);
+    assert!((height(cx, "one") - one_was - 30.).abs() < 2.);
+    assert!((height(cx, "three") - least).abs() < 2.);
+
     press(cx, "two");
     show(cx, &send, true);
     assert_eq!(drawn(cx), ["one", "three", "send"]);
@@ -1612,6 +1654,18 @@ fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppConte
         assert_eq!(drawn(cx), ["one", "three", "send"], "{name} pressed");
     }
     cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(drawn(cx), ["one", "two", "three"]);
+
+    // Too low for a part beside it, Send covers them all, and Ctrl+W on the
+    // panel closes it, not a tab under it.
+    cx.simulate_resize(gpui::size(px(1400.), px(400.)));
+    show(cx, &send, true);
+    assert_eq!(drawn(cx), ["send"]);
+    let panel = shell.read_with(cx, |s, cx| s.hub().read(cx).panel_focus.clone());
+    cx.update(|window, cx| window.focus(&panel, cx));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.simulate_resize(gpui::size(px(1400.), px(950.)));
     cx.run_until_parked();
     assert_eq!(drawn(cx), ["one", "two", "three"]);
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));

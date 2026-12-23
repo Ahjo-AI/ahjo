@@ -738,12 +738,17 @@ impl<T: Named> Parts<T> {
     }
 
     /// Where a content without a tab opens beside page `page`: the part last
-    /// used of those standing there, but for the one it is opened from.
+    /// used of those standing there, but for the one it is opened from and,
+    /// while there are others, the one that gave way to what is there for
+    /// one act.
     fn opens_in(&self, page: &str) -> Option<usize> {
         let used = || self.used.iter().filter_map(|id| self.at(*id));
         let stands = |at: &usize| self.parts[*at].shown_on(page).is_some();
         let is_other = |at: &usize| Some(self.parts[*at].id) != self.acting;
-        let other = used().find(|at| stands(at) && is_other(at));
+        let gave_way = self.covered.filter(|_| self.passing_on(page).is_some());
+        let is_seen = |at: &usize| Some(self.parts[*at].id) != gave_way;
+        let seen = used().find(|at| stands(at) && is_other(at) && is_seen(at));
+        let other = seen.or_else(|| used().find(|at| stands(at) && is_other(at)));
         other.or_else(|| used().find(stands)).or(used().next())
     }
 
@@ -765,19 +770,24 @@ impl<T: Named> Parts<T> {
     }
 
     /// Whether the tab of `name` can be put above or below part `part`: it
-    /// could not in a part it has to itself, which would only move.
-    pub fn can_split(&self, name: &str, part: PartId) -> bool {
-        let alone = |at: usize| self.parts[at].id == part && self.parts[at].contents.len() == 1;
-        self.at(part).is_some() && self.part_of(name).is_some_and(|at| !alone(at))
+    /// could not in a part it has to itself on page `page`, which would only
+    /// move there.
+    pub fn can_split(&self, name: &str, part: PartId, page: &str) -> bool {
+        let is_alone = |at: usize| {
+            let from = &self.parts[at];
+            from.id == part && from.tabs_on(page).all(|c| c.name() == name)
+        };
+        self.at(part).is_some() && self.part_of(name).is_some_and(|at| !is_alone(at))
     }
 
     /// Puts the tab of `name` in a part of its own above or below part
     /// `part`, whose height the two share evenly. A tab the user places is
-    /// kept.
-    pub fn split(&mut self, name: &str, part: PartId, beside: Beside) {
-        if !self.can_split(name, part) {
+    /// kept, and the panel it is placed in is open, not for it alone.
+    pub fn split(&mut self, name: &str, part: PartId, beside: Beside, page: &str) {
+        if !self.can_split(name, part, page) {
             return;
         }
+        self.alone.clear();
         let Some(content) = self.take(name) else {
             return;
         };
@@ -797,6 +807,7 @@ impl<T: Named> Parts<T> {
 
     /// Moves the tab of `name` to part `part`, showing there, and keeps it.
     pub fn move_to(&mut self, name: &str, part: PartId) {
+        self.alone.clear();
         self.put_in(name, part, true);
     }
 
@@ -935,7 +946,8 @@ impl<T: Named> Parts<T> {
         } else if was_hidden && !self.alone.contains(&name) {
             self.alone.push(name.clone());
         }
-        self.bring(&name, page);
+        // Its tab stays in the part the user has it in.
+        self.select(&name);
         let id = match self.part_of(&name).or_else(|| self.opens_in(page)) {
             Some(at) => {
                 self.parts[at].show(content);
@@ -1108,9 +1120,12 @@ mod tests {
         let mut parts = Parts::default();
         parts.show(ISSUES, false, "");
         let top = parts.parts[0].id();
-        assert!(!parts.can_split("issue/list", top), "it has the part alone");
+        assert!(
+            !parts.can_split("issue/list", top, ""),
+            "it has the part alone"
+        );
         parts.show(FILES, false, "");
-        parts.split("files/files", top, Beside::Below);
+        parts.split("files/files", top, Beside::Below, "");
         assert_eq!(columns(&parts), [["issue/list"], ["files/files"]]);
         assert_eq!(parts.parts[0].share(), parts.parts[1].share());
         // Clicked in the upper one, a file opens in the lower; from there
@@ -1128,7 +1143,7 @@ mod tests {
         parts.show(Content("files/three", None, false), false, "");
         assert_eq!(shown(&parts, ""), ["files/two", "files/three"]);
         // A third part above the lower one, and its height is dragged.
-        parts.split("files/one", low, Beside::Above);
+        parts.split("files/one", low, Beside::Above, "");
         let mid = parts.parts[1].id();
         assert_eq!(parts.parts.len(), 3);
         let half = parts.parts[1].share() + parts.parts[2].share();
@@ -1150,6 +1165,14 @@ mod tests {
             assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
             assert_eq!(parts.fitting(&all, 300., 200., true), [pressed]);
         }
+        // What is opened meanwhile leaves it covered and goes where it is
+        // seen, though that part was used longer ago.
+        parts.act_in(Some(mid));
+        parts.act_in(Some(low));
+        parts.show(Content("files/four", None, false), false, "");
+        assert_eq!(shown(&parts, "")[0], "files/four");
+        assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
+        parts.remove("files/four");
         parts.select("files/one");
         assert!(parts.fitting(&all, 500., 200., true).contains(&mid));
         parts.remove("sessions/send");
@@ -1175,7 +1198,7 @@ mod tests {
         parts.show(FILES, false, "");
         parts.show(TEXT, false, "relays");
         let top = parts.parts[0].id();
-        parts.split("relays/text", top, Beside::Below);
+        parts.split("relays/text", top, Beside::Below, "relays");
         // On its page, the file behind the issue comes up in the other part.
         parts.select("issue/list");
         parts.act_in(Some(top));
@@ -1187,10 +1210,32 @@ mod tests {
         parts.show(FILES, false, "sessions");
         assert_eq!(shown(&parts, "sessions"), ["files/files"]);
         assert_eq!(tabs(&parts), ["issue/list", "files/files"]);
+        // Shown by its own key, a tab stays where the user has it.
+        let at = parts.holding("files/files");
+        parts.select("issue/list");
+        parts.act_in(at);
+        parts.show(FILES, false, "sessions");
+        assert_eq!(parts.holding("files/files"), at);
         // The user's own press on a tab leaves it where it is.
         parts.act_in(Some(top));
         parts.select("issue/list");
         assert_eq!(shown(&parts, "relays"), ["issue/list", "relays/text"]);
+    }
+
+    #[test]
+    fn a_tab_alone_in_its_part_on_a_page_makes_no_part_there() {
+        let mut parts = Parts::default();
+        parts.show(ISSUES, false, "");
+        parts.show(TEXT, false, "relays");
+        let top = parts.parts[0].id();
+        assert!(!parts.can_split("issue/list", top, "sessions"));
+        assert!(parts.can_split("issue/list", top, "relays"));
+        assert_eq!(parts.count_split("issue/list", "relays"), 2);
+        parts.show(FILES, false, "relays");
+        parts.split("files/files", top, Beside::Below, "relays");
+        // Taken from a part that keeps none, the count stays.
+        assert_eq!(parts.count_split("files/files", "relays"), 2);
+        assert_eq!(parts.count_split("issue/list", "relays"), 3);
     }
 
     #[test]
@@ -1205,12 +1250,20 @@ mod tests {
         assert!(shown(&parts, "relays").is_empty());
         // Of two hidden parts, only the one it is in shows.
         parts.show(FILES, false, "");
-        parts.split("files/files", parts.parts[0].id(), Beside::Below);
+        parts.split("files/files", parts.parts[0].id(), Beside::Below, "");
         parts.set_open(false);
         parts.show(TEXT, true, "relays");
         assert_eq!(shown(&parts, "relays"), ["relays/text"]);
         parts.remove("relays/text");
         parts.remove("files/files");
+        parts.set_open(false);
+        // Given a part of its own by the user, both are open.
+        parts.show(TEXT, true, "relays");
+        let part = parts.holding("relays/text").expect("its part");
+        parts.split("relays/text", part, Beside::Below, "relays");
+        parts.select("relays/text");
+        assert_eq!(shown(&parts, "relays"), ["issue/list", "relays/text"]);
+        parts.remove("relays/text");
         parts.set_open(false);
         // The user takes up what was hidden: it is open everywhere.
         parts.show(TEXT, true, "");
@@ -1281,8 +1334,8 @@ mod tests {
         // Kept, it stays so in the part it is moved to; one put there while
         // merely clicked is kept by that.
         let top = parts.parts[0].id();
-        parts.split("three", top, Beside::Below);
-        parts.split("five", top, Beside::Below);
+        parts.split("three", top, Beside::Below, "");
+        parts.split("five", top, Beside::Below, "");
         parts.move_to("five", parts.parts[2].id());
         for name in ["three", "five"] {
             assert!(!parts.is_preview(name), "{name}");

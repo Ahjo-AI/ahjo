@@ -350,7 +350,7 @@ impl Shell {
     ) -> Option<Place> {
         let panel = &self.hub.read(cx).panel;
         let page = self.shown_page().unwrap_or_default();
-        if panel.can_split(name, part) {
+        if panel.can_split(name, part, page) {
             let has_room = has_room(panel.count_split(name, page), self.panel_room);
             return has_room.then_some(Place::Beside(part, beside));
         }
@@ -395,7 +395,7 @@ impl Shell {
                     match to {
                         Place::In(part) => panel.holding(name).is_some_and(|p| p != part),
                         Place::Beside(part, _) => {
-                            panel.can_split(name, part)
+                            panel.can_split(name, part, page)
                                 && has_room(panel.count_split(name, page), room)
                         }
                     }

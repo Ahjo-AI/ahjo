@@ -667,7 +667,10 @@ impl Hub {
         beside: crate::panel::Beside,
         cx: &mut Context<Self>,
     ) {
-        self.change_panel(cx, |h| h.panel.split(name, part, beside));
+        self.change_panel(cx, |h| {
+            h.panel
+                .split(name, part, beside, h.shown.unwrap_or_default())
+        });
     }
 
     /// Moves the tab of `name` to `part`.

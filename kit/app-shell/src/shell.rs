@@ -377,6 +377,22 @@ impl Shell {
         }
     }
 
+    /// A press anywhere, before the part of the panel it is in, if any, takes
+    /// it as its own.
+    pub(crate) fn pressed(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.acts_in(None, cx);
+    }
+
+    /// The user acts in part `part` of the panel, or in none. A popup acts
+    /// for where it was opened: a key or a press in it changes nothing.
+    fn acts_in(&self, part: Option<PartId>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |h, cx| {
+            if h.frame.read(cx).stack.top().is_none() {
+                h.act_in_panel(part);
+            }
+        });
+    }
+
     /// A press on the page beside an open panel, which its release may make
     /// a click outside the panel. One while something is open over the page
     /// is that thing's.
@@ -386,7 +402,6 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.hub.update(cx, |h, _| h.act_in_panel(None));
         let hub = self.hub.read(cx);
         let is_beside = hub.panel_is_open() && hub.frame.read(cx).stack.top().is_none();
         self.page_press = (is_beside && e.button == MouseButton::Left).then_some(e.position);
@@ -819,10 +834,8 @@ impl Shell {
     /// decides what becomes of it.
     pub fn capture_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // What a key opens is opened from where the keyboard is.
-        self.hub.update(cx, |h, cx| {
-            let part = h.focused_part(window, cx);
-            h.act_in_panel(part);
-        });
+        let part = self.hub.read(cx).focused_part(window, cx);
+        self.acts_in(part, cx);
         let frame = self.hub.read(cx).frame.clone();
         let key = KeyLike::of(e);
         let top = frame.read(cx).stack.top().cloned();
