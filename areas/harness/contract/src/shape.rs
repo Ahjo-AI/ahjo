@@ -96,17 +96,24 @@ pub const HARNESSES: &[Harness] = &[
         id: "agy",
         session: "antigravity",
         name: "Antigravity",
-        reads: false,
+        reads: true,
         edits: false,
-        events: &[],
+        events: &[
+            "SessionStart",
+            "PreInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "PostInvocation",
+            "Stop",
+        ],
     },
     Harness {
         id: "freehand",
         session: "freehand",
         name: "Freehand",
-        reads: false,
+        reads: true,
         edits: false,
-        events: &[],
+        events: &["on_session_start", "pre_bash", "post_bash", "post_turn"],
     },
 ];
 
