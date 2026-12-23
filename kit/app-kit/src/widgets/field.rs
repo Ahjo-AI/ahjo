@@ -124,8 +124,6 @@ pub struct TextField {
     attachments: bool,
     /// Enter starts a new line, as in a text area, instead of submitting.
     prose: bool,
-    /// Written in the theme's reading face, for prose, not the mono face.
-    reading: bool,
     /// Written in this face and ink instead of the theme's (a hand on a
     /// paper, say).
     face: Option<(&'static str, Hsla)>,
@@ -186,7 +184,6 @@ impl TextField {
             multiline: false,
             attachments: false,
             prose: false,
-            reading: false,
             face: None,
             text_size: size::TEXT,
             min_lines: 3,
@@ -273,12 +270,6 @@ impl TextField {
     /// next draw.
     pub fn set_text_size(&mut self, size: f32) {
         self.text_size = size;
-    }
-
-    /// Prose in the theme's reading face rather than the mono face.
-    pub fn reading(mut self) -> Self {
-        self.reading = true;
-        self
     }
 
     /// Written in `family` and `ink`, whatever the theme's faces are.
@@ -409,6 +400,22 @@ impl TextField {
         self.reversed = false;
         self.marked = None;
         cx.notify();
+    }
+
+    /// Puts `text` in place of what is written, as one step to undo: the
+    /// same draft goes on (somebody else's change put into it).
+    pub fn replace(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.text == text {
+            return;
+        }
+        self.history
+            .record(self.state(), TextEdit::Whole, Instant::now());
+        self.text = text.to_string();
+        self.selected = self.text.len()..self.text.len();
+        self.reversed = false;
+        self.marked = None;
+        self.goal_x = None;
+        self.changed(cx);
     }
 
     /// Selects all of the text, ending any selection the mouse is making,
@@ -1147,7 +1154,6 @@ impl TextElement {
         };
         let family = match f.face {
             Some((family, _)) => family,
-            None if f.reading => t.ty.reading,
             None => FAMILY,
         };
         let font = gpui::font(family);

@@ -205,16 +205,23 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     std::fs::write(running.issue().join("description"), "The agent's.").unwrap();
     running.changed();
     click(cx, "issue-save");
-    until(cx, "both texts", |cx| shows(cx, "issue-clash"));
-    assert!(shows(cx, "issue-field-description"));
+    until(cx, "both texts", |cx| shows(cx, "issue-both"));
     assert_eq!(running.stored("description"), "The agent's.");
+    // Escape goes back to his words, nothing saved, and a save asks again.
+    cx.simulate_keystrokes("escape");
+    until(cx, "his words again", |cx| {
+        shows(cx, "issue-field-description")
+    });
+    assert_eq!(running.stored("description"), "The agent's.");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "both texts again", |cx| shows(cx, "issue-both"));
     // Changed once more, replacing it asks again.
     std::fs::write(running.issue().join("description"), "The agent's second.").unwrap();
     running.changed();
-    click(cx, "issue-mine");
-    until(cx, "asked again", |cx| shows(cx, "issue-clash"));
+    click(cx, "conflict-overwrite");
+    until(cx, "asked again", |cx| shows(cx, "issue-both"));
     assert_eq!(running.stored("description"), "The agent's second.");
-    click(cx, "issue-mine");
+    click(cx, "conflict-overwrite");
     until(cx, "his saved", |cx| shows(cx, "issue-part-description"));
     assert_eq!(running.stored("description"), "Mine.");
 
@@ -224,8 +231,11 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     std::fs::write(running.issue().join("notes"), "The agent's notes.").unwrap();
     running.changed();
     click(cx, "issue-save");
-    until(cx, "both notes", |cx| shows(cx, "issue-clash"));
-    click(cx, "issue-theirs");
+    until(cx, "both notes", |cx| shows(cx, "issue-both"));
+    assert!(!shows(cx, "conflict-both"), "a side is picked first");
+    click(cx, "keep-theirs-0");
+    until(cx, "picked", |cx| shows(cx, "conflict-both"));
+    click(cx, "conflict-both");
     until(cx, "the agent's notes", |cx| shows(cx, "issue-part-notes"));
     assert_eq!(running.stored("notes"), "The agent's notes.");
 
@@ -238,6 +248,83 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
         shows(cx, "issue-card-title-Read them all")
     });
     assert_eq!(running.stored("title"), "Read them all");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// The store says `text` for `field`, as an agent wrote it.
+fn agent_writes(running: &Served<Fixture>, field: &str, text: &str) {
+    std::fs::write(running.issue().join(field), text).unwrap();
+    running.changed();
+}
+
+#[gpui::test]
+fn both_changes_are_saved_together_and_undo_never_drops_theirs(cx: &mut TestAppContext) {
+    let Some(running) = start("issue-writing-both") else {
+        return;
+    };
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-both-settings");
+    std::fs::write(running.issue().join("description"), "One.\nTwo.\nThree.").unwrap();
+    let kept = settings.join("app.json");
+    {
+        let cx = open(cx, &running.url, &kept);
+        click(cx, "issue-part-description");
+        write(cx, "Mine.\nTwo.\nThree.");
+        agent_writes(&running, "description", "One.\nTwo.\nTheirs.");
+        cx.simulate_keystrokes("ctrl-enter");
+        until(cx, "both changes", |cx| shows(cx, "conflict-both"));
+
+        // Their text changes again, and the store refuses the next save.
+        agent_writes(&running, "description", "One.\nNew.\nTheirs.");
+        click(cx, "conflict-both");
+        until(cx, "both again", |cx| shows(cx, "conflict-both"));
+        let refuses = running.dir.join(".beads/refuses");
+        std::fs::write(&refuses, "").unwrap();
+        click(cx, "conflict-both");
+        until(cx, "not saved", |cx| {
+            shows(cx, "issue-field-description") && shows(cx, "issue-save")
+        });
+        assert_eq!(running.stored("description"), "One.\nNew.\nTheirs.");
+        std::fs::remove_file(&refuses).unwrap();
+
+        // Undone, the edit has his words alone: saving asks, as before.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes("ctrl-enter");
+        until(cx, "both once more", |cx| shows(cx, "conflict-both"));
+        assert_eq!(running.stored("description"), "One.\nNew.\nTheirs.");
+        // The app closes with the choice open.
+        until(cx, "his words kept", |cx| {
+            cx.executor().advance_clock(Duration::from_millis(300));
+            std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Mine."))
+        });
+        cx.update(|window, _| window.remove_window());
+    }
+    let cx = launch(cx, &running.url, &kept);
+    click(cx, "issue-row-demo-1");
+    until(cx, "his words in the field", |cx| {
+        shows(cx, "issue-field-description")
+    });
+    click(cx, "issue-save");
+    until(cx, "both after a restart", |cx| shows(cx, "conflict-both"));
+    click(cx, "conflict-both");
+    until(cx, "saved together", |_| {
+        running.stored("description") == "Mine.\nNew.\nTheirs."
+    });
+
+    // Discard asks before it drops what was written.
+    until(cx, "the text", |cx| shows(cx, "issue-part-notes"));
+    click(cx, "issue-part-notes");
+    write(cx, "My notes.");
+    click(cx, "issue-discard");
+    click(cx, "issue-keep-editing");
+    click(cx, "issue-discard");
+    click(cx, "issue-confirm-discard");
+    until(cx, "the notes as they were", |cx| {
+        shows(cx, "issue-part-notes")
+    });
+    assert_eq!(running.stored("notes"), "Some notes.");
     std::fs::remove_dir_all(settings).unwrap();
 }
 

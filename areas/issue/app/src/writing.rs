@@ -13,19 +13,20 @@ use crate::{Issue, words};
 use ahjo_app_kit::hub::now_ms;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::OpensPopup;
-use ahjo_app_kit::theme::{Theme, size, ty};
+use ahjo_app_kit::theme::{Theme, size};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::merge::{self, Choice, OnChoice};
 use ahjo_app_kit::widgets::{markdown, pane};
 use ahjo_issue_contract::commands::{EditIssue, IssueComment, WrittenPart};
 use ahjo_issue_contract::{TextPart, Worker};
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Div, Entity, FontWeight, KeyDownEvent,
-    MouseButton, ScrollHandle, SharedString, Stateful, Window, canvas, div, prelude::*, px,
+    AnyElement, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
+    KeyDownEvent, MouseButton, ScrollHandle, SharedString, Stateful, Window, canvas, div,
+    prelude::*, px,
 };
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::ops::Range;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The types a Bead can be given here; one of another type keeps it until
@@ -40,13 +41,14 @@ const STARTS: [(TextPart, &str); 4] = [
 ];
 /// The most lines the comment's field grows to before it scrolls.
 const COMMENT_LINES: usize = 8;
-/// The lines shown around what somebody else changed.
-const AROUND: usize = 2;
 
 /// The item a place shows, and the fields it writes in there.
 pub(crate) struct InHand {
     reference: String,
     fields: HashMap<Field, Entity<TextField>>,
+    /// The keyboard while a text and somebody else's change to it are
+    /// shown in place of its field.
+    both: FocusHandle,
     pub scroll: ScrollHandle,
     /// The comments are to be brought into view at the next draw.
     jump: Rc<Cell<bool>>,
@@ -99,6 +101,7 @@ impl Issue {
             let hand = InHand {
                 reference: target.reference.clone(),
                 fields: HashMap::new(),
+                both: cx.focus_handle(),
                 scroll,
                 jump: Rc::default(),
             };
@@ -110,12 +113,17 @@ impl Issue {
         }
         self.want_text(row, cx);
         self.want_comments(row, cx);
-        let mut written: HashMap<Field, String> = self
-            .drafts
-            .read(cx)
-            .of(&target.reference)
-            .map(|d| (d.field, d.text.clone()))
-            .collect();
+        let mut written: HashMap<Field, String> = HashMap::new();
+        let (mut joined, mut clashes) = (HashSet::new(), HashSet::new());
+        for draft in self.drafts.read(cx).of(&target.reference) {
+            written.insert(draft.field, draft.text.clone());
+            if draft.is_joined() {
+                joined.insert(draft.field);
+            }
+            if matches!(draft.state, State::Clash(_)) {
+                clashes.insert(draft.field);
+            }
+        }
         if self.is_bead(row) {
             written.entry(Field::Comment).or_default();
         }
@@ -125,20 +133,29 @@ impl Issue {
             // A field over a draft written in elsewhere follows it.
             if let Some(field) = hand.fields.get(&what) {
                 if field.read(cx).text != text {
-                    field.update(cx, |f, cx| f.set(&text, false, cx));
+                    field.update(cx, |f, cx| match joined.contains(&what) {
+                        true => f.replace(&text, cx),
+                        false => f.set(&text, false, cx),
+                    });
+                }
+                // Both texts stand where the field did, with its keyboard.
+                if clashes.contains(&what)
+                    && what != Field::Text(TextPart::Title)
+                    && field.read(cx).is_focused(window)
+                {
+                    window.focus(&hand.both, cx);
                 }
                 continue;
             }
-            let read = ahjo_app_kit::theme::theme(cx).ty.read;
             let field = cx.new(|cx| {
                 let mut field = match what {
                     Field::Text(TextPart::Title) => TextField::new(cx, "Title"),
-                    Field::Text(_) => TextField::new(cx, "").prose().reading().text_size(read),
+                    Field::Text(_) => TextField::new(cx, "").prose(),
                     Field::Comment => TextField::new(cx, "Comment…")
                         .multiline()
                         .min_lines(1)
                         .max_lines(COMMENT_LINES),
-                    Field::Finish => TextField::new(cx, "How it ended (you can leave this empty)")
+                    Field::Finish => TextField::new(cx, "Why (optional)")
                         .multiline()
                         .min_lines(1)
                         .max_lines(COMMENT_LINES),
@@ -323,6 +340,44 @@ impl Issue {
         )
     }
 
+    /// "Discard your changes?", once Discard was pressed on some.
+    fn discard_asked(
+        &self,
+        t: &Theme,
+        reference: &str,
+        field: Field,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let draft = self.drafts.read(cx).get(reference, field)?;
+        if !draft.asks_discard {
+            return None;
+        }
+        let (discard, keep) = (reference.to_owned(), reference.to_owned());
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(size::HEAD_GAP))
+                .child(div().flex_1().child("Discard your changes?"))
+                .child(
+                    kit::button(t, "issue-confirm-discard", "Discard", Kind::Primary)
+                        .debug_selector(|| "issue-confirm-discard".into())
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            w.drafts.update(cx, |d, cx| d.discard(&discard, field, cx))
+                        })),
+                )
+                .child(
+                    pane::act(t, "issue-keep-editing", "Keep editing")
+                        .debug_selector(|| "issue-keep-editing".into())
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            w.drafts
+                                .update(cx, |d, cx| d.keep_editing(&keep, field, cx))
+                        })),
+                ),
+        )
+    }
+
     /// Discard and Save for an edited text, or that it is being saved.
     fn save_acts(&self, t: &Theme, reference: &str, part: TextPart, cx: &mut Context<Self>) -> Div {
         let acts = div()
@@ -345,10 +400,11 @@ impl Issue {
         }
         let (discard, save) = (reference.to_owned(), reference.to_owned());
         acts.child(
-            pane::act(t, "issue-discard", "Discard")
+            kit::button(t, "issue-discard", "Discard", Kind::Quiet)
                 .debug_selector(|| "issue-discard".into())
                 .on_click(cx.listener(move |w, _, _, cx| {
-                    w.drafts.update(cx, |d, cx| d.discard(&discard, field, cx))
+                    w.drafts
+                        .update(cx, |d, cx| d.ask_discard(&discard, field, cx))
                 })),
         )
         .child(
@@ -550,7 +606,8 @@ impl Issue {
         column
     }
 
-    /// A text being edited: what came between, the field, and its acts.
+    /// A text being edited: the field and its acts, or, when somebody else
+    /// changed it meanwhile, both texts to choose from.
     fn open_text(
         &self,
         t: &Theme,
@@ -560,20 +617,26 @@ impl Issue {
         cx: &mut Context<Self>,
     ) -> Div {
         let reference = &self.board.rows[row].reference;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(size::HEAD_GAP))
-            .children(self.clash_box(t, reference, part, cx))
-            .children(self.field_of(Field::Text(part), place, cx))
-            .child(
+        let field = Field::Text(part);
+        if let Some(both) = self.both_texts(t, reference, part, place, cx) {
+            return both;
+        }
+        let acts = self
+            .discard_asked(t, reference, field, cx)
+            .unwrap_or_else(|| {
                 div()
                     .flex()
                     .items_center()
                     .gap(px(size::HEAD_GAP))
-                    .child(self.said_of(t, reference, Field::Text(part), cx))
-                    .child(self.save_acts(t, reference, part, cx)),
-            )
+                    .child(self.said_of(t, reference, field, cx))
+                    .child(self.save_acts(t, reference, part, cx))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(size::HEAD_GAP))
+            .children(self.field_of(field, place, cx))
+            .child(acts)
     }
 
     /// Why a draft's last save did not arrive, filling the line before its
@@ -593,73 +656,90 @@ impl Issue {
             .children(said)
     }
 
-    /// Two people changed one text: theirs, with what they changed marked,
-    /// and the choice between the two.
-    fn clash_box(
+    /// Somebody else changed the text under the edit: both, as Files shows
+    /// a file that changed on disk.
+    fn both_texts(
         &self,
         t: &Theme,
         reference: &str,
         part: TextPart,
+        place: Place,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let draft = self.drafts.read(cx).get(reference, Field::Text(part))?;
-        let State::Clash(theirs) = &draft.state else {
+        let State::Clash(merge) = &draft.state else {
             return None;
         };
-        let what = match part {
-            TextPart::Title => "title",
-            TextPart::Description => "description",
-            TextPart::Design => "design",
-            TextPart::Acceptance => "acceptance criteria",
-            TextPart::Notes | TextPart::Reason => "notes",
-        };
-        let (shown, changed) = around(theirs, difference(&draft.was, theirs));
-        let mark = gpui::HighlightStyle {
-            background_color: Some(t.needs_soft()),
-            ..Default::default()
-        };
-        let theirs = match shown.is_empty() {
-            true => div().text_color(t.dim).child("It is empty now."),
-            false => div()
-                .font_family(t.ty.reading)
-                .text_size(px(t.ty.read))
-                .line_height(px(t.ty.read * ty::READ_LEADING))
-                .child(gpui::StyledText::new(shown).with_highlights([(changed, mark)])),
-        };
-        let (drop, replace) = (reference.to_owned(), reference.to_owned());
+        let on = self.on_both(reference, part, place, cx);
+        let keys = on.clone();
+        let line = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(size::HEAD_GAP))
+            .child(div().flex_1().min_w_0().child(merge.says("")))
+            .children(merge::choices(t, merge.is_settled(), None, true, &on));
         Some(
-            pane::tile(t, false)
-                .debug_selector(|| "issue-clash".into())
-                .border_color(t.needs)
-                .p(px(CARD_PAD))
+            div()
+                .debug_selector(|| "issue-both".into())
+                .when_some(self.in_hand.get(&place), |d, h| d.track_focus(&h.both))
+                .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
+                    let choice = match key {
+                        "escape" if !m.modified() => Choice::KeepEditing,
+                        "enter" | "s" if m.control && !m.alt && !m.shift => Choice::SaveBoth,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    keys(choice, window, cx);
+                })
+                .flex()
+                .flex_col()
                 .gap(px(size::HEAD_GAP))
-                .child(div().text_color(t.needs).child(format!(
-                    "The {what} changed while you were writing. Yours is kept and is not saved yet."
-                )))
-                .child(theirs)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(px(size::HEAD_GAP))
-                        .child(
-                            kit::button(t, "issue-theirs", "Drop mine, keep theirs", Kind::Plain)
-                                .debug_selector(|| "issue-theirs".into())
-                                .on_click(cx.listener(move |w, _, _, cx| {
-                                    w.drafts.update(cx, |d, cx| d.keep_theirs(&drop, part, cx))
-                                })),
-                        )
-                        .child(
-                            kit::button(t, "issue-mine", "Replace theirs with mine", Kind::Plain)
-                                .debug_selector(|| "issue-mine".into())
-                                .on_click(cx.listener(move |w, _, _, cx| {
-                                    w.drafts
-                                        .update(cx, |d, cx| d.replace_theirs(&replace, part, cx))
-                                })),
-                        ),
-                ),
+                .child(line)
+                .child(merge::prose(
+                    SharedString::from(format!("issue-both-{}", part_id(part))),
+                    merge,
+                    "",
+                    &on,
+                )),
         )
+    }
+
+    /// What a choice between both texts does; the keyboard goes back to the
+    /// field wherever the field comes back.
+    fn on_both(
+        &self,
+        reference: &str,
+        part: TextPart,
+        place: Place,
+        cx: &Context<Self>,
+    ) -> OnChoice {
+        let (me, reference) = (cx.weak_entity(), reference.to_owned());
+        Rc::new(move |choice, window, cx| {
+            let _ = me.update(cx, |w, cx| {
+                w.drafts.update(cx, |d, cx| match choice {
+                    Choice::Pick(piece, side) => d.pick(&reference, part, piece, side, cx),
+                    Choice::SaveBoth => d.save_both(&reference, part, cx),
+                    Choice::Overwrite => d.overwrite(&reference, part, cx),
+                    Choice::KeepEditing => d.keep_editing(&reference, Field::Text(part), cx),
+                });
+                let clashes = w
+                    .drafts
+                    .read(cx)
+                    .get(&reference, Field::Text(part))
+                    .is_some_and(|d| matches!(d.state, State::Clash(_)));
+                let field = w
+                    .in_hand
+                    .get(&place)
+                    .and_then(|h| h.fields.get(&Field::Text(part)))
+                    .cloned();
+                if let Some(field) = field.filter(|_| !clashes) {
+                    field::focus(&field, window, cx);
+                }
+                cx.notify();
+            });
+        })
     }
 
     /// What stands over the item's text while its title is not saved, or
@@ -674,7 +754,8 @@ impl Issue {
         let reference = &self.board.rows[row].reference;
         let title = Field::Text(TextPart::Title);
         let mut over = Vec::new();
-        over.extend(self.clash_box(t, reference, TextPart::Title, cx));
+        over.extend(self.both_texts(t, reference, TextPart::Title, place, cx));
+        over.extend(self.discard_asked(t, reference, title, cx));
         let drafts = self.drafts.read(cx);
         if drafts
             .get(reference, title)
@@ -683,17 +764,18 @@ impl Issue {
             over.push(self.said_of(t, reference, title, cx));
         }
         if let Some(finish) = drafts.get(reference, Field::Finish).cloned() {
+            let asked = self.discard_asked(t, reference, Field::Finish, cx);
             let acts = div().flex_none().flex().gap(px(size::HEAD_GAP));
             let acts = if finish.state == State::Saving {
                 acts.child(pane::meta(t, "Finishing…", None))
             } else {
                 let (discard, close) = (reference.clone(), reference.clone());
                 acts.child(
-                    pane::act(t, "issue-finish-discard", "Discard")
+                    kit::button(t, "issue-finish-discard", "Discard", Kind::Quiet)
                         .debug_selector(|| "issue-finish-discard".into())
                         .on_click(cx.listener(move |w, _, _, cx| {
                             w.drafts
-                                .update(cx, |d, cx| d.discard(&discard, Field::Finish, cx))
+                                .update(cx, |d, cx| d.ask_discard(&discard, Field::Finish, cx))
                         })),
                 )
                 .child(
@@ -711,14 +793,14 @@ impl Issue {
                     .flex_col()
                     .gap(px(size::HEAD_GAP))
                     .children(self.field_of(Field::Finish, place, cx))
-                    .child(
+                    .child(asked.unwrap_or_else(|| {
                         div()
                             .flex()
                             .items_center()
                             .gap(px(size::HEAD_GAP))
                             .child(self.said_of(t, reference, Field::Finish, cx))
-                            .child(acts),
-                    ),
+                            .child(acts)
+                    })),
             );
         }
         over
@@ -1137,64 +1219,6 @@ fn place_in(written: &str, shown: &str, at: usize) -> usize {
     }
 }
 
-/// What of `now` is not in `was`: from the first word they differ in to
-/// the last.
-fn difference(was: &str, now: &str) -> Range<usize> {
-    let ahead = was
-        .chars()
-        .zip(now.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum::<usize>();
-    let behind = was[ahead..]
-        .chars()
-        .rev()
-        .zip(now[ahead..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum::<usize>();
-    let start = now[..ahead]
-        .rfind(char::is_whitespace)
-        .map_or(0, |i| i + now[i..].chars().next().map_or(0, char::len_utf8));
-    let end = now.len() - behind;
-    // To the end of a word cut in two, and no space after a whole one.
-    let whole = now[..end].trim_end();
-    let end = if whole.len() < end {
-        whole.len().max(start)
-    } else {
-        now[end..]
-            .find(char::is_whitespace)
-            .map_or(now.len(), |i| end + i)
-    };
-    start.min(end)..end
-}
-
-/// The lines of `text` around `changed`, with where it stands in them;
-/// lines left out are an ellipsis.
-fn around(text: &str, changed: Range<usize>) -> (String, Range<usize>) {
-    let mut start = text[..changed.start].rfind('\n').map_or(0, |i| i + 1);
-    let mut end = text[changed.end..]
-        .find('\n')
-        .map_or(text.len(), |i| changed.end + i);
-    for _ in 0..AROUND {
-        if start > 0 {
-            start = text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
-        }
-        if end < text.len() {
-            end = text[end + 1..]
-                .find('\n')
-                .map_or(text.len(), |i| end + 1 + i);
-        }
-    }
-    let before = if start > 0 { "…\n" } else { "" };
-    let after = if end < text.len() { "\n…" } else { "" };
-    let at = |i: usize| i - start + before.len();
-    (
-        format!("{before}{}{after}", &text[start..end]),
-        at(changed.start)..at(changed.end),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1211,22 +1235,5 @@ mod tests {
         assert_eq!(place_in(written, "not there at all", 3), 0);
         // Counted in bytes, cut between characters.
         assert_eq!(place_in("Älä mene äkkiä pois", "Älä mene äkkiä pois", 6), 6);
-    }
-
-    #[test]
-    fn a_changed_text_is_shown_around_its_change() {
-        let was = "one\ntwo\nthree\nfour words here\nfive\nsix\nseven";
-        let now = "one\ntwo\nthree\nfour other words here\nfive\nsix\nseven";
-        let changed = difference(was, now);
-        assert_eq!(&now[changed.clone()], "other");
-        let (shown, at) = around(now, changed);
-        assert_eq!(shown, "…\ntwo\nthree\nfour other words here\nfive\nsix\n…");
-        assert_eq!(&shown[at], "other");
-        // Taken out, added at an end, emptied, and letters of several bytes.
-        assert!(difference("a b c", "a c").len() <= 1);
-        assert_eq!(&"a b c"[difference("a b", "a b c")], "b c");
-        assert_eq!(difference("a", ""), 0..0);
-        assert_eq!(&"yö äö"[difference("yö ää", "yö äö")], "äö");
-        assert_eq!(around("", 0..0), (String::new(), 0..0));
     }
 }

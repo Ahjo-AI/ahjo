@@ -7,6 +7,7 @@
 use crate::store::issue::Board;
 use ahjo_app_kit::Host;
 use ahjo_app_kit::frame::Status;
+use ahjo_app_kit::widgets::merge::{Kind, Merge, Side};
 use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::{
     CommentIssue, EditIssue, IssueComment, IssueShown, IssueWritten, WriteIssue, WriteOutcome,
@@ -55,6 +56,35 @@ pub(crate) struct Draft {
     /// Why the last save did not arrive, until it is sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// Asked whether to discard what is written.
+    #[serde(skip)]
+    pub asks_discard: bool,
+    /// Each Save both of this edit, the first `joined` of them in its text:
+    /// the rest were undone.
+    #[serde(skip)]
+    joins: Vec<Joined>,
+    #[serde(skip)]
+    joined: usize,
+}
+
+/// Their change put into an edit: the edit's text without and with it, and
+/// what the edit began from without and with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Joined {
+    mine: String,
+    both: String,
+    was: String,
+    theirs: String,
+}
+
+/// An edit and somebody else's change to the text it began from, compared
+/// line by line. An ending the store left off the last line is no change.
+fn merge_of(was: &str, mine: &str, theirs: &str) -> Merge {
+    let whole = |text: &str| match text.trim_end() {
+        "" => String::new(),
+        text => format!("{text}\n"),
+    };
+    Merge::of(&whole(was), &whole(mine), &whole(theirs))
 }
 
 impl Draft {
@@ -67,7 +97,32 @@ impl Draft {
             sent: None,
             state: State::Open,
             said: None,
+            asks_discard: false,
+            joins: vec![],
+            joined: 0,
         }
+    }
+    /// The text was written in: over an undone or redone Save both, the
+    /// edit begins from what it did then, so a save never takes their
+    /// change out unasked.
+    fn wrote(&mut self, text: &str) {
+        self.text = text.to_owned();
+        self.asks_discard = false;
+        // Not what was shown any more: a save compares again.
+        if matches!(self.state, State::Clash(_)) {
+            self.state = State::Open;
+        }
+        if self.joined > 0 && self.joins[self.joined - 1].mine == text {
+            self.joined -= 1;
+            self.was = self.joins[self.joined].was.clone();
+        } else if let Some(join) = self.joins.get(self.joined).filter(|j| j.both == text) {
+            self.was = join.theirs.clone();
+            self.joined += 1;
+        }
+    }
+    /// The text is one a Save both put here, a step the field can undo.
+    pub fn is_joined(&self) -> bool {
+        self.joined > 0 && self.joins[self.joined - 1].both == self.text
     }
     fn is_changed(&self) -> bool {
         self.text != self.was || self.sent.is_some() || self.state != State::Open
@@ -88,8 +143,9 @@ pub(crate) enum State {
     #[default]
     Open,
     Saving,
-    /// Somebody changed the text since the edit started: what it says now.
-    Clash(String),
+    /// Somebody changed the text since the edit started: both, and the
+    /// sides picked. Shared by every place that shows the item.
+    Clash(Box<Merge>),
 }
 
 /// A fact a menu changes.
@@ -244,9 +300,7 @@ impl Drafts {
     pub fn typed(&mut self, target: &Target, field: Field, text: &str, cx: &mut Context<Self>) {
         match self.get_mut(&target.reference, field) {
             Some(draft) if draft.text == text => return,
-            Some(draft) => {
-                draft.text = text.to_owned();
-            }
+            Some(draft) => draft.wrote(text),
             // Only the comment's field stands without a draft.
             None if field == Field::Comment && !text.is_empty() => {
                 let mut draft = Draft::new(target.clone(), field, String::new());
@@ -262,6 +316,27 @@ impl Drafts {
         self.drafts
             .retain(|d| d.target.reference != reference || d.field != field);
         self.changed(cx);
+    }
+
+    /// Discard pressed: a text that changed asks first.
+    pub fn ask_discard(&mut self, reference: &str, field: Field, cx: &mut Context<Self>) {
+        match self.get_mut(reference, field) {
+            Some(draft) if draft.text != draft.was => {
+                draft.asks_discard = true;
+                cx.notify();
+            }
+            _ => self.discard(reference, field, cx),
+        }
+    }
+    /// Keep editing: nothing is asked, and nothing was saved.
+    pub fn keep_editing(&mut self, reference: &str, field: Field, cx: &mut Context<Self>) {
+        if let Some(draft) = self.get_mut(reference, field) {
+            draft.asks_discard = false;
+            if matches!(draft.state, State::Clash(_)) {
+                draft.state = State::Open;
+            }
+            cx.notify();
+        }
     }
 
     /// Saves an edited text over the one it started from.
@@ -325,6 +400,8 @@ impl Drafts {
                 if let Some(draft) = self.get_mut(&target.reference, field) {
                     draft.state = State::Open;
                     draft.was = now;
+                    draft.joins.clear();
+                    draft.joined = 0;
                     // What was typed while it was on its way is unsaved.
                     if draft.text == sent {
                         self.drafts
@@ -341,7 +418,8 @@ impl Drafts {
                 now,
             }) => {
                 if let Some(draft) = self.get_mut(&target.reference, field) {
-                    draft.state = State::Clash(now);
+                    draft.state = State::Clash(Box::new(merge_of(&draft.was, &draft.text, &now)));
+                    draft.asks_discard = false;
                 }
             }
             Err(error) => {
@@ -370,29 +448,69 @@ impl Drafts {
         self.texts.insert(key, Landed { was, now });
     }
 
-    /// Ends the edit and takes the other text.
-    pub fn keep_theirs(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
-        if let Some(draft) = self.get(reference, Field::Text(part))
-            && let State::Clash(theirs) = &draft.state
+    /// Takes `side` where both changed the same lines.
+    pub fn pick(
+        &mut self,
+        reference: &str,
+        part: TextPart,
+        piece: usize,
+        side: Side,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.get_mut(reference, Field::Text(part))
+            && let State::Clash(merge) = &mut draft.state
+            && let Some(piece) = merge.pieces.get_mut(piece)
+            && piece.kind == Kind::Both
         {
-            let (was, theirs) = (draft.was.clone(), theirs.clone());
-            self.land(reference, part, was, theirs);
-            self.discard(reference, Field::Text(part), cx);
+            piece.pick = Some(side);
+            cx.notify();
         }
     }
 
+    /// Puts their change into the edit, as one step to undo, and saves it.
+    pub fn save_both(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
+        let Some(draft) = self.get_mut(reference, Field::Text(part)) else {
+            return;
+        };
+        let State::Clash(merge) = &draft.state else {
+            return;
+        };
+        let Some(both) = merge.text() else {
+            return;
+        };
+        let (both, theirs) = (
+            both.trim_end().to_owned(),
+            merge.theirs().trim_end().to_owned(),
+        );
+        let was = std::mem::replace(&mut draft.was, theirs.clone());
+        draft.state = State::Open;
+        if draft.text != both {
+            draft.joins.truncate(draft.joined);
+            draft.joins.push(Joined {
+                mine: std::mem::replace(&mut draft.text, both.clone()),
+                both,
+                was: was.clone(),
+                theirs: theirs.clone(),
+            });
+            draft.joined += 1;
+        }
+        self.land(reference, part, was, theirs);
+        self.save(reference, part, cx);
+    }
+
     /// Saves over the other text just shown; one changed again clashes again.
-    pub fn replace_theirs(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
-        let mut before = None;
-        if let Some(draft) = self.get_mut(reference, Field::Text(part))
-            && let State::Clash(theirs) = std::mem::take(&mut draft.state)
-        {
-            before = Some((std::mem::replace(&mut draft.was, theirs.clone()), theirs));
-        }
-        if let Some((was, theirs)) = before {
-            self.land(reference, part, was, theirs);
-            self.save(reference, part, cx);
-        }
+    pub fn overwrite(&mut self, reference: &str, part: TextPart, cx: &mut Context<Self>) {
+        let Some(draft) = self.get_mut(reference, Field::Text(part)) else {
+            return;
+        };
+        let State::Clash(merge) = &draft.state else {
+            return;
+        };
+        let theirs = merge.theirs().trim_end().to_owned();
+        let was = std::mem::replace(&mut draft.was, theirs.clone());
+        draft.state = State::Open;
+        self.land(reference, part, was, theirs);
+        self.save(reference, part, cx);
     }
 
     /// Saves the comment written, and once it is saved gives it to
