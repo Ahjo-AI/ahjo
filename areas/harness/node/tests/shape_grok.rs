@@ -932,3 +932,296 @@ async fn only_the_users_files_apply() {
         std::fs::remove_dir_all(d).unwrap();
     }
 }
+
+/// The Claude import marker, Claude's local files, Cursor's event
+/// names and a `hooks-paths` file: what the second review found
+/// (ahjo-qvrz.2, M1-M3).
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_import_marker_and_event_names() {
+    let home = fresh_dir("ahjo-harness-grok-import-home");
+    let srv = fresh_dir("ahjo-harness-grok-import-srv");
+    let project = srv.join("proj");
+    git(&project);
+    put(
+        &home.join(".grok/config.toml"),
+        "[claude_compat]\nimported = true\n",
+    );
+    let canon = |path: &Path| {
+        std::fs::canonicalize(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    put(
+        &home.join(".claude.json"),
+        &json!({
+            "mcpServers": {"userclaude": {"command": "user-claude"}},
+            "projects": {
+                canon(&project): {"mcpServers": {"localclaude": {"command": "local-claude"}}},
+                canon(&srv): {"mcpServers": {"parentclaude": {"command": "parent-claude"}}}
+            }
+        })
+        .to_string(),
+    );
+    put(
+        &project.join(".mcp.json"),
+        &json!({"mcpServers": {"projclaude": {"command": "proj-claude"}}}).to_string(),
+    );
+    let hook = |event: &str, run: &str| json!({"hooks": {event: [{"hooks": [{"type": "command", "command": run}]}]}});
+    put(
+        &home.join(".claude/settings.json"),
+        &json!({
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "user-claude-hook"}]}]},
+            "permissions": {
+                "allow": ["Bash(user-allow)"],
+                "deny": ["Bash(user-deny)"],
+                "ask": ["Bash(user-ask)"],
+                "defaultMode": "acceptEdits"
+            }
+        })
+        .to_string(),
+    );
+    put(
+        &home.join(".claude/settings.local.json"),
+        &json!({"permissions": {"allow": ["Bash(user-local-allow)"]}}).to_string(),
+    );
+    put(
+        &project.join(".claude/settings.json"),
+        &json!({
+            "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "proj-claude-hook"}]}]},
+            "permissions": {"allow": ["Bash(proj-allow)"], "deny": ["Bash(proj-deny)"]}
+        })
+        .to_string(),
+    );
+    put(
+        &project.join(".claude/settings.local.json"),
+        &json!({"permissions": {"allow": ["Bash(proj-local-allow)"]}}).to_string(),
+    );
+    // Cursor's names: a flat entry and a matcher group.
+    put(
+        &home.join(".cursor/hooks.json"),
+        &json!({"hooks": {
+            "stop": [{"command": "cursor-stop"}],
+            "preToolUse": [{"hooks": [{"type": "command", "command": "cursor-pre"}]}]
+        }})
+        .to_string(),
+    );
+    put(
+        &home.join(".grok/hooks/names.json"),
+        &json!({"hooks": {
+            "SubagentEnd": [{"hooks": [{"type": "command", "command": "sub-end"}]}],
+            "pre_tool_use": [{"hooks": [{"type": "command", "command": "snake-pre"}]}],
+            "beforeShellExecution": [{"hooks": [{"type": "command", "command": "before-shell"}]}],
+            "NoSuch": [{"hooks": [{"type": "command", "command": "no-such"}]}],
+            "PermissionRequest": [{"hooks": [{"type": "command", "command": "perm-req"}]}]
+        }})
+        .to_string(),
+    );
+    put(
+        &srv.join("elsewhere/my-hooks.json"),
+        &hook("SessionEnd", "named-file").to_string(),
+    );
+    put(
+        &home.join(".grok/hooks-paths"),
+        &format!("{}\n", srv.join("elsewhere/my-hooks.json").display()),
+    );
+    grant(&home, &[(&project, true)]);
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    assert_eq!(trust_value(&v), "trusted");
+
+    // Imported: Claude's servers are off, naming the config that sets
+    // the marker, and the launch folder's entry is the only project
+    // entry read.
+    for name in ["userclaude", "localclaude", "projclaude"] {
+        let server = find(&v, "servers", "name", name);
+        assert_eq!(server["on"], false, "{name}: {server}");
+        assert!(
+            server["why"]
+                .as_str()
+                .unwrap()
+                .contains(home.join(".grok/config.toml").to_string_lossy().as_ref()),
+            "{name} names the marker's file: {server}"
+        );
+    }
+    assert_eq!(
+        find(&v, "servers", "name", "localclaude")["origin"],
+        "local"
+    );
+    assert!(
+        !v["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "parentclaude"),
+        "a parent folder's entry is not read: {:#}",
+        v["servers"]
+    );
+    for run in ["user-claude-hook", "proj-claude-hook"] {
+        let h = find(&v, "hooks", "run", run);
+        assert_eq!(h["on"], false, "{run}: {h}");
+        assert!(
+            h["note"]
+                .as_str()
+                .unwrap()
+                .contains("claude_compat.imported"),
+            "{run}: {h}"
+        );
+    }
+    // `allow` and `defaultMode` from `settings.json` are dropped;
+    // `deny`, `ask` and the local files' rules stand.
+    let setting = |value: &str| {
+        v["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["value"].to_string().contains(value))
+            .unwrap_or_else(|| panic!("no setting with {value}: {:#}", v["settings"]))
+            .clone()
+    };
+    for dropped in ["user-allow", "proj-allow", "acceptEdits"] {
+        assert!(
+            setting(dropped)["why"]
+                .as_str()
+                .unwrap()
+                .contains("claude_compat.imported"),
+            "{dropped}: {}",
+            setting(dropped)
+        );
+    }
+    for kept in [
+        "user-deny",
+        "user-ask",
+        "proj-deny",
+        "user-local-allow",
+        "proj-local-allow",
+    ] {
+        assert!(setting(kept)["why"].is_null(), "{kept}: {}", setting(kept));
+    }
+
+    // Event names as Grok reads them, the written name kept in place.
+    let stop = find(&v, "hooks", "run", "cursor-stop");
+    assert_eq!(stop["event"], "Stop");
+    assert_eq!(stop["at"]["event"], "stop");
+    assert!(
+        !stop["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("does not know"),
+        "{stop}"
+    );
+    for (run, event, written) in [
+        ("cursor-pre", "PreToolUse", "preToolUse"),
+        ("sub-end", "SubagentStop", "SubagentEnd"),
+        ("snake-pre", "PreToolUse", "pre_tool_use"),
+        ("before-shell", "PreToolUse", "beforeShellExecution"),
+        ("named-file", "SessionEnd", "SessionEnd"),
+    ] {
+        let h = find(&v, "hooks", "run", run);
+        assert_eq!(h["event"], event, "{run}: {h}");
+        assert_eq!(h["at"]["event"], written, "{run}: {h}");
+        assert_eq!(h["on"], true, "{run}: {h}");
+    }
+    for run in ["no-such", "perm-req"] {
+        let h = find(&v, "hooks", "run", run);
+        assert_eq!(h["on"], false, "{run}: {h}");
+        assert!(
+            h["note"].as_str().unwrap().contains("does not know"),
+            "{run}: {h}"
+        );
+    }
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// A user's skill linked to the project's own loads while the project
+/// is untrusted, and a `CLAUDE.md` linked to `AGENTS.md` and left out
+/// by `.gitignore` does not keep `AGENTS.md` out (M6).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_skill_and_instruction_load() {
+    let home = fresh_dir("ahjo-harness-grok-linked-home");
+    let srv = fresh_dir("ahjo-harness-grok-linked-srv");
+    let project = srv.join("proj");
+    git(&project);
+    put(
+        &project.join(".agents/skills/foo/SKILL.md"),
+        "---\nname: foo\ndescription: Foo.\n---\n",
+    );
+    std::fs::create_dir_all(home.join(".agents/skills")).unwrap();
+    std::os::unix::fs::symlink(
+        project.join(".agents/skills/foo"),
+        home.join(".agents/skills/foo"),
+    )
+    .unwrap();
+    put(&project.join("AGENTS.md"), "Rules.\n");
+    std::os::unix::fs::symlink(project.join("AGENTS.md"), project.join("CLAUDE.md")).unwrap();
+    put(&project.join(".gitignore"), "CLAUDE.md\n");
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    assert_eq!(trust_value(&v), "not trusted");
+    let foo: Vec<&Value> = v["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "foo")
+        .collect();
+    assert_eq!(foo.len(), 1, "{foo:#?}");
+    assert_eq!(foo[0]["origin"], "user");
+    assert_eq!(foo[0]["load"], "start");
+
+    grant(&home, &[(&project, true)]);
+    let v = shape(&node, &project).await;
+    assert_eq!(instruction(&v, &project.join("AGENTS.md"))["load"], "start");
+    assert!(
+        !v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["path"] == project.join("CLAUDE.md").to_string_lossy().as_ref()),
+        "the loading name is the one shown: {:#}",
+        v["instructions"]
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Trust in a submodule is looked up by the submodule itself, not the
+/// outer repository (M4). The cause is `main_root` in `mod.rs`, fixed
+/// on main separately; this test is ignored until that lands.
+#[ignore = "main_root returns the outer repository for a submodule; fixed on main (M4)"]
+#[tokio::test(flavor = "multi_thread")]
+async fn submodule_trust_is_its_own() {
+    let home = fresh_dir("ahjo-harness-grok-sub-home");
+    let srv = fresh_dir("ahjo-harness-grok-sub-srv");
+    let outer = srv.join("outer");
+    git(&outer);
+    let sub = outer.join("sub");
+    std::fs::create_dir_all(outer.join(".git/modules/sub")).unwrap();
+    std::fs::create_dir_all(&sub).unwrap();
+    put(
+        &sub.join(".git"),
+        &format!("gitdir: {}\n", outer.join(".git/modules/sub").display()),
+    );
+    put(&sub.join("AGENTS.md"), "Sub rules.\n");
+    let node = start(&home).await;
+    grant(&home, &[(&outer, true)]);
+    let v = shape(&node, &sub).await;
+    assert_eq!(
+        trust_value(&v),
+        "not trusted",
+        "an outer grant does not cover a submodule"
+    );
+    grant(&home, &[(&sub, true)]);
+    let v = shape(&node, &sub).await;
+    assert_eq!(trust_value(&v), "trusted");
+    assert_eq!(instruction(&v, &sub.join("AGENTS.md"))["load"], "start");
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

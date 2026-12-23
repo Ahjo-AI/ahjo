@@ -32,8 +32,22 @@
 //! stop at a repository — one per folder, the first of
 //! `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`,
 //! `CLAUDE.MD` that is there. The same file by real path loads once,
-//! and a worktree inside its own repository leaves out the main
-//! checkout's copy (resource-loader.js).
+//! and still wins its folder. A worktree inside its own repository
+//! leaves out the main checkout's context file only when the two
+//! folders' files have the same name; a submodule is no worktree and
+//! the outer repository's file loads too (resource-loader.js
+//! `findShadowedContextFile`).
+//!
+//! Packages: a folder's `package.json` `pi` key, when there is one,
+//! names all it gives, by path, glob and `!`/`+`/`-` patterns; without
+//! one its `extensions`, `skills` and `prompts` folders give, and a
+//! local folder with none of those loads its `index.ts` as an
+//! extension. A package entry with filters, or with
+//! `autoload: false` and `+path` entries as `pi config` writes, loads
+//! only what it names; the same package in both settings files counts
+//! once by name without its version, the project's, unless the
+//! project's entry only selects from the user's package
+//! (package-manager.js).
 //!
 //! Settings: the agent folder's `settings.json`, then
 //! `<folder>/.pi/settings.json` over it when trusted, objects merged
@@ -432,33 +446,64 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
         "CLAUDE.MD",
     ];
     // A worktree inside its own repository leaves out the main
-    // checkout's copy (`findShadowedContextFile`).
+    // checkout's context file when the two have the same name
+    // (`findShadowedContextFile`): the one file is compared, not the
+    // folder, and only a real worktree counts, whose `gitdir:` goes
+    // through `.git/worktrees/` — a submodule's goes through
+    // `.git/modules/` and shadows nothing.
     let shadowed = root.and_then(|r| {
+        let git = r.join(".git");
+        let text = std::fs::read_to_string(&git).ok()?;
+        let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
+        let gitdir = r.join(gitdir);
+        let worktree = gitdir
+            .components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| pair[0].as_os_str() == ".git" && pair[1].as_os_str() == "worktrees");
+        if !worktree {
+            return None;
+        }
         let main = canonical(&main_root(r));
-        (main != canonical(r) && canonical(dir).starts_with(&main)).then_some(main)
+        if main == canonical(r) || !canonical(dir).starts_with(&main) {
+            return None;
+        }
+        let own = candidates.iter().find(|name| r.join(name).is_file())?;
+        let theirs = candidates.iter().find(|name| main.join(name).is_file())?;
+        (own == theirs).then(|| (main, own.to_string(), r.join(own)))
     });
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut folder = |d: &Path, origin: Origin, out: &mut Vec<Instruction>| {
-        if shadowed.as_deref() == Some(canonical(d).as_path()) {
-            return;
-        }
         let mut winner: Option<String> = None;
         for name in candidates {
             let path = d.join(name);
             let Some(mut i) = instruction(&path, origin, Load::Start) else {
                 continue;
             };
+            // The folder's first file wins it, even when that file
+            // already loaded under another name: a linked `AGENTS.md`
+            // still keeps the `CLAUDE.md` beside its target out.
+            let first = winner.is_none();
+            if first {
+                winner = Some(name.to_owned());
+            }
             // The same file by real path loads once.
             if !seen.insert(shown(&canonical(&path))) {
                 continue;
             }
             i.basis = Some(Basis::Inferred);
-            match &winner {
-                None => winner = Some(name.to_owned()),
-                Some(first) => {
-                    i.load = Load::Off;
-                    i.why = Some(format!("{first} in this folder is read instead"));
-                }
+            if let Some((main, shadowed_name, own)) = &shadowed
+                && canonical(d) == *main
+                && name == shadowed_name
+            {
+                i.load = Load::Off;
+                i.why = Some(format!("the worktree's {} is read instead", shown(own)));
+            } else if !first {
+                i.load = Load::Off;
+                i.why = Some(format!(
+                    "{} in this folder is read instead",
+                    winner.as_deref().unwrap_or_default()
+                ));
             }
             out.push(i);
         }
@@ -537,16 +582,90 @@ fn candidates(path: &Path, base: &Path) -> Vec<String> {
     out
 }
 
-fn matches_any_pattern(patterns: &[&str], path: &Path, base: &Path) -> bool {
-    let names = candidates(path, base);
-    patterns
-        .iter()
-        .any(|p| names.iter().any(|n| path_glob(p, n)))
+/// A pattern with `{a,b}` in it, as the patterns it stands for
+/// (minimatch, which Pi's patterns use).
+fn expand_braces(pattern: &str) -> Vec<String> {
+    let Some(open) = pattern.find('{') else {
+        return vec![pattern.to_owned()];
+    };
+    let mut depth = 0;
+    let mut close = None;
+    for (i, c) in pattern[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return vec![pattern.to_owned()];
+    };
+    let inside = &pattern[open + 1..close];
+    let mut parts: Vec<String> = vec![];
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, c) in inside.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inside[start..i].to_owned());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        return vec![pattern.to_owned()];
+    }
+    parts.push(inside[start..].to_owned());
+    let mut out = vec![];
+    for part in parts {
+        let joined = format!("{}{part}{}", &pattern[..open], &pattern[close + 1..]);
+        out.extend(expand_braces(&joined));
+        if out.len() > 64 {
+            break;
+        }
+    }
+    out
 }
 
-fn matches_any_exact(patterns: &[&str], path: &Path, base: &Path) -> bool {
+fn matches_any_pattern(patterns: &[&str], path: &Path, base: &Path) -> bool {
     let names = candidates(path, base);
-    patterns.iter().any(|p| names.iter().any(|n| n == p))
+    patterns.iter().any(|p| {
+        expand_braces(p)
+            .iter()
+            .any(|p| names.iter().any(|n| path_glob(p, n)))
+    })
+}
+
+/// The names an exact `+path`/`-path` can match: the path and its path
+/// from `base`, and for a skill its folder's, never a bare file or
+/// folder name (package-manager.js `matchesAnyExactPattern`). A
+/// leading `./` in the pattern is dropped.
+fn matches_any_exact(patterns: &[&str], path: &Path, base: &Path) -> bool {
+    let mut names = vec![shown(path)];
+    if let Ok(rel) = path.strip_prefix(base) {
+        names.push(shown(rel));
+    }
+    if path.file_name().is_some_and(|n| n == "SKILL.md")
+        && let Some(folder) = path.parent()
+    {
+        names.push(shown(folder));
+        if let Ok(rel) = folder.strip_prefix(base) {
+            names.push(shown(rel));
+        }
+    }
+    patterns.iter().any(|p| {
+        let p = p.strip_prefix("./").unwrap_or(p);
+        names.iter().any(|n| n == p)
+    })
 }
 
 /// Whether a settings list leaves `path` on: `!pattern` excludes by
@@ -663,7 +782,9 @@ fn skill_files(folder: &Path, kind: SkillFolder) -> Vec<PathBuf> {
                 && name.ends_with(".md")
                 && (match kind {
                     SkillFolder::Plain => depth == 0,
-                    SkillFolder::Agents => true,
+                    // A loose file directly in `.agents/skills` is no
+                    // skill; one in a subfolder is (skills.js).
+                    SkillFolder::Agents => depth > 0,
                 })
             {
                 out.push(path);
@@ -719,17 +840,27 @@ fn extension_files(rec: &mut Recorder, folder: &Path, origin: Origin) -> Vec<Pat
     out
 }
 
+/// A folder's `package.json` `pi` key, when it has one that is not
+/// null (package-manager.js `readPiManifest`).
+fn pi_manifest(rec: &mut Recorder, folder: &Path, origin: Origin) -> Option<Value> {
+    let pkg = rec.json(&folder.join("package.json"), origin, false)?;
+    match pkg.get("pi") {
+        Some(v) if !v.is_null() => Some(v.clone()),
+        _ => None,
+    }
+}
+
 /// What a folder's `package.json` `pi.<kind>` names, when it names any
-/// that are there.
+/// that are there: how an extension folder's entries are resolved
+/// (package-manager.js `resolveExtensionEntries`).
 fn manifest_entries(
     rec: &mut Recorder,
     folder: &Path,
     kind: &str,
     origin: Origin,
 ) -> Option<Vec<PathBuf>> {
-    let manifest = folder.join("package.json");
-    let pkg = rec.json(&manifest, origin, false)?;
-    let named = strings(&pkg["pi"][kind]);
+    let manifest = pi_manifest(rec, folder, origin)?;
+    let named = strings(&manifest[kind]);
     let found: Vec<PathBuf> = named
         .iter()
         .map(|p| folder.join(p))
@@ -761,61 +892,288 @@ fn md_files(folder: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The resources of one package folder: its manifest's entries, else
-/// its `extensions`, `skills` and `prompts` folders, else an
-/// `index.ts`/`index.js` as an extension (package-manager.js).
-fn package_resources(rec: &mut Recorder, folder: &Path, origin: Origin, out: &mut Resources) {
-    let add = |paths: Vec<PathBuf>, list: &mut Vec<Resource>| {
+/// Every `*.md` under a folder, as a package's or a settings entry's
+/// prompts are collected (package-manager.js `collectFiles`).
+fn md_files_recursive(folder: &Path) -> Vec<PathBuf> {
+    fn go(folder: &Path, depth: usize, ignores: &[(PathBuf, PathBuf)], out: &mut Vec<PathBuf>) {
+        let mut ignores = ignores.to_vec();
+        ignores.extend(ignore_files(folder));
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            if ignored_by(&ignores, &path, path.is_dir()).is_some() {
+                continue;
+            }
+            if path.is_dir() && depth < 8 {
+                go(&path, depth + 1, &ignores, out);
+            } else if path.is_file() && name.ends_with(".md") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = vec![];
+    go(folder, 0, &[], &mut out);
+    out
+}
+
+/// The resources of one kind at one path a manifest or a settings entry
+/// names: a file is itself, a folder is collected as that kind
+/// (package-manager.js `collectFilesFromPaths`).
+fn collect_from_path(rec: &mut Recorder, path: &Path, kind: &str, origin: Origin) -> Vec<PathBuf> {
+    if path.is_file() {
+        return vec![path.to_owned()];
+    }
+    if !path.is_dir() {
+        return vec![];
+    }
+    match kind {
+        "extensions" => extension_files(rec, path, origin),
+        "skills" => skill_files(path, SkillFolder::Plain),
+        _ => md_files_recursive(path),
+    }
+}
+
+/// The paths under `folder` a manifest glob names, files and folders,
+/// hidden ones left out (package-manager.js `globSync` with
+/// `dot: false`).
+fn glob_expand(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+    fn go(at: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(at) else {
+            return;
+        };
+        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            out.push(path.clone());
+            if path.is_dir() && depth < 8 {
+                go(&path, depth + 1, out);
+            }
+        }
+    }
+    let mut all = vec![];
+    go(folder, 0, &mut all);
+    let patterns = expand_braces(pattern);
+    all.into_iter()
+        .filter(|path| {
+            path.strip_prefix(folder)
+                .is_ok_and(|rel| patterns.iter().any(|p| path_glob(p, &shown(rel))))
+        })
+        .collect()
+}
+
+/// What a manifest's entries for one kind collect, each with whether
+/// the manifest's own `!`/`+`/`-` patterns leave it on: plain entries
+/// are paths or globs to collect from (package-manager.js
+/// `collectFilesFromManifestEntries`, `addManifestEntries`).
+fn manifest_files(
+    rec: &mut Recorder,
+    folder: &Path,
+    kind: &str,
+    origin: Origin,
+    manifest: &Value,
+) -> Vec<(PathBuf, bool)> {
+    let entries = strings(&manifest[kind]);
+    let mut out: Vec<PathBuf> = vec![];
+    for entry in entries.iter().filter(|e| !e.starts_with(['!', '+', '-'])) {
+        let paths = if entry.contains(['*', '?', '{']) {
+            glob_expand(folder, entry)
+        } else {
+            vec![folder.join(entry)]
+        };
         for path in paths {
-            list.push(Resource::new(path, origin));
+            for file in collect_from_path(rec, &path, kind, origin) {
+                if !out.contains(&file) {
+                    out.push(file);
+                }
+            }
         }
+    }
+    out.into_iter()
+        .map(|path| {
+            let on = enabled_by(&entries, &path, folder);
+            (path, on)
+        })
+        .collect()
+}
+
+/// What a package folder's own `extensions`, `skills` or `prompts`
+/// folder gives (package-manager.js `collectResourceFiles`).
+fn convention_files(rec: &mut Recorder, folder: &Path, kind: &str, origin: Origin) -> Vec<PathBuf> {
+    match kind {
+        "extensions" => extension_files(rec, &folder.join("extensions"), origin),
+        "skills" => skill_files(&folder.join("skills"), SkillFolder::Plain),
+        _ => md_files_recursive(&folder.join("prompts")),
+    }
+}
+
+/// Whether a package entry's patterns for one kind leave `path` on:
+/// plain patterns are an allowlist, `!pattern` excludes, `+path`
+/// forces in and `-path` forces out, in that order; an empty list
+/// loads none. With `autoload: false` nothing loads but what a plain
+/// pattern or a `+path` names (package-manager.js `applyPatterns`,
+/// `applyPackageFilter`).
+fn package_pattern_on(patterns: &[String], autoload_off: bool, path: &Path, base: &Path) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let plain: Vec<&str> = patterns
+        .iter()
+        .filter(|p| !p.starts_with(['!', '+', '-']))
+        .map(String::as_str)
+        .collect();
+    let mut on = if autoload_off {
+        !plain.is_empty() && matches_any_pattern(&plain, path, base)
+    } else {
+        plain.is_empty() || matches_any_pattern(&plain, path, base)
     };
-    match manifest_entries(rec, folder, "extensions", origin) {
-        Some(entries) => {
-            let mut files = vec![];
-            for e in entries {
-                if e.is_dir() {
-                    files.extend(extension_files(rec, &e, origin));
-                } else {
-                    files.push(e);
-                }
-            }
-            add(files, &mut out.extensions);
-        }
-        None => {
-            let found = extension_files(rec, &folder.join("extensions"), origin);
-            if found.is_empty()
-                && let Some(index) = ["index.ts", "index.js"]
-                    .iter()
-                    .map(|n| folder.join(n))
-                    .find(|p| p.is_file())
-            {
-                add(vec![index], &mut out.extensions);
+    let excluded: Vec<&str> = patterns
+        .iter()
+        .filter_map(|p| p.strip_prefix('!'))
+        .collect();
+    if matches_any_pattern(&excluded, path, base) {
+        on = false;
+    }
+    let forced_in: Vec<&str> = patterns
+        .iter()
+        .filter_map(|p| p.strip_prefix('+'))
+        .collect();
+    if matches_any_exact(&forced_in, path, base) {
+        on = true;
+    }
+    let forced_out: Vec<&str> = patterns
+        .iter()
+        .filter_map(|p| p.strip_prefix('-'))
+        .collect();
+    if matches_any_exact(&forced_out, path, base) {
+        on = false;
+    }
+    on
+}
+
+/// The resources of one package folder, as its entry in `file` reads it
+/// (package-manager.js `collectPackageResources`): an entry with
+/// filters for a kind, or with `autoload: false`, loads only what it
+/// names from what the manifest or the convention folder gives; an
+/// entry with no filter for a kind takes the manifest's entries for
+/// it, else the convention folder; a plain entry takes only what the
+/// manifest names when there is a manifest. A local folder with no
+/// manifest and no convention folder loads its `index.ts`/`index.js`
+/// as an extension, and one with a `skills` folder does not.
+#[allow(clippy::too_many_arguments)]
+fn package_resources(
+    rec: &mut Recorder,
+    folder: &Path,
+    origin: Origin,
+    entry: &Value,
+    file: &Path,
+    local: bool,
+    out: &mut Resources,
+) {
+    let manifest = pi_manifest(rec, folder, origin);
+    let no_manifest = Value::Null;
+    let manifest_value = manifest.as_ref().unwrap_or(&no_manifest);
+    let autoload_off = entry["autoload"] == Value::Bool(false);
+    let manifest_why = format!(
+        "switched off by the package manifest in {}",
+        shown(&folder.join("package.json"))
+    );
+    let entry_why = format!("switched off by the package entry in {}", shown(file));
+    for kind in ["extensions", "skills", "prompts"] {
+        let patterns = entry.get(kind).filter(|v| v.is_array()).map(strings);
+        let named = manifest
+            .as_ref()
+            .is_some_and(|m| m.get(kind).is_some_and(Value::is_array));
+        let named_any = manifest
+            .as_ref()
+            .is_some_and(|m| !strings(&m[kind]).is_empty());
+        let mut found: Vec<(PathBuf, Option<String>)> = vec![];
+        if let Some(patterns) = &patterns {
+            // What there is to filter: the manifest's own, its patterns
+            // applied, else the convention folder
+            // (`collectManifestFiles`).
+            let all: Vec<PathBuf> = if named_any {
+                manifest_files(rec, folder, kind, origin, manifest_value)
+                    .into_iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(path, _)| path)
+                    .collect()
             } else {
-                add(found, &mut out.extensions);
+                convention_files(rec, folder, kind, origin)
+            };
+            for path in all {
+                let on = package_pattern_on(patterns, autoload_off, &path, folder);
+                found.push((path, (!on).then(|| entry_why.clone())));
             }
-        }
-    }
-    match manifest_entries(rec, folder, "skills", origin) {
-        Some(entries) => {
-            let mut files = vec![];
-            for e in entries {
-                if e.is_dir() {
-                    files.extend(skill_files(&e, SkillFolder::Plain));
-                } else {
-                    files.push(e);
+        } else if autoload_off {
+            let all: Vec<PathBuf> = if named_any {
+                manifest_files(rec, folder, kind, origin, manifest_value)
+                    .into_iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(path, _)| path)
+                    .collect()
+            } else {
+                convention_files(rec, folder, kind, origin)
+            };
+            for path in all {
+                found.push((path, Some(entry_why.clone())));
+            }
+        } else if entry.is_object() {
+            if named {
+                for (path, on) in manifest_files(rec, folder, kind, origin, manifest_value) {
+                    found.push((path, (!on).then(|| manifest_why.clone())));
+                }
+            } else {
+                for path in convention_files(rec, folder, kind, origin) {
+                    found.push((path, None));
                 }
             }
-            add(files, &mut out.skills);
+        } else if let Some(manifest) = &manifest {
+            if named {
+                for (path, on) in manifest_files(rec, folder, kind, origin, manifest) {
+                    found.push((path, (!on).then(|| manifest_why.clone())));
+                }
+            }
+        } else {
+            for path in convention_files(rec, folder, kind, origin) {
+                found.push((path, None));
+            }
         }
-        None => add(
-            skill_files(&folder.join("skills"), SkillFolder::Plain),
-            &mut out.skills,
-        ),
+        for (path, off_why) in found {
+            let r = Resource::new(path, origin);
+            let r = match off_why {
+                Some(why) => r.off(why),
+                None => r,
+            };
+            match kind {
+                "extensions" => out.extensions.push(r),
+                "skills" => out.skills.push(r),
+                _ => out.prompts.push(r),
+            }
+        }
     }
-    match manifest_entries(rec, folder, "prompts", origin) {
-        Some(entries) => add(entries, &mut out.prompts),
-        None => add(md_files(&folder.join("prompts")), &mut out.prompts),
+    if local
+        && !entry.is_object()
+        && manifest.is_none()
+        && !["extensions", "skills", "prompts", "themes"]
+            .iter()
+            .any(|kind| folder.join(kind).is_dir())
+        && let Some(index) = ["index.ts", "index.js"]
+            .iter()
+            .map(|n| folder.join(n))
+            .find(|p| p.is_file())
+    {
+        out.extensions.push(Resource::new(index, origin));
     }
 }
 
@@ -828,6 +1186,92 @@ fn shown_source(source: &str) -> String {
         },
         None => source.to_owned(),
     }
+}
+
+/// An `npm:` source's name without its version: the version goes after
+/// the last `@` that is not the first character, so a scoped name keeps
+/// its scope.
+fn npm_name(source: &str) -> Option<&str> {
+    let name = source.strip_prefix("npm:")?;
+    Some(match name.rfind('@') {
+        Some(at) if at > 0 => &name[..at],
+        _ => name,
+    })
+}
+
+/// A git source's host and path, without its scheme, user or ref: where
+/// it is installed under `git/`, and what makes two spellings of it one
+/// package (package-manager.js `getPackageIdentity`).
+fn git_path(source: &str) -> Option<String> {
+    let rest = source
+        .strip_prefix("git:")
+        .or_else(|| (source.contains("://") || source.starts_with("git@")).then_some(source))?;
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let rest = rest
+        .strip_prefix("https://")
+        .or_else(|| rest.strip_prefix("http://"))
+        .or_else(|| rest.strip_prefix("ssh://"))
+        .or_else(|| rest.strip_prefix("git://"))
+        .unwrap_or(rest);
+    let rest = match rest.split_once('@') {
+        // A user before the host (`git@github.com/u/p`), not a ref
+        // after the path (`u/p@v1`).
+        Some((before, after)) if !before.contains('/') => after,
+        _ => rest,
+    };
+    let rest = rest.replacen(':', "/", 1);
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    // A ref after the last segment: `u/p@v1`.
+    let rest = match rest.rfind('@') {
+        Some(at) if rest[..at].contains('/') => &rest[..at],
+        _ => rest,
+    };
+    Some(rest.to_owned())
+}
+
+/// What makes two package entries the same package, version and ref
+/// aside: an npm name, a git host and path, or a local path resolved
+/// from its settings file's folder (package-manager.js
+/// `getPackageIdentity`, `dedupePackages`).
+fn package_identity(
+    roots: &Roots,
+    agent: &Path,
+    dir: &Path,
+    source: &str,
+    project: bool,
+) -> String {
+    if let Some(name) = npm_name(source) {
+        return format!("npm:{name}");
+    }
+    if let Some(rest) = git_path(source) {
+        return format!("git:{rest}");
+    }
+    let base = if project {
+        dir.join(".pi")
+    } else {
+        agent.to_owned()
+    };
+    let path = expand(roots, source);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        base.join(&path)
+    };
+    if path.exists() {
+        return format!("local:{}", shown(&canonical(&path)));
+    }
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    format!("local:{}", shown(&clean))
 }
 
 /// Where an installed package is, or the file it is: a local path as
@@ -846,13 +1290,7 @@ fn package_at(
     } else {
         agent.to_owned()
     };
-    if let Some(name) = source.strip_prefix("npm:") {
-        // The version goes after the last `@` that is not the first
-        // character, so a scoped name keeps its scope.
-        let name = match name.rfind('@') {
-            Some(at) if at > 0 => &name[..at],
-            _ => name,
-        };
+    if let Some(name) = npm_name(source) {
         let path = base.join("npm/node_modules").join(name);
         if path.is_dir() {
             return Some(path);
@@ -871,32 +1309,8 @@ fn package_at(
         }
         return None;
     }
-    if let Some(rest) = source
-        .strip_prefix("git:")
-        .or_else(|| (source.contains("://") || source.starts_with("git@")).then_some(source))
-    {
-        let rest = rest.split('#').next().unwrap_or(rest);
-        let rest = rest
-            .strip_prefix("https://")
-            .or_else(|| rest.strip_prefix("http://"))
-            .or_else(|| rest.strip_prefix("ssh://"))
-            .or_else(|| rest.strip_prefix("git://"))
-            .unwrap_or(rest);
-        let rest = match rest.split_once('@') {
-            // A user before the host (`git@github.com/u/p`), not a ref
-            // after the path (`u/p@v1`).
-            Some((before, after)) if !before.contains('/') => after,
-            _ => rest,
-        };
-        let rest = rest.replacen(':', "/", 1);
-        let rest = rest.trim_end_matches('/');
-        let rest = rest.strip_suffix(".git").unwrap_or(rest);
-        // A ref after the last segment: `u/p@v1`.
-        let rest = match rest.rfind('@') {
-            Some(at) if rest[..at].contains('/') => &rest[..at],
-            _ => rest,
-        };
-        let path = base.join("git").join(rest);
+    if let Some(rest) = git_path(source) {
+        let path = base.join("git").join(&rest);
         return path.is_dir().then_some(path);
     }
     let path = expand(roots, source);
@@ -906,33 +1320,6 @@ fn package_at(
         base.join(&path)
     };
     path.exists().then_some(path)
-}
-
-/// A package entry's filter for one kind, when it has one: an empty
-/// list loads none of that kind, `!pattern` leaves out, a plain pattern
-/// is an allowlist (package-manager.js).
-fn package_filter(entry: &Value, kind: &str, path: &Path, base: &Path) -> Option<bool> {
-    let filters = entry[kind].as_array()?;
-    let filters: Vec<String> = filters
-        .iter()
-        .filter_map(|f| f.as_str().map(str::to_owned))
-        .collect();
-    if filters.is_empty() {
-        return Some(false);
-    }
-    let excluded: Vec<&str> = filters.iter().filter_map(|f| f.strip_prefix('!')).collect();
-    if matches_any_pattern(&excluded, path, base) {
-        return Some(false);
-    }
-    let allowed: Vec<&str> = filters
-        .iter()
-        .filter(|f| !f.starts_with(['!', '+', '-']))
-        .map(String::as_str)
-        .collect();
-    if !allowed.is_empty() && !matches_any_pattern(&allowed, path, base) {
-        return Some(false);
-    }
-    Some(enabled_by(&filters, path, base))
 }
 
 fn extend(out: &mut Resources, other: Resources) {
@@ -988,7 +1375,7 @@ fn settings_entries(
                 match kind {
                     "extensions" => extension_files(rec, &path, origin),
                     "skills" => skill_files(&path, SkillFolder::Plain),
-                    _ => md_files(&path),
+                    _ => md_files_recursive(&path),
                 }
             } else if path.is_file() {
                 vec![path]
@@ -1043,9 +1430,13 @@ fn found(
         .collect()
 }
 
-/// The packages one settings file names, and their sources. A package
-/// that is not installed where Pi would put it is noted by its entry
-/// and the settings file, and nothing is fetched.
+/// The packages one settings file names, and their identities. A
+/// package that is not installed where Pi would put it is noted by its
+/// entry and the settings file, and nothing is fetched; one the other
+/// settings file already gives, by identity in `skip`, is left out. A
+/// project entry with `autoload: false` selects from the user's
+/// installed package of the same identity, in `fallback`, rather than
+/// a project copy of its own.
 #[allow(clippy::too_many_arguments)]
 fn packages(
     rec: &mut Recorder,
@@ -1056,31 +1447,58 @@ fn packages(
     file: &Path,
     origin: Origin,
     project: bool,
-    skip_sources: &BTreeSet<String>,
+    skip: &BTreeSet<String>,
+    fallback: &std::collections::BTreeMap<String, PathBuf>,
 ) -> (Resources, BTreeSet<String>) {
     let mut out = Resources::default();
-    let mut sources = BTreeSet::new();
+    let mut identities = BTreeSet::new();
     for entry in settings["packages"].as_array().into_iter().flatten() {
         let source = entry
             .as_str()
             .or_else(|| entry["source"].as_str())
             .unwrap_or_default();
-        if source.is_empty() || skip_sources.contains(source) {
+        if source.is_empty() {
             continue;
         }
-        sources.insert(source.to_owned());
-        match package_at(roots, agent, dir, source, project) {
+        let identity = package_identity(roots, agent, dir, source, project);
+        if skip.contains(&identity) || !identities.insert(identity.clone()) {
+            continue;
+        }
+        let autoload_off = entry["autoload"] == Value::Bool(false);
+        let located = package_at(roots, agent, dir, source, project).or_else(|| {
+            autoload_off
+                .then(|| fallback.get(&identity).cloned())
+                .flatten()
+        });
+        match located {
             Some(path) if path.is_file() => {
                 // A path to a file loads it as an extension.
-                let mut found = Resources::default();
-                found.extensions.push(Resource::new(path.clone(), origin));
-                apply_package_filters(entry, file, &path, &mut found);
-                extend(&mut out, found);
+                let mut r = Resource::new(path.clone(), origin);
+                let patterns = entry
+                    .get("extensions")
+                    .filter(|v| v.is_array())
+                    .map(strings);
+                let on = match &patterns {
+                    Some(patterns) => package_pattern_on(
+                        patterns,
+                        autoload_off,
+                        &path,
+                        path.parent().unwrap_or(&path),
+                    ),
+                    None => !autoload_off,
+                };
+                if !on {
+                    r = r.off(format!(
+                        "switched off by the package entry in {}",
+                        shown(file)
+                    ));
+                }
+                out.extensions.push(r);
             }
             Some(folder) => {
+                let local = npm_name(source).is_none() && git_path(source).is_none();
                 let mut found = Resources::default();
-                package_resources(rec, &folder, origin, &mut found);
-                apply_package_filters(entry, file, &folder, &mut found);
+                package_resources(rec, &folder, origin, entry, file, local, &mut found);
                 extend(&mut out, found);
             }
             None => rec.notes.push(format!(
@@ -1090,25 +1508,7 @@ fn packages(
             )),
         }
     }
-    (out, sources)
-}
-
-fn apply_package_filters(entry: &Value, file: &Path, base: &Path, found: &mut Resources) {
-    for (kind, list) in [
-        ("skills", &mut found.skills),
-        ("extensions", &mut found.extensions),
-        ("prompts", &mut found.prompts),
-    ] {
-        for r in list.iter_mut() {
-            if package_filter(entry, kind, &r.path, base) == Some(false) {
-                r.on = false;
-                r.off_why = Some(format!(
-                    "switched off by the package entry in {}",
-                    shown(file)
-                ));
-            }
-        }
-    }
+    (out, identities)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1221,9 +1621,24 @@ fn resources(
     ));
 
     // Packages last. The same package in both settings files counts
-    // once, the project's, when the project is trusted; untrusted, the
-    // user's own still loads.
-    let (mut project_packages, project_sources) = packages(
+    // once by identity, version aside, the project's, when the project
+    // is trusted; untrusted, the user's own still loads. A project
+    // entry with `autoload: false` only selects from the user's
+    // package, so the user's still loads as its own entry says, and
+    // the selection is read from the user's installed copy.
+    let mut fallback: std::collections::BTreeMap<String, PathBuf> = Default::default();
+    for entry in global["packages"].as_array().into_iter().flatten() {
+        let source = entry
+            .as_str()
+            .or_else(|| entry["source"].as_str())
+            .unwrap_or_default();
+        if !source.is_empty()
+            && let Some(path) = package_at(roots, agent, dir, source, false)
+        {
+            fallback.insert(package_identity(roots, agent, dir, source, false), path);
+        }
+    }
+    let (mut project_packages, _) = packages(
         rec,
         roots,
         agent,
@@ -1233,11 +1648,24 @@ fn resources(
         Origin::Project,
         true,
         &BTreeSet::new(),
+        &fallback,
     );
     gate(&mut project_packages, trust);
     extend(&mut out, project_packages);
-    let skip = if trust.trusted() {
-        project_sources
+    let skip: BTreeSet<String> = if trust.trusted() {
+        project["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["autoload"] != Value::Bool(false))
+            .filter_map(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry["source"].as_str())
+                    .filter(|source| !source.is_empty())
+                    .map(|source| package_identity(roots, agent, dir, source, true))
+            })
+            .collect()
     } else {
         BTreeSet::new()
     };
@@ -1251,14 +1679,26 @@ fn resources(
         Origin::User,
         false,
         &skip,
+        &Default::default(),
     );
     extend(&mut out, user_packages);
 
     // The same file found twice is one resource, at its first place in
-    // the order.
+    // the order that loads: the user's skill linked to the project's
+    // own loads through the user's folder while the project waits for
+    // trust (package-manager.js `toResolvedPaths`, and the order of
+    // work here).
     for list in [&mut out.skills, &mut out.extensions, &mut out.prompts] {
+        let loading: BTreeSet<String> = list
+            .iter()
+            .filter(|r| r.on)
+            .map(|r| shown(&canonical(&r.path)))
+            .collect();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        list.retain(|r| seen.insert(shown(&canonical(&r.path))));
+        list.retain(|r| {
+            let real = shown(&canonical(&r.path));
+            (!loading.contains(&real) || r.on) && seen.insert(real)
+        });
     }
     out
 }
@@ -1270,22 +1710,15 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
             continue;
         };
         let front = front_matter(&text);
-        // A `SKILL.md` takes its folder's name; a loose `.md` file
-        // takes its own.
-        let folder = if r.path.file_name().is_some_and(|n| n == "SKILL.md") {
-            r.path
-                .parent()
-                .and_then(Path::file_name)
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            r.path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
+        // A skill with no name in its front matter takes its folder's
+        // name, a loose `.md` file's folder included (skills.js).
+        let folder = r
+            .path
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let name = front
             .get("name")
             .filter(|n| !n.is_empty())
@@ -1365,29 +1798,11 @@ fn hooks(resources: &[Resource]) -> Vec<Hook> {
     for r in resources {
         let text = std::fs::read_to_string(&r.path).unwrap_or_default();
         let events = extension_events(&text);
-        let registers = [
-            ("registerTool", "a tool"),
-            ("registerCommand", "a command"),
-            ("registerMcpServer", "an MCP server"),
-        ]
-        .iter()
-        .filter(|(word, _)| text.contains(word))
-        .map(|(_, what)| *what)
-        .collect::<Vec<_>>()
-        .join(" and ");
-        let mut notes: Vec<String> = vec![];
-        if !r.on
-            && let Some(why) = &r.off_why
-        {
-            notes.push(why.clone());
-        }
-        if !registers.is_empty() {
-            notes.push(format!("registers {registers}"));
-        }
-        if events.is_empty() {
-            notes.push("an extension; no event handler is named in its text".into());
-        }
-        let note = (!notes.is_empty()).then(|| notes.join("; "));
+        // No note on an extension that is on: registering a tool is
+        // what most extensions are for, and a note there reads as
+        // needing the user. What it registers is in its text, and the
+        // events it handles are the rows themselves.
+        let note = if r.on { None } else { r.off_why.clone() };
         let events = if events.is_empty() {
             vec!["extension".to_owned()]
         } else {
@@ -1579,6 +1994,20 @@ fn servers(
             out.push(s);
             continue;
         }
+        if override_only
+            && v.as_object().is_some_and(|map| {
+                map.keys()
+                    .any(|k| !matches!(k.as_str(), "enabled" | "exposure" | "toolExposure"))
+            })
+        {
+            // An override setting anything else is refused whole, and
+            // the user's server stands (extensions/mcp/config.js).
+            rec.notes.push(format!(
+                "The project override for {name} in {} is refused because it sets more than enabled, exposure or toolExposure; the user's server stands",
+                shown(&project_mcp)
+            ));
+            continue;
+        }
         if override_only {
             match out
                 .iter_mut()
@@ -1658,6 +2087,22 @@ fn servers(
         {
             s.on = false;
             s.why = Some("Pi does not accept this server name".into());
+        } else if v.get("type").is_some_and(|t| {
+            !matches!(
+                t.as_str(),
+                Some("stdio" | "http" | "streamable-http" | "streamable_http" | "streamableHttp")
+            )
+        }) {
+            // Pi's MCP client is stdio and streamable HTTP only
+            // (extensions/mcp/config.js).
+            s.on = false;
+            s.why = Some(format!(
+                "the type in {} is not one Pi's MCP client accepts",
+                s.file
+            ));
+        } else if v.get("args").is_some_and(|a| !a.is_array()) {
+            s.on = false;
+            s.why = Some(format!("args in {} is not a list", s.file));
         } else if v["enabled"] == Value::Bool(false)
             && !overridden.iter().any(|(n, e, _)| n == &s.name && *e)
         {
@@ -1744,22 +2189,43 @@ fn facts(
     );
     match (provider, model) {
         (Some((p, p_file)), Some((m, m_file))) if p.as_str().is_some() && m.as_str().is_some() => {
-            out.push(Fact {
-                about: "model".into(),
-                value: Some(format!(
-                    "{}/{}",
-                    p.as_str().unwrap_or_default(),
-                    m.as_str().unwrap_or_default()
-                )),
-                basis: Basis::Inferred,
-                from: m_file.clone(),
-                why: Some(if p_file == m_file {
-                    format!("the saved default in {m_file}; {caveat}")
-                } else {
-                    format!("the provider from {p_file} and the model from {m_file}; {caveat}")
-                }),
-                modes: vec![],
-            });
+            if p_file == m_file {
+                out.push(Fact {
+                    about: "model".into(),
+                    value: Some(format!(
+                        "{}/{}",
+                        p.as_str().unwrap_or_default(),
+                        m.as_str().unwrap_or_default()
+                    )),
+                    basis: Basis::Inferred,
+                    from: m_file.clone(),
+                    why: Some(format!("the saved default in {m_file}; {caveat}")),
+                    modes: vec![],
+                });
+            } else {
+                // Two facts, one per file, so a withheld file's half
+                // never rides on the other's fact into a chat.
+                out.push(Fact {
+                    about: "provider".into(),
+                    value: p.as_str().map(str::to_owned),
+                    basis: Basis::Inferred,
+                    from: p_file.clone(),
+                    why: Some(format!(
+                        "the saved default provider in {p_file}; the model is set in another file; {caveat}"
+                    )),
+                    modes: vec![],
+                });
+                out.push(Fact {
+                    about: "model".into(),
+                    value: m.as_str().map(str::to_owned),
+                    basis: Basis::Inferred,
+                    from: m_file.clone(),
+                    why: Some(format!(
+                        "the saved default model in {m_file}; the provider is set in another file; {caveat}"
+                    )),
+                    modes: vec![],
+                });
+            }
         }
         (provider, model) => {
             let (from, missing) = match (&provider, &model) {
@@ -1828,14 +2294,37 @@ fn facts(
         }),
         modes: vec![],
     });
-    out.push(Fact {
-        about: "mode".into(),
-        value: Some(
+    let (mode_value, mode_from) = match global["defaultProjectTrust"].as_str() {
+        Some("always") => (
+            format!(
+                "defaultProjectTrust is \"always\" in {}, so project files load in every mode",
+                shown(global_file)
+            ),
+            shown(global_file),
+        ),
+        Some("never") => (
+            format!(
+                "defaultProjectTrust is \"never\" in {}, so project files load in no mode without a saved decision",
+                shown(global_file)
+            ),
+            shown(global_file),
+        ),
+        _ if trust.state == TrustState::Ask => (
             "the trust question is asked only interactively; headless and relay runs answer it no without a saved decision"
                 .into(),
+            shown(&agent.join("trust.json")),
         ),
+        _ => (
+            "the saved trust decision, or nothing needing one, decides in every mode; the trust question is asked only interactively without a decision"
+                .into(),
+            trust.from.clone(),
+        ),
+    };
+    out.push(Fact {
+        about: "mode".into(),
+        value: Some(mode_value),
         basis: Basis::Inferred,
-        from: shown(&agent.join("trust.json")),
+        from: mode_from,
         why: Some(
             "--approve and --no-approve decide for one run, and the --no-context-files, --no-skills and --no-extensions flags cannot be seen from files"
                 .into(),

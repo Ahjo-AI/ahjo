@@ -33,10 +33,12 @@
 //! repository), its named files, `.claude/CLAUDE*.md` and rules
 //! directories, Cursor's `*.md` and `*.mdc` sorted together. Files
 //! `.gitignore` leaves out are skipped, and a project file linked
-//! outside the repository is not loaded at start (12-project-rules).
+//! outside the repository, or outside the launch folder where there is
+//! no repository, is not loaded at start (12-project-rules).
 //! The same file under two names loads once, under the first name
-//! checked. Grok also follows the user's `core.excludesFile`; that is
-//! not read here, and a note says so when a `~/.gitconfig` is there.
+//! checked that loads. Grok also follows the user's
+//! `core.excludesFile`; that is not read here, and a note says so when
+//! `~/.gitconfig` sets one.
 //!
 //! Configuration layers, lowest first: `managed_config.toml` (`/etc/grok`,
 //! then `$GROK_HOME`), `$GROK_HOME/config.toml`, each `.grok/config.toml`
@@ -49,7 +51,22 @@
 //! (22-permissions-and-safety). Remote settings, MDM and experiments
 //! can change all of this and are in no file here, so they are named in
 //! a note. Plugins' skills, hooks and servers are not shown either.
-//! Claude's permission rules do reach Grok and are shown as settings.
+//! Claude's permission rules do reach Grok and are shown as settings,
+//! from `settings.json` and `settings.local.json`, the user's and each
+//! project's. Claude's servers are the top level of `~/.claude.json`
+//! and the launch folder's own entry under its `projects`, and the
+//! project's `.mcp.json` files. When `[claude_compat] imported` is
+//! true, as `/import-claude` writes it, Grok no longer reads Claude's
+//! servers, the hooks in Claude's `settings.json` files, or the
+//! `allow` rules and `defaultMode` in them; `deny` and `ask` still
+//! hold, and Claude's instructions, skills and commands still load
+//! (07-mcp-servers, 22-permissions-and-safety, and `inspect` for the
+//! hooks and `~/.claude.json`).
+//!
+//! Hook event names are read as Grok reads them: Cursor's camelCase
+//! names, the snake_case names and `SubagentEnd` are Grok's own events
+//! under other spellings (10-hooks); the name as written stays in the
+//! hook's place in its file.
 //!
 //! Checking this reader against Grok itself needs no sign-in: make a
 //! scratch home and project, run `grok inspect --json` in the project
@@ -188,6 +205,16 @@ fn compat_note(
     }
 }
 
+/// The file that sets `[claude_compat] imported = true`, when one does:
+/// Grok then reads no Claude servers or hooks and drops Claude's
+/// `allow` rules and `defaultMode` (see the module note).
+fn claude_imported(layers: &[Layer]) -> Option<String> {
+    match decided(layers, &["claude_compat", "imported"]) {
+        Some((Value::Bool(true), file)) => Some(file),
+        _ => None,
+    }
+}
+
 /// How the folder stands with folder trust, and what decided it.
 struct Trust {
     trusted: bool,
@@ -230,11 +257,12 @@ fn trust(
     // The variable alone decides when it is set; else the config files,
     // requirements files left out (10-hooks).
     let (off, off_from) = match roots.env.get("GROK_FOLDER_TRUST") {
-        Some(v) => (
+        // An empty value counts as unset (seen in `inspect`).
+        Some(v) if !v.is_empty() => (
             matches!(v.as_str(), "0" | "false" | "no" | "off"),
             Some("GROK_FOLDER_TRUST".to_owned()),
         ),
-        None => match decided_plain(layers, &["folder_trust", "enabled"]) {
+        _ => match decided_plain(layers, &["folder_trust", "enabled"]) {
             Some((v, file)) => (v == Value::Bool(false), Some(file)),
             None => (false, None),
         },
@@ -450,7 +478,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     }
     plugins_note(&mut rec, roots, &home, &layers);
     let gitconfig = roots.home.dir.join(".gitconfig");
-    if scope.repo.is_some() && gitconfig.is_file() {
+    if scope.repo.is_some() && gitconfig_sets_excludes(&gitconfig) {
         rec.notes.push(format!(
             "Grok also follows core.excludesFile in {}; it is not read here, so a file it leaves out may be shown as loading",
             shown(&gitconfig)
@@ -468,6 +496,34 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     shape.notes = notes;
     shape.files = rec.files;
     shape
+}
+
+/// Whether `~/.gitconfig` sets `core.excludesFile`, the one setting
+/// the note in `read` is about. A plain scan: sections and keys as Git
+/// writes them, comments left out.
+fn gitconfig_sets_excludes(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let mut core = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            core = line
+                .trim_start_matches('[')
+                .split([' ', ']', '"'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("core"));
+        } else if core
+            && line
+                .split(['=', ' ', '\t'])
+                .next()
+                .is_some_and(|key| key.eq_ignore_ascii_case("excludesFile"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Plugins' skills, hooks and servers are not shown; when plugins may
@@ -503,16 +559,25 @@ fn plugins_note(rec: &mut Recorder, roots: &Roots, home: &Path, layers: &[Layer]
 }
 
 /// The same file reached twice loads once, under the first name checked
-/// (12-project-rules; the same of hook files, 10-hooks).
+/// that loads (12-project-rules; the same of hook files, 10-hooks): a
+/// name that is off, as a `CLAUDE.md` linked to `AGENTS.md` and left
+/// out by `.gitignore` is, does not keep the loading name out.
 fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: Basis) {
     if let Some(mut i) = i {
         i.basis = Some(basis);
         let real = shown(&canonical(Path::new(&i.path)));
-        if !out
-            .iter()
-            .any(|o| shown(&canonical(Path::new(&o.path))) == real)
+        let rank = |load: Load| match load {
+            Load::Start => 2,
+            Load::Later => 1,
+            Load::Off => 0,
+        };
+        match out
+            .iter_mut()
+            .find(|o| shown(&canonical(Path::new(&o.path))) == real)
         {
-            out.push(i);
+            Some(o) if rank(i.load) > rank(o.load) => *o = i,
+            Some(_) => {}
+            None => out.push(i),
         }
     }
 }
@@ -739,13 +804,23 @@ fn instructions(
             i.load = Load::Off;
             i.why = Some(format!("left out by {}", shown(&by)));
             push_instruction(&mut out, Some(i), Basis::Observed);
-        } else if let Some(repo) = &scope.repo
-            && i.target
-                .as_ref()
-                .is_some_and(|t| !Path::new(t).starts_with(canonical(repo)))
+        } else if i
+            .target
+            .as_ref()
+            .is_some_and(|t| !Path::new(t).starts_with(canonical(&project_root)))
         {
+            // Linked out of the repository, or out of the launch folder
+            // where there is no repository (12-project-rules; the plain
+            // folder seen in `inspect`).
             i.load = Load::Off;
-            i.why = Some("linked outside the repository, so not loaded at start".into());
+            i.why = Some(
+                if scope.repo.is_some() {
+                    "linked outside the repository, so not loaded at start"
+                } else {
+                    "linked outside the launch folder, so not loaded at start"
+                }
+                .into(),
+            );
             push_instruction(&mut out, Some(i), Basis::Inferred);
         } else {
             push_instruction(&mut out, Some(i), Basis::Observed);
@@ -772,12 +847,15 @@ fn instructions(
 }
 
 /// A skill's name as Grok writes it: lower case, and anything that is
-/// not a letter or a digit a hyphen (08-skills).
+/// not a letter or a digit a hyphen (08-skills). A letter outside
+/// ASCII is dropped, as `ä` is (seen in `inspect`).
 fn skill_name(written: &str) -> String {
     let mut out = String::new();
     for c in written.chars() {
-        if c.is_alphanumeric() {
+        if c.is_ascii_alphanumeric() {
             out.extend(c.to_lowercase());
+        } else if c.is_alphabetic() {
+            continue;
         } else if !out.is_empty() && !out.ends_with('-') {
             out.push('-');
         }
@@ -968,6 +1046,17 @@ fn skills(
                 if let Some(s) = skill_file(&path, Origin::User, &stem) {
                     all.push(s);
                 }
+            } else if path.join("SKILL.md").is_file() {
+                // A path naming one skill's own folder loads that skill
+                // (08-skills; seen in `inspect`).
+                let stem = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(s) = skill_file(&path.join("SKILL.md"), Origin::User, &stem) {
+                    all.push(s);
+                }
             } else {
                 all.extend(scan_skills(&path, Origin::User, 0, &[]));
             }
@@ -1010,11 +1099,6 @@ fn skills(
         0,
         &[],
     ));
-
-    // The same skill reached twice, as a folder named twice in
-    // `[skills] paths` is, is one skill.
-    let mut seen_files: BTreeSet<String> = BTreeSet::new();
-    all.retain(|s| seen_files.insert(shown(&canonical(Path::new(&s.path)))));
 
     let (disabled, disabled_by) = match decided(layers, &["skills", "disabled"]) {
         Some((v, file)) => (
@@ -1059,6 +1143,21 @@ fn skills(
             ));
         }
     }
+    // The same skill reached twice, as a folder named twice in
+    // `[skills] paths` is, is one skill, at the first place that loads:
+    // the user's skill linked to the project's own loads through the
+    // user's folder while the project waits for trust (seen in
+    // `inspect`).
+    let loading: BTreeSet<String> = all
+        .iter()
+        .filter(|s| s.load != Load::Off)
+        .map(|s| shown(&canonical(Path::new(&s.path))))
+        .collect();
+    let mut seen_files: BTreeSet<String> = BTreeSet::new();
+    all.retain(|s| {
+        let real = shown(&canonical(Path::new(&s.path)));
+        (!loading.contains(&real) || s.load != Load::Off) && seen_files.insert(real)
+    });
     // A higher-priority skill of the same name wins; one that is off
     // does not shadow the next (08-skills).
     let mut seen: Vec<(String, String)> = vec![];
@@ -1088,6 +1187,9 @@ struct PendingHook {
     /// for trust, and a signature on it cannot be checked here
     /// (10-hooks).
     home_requirements: bool,
+    /// From Claude's `settings.json`, which the import marker switches
+    /// off (see the module note).
+    imported: bool,
 }
 
 /// How Cursor's flat entries in one file stand: they run only from
@@ -1211,8 +1313,47 @@ fn pending(
             project,
             etc,
             home_requirements,
+            imported: false,
         })
         .collect()
+}
+
+/// The same hooks, marked as Claude's own for the import marker.
+fn imported_hooks(mut hooks: Vec<PendingHook>, imported: bool) -> Vec<PendingHook> {
+    for p in &mut hooks {
+        p.imported = imported;
+    }
+    hooks
+}
+
+/// Grok's event for a name as written, when it knows it: its own names,
+/// Cursor's camelCase names, the snake_case names and `SubagentEnd`
+/// (10-hooks). `None` is a name Grok skips.
+fn grok_event(written: &str) -> Option<&'static str> {
+    let flat: String = written
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    // Cursor's names that are no spelling of a Grok event.
+    let alias = match flat.as_str() {
+        "subagentend" => Some("SubagentStop"),
+        "beforeshellexecution" | "beforemcpexecution" | "beforereadfile" => Some("PreToolUse"),
+        "aftershellexecution" | "aftermcpexecution" | "afterfileedit" => Some("PostToolUse"),
+        "beforesubmitprompt" => Some("UserPromptSubmit"),
+        _ => None,
+    };
+    if alias.is_some() {
+        return alias;
+    }
+    events("grok").iter().copied().find(|known| {
+        known
+            .chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+            == flat
+    })
 }
 
 fn hooks(
@@ -1245,6 +1386,7 @@ fn hooks(
         }
     };
 
+    let imported = claude_imported(layers);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut all: Vec<PendingHook> = vec![];
     // The user's own: `$GROK_HOME/hooks/*.json`, the folders
@@ -1278,6 +1420,15 @@ fn hooks(
             if folder.is_dir() {
                 all.extend(pending(
                     hooks_in_folder(rec, &folder, Origin::User, &mut seen),
+                    false,
+                    false,
+                    false,
+                ));
+            } else if folder.is_file() {
+                // A path may name one hook file, as `/hooks-add` accepts
+                // (10-hooks).
+                all.extend(pending(
+                    hooks_json(rec, &folder, Origin::User, &Flat::WrongFile, &mut seen),
                     false,
                     false,
                     false,
@@ -1330,17 +1481,20 @@ fn hooks(
     }
     if compat_on(roots, layers, "claude", "hooks") {
         for name in ["settings.json", "settings.local.json"] {
-            all.extend(pending(
-                hooks_json(
-                    rec,
-                    &user_home.join(".claude").join(name),
-                    Origin::User,
-                    &Flat::WrongFile,
-                    &mut seen,
+            all.extend(imported_hooks(
+                pending(
+                    hooks_json(
+                        rec,
+                        &user_home.join(".claude").join(name),
+                        Origin::User,
+                        &Flat::WrongFile,
+                        &mut seen,
+                    ),
+                    false,
+                    false,
+                    false,
                 ),
-                false,
-                false,
-                false,
+                imported.is_some() && name == "settings.json",
             ));
         }
     }
@@ -1386,17 +1540,20 @@ fn hooks(
             ));
             if compat_on(roots, layers, "claude", "hooks") {
                 for name in ["settings.json", "settings.local.json"] {
-                    all.extend(pending(
-                        hooks_json(
-                            rec,
-                            &d.join(".claude").join(name),
-                            Origin::Project,
-                            &Flat::WrongFile,
-                            &mut seen,
+                    all.extend(imported_hooks(
+                        pending(
+                            hooks_json(
+                                rec,
+                                &d.join(".claude").join(name),
+                                Origin::Project,
+                                &Flat::WrongFile,
+                                &mut seen,
+                            ),
+                            true,
+                            false,
+                            false,
                         ),
-                        true,
-                        false,
-                        false,
+                        imported.is_some() && name == "settings.json",
                     ));
                 }
             }
@@ -1423,7 +1580,21 @@ fn hooks(
     for p in all {
         let mut h = p.hook;
         h.basis = Some(Basis::Inferred);
-        if p.project && !trust.trusted {
+        // The event as Grok reads it; the name as written stays in its
+        // place in the file.
+        let event = grok_event(&h.event);
+        if let Some(event) = event {
+            h.event = event.to_owned();
+        }
+        if p.imported {
+            h.on = false;
+            h.modes = vec![];
+            h.basis = Some(Basis::Observed);
+            h.note = Some(format!(
+                "claude_compat.imported is true in {}, so Grok does not read Claude's hooks from this file",
+                imported.as_deref().unwrap_or_default()
+            ));
+        } else if p.project && !trust.trusted {
             h.on = false;
             h.basis = Some(Basis::Observed);
             h.note = Some(trust.waits());
@@ -1437,7 +1608,7 @@ fn hooks(
                 shown(&trust.store)
             ));
         }
-        if !known.contains(&h.event.as_str()) {
+        if event.is_none() {
             // Grok skips an event name it does not know (10-hooks).
             h.on = false;
             h.modes = vec![];
@@ -1509,7 +1680,7 @@ fn settings(
     for layer in layers {
         for (key, value) in leaves(&layer.value) {
             let top = key.split('.').next().unwrap_or_default();
-            if top == "hooks" || top == "mcp_servers" {
+            if key.is_empty() || top == "hooks" || top == "mcp_servers" {
                 continue;
             }
             let why = if layer.requirements
@@ -1544,14 +1715,37 @@ fn settings(
         }
     }
     // Claude's permission rules reach Grok, the user's and the
-    // project's (22-permissions-and-safety).
-    let mut permission_files: Vec<(PathBuf, Origin)> =
-        vec![(roots.home.dir.join(".claude/settings.json"), Origin::User)];
+    // project's, `settings.local.json` included
+    // (22-permissions-and-safety).
+    let imported = claude_imported(layers);
+    // The last flag: a `settings.json`, whose `allow` rules and
+    // `defaultMode` the import marker drops. What it does to
+    // `settings.local.json` was not seen, so those rows stand.
+    let mut permission_files: Vec<(PathBuf, Origin, bool, bool)> = vec![
+        (
+            roots.home.dir.join(".claude/settings.json"),
+            Origin::User,
+            false,
+            true,
+        ),
+        (
+            roots.home.dir.join(".claude/settings.local.json"),
+            Origin::User,
+            false,
+            false,
+        ),
+    ];
     for d in &scope.project_dirs {
-        permission_files.push((d.join(".claude/settings.json"), Origin::Project));
+        permission_files.push((d.join(".claude/settings.json"), Origin::Project, true, true));
+        permission_files.push((
+            d.join(".claude/settings.local.json"),
+            Origin::Local,
+            true,
+            false,
+        ));
     }
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for (file, origin) in permission_files {
+    for (file, origin, project, settings_json) in permission_files {
         if !seen.insert(shown(&canonical(&file))) {
             continue;
         }
@@ -1562,14 +1756,32 @@ fn settings(
             if key.is_empty() {
                 continue;
             }
+            // The import marker drops Claude's `allow` rules and
+            // `defaultMode`; `deny` and `ask` still hold.
+            let dropped = imported.is_some()
+                && settings_json
+                && matches!(key.as_str(), "allow" | "defaultMode");
             out.push(Setting {
                 key: format!("permissions.{key}"),
                 value,
                 file: shown(&file),
                 origin,
                 overridden: false,
-                why: (origin == Origin::Project && !trust.trusted).then(|| trust.waits()),
-                basis: Some(Basis::Inferred),
+                why: if dropped {
+                    Some(format!(
+                        "claude_compat.imported is true in {}, so this Claude permission setting is not read",
+                        imported.as_deref().unwrap_or_default()
+                    ))
+                } else if project && !trust.trusted {
+                    Some(trust.waits())
+                } else {
+                    None
+                },
+                basis: Some(if dropped {
+                    Basis::Observed
+                } else {
+                    Basis::Inferred
+                }),
                 ..Setting::default()
             });
         }
@@ -1613,9 +1825,17 @@ fn servers(
         Some((v, file)) => (strings(&v), Some(file)),
         None => (vec![], None),
     };
+    let imported = claude_imported(layers);
+    let imported_why = imported.as_ref().map(|file| {
+        format!(
+            "claude_compat.imported is true in {file}, so Grok does not read this Claude server"
+        )
+    });
     struct Pending {
         server: Server,
-        waits: bool,
+        /// Off for a reason that does not win its name: it waits for
+        /// trust, or the import marker leaves it unread.
+        passes: bool,
         enabled_off: bool,
     }
     let mut out: Vec<Pending> = vec![];
@@ -1624,30 +1844,30 @@ fn servers(
                    v: &Value,
                    file: &Path,
                    origin: Origin,
-                   waits: bool,
+                   passes: Option<String>,
+                   basis: Basis,
                    out: &mut Vec<Pending>| {
-        if !seen.insert(format!("{}:{name}", shown(&canonical(file)))) {
+        if !seen.insert(format!("{}:{origin:?}:{name}", shown(&canonical(file)))) {
             return;
         }
         let enabled_off = v["enabled"] == Value::Bool(false);
+        let passes_name = passes.is_some();
         out.push(Pending {
             server: Server {
                 name: name.to_owned(),
                 run: super::claude::server_run(v),
                 file: shown(file),
                 origin,
-                on: !enabled_off && !waits,
-                why: if waits {
-                    Some(trust.waits())
-                } else if enabled_off {
-                    Some("enabled is false".into())
-                } else {
-                    None
+                on: !enabled_off && !passes_name,
+                why: match passes {
+                    Some(why) => Some(why),
+                    None if enabled_off => Some("enabled is false".into()),
+                    None => None,
                 },
-                basis: Some(Basis::Inferred),
+                basis: Some(basis),
                 ..Server::default()
             },
-            waits,
+            passes: passes_name,
             enabled_off,
         });
     };
@@ -1658,7 +1878,8 @@ fn servers(
                 v,
                 Path::new(&layer.file.path),
                 layer.file.origin,
-                false,
+                None,
+                Basis::Inferred,
                 &mut out,
             );
         }
@@ -1670,7 +1891,8 @@ fn servers(
                 v,
                 Path::new(&layer.file.path),
                 Origin::Project,
-                !trust.trusted,
+                (!trust.trusted).then(|| trust.waits()),
+                Basis::Inferred,
                 &mut out,
             );
         }
@@ -1686,7 +1908,8 @@ fn servers(
                 v,
                 Path::new(&layer.file.path),
                 layer.file.origin,
-                false,
+                None,
+                Basis::Inferred,
                 &mut out,
             );
         }
@@ -1713,8 +1936,40 @@ fn servers(
     if compat_on(roots, layers, "claude", "mcps") {
         let file = user_home.join(".claude.json");
         if let Some(v) = rec.json(&file, Origin::User, false) {
+            let basis = if imported.is_some() {
+                Basis::Observed
+            } else {
+                Basis::Inferred
+            };
+            // The launch folder's own entry, exactly that folder and no
+            // parent of it, before the top level (seen in `inspect`).
+            for key in [shown(&canonical(dir)), shown(dir)] {
+                for (name, s) in v["projects"][&key]["mcpServers"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                {
+                    add(
+                        name,
+                        s,
+                        &file,
+                        Origin::Local,
+                        imported_why.clone(),
+                        basis,
+                        &mut out,
+                    );
+                }
+            }
             for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
-                add(name, s, &file, Origin::User, false, &mut out);
+                add(
+                    name,
+                    s,
+                    &file,
+                    Origin::User,
+                    imported_why.clone(),
+                    basis,
+                    &mut out,
+                );
             }
         }
     }
@@ -1728,14 +1983,22 @@ fn servers(
             cursor_files.push((
                 dir.join(".cursor/mcp.json"),
                 Origin::Project,
-                !trust.trusted,
+                (!trust.trusted).then(|| trust.waits()),
             ));
         }
-        cursor_files.push((user_home.join(".cursor/mcp.json"), Origin::User, false));
-        for (file, origin, waits) in cursor_files {
+        cursor_files.push((user_home.join(".cursor/mcp.json"), Origin::User, None));
+        for (file, origin, passes) in cursor_files {
             if let Some(v) = rec.jsonc(&file, origin, false) {
                 for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
-                    add(name, s, &file, origin, waits, &mut out);
+                    add(
+                        name,
+                        s,
+                        &file,
+                        origin,
+                        passes.clone(),
+                        Basis::Inferred,
+                        &mut out,
+                    );
                 }
             }
         }
@@ -1744,16 +2007,31 @@ fn servers(
         let file = d.join(".mcp.json");
         if let Some(v) = rec.json(&file, Origin::Project, false) {
             for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
-                add(name, s, &file, Origin::Project, !trust.trusted, &mut out);
+                add(
+                    name,
+                    s,
+                    &file,
+                    Origin::Project,
+                    imported_why
+                        .clone()
+                        .or_else(|| (!trust.trusted).then(|| trust.waits())),
+                    if imported.is_some() {
+                        Basis::Observed
+                    } else {
+                        Basis::Inferred
+                    },
+                    &mut out,
+                );
             }
         }
     }
-    // The first entry of a name that does not wait for trust wins its
-    // name, `enabled = false` included: a trusted project's switched-off
-    // server replaces the user's, and a requirements entry keeps the
-    // project's off. One that waits does not shadow the user's. The
-    // disabled list switches a name off wherever it is set
-    // (07-mcp-servers).
+    // The first entry of a name that loads or is switched off in its own
+    // file wins its name, `enabled = false` included: a trusted
+    // project's switched-off server replaces the user's, and a
+    // requirements entry keeps the project's off. One that waits for
+    // trust, or that the import marker leaves unread, does not shadow
+    // the user's. The disabled list switches a name off wherever it is
+    // set (07-mcp-servers).
     let mut winners: Vec<(String, String)> = vec![];
     for p in &mut out {
         if disabled.contains(&p.server.name) {
@@ -1764,7 +2042,7 @@ fn servers(
             ));
             continue;
         }
-        if p.waits {
+        if p.passes {
             continue;
         }
         if let Some((_, winner)) = winners.iter().find(|(n, _)| *n == p.server.name) {

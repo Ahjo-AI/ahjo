@@ -279,7 +279,10 @@ async fn pi_asks_for_trust_and_reads_every_ancestor() {
     assert_eq!(guard["origin"], "project");
     let mine = find(&v, "hooks", "event", "session_start");
     assert_eq!(mine["origin"], "user");
-    assert!(mine["note"].as_str().unwrap().contains("registers a tool"));
+    assert_eq!(mine["on"], true);
+    // An extension that is on carries no note, though it registers a
+    // tool: a note there would read as needing the user.
+    assert!(mine["note"].is_null(), "{mine}");
 
     // The project's setting wins; the user's is overridden.
     let models: Vec<&Value> = v["settings"]
@@ -298,19 +301,18 @@ async fn pi_asks_for_trust_and_reads_every_ancestor() {
         "{models:#?}"
     );
 
-    // Facts: trust, the model naming both files it joins, MCP, modes.
+    // Facts: trust, the provider and model as two facts from their own
+    // files, MCP, modes. Joined, the provider would ride on the
+    // model's file into a chat that may not see the provider's.
+    let provider = find(&v, "facts", "about", "provider");
+    assert_eq!(provider["value"], "anthropic");
+    assert_eq!(provider["from"], p(&agent.join("settings.json")));
     let model = find(&v, "facts", "about", "model");
-    assert_eq!(model["value"], "anthropic/opus");
+    assert_eq!(model["value"], "opus");
+    assert_eq!(model["from"], p(&w.dir.join(".pi/settings.json")));
     assert!(
-        model["why"]
-            .as_str()
-            .unwrap()
-            .contains(&p(&agent.join("settings.json")))
-            && model["why"]
-                .as_str()
-                .unwrap()
-                .contains(&p(&w.dir.join(".pi/settings.json"))),
-        "{model}"
+        !model.to_string().contains("anthropic"),
+        "the model fact carries no provider value: {model}"
     );
     assert!(
         find(&v, "facts", "about", "mcp")["value"]
@@ -768,24 +770,20 @@ async fn context_and_settings() {
     );
     let node = start(&home).await;
     let v = shape(&node, &worktree).await;
-    // The override name wins in the main checkout, which the worktree
-    // then shadows entirely; the agent file linked above the project
-    // and the ancestor file are distinct, each once.
+    // The override name wins in the main checkout and loads beside the
+    // worktree's own file: only a main file of the same name as the
+    // worktree's is left out, and here the names differ. The agent
+    // file linked above the project and the ancestor file are
+    // distinct, each once.
     assert_eq!(
         instruction(&v, &worktree.join("AGENTS.md"))["load"],
         "start"
     );
-    for absent in [repo.join("AGENTS.md"), repo.join("AGENTS.override.md")] {
-        assert!(
-            !v["instructions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["path"] == absent.to_string_lossy().as_ref()),
-            "{absent:?} is shadowed: {:#}",
-            v["instructions"]
-        );
-    }
+    assert_eq!(
+        instruction(&v, &repo.join("AGENTS.override.md"))["load"],
+        "start"
+    );
+    assert_eq!(instruction(&v, &repo.join("AGENTS.md"))["load"], "off");
     // Started in the main checkout, the override name is read and
     // AGENTS.md is off.
     let v = shape(&node, &repo).await;
@@ -883,6 +881,342 @@ async fn only_the_users_files_apply() {
     );
     let v = shape(&node, &plain).await;
     assert_eq!(skill(&v, "two")["load"], "start");
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// What a package gives: a manifest naming only some kinds, globs and
+/// exclusions in it, `autoload: false`, a project selection over the
+/// user's package, and one package under two versions (M8).
+#[tokio::test(flavor = "multi_thread")]
+async fn package_manifest_and_autoload() {
+    let home = fresh_dir("ahjo-harness-pi-pkg2-home");
+    let srv = fresh_dir("ahjo-harness-pi-pkg2-srv");
+    let project = srv.join("proj");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    put(&project.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let agent = home.join(".pi/agent");
+    let put_skill = |folder: &Path, name: &str, description: &str| {
+        put(
+            &folder.join("SKILL.md"),
+            &format!("---\nname: {name}\ndescription: {description}\n---\n"),
+        );
+    };
+    let put_ext = |path: &Path| {
+        put(
+            path,
+            "export default (pi) => { pi.on(\"input\", () => {}); };\n",
+        );
+    };
+    // A manifest naming only extensions: the skills folder gives
+    // nothing.
+    put(
+        &srv.join("manifest-only/package.json"),
+        &json!({"pi": {"extensions": ["extensions/a.ts"]}}).to_string(),
+    );
+    put_ext(&srv.join("manifest-only/extensions/a.ts"));
+    put_skill(&srv.join("manifest-only/skills/askill"), "askill", "A.");
+    // A manifest with globs and exclusions.
+    put(
+        &srv.join("manifest-glob/package.json"),
+        &json!({"pi": {
+            "skills": ["skills/*", "!skills/bad"],
+            "extensions": ["extensions/*.ts", "!extensions/bad.ts"]
+        }})
+        .to_string(),
+    );
+    put_skill(&srv.join("manifest-glob/skills/good"), "good", "Good.");
+    put_skill(&srv.join("manifest-glob/skills/bad"), "bad", "Bad.");
+    put_ext(&srv.join("manifest-glob/extensions/good.ts"));
+    put_ext(&srv.join("manifest-glob/extensions/bad.ts"));
+    // A skills folder and a root index, no manifest: no index.
+    put_skill(&srv.join("skills-and-index/skills/cskill"), "cskill", "C.");
+    put_ext(&srv.join("skills-and-index/index.ts"));
+    // `autoload: false` with one skill named.
+    put_skill(&srv.join("autoload-pkg/skills/q"), "q", "Q.");
+    put_skill(&srv.join("autoload-pkg/skills/r"), "r", "R.");
+    put_ext(&srv.join("autoload-pkg/extensions/d.ts"));
+    // The user's package, selected from by the project.
+    put_skill(
+        &agent.join("npm/node_modules/upkg/skills/uskill"),
+        "uskill",
+        "User.",
+    );
+    put_ext(&agent.join("npm/node_modules/upkg/extensions/u.ts"));
+    // One package under two versions, the project's copy installed.
+    put_skill(
+        &agent.join("npm/node_modules/vpkg/skills/vskill"),
+        "vskill",
+        "User v.",
+    );
+    put_skill(
+        &project.join(".pi/npm/node_modules/vpkg/skills/vskill"),
+        "vskill",
+        "Project v.",
+    );
+    put(
+        &agent.join("settings.json"),
+        &json!({"packages": [
+            srv.join("manifest-only").to_string_lossy(),
+            srv.join("manifest-glob").to_string_lossy(),
+            srv.join("skills-and-index").to_string_lossy(),
+            {"source": srv.join("autoload-pkg").to_string_lossy(),
+             "autoload": false, "skills": ["+skills/q"]},
+            "npm:upkg@1.0.0",
+            "npm:vpkg@1.0.0"
+        ]})
+        .to_string(),
+    );
+    put(
+        &project.join(".pi/settings.json"),
+        &json!({"packages": [
+            {"source": "npm:upkg", "autoload": false, "skills": ["+skills/uskill"]},
+            "npm:vpkg"
+        ]})
+        .to_string(),
+    );
+    put(
+        &agent.join("trust.json"),
+        &json!({canon(&project): true}).to_string(),
+    );
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    let has_skill = |name: &str| {
+        v["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == name)
+    };
+    let hook = |ends: &str| {
+        v["hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["run"].as_str().unwrap().ends_with(ends))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hook("manifest-only/extensions/a.ts")[0]["on"], true);
+    assert!(
+        !has_skill("askill"),
+        "the manifest names no skills: {:#}",
+        v["skills"]
+    );
+    assert_eq!(skill(&v, "good")["load"], "start");
+    assert_eq!(skill(&v, "bad")["load"], "off");
+    assert!(
+        skill(&v, "bad")["why"]
+            .as_str()
+            .unwrap()
+            .contains("package.json"),
+        "{}",
+        skill(&v, "bad")
+    );
+    assert_eq!(hook("manifest-glob/extensions/good.ts")[0]["on"], true);
+    assert_eq!(hook("manifest-glob/extensions/bad.ts")[0]["on"], false);
+    assert_eq!(skill(&v, "cskill")["load"], "start");
+    assert!(
+        hook("skills-and-index/index.ts").is_empty(),
+        "a skills folder means no root index: {:#}",
+        v["hooks"]
+    );
+    assert_eq!(skill(&v, "q")["load"], "start");
+    assert_eq!(skill(&v, "r")["load"], "off");
+    assert_eq!(hook("autoload-pkg/extensions/d.ts")[0]["on"], false);
+    // The project's selection does not switch the user's package off,
+    // and is not reported as not installed.
+    let u = hook("upkg/extensions/u.ts");
+    assert_eq!(u.len(), 1, "{u:#?}");
+    assert_eq!(u[0]["on"], true);
+    assert_eq!(skill(&v, "uskill")["load"], "start");
+    assert!(
+        !v["notes"].to_string().contains("upkg"),
+        "no false not-installed note: {:#}",
+        v["notes"]
+    );
+    // Two versions are one package, the project's.
+    let vskills: Vec<&Value> = v["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "vskill")
+        .collect();
+    assert_eq!(vskills.len(), 1, "{vskills:#?}");
+    assert_eq!(vskills[0]["description"], "Project v.");
+    assert_eq!(vskills[0]["load"], "start");
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Context files in a submodule and a worktree, a linked agent file
+/// winning its folder, and a user's skill linked to the project's own
+/// in an untrusted project (M5, M6).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn context_submodule_worktree_and_links() {
+    let home = fresh_dir("ahjo-harness-pi-ctx2-home");
+    let srv = fresh_dir("ahjo-harness-pi-ctx2-srv");
+    let agent = home.join(".pi/agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    // The agent file links to a parent folder's AGENTS.md, beside a
+    // CLAUDE.md there.
+    put(&srv.join("parent/AGENTS.md"), "Parent.\n");
+    put(&srv.join("parent/CLAUDE.md"), "Parent Claude.\n");
+    std::os::unix::fs::symlink(srv.join("parent/AGENTS.md"), agent.join("AGENTS.md")).unwrap();
+    std::fs::create_dir_all(srv.join("parent/proj")).unwrap();
+    // A submodule: the outer repository's file loads too.
+    let outer = srv.join("outer");
+    std::fs::create_dir_all(outer.join(".git/modules/sub")).unwrap();
+    put(&outer.join(".git/HEAD"), "ref: refs/heads/main\n");
+    put(&outer.join("AGENTS.md"), "Outer.\n");
+    let sub = outer.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    put(
+        &sub.join(".git"),
+        &format!("gitdir: {}\n", outer.join(".git/modules/sub").display()),
+    );
+    put(&sub.join("AGENTS.md"), "Sub.\n");
+    put(
+        &sub.join(".pi/skills/foo/SKILL.md"),
+        "---\nname: foo\ndescription: Foo.\n---\n",
+    );
+    std::fs::create_dir_all(home.join(".agents/skills")).unwrap();
+    std::os::unix::fs::symlink(sub.join(".pi/skills/foo"), home.join(".agents/skills/foo"))
+        .unwrap();
+    // A worktree inside its repository.
+    let main = srv.join("main");
+    std::fs::create_dir_all(main.join(".git/worktrees/wt")).unwrap();
+    put(&main.join(".git/HEAD"), "ref: refs/heads/main\n");
+    put(&main.join("AGENTS.md"), "Main.\n");
+    put(&main.join("CLAUDE.md"), "Main Claude.\n");
+    let wt = main.join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    put(
+        &wt.join(".git"),
+        &format!("gitdir: {}\n", main.join(".git/worktrees/wt").display()),
+    );
+    put(&wt.join("AGENTS.md"), "Worktree.\n");
+
+    let node = start(&home).await;
+    let v = shape(&node, &srv.join("parent/proj")).await;
+    assert_eq!(instruction(&v, &agent.join("AGENTS.md"))["load"], "start");
+    assert_eq!(
+        instruction(&v, &srv.join("parent/CLAUDE.md"))["load"],
+        "off",
+        "the linked file still wins its folder: {:#}",
+        v["instructions"]
+    );
+    let v = shape(&node, &sub).await;
+    assert_eq!(instruction(&v, &outer.join("AGENTS.md"))["load"], "start");
+    assert_eq!(instruction(&v, &sub.join("AGENTS.md"))["load"], "start");
+    let foo: Vec<&Value> = v["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "foo")
+        .collect();
+    assert_eq!(foo.len(), 1, "{foo:#?}");
+    assert_eq!(foo[0]["origin"], "user");
+    assert_eq!(foo[0]["load"], "start");
+    let v = shape(&node, &wt).await;
+    assert_eq!(instruction(&v, &wt.join("AGENTS.md"))["load"], "start");
+    let main_agents = instruction(&v, &main.join("AGENTS.md"));
+    assert_eq!(main_agents["load"], "off");
+    assert!(
+        main_agents["why"]
+            .as_str()
+            .unwrap()
+            .contains(wt.join("AGENTS.md").to_string_lossy().as_ref()),
+        "{main_agents}"
+    );
+    assert_eq!(instruction(&v, &main.join("CLAUDE.md"))["load"], "off");
+    // With no context file of its own, the worktree reads the main
+    // checkout's.
+    std::fs::remove_file(wt.join("AGENTS.md")).unwrap();
+    let v = shape(&node, &wt).await;
+    assert_eq!(instruction(&v, &main.join("AGENTS.md"))["load"], "start");
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Settings patterns as Pi matches them, loose skill files, the mode
+/// fact under `defaultProjectTrust: always`, and a refused MCP
+/// override.
+#[tokio::test(flavor = "multi_thread")]
+async fn patterns_loose_skills_and_mode() {
+    let home = fresh_dir("ahjo-harness-pi-pat-home");
+    let srv = fresh_dir("ahjo-harness-pi-pat-srv");
+    let project = srv.join("proj");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    put(&project.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let agent = home.join(".pi/agent");
+    for name in ["x", "y", "z"] {
+        put(
+            &project.join(format!(".pi/skills/{name}/SKILL.md")),
+            &format!("---\nname: {name}\ndescription: {name}.\n---\n"),
+        );
+    }
+    put(
+        &project.join(".agents/skills/top.md"),
+        "---\nname: top\ndescription: Top.\n---\n",
+    );
+    put(
+        &project.join(".agents/skills/group/loose.md"),
+        "---\ndescription: Loose.\n---\n",
+    );
+    put(
+        &agent.join("settings.json"),
+        &json!({"defaultProjectTrust": "always"}).to_string(),
+    );
+    put(
+        &project.join(".pi/settings.json"),
+        &json!({"skills": ["-x", "-./skills/y", "!skills/{z,w}"]}).to_string(),
+    );
+    put(
+        &agent.join("mcp.json"),
+        &json!({"mcpServers": {"s": {"command": "s-mcp"}}}).to_string(),
+    );
+    put(
+        &project.join(".pi/mcp.json"),
+        &json!({"mcpServers": {"s": {"enabled": false, "env": {"K": "v"}}}}).to_string(),
+    );
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    assert_eq!(skill(&v, "x")["load"], "start", "a bare -x does nothing");
+    assert_eq!(skill(&v, "y")["load"], "off", "-./skills/y is exact");
+    assert_eq!(skill(&v, "z")["load"], "off", "braces in a pattern");
+    assert!(
+        !v["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "top"),
+        "a loose file directly in .agents/skills is no skill: {:#}",
+        v["skills"]
+    );
+    assert_eq!(
+        skill(&v, "group")["load"],
+        "start",
+        "named after its folder"
+    );
+    let mode = find(&v, "facts", "about", "mode");
+    assert!(
+        mode["value"].as_str().unwrap().contains("\"always\""),
+        "{mode}"
+    );
+    let s = find(&v, "servers", "name", "s");
+    assert_eq!(s["on"], true, "the override is refused whole: {s}");
+    assert!(
+        v["notes"].to_string().contains("refused"),
+        "{:#}",
+        v["notes"]
+    );
     node.stop().await;
     for d in [&home, &srv] {
         std::fs::remove_dir_all(d).unwrap();
