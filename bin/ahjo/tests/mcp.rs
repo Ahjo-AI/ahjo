@@ -2299,9 +2299,14 @@ async fn a_chat_gets_the_session_list_in_pages() {
 /// (ahjo-k1dq.10).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_common_refusal_names_a_next_step_that_works() {
-    let Some((tmux, node)) = fresh_node("ahjo-refusals") else {
+    let Some(tmux) = Server::start_in("ahjo-refusals") else {
         return;
     };
+    let (kept, later) = (tmux.dir().join("kept"), tmux.dir().join("kept-later"));
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("there.md"), "kept").unwrap();
+    let more = format!("withheld_from_connectors = [{kept:?}, {later:?}]");
+    let (tmux, node) = node_on(tmux, &more);
     let set = "/mcp/assistant";
     let door = node.door();
     let dir = tmux.dir().to_str().unwrap();
@@ -2331,6 +2336,23 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     }
     let roots = read("file_list", json!({})).await;
     assert!(roots.to_string().contains(dir), "{roots}");
+
+    // What is missing outside the roots or in a withheld folder is refused
+    // word for word as what is there, so a chat learns neither.
+    let within = |name: &str| format!("{dir}/kept/{name}");
+    for (there, missing) in [
+        ("/etc/hostname".to_owned(), "/etc/no-such-file".to_owned()),
+        (within("there.md"), within("missing.md")),
+        (within("there.md"), within("no/such/note.md")),
+        (within("there.md"), format!("{dir}/kept-later")),
+    ] {
+        let mut said = Vec::new();
+        for path in [there, missing] {
+            said.push(error_of(&read("file_read", json!({ "path": path })).await));
+        }
+        assert_eq!(said[0], said[1]);
+        assert_eq!(said[0]["code"], "outside_roots", "{said:?}");
+    }
 
     // The folder it names is one that is there, however much is missing.
     let missing = format!("{dir}/no/such/note.md");
