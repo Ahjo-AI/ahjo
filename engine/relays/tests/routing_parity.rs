@@ -96,6 +96,18 @@ impl ahjo_relay_engine::Executor for ControlledLab {
         })
     }
 }
+/// `inner`, whose held steps start their work only when the test lets them.
+struct HeldLab<E>(BranchControl, E);
+impl<E: ahjo_relay_engine::Executor> ahjo_relay_engine::Executor for HeldLab<E> {
+    fn execute_step(
+        &self,
+        request: ahjo_relay_engine::StepExecution,
+        sink: ahjo_relay_engine::ExecutionSink,
+    ) -> Result<ahjo_relay_engine::StepResult, ahjo_relay_engine::Error> {
+        self.0.wait(&request.step.id, true);
+        self.1.execute_step(request, sink)
+    }
+}
 fn wait_for(c: &Coordinator, id: &str, kind: &str, node: &str, deadline: Instant) -> u64 {
     loop {
         let projection = c.run(id).unwrap();
@@ -837,20 +849,16 @@ fn a_newer_user_request_makes_the_old_sequence_stale() {
         .next()
         .unwrap()
         .replace("fmn_work", "fmn_other")
-        .replace("seat_work", "seat_other")
-        .replace(
-            "Return a short result",
-            "archon-lab-issue:400ms Return a short result",
-        );
-    let base = gated_relay("kinds = [\"user\"]").replace(
-        "Return a short result",
-        "archon-lab-issue:50ms Return a short result",
-    );
+        .replace("seat_work", "seat_other");
+    let base = gated_relay("kinds = [\"user\"]");
     let relay = format!(
         "{base}\n[[step]]{other}\n[[gate]]\nid = \"gate_check\"\ntitle = \"Check\"\nkinds = [\"code\"]\ncheck = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"never present\"\n[[wire]]\nid = \"edge_other\"\nfrom = \"inp_hello:out\"\nto = \"fmn_other:port_in\"\n[[wire]]\nid = \"edge_check\"\nfrom = \"fmn_other:port_out\"\nto = \"gate_check:in\"\n[[wire]]\nid = \"edge_check_pass\"\nfrom = \"gate_check:pass\"\nto = \"end_done:in\"\n[[wire]]\nid = \"edge_check_fail\"\nfrom = \"gate_check:fail\"\nto = \"gate_review:in\"\n"
     );
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
-    let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let control = BranchControl::default();
+    control.hold("fmn_other");
+    let held = Box::new(HeldLab(control.clone(), LabExecutor));
+    let c = Coordinator::open(&root.0, RunSettings::default(), held).unwrap();
     let id = c
         .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
@@ -869,6 +877,8 @@ fn a_newer_user_request_makes_the_old_sequence_stale() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     };
+    // Only now, so its request is the newer one however slow the machine is.
+    control.release("fmn_other", true, true);
     let second = loop {
         let p = c.run(&id).unwrap();
         if let Some(gate) = p.waiting_gates.first()
@@ -1311,19 +1321,16 @@ fn a_step_error_is_recorded_while_other_work_finishes_and_resume_retries_it() {
         .next()
         .unwrap()
         .replace("fmn_work", "fmn_other")
-        .replace("seat_work", "seat_other")
-        .replace(
-            "Return a short result",
-            "archon-lab-issue:400ms Return a short result",
+        .replace("seat_work", "seat_other");
+    let relay = solo.to_owned()
+        + &format!(
+            "\n[[step]]{other}\n[[wire]]\nid = \"edge_other\"\nfrom = \"inp_hello:out\"\nto = \"fmn_other:port_in\"\n[[wire]]\nid = \"edge_other_end\"\nfrom = \"fmn_other:port_out\"\nto = \"end_done:in\"\n"
         );
-    let relay = solo.replace(
-        "Return a short result",
-        "archon-lab-issue:50ms Return a short result",
-    ) + &format!(
-        "\n[[step]]{other}\n[[wire]]\nid = \"edge_other\"\nfrom = \"inp_hello:out\"\nto = \"fmn_other:port_in\"\n[[wire]]\nid = \"edge_other_end\"\nfrom = \"fmn_other:port_out\"\nto = \"end_done:in\"\n"
-    );
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
-    let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(FailingLab)).unwrap();
+    let control = BranchControl::default();
+    control.hold("fmn_other");
+    let held = Box::new(HeldLab(control.clone(), FailingLab));
+    let c = Coordinator::open(&root.0, RunSettings::default(), held).unwrap();
     let id = c
         .start_relay(RunStart {
             relay: "hello".into(),
@@ -1334,6 +1341,8 @@ fn a_step_error_is_recorded_while_other_work_finishes_and_resume_retries_it() {
         })
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
+    wait_for(&c, &id, "error", "fmn_work", deadline);
+    control.release("fmn_other", true, true);
     let blocked = loop {
         let p = c.run(&id).unwrap();
         if p.status == "blocked" {
