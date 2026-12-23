@@ -803,9 +803,11 @@ fn main() {
             ToolSet {
                 name,
                 tools: &["media_make", "media_show"],
+                unlisted: &[],
                 instructions,
                 vocabulary: &[],
                 forward: None,
+                forwarded: None,
                 changes: None,
                 mark: None,
                 renamed: &[],
