@@ -5998,12 +5998,15 @@ fn undone_and_left_while_save_both_is_on_its_way_still_asks(cx: &mut TestAppCont
     });
     let both = "my one\ntwo\nfirst\n";
     until(cx, "saved", |_| on_disk(&root) == both);
-    cx.run_until_parked();
+    // On disk is not yet answered: the answer is to come while it is left.
+    shows(cx, "toast-Saved note.txt");
     let note = root.join("note.txt").to_string_lossy().into_owned();
     page.update_in(cx, |p, w, cx| p.open(note, w, cx));
-    until(cx, "the edit", |cx| {
-        text_of(cx, &page) == format!("my {NOTE}")
+    // The text was never taken away, so it does not show the file is read.
+    until(cx, "read again", |cx| {
+        page.read_with(cx, |p, _| p.opened.as_ref().unwrap().whole())
     });
+    assert_eq!(text_of(cx, &page), format!("my {NOTE}"));
     page.update(cx, |p, cx| p.save(cx));
     shows(cx, "conflict-both");
     assert_eq!(on_disk(&root), both);
