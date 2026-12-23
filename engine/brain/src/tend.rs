@@ -126,7 +126,12 @@ impl Tended {
         }
         let warnings = checked.warnings.into_iter();
         let others = warnings.filter(|found| !found.paths.iter().any(|path| own.contains(path)));
-        self.told.extend(others.map(|found| found.text));
+        for found in others {
+            // A fault of the brain's own file is found by each commit.
+            if !self.told.contains(&found.text) {
+                self.told.push(found.text);
+            }
+        }
         self.done.extend(moved.into_iter().map(|one| Moved {
             commit: commit.clone(),
             ..one

@@ -628,13 +628,18 @@ fn a_page_that_does_not_read_is_named_and_stops_nothing() {
 }
 
 #[test]
-fn a_glossary_that_retires_nothing_is_a_problem() {
-    let (home, _serving) = filled(GOOD);
+fn a_glossary_that_retires_nothing_is_a_problem_but_stops_no_commit() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
     home.write(
         "brain.toml",
         &format!("glossaries = [\"WORDS.md\"]\n{POLICY}"),
     );
     holds(&home.check(&[]).0[0], &["glossary WORDS.md: "]);
+    holds(
+        &home.brain(&["commit", "-m", "Words", "brain.toml"]),
+        &["committed 1 file", "warning: glossary WORDS.md: "],
+    );
     home.write(
         "WORDS.md",
         "**Raft**\n_Avoid_: float\n\nRetired everywhere: float.\n",

@@ -99,7 +99,7 @@ impl Act {
 /// What an instruction is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Given {
-    /// The pages in the inbox.
+    /// The pages in the inbox, but for those that wait there for a person.
     Inbox,
     /// Those changed since it last ended well, also where it may change
     /// none: what is new in a record belongs on the pages it bears on.
@@ -256,16 +256,17 @@ impl Brain {
 
     /// The pages that `instruction` is about, at `commit`: those of `unread`
     /// that are still there, then what is new since `since`, the commit it last
-    /// ended well at, but for `own`, which it made then.
+    /// ended well at, but for `own`, which it made then. What waits in the
+    /// inbox for a person is left in `tended` instead.
     pub fn given(
         &self,
         instruction: &Instruction,
         commit: &str,
         since: Option<(&str, Option<&str>)>,
         unread: &[String],
+        tended: &mut Tended,
     ) -> Result<Vec<String>, Error> {
         let now = self.folder.now()?;
-        let is_page = |path: &&String| now.pages.at(path).is_some();
         let mut given = BTreeSet::new();
         if let Some(inbox) = &now.policy.inbox
             && instruction.given.contains(&Given::Inbox)
@@ -275,13 +276,45 @@ impl Brain {
         if let Some((since, own)) = since
             && instruction.given.contains(&Given::Changed)
         {
-            let changed = commits::changed_since(&self.folder.root, since, commit, own)?;
-            given.extend(changed.into_iter().filter(|path| is_page(&path)));
+            given.extend(commits::changed_since(
+                &self.folder.root,
+                since,
+                commit,
+                own,
+            )?);
         }
-        let mut all: Vec<String> = unread.iter().filter(is_page).cloned().collect();
         given.retain(|path| !unread.contains(path));
+        let mut all = unread.to_vec();
         all.extend(given);
+        all.retain(|path| {
+            let Some(page) = now.pages.at(path) else {
+                return false;
+            };
+            let Some(why) = self.waits(&now, &page.path, &page.kind) else {
+                return true;
+            };
+            // The job that files sources says itself which it holds back.
+            if page.kind != now.policy.source_kind() || now.policy.tending.sources.is_none() {
+                tended.leave(path, why);
+            }
+            false
+        });
         Ok(all)
+    }
+
+    /// Why the page at `path` waits in the inbox for a person, if it does.
+    fn waits(&self, now: &Moment, path: &str, kind: &str) -> Option<String> {
+        if !now.policy.is_inbox(path) {
+            return None;
+        }
+        if kind == now.policy.source_kind() {
+            return Some("the page of a source is filed without an agent, or by a person".into());
+        }
+        match self.read_now(now, path) {
+            Ok((_, _, text)) => sources::holds_secret(&text)
+                .then(|| "it seems to hold a password or a key, so no agent is given it".into()),
+            Err(error) => Some(error.message),
+        }
     }
 
     /// Makes one commit of what `instruction` allows of `proposals`, whose

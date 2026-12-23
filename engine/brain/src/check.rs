@@ -83,21 +83,23 @@ impl Check<'_> {
             })
             .map(|(finding, _)| finding)
             .collect();
-        // Every other finding rests on these two, so they are never left out.
+        let mut warnings = self.warnings(&pages, scope.as_ref());
         let first = |text| Finding {
             paths: vec![policy::FILE.to_owned()],
             text,
         };
         if let Err(error) = retired_words(self.root, &self.policy.glossaries) {
-            problems.insert(0, first(error));
+            // Only search knows its words, so it stops nobody's commit.
+            match scope.is_none() {
+                true => problems.insert(0, first(error)),
+                false => warnings.insert(0, first(error)),
+            }
         }
+        // Every other finding rests on this one, so it is never left out.
         if let Some(fault) = self.policy_fault {
             problems.insert(0, first(format!("{}: {fault}", policy::FILE)));
         }
-        Checked {
-            problems,
-            warnings: self.warnings(&pages, scope.as_ref()),
-        }
+        Checked { problems, warnings }
     }
 
     fn files_and_pages(&self, pages: &[&Arc<Page>], is_all: bool, found: &mut Found) {

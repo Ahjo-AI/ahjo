@@ -412,8 +412,9 @@ fn a_job_ends_when_nothing_can_be_done_to_any_page() {
     assert_eq!(error.code, "policy_fault");
     let policy = format!("glossaries = [\"gone.md\"]\n{POLICY}");
     made.put("brain.toml", &policy);
-    let error = tend(&made, Brain::archive_expired, way(false)).unwrap_err();
-    assert_eq!(error.code, "policy_fault");
+    // What only search needs holds up no job.
+    let tended = tend(&made, Brain::archive_expired, way(true)).unwrap();
+    assert_eq!(tended.done.len(), 2, "{tended:?}");
     made.put("brain.toml", POLICY);
 
     fs::rename(made.root().join(".git"), made.root().join("away")).unwrap();
@@ -446,6 +447,21 @@ fn a_job_says_what_its_commits_found_beside_its_pages() {
             .any(|told| told.contains("unchecked: broken link")),
         "{tended:?}"
     );
+}
+
+/// Each page is a commit, and each commit finds it.
+#[test]
+fn a_fault_of_the_brains_own_file_is_told_once() {
+    let over = "---\nexpires: 2020-01-01\n---\n# Over\n";
+    let made = Made::of(&[("notes/one.md", over), ("notes/two.md", over)]);
+    made.put(
+        "brain.toml",
+        &format!("glossaries = [\"gone.md\"]\n{POLICY}"),
+    );
+    made.commit();
+    let tended = tend(&made, Brain::archive_expired, way(false)).unwrap();
+    assert_eq!(tended.done.len(), 2, "{tended:?}");
+    assert_eq!(tended.told.len(), 1, "{tended:?}");
 }
 
 /// Trying it says the same as doing it, and changes nothing.
@@ -834,7 +850,8 @@ fn a_merge_gives_an_agent_only_what_came_with_it() {
     git(&made.root(), &["merge", "-q", "--no-edit", "theirs"]);
     let standing = made.brain.instructions().unwrap();
     let since = Some((start.as_str(), Some(own.as_str())));
-    let given = made.brain.given(&standing.all[0], &made.head(), since, &[]);
+    let mut tended = Tended::default();
+    let given = (made.brain).given(&standing.all[0], &made.head(), since, &[], &mut tended);
     assert_eq!(given.unwrap(), ["notes/two.md"]);
 }
 
@@ -892,7 +909,11 @@ fn an_agent_is_given_what_it_has_not_seen() {
     let made = instructed(&[("notes/one.md", &one), ("notes/two.md", &one)]);
     let given = |since: Option<(&str, Option<&str>)>| {
         let standing = made.brain.instructions().unwrap();
-        (made.brain.given(&standing.all[0], &made.head(), since, &[])).unwrap()
+        let mut tended = Tended::default();
+        (made
+            .brain
+            .given(&standing.all[0], &made.head(), since, &[], &mut tended))
+        .unwrap()
     };
     let start = made.head().trim().to_owned();
     assert!(given(None).is_empty());
@@ -903,21 +924,31 @@ fn an_agent_is_given_what_it_has_not_seen() {
     made.put("notes/two.md", &format!("{NOTE}# Two\n"));
     made.put("other/far.md", &format!("{NOTE}# Far\n"));
     made.put("inbox/new.md", &format!("{NOTE}# New\n"));
+    // These wait for a person.
+    made.put("inbox/held.md", "---\nkind: source\n---\n# Held\n");
+    made.put(
+        "inbox/key.md",
+        &format!("{NOTE}# Key\n\npassword: hunter2xyz\n"),
+    );
     made.commit();
     // Also where it may change none.
     let new = ["inbox/new.md", "notes/two.md", "other/far.md"];
     assert_eq!(given(Some((&start, Some(&own)))), new);
     // Those it was not given before come first, but for one that is gone.
     let standing = made.brain.instructions().unwrap();
-    let unread = ["other/far.md", "notes/gone.md"].map(String::from);
+    let unread = ["other/far.md", "notes/gone.md", "inbox/key.md"].map(String::from);
+    let mut tended = Tended::default();
     let since = Some((start.as_str(), Some(own.as_str())));
     let all = made
         .brain
-        .given(&standing.all[0], &made.head(), since, &unread);
+        .given(&standing.all[0], &made.head(), since, &unread, &mut tended);
     assert_eq!(
         all.unwrap(),
         ["other/far.md", "inbox/new.md", "notes/two.md"]
     );
+    // The user is told of what no agent is given, but of a source by its job.
+    assert_eq!(tended.left.len(), 1, "{:?}", tended.left);
+    assert!(why(&tended, "inbox/key.md").contains("a password"));
     // A commit that is gone from the history: only the inbox.
     assert_eq!(given(Some((&"1".repeat(40), None))), ["inbox/new.md"]);
 }

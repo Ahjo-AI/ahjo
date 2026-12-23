@@ -9,6 +9,7 @@ use std::time::Duration;
 use ahjo_brain_engine::{Act, Given, Instruction, Left, Proposal, one_line};
 use ahjo_core::Error;
 use ahjo_node_kit::agent::Tools;
+use jiff::Zoned;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
@@ -165,7 +166,9 @@ fn prompt(instruction: &Instruction, given: &[String]) -> String {
         .map(|folder| format!("{folder}/"))
         .collect();
     let mut prompt = format!(
-        "{PROMPT}\n\n# What the program allows here\n\n{}, in {}, at most {} pages.\n",
+        "{PROMPT}\n\nToday is {}.\n\n# What the program allows here\n\n{}, in {}, at most {} \
+         pages.\n",
+        Zoned::now().date(),
         may.join(", "),
         folders.join(", "),
         instruction.most

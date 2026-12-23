@@ -464,6 +464,10 @@ fn a_chat_hears_only_of_its_own_page() {
     home.git(&["commit", "-q", "-m", "a glossary"]);
     let _serving = home.serve();
     let chat = Chat::new(&home, "pine", "read,write");
+    // What stops nobody's write is not told either.
+    let said = chat.calls("write_page", new_page("early")).unwrap();
+    assert!(!said.to_string().contains(PRIVATE), "{said}");
+    home.write("brain.toml", &format!("{PRIVATE} = 1\n{policy}"));
     let (code, said) = chat.calls("write_page", new_page("late")).unwrap_err();
     assert_eq!(code, "check_refused");
     holds(&said, &["nothing was changed", "only the brain's user"]);

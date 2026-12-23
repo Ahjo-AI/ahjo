@@ -151,6 +151,7 @@ fn an_agent_tends_as_the_brain_says() {
             "- knowledge/_inbox/rope.md",
             "Place each note.",
             "at most 10 pages",
+            "Today is 2",
         ],
     );
     holds(

@@ -11,7 +11,8 @@ use ahjo_brain_contract::pages::{
     Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit,
 };
 use ahjo_brain_engine::{
-    Brain, Document, NotReady, Page, Results, Search as Asked, Shown, Sorts, Unread, signed,
+    Brain, Document, NotReady, POLICY_FILE, Page, Results, Search as Asked, Shown, Sorts, Unread,
+    signed,
 };
 use ahjo_core::Error;
 use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
@@ -856,13 +857,18 @@ fn receipt(
         return Err(Error::new(CHECK_REFUSED, message));
     }
     let mut receipt = told(&done.path, done.commit.as_deref());
-    let mut warnings = lines(heard(done.warnings, &done.path));
+    let found = heard(done.warnings, &done.path);
+    // A fault of the brain's own file is not for whoever writes a page to fix.
+    let (rules, pages): (Vec<_>, Vec<_>) = (found.into_iter())
+        .partition(|finding| finding.paths.iter().any(|path| path == POLICY_FILE));
+    let mut warnings = lines(pages);
     if !warnings.is_empty() {
         receipt.push_str(&format!(
             " The brain check warns, fix it now: {}",
             warnings.join("; ")
         ));
     }
+    warnings.extend(lines(rules));
     // Why a push failed is the user's own, in Git's words.
     if !mcp::through_connectors() {
         warnings.extend(done.unpushed.map(|unpushed| unpushed.text));

@@ -329,7 +329,7 @@ impl Gardener {
         let (unread, mut again) = followed
             .map(|it| (it.unread.clone(), it.again.clone()))
             .unwrap_or_default();
-        let mut given = self.brain.given(one, &start, since, &unread)?;
+        let mut given = (self.brain).given(one, &start, since, &unread, tended)?;
         let mut unread = given.split_off(given.len().min(PAGES));
         if !unread.is_empty() {
             let (rest, all) = (unread.len(), unread.len() + given.len());
