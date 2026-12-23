@@ -107,9 +107,9 @@ pub struct Session {
     #[serde(default)]
     pub dedicated: bool,
     /// Either folder is in a private workspace, as the node's shared list
-    /// names them (`[terminals] private_workspaces`): what the session
-    /// shows stays out of what is filed from it, such as a report. `None`
-    /// from a node too old to say, which a reader takes as private.
+    /// names them (`[terminals] private_workspaces`). A report does not ask
+    /// (ADR 0008); an app from before that still does. `None` from a node
+    /// too old to say, which a reader takes as private.
     #[serde(default)]
     pub private: Option<bool>,
     /// What its agent last reported through its hooks.

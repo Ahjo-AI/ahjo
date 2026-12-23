@@ -57,48 +57,6 @@ pub struct Screen {
     pub display: Option<DisplayId>,
     /// The windows on it, the front one first, placed from its corner.
     pub windows: Vec<Shown>,
-    /// The same, read just before the picture was taken: windows move while
-    /// it is.
-    pub windows_before: Vec<Shown>,
-    /// Whether the system says which windows show. One that does not names
-    /// none, and any of them may be in the picture.
-    pub names_windows: bool,
-}
-
-/// Whether this app's own windows are in a picture of the screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnWindow {
-    /// One is, or a part of one.
-    Shown,
-    /// The system does not say: what holds for one shown holds here, but
-    /// that it shows.
-    MayShow,
-    Hidden,
-}
-
-impl Screen {
-    /// Whether any of this app's own windows is seen in the picture:
-    /// just before it was taken or just after, one stood on the monitor
-    /// with no one solid window in front that covers all of it there.
-    pub fn own_window(&self) -> OwnWindow {
-        if !self.names_windows {
-            return OwnWindow::MayShow;
-        }
-        let monitor = Bounds::new(Default::default(), self.bounds.size);
-        let shows = |windows: &[Shown]| {
-            windows.iter().enumerate().any(|(i, own)| {
-                let seen = own.bounds.intersect(&monitor);
-                own.is_own
-                    && !seen.is_empty()
-                    && !(windows[..i].iter())
-                        .any(|w| w.is_solid && seen.intersect(&w.bounds) == seen)
-            })
-        };
-        match shows(&self.windows_before) || shows(&self.windows) {
-            true => OwnWindow::Shown,
-            false => OwnWindow::Hidden,
-        }
-    }
 }
 
 /// How the monitor under the pointer is captured: the app binary's
@@ -124,66 +82,6 @@ pub fn none(_: &Window) -> Result<Picture, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px, size};
-
-    #[test]
-    fn the_apps_window_shows_unless_one_solid_window_covers_it() {
-        let at =
-            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-        let window = |bounds, is_own, is_solid| Shown {
-            bounds,
-            title: "w".into(),
-            program: "w.exe".into(),
-            project: None,
-            is_own,
-            is_solid,
-        };
-        let shows_across = |windows_before: Vec<Shown>, windows: Vec<Shown>| {
-            Screen {
-                picture: Picture {
-                    rgba: vec![],
-                    width: 0,
-                    height: 0,
-                },
-                bounds: at(1920., 0., 800., 600.),
-                display: None,
-                windows,
-                windows_before,
-                names_windows: true,
-            }
-            .own_window()
-                == OwnWindow::Shown
-        };
-        let shows = |windows: Vec<Shown>| shows_across(windows.clone(), windows);
-        // Maximized, a window reaches past the monitor's edges.
-        let own = || window(at(-8., -8., 816., 616.), true, true);
-        assert!(shows(vec![own()]));
-        assert!(!shows(vec![
-            window(at(0., 0., 800., 600.), false, true),
-            own()
-        ]));
-        assert!(shows(vec![
-            own(),
-            window(at(0., 0., 800., 600.), false, true)
-        ]));
-        // Seen through, or beside, what is in front.
-        assert!(shows(vec![
-            window(at(0., 0., 800., 600.), false, false),
-            own()
-        ]));
-        assert!(shows(vec![
-            window(at(0., 0., 400., 600.), false, true),
-            own()
-        ]));
-        // On another monitor, or none open.
-        assert!(!shows(vec![window(at(900., 0., 800., 600.), true, true)]));
-        assert!(!shows(vec![]));
-        // Covered, or gone, only before or after the picture was taken.
-        let covered = || vec![window(at(0., 0., 800., 600.), false, true), own()];
-        assert!(shows_across(vec![own()], covered()));
-        assert!(shows_across(covered(), vec![own()]));
-        assert!(shows_across(vec![own()], vec![]));
-    }
 
     #[test]
     fn a_picture_is_written_as_a_png_of_its_size() {

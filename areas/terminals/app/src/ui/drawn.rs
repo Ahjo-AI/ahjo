@@ -1,7 +1,5 @@
 //! Whose words this area draws, and where ([`SessionsDrawn`]), published
-//! for a report to judge its picture by (ADR 0008). A surface that starts
-//! drawing what a session printed or reported is named here, or a report's
-//! picture can show a private workspace's session.
+//! for a report to name the sessions its window showed (ADR 0008).
 
 use super::page::Terminals;
 use super::surface;
@@ -15,22 +13,15 @@ fn listed(at: DrawnAt, s: &Session) -> Drawn {
     Drawn {
         at,
         node: s.node.clone(),
-        id: s.id.clone(),
         name: s.name.clone(),
-        private: s.private,
-        ended: false,
     }
 }
 
-/// A session its node does not list: private for all anyone can say.
-fn unknown(at: DrawnAt, node: &str) -> Drawn {
+fn keyed(at: DrawnAt, key: &Key) -> Drawn {
     Drawn {
         at,
-        node: node.into(),
-        id: String::new(),
-        name: String::new(),
-        private: None,
-        ended: true,
+        node: key.node.clone(),
+        name: key.name.clone(),
     }
 }
 
@@ -68,29 +59,23 @@ impl Terminals {
             .found()
             .map_or(Vec::new(), |(matches, _)| matches)
         {
-            let at = DrawnAt::Panel(surface::FIND);
-            let live = self.fleet.session_of_pane(&m.node, m.pane);
-            let of = match live.filter(|_| !m.ended) {
-                Some(s) => listed(at, s),
-                None => unknown(at, &m.node),
+            // Its name is known once a session list held its pane.
+            let Some((_, name)) = &m.of else { continue };
+            let of = Drawn {
+                at: DrawnAt::Panel(surface::FIND),
+                node: m.node.clone(),
+                name: name.clone(),
             };
             if !drawn.contains(&of) {
                 drawn.push(of);
             }
         }
-        let mut printed = |at, of: Option<&Key>| {
-            drawn.push(match of.and_then(|k| self.fleet.session(k)) {
-                Some(s) => listed(at, s),
-                None => unknown(at, of.map_or("", |k| &k.node)),
-            });
-        };
         if self.diagram.as_ref().is_some_and(|v| v.upgrade().is_some()) {
             let at = DrawnAt::Panel(super::tiles::pictures::DIAGRAM);
-            printed(at, self.diagram_of.as_ref());
+            drawn.extend(self.diagram_of.as_ref().map(|key| keyed(at, key)));
         }
-        if let Some(of) = &self.send.printed_by {
-            printed(DrawnAt::Panel(surface::SEND), of.as_ref());
-        }
+        let printed_by = self.send.printed_by.as_ref();
+        drawn.extend(printed_by.map(|key| keyed(DrawnAt::Panel(surface::SEND), key)));
         drawn
     }
 
@@ -102,16 +87,7 @@ impl Terminals {
             TileState::Live { session, .. } => Some(listed(DrawnAt::Page, session)),
             TileState::Ended(_) => {
                 self.fleet.ended_screen(key, bound.pane)?;
-                Some(Drawn {
-                    at: DrawnAt::Page,
-                    node: key.node.clone(),
-                    id: String::new(),
-                    name: key.name.clone(),
-                    // It may have gone into a private workspace after it was
-                    // last listed, and no node can say now.
-                    private: None,
-                    ended: true,
-                })
+                Some(keyed(DrawnAt::Page, key))
             }
             TileState::Lost(_) => {
                 self.bound_pane_screen(i)?;

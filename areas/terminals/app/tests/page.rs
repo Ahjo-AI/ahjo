@@ -2065,17 +2065,8 @@ fn restart_of_external_session_uses_last_folder_and_says_shell(cx: &mut TestAppC
     );
     let selector: &'static str = Box::leak(note.into_boxed_str());
     assert!(cx.debug_bounds(selector).is_some());
-    // Its last screen stays, and no node can say now whether it had gone
-    // into a private workspace.
+    // Its last screen stays.
     until_drawn(cx, &shell, DrawnAt::Page, &["alpha"]);
-    let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
-    let drawn = cx
-        .update(|_, cx| host.model::<ahjo_terminals_contract::drawn::SessionsDrawn>(cx))
-        .unwrap();
-    drawn.read_with(cx, |d, _| {
-        let alpha = d.drawn.iter().find(|d| d.at == DrawnAt::Page).unwrap();
-        assert!(alpha.ended && alpha.private.is_none(), "{alpha:?}");
-    });
     click(cx, "ended-0-0".into());
     until(cx, "alpha restarted", |_| {
         tmux(&running, &["list-sessions", "-F", "#{session_name}"])

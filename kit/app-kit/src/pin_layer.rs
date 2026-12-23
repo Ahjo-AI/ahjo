@@ -177,10 +177,6 @@ pub struct Shown {
     pub program: SharedString,
     /// The project a report on it would go to, when one is known.
     pub project: Option<SharedString>,
-    /// It is a window of this app's own.
-    pub is_own: bool,
-    /// Nothing behind it shows through, for certain.
-    pub is_solid: bool,
 }
 
 /// What a pin marks, in the layer's pixels.

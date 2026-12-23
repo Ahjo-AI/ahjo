@@ -583,7 +583,6 @@ impl Terminals {
         let rail = cx.new(|cx| super::rail::Rail::new(&page, cx));
         s.host
             .lend_side(rail.into(), ahjo_app_kit::hub::SideOn::EveryPage, cx);
-        // Said from the start: a report leaves its picture out until it is.
         s.publish_drawn(cx);
         s
     }

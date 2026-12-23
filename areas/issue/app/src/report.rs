@@ -3,9 +3,8 @@
 //! the window taken before the report drew, the builds, the page, panel
 //! and open surfaces, and the sessions whose words the window drew, so
 //! whoever takes the issue up needs to ask nothing. No conversation's text
-//! is ever read for it. Where one of those sessions is in a private
-//! workspace, or its node does not say it is not when asked, it is not
-//! named and the picture is not kept; the box says so (ADR 0008).
+//! is ever read for it. The user decides what goes: nothing is left out for
+//! him (ADR 0008).
 //! The user chooses the type of issue it becomes, a task unless changed.
 //! The node keeps the report whole in a folder of its own
 //! (`report_create`) and files it in a project at once, so its lead reads
@@ -16,7 +15,7 @@
 use crate::{Issue, tokens::*};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::ask::Ask;
-use ahjo_app_kit::capture::{OwnWindow, Picture};
+use ahjo_app_kit::capture::Picture;
 use ahjo_app_kit::frame::{Layer, Status};
 use ahjo_app_kit::host::{Request, WindowState};
 use ahjo_app_kit::pin_layer::{self, Mark, PinLayer, PinLayerEvent};
@@ -29,7 +28,6 @@ use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Highlight, Pick};
 use ahjo_core::NodeId;
 use ahjo_issue_contract::commands::{EditIssue, FileReport, IssueKind, ListIssues, Report as Kept};
-use ahjo_terminals_contract::commands::SessionListWindows;
 use ahjo_terminals_contract::drawn::{Drawn, SeatsDrawn, SessionsDrawn, Showing};
 use gpui::{
     App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Render,
@@ -57,39 +55,8 @@ struct Evidence {
     state: WindowState,
     /// The window before the report drew, or why there is none.
     picture: Result<Arc<Picture>, String>,
-    /// Whether the picture shows the app's window, or only may.
-    own_window: OwnWindow,
-    /// The sessions the picture shows, those that may be named.
+    /// The sessions whose words the window drew.
     sessions: Vec<Drawn>,
-    /// Which session the picture shows that keeps it from going, in words;
-    /// none is known yet while `asking`.
-    left_out: Option<&'static str>,
-    /// The nodes still to say whether a session shown is private.
-    asking: usize,
-}
-
-const PRIVATE: &str = "a session in a private workspace";
-const NOT_SAID: &str = "a session its node does not say is not private";
-const UNKNOWN: &str = "Ahjo Swarm before its Sessions page says what it draws";
-
-impl Evidence {
-    /// What is said of the picture and a session in the app's window.
-    fn shows(&self) -> &'static str {
-        match self.own_window {
-            OwnWindow::MayShow => "may show",
-            _ => "shows",
-        }
-    }
-
-    /// What a session shown is, by what is known of it: it leaves the
-    /// picture out for `why`, or may be named.
-    fn judge(&mut self, session: Drawn, private: Option<bool>) {
-        match private {
-            Some(false) => self.sessions.push(session),
-            Some(true) => self.left_out = Some(PRIVATE),
-            None => self.left_out = self.left_out.or(Some(NOT_SAID)),
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -116,9 +83,6 @@ pub(crate) struct Report {
     /// Counts the reports opened: an answer to an earlier one's question is
     /// not taken for this one's.
     opened: u64,
-    /// Filing was asked for before every node had said whether what the
-    /// picture shows is private: it goes on once they have.
-    held: bool,
     /// The user put it away, filed or not.
     away: bool,
     projects: Vec<Project>,
@@ -196,7 +160,6 @@ impl Report {
             drawn,
             seats,
             opened: 0,
-            held: false,
             away: false,
             projects: Vec::new(),
             selected: None,
@@ -216,65 +179,41 @@ impl Report {
     }
 
     /// A new report, with nothing of one put away unfiled: its words would
-    /// go with a picture they are not about (ahjo-35lo). `own_window` is
-    /// whether the picture shows this app's window at all.
+    /// go with a picture they are not about (ahjo-35lo).
     fn open(
         &mut self,
         picture: Result<Picture, String>,
-        own_window: OwnWindow,
         state: WindowState,
         cx: &mut Context<Self>,
     ) {
-        let shows_window = own_window != OwnWindow::Hidden;
         self.opened += 1;
-        self.held = false;
         self.filing = false;
         self.away = false;
         self.field.update(cx, |field, cx| field.set("", false, cx));
-        // The Sessions page has yet to say what it draws, so nothing can be
-        // said of what the window shows.
-        let said = (self.drawn.as_ref())
-            .map(|drawn| drawn.read(cx))
-            .filter(|drawn| !drawn.page.is_empty());
-        let unsaid = shows_window && picture.is_ok() && said.is_none();
-        let seats = (self.seats.as_ref()).map(|seats| &seats.read(cx).0);
-        let mut drawn: Vec<Drawn> = Vec::new();
-        for area in said.into_iter().chain(seats).filter(|_| shows_window) {
+        let areas = (self.drawn.as_ref().map(|drawn| drawn.read(cx)).into_iter())
+            .chain(self.seats.as_ref().map(|seats| &seats.read(cx).0));
+        let mut sessions: Vec<Drawn> = Vec::new();
+        for area in areas {
             let shown = area.shown(Showing {
                 page: state.page,
                 left_column: state.side_is_open,
                 layers: &state.surfaces,
-                panel: (state.panel.as_deref())
-                    .filter(|_| state.panel_is_open || state.panel_is_leaving),
+                panel: state.panel.as_deref().filter(|_| state.panel_is_open),
             });
-            // A session both pages draw is judged once.
+            // A session both pages draw is named once.
             let new = |s: &Drawn| {
-                s.id.is_empty() || !drawn.iter().any(|d| d.node == s.node && d.id == s.id)
+                !sessions
+                    .iter()
+                    .any(|d| d.node == s.node && d.name == s.name)
             };
             let new: Vec<Drawn> = shown.into_iter().filter(new).collect();
-            drawn.extend(new);
+            sessions.extend(new);
         }
-        let mut evidence = Evidence {
+        self.evidence = Some(Evidence {
             state,
             picture: picture.map(Arc::new),
-            own_window,
-            sessions: Vec::new(),
-            left_out: unsaid.then_some(UNKNOWN),
-            asking: 0,
-        };
-        for session in drawn {
-            // Its node may have listed it before it went into a private
-            // workspace, or before the list of those changed, and sends its
-            // sessions again when asked after such a change.
-            if session.private.is_some() && !session.ended {
-                evidence.asking += 1;
-                self.ask_whether_private(session, cx);
-            } else {
-                let private = session.private;
-                evidence.judge(session, private);
-            }
-        }
-        self.evidence = Some(evidence);
+            sessions,
+        });
         self.error = None;
         self.kind = KINDS[0];
         self.projects.clear();
@@ -322,49 +261,6 @@ impl Report {
             .detach();
         }
         cx.notify();
-    }
-
-    fn ask_whether_private(&self, session: Drawn, cx: &mut Context<Self>) {
-        let opened = self.opened;
-        let ask = SessionListWindows {
-            session: session.id.clone(),
-        };
-        let asked = (self.host).call(NodeId(session.node.clone()), ask, cx);
-        cx.spawn(async move |this, cx| {
-            let private = match asked.await {
-                // Listed as private, its words on screen may still be.
-                Ok(_) if session.private == Some(true) => Some(true),
-                Ok(listed) => listed.private,
-                Err(e) => {
-                    log::warn!("a report's picture is left out: {}", e.message);
-                    None
-                }
-            };
-            let _ = this.update(cx, |report, cx| {
-                if report.opened != opened {
-                    return;
-                }
-                if let Some(evidence) = &mut report.evidence {
-                    evidence.judge(session, private);
-                    evidence.asking -= 1;
-                }
-                report.go_on(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Files a report held back until its picture was judged.
-    fn go_on(&mut self, cx: &mut Context<Self>) {
-        if self.held && !self.is_judging() {
-            self.held = false;
-            self.file(cx);
-        }
-    }
-
-    fn is_judging(&self) -> bool {
-        self.evidence.as_ref().is_some_and(|e| e.asking > 0)
     }
 
     /// The project list's rows as they stand: those the search names, in
@@ -523,17 +419,6 @@ impl Report {
         (self.selected, self.guessed_from) = guess.unzip();
     }
 
-    /// Puts the report away: the frozen screen it stands on, or its layer.
-    /// It is off the screen, its pins with it: one held back is not filed,
-    /// which the status line says, as it says how one being filed ends.
-    fn put_away(&mut self, cx: &mut Context<Self>) {
-        self.away = true;
-        if std::mem::take(&mut self.held) {
-            let why = "it was closed before its picture was checked for private sessions";
-            self.not_filed(format!("Report not filed: {why}"), self.words(cx), cx);
-        }
-    }
-
     /// Says on the status line how a report no longer open failed, and offers
     /// its words, which its box no longer holds.
     fn not_filed(&self, said: String, words: String, cx: &mut Context<Self>) {
@@ -554,8 +439,9 @@ impl Report {
         }
     }
 
+    /// Puts the report away: the frozen screen it stands on, or its layer.
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.put_away(cx);
+        self.away = true;
         match self.layer.take() {
             Some(layer) => pin_layer::close(&layer, cx),
             None => self.host.close_layer(LAYER, cx),
@@ -573,11 +459,6 @@ impl Report {
             cx.notify();
             return;
         };
-        if self.is_judging() {
-            self.held = true;
-            cx.notify();
-            return;
-        }
         let node = project.node.clone();
         let text = self.words(cx);
         let evidence = self.evidence.clone();
@@ -599,9 +480,6 @@ impl Report {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
             if let Some(evidence) = evidence {
                 let kept = match &evidence.picture {
-                    Ok(_) if let Some(why) = evidence.left_out => {
-                        Err(format!("left out, it {} {why}", evidence.shows()))
-                    }
                     Ok(picture) => keep_picture(&this, &node, picture, cx).await,
                     Err(why) => Err(format!("not taken: {why}")),
                 };
@@ -898,15 +776,12 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
     });
     // Which session had the keyboard says nothing of what the report is
     // about; which ones he saw may.
-    let named = (evidence.sessions.iter()).map(|s| format!("{} on node {}", s.name, s.node));
-    let unnamed = (evidence.left_out).map(|why| format!("{why}, not named"));
-    let sessions: Vec<String> = named.chain(unnamed).collect();
+    let sessions: Vec<String> = (evidence.sessions.iter())
+        .map(|s| format!("{} on node {}", s.name, s.node))
+        .collect();
     lines.push(match sessions.is_empty() {
-        true => "Sessions shown: none".into(),
-        false if evidence.own_window == OwnWindow::MayShow => {
-            format!("Sessions that may show: {}", sessions.join(", "))
-        }
-        false => format!("Sessions shown: {}", sessions.join(", ")),
+        true => "Sessions in the window: none".into(),
+        false => format!("Sessions in the window: {}", sessions.join(", ")),
     });
     lines.join("\n")
 }
@@ -921,7 +796,7 @@ impl Render for Report {
         }
         let t = theme(cx).clone();
         // Where it goes, in one quiet line: a click lists the projects.
-        let goes = match (&self.selected, self.filing || self.held) {
+        let goes = match (&self.selected, self.filing) {
             (_, true) => "Filing…".to_string(),
             (Some(project), _) => match &self.guessed_from {
                 Some(title) => {
@@ -1005,13 +880,6 @@ impl Render for Report {
                             None,
                         )),
                 )
-                .when_some(self.why_no_picture(), |d, why| {
-                    d.child(
-                        div()
-                            .debug_selector(|| "report-no-picture".into())
-                            .child(kit::note(&t, why, None)),
-                    )
-                })
                 .children(projects)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(kit::note(&t, error, Some(t.error)))
@@ -1021,14 +889,6 @@ impl Render for Report {
 }
 
 impl Report {
-    /// Said in the box once the picture taken is known not to go.
-    fn why_no_picture(&self) -> Option<String> {
-        let evidence = self.evidence.as_ref()?;
-        let why = evidence.left_out?;
-        (evidence.picture.is_ok())
-            .then(|| format!("The picture is left out: it {} {why}", evidence.shows()))
-    }
-
     /// The types of issue as a choice, the one it becomes filled. The
     /// keyboard goes back to the text, or the search while that shows.
     fn kinds(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1129,24 +989,19 @@ impl Issue {
             .clone();
         // Before the report draws: the monitor as he saw it where the app
         // can read the screen, else its own window.
-        let (picture, own_window, bounds, display, windows) = match self.host.capture_screen(cx) {
-            Ok(screen) => {
-                let own_window = screen.own_window();
-                (
-                    Ok(screen.picture),
-                    own_window,
-                    screen.bounds,
-                    screen.display,
-                    screen.windows,
-                )
-            }
+        let (picture, bounds, display, windows) = match self.host.capture_screen(cx) {
+            Ok(screen) => (
+                Ok(screen.picture),
+                screen.bounds,
+                screen.display,
+                screen.windows,
+            ),
             Err(e) => {
                 if e.code != "capture_unsupported" {
                     log::warn!("the report stands on the window: {}", e.message);
                 }
                 (
                     self.host.capture(window, cx).map_err(|e| e.message),
-                    OwnWindow::Shown,
                     window.bounds(),
                     window.display(cx).map(|d| d.id()),
                     Vec::new(),
@@ -1156,7 +1011,7 @@ impl Issue {
         let state = self.host.window_state(window, cx);
         report.update(cx, |report, cx| {
             report.about = about;
-            report.open(picture, own_window, state, cx)
+            report.open(picture, state, cx)
         });
         let focus = report.read(cx).field.read(cx).focus_handle(cx);
         // On the frozen window, where the user points at what it is about
@@ -1178,13 +1033,12 @@ impl Issue {
                             match event {
                                 PinLayerEvent::Left => {
                                     report.layer = None;
-                                    report.put_away(cx);
+                                    report.away = true;
                                 }
                                 PinLayerEvent::Marked => report.guess(cx),
                                 PinLayerEvent::WithoutScreenshot => {
                                     report.evidence = None;
                                     report.guess(cx);
-                                    report.go_on(cx);
                                 }
                             }
                             cx.notify();
@@ -1205,7 +1059,7 @@ impl Issue {
                 .keeps_escape()
                 .focus(focus.clone())
                 .on_dismiss(move |window, cx| {
-                    let _ = put_away.update(cx, |r, cx| r.put_away(cx));
+                    let _ = put_away.update(cx, |r, _| r.away = true);
                     if let Some(opener) = &opener {
                         window.focus(opener, cx);
                     }

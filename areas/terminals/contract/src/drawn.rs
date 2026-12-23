@@ -1,5 +1,5 @@
-//! Whose words the Sessions area draws, and where: what a picture of the
-//! app's window can show of a session, for a report to judge (ADR 0008).
+//! Whose words the app's pages draw, and where: which sessions a report
+//! names as the ones its window showed (ADR 0008).
 
 /// Where in the app's window a session's words are drawn. Layers and the
 /// panel's content go by the names the Sessions page gives them.
@@ -13,19 +13,12 @@ pub enum DrawnAt {
     Panel(&'static str),
 }
 
-/// A session whose words are drawn, as its node last listed it.
+/// A session whose words are drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Drawn {
     pub at: DrawnAt,
     pub node: String,
-    /// tmux's id, as the session commands take it.
-    pub id: String,
     pub name: String,
-    /// As `Session::private` says; `None` too for one not known.
-    pub private: Option<bool>,
-    /// It runs no more: its last screen is drawn, and its node can say
-    /// nothing of it now.
-    pub ended: bool,
 }
 
 /// Every place the Sessions area has something to draw a session's words
@@ -67,8 +60,7 @@ impl SessionsDrawn {
                 DrawnAt::Layer(name) => showing.layers.iter().any(|l| is(l, name)),
                 DrawnAt::Panel(name) => showing.panel.is_some_and(|p| is(p, name)),
             };
-            let same =
-                |d: &Drawn| (&d.node, &d.id, &d.name) == (&drawn.node, &drawn.id, &drawn.name);
+            let same = |d: &Drawn| (&d.node, &d.name) == (&drawn.node, &drawn.name);
             if there && !shown.iter().any(same) {
                 shown.push(drawn.clone());
             }
@@ -86,10 +78,7 @@ mod tests {
         let drawn = |at, name: &str| Drawn {
             at,
             node: "n".into(),
-            id: format!("${name}"),
             name: name.into(),
-            private: Some(false),
-            ended: false,
         };
         let all = SessionsDrawn {
             page: "sessions",

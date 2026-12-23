@@ -232,7 +232,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         "{description}"
     );
     assert!(
-        description.contains("\nSessions shown: none"),
+        description.contains("\nSessions in the window: none"),
         "{description}"
     );
     assert_eq!(std::fs::read_to_string(filed.join("type")).unwrap(), "task");
@@ -385,34 +385,6 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     let title = |n: u32| std::fs::read_to_string(dir.join(format!(".beads/reporttest-{n}/title")));
     assert_eq!(title(3).unwrap(), "Filed in the background");
     assert_eq!(title(4).unwrap(), "Words of the next");
-    // No Sessions page runs here to say what the window draws, so a picture
-    // of the window is left out.
-    shell.update(cx, |s, cx| {
-        s.hub().update(cx, |hub, _| {
-            hub.capture = |_| {
-                Ok(ahjo_app_kit::capture::Picture {
-                    rgba: vec![40; 64 * 48 * 4],
-                    width: 64,
-                    height: 48,
-                })
-            }
-        })
-    });
-    cx.simulate_keystrokes("ctrl-shift-f12");
-    until(cx, "the frozen window", |cx| cx.windows().len() == 2);
-    let own = cx.update(|window, _| window.window_handle());
-    let frozen = cx.windows().into_iter().find(|w| *w != own).unwrap();
-    let mut frozen = gpui::VisualTestContext::from_window(frozen, cx);
-    until(&mut frozen, "the pin layer", |cx| {
-        cx.debug_bounds("pin-layer").is_some()
-    });
-    frozen.simulate_click(
-        gpui::point(gpui::px(120.), gpui::px(200.)),
-        Modifiers::none(),
-    );
-    until(&mut frozen, "the box says no picture goes", |cx| {
-        cx.debug_bounds("report-no-picture").is_some()
-    });
     stop.send(()).unwrap();
     thread.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();

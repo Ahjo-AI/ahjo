@@ -80,17 +80,22 @@ impl RelaysPage {
             .then_some(id)
     }
 
-    /// Follows the live seats of the open step: each screen is read now
-    /// (`read`), or when its session's activity changed, and while it
-    /// writes. Seats no longer live, or another card open, are let go.
-    pub(super) fn follow_seats(&mut self, read: bool, cx: &mut Context<Self>) {
-        let live: Vec<Seat> = match (self.inspected_step(), self.selected_run()) {
+    /// The live seats of the open step.
+    fn live_seats(&self) -> Vec<Seat> {
+        match (self.inspected_step(), self.selected_run()) {
             (Some(step), Some(run)) => seats::seats(run)
                 .into_iter()
                 .filter(|seat| seat.step == step && seat.state == State::Live)
                 .collect(),
             _ => vec![],
-        };
+        }
+    }
+
+    /// Follows the live seats of the open step: each screen is read now
+    /// (`read`), or when its session's activity changed, and while it
+    /// writes. Seats no longer live, or another card open, are let go.
+    pub(super) fn follow_seats(&mut self, read: bool, cx: &mut Context<Self>) {
+        let live = self.live_seats();
         let keys: Vec<SeatKey> = live
             .iter()
             .map(|seat| (seat.node.clone(), seat.session.clone()))
@@ -120,21 +125,20 @@ impl RelaysPage {
         }
     }
 
-    /// Says whose screens the step's panel draws, for a report to judge
-    /// its picture by (ADR 0008).
+    /// Says whose screens the step's panel draws, for a report to name
+    /// (ADR 0008).
     fn publish_seats(&mut self, cx: &mut Context<Self>) {
         let list = self.sessions.as_ref().map(|list| list.read(cx));
-        let drawn = (self.run.seats.screens.keys())
-            .map(|(node, id)| {
-                let listed =
-                    list.and_then(|l| (l.sessions.iter()).find(|s| &s.node == node && &s.id == id));
+        let drawn = (self.live_seats().into_iter())
+            .map(|seat| {
+                // It may have been renamed since its seat was made.
+                let listed = list.and_then(|l| {
+                    (l.sessions.iter()).find(|s| s.node == seat.node && s.id == seat.session)
+                });
                 Drawn {
                     at: DrawnAt::Panel(super::card_panel::CARD),
-                    node: node.clone(),
-                    id: id.clone(),
-                    name: listed.map(|s| s.name.clone()).unwrap_or_default(),
-                    private: listed.and_then(|s| s.private),
-                    ended: false,
+                    name: listed.map_or(seat.name, |s| s.name.clone()),
+                    node: seat.node,
                 }
             })
             .collect();

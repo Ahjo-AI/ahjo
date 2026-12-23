@@ -444,7 +444,7 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
             && cx.debug_bounds("run-attempt-1").is_some()
     });
     assert!(cx.debug_bounds("card-panel").is_some());
-    // The page says whose screen the panel draws, for a report to judge.
+    // The page says whose screen the panel draws, for a report to name.
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
     let seats = cx.update(|_, cx| host.model::<SeatsDrawn>(cx)).unwrap();
     let drawn = |cx: &mut gpui::VisualTestContext| {
@@ -456,8 +456,8 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
         };
         seats.read_with(cx, |s, _| s.0.shown(showing))
     };
-    let ids: Vec<_> = drawn(cx).into_iter().map(|d| (d.node, d.id)).collect();
-    assert_eq!(ids, [(running.node.clone(), running.session.clone())]);
+    let named: Vec<_> = (drawn(cx).into_iter()).map(|d| (d.node, d.name)).collect();
+    assert_eq!(named, [(running.node.clone(), "seat-fmn_work".to_string())]);
     assert!(
         cx.debug_bounds("attempts-window").is_none(),
         "the step no longer opens the attempts window over the board"

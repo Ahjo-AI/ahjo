@@ -124,8 +124,6 @@ pub struct Hub {
     side: HashMap<&'static str, (AnyView, SideOn)>,
     /// The panel's contents at the window's edge: the one showing on top.
     pub panel: crate::panel::Stack,
-    /// When the panel was last put away with its content kept.
-    panel_left: Option<std::time::Instant>,
     /// The page the window shows, as the shell last drew it.
     shown: Option<&'static str>,
     /// The views that may hold unsaved work, each with the page it is from.
@@ -203,7 +201,6 @@ impl Hub {
             models: HashMap::new(),
             side: HashMap::new(),
             panel: Default::default(),
-            panel_left: None,
             shown: None,
             guards: vec![],
             build: "",
@@ -612,16 +609,8 @@ impl Hub {
         }
         let before = self.panel_page();
         self.panel.open = open;
-        self.panel_left = (!open).then(std::time::Instant::now);
         let after = self.panel_page();
         self.lent_panel(before, after, cx);
-    }
-
-    /// Whether the panel may still be sliding away: for a while longer than
-    /// the slide takes, as a frame can come late.
-    pub(crate) fn panel_is_leaving(&self) -> bool {
-        let slide = std::time::Duration::from_millis(crate::theme::motion::PANEL_SLIDE * 3);
-        !self.panel.open && self.panel_left.is_some_and(|at| at.elapsed() < slide)
     }
 
     /// The page whose content shows in the open panel.

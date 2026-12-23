@@ -88,8 +88,8 @@ pub struct Draft {
     pub source: Option<Key>,
     /// The reference is the line naming a session (`send::session_reference`).
     pub names_a_session: bool,
-    /// The reference is a diagram a session printed: which one, if known.
-    pub printed_by: Option<Option<Key>>,
+    /// The session that printed the diagram the reference is, if known.
+    pub printed_by: Option<Key>,
     /// Files from this computer, written on the target's node on send.
     pub files: Vec<Attachment>,
     /// Why the last send did not simply arrive, shown above the actions.
@@ -264,7 +264,7 @@ impl Terminals {
             reference,
             source,
             names_a_session,
-            printed_by: printed.then(|| self.diagram_of.clone()),
+            printed_by: self.diagram_of.clone().filter(|_| printed),
             files,
             launch_grid,
             ..Default::default()

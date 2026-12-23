@@ -3,10 +3,9 @@
 //! freezes in the pin layer (ADR 0008). He drops a pin, types a title and
 //! files; the issue names the pin, the page, the panel and the sessions
 //! shown, never what a session says, and points to the window's picture on the node,
-//! and the frozen window goes away. Removed, nothing goes with it. Where
-//! the window shows a session in a private workspace, the report says only
-//! that and carries no picture; one merely focused, on a page not shown or
-//! behind another program's window, takes nothing away (ADR 0008). Linux and macOS
+//! and the frozen window goes away. Removed, nothing goes with it. A session
+//! in a private workspace is named and pictured as any other: the user
+//! decides what he files (ADR 0008). Linux and macOS
 //! only; skips without tmux unless AHJO_REQUIRE_TMUX is set.
 #![cfg(unix)]
 use ahjo_app_kit::ask::Ask;
@@ -23,7 +22,6 @@ use gpui::{
 };
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 static BD: OnceLock<String> = OnceLock::new();
 fn build_work(setup: &Setup) -> anyhow::Result<Built> {
@@ -76,37 +74,14 @@ fn picture(_: &Window) -> Result<Picture, Error> {
 }
 
 struct Fixture {
-    /// The list naming the private workspaces.
-    private: PathBuf,
     /// The Beads store the fake bd files into.
     store: PathBuf,
-    /// The process id of the terminals' tmux server.
-    tmux: String,
 }
 
-/// A process held still, let go on when dropped.
-struct Held(String);
-impl Held {
-    fn still(pid: &str) -> Self {
-        signal("-STOP", pid);
-        Self(pid.into())
-    }
-}
-impl Drop for Held {
-    fn drop(&mut self) {
-        signal("-CONT", &self.0);
-    }
-}
-fn signal(name: &str, pid: &str) {
-    let sent = std::process::Command::new("kill")
-        .args([name, pid])
-        .status();
-    assert!(sent.is_ok_and(|s| s.success()), "kill {name} {pid}");
-}
-
-/// What the private session printed: no report may carry it.
+/// What the private session printed: as of any session, no report carries
+/// its text.
 const PRIVATE_WORDS: &str = "the-private-words";
-/// The private session's name: no report may name it.
+/// The private session's name.
 const PRIVATE_SESSION: &str = "quiet-one";
 
 /// A node with a session `alpha` that printed a line, a session
@@ -178,15 +153,7 @@ fn start() -> Option<Served<Fixture>> {
                 .then_some(())
         })
         .await;
-        Started::new(
-            node,
-            Fixture {
-                private: list,
-                store,
-                tmux: tmux.run(&["display-message", "-p", "#{pid}"]).trim().into(),
-            },
-        )
-        .then(move || drop(tmux))
+        Started::new(node, Fixture { store }).then(move || drop(tmux))
     }))
 }
 
@@ -353,7 +320,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         "Panel: toy/notes (open)",
         "App: ahjo-swarm 0.0.1+test",
         &format!("Node: {} at {}", running.id, running.url),
-        "Sessions shown: none",
+        "Sessions in the window: none",
     ] {
         assert!(text.contains(named), "the report names {named:?}:\n{text}");
     }
@@ -465,161 +432,42 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     gone(cx);
 
     // A session in a private workspace focused, on a page that is not
-    // shown: the picture shows nothing of it, and goes (ahjo-qcuw).
+    // shown: focus names nothing.
     focus(cx, &host, &running.id, PRIVATE_SESSION, true);
     show_toy(cx, &host);
-    shell.update(cx, |s, cx| {
-        s.hub().update(cx, |hub, _| hub.capture_screen = own_screen)
-    });
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut frozen = layer(cx);
     pin(&mut frozen);
     to_project(&mut frozen);
-    assert!(frozen.debug_bounds("report-no-picture").is_none());
     file_report(cx, &mut frozen, &shell, "The toy is off");
     gone(cx);
     let text = filed(&running.store, 4);
     assert!(text.contains("screen.png"), "the picture goes:\n{text}");
-    assert!(text.contains("Sessions shown: none"), "{text}");
-    assert!(!text.contains(PRIVATE_SESSION), "{text}");
+    assert!(text.contains("Sessions in the window: none"), "{text}");
 
-    // The Sessions page shows it, behind another program's window that
-    // covers the app: the picture is of that program, and goes.
-    focus(cx, &host, &running.id, PRIVATE_SESSION, true);
-    shell.update(cx, |s, cx| {
-        s.hub().update(cx, |hub, _| hub.capture_screen = covered)
-    });
-    cx.simulate_keystrokes("ctrl-shift-f12");
-    let mut frozen = layer(cx);
-    pin(&mut frozen);
-    to_project(&mut frozen);
-    file_report(cx, &mut frozen, &shell, "The game is off");
-    gone(cx);
-    let text = filed(&running.store, 5);
-    assert!(text.contains("screen.png"), "the picture goes:\n{text}");
-    assert!(!text.contains(PRIVATE_SESSION), "{text}");
-
-    // The app's own window shows it: the box says the picture is left out
-    // and the report says only why. Its name, its lines and the picture
-    // stay out of the issue and of what the node keeps (ahjo-dgkg).
-    shell.update(cx, |s, cx| {
-        s.hub().update(cx, |hub, _| hub.capture_screen = own_screen)
-    });
-    // Pictures go to the node's drops first, then into the report.
-    let drops = running.store.parent().unwrap().join("drops");
-    let dropped = || std::fs::read_dir(&drops).map_or(0, |d| d.count());
-    let dropped_before = dropped();
-    cx.simulate_keystrokes("ctrl-shift-f12");
-    let mut frozen = layer(cx);
-    pin(&mut frozen);
-    until(&mut frozen, "the box says no picture goes", |cx| {
-        cx.debug_bounds("report-no-picture").is_some()
-    });
-    to_project(&mut frozen);
-    file_report(cx, &mut frozen, &shell, "Something about a session");
-    gone(cx);
-    let text = filed(&running.store, 6);
-    for named in [
-        "Sessions shown: a session in a private workspace, not named",
-        "Screenshot: left out, it shows a session in a private workspace",
-        "Pin 1: the spot at",
-    ] {
-        assert!(text.contains(named), "the report says {named:?}:\n{text}");
-    }
-    let report = text
-        .lines()
-        .find_map(|l| l.strip_prefix("Report: "))
-        .map(std::path::PathBuf::from)
-        .expect("the issue names the report's folder");
-    let facts = std::fs::read_to_string(report.join("report.json")).unwrap();
-    for kept in [&text, &facts] {
-        assert!(
-            !kept.contains(PRIVATE_WORDS) && !kept.contains(PRIVATE_SESSION),
-            "nothing of the private session is kept:\n{kept}"
-        );
-    }
-    let pictures: Vec<_> = std::fs::read_dir(&report)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
-        .collect();
-    assert!(pictures.is_empty(), "no picture is kept: {pictures:?}");
-    assert_eq!(dropped(), dropped_before, "no picture was sent to the node");
-
-    // A session shown that is not private is named, and the picture goes.
-    focus(cx, &host, &running.id, "alpha", false);
-    cx.simulate_keystrokes("ctrl-shift-f12");
-    let mut frozen = layer(cx);
-    pin(&mut frozen);
-    to_project(&mut frozen);
-    file_report(cx, &mut frozen, &shell, "Something about alpha");
-    gone(cx);
-    let text = filed(&running.store, 7);
-    assert!(text.contains("screen.png"), "the picture goes:\n{text}");
-    let shown = format!("Sessions shown: alpha on node {}", running.id);
-    assert!(text.contains(&shown), "{text}");
-
-    // A system that does not say which windows show: the app's may, so the
-    // session is checked all the same, and named as one that may show.
-    shell.update(cx, |s, cx| {
-        s.hub().update(cx, |hub, _| hub.capture_screen = unnamed)
-    });
-    for (n, private) in [(8, false), (9, true)] {
-        let name = if private { PRIVATE_SESSION } else { "alpha" };
+    // The window shows a session, in a private workspace or not: the
+    // picture and its name go, and nothing is said of leaving anything out
+    // (ahjo-qcuw).
+    for (n, name, private) in [(5, PRIVATE_SESSION, true), (6, "alpha", false)] {
         focus(cx, &host, &running.id, name, private);
         cx.simulate_keystrokes("ctrl-shift-f12");
         let mut frozen = layer(cx);
         pin(&mut frozen);
         to_project(&mut frozen);
-        file_report(cx, &mut frozen, &shell, "Something on X11");
+        file_report(cx, &mut frozen, &shell, "Something about a session");
         gone(cx);
         let text = filed(&running.store, n);
-        assert_eq!(text.contains("screen.png"), !private, "{text}");
-        assert!(!text.contains(PRIVATE_SESSION), "{text}");
-        let said = match private {
-            true => "Screenshot: left out, it may show a session in a private workspace",
-            false => "Sessions that may show: alpha on node",
-        };
-        assert!(text.contains(said), "{text}");
+        let shown = format!("Sessions in the window: {name} on node {}", running.id);
+        assert!(text.contains(&shown), "{text}");
+        assert!(!text.contains("left out"), "{text}");
+        assert!(!text.contains(PRIVATE_WORDS), "{text}");
+        let picture = (text.lines())
+            .find_map(|l| l.strip_prefix("Screenshot: "))
+            .and_then(|l| l.split(" (").next())
+            .unwrap_or_else(|| panic!("the report points to a picture:\n{text}"));
+        let bytes = std::fs::read(picture).expect("the picture is on the node");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{picture}");
     }
-    shell.update(cx, |s, cx| {
-        s.hub().update(cx, |hub, _| hub.capture_screen = own_screen)
-    });
-    focus(cx, &host, &running.id, "alpha", false);
-
-    // Its folder becomes private with no word to the app yet: the node is
-    // asked again as the report opens, and says so (ahjo-l7r2).
-    let everywhere = serde_json::json!({"roots": [{"path": "/", "why": "private"}]});
-    std::fs::write(&running.private, everywhere.to_string()).unwrap();
-    let later = std::time::SystemTime::now() + Duration::from_secs(5);
-    std::fs::File::options()
-        .write(true)
-        .open(&running.private)
-        .and_then(|list| list.set_modified(later))
-        .unwrap();
-    let dropped_before = dropped();
-    cx.simulate_keystrokes("ctrl-shift-f12");
-    let mut frozen = layer(cx);
-    pin(&mut frozen);
-    to_project(&mut frozen);
-    file_report(cx, &mut frozen, &shell, "Something about alpha again");
-    gone(cx);
-    let text = filed(&running.store, 10);
-    assert!(
-        text.contains("Screenshot: left out, it shows a session in a private workspace"),
-        "{text}"
-    );
-    assert!(!text.contains("alpha on node"), "{text}");
-    assert_eq!(dropped(), dropped_before, "no picture was sent to the node");
-    // The node tells every app, with nothing else changed.
-    let sessions = cx
-        .update(|_, cx| host.model::<ahjo_terminals_contract::SessionList>(cx))
-        .unwrap();
-    until(cx, "alpha listed as private", |cx| {
-        sessions.read_with(cx, |list, _| {
-            (list.sessions.iter()).any(|s| s.name == "alpha" && s.private == Some(true))
-        })
-    });
 
     // Text only: no pin, window metadata, screenshot or terminal history.
     cx.simulate_keystrokes("ctrl-shift-f12");
@@ -635,8 +483,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     plain.simulate_click(feature, gpui::Modifiers::none());
     // The text has the keyboard again after the choice.
     file_report(cx, &mut plain, &shell, "Just my words");
-    assert_eq!(filed_type(&running.store, 11), "feature");
-    let text = filed(&running.store, 11);
+    assert_eq!(filed_type(&running.store, 7), "feature");
+    let text = filed(&running.store, 7);
     let path = std::path::Path::new(text.trim().strip_prefix("Report: ").unwrap());
     let facts = std::fs::read_to_string(path.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&facts).unwrap();
@@ -647,27 +495,6 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(!path.join("screen.png").exists());
     assert!(!path.join("pin-1.png").exists());
     gone(cx);
-
-    // Put away while its node has yet to say whether what it shows is
-    // private, a report is not filed, and the status line says so.
-    let held = Held::still(&running.tmux);
-    cx.simulate_keystrokes("ctrl-shift-f12");
-    let mut frozen = layer(cx);
-    pin(&mut frozen);
-    to_project(&mut frozen);
-    frozen.simulate_input("Closed too soon");
-    frozen.simulate_keystrokes("ctrl-enter");
-    frozen.simulate_keystrokes("escape");
-    until(cx, "the report said not to be filed", |cx| {
-        shell.read_with(cx, |s, cx| {
-            let frame = s.hub().read(cx).frame.read(cx);
-            (frame.status.as_ref())
-                .is_some_and(|s| s.failure && s.text.starts_with("Report not filed: "))
-        })
-    });
-    drop(held);
-    gone(cx);
-    assert!(!running.store.join(".beads/evidence-12").exists());
 
     // While it files, the raven has the pin; refused, the pin is back and
     // Enter sends the same words again (ahjo-wjk8).
@@ -699,7 +526,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     std::fs::remove_file(&refuses).unwrap();
     file_report(cx, &mut frozen, &shell, "");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 12), "Said once, twice sent");
+    assert_eq!(filed_title(&running.store, 8), "Said once, twice sent");
 
     // Refused after Escape from the text, the status line says so.
     std::fs::write(&held, "").unwrap();
@@ -739,12 +566,12 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     to_project(&mut newer);
     newer.simulate_input("The newer one");
     std::fs::remove_file(&held).unwrap();
-    said(cx, &shell, "Filed evidence-13");
+    said(cx, &shell, "Filed evidence-9");
     assert_eq!(cx.windows().len(), 2, "the newer report stays open");
     file_report(cx, &mut newer, &shell, " stays");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 13), "Left while filing");
-    assert_eq!(filed_title(&running.store, 14), "The newer one stays");
+    assert_eq!(filed_title(&running.store, 9), "Left while filing");
+    assert_eq!(filed_title(&running.store, 10), "The newer one stays");
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
@@ -800,52 +627,10 @@ fn show_toy(cx: &mut gpui::VisualTestContext, host: &Host) {
 /// A monitor with another program's window on it, as a platform's capture
 /// would give.
 fn screen(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
-    monitor(&[("Korpi - Google Chrome", "chrome.exe")])
-}
-
-/// One with the app's window alone.
-fn own_screen(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
-    monitor(&[(OWN, "ahjo-swarm.exe")])
-}
-
-/// One with another program's window over the app's.
-fn covered(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
-    monitor(&[
-        ("Korpi - Google Chrome", "chrome.exe"),
-        (OWN, "ahjo-swarm.exe"),
-    ])
-}
-
-/// One of a system that names no windows, as X11.
-fn unnamed(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
-    Ok(ahjo_app_kit::capture::Screen {
-        display: None,
-        names_windows: false,
-        ..monitor(&[])?
-    })
-}
-
-const OWN: &str = "Ahjo Swarm";
-
-/// A monitor filled by each of these windows, by title and program, the
-/// front one first.
-fn monitor(
-    windows: &[(&'static str, &'static str)],
-) -> Result<ahjo_app_kit::capture::Screen, Error> {
     let bounds = gpui::Bounds {
         origin: gpui::point(gpui::px(0.), gpui::px(0.)),
         size: gpui::size(gpui::px(800.), gpui::px(600.)),
     };
-    let windows: Vec<_> = (windows.iter())
-        .map(|(title, program)| ahjo_app_kit::pin_layer::Shown {
-            bounds,
-            title: (*title).into(),
-            program: (*program).into(),
-            project: None,
-            is_own: *title == OWN,
-            is_solid: true,
-        })
-        .collect();
     Ok(ahjo_app_kit::capture::Screen {
         picture: ahjo_app_kit::capture::Picture {
             rgba: vec![40; 800 * 600 * 4],
@@ -854,9 +639,12 @@ fn monitor(
         },
         bounds,
         display: None,
-        windows_before: windows.clone(),
-        names_windows: true,
-        windows,
+        windows: vec![ahjo_app_kit::pin_layer::Shown {
+            bounds,
+            title: "Korpi - Google Chrome".into(),
+            program: "chrome.exe".into(),
+            project: None,
+        }],
     })
 }
 

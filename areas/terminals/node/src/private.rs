@@ -1,5 +1,5 @@
-//! Private workspaces: folders whose sessions' screens stay out of what is
-//! filed from them, such as a report (ahjo-dgkg). The node reads the list
+//! Private workspaces: folders whose sessions the node lists as private. A
+//! report the user files does not ask (ADR 0008). The node reads the list
 //! `[terminals] private_workspaces` names, such as the one Context
 //! Citadel's transcript readers share, not a copy of it, and reads it
 //! again whenever it changes:
