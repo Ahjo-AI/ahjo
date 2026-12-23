@@ -35,6 +35,8 @@ const MOST_NEAR: usize = 100_000;
 const WALKERS: usize = 8;
 /// How many of a path's last parts a word spelled loosely runs through.
 const LOOSE_DEPTH: usize = 3;
+/// The fewest letters of a word a slip is looked for in.
+const SLIP_LETTERS: usize = 4;
 /// Results a name find answers.
 const RESULTS: usize = 50;
 /// What changed answers this many lines at most.
@@ -101,6 +103,8 @@ impl Index {
 
     /// The same find over the files under `folder` alone: what
     /// [`Self::find`] puts first, answered without a walk of the roots.
+    /// Only names as written: a looser one here may give way to a file
+    /// elsewhere, and a waiting Enter opens the first answered.
     pub fn find_beside(&self, roots: &Roots, query: &str, folder: &Path) -> Matches {
         let Some(words) = words(query) else {
             return nothing();
@@ -111,14 +115,26 @@ impl Index {
             }
             _ => None,
         };
+        let written = |i: &&Item| {
+            let path = i.path.to_lowercase();
+            words.iter().all(|w| path.contains(w.as_str()))
+        };
         match kept {
             Some(items) => find_in(
-                items.iter().filter(|i| under(&i.path, folder)),
+                items
+                    .iter()
+                    .filter(|i| under(&i.path, folder))
+                    .filter(written),
                 &words,
                 None,
                 linked(roots),
             ),
-            None => find_in(walk_one(folder).iter(), &words, None, linked(roots)),
+            None => find_in(
+                walk_one(folder).iter().filter(written),
+                &words,
+                None,
+                linked(roots),
+            ),
         }
     }
 
@@ -418,23 +434,28 @@ fn find_in<'a>(
     let mut hits = Vec::new();
     for item in items {
         let path = item.path.to_lowercase();
+        // Found anew: lowering can change how many bytes a letter takes.
+        let name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
         // A word not in the path may still be its letters in order through
         // the file's last folders ("cartmod" for cart/model.rs); those
-        // files come after every file that holds the words as written.
-        let loose = if words.iter().all(|w| path.contains(w.as_str())) {
-            false
+        // files come after every file that holds the words as written. The
+        // names one slip of the hand away ("gudie") are for when none does.
+        let written = |w: &String| path.contains(w.as_str());
+        let loose = if words.iter().all(written) {
+            0
+        } else if words.iter().all(|w| written(w) || spelled_in(&path, w)) {
+            1
         } else if words
             .iter()
-            .all(|w| path.contains(w.as_str()) || spelled_in(&path, w))
+            .all(|w| written(w) || spelled_in(&path, w) || slipped_in(name, w))
         {
-            true
+            2
         } else {
             continue;
         };
         if item.link && !linked(&item.path) {
             continue;
         }
-        let name = &path[item.name..];
         let rank = if name.starts_with(words[0].as_str()) {
             0
         } else if words.iter().all(|w| name.contains(w.as_str())) {
@@ -454,6 +475,9 @@ fn find_in<'a>(
             item.path.as_str(),
         );
         hits.push((key, item));
+    }
+    if hits.iter().any(|(key, _)| key.0 == 0) {
+        hits.retain(|(key, _)| key.0 < 2);
     }
     let truncated = hits.len() > RESULTS;
     if truncated {
@@ -503,6 +527,48 @@ fn spelled_in(path: &str, word: &str) -> bool {
     };
     let mut rest = tail[at..].chars();
     letters.all(|l| rest.any(|c| c == l))
+}
+
+/// Whether a word in `name` begins as `word` with one slip: a letter
+/// wrong, missing or extra, or two swapped. The word must be
+/// [`SLIP_LETTERS`] long, and longer for an extra one, or nearly any name
+/// would do.
+fn slipped_in(name: &str, word: &str) -> bool {
+    if word.chars().nth(SLIP_LETTERS - 1).is_none() {
+        return false;
+    }
+    let mut prev = '/';
+    name.char_indices().any(|(i, c)| {
+        let starts = c.is_alphanumeric() && !prev.is_alphanumeric();
+        prev = c;
+        starts && begins_with_slip(&name[i..], word)
+    })
+}
+
+/// Whether `text` begins as `word` does but for one slip.
+fn begins_with_slip(text: &str, word: &str) -> bool {
+    let long = word.chars().nth(SLIP_LETTERS).is_some();
+    let (mut t, mut w) = (text.chars(), word.chars());
+    loop {
+        let (text, word) = (t.clone(), w.clone());
+        let (a, b) = (t.next(), w.next());
+        let Some(b) = b else {
+            return true;
+        };
+        if a == Some(b) {
+            continue;
+        }
+        let begins =
+            |text: std::str::Chars, word: std::str::Chars| text.as_str().starts_with(word.as_str());
+        let swapped = || {
+            let (mut t, mut w) = (t.clone(), w.clone());
+            t.next() == Some(b) && w.next() == a && begins(t, w)
+        };
+        return begins(t.clone(), w.clone())
+            || (long && begins(text, w.clone()))
+            || begins(t.clone(), word)
+            || swapped();
+    }
 }
 
 #[cfg(test)]
@@ -572,6 +638,70 @@ mod tests {
         // Letters must begin a part, and stay within the last few.
         assert!(found("artmod").iter().all(|p| p.contains("cartmodel")));
         assert!(found("rootmodel").is_empty());
+    }
+
+    #[test]
+    fn a_name_one_slip_away_is_found_when_none_is_as_written() {
+        let items = [
+            item("/r/docs/guide.md", 1),
+            item("/r/docs/my_guide.md", 1),
+            item("/r/docs/glide.md", 1),
+            item("/r/guide/other.md", 1),
+        ];
+        let found = |q: &str| -> Vec<String> {
+            find_in(items.iter(), &[q.to_string()], None, |_| false)
+                .matches
+                .into_iter()
+                .map(|m| m.path)
+                .collect()
+        };
+        let guides = ["/r/docs/guide.md", "/r/docs/my_guide.md"];
+        // Two swapped, one wrong, one extra, one missing.
+        for slip in ["gudie", "guode", "huide", "guiide", "guide.d"] {
+            assert_eq!(found(slip), guides, "{slip}");
+        }
+        assert_eq!(found("glidemd").len(), 1, "letters in order, as before");
+        // Typed right, it brings no names that are only like it.
+        assert_eq!(found("glide"), ["/r/docs/glide.md"]);
+        // Too short to tell, or two slips.
+        for no in ["hui", "gduei"] {
+            assert!(!found(no).iter().any(|p| p == guides[0]), "{no}");
+        }
+    }
+
+    #[test]
+    fn beside_you_only_names_as_written_are_offered() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root");
+        for file in ["here/realm.txt", "here/r-e-a-d.txt", "there/read.md"] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
+        let (index, here) = (Arc::new(Index::default()), root.join("here"));
+        let beside = |index: &Index, query: &str| {
+            let found = index.find_beside(&roots, query, &here).matches;
+            found.into_iter().map(|m| m.name).collect::<Vec<_>>()
+        };
+        // Before the index is kept, and from it.
+        assert!(beside(&index, "read").is_empty());
+        let all = index.find(&roots, "read", Some(&here)).matches;
+        assert_eq!(all[0].name, "read.md");
+        assert!(beside(&index, "read").is_empty());
+        assert_eq!(beside(&index, "realm"), ["realm.txt"]);
+    }
+
+    /// Lowered, this capital is a byte shorter than as written.
+    #[test]
+    fn a_path_that_shrinks_when_lowered_is_searched() {
+        let items = [item("/r/\u{1e9e}/\u{e4}.md", 1)];
+        let found = |q: &str| {
+            find_in(items.iter(), &[q.to_string()], None, |_| false)
+                .matches
+                .len()
+        };
+        assert_eq!((found("nothing"), found("\u{e4}.md")), (0, 1));
     }
 
     #[test]
