@@ -411,9 +411,12 @@ pub fn stubbed_path(stubs: &Path) -> String {
 /// handle is open: the forked child holds a copy until it execs, and
 /// Linux refuses to run a file open for writing anywhere. Here the only
 /// write handle is `cat`'s, in a child that has exited before the run.
+/// It is written beside `path` and moved there, as a script that is being
+/// started cannot be written over (ETXTBSY again).
 pub fn write_script(path: &Path, text: impl AsRef<str>) {
+    const WRITE: &str = r#"new="$1.$$"; cat > "$new" && chmod 755 "$new" && mv -f "$new" "$1""#;
     let mut cat = Command::new("sh")
-        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .args(["-c", WRITE, "sh"])
         .arg(path)
         .stdin(Stdio::piped())
         .spawn()
