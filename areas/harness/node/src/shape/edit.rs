@@ -520,13 +520,20 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
         json_value(&file)?
     };
     let names = names(&file, &v, &edit.key)?;
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     if names[0] == "hooks" {
         return Err(invalid("hooks are changed as hooks"));
     }
     let now = names.iter().try_fold(&v, |v, name| v.get(name));
+    if now.is_none() && edit.value.is_null() {
+        return Err(Error::new(
+            NOT_FOUND,
+            format!("{} has no setting {}", file.display(), edit.key),
+        ));
+    }
     let value = kept::put_back(&shown(&file), &names, &edit.value, now)?;
     if toml {
-        codex::setting_edit(&file, &names, &value)?;
+        codex::setting_edit(&file, &names, &value, now)?;
     } else {
         set_json(&mut v, &names, &value);
         save_json(&file, &v)?;
@@ -538,9 +545,10 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
 }
 
 /// The names on the way to the setting `key` (dotted) in `v`, which `file`
-/// has. A name may hold a dot itself, so those that are there are matched
-/// first; what is left is new, and split at each dot.
-fn names<'k>(file: &Path, v: &Value, key: &'k str) -> Result<Vec<&'k str>, Error> {
+/// has. A name in quotes is taken whole. One without them may hold a dot
+/// too, so those that are there are matched first; what is left is new, and
+/// split at each dot.
+fn names(file: &Path, v: &Value, key: &str) -> Result<Vec<String>, Error> {
     let mut all = vec![];
     ways(v, vec![], Some(key), &mut all);
     let left = |way: &Way| way.left.map_or(0, |left| left.len() + 1);
@@ -548,28 +556,32 @@ fn names<'k>(file: &Path, v: &Value, key: &'k str) -> Result<Vec<&'k str>, Error
     all.retain(|way| Some(left(way)) == least);
     let file = file.display();
     let [way] = all.as_slice() else {
-        let all: Vec<String> = all.iter().map(|way| written(&way.names)).collect();
+        let all: Vec<String> = all.iter().map(|way| written(&way.names, true)).collect();
         return Err(invalid(format!(
-            "{key:?} can mean {} in {file}: change the file itself",
+            "{key:?} can mean {} in {file}: give the one that is meant, with its quotes",
             all.join(" or ")
         )));
     };
-    let new: Vec<&str> = way.left.map_or(vec![], |left| left.split('.').collect());
-    if new.contains(&"") {
+    let new = way.left.map_or(Some(vec![]), split).ok_or_else(|| {
+        invalid(format!(
+            "{key:?} has a name in quotes that does not end where the name does"
+        ))
+    })?;
+    if new.iter().any(String::is_empty) {
         return Err(invalid(format!(
             "a setting needs a key, and {key:?} has an empty name in it"
         )));
     }
     let holds = way.at.is_null() || way.at.is_object() && codex::date(way.at).is_none();
-    if !new.is_empty() && !way.names.is_empty() && !holds {
-        let above = &way.names[..way.names.len() - 1];
-        let instead = match above {
-            [] => "change the file itself".to_owned(),
-            _ => format!("set {} as a whole", written(above)),
-        };
+    if let Some((last, above)) = way.names.split_last()
+        && !new.is_empty()
+        && !holds
+    {
+        let whole = [above, &[format!("{last}.{}", new.join("."))]].concat();
         return Err(invalid(format!(
-            "{} is a value in {file}, so nothing goes below it: for a new name with a dot in it, {instead}",
-            written(&way.names)
+            "{} is a value in {file}, so nothing goes below it: a new name with a dot in it goes in quotes, as in {}",
+            written(&way.names, false),
+            written(&whole, false)
         )));
     }
     Ok([way.names.as_slice(), &new].concat())
@@ -577,40 +589,75 @@ fn names<'k>(file: &Path, v: &Value, key: &'k str) -> Result<Vec<&'k str>, Error
 
 /// Names that are in a file one below the other, and what is `left` of the
 /// key they were matched with; none when they are all of it.
-struct Way<'v, 'k> {
-    names: Vec<&'k str>,
-    left: Option<&'k str>,
-    at: &'v Value,
+struct Way<'a> {
+    names: Vec<String>,
+    left: Option<&'a str>,
+    at: &'a Value,
 }
 
 /// Adds the way that led to `at`, and every one that goes on from there.
-fn ways<'v, 'k>(
-    at: &'v Value,
-    names: Vec<&'k str>,
-    left: Option<&'k str>,
-    all: &mut Vec<Way<'v, 'k>>,
-) {
+fn ways<'a>(at: &'a Value, names: Vec<String>, left: Option<&'a str>, all: &mut Vec<Way<'a>>) {
+    let in_quotes = left.and_then(quoted);
     for (name, below) in at.as_object().into_iter().flatten() {
-        let Some(rest) = left.and_then(|left| left.strip_prefix(name.as_str())) else {
-            continue;
-        };
-        let rest = match rest.strip_prefix('.') {
-            None if !rest.is_empty() => continue,
-            rest => rest,
-        };
-        let name = &left.unwrap_or_default()[..name.len()];
-        ways(below, [names.as_slice(), &[name]].concat(), rest, all);
+        let as_is = left
+            .and_then(|left| left.strip_prefix(name.as_str()))
+            .and_then(after_name);
+        let whole = in_quotes.as_ref().filter(|(quoted, _)| quoted == name);
+        for rest in as_is.into_iter().chain(whole.map(|(_, rest)| *rest)) {
+            let names = [names.as_slice(), std::slice::from_ref(name)].concat();
+            ways(below, names, rest, all);
+        }
     }
     all.push(Way { names, left, at });
 }
 
-/// `names` as a key, one with a dot in it in quotes.
-fn written(names: &[&str]) -> String {
-    let quoted = |name: &&str| match name.contains('.') {
-        true => format!("{name:?}"),
-        false => (*name).to_owned(),
+/// What is left of a key after a name in it, if the name can end there: all
+/// that follows the dot, or none at the key's end.
+fn after_name(rest: &str) -> Option<Option<&str>> {
+    match rest.strip_prefix('.') {
+        None if !rest.is_empty() => None,
+        rest => Some(rest),
+    }
+}
+
+/// The name in quotes that `key` begins with, written as in JSON, and what is
+/// left after it.
+fn quoted(key: &str) -> Option<(String, Option<&str>)> {
+    if !key.starts_with('"') {
+        return None;
+    }
+    let mut read = serde_json::Deserializer::from_str(key).into_iter::<String>();
+    let name = read.next()?.ok()?;
+    Some((name, after_name(&key[read.byte_offset()..])?))
+}
+
+/// The names in `key`, split at each dot that is not in quotes; none when
+/// quotes do not hold a whole name.
+fn split(key: &str) -> Option<Vec<String>> {
+    let mut names = vec![];
+    let mut left = Some(key);
+    while let Some(key) = left {
+        let (name, rest) = if key.starts_with('"') {
+            quoted(key)?
+        } else {
+            match key.split_once('.') {
+                Some((name, rest)) => (name.to_owned(), Some(rest)),
+                None => (key.to_owned(), None),
+            }
+        };
+        names.push(name);
+        left = rest;
+    }
+    Some(names)
+}
+
+/// `names` as a key: in quotes each one that needs them, or `all`.
+fn written(names: &[String], all: bool) -> String {
+    let name = |name: &String| match all || name.contains(['.', '"']) {
+        true => json!(name).to_string(),
+        false => name.clone(),
     };
-    names.iter().map(quoted).collect::<Vec<_>>().join(".")
+    names.iter().map(name).collect::<Vec<_>>().join(".")
 }
 
 /// Sets the value at `keys`, making the objects on the way; `null` takes

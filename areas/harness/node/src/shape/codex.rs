@@ -782,13 +782,18 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
 
 fn read_doc(p: &Path) -> Result<Option<toml_edit::DocumentMut>, Error> {
     match std::fs::read_to_string(p) {
-        Ok(t) => t.parse::<toml_edit::DocumentMut>().map(Some).map_err(|e| {
-            // Its own words quote the line, which may hold a secret.
-            let what = format!("TOML{}", super::line_of(&t, e.span()));
-            Error::new(INVALID, super::unread(p, &what))
-        }),
+        Ok(t) => parsed(p, &t).map(Some),
         Err(_) => Ok(None),
     }
+}
+
+/// The TOML `text` of the file `p`.
+fn parsed(p: &Path, text: &str) -> Result<toml_edit::DocumentMut, Error> {
+    text.parse().map_err(|e: toml_edit::TomlError| {
+        // Its own words quote the line, which may hold a secret.
+        let what = format!("TOML{}", super::line_of(text, e.span()));
+        Error::new(INVALID, super::unread(p, &what))
+    })
 }
 
 fn take_state(doc: &mut Option<toml_edit::DocumentMut>, key: &str) -> Option<toml_edit::Item> {
@@ -817,18 +822,25 @@ fn put_state(doc: &mut Option<toml_edit::DocumentMut>, key: &str, item: toml_edi
 }
 
 /// Sets the setting the `names` lead to in a Codex `config.toml`, keeping the
-/// rest of the file as written; `null` takes it out.
-pub fn setting_edit(file: &Path, names: &[&str], value: &Value) -> Result<(), Error> {
-    let mut doc = read_doc(file)?.unwrap_or_default();
+/// rest of the file as written, with its comments; `null` takes it out. `now`
+/// is what the file has there.
+pub fn setting_edit(
+    file: &Path,
+    names: &[&str],
+    value: &Value,
+    now: Option<&Value>,
+) -> Result<(), Error> {
+    let was = read_doc(file)?.unwrap_or_default().to_string();
+    // To `toml_edit` the comments a file starts with are its first entry's:
+    // they would go with it, or below a new one.
+    let (top, rest) = was.split_at(top_comments(&was, value.is_null()));
+    let mut doc = parsed(file, rest)?;
     let (last, path) = names
         .split_last()
         .ok_or_else(|| Error::new(INVALID, "no key"))?;
     let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
     for k in path {
         if table.get(k).and_then(|i| i.as_table_like()).is_none() {
-            if value.is_null() {
-                return Ok(());
-            }
             table.insert(k, toml_edit::Item::Table(toml_edit::Table::new()));
         }
         table = table
@@ -839,9 +851,67 @@ pub fn setting_edit(file: &Path, names: &[&str], value: &Value) -> Result<(), Er
     if value.is_null() {
         table.remove(last);
     } else {
-        table.insert(last, toml_edit::Item::Value(toml_value(value)?));
+        put_value(table, last, value, now)?;
     }
-    edit::replace_file(file, doc.to_string().as_bytes())
+    let line_ends = top.is_empty() || top.ends_with('\n');
+    let text = format!("{top}{}{doc}", if line_ends { "" } else { "\n" });
+    edit::replace_file(file, text.as_bytes())
+}
+
+/// Puts `value` at `name` in `table`, where the file has `now`. A table is
+/// changed entry by entry, so that what stays in it stays as written.
+fn put_value(
+    table: &mut dyn toml_edit::TableLike,
+    name: &str,
+    value: &Value,
+    now: Option<&Value>,
+) -> Result<(), Error> {
+    if now == Some(value) {
+        return Ok(());
+    }
+    let entries = value.as_object().filter(|_| date(value).is_none());
+    let old = table.get_mut(name);
+    if let Some(entries) = entries
+        && let Some(old) = old.and_then(|i| i.as_table_like_mut())
+    {
+        let had: Vec<String> = old.iter().map(|(k, _)| k.to_owned()).collect();
+        for k in had.iter().filter(|k| !entries.contains_key(*k)) {
+            old.remove(k);
+        }
+        for (k, x) in entries {
+            put_value(old, k, x, now.and_then(|now| now.get(k)))?;
+        }
+        return Ok(());
+    }
+    let mut new = toml_value(value)?;
+    match table.get_mut(name).and_then(|i| i.as_value_mut()) {
+        Some(old) => {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
+        }
+        None => {
+            table.insert(name, toml_edit::Item::Value(new));
+        }
+    }
+    Ok(())
+}
+
+/// How much of a TOML file is its comments at the top. Those right above the
+/// first entry, with no empty line between, are about that entry; they count
+/// only if there is none, or if one is taken out (`goes`), to lose nothing.
+fn top_comments(text: &str, goes: bool) -> usize {
+    let (mut top, mut at) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        let words = line.trim();
+        if !words.is_empty() && !words.starts_with('#') {
+            return top;
+        }
+        at += line.len();
+        if goes || words.is_empty() {
+            top = at;
+        }
+    }
+    at
 }
 
 /// A date in a TOML file, which reads as an object with this one key.

@@ -1676,7 +1676,7 @@ impl HarnessPage {
                 }
                 body = body.child(kit::note(
                     t,
-                    "A dotted key reaches inside: env.NAME. A value reads as JSON when it can (true, 3, [\"a\"]), otherwise as words.",
+                    "A dotted key reaches inside: env.NAME. A new name with a dot in it goes in quotes: profiles.\"gpt-5.6\".model. A value reads as JSON when it can (true, 3, [\"a\"]), otherwise as words.",
                     Some(t.dim),
                 ));
                 div().flex().flex_col().size_full().child(head).child(body)

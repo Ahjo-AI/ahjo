@@ -1207,9 +1207,13 @@ async fn a_new_setting_goes_below_a_dotted_name_or_is_refused() {
     for (harness, file) in [("claude", &claude), ("codex", &codex)] {
         let before = std::fs::read_to_string(file).unwrap();
         for (key, said) in [
-            ("a.b.c", "a.\"b.c\""),
+            ("a.b.c", "\"a\".\"b.c\""),
             ("m.opus-4.1", "m.opus-4 is a value"),
+            // The way out it names works, see the next test.
+            ("m.opus-4.1", "m.\"opus-4.1\""),
             ("m..x", "empty name"),
+            ("m.\"opus-4.1", "in quotes that does not end"),
+            ("m.\"opus\"-4.1", "in quotes that does not end"),
         ] {
             let refused = set(harness, file, key, json!("new")).await.unwrap_err();
             assert_eq!(refused.code, "harness_invalid", "{key}: {refused:?}");
@@ -1219,6 +1223,179 @@ async fn a_new_setting_goes_below_a_dotted_name_or_is_refused() {
         let refused = node.call("harness_edit_setting", unset).await.unwrap_err();
         assert_eq!(refused.code, "harness_invalid", "{refused:?}");
         assert_eq!(std::fs::read_to_string(file).unwrap(), before, "{harness}");
+    }
+    ended(node, &w).await;
+}
+
+/// A name in quotes is taken whole: the one that is there is changed or taken
+/// out, and a new one keeps its dots. Taking out what is not there is refused,
+/// and makes no file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_in_quotes_is_taken_whole() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    let all = json!({
+        "a": {"b.c": 1, "b": {"c": 2}},
+        "enabledPlugins": {"fmt@acme.io": true},
+        "modelOverrides": {"claude-opus-4": "other", "claude-opus-4.1": "old"},
+        "profiles": {"gpt-5.6": {"effort": "low", "model": "x"}},
+    });
+    let node = started(&w).await;
+    for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+        let edit = |key: &str, more: Value| {
+            let mut edit = json!({"harness": harness, "file": file, "key": key});
+            let more = more.as_object().unwrap().clone();
+            edit.as_object_mut().unwrap().extend(more);
+            node.call("harness_edit_setting", edit)
+        };
+        let text = match harness {
+            "claude" => all.to_string(),
+            _ => "[a]\n\"b.c\" = 1\nb.c = 2\n[enabledPlugins]\n\"fmt@acme.io\" = true\n\
+                  [modelOverrides]\nclaude-opus-4 = \"other\"\n\"claude-opus-4.1\" = \"old\"\n\
+                  [profiles.\"gpt-5.6\"]\neffort = \"low\"\nmodel = \"x\"\n"
+                .to_owned(),
+        };
+        for (key, names) in [
+            (r#"a."b.c""#, vec!["a", "b.c"]),
+            (r#"a."b".c"#, vec!["a", "b", "c"]),
+            (
+                r#"modelOverrides."claude-opus-4.1""#,
+                vec!["modelOverrides", "claude-opus-4.1"],
+            ),
+            (
+                r#""enabledPlugins"."fmt@acme.io""#,
+                vec!["enabledPlugins", "fmt@acme.io"],
+            ),
+            (
+                r#"profiles."gpt-5.6".model"#,
+                vec!["profiles", "gpt-5.6", "model"],
+            ),
+            // New ones.
+            (r#"m."opus-4.1""#, vec!["m", "opus-4.1"]),
+            (
+                r#"modelOverrides."claude-opus-4.2""#,
+                vec!["modelOverrides", "claude-opus-4.2"],
+            ),
+            (
+                r#"profiles."say \"5.7\"".model"#,
+                vec!["profiles", "say \"5.7\"", "model"],
+            ),
+        ] {
+            put(file, &text);
+            let mut want = all.clone();
+            let place = names.iter().fold(&mut want, |v, name| &mut v[*name]);
+            *place = json!("changed");
+            edit(key, json!({"value": "changed"})).await.unwrap();
+            assert_eq!(settings_in(file), want, "{harness}: {key} set");
+            edit(key, json!({"unset": true})).await.unwrap();
+            let (last, above) = names.split_last().unwrap();
+            let map = above.iter().fold(&mut want, |v, name| &mut v[*name]);
+            map.as_object_mut().unwrap().remove(*last);
+            assert_eq!(
+                without_empty(settings_in(file)),
+                without_empty(want),
+                "{harness}: {key} taken out"
+            );
+            let before = std::fs::read_to_string(file).unwrap();
+            let refused = edit(key, json!({"unset": true})).await.unwrap_err();
+            assert_eq!(refused.code, "harness_not_found", "{key}: {refused:?}");
+            assert!(refused.message.contains(key), "{key}: {refused:?}");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+        }
+        std::fs::remove_file(file).unwrap();
+        let refused = edit("model", json!({"unset": true})).await.unwrap_err();
+        assert_eq!(refused.code, "harness_not_found", "{refused:?}");
+        assert!(!file.exists(), "{harness}");
+    }
+    ended(node, &w).await;
+}
+
+/// A change to a Codex setting changes that value in the file's text and
+/// nothing else: the comments above, beside and at the top stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_setting_changes_with_its_comments_kept() {
+    let w = world();
+    let codex = w.home.join(".codex/config.toml");
+    let text = "\
+# My notes on this file.
+
+# The one I like.
+model = \"gpt\" # why
+notify = [
+  \"say\", # aloud
+]
+tui.theme = 'light' # dotted
+
+# Two of them.
+[profiles.\"gpt-5.6\"] # new
+# How it thinks.
+effort = \"low\" # slow
+limit = 0x10
+";
+    let node = started(&w).await;
+    let edit = |key: &str, value: Value| {
+        let mut edit = json!({"harness": "codex", "file": codex, "key": key});
+        match value {
+            Value::Null => edit["unset"] = json!(true),
+            value => edit["value"] = json!(value.to_string()),
+        }
+        node.call("harness_edit_setting", edit)
+    };
+    let profile = "profiles.gpt-5.6";
+    for (key, value, from, to) in [
+        ("model", json!("new"), "\"gpt\"", "\"new\""),
+        ("tui.theme", json!("dark"), "'light'", "\"dark\""),
+        ("profiles.gpt-5.6.effort", json!(1), "\"low\"", "1"),
+        // As the page sends a table: whole.
+        (
+            profile,
+            json!({"effort": "high", "limit": 16}),
+            "\"low\"",
+            "\"high\"",
+        ),
+        (profile, json!({"effort": "low"}), "limit = 0x10\n", ""),
+        (
+            "tui",
+            json!({"theme": "light", "tabs": 2}),
+            "# dotted\n",
+            "# dotted\ntui.tabs = 2\n",
+        ),
+        ("fresh", json!(1), "# dotted\n", "# dotted\nfresh = 1\n"),
+        ("model", Value::Null, "model = \"gpt\" # why\n", ""),
+        (
+            "tui.theme",
+            Value::Null,
+            "tui.theme = 'light' # dotted\n",
+            "",
+        ),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        put(&codex, text);
+        edit(key, value.clone()).await.unwrap();
+        let now = std::fs::read_to_string(&codex).unwrap();
+        assert_eq!(now, text.replace(from, to), "{key} = {value}");
+    }
+    // What the file starts with stays at its start, whatever comes or goes.
+    for (key, value, before, after) in [
+        (
+            "model",
+            json!("x"),
+            "# Mine.\n\n[a]\nb = 1\n",
+            "# Mine.\n\nmodel = \"x\"\n[a]\nb = 1\n",
+        ),
+        (
+            "model",
+            json!("x"),
+            "# On a.\n[a]\nb = 1\n",
+            "model = \"x\"\n# On a.\n[a]\nb = 1\n",
+        ),
+        ("model", json!("x"), "# Mine.", "# Mine.\nmodel = \"x\"\n"),
+        ("a", Value::Null, "# Mine.\n[a]\nb = 1\n", "# Mine.\n"),
+    ] {
+        put(&codex, before);
+        edit(key, value).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&codex).unwrap(), after);
     }
     ended(node, &w).await;
 }
