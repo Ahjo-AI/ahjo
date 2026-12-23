@@ -530,8 +530,13 @@ impl Page for FilesPage {
     fn focus(&self, cx: &App) -> Option<FocusHandle> {
         Some(self.keyboard(cx))
     }
-    fn reopen(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.reopen_panel(name, window, cx);
+    fn reopen(
+        &mut self,
+        content: &ahjo_app_kit::panel::Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reopen_panel(content, window, cx);
     }
 
     fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -267,3 +267,38 @@ fn the_panel_searches_reads_follows_sends_and_gives_the_keyboard_back(cx: &mut T
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("sessions"));
     std::fs::remove_dir_all(settings).unwrap();
 }
+
+/// The first panel's tabs as the settings keep them now: each one's label
+/// and place.
+fn left_now(
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &mut VisualTestContext,
+) -> Vec<(String, Option<String>)> {
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| {
+            h.keep_panels(cx);
+            let kept = h.settings.panels.clone().expect("a panel is kept");
+            let tabs = kept.all[0].parts[0].tabs.iter();
+            tabs.map(|t| (t.label.clone(), t.place.clone())).collect()
+        })
+    })
+}
+
+#[gpui::test]
+fn after_a_restart_the_panel_is_at_the_page_it_had(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("brain-comes-back-settings");
+    let place = "notes/second.md";
+    let tab = json!({ "page": "brain", "name": "brain", "place": place });
+    let path = ahjo_testkit::app::left_open(&settings, vec![tab], 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let url = Some(running.url.clone());
+        ahjo_app_shell::start(&[toy, ahjo_brain_app::build], url, Some(path), window, cx)
+    });
+    until(cx, "the page read", |cx| {
+        let tab = left_now(&shell, cx).remove(0);
+        tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_deref() == Some(place)
+    });
+}

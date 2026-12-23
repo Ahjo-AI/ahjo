@@ -1147,7 +1147,12 @@ impl ahjo_app_kit::panel::PanelView for RelaysPanel {
         "Relays".into()
     }
     fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
-        Some(ahjo_app_kit::panel::Kept::new(PANEL))
+        let place = match self.trail.now() {
+            View::List => None,
+            View::Relay { node, slug } => Some(format!("relay/{node}/{slug}")),
+            View::Run { node, run } => Some(format!("run/{node}/{run}")),
+        };
+        Some(ahjo_app_kit::panel::Kept::new(PANEL).at(place))
     }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.head_view(cx)
@@ -1174,6 +1179,31 @@ impl RelaysPage {
         }
         let focus = self.show_relays_panel(window, cx).read(cx).entry_focus(cx);
         window.focus(&focus, cx);
+    }
+
+    /// The Relays tab shows again after a restart, at `place` as
+    /// [`ahjo_app_kit::panel::PanelView::kept`] told it.
+    pub(super) fn reopen_relays_panel(
+        &mut self,
+        place: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.show_relays_panel(window, cx);
+        let mut words = place.unwrap_or_default().splitn(3, '/');
+        let (Some(kind), Some(node), Some(name)) = (words.next(), words.next(), words.next())
+        else {
+            return;
+        };
+        let (node, name) = (node.to_owned(), name.to_owned());
+        let view = match kind {
+            "relay" => View::Relay { node, slug: name },
+            _ => View::Run { node, run: name },
+        };
+        panel.update(cx, |panel, cx| {
+            panel.trail.open(view);
+            cx.notify();
+        });
     }
 
     /// The Relays tab shows, at the view it showed last.

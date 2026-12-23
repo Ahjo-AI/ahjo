@@ -3,7 +3,7 @@
 //! its page opens the content again ([`crate::Page::reopen`]) in its place.
 
 use crate::hub::SideOn;
-use crate::panel::{Kept, Named, Panel, PanelView};
+use crate::panel::{Kept, Named, Panel, PanelView, PartId};
 use crate::panels::Panels;
 use crate::theme::theme;
 use crate::widgets::pane;
@@ -28,6 +28,9 @@ pub struct KeptPanels {
 #[serde(default)]
 pub struct KeptPanel {
     pub name: String,
+    /// The part last used, by its place: a window too low for all shows it.
+    #[serde(skip_serializing_if = "is_first")]
+    pub last: usize,
     pub parts: Vec<KeptPart>,
 }
 
@@ -48,6 +51,9 @@ pub struct KeptTab {
     pub page: String,
     /// The content's name there, by which the page opens it again.
     pub name: String,
+    /// Where in it the user was, as its page says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
     /// The node it is read from, when it is one node's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
@@ -59,6 +65,10 @@ pub struct KeptTab {
     /// Its own page shows the same, so it stands beside the others alone.
     #[serde(skip_serializing_if = "is_false")]
     pub off_its_page: bool,
+}
+
+fn is_first(at: &usize) -> bool {
+    *at == 0
 }
 
 fn is_false(is: &bool) -> bool {
@@ -80,24 +90,30 @@ impl KeptPanels {
     /// back; `None` while nothing is worth keeping.
     pub fn of(panels: &Panels, cx: &App) -> Option<Self> {
         let all: Vec<KeptPanel> = (panels.all().iter())
-            .map(|panel| KeptPanel {
-                name: panel.name().to_owned(),
-                parts: (panel.parts().parts().iter())
+            .map(|panel| {
+                let (ids, parts): (Vec<PartId>, Vec<KeptPart>) = (panel.parts().parts().iter())
                     .filter_map(|part| {
-                        let (mut tabs, mut shown) = (Vec::new(), 0);
-                        for (content, preview) in part.tabs() {
-                            let Some(tab) = KeptTab::of(content, preview, cx) else {
-                                continue;
-                            };
-                            if part.is_front(content.name()) {
-                                shown = tabs.len();
-                            }
-                            tabs.push(tab);
-                        }
+                        let (names, tabs): (Vec<&str>, Vec<KeptTab>) = (part.tabs())
+                            .filter_map(|(content, preview)| {
+                                Some((content.name(), KeptTab::of(content, preview, cx)?))
+                            })
+                            .unzip();
+                        // The one shown may not come back: the last of the
+                        // others is.
+                        let mut recent = part.recent().iter();
+                        let shown = recent.find_map(|n| names.iter().position(|name| name == n));
+                        let shown = shown.unwrap_or_default();
                         let share = part.share();
-                        (!tabs.is_empty()).then_some(KeptPart { share, shown, tabs })
+                        (!tabs.is_empty()).then_some((part.id(), KeptPart { share, shown, tabs }))
                     })
-                    .collect(),
+                    .unzip();
+                let mut used = panel.parts().used().iter();
+                KeptPanel {
+                    name: panel.name().to_owned(),
+                    last: (used.find_map(|u| ids.iter().position(|id| id == u)))
+                        .unwrap_or_default(),
+                    parts,
+                }
             })
             .collect();
         let current = panels.current().id();
@@ -106,10 +122,10 @@ impl KeptPanels {
             is_open: panels.parts().is_open(),
             all,
         };
-        let is_first = |panel: &KeptPanel| {
+        let is_untouched = |panel: &KeptPanel| {
             panel.parts.is_empty() && panel.name == Panels::<Panel>::default().current().name()
         };
-        let is_bare = kept.all.len() == 1 && kept.all.iter().all(is_first) && !kept.is_open;
+        let is_bare = kept.all.len() == 1 && kept.all.iter().all(is_untouched) && !kept.is_open;
         (!is_bare).then_some(kept)
     }
 
@@ -120,8 +136,15 @@ impl KeptPanels {
         // One content with a tab in two panels is one there too.
         let mut made: Vec<Panel> = Vec::new();
         let all = self.all.iter().map(|panel| {
+            // A panel has a content once.
+            let mut has: Vec<(&str, &str)> = Vec::new();
             let parts = panel.parts.iter().map(|part| {
-                let tabs = part.tabs.iter().map(|tab| {
+                let tabs = part.tabs.iter().filter(|tab| {
+                    let is_new = !has.contains(&(&tab.page, &tab.name));
+                    has.push((&tab.page, &tab.name));
+                    is_new
+                });
+                let tabs = tabs.map(|tab| {
                     let content = tab.waiting(pages, cx);
                     let same = made.iter().find(|c| c.name == content.name).cloned();
                     let content = same.unwrap_or_else(|| {
@@ -132,7 +155,7 @@ impl KeptPanels {
                 });
                 (part.share, part.shown, tabs.collect::<Vec<_>>())
             });
-            (panel.name.clone(), parts.collect::<Vec<_>>())
+            (panel.name.clone(), panel.last, parts.collect::<Vec<_>>())
         });
         panels.put_back(all.collect(), self.last, self.is_open);
         panels
@@ -141,15 +164,31 @@ impl KeptPanels {
 
 impl KeptTab {
     fn of(content: &Panel, preview: bool, cx: &App) -> Option<Self> {
-        let Kept { page, name, node } = content.kept(cx)?;
+        let Kept {
+            page,
+            name,
+            place,
+            node,
+        } = content.kept(cx)?;
         (!content.passing && content.on != SideOn::OwnPage).then(|| Self {
             page: page.unwrap_or_else(|| content.page.to_owned()),
             name,
+            place,
             node: node.map(|node| node.0),
             label: content.label(cx).to_string(),
             preview,
             off_its_page: content.on == SideOn::OtherPages,
         })
+    }
+
+    /// What its page opens it again by.
+    pub fn kept(&self) -> Kept {
+        Kept {
+            page: Some(self.page.clone()),
+            name: self.name.clone(),
+            place: self.place.clone(),
+            node: self.node.clone().map(NodeId),
+        }
     }
 
     fn waiting(&self, pages: &[&'static str], cx: &mut App) -> Panel {
@@ -177,7 +216,8 @@ impl KeptTab {
 pub enum Waits {
     /// It has not been shown.
     Unseen,
-    /// Its node, on this device, has not answered.
+    /// Its node, on this device, has not answered; unnamed, the one the app
+    /// is served by.
     Node(String),
     /// This app has no such page.
     NoPage,
@@ -202,17 +242,14 @@ impl PanelView for Waiting {
 
     /// Never opened, it is kept as it came.
     fn kept(&self, _: &App) -> Option<Kept> {
-        Some(Kept {
-            page: Some(self.tab.page.clone()),
-            name: self.tab.name.clone(),
-            node: self.tab.node.clone().map(NodeId),
-        })
+        Some(self.tab.kept())
     }
 }
 
 impl Render for Waiting {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let words = match &self.state {
+            Waits::Node(device) if device.is_empty() => "It opens when the node answers.".into(),
             Waits::Unseen => return div().into_any_element(),
             Waits::Node(device) => format!("It opens when {device} answers."),
             Waits::NoPage | Waits::Refused => "This app can no longer open it.".to_owned(),

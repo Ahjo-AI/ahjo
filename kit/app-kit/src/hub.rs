@@ -1036,7 +1036,10 @@ impl KeepsSettings for Hub {
     /// section changed hears it.
     fn settings_reloaded(&mut self, old: Settings, cx: &mut Context<Self>) {
         // The panels are as the user has them here, whatever the file says.
-        self.settings.panels.clone_from(&old.panels);
+        if self.settings.panels != old.panels {
+            self.settings.panels.clone_from(&old.panels);
+            self.save(cx);
+        }
         let changed: Vec<&'static str> = self
             .answers
             .iter()

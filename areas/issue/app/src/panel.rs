@@ -34,8 +34,9 @@ impl ahjo_app_kit::panel::PanelView for Panel {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
         "Issues".into()
     }
-    fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
-        Some(ahjo_app_kit::panel::Kept::new(PANEL))
+    fn kept(&self, cx: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
+        let project = self.work.read(cx).panel_project.clone();
+        Some(ahjo_app_kit::panel::Kept::new(PANEL).at(project))
     }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.work.update(cx, |work, cx| work.panel_head(cx))

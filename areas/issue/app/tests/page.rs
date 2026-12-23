@@ -654,3 +654,50 @@ fn an_act_targets_the_selected_issue(cx: &mut TestAppContext) {
             .is_some_and(|t| t.ends_with("fixture-0"))
     });
 }
+
+/// The first panel's tabs as the settings keep them now: each one's label
+/// and place.
+fn left_now(
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &mut VisualTestContext,
+) -> Vec<(String, Option<String>)> {
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| {
+            h.keep_panels(cx);
+            let kept = h.settings.panels.clone().expect("a panel is kept");
+            let tabs = kept.all[0].parts[0].tabs.iter();
+            tabs.map(|t| (t.label.clone(), t.place.clone())).collect()
+        })
+    })
+}
+
+#[gpui::test]
+fn after_a_restart_the_issues_are_at_their_project(cx: &mut TestAppContext) {
+    let Some(running) = start() else {
+        return;
+    };
+    let settings = ahjo_testkit::fresh_dir("issues-come-back-settings");
+    let item = serde_json::json!({
+        "page": "issue",
+        "name": format!("item/{}/fixture-1", running.id),
+        "node": *running.id,
+    });
+    let list = serde_json::json!({ "page": "issue", "name": "issues", "place": running.store });
+    let path = ahjo_testkit::app::left_open(&settings, vec![list, item], 1);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let pages = &[toy, terminals, ahjo_issue_app::build];
+        ahjo_app_shell::start(pages, Some(url), Some(path), window, cx)
+    });
+    until(cx, "the issue", |cx| {
+        cx.debug_bounds("issue-card-title-Read the fixture")
+            .is_some()
+    });
+    click(cx, "panel-tab-issue/issues");
+    until(cx, "the list, at its project", |cx| {
+        let tab = left_now(&shell, cx).remove(0);
+        tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_ref() == Some(&running.store)
+    });
+}

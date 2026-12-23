@@ -6444,3 +6444,73 @@ fn a_change_on_disk_leaves_a_letter_being_composed(cx: &mut TestAppContext) {
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The first panel's tabs as the settings keep them now: each one's label
+/// and place.
+fn left_now(
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &mut VisualTestContext,
+) -> Vec<(String, Option<String>)> {
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| {
+            h.keep_panels(cx);
+            let kept = h.settings.panels.clone().expect("a panel is kept");
+            let tabs = kept.all[0].parts[0].tabs.iter();
+            tabs.map(|t| (t.label.clone(), t.place.clone())).collect()
+        })
+    })
+}
+
+/// After a restart a picture comes back without the keyboard and a web page
+/// without the browser, which nobody asked for; the list at its folder.
+#[gpui::test]
+fn what_the_panel_had_comes_back_unasked(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-come-back");
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("inner.txt"), "in").unwrap();
+    std::fs::write(root.join("pixel.png"), include_bytes!("pixel.png")).unwrap();
+    std::fs::write(root.join("page.html"), "<p>Hello</p>").unwrap();
+    let running = start(root.clone());
+    let settings = ahjo_testkit::fresh_dir("files-come-back-settings");
+    let file = |name: &str| {
+        let name = format!("file/{}/{}", running.id, root.join(name).display());
+        serde_json::json!({ "page": "files", "name": name, "node": *running.id })
+    };
+    let folder = format!("{}/{}", running.id, sub.display());
+    let list = serde_json::json!({ "page": "files", "name": "files", "place": folder });
+    let tabs = vec![file("pixel.png"), file("page.html"), list];
+    let path = ahjo_testkit::app::left_open(&settings, tabs, 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), Some(path), w, cx)
+    });
+    until(cx, "the picture", |cx| {
+        cx.debug_bounds("zoom-fit").is_some()
+    });
+    let part = cx.update(|w, cx| shell.read(cx).hub().read(cx).focused_part(w, cx));
+    assert!(part.is_none(), "the keyboard stays on the page");
+    let html = leak(format!(
+        "panel-tab-files/file/{}/{}",
+        running.id,
+        root.join("page.html").display()
+    ));
+    click(cx, html);
+    until(cx, "the web page's tab", |cx| {
+        left_now(&shell, cx)[1].0 == "page.html"
+    });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cx.opened_url(), None);
+    click(cx, "panel-tab-files/files");
+    until(cx, "the list, its folder open", |cx| {
+        cx.debug_bounds("file-row-inner.txt").is_some()
+    });
+    assert_eq!(left_now(&shell, cx)[2], ("Files".into(), Some(folder)));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}

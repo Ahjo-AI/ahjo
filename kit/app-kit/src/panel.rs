@@ -90,6 +90,8 @@ pub struct Kept {
     pub(crate) page: Option<String>,
     /// The name it has in the panel when it is opened anew.
     pub name: String,
+    /// Where in it the user was, as its page says it: a list's project.
+    pub place: Option<String>,
     /// The node it is read from, when it is one node's: it waits for that
     /// one to answer.
     pub node: Option<ahjo_core::NodeId>,
@@ -101,8 +103,15 @@ impl Kept {
         Self {
             page: None,
             name: name.into(),
+            place: None,
             node: None,
         }
+    }
+
+    /// Left at `place`.
+    pub fn at(mut self, place: Option<String>) -> Self {
+        self.place = place;
+        self
     }
 
     /// Read from `node`.
@@ -623,9 +632,9 @@ impl<T: Named> Part<T> {
         tabs.filter_map(|t| Some((self.content(&t.key)?, t.preview)))
     }
 
-    /// Whether the tab of `name` is the one last shown.
-    pub fn is_front(&self, name: &str) -> bool {
-        self.tabs.recent().first().is_some_and(|k| k == name)
+    /// Its tabs by name as last shown, the one shown now first.
+    pub fn recent(&self) -> &[String] {
+        self.tabs.recent()
     }
 
     /// Everything open in it, on whichever page.
@@ -755,6 +764,18 @@ impl<T: Named> Parts<T> {
         part.tabs.show(front, false, None);
         self.parts.push(part);
         self.used.push(id);
+    }
+
+    /// The part at `at` is the one last used, if there is one there.
+    pub(crate) fn use_at(&mut self, at: usize) {
+        if let Some(id) = self.parts.get(at).map(|p| p.id) {
+            self.uses(id);
+        }
+    }
+
+    /// The parts in the order last used, the last first.
+    pub fn used(&self) -> &[PartId] {
+        &self.used
     }
 
     /// Makes the parts' shares one whole, whatever they were kept as.

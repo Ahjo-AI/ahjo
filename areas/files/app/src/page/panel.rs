@@ -2,7 +2,7 @@
 //! file opened from it, or from another page, in one of its own. A file's
 //! tab is a Files of one file, as the second group of tabs is; the page
 //! that lends the list makes these and finds the one a file has.
-use super::{FilesPage, paths};
+use super::{FilesPage, Pick, paths};
 use crate::open::{Question, Show};
 use crate::store::{drafts, tabs::Key};
 use ahjo_app_kit::Host;
@@ -21,6 +21,9 @@ pub(crate) struct ToOpen {
     pub column: Option<usize>,
     /// The keyboard goes to it.
     pub focus: bool,
+    /// It comes back after a restart: a picture does not take the keyboard,
+    /// nor a web page the browser.
+    pub unasked: bool,
     /// A new file, to be written.
     pub edit: bool,
 }
@@ -107,7 +110,9 @@ impl FilesPage {
             None => self.make_panel_tab(&to, window, cx),
         };
         view.update(cx, |p, cx| {
+            p.unasked = to.unasked;
             p.open_at(to.path, to.line, to.column, window, cx);
+            p.unasked = false;
             p.edit_due = to.edit;
             p.watch(window, cx);
         });
@@ -190,27 +195,50 @@ impl FilesPage {
     /// By what it opens again after a restart: its file where that is now.
     pub(crate) fn panel_kept(&self) -> Option<Kept> {
         if self.panel_tab.is_none() {
-            return Some(Kept::new(super::PANEL));
+            let picked = match &self.pick {
+                Some(Pick::Node(path)) if self.tree.open.contains(path) => path,
+                _ => "",
+            };
+            let folder = format!("{}/{picked}", self.tree.node);
+            return Some(Kept::new(super::PANEL).at(Some(folder)));
         }
         let file = self.opened.as_ref()?;
         let node = ahjo_core::NodeId(file.node.clone());
         Some(Kept::new(content(&file.node, &file.path)).on(node))
     }
 
-    /// The page's: opens the list, or the file, whose name in the panel was
-    /// `name`.
-    pub(super) fn reopen_panel(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let file = name.strip_prefix("file/").and_then(|f| f.split_once('/'));
+    /// The page's: opens the list, or the file, that was `content`.
+    pub(super) fn reopen_panel(
+        &mut self,
+        content: &Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = content
+            .name
+            .strip_prefix("file/")
+            .and_then(|f| f.split_once('/'));
         if let Some((node, path)) = file {
             let to = ToOpen {
                 node: node.to_owned(),
                 path: path.to_owned(),
+                unasked: true,
                 ..Default::default()
             };
             return self.open_panel_tab(to, window, cx);
         }
         if let Some(panel) = self.panel.clone() {
+            let place = content.place.as_deref().and_then(|p| p.split_once('/'));
+            let nodes = self.host.nodes(cx);
+            // A list left on a device away now starts on the first.
+            let place = place.filter(|(node, _)| nodes.iter().any(|n| n.id.as_str() == *node));
             panel.update(cx, |p, cx| {
+                if let Some((node, folder)) = place {
+                    p.on_node(node, cx);
+                    if !folder.is_empty() {
+                        p.show_folder(folder.to_owned(), cx);
+                    }
+                }
                 p.refresh_recent(cx);
                 p.watch(window, cx);
             });

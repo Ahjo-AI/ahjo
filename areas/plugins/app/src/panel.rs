@@ -41,6 +41,9 @@ const ICONS: usize = 8;
 enum Reach {
     Checking,
     Answers,
+    /// It answers, and its page goes to the browser, where the user has not
+    /// opened it since the app started.
+    Unopened,
     Silent,
 }
 
@@ -364,10 +367,10 @@ impl Panel {
                 let mut was_open = false;
                 if let Some((reach, _)) = panel.opened.get_mut(&plugin.name) {
                     was_open = *reach == Reach::Answers;
-                    *reach = if answers {
-                        Reach::Answers
-                    } else {
-                        Reach::Silent
+                    *reach = match answers {
+                        true if asked || web_view::SHOWS_INSIDE => Reach::Answers,
+                        true => Reach::Unopened,
+                        false => Reach::Silent,
                     };
                 }
                 // The browser has the page of one that answered before.
@@ -418,6 +421,19 @@ impl Panel {
                     kit::button(t, "plugin-retry", "Try again", kit::Kind::Plain)
                         .on_click(cx.listener(move |panel, _, _, cx| {
                             panel.show_tab(&plugin.name, Reach::Checking, cx);
+                            panel.reach(plugin.clone(), true, cx);
+                        }))
+                        .into_any_element(),
+                ),
+            )
+            .into_any_element(),
+            Reach::Unopened => pane::empty(
+                t,
+                format!("{} opens in the browser: {}", plugin.name, plugin.page),
+                Some(
+                    kit::button(t, "plugin-open", "Open", kit::Kind::Plain)
+                        .debug_selector(|| "plugin-open".into())
+                        .on_click(cx.listener(move |panel, _, _, cx| {
                             panel.reach(plugin.clone(), true, cx);
                         }))
                         .into_any_element(),

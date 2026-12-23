@@ -147,3 +147,32 @@ fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut Tes
     drop(running);
     let _ = std::fs::remove_dir_all(settings);
 }
+
+/// After a restart a plugin's tab says where its page is; the browser opens
+/// on a press, not by itself.
+#[cfg(not(windows))]
+#[gpui::test]
+fn after_a_restart_the_browser_waits_to_be_asked(cx: &mut TestAppContext) {
+    let alive = TcpListener::bind("127.0.0.1:0").unwrap();
+    let page = format!("http://127.0.0.1:{}/", alive.local_addr().unwrap().port());
+    let config = format!("[plugins.alpha]\npage = {page:?}\n");
+    let running = serve(move || async move {
+        let node = Node::start(&[ahjo_plugins::LISTING], &config).await;
+        Started::new(node.unwrap(), ())
+    });
+    let settings = fresh_dir("plugins-come-back-settings");
+    let tab = serde_json::json!({ "page": "plugins", "name": "plugin-alpha" });
+    let path = ahjo_testkit::app::left_open(&settings, vec![tab], 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let url = Some(running.url.clone());
+        ahjo_app_shell::start(&[toy, ahjo_plugins_app::build], url, Some(path), window, cx)
+    });
+    until(cx, "Open", |cx| cx.debug_bounds("plugin-open").is_some());
+    assert_eq!(cx.opened_url(), None);
+    click(cx, "plugin-open");
+    until(cx, "the browser", |cx| {
+        cx.opened_url() == Some(page.clone())
+    });
+}

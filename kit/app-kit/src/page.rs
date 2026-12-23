@@ -91,10 +91,16 @@ pub trait Page: Render + Sized + 'static {
     ) {
     }
 
-    /// Opens its content `name` ([`crate::panel::PanelView::kept`]) in the
-    /// panel again, after a restart: with [`Host::show_panel`] before this
+    /// Opens content of its own in the panel again, as
+    /// [`crate::panel::PanelView::kept`] told of it, after a restart: with [`Host::show_panel`] before this
     /// returns, and without the keyboard. The tab it has stays where it is.
-    fn reopen(&mut self, _name: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn reopen(
+        &mut self,
+        _content: &crate::panel::Kept,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
 
     /// One of its [`Page::SETTINGS`] was changed in its section: it reads
     /// its section again.
@@ -195,8 +201,8 @@ impl Mounted {
     pub fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App) {
         self.slot.answer(ask, from, window, cx)
     }
-    pub fn reopen(&self, name: &str, window: &mut Window, cx: &mut App) {
-        self.slot.reopen(name, window, cx)
+    pub fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App) {
+        self.slot.reopen(content, window, cx)
     }
     pub fn settings_changed(&self, window: &mut Window, cx: &mut App) {
         self.slot.settings_changed(window, cx)
@@ -221,7 +227,7 @@ trait Slot {
     fn tabs(&self, shown: bool, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn shown(&self, shown: bool, window: &mut Window, cx: &mut App);
     fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App);
-    fn reopen(&self, name: &str, window: &mut Window, cx: &mut App);
+    fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App);
     fn settings_changed(&self, window: &mut Window, cx: &mut App);
     fn chords(&self, cx: &App) -> Vec<Chord>;
     fn focus(&self, cx: &App) -> Option<FocusHandle>;
@@ -250,8 +256,8 @@ impl<P: Page> Slot for Entity<P> {
     fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App) {
         self.update(cx, |p, cx| p.answer(ask, from, window, cx))
     }
-    fn reopen(&self, name: &str, window: &mut Window, cx: &mut App) {
-        self.update(cx, |p, cx| p.reopen(name, window, cx))
+    fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App) {
+        self.update(cx, |p, cx| p.reopen(content, window, cx))
     }
     fn settings_changed(&self, window: &mut Window, cx: &mut App) {
         self.update(cx, |p, cx| p.settings_changed(window, cx))

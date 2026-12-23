@@ -4,6 +4,7 @@
 
 use crate::shell::Shell;
 use ahjo_app_kit::kept_panels::Waits;
+use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::panel::{Beside, Panel, PartId};
 use ahjo_app_kit::popup::OpensPopup;
@@ -336,19 +337,28 @@ impl Shell {
             }
             let tab = waiting.tab.clone();
             let hub = self.hub.read(cx);
-            let away = (tab.node.as_ref())
-                .filter(|node| !hub.live_nodes().iter().any(|n| n.id.as_str() == **node));
+            let live = hub.live_nodes();
+            let is_live = match &tab.node {
+                Some(node) => live.iter().any(|n| n.id.as_str() == node),
+                None => hub.fleet.here().state == LinkState::Open,
+            };
+            let away = (!is_live).then(|| {
+                let known = tab.node.as_ref().map(|node| hub.settings.nodes.get(node));
+                known.map_or(String::new(), |n| {
+                    n.map_or("its device".into(), |n| n.device.clone())
+                })
+            });
             let state = match (away, self.index_of(page)) {
-                (Some(node), _) => {
-                    let known = hub.settings.nodes.get(node).map(|n| n.device.clone());
-                    Waits::Node(known.unwrap_or_else(|| "its device".into()))
-                }
+                (Some(device), _) => Waits::Node(device),
                 (None, Some(i)) => {
                     let part = hub.panel().holding(&name);
                     let has_keys = part.is_some() && hub.focused_part(window, cx) == part;
                     self.hub.update(cx, |h, _| h.reopens(&name));
-                    self.pages[i].reopen(&tab.name, window, cx);
-                    if self.hub.update(cx, |h, _| h.reopened()) {
+                    self.pages[i].reopen(&tab.kept(), window, cx);
+                    let is_open = self.hub.update(cx, |h, _| h.reopened());
+                    let now = self.hub.read(cx).panel().get(&name);
+                    // Its page may have shown what stands in no tab.
+                    if is_open && now.is_none_or(|p| p.waiting.is_none()) {
                         let now = part.and_then(|part| {
                             let panel = self.hub.read(cx).panel();
                             panel.part(part)?.shown_on(self.shown_page()?).cloned()

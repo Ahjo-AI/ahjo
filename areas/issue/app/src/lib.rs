@@ -292,12 +292,20 @@ impl Page for Issue {
         .note(
             "The list under a time strip, the chart as the page, or the tree alone (V on the page)",
         )];
-    fn reopen(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match beside::named(name) {
+    fn reopen(
+        &mut self,
+        content: &ahjo_app_kit::panel::Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match beside::named(&content.name) {
             Some((id, node)) => {
                 self.open_beside(id, Some(node), beside::Opening::default(), window, cx);
             }
-            None => self.show_panel(cx),
+            None => {
+                self.panel_project.clone_from(&content.place);
+                self.show_panel(cx);
+            }
         }
     }
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {

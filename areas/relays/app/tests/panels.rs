@@ -575,3 +575,39 @@ fn a_narrow_head_puts_what_has_no_room_into_its_menu(cx: &mut TestAppContext) {
         in_head(cx, "relay-flow")
     });
 }
+
+/// The first panel's tabs as the settings keep them now: each one's label
+/// and place.
+fn left_now(
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &mut VisualTestContext,
+) -> Vec<(String, Option<String>)> {
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| {
+            h.keep_panels(cx);
+            let kept = h.settings.panels.clone().expect("a panel is kept");
+            let tabs = kept.all[0].parts[0].tabs.iter();
+            tabs.map(|t| (t.label.clone(), t.place.clone())).collect()
+        })
+    })
+}
+
+#[gpui::test]
+fn after_a_restart_the_relays_are_at_the_view_they_had(cx: &mut TestAppContext) {
+    let running = start(true);
+    let place = format!("run/{}/{}", running.id, running.run.clone().unwrap());
+    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
+    let dir = running.settings.parent().unwrap();
+    ahjo_testkit::app::left_open(dir, vec![tab], 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (url, settings) = (running.url.clone(), running.settings.clone());
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
+        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
+    });
+    until(cx, "the run in the panel", |cx| {
+        let tab = left_now(&shell, cx).remove(0);
+        tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_ref() == Some(&place)
+    });
+}

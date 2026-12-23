@@ -46,8 +46,18 @@ impl Page for BrainPage {
         ]
     }
 
-    fn reopen(&mut self, _: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.panel.update(cx, |panel, cx| panel.show(cx));
+    fn reopen(
+        &mut self,
+        content: &ahjo_app_kit::panel::Kept,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel.update(cx, |panel, cx| {
+            panel.show(cx);
+            if let Some(page) = &content.place {
+                panel.read_page(page, true, None, cx);
+            }
+        });
     }
 
     fn link(

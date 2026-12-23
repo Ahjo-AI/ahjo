@@ -261,3 +261,29 @@ pub fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<gpui::Bounds
     // names are freed when its process ends.
     cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
 }
+
+/// What a tab not yet opened again says, where [`left_open`] wrote it.
+pub const LEFT_TAB: &str = "left open";
+
+/// Writes `app.json` in `dir` as an app closed with one panel open leaves it:
+/// `tabs` in it, each its `page`, `name` and, where it has them, `place` and
+/// `node`; the one at `shown` in front.
+pub fn left_open(
+    dir: &std::path::Path,
+    mut tabs: Vec<serde_json::Value>,
+    shown: usize,
+) -> std::path::PathBuf {
+    for tab in &mut tabs {
+        tab["label"] = LEFT_TAB.into();
+    }
+    let parts = serde_json::json!([{ "share": 1.0, "shown": shown, "tabs": tabs }]);
+    let panels = serde_json::json!({
+        "last": 0,
+        "is_open": true,
+        "all": [{ "name": "Panel", "parts": parts }],
+    });
+    let path = dir.join("app.json");
+    let file = serde_json::json!({ "panel_width": 500.0, "panels": panels });
+    std::fs::write(&path, file.to_string()).expect("the settings");
+    path
+}

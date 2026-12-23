@@ -66,8 +66,13 @@ impl Page for PluginsPage {
         chords
     }
 
-    fn reopen(&mut self, name: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(name) = name.strip_prefix(panel::CONTENT) {
+    fn reopen(
+        &mut self,
+        content: &ahjo_app_kit::panel::Kept,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(name) = content.name.strip_prefix(panel::CONTENT) {
             self.panel.update(cx, |panel, cx| panel.reopen(name, cx));
         }
     }

@@ -114,14 +114,15 @@ impl Page for Alpha {
         self.changed += 1;
     }
 
-    fn reopen(&mut self, name: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn reopen(&mut self, content: &Kept, _: &mut Window, cx: &mut Context<Self>) {
+        let name = content.name.as_str();
         self.reopened.push(name.to_owned());
         if name == "refused" {
             return;
         }
         let note = cx.new(|cx| {
             let mut note = Note::new(name.to_owned().leak(), cx);
-            note.kept = Some(Kept::new(name).on(NodeId("toy-node".into())));
+            note.kept = Some(content.clone());
             note
         });
         let content = ahjo_app_kit::panel::Panel::new(name, note);
@@ -2152,11 +2153,12 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
     };
     let mut two = tab("toy-a", "two", Some("toy-node"));
     two["preview"] = true.into();
+    two["place"] = "half way down".into();
     let kept = serde_json::json!({
         "last": 0,
         "is_open": true,
         "all": [
-            { "name": "Design", "parts": [
+            { "name": "Design", "last": 1, "parts": [
                 { "share": 0.5, "shown": 0, "tabs": [tab("toy-a", "one", Some("toy-node")), two] },
                 { "share": 0.5, "shown": 0, "tabs": [tab("toy-a", "three", Some("away-node"))] },
             ] },
@@ -2169,7 +2171,12 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
         ],
     });
     let away = serde_json::json!({ "away-node": { "device": "Laptop", "environment": "" } });
-    let file = serde_json::json!({ "panel_width": 500.0, "nodes": away, "panels": kept });
+    // A file changed by hand names one twice: the panel has it once.
+    let mut written = kept.clone();
+    let again = tab("toy-a", "one", Some("toy-node"));
+    let below = written["all"][0]["parts"][1]["tabs"].as_array_mut();
+    below.expect("the tabs").push(again);
+    let file = serde_json::json!({ "panel_width": 500.0, "nodes": away, "panels": written });
     std::fs::write(&path, file.to_string()).expect("the settings");
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);

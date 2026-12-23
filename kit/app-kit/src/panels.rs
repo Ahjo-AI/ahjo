@@ -13,9 +13,10 @@ pub type PanelId = usize;
 /// The first panel's name, until the user gives it another.
 const FIRST: &str = "Panel";
 
-/// A panel to put back: its name, and each part's share, the place of the
+/// A panel to put back: its name, the place of the part last used, and each
+/// part's share, the place of the
 /// tab it shows, and its tabs with whether each is kept.
-pub(crate) type KeptAs<T> = (String, Vec<(f32, usize, Vec<(T, bool)>)>);
+pub(crate) type KeptAs<T> = (String, usize, Vec<(f32, usize, Vec<(T, bool)>)>);
 
 pub struct NamedPanel<T = Panel> {
     id: PanelId,
@@ -86,7 +87,7 @@ impl<T: Named + Clone> Panels<T> {
     /// name and its parts (share, the place of the tab shown, the tabs with
     /// whether each is kept). None at all is the first one, empty.
     pub(crate) fn put_back(&mut self, all: Vec<KeptAs<T>>, last: usize, is_open: bool) {
-        for (at, (name, parts)) in all.into_iter().enumerate() {
+        for (at, (name, last, parts)) in all.into_iter().enumerate() {
             if at > 0 {
                 self.add();
             }
@@ -95,6 +96,7 @@ impl<T: Named + Clone> Panels<T> {
             for (share, shown, tabs) in parts {
                 self.parts_mut().put_back(share, shown, tabs);
             }
+            self.parts_mut().use_at(last);
             self.parts_mut().even_out();
         }
         let last = self.all.get(last).or(self.all.first()).map(|p| p.id);
