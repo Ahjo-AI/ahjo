@@ -3,6 +3,7 @@
 //! opened.
 
 use crate::shell::Shell;
+use ahjo_app_kit::kept_panels::Waits;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::panel::{Beside, Panel, PartId};
 use ahjo_app_kit::popup::OpensPopup;
@@ -318,6 +319,56 @@ impl Shell {
                 .checked(shows)
             })
             .collect()
+    }
+
+    /// Has the page of each tab that shows open its content again, where it
+    /// was brought back after a restart and its node answers.
+    pub(crate) fn reopen_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let page = self.shown_page().unwrap_or_default();
+        let shown: Vec<_> = (hub.panel_on(page))
+            .filter_map(|p| Some((p.name.clone(), p.page, p.waiting.clone()?)))
+            .collect();
+        for (name, page, view) in shown {
+            let waiting = view.read(cx);
+            if matches!(waiting.state, Waits::NoPage | Waits::Refused) {
+                continue;
+            }
+            let tab = waiting.tab.clone();
+            let hub = self.hub.read(cx);
+            let away = (tab.node.as_ref())
+                .filter(|node| !hub.live_nodes().iter().any(|n| n.id.as_str() == **node));
+            let state = match (away, self.index_of(page)) {
+                (Some(node), _) => {
+                    let known = hub.settings.nodes.get(node).map(|n| n.device.clone());
+                    Waits::Node(known.unwrap_or_else(|| "its device".into()))
+                }
+                (None, Some(i)) => {
+                    let part = hub.panel().holding(&name);
+                    let has_keys = part.is_some() && hub.focused_part(window, cx) == part;
+                    self.hub.update(cx, |h, _| h.reopens(&name));
+                    self.pages[i].reopen(&tab.name, window, cx);
+                    if self.hub.update(cx, |h, _| h.reopened()) {
+                        let now = part.and_then(|part| {
+                            let panel = self.hub.read(cx).panel();
+                            panel.part(part)?.shown_on(self.shown_page()?).cloned()
+                        });
+                        if let Some(content) = now.filter(|_| has_keys) {
+                            self.focus_panel(&content, window, cx);
+                        }
+                        continue;
+                    }
+                    Waits::Refused
+                }
+                (None, None) => Waits::NoPage,
+            };
+            view.update(cx, |waiting, cx| {
+                if waiting.state != state {
+                    waiting.state = state;
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// What can be opened in the panel, with its keys: from the plus of

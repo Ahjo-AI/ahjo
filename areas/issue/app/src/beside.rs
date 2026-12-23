@@ -24,6 +24,17 @@ mod tests;
 /// An item by its reference, or the id it was named by, and its node.
 type At = (String, NodeId);
 
+/// The name in the panel of item `id` of `node`.
+fn content(id: &str, node: &NodeId) -> String {
+    format!("item/{node}/{id}")
+}
+
+/// The item whose name in the panel is `name`.
+pub(crate) fn named(name: &str) -> Option<At> {
+    let (node, id) = name.strip_prefix("item/")?.split_once('/')?;
+    Some((id.to_owned(), NodeId(node.to_owned())))
+}
+
 /// How an item opens in the panel; merely clicked, unless said otherwise.
 #[derive(Default)]
 pub(crate) struct Opening {
@@ -191,6 +202,11 @@ impl ahjo_app_kit::panel::PanelView for Card {
             None => self.at.0.clone().into(),
         }
     }
+    fn kept(&self, cx: &App) -> Option<ahjo_app_kit::panel::Kept> {
+        let reference = self.row(cx).map_or(&self.at.0, |row| &row.reference);
+        let name = content(reference, &self.at.1);
+        Some(ahjo_app_kit::panel::Kept::new(name).on(self.at.1.clone()))
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
         let words = self.words();
@@ -328,7 +344,7 @@ impl Issue {
             work.is_in_tab = true;
             work
         });
-        let name = format!("item/{}/{}", at.1, reference.as_ref().unwrap_or(&at.0));
+        let name = content(reference.as_ref().unwrap_or(&at.0), &at.1);
         let card = cx.new(|cx| {
             cx.observe(&work, |_, _, cx| cx.notify()).detach();
             cx.subscribe_in(

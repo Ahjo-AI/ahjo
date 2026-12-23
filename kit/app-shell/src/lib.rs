@@ -66,7 +66,7 @@ pub fn start(
     // being asked whether it may close. The handler holds no hub: it outlives
     // the window, and a hub it held would stay on its node.
     cx.on_app_quit(|s: &mut Shell, cx| {
-        if let Err(why) = s.hub().clone().update(cx, |h, _| h.save_now()) {
+        if let Err(why) = s.hub().clone().update(cx, |h, cx| h.save_now(cx)) {
             log::warn!("{}", why.message);
         }
         async {}

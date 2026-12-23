@@ -126,6 +126,9 @@ pub struct Hub {
     /// The sections of the side panel, by the page that lent each,
     /// with the pages each shows on.
     side: HashMap<&'static str, (AnyView, SideOn)>,
+    /// The tab whose page is opening it again: what that shows next stands
+    /// in its place.
+    reopening: Option<String>,
     /// The user's panels, one of which shows at the window's edge.
     pub panels: crate::panels::Panels,
     /// The panel's area: the keyboard is in the panel while it is within.
@@ -210,6 +213,7 @@ impl Hub {
             clicks: HashMap::new(),
             models: HashMap::new(),
             side: HashMap::new(),
+            reopening: None,
             panels: Default::default(),
             panel_focus: cx.focus_handle(),
             passing_focus: cx.focus_handle(),
@@ -527,7 +531,9 @@ impl Hub {
     }
 
     /// Writes what is still to be written of them now, as the app closes.
-    pub fn save_now(&mut self) -> Result<(), Error> {
+    pub fn save_now(&mut self, cx: &mut Context<Self>) -> Result<(), Error> {
+        // A file open there may have moved since the panels last changed.
+        self.keep_panels(cx);
         settings_file::save_now(self)
     }
 
@@ -620,7 +626,13 @@ impl Hub {
 
     /// Shows `panel` in a tab, and the panel with it.
     pub fn show_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
-        // Shown again with another view, it has that one in every panel.
+        // One brought back stands where its tab waited.
+        if let Some(waiting) = self.reopening.take() {
+            self.change_panel(cx, |h| h.panels.become_of(&waiting, panel));
+            return;
+        }
+        // Shown again with another view, it has that one in every panel,
+        // also where its tab still waits after a restart.
         (self.panels).change(&panel.name, |c| *c = panel.clone());
         // What a page shows of its own opens nothing beside other pages.
         let alone = panel.on == SideOn::OwnPage;
@@ -628,6 +640,26 @@ impl Hub {
             let page = h.shown.unwrap_or_default();
             h.panels.parts_mut().show(panel, alone, page)
         });
+    }
+
+    /// What is shown until [`Self::reopened`] stands in the place of the
+    /// tab of `name`, which waits for it.
+    pub fn reopens(&mut self, name: &str) {
+        self.reopening = Some(name.to_owned());
+    }
+
+    /// Whether what [`Self::reopens`] waited for was shown.
+    pub fn reopened(&mut self) -> bool {
+        self.reopening.take().is_none()
+    }
+
+    /// Keeps the panels as they are now for the next run.
+    pub fn keep_panels(&mut self, cx: &mut Context<Self>) {
+        let now = crate::kept_panels::KeptPanels::of(&self.panels, cx);
+        if self.settings.panels != now {
+            self.settings.panels = now;
+            self.save(cx);
+        }
     }
 
     /// Whether the panel stands beside the page shown.
@@ -679,6 +711,11 @@ impl Hub {
     /// Brings content `name` forward where it is opened anew, if it is open:
     /// in another part than the one it is opened from.
     pub fn bring_panel(&mut self, name: &str, cx: &mut Context<Self>) {
+        // One brought back is open already, under another name.
+        if let Some(waiting) = self.reopening.take() {
+            self.panel_gives_way(&waiting, name, cx);
+            return;
+        }
         self.change_panel(cx, |h| h.panels.bring(name, h.shown.unwrap_or_default()));
     }
 
@@ -998,6 +1035,8 @@ impl KeepsSettings for Hub {
     /// dialled if it changed, the theme drawn, and every page whose
     /// section changed hears it.
     fn settings_reloaded(&mut self, old: Settings, cx: &mut Context<Self>) {
+        // The panels are as the user has them here, whatever the file says.
+        self.settings.panels.clone_from(&old.panels);
         let changed: Vec<&'static str> = self
             .answers
             .iter()

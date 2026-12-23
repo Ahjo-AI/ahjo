@@ -12,6 +12,7 @@ use ahjo_app_kit::host::Request;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::link::socket::Tap;
 use ahjo_app_kit::menu::MenuRow;
+use ahjo_app_kit::panel::Kept;
 use ahjo_app_kit::popup::{OpensPopupOnClick, Outside, Popup, Spot};
 use ahjo_app_kit::theme::size;
 use ahjo_app_kit::{Answers, Ask, Build, Host, Mounted, Page, Setting, mount};
@@ -59,6 +60,8 @@ struct Alpha {
     changed: usize,
     /// The page's keyboard: a click on it takes the keys.
     focus: gpui::FocusHandle,
+    /// The contents it was asked to open again after a restart.
+    reopened: Vec<String>,
 }
 
 impl Alpha {
@@ -85,6 +88,7 @@ impl Alpha {
                 settings: None,
                 changed: 0,
                 focus: cx.focus_handle(),
+                reopened: vec![],
             }
         })
     }
@@ -108,6 +112,20 @@ impl Page for Alpha {
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.settings = Some(self.host.setting(cx).expect("its section reads"));
         self.changed += 1;
+    }
+
+    fn reopen(&mut self, name: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.reopened.push(name.to_owned());
+        if name == "refused" {
+            return;
+        }
+        let note = cx.new(|cx| {
+            let mut note = Note::new(name.to_owned().leak(), cx);
+            note.kept = Some(Kept::new(name).on(NodeId("toy-node".into())));
+            note
+        });
+        let content = ahjo_app_kit::panel::Panel::new(name, note);
+        self.host.show_panel(content, cx);
     }
 
     fn frame(&mut self, node: &NodeId, _: u8, body: &[u8], _: &mut Window, cx: &mut Context<Self>) {
@@ -169,6 +187,8 @@ struct Note {
     no_keys: bool,
     unsaved: bool,
     is_closed: bool,
+    /// It comes back after a restart by this.
+    kept: Option<Kept>,
     asked: usize,
     /// Clicks on the page beside it that it heard.
     outside: usize,
@@ -182,6 +202,7 @@ impl Note {
             no_keys: false,
             unsaved: false,
             is_closed: false,
+            kept: None,
             asked: 0,
             outside: 0,
         }
@@ -202,6 +223,9 @@ impl Render for Note {
 impl ahjo_app_kit::panel::PanelView for Note {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
         self.name.into()
+    }
+    fn kept(&self, _: &gpui::App) -> Option<Kept> {
+        self.kept.clone()
     }
     fn head(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::AnyElement {
         let name = self.name;
@@ -2111,4 +2135,96 @@ fn a_hidden_pages_popups_close_and_open_with_it(cx: &mut TestAppContext) {
         "a menu is a moment's"
     );
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// The user's panels come back after a restart: each tab says its name, and
+/// is read once it is first shown, when its node answers.
+#[gpui::test]
+fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let path = settings_path("panels-kept");
+    let tab = |page: &str, name: &str, node: Option<&str>| {
+        let mut tab = serde_json::json!({ "page": page, "name": name, "label": name });
+        if let Some(node) = node {
+            tab["node"] = node.into();
+        }
+        tab
+    };
+    let mut two = tab("toy-a", "two", Some("toy-node"));
+    two["preview"] = true.into();
+    let kept = serde_json::json!({
+        "last": 0,
+        "is_open": true,
+        "all": [
+            { "name": "Design", "parts": [
+                { "share": 0.5, "shown": 0, "tabs": [tab("toy-a", "one", Some("toy-node")), two] },
+                { "share": 0.5, "shown": 0, "tabs": [tab("toy-a", "three", Some("away-node"))] },
+            ] },
+            { "name": "Review", "parts": [
+                { "share": 1.0, "shown": 1, "tabs": [
+                    tab("no-such-page", "four", None),
+                    tab("toy-a", "refused", None),
+                ] },
+            ] },
+        ],
+    });
+    let away = serde_json::json!({ "away-node": { "device": "Laptop", "environment": "" } });
+    let file = serde_json::json!({ "panel_width": 500.0, "nodes": away, "panels": kept });
+    std::fs::write(&path, file.to_string()).expect("the settings");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let from = path.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(from), window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+    let reopened = |cx: &mut VisualTestContext| alpha().read_with(cx, |a, _| a.reopened.clone());
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).is_some();
+
+    until(cx, "the tab shown, once its node answered", |cx| {
+        drawn(cx, "one")
+    });
+    assert_eq!(reopened(cx), ["one"], "the rest wait");
+    let waits = "empty-It opens when Laptop answers.";
+    assert!(drawn(cx, "panel-tab-toy-a/two") && drawn(cx, waits));
+    let mut now = shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| {
+            h.keep_panels(cx);
+            serde_json::to_value(h.settings.panels.clone()).expect("they write")
+        })
+    });
+    assert_eq!(now, kept, "kept as they came, shown or not");
+
+    click(cx, "panel-tab-toy-a/two");
+    cx.run_until_parked();
+    assert!(drawn(cx, "two"));
+    assert_eq!(reopened(cx), ["one", "two"]);
+    let is_preview = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).panel().is_preview("toy-a/two"))
+    };
+    assert!(is_preview(cx), "still merely clicked");
+
+    // What its page does not open says so, asked once, and can be closed;
+    // so does what no page here knows.
+    click(cx, "panel-name-1");
+    cx.run_until_parked();
+    let gone = "empty-This app can no longer open it.";
+    assert!(drawn(cx, gone));
+    click(cx, "panel-tab-no-such-page/four");
+    cx.run_until_parked();
+    assert!(drawn(cx, gone));
+    assert_eq!(reopened(cx), ["one", "two", "refused"]);
+    cx.simulate_keystrokes("ctrl-w ctrl-w");
+    cx.run_until_parked();
+    assert!(drawn(cx, "panel-offers"));
+
+    // Closing the app writes them as they are now.
+    shell.update(cx, |s, cx| assert!(s.saved(cx)));
+    let text = std::fs::read_to_string(&path).expect("the settings");
+    now = serde_json::from_str::<serde_json::Value>(&text).expect("they read")["panels"].take();
+    assert_eq!(
+        (&now["last"], &now["all"][0]["parts"][0]["shown"]),
+        (&1.into(), &1.into())
+    );
+    assert_eq!(now["all"][1]["parts"], serde_json::json!([]));
 }

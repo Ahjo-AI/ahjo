@@ -57,6 +57,9 @@ impl ahjo_app_kit::panel::PanelView for Panel {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
         "Brain".into()
     }
+    fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
+        Some(ahjo_app_kit::panel::Kept::new(crate::page::PANEL))
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         if self.reading() {

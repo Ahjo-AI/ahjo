@@ -18,7 +18,7 @@ use gpui::{
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// The Brain in the window's panel.
-const PANEL: &str = "brain";
+pub(crate) const PANEL: &str = "brain";
 
 /// Never shown: it shows the Brain in the window's panel.
 pub struct BrainPage {
@@ -44,6 +44,10 @@ impl Page for BrainPage {
             .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
         ]
+    }
+
+    fn reopen(&mut self, _: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.panel.update(cx, |panel, cx| panel.show(cx));
     }
 
     fn link(
@@ -141,17 +145,22 @@ impl Panel {
             self.host.put_panel_away(cx);
             return;
         }
+        self.show(cx);
+        if self.state.page.is_some() {
+            window.focus(&self.reader_focus, cx);
+        } else {
+            field::focus(&self.field, window, cx);
+        }
+    }
+
+    /// The Brain's tab shows as it was left.
+    fn show(&mut self, cx: &mut Context<Self>) {
         let Some(me) = self.me.upgrade() else {
             return;
         };
         self.read_arrivals(cx);
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, me), cx);
-        if self.state.page.is_some() {
-            window.focus(&self.reader_focus, cx);
-        } else {
-            field::focus(&self.field, window, cx);
-        }
     }
 
     /// Reads what arrived lately, which the list shows before anything is

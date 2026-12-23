@@ -1146,6 +1146,9 @@ impl ahjo_app_kit::panel::PanelView for RelaysPanel {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
         "Relays".into()
     }
+    fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
+        Some(ahjo_app_kit::panel::Kept::new(PANEL))
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.head_view(cx)
     }
@@ -1169,6 +1172,16 @@ impl RelaysPage {
             self.host.put_panel_away(cx);
             return;
         }
+        let focus = self.show_relays_panel(window, cx).read(cx).entry_focus(cx);
+        window.focus(&focus, cx);
+    }
+
+    /// The Relays tab shows, at the view it showed last.
+    pub(super) fn show_relays_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RelaysPanel> {
         let page = cx.entity();
         let host = self.host.clone();
         let panel = self
@@ -1178,8 +1191,7 @@ impl RelaysPage {
         panel.update(cx, |panel, _| panel.frozen.forget_failed(None));
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, panel.clone()), cx);
-        let focus = panel.read(cx).entry_focus(cx);
-        window.focus(&focus, cx);
+        panel
     }
 }
 

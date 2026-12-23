@@ -51,6 +51,12 @@ pub trait PanelView: Render {
     /// Back, when [`PanelView::can_go_back`].
     fn go_back(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
+    /// By what its page opens it again after a restart; `None` for what does
+    /// not come back, such as a search's output.
+    fn kept(&self, _: &App) -> Option<Kept> {
+        None
+    }
+
     /// Its tab is to be closed: false keeps it, as unsaved edits do while
     /// the content asks about them. Hiding the panel closes nothing, but
     /// for content [`Panel::passing`].
@@ -73,6 +79,36 @@ pub trait PanelView: Render {
     /// with the keyboard in the panel (what opened over it closed).
     fn focus(&self, _: &App) -> Option<FocusHandle> {
         None
+    }
+}
+
+/// What brings a content back after a restart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    /// The page that opens it, when that is not the one that made it: a tab
+    /// waiting to be opened again is no page's own.
+    pub(crate) page: Option<String>,
+    /// The name it has in the panel when it is opened anew.
+    pub name: String,
+    /// The node it is read from, when it is one node's: it waits for that
+    /// one to answer.
+    pub node: Option<ahjo_core::NodeId>,
+}
+
+impl Kept {
+    /// By its `name` in the panel, on whichever node.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            page: None,
+            name: name.into(),
+            node: None,
+        }
+    }
+
+    /// Read from `node`.
+    pub fn on(mut self, node: ahjo_core::NodeId) -> Self {
+        self.node = Some(node).filter(|node| !node.0.is_empty());
+        self
     }
 }
 
@@ -99,7 +135,10 @@ pub struct Panel {
     /// Merely clicked: the next one clicked takes its tab, until it is kept
     /// ([`crate::Host::keep_panel`]).
     pub preview: bool,
+    /// It was brought back and not opened yet.
+    pub waiting: Option<Entity<crate::kept_panels::Waiting>>,
     pub(crate) label: Rc<dyn Fn(&App) -> SharedString>,
+    pub(crate) kept: Rc<dyn Fn(&App) -> Option<Kept>>,
     pub(crate) head: Head,
     pub(crate) can_go_back: Rc<dyn Fn(&App) -> bool>,
     pub(crate) go_back: Run,
@@ -113,7 +152,7 @@ impl Panel {
     /// `view` as content named `name` (unique within its page). Its page
     /// is set by [`crate::Host::show_panel`].
     pub fn new<T: PanelView>(name: &str, view: Entity<T>) -> Self {
-        let (label, head, back, go, close, closed, outside, focus) = (
+        let (label, kept, head, back, go, close, closed, outside, focus) = (
             view.downgrade(),
             view.downgrade(),
             view.downgrade(),
@@ -131,6 +170,8 @@ impl Panel {
             wide: false,
             passing: false,
             preview: false,
+            waiting: None,
+            kept: Rc::new(move |cx| kept.upgrade().and_then(|v| v.read(cx).kept(cx))),
             label: Rc::new(move |cx| {
                 label
                     .upgrade()
@@ -184,6 +225,10 @@ impl Panel {
 
     pub fn label(&self, cx: &App) -> SharedString {
         (self.label)(cx)
+    }
+
+    pub(crate) fn kept(&self, cx: &App) -> Option<Kept> {
+        (self.kept)(cx)
     }
 
     /// Shown on every page but its own page.
@@ -571,6 +616,17 @@ impl<T: Named> Part<T> {
         self.share
     }
 
+    /// Its tabs in their order, each with whether it was merely clicked.
+    pub fn tabs(&self) -> impl Iterator<Item = (&T, bool)> {
+        let tabs = self.tabs.open.iter();
+        tabs.filter_map(|t| Some((self.content(&t.key)?, t.preview)))
+    }
+
+    /// Whether the tab of `name` is the one last shown.
+    pub fn is_front(&self, name: &str) -> bool {
+        self.tabs.recent().first().is_some_and(|k| k == name)
+    }
+
     /// Everything open in it, on whichever page.
     pub fn contents(&self) -> &[T] {
         &self.contents
@@ -672,6 +728,41 @@ impl<T: Named> Parts<T> {
         Self {
             next: self.next.clone(),
             ..Self::default()
+        }
+    }
+
+    /// Whether its tabs show on every page: not hidden, nor open for one
+    /// page's own alone.
+    pub fn is_open(&self) -> bool {
+        self.open && self.alone.is_empty()
+    }
+
+    /// Adds a part under the others as it was kept: its share, its `tabs`
+    /// with whether each is kept, and the place of the one shown.
+    pub(crate) fn put_back(&mut self, share: f32, shown: usize, tabs: Vec<(T, bool)>) {
+        let front = tabs.get(shown).or(tabs.first());
+        let Some(front) = front.map(|(content, _)| content.name().to_owned()) else {
+            return;
+        };
+        let mut tabs = tabs.into_iter();
+        let id = self.new_id();
+        let (content, keep) = tabs.next().expect("it has one");
+        let mut part = Part::with(content, keep, id, share.max(0.));
+        for (content, keep) in tabs {
+            part.put(content, keep);
+        }
+        part.tabs.show(front, false, None);
+        self.parts.push(part);
+        self.used.push(id);
+    }
+
+    /// Makes the parts' shares one whole, whatever they were kept as.
+    pub(crate) fn even_out(&mut self) {
+        let whole: f32 = self.parts.iter().map(|p| p.share).sum();
+        let each = 1. / self.parts.len().max(1) as f32;
+        for part in &mut self.parts {
+            let share = part.share / whole;
+            part.share = if share.is_finite() { share } else { each };
         }
     }
 
@@ -1047,6 +1138,12 @@ impl<T: Named> Parts<T> {
             return;
         };
         let (new, was_kept) = (to.name().to_owned(), !self.is_preview(name));
+        if new == name {
+            let part = &mut self.parts[at];
+            part.contents.retain(|c| c.name() != name);
+            part.contents.push(to);
+            return;
+        }
         let is_front = self.parts[at]
             .tabs
             .recent()

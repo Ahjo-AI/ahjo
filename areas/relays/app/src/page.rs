@@ -2674,6 +2674,9 @@ impl Page for RelaysPage {
         ahjo_app_kit::ask::Answers::Reveal("relay"),
         ahjo_app_kit::ask::Answers::Reveal("run"),
     ];
+    fn reopen(&mut self, _: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_relays_panel(window, cx);
+    }
     fn answer(
         &mut self,
         ask: ahjo_app_kit::Ask,

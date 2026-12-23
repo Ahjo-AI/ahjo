@@ -208,6 +208,8 @@ impl Shell {
             cx.subscribe_in(&frame, window, Self::frame_event),
             cx.observe_in(&hub, window, |s, _, window, cx| {
                 s.apply_size(window, cx);
+                s.reopen_shown(window, cx);
+                s.hub.update(cx, |h, cx| h.keep_panels(cx));
                 cx.notify();
             }),
             cx.observe(&frame, |_, _, cx| cx.notify()),
@@ -227,6 +229,12 @@ impl Shell {
         if let Some(first) = pages.iter().position(|p| p.meta.tab) {
             cx.defer_in(window, move |s, window, cx| s.show(first, window, cx));
         }
+        let ids: Vec<&'static str> = pages.iter().map(|p| p.meta.id).collect();
+        hub.update(cx, |h, cx| {
+            if let Some(kept) = h.settings.panels.clone() {
+                h.panels = kept.put_back(&ids, cx);
+            }
+        });
         let size = hub.read(cx).settings.size;
         window.set_ui_scale(ahjo_app_kit::zoom::app::scale(size), cx);
         let name_edit = cx.new(|cx| InlineEdit::new("Name", window, cx));
@@ -708,7 +716,7 @@ impl Shell {
     /// Whether Swarm may restart by itself as to its settings: only with
     /// them written.
     pub fn saved_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
-        let Err(why) = self.hub.update(cx, |h, _| h.save_now()) else {
+        let Err(why) = self.hub.update(cx, |h, cx| h.save_now(cx)) else {
             return true;
         };
         let said = format!("{}. Swarm did not restart.", why.message);
@@ -720,7 +728,7 @@ impl Shell {
     /// Whether the window may close as to its settings: written now, or not
     /// writable and the user, told so, closes it once more.
     pub fn saved(&mut self, cx: &mut Context<Self>) -> bool {
-        let Err(why) = self.hub.update(cx, |h, _| h.save_now()) else {
+        let Err(why) = self.hub.update(cx, |h, cx| h.save_now(cx)) else {
             return true;
         };
         // What changed since is another loss, told anew.

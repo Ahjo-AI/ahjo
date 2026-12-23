@@ -96,7 +96,7 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
         frame.update(cx, |f, cx| f.withdraw(at, cx));
         cx.run_until_parked();
         assert_eq!(status(&shell, cx), None);
-        hub.update(cx, |hub, _| hub.save_now()).unwrap();
+        hub.update(cx, |hub, cx| hub.save_now(cx)).unwrap();
         is_quiet(&node, file, cx);
         assert!(is_on());
     }
@@ -169,7 +169,7 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
         until(cx, "why it does not work", |cx| {
             bounds(cx, "connection-0-failing").is_some()
         });
-        hub.update(cx, |hub, _| hub.save_now()).unwrap();
+        hub.update(cx, |hub, cx| hub.save_now(cx)).unwrap();
     }
 
     // Another start says nothing: the user knows of it.

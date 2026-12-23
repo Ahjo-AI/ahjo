@@ -530,6 +530,10 @@ impl Page for FilesPage {
     fn focus(&self, cx: &App) -> Option<FocusHandle> {
         Some(self.keyboard(cx))
     }
+    fn reopen(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reopen_panel(name, window, cx);
+    }
+
     fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
         if kept.side != self.side_chosen {

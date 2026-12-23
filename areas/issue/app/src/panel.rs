@@ -34,6 +34,9 @@ impl ahjo_app_kit::panel::PanelView for Panel {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
         "Issues".into()
     }
+    fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
+        Some(ahjo_app_kit::panel::Kept::new(PANEL))
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.work.update(cx, |work, cx| work.panel_head(cx))
     }
@@ -59,6 +62,12 @@ impl Issue {
             self.host.put_panel_away(cx);
             return;
         }
+        self.show_panel(cx);
+        field::focus(&self.panel_search, window, cx);
+    }
+
+    /// The work's tab shows as it was left.
+    pub(crate) fn show_panel(&mut self, cx: &mut Context<Self>) {
         let Some(work) = self.me.upgrade() else {
             return;
         };
@@ -69,7 +78,6 @@ impl Issue {
         self.read_live(cx);
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, panel), cx);
-        field::focus(&self.panel_search, window, cx);
     }
 
     /// Typing in the panel's find narrows the tree to the matches; Enter

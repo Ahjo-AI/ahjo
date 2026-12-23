@@ -51,6 +51,12 @@ pub struct Settings {
     /// too, and an address to serve through while the configured node is
     /// away.
     pub nodes: BTreeMap<String, KnownNode>,
+    /// The user's panels as they left them; none kept is one, empty.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::kept_panels::read"
+    )]
+    pub panels: Option<crate::kept_panels::KeptPanels>,
     /// The nodes' connections to other products the user knows of, each
     /// `<node> <product>/<instance>`: a connection is said once.
     pub told: BTreeSet<String>,
@@ -114,6 +120,7 @@ impl Default for Settings {
             wide_panel_width: crate::theme::size::PANEL_WIDE,
             nodes: Default::default(),
             told: Default::default(),
+            panels: None,
             sections: Map::new(),
         }
     }
@@ -225,6 +232,13 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panels_that_do_not_read_leave_the_rest_standing() {
+        let text = r#"{"size": 120, "panels": {"all": 3}}"#;
+        let read = Settings::parse(text).unwrap();
+        assert_eq!((read.size, read.panels), (120, None));
+    }
 
     #[test]
     fn settings_round_trip_keeping_what_they_do_not_know() {

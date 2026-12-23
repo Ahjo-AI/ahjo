@@ -292,6 +292,14 @@ impl Page for Issue {
         .note(
             "The list under a time strip, the chart as the page, or the tree alone (V on the page)",
         )];
+    fn reopen(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match beside::named(name) {
+            Some((id, node)) => {
+                self.open_beside(id, Some(node), beside::Opening::default(), window, cx);
+            }
+            None => self.show_panel(cx),
+        }
+    }
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let settings: serde_json::Value = self.host.setting(cx).unwrap_or_default();
         let layout = Layout::of(settings["layout"].as_str().unwrap_or(""));

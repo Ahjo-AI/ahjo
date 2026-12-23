@@ -12,6 +12,7 @@ pub mod frame;
 pub mod global_key;
 pub mod host;
 pub mod hub;
+pub mod kept_panels;
 pub mod keymap;
 pub mod keys_file;
 pub mod layers;

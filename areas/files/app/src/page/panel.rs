@@ -6,6 +6,7 @@ use super::{FilesPage, paths};
 use crate::open::{Question, Show};
 use crate::store::{drafts, tabs::Key};
 use ahjo_app_kit::Host;
+use ahjo_app_kit::panel::Kept;
 use gpui::{App, AppContext, Context, Entity, SharedString, WeakEntity, Window};
 
 /// A file to open in the panel; merely clicked, unless said otherwise.
@@ -22,6 +23,11 @@ pub(crate) struct ToOpen {
     pub focus: bool,
     /// A new file, to be written.
     pub edit: bool,
+}
+
+/// The name in the panel of the file at `path` on `node`.
+fn content(node: &str, path: &str) -> String {
+    format!("file/{node}/{path}")
 }
 
 /// What a file's tab asks of the list it goes with.
@@ -140,7 +146,7 @@ impl FilesPage {
         cx: &mut Context<Self>,
     ) -> Entity<FilesPage> {
         // A tab whose file was renamed keeps the name it was opened by.
-        let mut name = format!("file/{}/{}", to.node, to.path);
+        let mut name = content(&to.node, &to.path);
         while self
             .panel_tabs()
             .iter()
@@ -179,6 +185,37 @@ impl FilesPage {
         let content = ahjo_app_kit::panel::Panel::new(&name, view.clone()).preview(!to.keep);
         self.host.show_panel(content, cx);
         view
+    }
+
+    /// By what it opens again after a restart: its file where that is now.
+    pub(crate) fn panel_kept(&self) -> Option<Kept> {
+        if self.panel_tab.is_none() {
+            return Some(Kept::new(super::PANEL));
+        }
+        let file = self.opened.as_ref()?;
+        let node = ahjo_core::NodeId(file.node.clone());
+        Some(Kept::new(content(&file.node, &file.path)).on(node))
+    }
+
+    /// The page's: opens the list, or the file, whose name in the panel was
+    /// `name`.
+    pub(super) fn reopen_panel(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let file = name.strip_prefix("file/").and_then(|f| f.split_once('/'));
+        if let Some((node, path)) = file {
+            let to = ToOpen {
+                node: node.to_owned(),
+                path: path.to_owned(),
+                ..Default::default()
+            };
+            return self.open_panel_tab(to, window, cx);
+        }
+        if let Some(panel) = self.panel.clone() {
+            panel.update(cx, |p, cx| {
+                p.refresh_recent(cx);
+                p.watch(window, cx);
+            });
+            self.show_panel(cx);
+        }
     }
 
     /// Its name in the panel: the list's, or its file's tab's.

@@ -1694,6 +1694,9 @@ impl ahjo_app_kit::panel::PanelView for FilesPage {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
         self.panel_label()
     }
+    fn kept(&self, _: &gpui::App) -> Option<ahjo_app_kit::panel::Kept> {
+        self.panel_kept()
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
         let head = if self.opened.is_some() {

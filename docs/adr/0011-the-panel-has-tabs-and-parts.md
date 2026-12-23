@@ -31,9 +31,8 @@ duplicated features such as Files beside the Files page.
 
 Tabs came first (ahjo-blmw.1), then Send and a relay's card under them
 (ahjo-blmw.5) and a tab for each issue (ahjo-blmw.2) and each file
-(ahjo-blmw.6), parts (ahjo-blmw.3) and named panels (ahjo-blmw.4). Coming
-back after a restart is ahjo-blmw.7; until it is closed, the panels start
-empty.
+(ahjo-blmw.6), parts (ahjo-blmw.3), named panels (ahjo-blmw.4), and their
+coming back after a restart (ahjo-blmw.7).
 
 ## Considered options
 

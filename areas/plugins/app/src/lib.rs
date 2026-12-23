@@ -66,6 +66,12 @@ impl Page for PluginsPage {
         chords
     }
 
+    fn reopen(&mut self, name: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = name.strip_prefix(panel::CONTENT) {
+            self.panel.update(cx, |panel, cx| panel.reopen(name, cx));
+        }
+    }
+
     fn answer(&mut self, ask: Ask, _: &'static str, _: &mut Window, cx: &mut Context<Self>) {
         if let Ask::Reveal { what, id, .. } = ask
             && what == REVEAL

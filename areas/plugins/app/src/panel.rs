@@ -7,7 +7,7 @@ use crate::fact::{self, Fact, READY, READY_SCRIPT};
 use crate::{icon, look};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::frame::Status;
-use ahjo_app_kit::panel::PanelView;
+use ahjo_app_kit::panel::{Kept, PanelView};
 use ahjo_app_kit::theme::{Theme, theme};
 use ahjo_app_kit::web_view::{self, WebSurface, WebViewSetup};
 use ahjo_app_kit::widgets::{kit, pane};
@@ -25,8 +25,9 @@ use std::time::Duration;
 
 /// The name of plugin `name`'s content in the window's panel.
 pub(crate) fn content(name: &str) -> String {
-    format!("plugin-{name}")
+    format!("{CONTENT}{name}")
 }
+pub(crate) const CONTENT: &str = "plugin-";
 
 /// How long its program has to take the connection.
 const REACH: Duration = Duration::from_secs(2);
@@ -80,6 +81,9 @@ pub struct Panel {
     last: Option<String>,
     /// A plugin to show once the plugins are read.
     pending: Option<Wanted>,
+    /// The plugins whose tabs came back after a restart, to be reached once
+    /// the plugins are read.
+    reopened: Vec<String>,
     /// The plugin whose tab takes the keyboard when it is next drawn.
     takes_keys: Option<String>,
     /// Each plugin's web view, kept while the app runs so switching back
@@ -144,6 +148,7 @@ impl Panel {
             opened: HashMap::new(),
             last: None,
             pending: None,
+            reopened: Vec::new(),
             takes_keys: None,
             surfaces: HashMap::new(),
             icons: HashMap::new(),
@@ -225,6 +230,7 @@ impl Panel {
             let result = task.await;
             let _ = this.update(cx, |panel, cx| {
                 panel.plugins = Some(result.map(|l| l.plugins).map_err(|e| e.message));
+                panel.reach_reopened(cx);
                 if let Some(wanted) = panel.pending.take() {
                     panel.show(wanted, cx);
                 }
@@ -232,6 +238,25 @@ impl Panel {
             });
         })
         .detach();
+    }
+
+    /// Plugin `name`'s tab, there before a restart, shows its page again.
+    pub fn reopen(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.show_tab(name, Reach::Checking, cx);
+        self.reopened.push(name.to_owned());
+        self.read_plugins(cx);
+    }
+
+    /// Those not read yet, the node not answering, wait for the next read.
+    fn reach_reopened(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(plugins)) = &self.plugins else {
+            return;
+        };
+        let names = std::mem::take(&mut self.reopened);
+        let found = plugins.iter().filter(|p| names.contains(&p.name));
+        for plugin in found.cloned().collect::<Vec<_>>() {
+            self.reach(plugin, false, cx);
+        }
     }
 
     /// The plugins' names, once they are read.
@@ -305,7 +330,7 @@ impl Panel {
             _ => Reach::Checking,
         };
         self.show_tab(&plugin.name, reach, cx);
-        self.reach(plugin, cx);
+        self.reach(plugin, true, cx);
     }
 
     /// Plugin `name`'s tab comes forward, opened when it has none.
@@ -322,8 +347,9 @@ impl Panel {
     }
 
     /// Checks that the plugin's program answers at its address, off the
-    /// app's thread; then shows its page, or says it does not answer.
-    fn reach(&mut self, plugin: Plugin, cx: &mut Context<Self>) {
+    /// app's thread; then shows its page, or says it does not answer. Where
+    /// pages show in the browser it opens there only if the user `asked`.
+    fn reach(&mut self, plugin: Plugin, asked: bool, cx: &mut Context<Self>) {
         self.check += 1;
         let check = self.check;
         self.checks.insert(plugin.name.clone(), check);
@@ -345,7 +371,7 @@ impl Panel {
                     };
                 }
                 // The browser has the page of one that answered before.
-                if answers && !was_open && !web_view::SHOWS_INSIDE {
+                if asked && answers && !was_open && !web_view::SHOWS_INSIDE {
                     cx.open_url(&plugin.page);
                 }
                 cx.notify();
@@ -392,7 +418,7 @@ impl Panel {
                     kit::button(t, "plugin-retry", "Try again", kit::Kind::Plain)
                         .on_click(cx.listener(move |panel, _, _, cx| {
                             panel.show_tab(&plugin.name, Reach::Checking, cx);
-                            panel.reach(plugin.clone(), cx);
+                            panel.reach(plugin.clone(), true, cx);
                         }))
                         .into_any_element(),
                 ),
@@ -510,6 +536,10 @@ impl Tab {
 impl PanelView for Tab {
     fn label(&self, _: &App) -> SharedString {
         heading(&self.name).into()
+    }
+
+    fn kept(&self, _: &App) -> Option<Kept> {
+        Some(Kept::new(content(&self.name)))
     }
 
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {

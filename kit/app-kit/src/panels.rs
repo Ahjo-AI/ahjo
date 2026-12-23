@@ -13,6 +13,10 @@ pub type PanelId = usize;
 /// The first panel's name, until the user gives it another.
 const FIRST: &str = "Panel";
 
+/// A panel to put back: its name, and each part's share, the place of the
+/// tab it shows, and its tabs with whether each is kept.
+pub(crate) type KeptAs<T> = (String, Vec<(f32, usize, Vec<(T, bool)>)>);
+
 pub struct NamedPanel<T = Panel> {
     id: PanelId,
     name: String,
@@ -76,6 +80,28 @@ impl<T: Named + Clone> Panels<T> {
 
     pub fn parts_mut(&mut self) -> &mut Parts<T> {
         &mut self.all[self.at].parts
+    }
+
+    /// The panels as they were kept, `last` of them shown last: each its
+    /// name and its parts (share, the place of the tab shown, the tabs with
+    /// whether each is kept). None at all is the first one, empty.
+    pub(crate) fn put_back(&mut self, all: Vec<KeptAs<T>>, last: usize, is_open: bool) {
+        for (at, (name, parts)) in all.into_iter().enumerate() {
+            if at > 0 {
+                self.add();
+            }
+            let id = self.current().id;
+            self.rename(id, &name);
+            for (share, shown, tabs) in parts {
+                self.parts_mut().put_back(share, shown, tabs);
+            }
+            self.parts_mut().even_out();
+        }
+        let last = self.all.get(last).or(self.all.first()).map(|p| p.id);
+        if let Some(last) = last {
+            self.go_to(last);
+        }
+        self.parts_mut().set_open(is_open);
     }
 
     /// Whether one of them has part `part`.
@@ -222,9 +248,15 @@ impl<T: Named + Clone> Panels<T> {
     /// Content `name` turned out to be the same thing as `to`: each tab of
     /// it gives way to one of `to`.
     pub fn give_way(&mut self, name: &str, to: &str) {
-        let Some(to) = self.all.iter().find_map(|p| p.parts.get(to)).cloned() else {
-            return;
-        };
+        let to = self.all.iter().find_map(|p| p.parts.get(to)).cloned();
+        if let Some(to) = to {
+            self.become_of(name, to);
+        }
+    }
+
+    /// Each tab of content `name` is `to`'s, as it stands: nothing else
+    /// shows or hides by it.
+    pub fn become_of(&mut self, name: &str, to: T) {
         for panel in &mut self.all {
             panel.parts.give_way(name, to.clone());
         }
