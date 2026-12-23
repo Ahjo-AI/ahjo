@@ -1962,10 +1962,29 @@ impl Terminals {
         else {
             return;
         };
-        let Some(s) = self.fleet.session_of_pane(&m.node, m.pane) else {
+        let of = m.of.as_ref().map(|(id, _)| id);
+        let live = self
+            .fleet
+            .get(&m.node)
+            .and_then(|c| (c.sessions.iter()).find(|s| Some(&s.id) == of && !m.ended));
+        let Some(k) = live.map(Key::of) else {
+            // Enter goes on from here to the next, as from one that opened.
+            self.find_cursor = i;
+            self.find_shown = Some(i);
+            self.find_scroll.scroll_to_item(i);
+            let what = match &m.of {
+                Some((_, name)) => format!("the pane of {name} it was in has ended"),
+                None => "the pane it was in has ended".to_string(),
+            };
+            self.report(
+                &format!("Cannot open this match: {what}, and its output with it."),
+                true,
+                None,
+            );
+            self.flush(cx);
+            cx.notify();
             return;
         };
-        let k = Key::of(s);
         self.place(k, window, cx);
         // The hits stay open, the query keeps the keys: Enter goes on to
         // the next, Shift+Enter back. From another page, the sessions

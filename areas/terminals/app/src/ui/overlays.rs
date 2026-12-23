@@ -549,11 +549,10 @@ impl Terminals {
             })
             .keeps(&self.find_query.read(cx).focus_handle(cx));
             for (i, m) in matches.iter().enumerate().take(500) {
-                let name = self
-                    .fleet
-                    .session_of_pane(&m.node, m.pane)
-                    .map(|x| x.name.clone())
-                    .unwrap_or_else(|| format!("pane {}", m.pane));
+                let name = match &m.of {
+                    Some((_, name)) => name.clone(),
+                    None => format!("pane {}", m.pane),
+                };
                 let device = self.where_is(&m.node).map(|p| p.device).unwrap_or_default();
                 results = results.child(
                     rows.row(at(m))
@@ -581,7 +580,14 @@ impl Terminals {
                                         .text_size(px(size::SMALL))
                                         .text_color(t.dim)
                                         .child(format!("line {}", m.line + 1)),
-                                ),
+                                )
+                                .children(m.ended.then(|| {
+                                    div()
+                                        .debug_selector(move || format!("find-ended-{i}"))
+                                        .text_size(px(size::SMALL))
+                                        .text_color(t.dim)
+                                        .child("ended")
+                                })),
                         )
                         .child(
                             div()

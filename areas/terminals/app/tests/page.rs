@@ -5080,6 +5080,157 @@ fn search_shows_and_marks_a_wrapped_history_match(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A match whose pane ended says so and opens nothing, however the pane
+/// ended, also once another session has its pane number and name, and in a
+/// search closed and opened again (ahjo-p678). The matches of live panes
+/// still open.
+#[gpui::test]
+fn a_match_of_an_ended_pane_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+    let Some(running) = start("search-ended") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "search-ended", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let print = |session: &str| {
+        let say = format!("printf 'needle%s\\n' '-in-{session}'");
+        tmux(&running, &["send-keys", "-t", session, &say, "Enter"]);
+    };
+    let ids = |session: &str| {
+        let of = format!("={session}:");
+        tmux(
+            &running,
+            &[
+                "display-message",
+                "-p",
+                "-t",
+                &of,
+                "#{session_id} #{pane_id}",
+            ],
+        )
+    };
+    let listed = |cx: &mut VisualTestContext, names: &[&str]| {
+        until(cx, &format!("exactly {names:?} listed"), |cx| {
+            page.read_with(cx, |p, _| {
+                p.fleet.all.len() == names.len()
+                    && names
+                        .iter()
+                        .all(|n| p.fleet.all.iter().any(|s| s.name == *n))
+            })
+        });
+    };
+    // The row of `session`'s match, and whether it says it ended.
+    let row = |cx: &mut VisualTestContext, session: &str| {
+        page.read_with(cx, |p, _| {
+            let (matches, _) = p.fleet.found()?;
+            let i = matches
+                .iter()
+                .position(|m| m.of.as_ref().is_some_and(|(_, name)| name == session))?;
+            Some((i, matches[i].ended))
+        })
+    };
+    let opens_nothing = |cx: &mut VisualTestContext, session: &str| {
+        let (i, ended) = row(cx, session).expect("its match is still listed");
+        assert!(ended, "{session}'s match does not say it ended");
+        let tag: &'static str = Box::leak(format!("find-ended-{i}").into_boxed_str());
+        until(cx, "the row says it ended", |cx| {
+            cx.debug_bounds(tag).is_some()
+        });
+        let windows = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| {
+                let n = p.settings.workspace.windows().len();
+                (0..n).map(|w| p.slot_key(w)).collect::<Vec<_>>()
+            })
+        };
+        let before = windows(cx);
+        click(cx, format!("find-match-{i}"));
+        cx.run_until_parked();
+        let said = shell.read_with(cx, |s, cx| {
+            let status = s.hub().read(cx).frame.read(cx).status.clone();
+            status.map(|s| s.text)
+        });
+        let why = format!("the pane of {session} it was in has ended");
+        assert!(
+            said.as_ref().is_some_and(|s| s.contains(&why)),
+            "said {said:?}"
+        );
+        assert_eq!(windows(cx), before, "a window changed");
+        page.read_with(cx, |p, _| assert!(p.histories.is_empty()));
+    };
+    let reopen = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("escape");
+        until(cx, "the search closed", |cx| {
+            cx.debug_bounds("find-drawer").is_none()
+        });
+        cx.simulate_keystrokes("ctrl-shift-f");
+        until(cx, "the search open again", |cx| {
+            cx.debug_bounds("find-match-0").is_some()
+        });
+    };
+
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    tmux(&running, &["new-session", "-d", "-s", "gamma"]);
+    listed(cx, &["alpha", "beta", "gamma"]);
+    for session in ["alpha", "beta", "gamma"] {
+        print(session);
+        let made = format!("needle-in-{session}");
+        until(cx, "the words printed", |_| {
+            tmux(&running, &["capture-pane", "-p", "-t", session]).contains(&made)
+        });
+    }
+    cx.simulate_keystrokes("ctrl-shift-f");
+    until(cx, "the search open", |cx| {
+        cx.debug_bounds("find-drawer").is_some()
+    });
+    cx.simulate_input("needle-in");
+    until(cx, "a match in each session", |cx| {
+        ["alpha", "beta", "gamma"]
+            .iter()
+            .all(|s| row(cx, s).is_some())
+    });
+
+    // One ends by itself, one is killed: open search, then opened again.
+    tmux(&running, &["send-keys", "-t", "beta", "exit", "Enter"]);
+    listed(cx, &["alpha", "gamma"]);
+    opens_nothing(cx, "beta");
+    tmux(&running, &["kill-session", "-t", "gamma"]);
+    listed(cx, &["alpha"]);
+    opens_nothing(cx, "gamma");
+    reopen(cx);
+    opens_nothing(cx, "beta");
+    opens_nothing(cx, "gamma");
+
+    // A live one still opens at its line.
+    let (i, ended) = row(cx, "alpha").unwrap();
+    assert!(!ended, "alpha's match says it ended");
+    click(cx, format!("find-match-{i}"));
+    until(cx, "alpha's match selected in its window", |cx| {
+        page.read_with(cx, |p, _| {
+            p.histories.values().any(|h| {
+                let text = h.screen.lock().term.selection_to_string();
+                text.is_some_and(|t| t.contains("needle-in-alpha"))
+            })
+        })
+    });
+    cx.simulate_keystrokes("shift-end");
+    page.update(cx, |p, cx| {
+        p.histories.clear();
+        cx.notify();
+    });
+
+    // tmux ends with its last session and counts from the start again: the
+    // new alpha has the old one's session and pane numbers.
+    let before = ids("alpha");
+    tmux(&running, &["kill-session", "-t", "alpha"]);
+    listed(cx, &[]);
+    tmux(&running, &["new-session", "-d", "-s", "alpha"]);
+    listed(cx, &["alpha"]);
+    assert_eq!(ids("alpha"), before, "not the same numbers again");
+    opens_nothing(cx, "alpha");
+    reopen(cx);
+    opens_nothing(cx, "alpha");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// Reading back is live: what arrives goes on below the lines being read,
 /// which stay where they are, and the input stays docked below them.
 #[gpui::test]

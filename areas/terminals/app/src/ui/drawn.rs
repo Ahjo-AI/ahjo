@@ -69,7 +69,8 @@ impl Terminals {
             .map_or(Vec::new(), |(matches, _)| matches)
         {
             let at = DrawnAt::Panel(surface::FIND);
-            let of = match self.fleet.session_of_pane(&m.node, m.pane) {
+            let live = self.fleet.session_of_pane(&m.node, m.pane);
+            let of = match live.filter(|_| !m.ended) {
                 Some(s) => listed(at, s),
                 None => unknown(at, &m.node),
             };

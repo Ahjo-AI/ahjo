@@ -95,6 +95,33 @@ pub struct Match {
     pub pane: u32,
     pub line: u32,
     pub context: [String; 3],
+    /// The session it was found in, by tmux's id and its name now. `None`
+    /// until a session list holds its pane.
+    pub of: Option<(String, String)>,
+    /// Its pane ended, and its output with it. For good: a later pane may
+    /// take the same number.
+    pub ended: bool,
+}
+
+impl Match {
+    /// Holds the match to the session it was found in, as `sessions` now
+    /// lists them.
+    fn follow(&mut self, sessions: &[Session]) {
+        if self.ended {
+            return;
+        }
+        // Grouped sessions share their panes: its own comes first.
+        let holds = |s: &&Session| s.panes.iter().any(|p| p.id == self.pane);
+        let own = |s: &&Session| self.of.as_ref().is_some_and(|(id, _)| *id == s.id);
+        let now =
+            (sessions.iter().find(|s| holds(s) && own(s))).or_else(|| sessions.iter().find(holds));
+        match (&mut self.of, now) {
+            (Some((id, name)), Some(s)) if *id == s.id => name.clone_from(&s.name),
+            (None, Some(s)) => self.of = Some((s.id.clone(), s.name.clone())),
+            (Some(_), _) => self.ended = true,
+            (None, None) => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -306,6 +333,9 @@ impl Remote {
                 };
                 self.sessions = list;
                 self.known = true;
+                for m in self.search.iter_mut().flat_map(|s| &mut s.matches) {
+                    m.follow(&self.sessions);
+                }
                 let mut notices = vec![];
                 if !started.is_empty() {
                     notices.push(Notice::Waiting(started));
@@ -355,12 +385,18 @@ impl Remote {
                 if let Some(s) = &mut self.search
                     && s.id == id
                 {
-                    s.matches.push(Match {
+                    let mut found = Match {
                         node: node.clone(),
                         pane,
                         line,
                         context,
-                    });
+                        of: None,
+                        ended: false,
+                    };
+                    found.follow(&self.sessions);
+                    // Read, then gone from the list before its match came.
+                    found.ended = self.known && found.of.is_none();
+                    s.matches.push(found);
                 }
                 vec![]
             }
@@ -723,6 +759,38 @@ mod tests {
         };
         client.frame(Down::Sessions(vec![changed_pane]));
         assert!(client.ended_screen(&key, None).is_none());
+    }
+
+    /// A match stays with the session it was found in: through a rename and
+    /// beside a session grouped with it, which lists the same pane, and ends
+    /// for good once that session is gone (ahjo-p678).
+    #[test]
+    fn a_match_follows_its_own_session() {
+        let session = |id: &str, name: &str| Session {
+            id: id.into(),
+            name: name.into(),
+            panes: vec![ahjo_terminals_contract::Pane {
+                id: 7,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut found = Match {
+            node: "node".into(),
+            pane: 7,
+            line: 0,
+            context: Default::default(),
+            of: None,
+            ended: false,
+        };
+        found.follow(&[session("$2", "agent")]);
+        found.follow(&[session("$10", "grouped"), session("$2", "renamed")]);
+        assert_eq!(found.of, Some(("$2".into(), "renamed".into())));
+        assert!(!found.ended);
+        found.follow(&[session("$3", "renamed")]);
+        assert!(found.ended);
+        found.follow(&[session("$2", "renamed")]);
+        assert!(found.ended, "for good");
     }
 
     #[test]
