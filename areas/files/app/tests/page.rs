@@ -2,6 +2,8 @@
 use ahjo_testkit::app::{Gesture, Served, Started, click, held_still, in_one_turn, serve, until};
 use ahjo_testkit::node::Node;
 use gpui::{Modifiers, ParentElement, TestAppContext, VisualTestContext};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 thread_local! {
@@ -2953,6 +2955,106 @@ fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestApp
     settled(cx);
     until(cx, "the text saved", |cx| text_of(cx, &page) == "edited");
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"edited");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Stands between the app and its node, and holds back what the node
+/// answers to the first read of a file asked for once it is `armed`.
+struct Late {
+    url: String,
+    armed: Arc<AtomicBool>,
+    /// The node's answer has come, and waits.
+    held: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+}
+impl Late {
+    fn before(node: &str) -> Self {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        let node = node.trim_start_matches("http://").to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let late = Late {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            armed: Default::default(),
+            held: Default::default(),
+            release: Default::default(),
+        };
+        let (armed, held) = (late.armed.clone(), late.held.clone());
+        let release = late.release.clone();
+        std::thread::spawn(move || {
+            for app in listener.incoming() {
+                let (Ok(mut app), Ok(mut to)) = (app, TcpStream::connect(&node)) else {
+                    return;
+                };
+                let (mut from, mut back) = (to.try_clone().unwrap(), app.try_clone().unwrap());
+                let slow = Arc::new(AtomicBool::new(false));
+                let (armed, slows) = (armed.clone(), slow.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 16384];
+                    while let Ok(n @ 1..) = app.read(&mut buf) {
+                        let asked = String::from_utf8_lossy(&buf[..n]);
+                        let line = asked.lines().next().unwrap_or_default();
+                        if line.starts_with("GET") && line.contains("note.txt") {
+                            slows.store(armed.swap(false, SeqCst), SeqCst);
+                        }
+                        if to.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = to.shutdown(Shutdown::Both);
+                });
+                let (held, release) = (held.clone(), release.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 16384];
+                    while let Ok(n @ 1..) = from.read(&mut buf) {
+                        while slow.load(SeqCst) && !release.load(SeqCst) {
+                            held.store(true, SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        if back.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = back.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        late
+    }
+}
+
+/// A file read before a save landed, answered after it was read again, does
+/// not put the text from before back.
+#[gpui::test]
+fn a_read_answered_late_does_not_put_the_old_text_back(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-read-late");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::before(&running.url);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let note = root.join("note.txt").to_string_lossy().into_owned();
+    late.armed.store(true, SeqCst);
+    page.update_in(cx, |p, w, cx| {
+        p.back_to_list(cx);
+        p.open(note, w, cx);
+    });
+    until(cx, "the first read held", |_| late.held.load(SeqCst));
+    page.update(cx, |p, cx| p.save(cx));
+    until(cx, "saved and read again", |cx| {
+        page.read_with(cx, |p, _| {
+            p.drafts.is_empty() && p.opened.as_ref().is_some_and(|o| o.whole())
+        })
+    });
+    assert_eq!(text_of(cx, &page), "edited");
+    late.release.store(true, SeqCst);
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+        assert_eq!(text_of(cx, &page), "edited");
+    }
+    assert_eq!(on_disk(&root), "edited");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

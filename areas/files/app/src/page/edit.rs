@@ -292,15 +292,19 @@ impl FilesPage {
                 // What was typed since is in the draft, whatever is shown.
                 let typed = p.drafts.remove(&key);
                 // A Save both undone or redone since begins from something
-                // else than what was saved over: it stays so, and asks.
+                // else than what was saved over: it stays so, and asks. An
+                // equal version is the same text, so nothing is missed.
                 let undone = typed.clone().filter(|d| d.base != base);
                 if let Some(d) = &undone {
                     p.drafts.insert(new_key.clone(), d.clone());
                 } else if let Some(d) = typed.and_then(|d| open::acknowledged(&d.text, &sent)) {
                     p.drafts.insert(new_key.clone(), d);
                 }
+                // A read asked for before now may not know of this write.
+                p.asked += 1;
                 if here {
                     let o = p.opened.as_mut().unwrap();
+                    o.heard = p.asked;
                     after = o.saving.unwrap_or(after);
                     o.wrote(&target, &sent, &base);
                     if let Some(d) = &undone {
@@ -335,6 +339,7 @@ impl FilesPage {
                     // write when it comes back.
                     if let Some(mut kept) = p.tab_kept.remove(&key) {
                         after = kept.opened_mut().saving.unwrap_or(after);
+                        kept.opened_mut().heard = p.asked;
                         kept.opened_mut().wrote(&target, &sent, &base);
                         if let Some(d) = &undone {
                             kept.opened_mut().unjoined(d);

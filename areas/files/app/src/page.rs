@@ -130,6 +130,8 @@ pub struct FilesPage {
     pub media_focus: FocusHandle,
     /// What changed on disk under an edit, shown in place of the editor.
     pub theirs_focus: FocusHandle,
+    /// Counts the reads and landed saves of files, to tell their order.
+    asked: u64,
     /// The width that view has, beside the outline.
     pub(crate) theirs_room: crate::view::Width,
     /// That view was just opened: it takes the keyboard from the editor.
@@ -772,6 +774,7 @@ impl FilesPage {
             focus: cx.focus_handle().tab_stop(true),
             media_focus: cx.focus_handle(),
             theirs_focus: cx.focus_handle(),
+            asked: 0,
             theirs_room: Default::default(),
             theirs_focus_due: false,
             host,
@@ -1852,16 +1855,21 @@ impl FilesPage {
     /// Reads the open file; `again` keeps the place read and any edit.
     fn read(&mut self, node: String, path: String, again: bool, cx: &mut Context<Self>) {
         let name = paths::base_name(&path).to_string();
+        self.asked += 1;
+        let asked = self.asked;
         self.request(
             Request::get(NodeId(node.clone()), bytes_uri(&path)),
             move |p, s, b, cx| {
-                if !p
+                // Answers can come in another order than they were asked
+                // for: an older one tells of the file as it was before.
+                let Some(o) = p
                     .opened
-                    .as_ref()
-                    .is_some_and(|o| o.node == node && o.path == path)
-                {
+                    .as_mut()
+                    .filter(|o| o.node == node && o.path == path && o.heard < asked)
+                else {
                     return;
-                }
+                };
+                o.heard = asked;
                 let edited = p.drafts.contains_key(&(node.clone(), path.clone()))
                     || p.opened.as_ref().is_some_and(|o| o.editing);
                 if s != 200 {

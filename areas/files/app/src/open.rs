@@ -145,6 +145,9 @@ pub struct Opened {
     /// The text a save was refused with: the view opens once theirs is
     /// read, unless something was typed since.
     pub see_due: Option<String>,
+    /// The newest read or landed save the page heard about it, by the
+    /// page's count.
+    pub heard: u64,
     /// Each Save both since it was opened, for undo and redo to follow.
     pub joins: Vec<Joined>,
     /// How many of them the text holds.
@@ -250,6 +253,7 @@ impl Opened {
             theirs: None,
             seeing: None,
             see_due: None,
+            heard: 0,
             joins: vec![],
             joined: 0,
             outside_done: false,
