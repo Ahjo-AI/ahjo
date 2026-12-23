@@ -348,6 +348,11 @@ impl FilesPage {
                     });
                 });
             }
+            if self.panel_tab.is_some() {
+                // So does a file's tab in the panel.
+                let (host, name) = (self.host.clone(), self.panel_name());
+                cx.defer(move |cx| host.close_panel(&name, cx));
+            }
         }
         self.keep(cx);
         cx.notify();

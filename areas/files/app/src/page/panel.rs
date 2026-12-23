@@ -1,0 +1,379 @@
+//! Files in the window's panel: the list in a tab of its own, and every
+//! file opened from it, or from another page, in one of its own. A file's
+//! tab is a Files of one file, as the second group of tabs is; the page
+//! that lends the list makes these and finds the one a file has.
+use super::{FilesPage, paths};
+use crate::open::{Question, Show};
+use crate::store::{drafts, tabs::Key};
+use ahjo_app_kit::Host;
+use gpui::{App, AppContext, Context, Entity, SharedString, WeakEntity, Window};
+
+/// A file to open in the panel; merely clicked, unless said otherwise.
+#[derive(Clone, Default)]
+pub(crate) struct ToOpen {
+    pub node: String,
+    pub path: String,
+    /// Its tab is kept: the next one clicked does not take it.
+    pub keep: bool,
+    /// A line, and a column on it, from 1.
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    /// The keyboard goes to it.
+    pub focus: bool,
+    /// A new file, to be written.
+    pub edit: bool,
+}
+
+/// A file's tab in the panel.
+pub(crate) struct PanelTab {
+    /// Its content's name in the panel.
+    name: String,
+    /// What tells it from another open file of its name: the folders before
+    /// it, or its device after it.
+    beside: Option<SharedString>,
+}
+
+impl FilesPage {
+    /// This is the panel's list, or a tab of another file than `path`: what
+    /// it opens goes to a tab of its own.
+    pub(super) fn opens_apart(&self, path: &str) -> bool {
+        let is_shown = |o: &super::Opened| o.node == self.tree.node && o.path == path;
+        match &self.panel_tab {
+            Some(_) => self.opened.as_ref().is_some_and(|o| !is_shown(o)),
+            None => self.is_panel,
+        }
+    }
+
+    /// Opens a file from the panel's list or a file's tab: the page finds
+    /// or makes its tab, once this view is done.
+    pub(super) fn open_apart(&mut self, to: ToOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.owner.clone() else {
+            return;
+        };
+        let to = ToOpen {
+            node: self.tree.node.clone(),
+            focus: true,
+            ..to
+        };
+        window.defer(cx, move |window, cx| {
+            let _ = owner.update(cx, |page, cx| page.open_panel_tab(to, window, cx));
+        });
+    }
+
+    /// The page's: the files open in the panel.
+    pub fn panel_tabs(&self) -> Vec<Entity<FilesPage>> {
+        self.file_tabs.iter().filter_map(|t| t.upgrade()).collect()
+    }
+
+    /// The page's: shows a file in the tab it has in the panel, or in one
+    /// of its own.
+    pub(super) fn open_panel_tab(
+        &mut self,
+        to: ToOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_tabs.retain(|t| t.upgrade().is_some());
+        let key: Key = (to.node.clone(), to.path.clone());
+        let mut open = self.panel_tabs().into_iter();
+        let host = self.host.clone();
+        let has_it = |t: &Entity<FilesPage>| {
+            let shown = t.read(cx).opened.as_ref();
+            shown.is_some_and(|o| o.key() == key)
+        };
+        let view = match open.find(has_it) {
+            Some(view) => {
+                let name = view.read(cx).panel_name();
+                host.select_panel(&name, cx);
+                if to.keep {
+                    host.keep_panel(&name, cx);
+                }
+                view
+            }
+            None => self.make_panel_tab(&to, window, cx),
+        };
+        view.update(cx, |p, cx| {
+            p.open_at(to.path, to.line, to.column, window, cx);
+            p.edit_due = to.edit;
+            p.watch(window, cx);
+        });
+        if to.focus {
+            let view = view.read(cx);
+            // A picture's arrows go to the next one.
+            let is_picture = crate::store::kinds::browsable(&key.1);
+            let keys = match is_picture {
+                true => view.media_focus.clone(),
+                false => view.keyboard(cx),
+            };
+            window.focus(&keys, cx);
+        }
+        self.tell_panel_tabs_apart(cx);
+    }
+
+    fn make_panel_tab(
+        &mut self,
+        to: &ToOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FilesPage> {
+        // A tab whose file was renamed keeps the name it was opened by.
+        let mut name = format!("file/{}/{}", to.node, to.path);
+        while self
+            .panel_tabs()
+            .iter()
+            .any(|t| t.read(cx).panel_name() == name)
+        {
+            name.push('+');
+        }
+        let host = self.host.clone();
+        let owner = self.me.clone();
+        // The folders read already: a picture's neighbours are at hand.
+        let tree = self.panel.as_ref().map(|p| p.read(cx).tree.clone());
+        let tab = PanelTab {
+            name: name.clone(),
+            beside: None,
+        };
+        let view = cx.new(|cx| {
+            let mut p = FilesPage::new(host, window, cx);
+            p.is_panel = true;
+            p.panel_tab = Some(tab);
+            p.owner = Some(owner);
+            p.restored = true;
+            p.tree = tree.unwrap_or_default();
+            p.tree.choose_node(&to.node);
+            p.start(cx);
+            p
+        });
+        self.file_tabs.push(view.downgrade());
+        cx.observe_release(&view, |page, _, cx| page.tell_panel_tabs_apart(cx))
+            .detach();
+        let content = ahjo_app_kit::panel::Panel::new(&name, view.clone()).preview(!to.keep);
+        self.host.show_panel(content, cx);
+        view
+    }
+
+    /// Its name in the panel: the list's, or its file's tab's.
+    pub(super) fn panel_name(&self) -> String {
+        let tab = self.panel_tab.as_ref().map(|t| t.name.clone());
+        tab.unwrap_or_else(|| super::PANEL.to_owned())
+    }
+
+    /// Open files of one name say what tells them apart.
+    pub(super) fn tell_panel_tabs_apart(&self, cx: &mut Context<Self>) {
+        let open = self.panel_tabs();
+        let keys: Vec<Option<Key>> = open
+            .iter()
+            .map(|t| t.read(cx).opened.as_ref().map(|o| o.key()))
+            .collect();
+        for (at, view) in open.iter().enumerate() {
+            let Some(key) = &keys[at] else {
+                continue;
+            };
+            let others = keys.iter().enumerate().filter(|(n, _)| *n != at);
+            let others: Vec<&Key> = others.filter_map(|(_, k)| k.as_ref()).collect();
+            let beside = told_apart(key, &others, |node| device(&self.host, node, cx));
+            view.update(cx, |p, cx| {
+                if let Some(tab) = &mut p.panel_tab
+                    && tab.beside != beside
+                {
+                    tab.beside = beside;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// What its tab is called.
+    pub(crate) fn panel_label(&self) -> SharedString {
+        let Some(tab) = &self.panel_tab else {
+            return "Files".into();
+        };
+        match (&tab.beside, &self.opened) {
+            (Some(beside), _) => beside.clone(),
+            (None, Some(file)) => file.name.clone().into(),
+            (None, None) => "File".into(),
+        }
+    }
+
+    /// What was at or under `from` on `node` is at `to` now: the file shown,
+    /// the tabs and the edits follow it.
+    pub(super) fn moved(&mut self, node: &str, from: &str, to: &str, cx: &mut Context<Self>) {
+        drafts::move_drafts(&mut self.drafts, node, from, to);
+        for k in self.tabs_under(node, from) {
+            self.tab_kept.remove(&k);
+            let path = format!("{to}{}", &k.1[from.len()..]);
+            self.tabs.moved(&k, (node.to_owned(), path));
+        }
+        if let Some(opened) = self
+            .opened
+            .as_mut()
+            .filter(|o| o.node == node && paths::inside(from, &o.path))
+        {
+            opened.path = format!("{to}{}", &opened.path[from.len()..]);
+            opened.name = paths::base_name(&opened.path).to_owned();
+            // A save on its way answers for the old name: it must not hold
+            // back the next.
+            opened.saving = None;
+            // So does a read.
+            if matches!(opened.show, Show::Reading) {
+                let path = opened.path.clone();
+                self.read(node.to_owned(), path, false, cx);
+            }
+        }
+        if self.tree.open.remove(from) {
+            self.tree.open.insert(to.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// What was at or under `path` on `node` is deleted, its edits with it.
+    pub(super) fn gone(&mut self, node: &str, path: &str, cx: &mut Context<Self>) {
+        for k in self.tabs_under(node, path) {
+            self.drafts.remove(&k);
+            self.close_now(k, cx);
+        }
+        let is_gone = |o: &super::Opened| o.node == node && paths::inside(path, &o.path);
+        if self.opened.as_ref().is_some_and(is_gone) {
+            self.opened = None;
+        }
+        self.tree.open.remove(path);
+        cx.notify();
+    }
+
+    /// [`Self::gone`], as another view did it: one with unsaved edits there
+    /// keeps them, and says the file is gone from disk.
+    pub(super) fn gone_elsewhere(&mut self, node: &str, path: &str, cx: &mut Context<Self>) {
+        let is_under = |k: &Key| k.0 == node && paths::inside(path, &k.1);
+        if !self.drafts.keys().any(is_under) {
+            self.gone(node, path, cx);
+        }
+    }
+
+    fn tabs_under(&self, node: &str, path: &str) -> Vec<Key> {
+        let open = self.tabs.open.iter().map(|t| t.key.clone());
+        open.filter(|k| k.0 == node && paths::inside(path, &k.1))
+            .collect()
+    }
+
+    /// Tells the other views of what this one did to a file on disk: the
+    /// panel's files and, from the panel, the page.
+    pub(super) fn tell_others(
+        &self,
+        tell: impl Fn(&mut FilesPage, &mut Context<FilesPage>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let me = self.me.clone();
+        let owner = self.owner.clone().or_else(|| self.split_of.clone());
+        let page = owner.unwrap_or_else(|| me.clone());
+        cx.defer(move |cx: &mut App| {
+            let Some(page) = page.upgrade() else {
+                return;
+            };
+            let (split, panel, tabs) = {
+                let p = page.read(cx);
+                (p.split.clone(), p.panel.clone(), p.panel_tabs())
+            };
+            let views = [Some(page.clone()), split, panel].into_iter().flatten();
+            for view in views.chain(tabs) {
+                if view.downgrade() != me {
+                    view.update(cx, |p, cx| tell(p, cx));
+                }
+            }
+            page.update(cx, |p, cx| p.tell_panel_tabs_apart(cx));
+        });
+    }
+
+    /// A file's tab with unsaved changes asks before it closes.
+    pub(crate) fn may_close_panel_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        let drafts = &self.drafts;
+        let unsaved = self.opened.as_mut();
+        let Some(o) = unsaved.filter(|o| drafts.contains_key(&o.key())) else {
+            return true;
+        };
+        o.asks = Some(Question::Close);
+        cx.notify();
+        false
+    }
+
+    /// A folder over the file shown, in the panel's list, or on the page
+    /// while that is what shows.
+    pub(super) fn show_in_list(&self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (owner, node) = (self.owner.clone(), self.tree.node.clone());
+        window.defer(cx, move |window, cx| {
+            let Some(owner) = owner.as_ref().and_then(WeakEntity::upgrade) else {
+                return;
+            };
+            owner.update(cx, |page, cx| {
+                let is_page = page.host.shown_page(cx) == Some(<Self as ahjo_app_kit::Page>::ID);
+                if is_page {
+                    page.on_node(&node, cx);
+                    page.show_folder(folder, cx);
+                    window.focus(&page.focus, cx);
+                } else if let Some(list) = page.panel.clone() {
+                    list.update(cx, |p, cx| {
+                        p.on_node(&node, cx);
+                        p.show_folder(folder, cx);
+                        p.watch(window, cx);
+                    });
+                    page.show_panel(cx);
+                    let keys = list.read(cx).focus.clone();
+                    window.focus(&keys, cx);
+                }
+            });
+        });
+    }
+}
+
+fn device(host: &Host, node: &str, cx: &App) -> String {
+    let nodes = host.nodes(cx);
+    let known = nodes.into_iter().find(|n| n.id.as_str() == node);
+    known.map_or_else(|| node.to_owned(), |n| n.device)
+}
+
+/// What tells the file `key` from those of its name in `others`: as many of
+/// its folders as that takes, or its device when another has its very path.
+fn told_apart(key: &Key, others: &[&Key], device: impl Fn(&str) -> String) -> Option<SharedString> {
+    let name = paths::base_name(&key.1);
+    let twins: Vec<&&Key> = others
+        .iter()
+        .filter(|k| paths::base_name(&k.1) == name)
+        .collect();
+    if twins.is_empty() {
+        return None;
+    }
+    if twins.iter().any(|k| k.1 == key.1) {
+        return Some(format!("{name} on {}", device(&key.0)).into());
+    }
+    let is_shared = |end: &str| twins.iter().any(|k| k.1.ends_with(&format!("/{end}")));
+    let mut end = name.to_owned();
+    let mut folder = paths::parent(&key.1);
+    while is_shared(&end) && folder != "/" {
+        let part = paths::base_name(&folder);
+        end = format!("{part}/{end}");
+        folder = paths::parent(&folder);
+    }
+    Some(end.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_of_one_name_say_the_folders_or_the_device_that_differ() {
+        let at = |node: &str, path: &str| -> Key { (node.into(), path.into()) };
+        let say = |key: &Key, others: &[&Key]| {
+            told_apart(key, others, |n| format!("the {n}")).map(|s| s.to_string())
+        };
+        let a = at("desk", "/srv/a/src/main.rs");
+        let b = at("desk", "/srv/b/src/main.rs");
+        let c = at("laptop", "/srv/a/src/main.rs");
+        assert_eq!(say(&a, &[&at("desk", "/srv/a/lib.rs")]), None);
+        assert_eq!(say(&a, &[&b]).as_deref(), Some("a/src/main.rs"));
+        assert_eq!(say(&b, &[&a]).as_deref(), Some("b/src/main.rs"));
+        assert_eq!(say(&a, &[&c]).as_deref(), Some("main.rs on the desk"));
+        let top = at("desk", "/main.rs");
+        assert_eq!(say(&top, &[&a]).as_deref(), Some("main.rs"));
+        assert_eq!(say(&a, &[&top]).as_deref(), Some("src/main.rs"));
+    }
+}

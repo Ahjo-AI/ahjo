@@ -29,10 +29,8 @@ pub struct Kept {
     pub tree: tree::Kept,
     /// The file the page showed last.
     pub file: Option<String>,
-    /// What the Files panel shows on the other pages: its tree, and the
-    /// file open in it.
+    /// The tree of the list in the panel, on the other pages.
     pub panel_tree: tree::Kept,
-    pub panel_file: Option<String>,
     pub download_folder: String,
     /// Long lines run past the edge instead of wrapping.
     pub unwrapped: bool,

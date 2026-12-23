@@ -1398,20 +1398,6 @@ impl FilesPage {
                 ),
             );
         }
-        if self.confirm_close_panel {
-            return Some(
-                line("Closing loses your unsaved changes.".into())
-                    .child(
-                        kit::button(t, "files-close-discard", "Discard and close", Kind::Primary)
-                            .debug_selector(|| "files-close-discard".into())
-                            .on_click(cx.listener(|p, _, _, cx| p.discard_and_close_panel(cx))),
-                    )
-                    .child(
-                        pane::act(t, "files-close-cancel", "Keep editing")
-                            .on_click(cx.listener(|p, _, _, cx| p.cancel_close_panel(cx))),
-                    ),
-            );
-        }
         if let Some(name) = self.upload_conflict_name() {
             return Some(
                 line(format!("{name} is already there."))
@@ -1727,10 +1713,7 @@ fn panel_row() -> Div {
 
 impl ahjo_app_kit::panel::PanelView for FilesPage {
     fn label(&self, _: &gpui::App) -> gpui::SharedString {
-        match &self.opened {
-            Some(file) => file.name.clone().into(),
-            None => "Files".into(),
-        }
+        self.panel_label()
     }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
@@ -1752,19 +1735,8 @@ impl ahjo_app_kit::panel::PanelView for FilesPage {
         })
         .into_any_element()
     }
-    fn can_go_back(&self, _: &gpui::App) -> bool {
-        self.opened.is_some()
-    }
-    fn go_back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.back_to_list(cx);
-    }
     fn may_close(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.drafts.is_empty() {
-            return true;
-        }
-        self.confirm_close_panel = true;
-        cx.notify();
-        false
+        self.may_close_panel_tab(cx)
     }
     fn focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
         Some(self.keyboard(cx))
@@ -1853,8 +1825,8 @@ impl Render for FilesPage {
                 .children(self.switcher(&t));
         }
         if self.is_panel {
-            // In the panel it is one column: the list, or the file
-            // opened from it, under what the page waits on.
+            // In the panel it is one column: the list, or one file, under
+            // what the page waits on.
             return root
                 .flex()
                 .flex_col()

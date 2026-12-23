@@ -41,6 +41,10 @@ pub(crate) struct Opening {
 pub(crate) struct Reached(pub String, pub Option<String>);
 impl EventEmitter<Reached> for Issue {}
 
+/// A file its text names is about to open.
+pub(crate) struct OpensFile;
+impl EventEmitter<OpensFile> for Issue {}
+
 pub(crate) struct Card {
     /// The page that opened it, which opens what is reached from it.
     page: WeakEntity<Issue>,
@@ -338,6 +342,12 @@ impl Issue {
                     card.open((to.0.clone(), node), trail, window, cx);
                 },
             )
+            .detach();
+            // The user goes on reading it: the file opens next to it.
+            cx.subscribe(&work, |card: &mut Card, work, _: &OpensFile, cx| {
+                let host = work.read(cx).host.clone();
+                host.keep_panel(&card.name, cx);
+            })
             .detach();
             let drafts = work.read(cx).drafts.clone();
             cx.observe(&drafts, |card: &mut Card, _, cx| card.keep_if_written(cx))

@@ -10,10 +10,9 @@ thread_local! {
     static SENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static SEARCH_PAGE: std::cell::RefCell<Option<gpui::Entity<ahjo_files_app::FilesPage>>> = const { std::cell::RefCell::new(None) };
     static TERMINAL_PAGE: std::cell::RefCell<Option<gpui::Entity<ahjo_terminals_app::Terminals>>> = const { std::cell::RefCell::new(None) };
-    static FILES_PANEL: std::cell::RefCell<Option<gpui::Entity<ahjo_files_app::FilesPage>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Files as `ahjo_files_app::build` mounts it, its panel kept for the test.
+/// Files as `ahjo_files_app::build` mounts it, the page kept for the test.
 fn observed_files_panel(
     host: ahjo_app_kit::Host,
     window: &mut gpui::Window,
@@ -26,7 +25,6 @@ fn observed_files_panel(
         let panel = gpui::AppContext::new(cx, |cx| {
             ahjo_files_app::FilesPage::panel(owner, host, window, cx)
         });
-        FILES_PANEL.with(|p| *p.borrow_mut() = Some(panel.clone()));
         page.panel = Some(panel);
         page
     })
@@ -273,29 +271,33 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
     );
     let panel_open =
         |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open());
-    // With the keyboard in the panel, its key puts it away.
+    let note_tab = leak(format!(
+        "panel-tab-files/file/{}/{}",
+        running.id,
+        file.display()
+    ));
+    // From a file its key brings the list, and from there puts it away.
+    cx.simulate_keystrokes("ctrl-shift-i");
+    tree(cx, "file-row-note.txt");
+    assert!(cx.debug_bounds(note_tab).is_some(), "each in a tab");
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
-    until(cx, "closed", |cx| {
-        cx.debug_bounds("file-view-note.txt").is_none()
-    });
+    until(cx, "closed", |cx| cx.debug_bounds("panel-right").is_none());
     assert!(!panel_open(cx));
-    assert_eq!(
-        kept(&shell, cx).panel_file.as_deref(),
-        Some(file.to_str().unwrap())
-    );
     // The keyboard was in the panel: it comes back to the page, so the
-    // panel's key still brings it back, showing the file it held.
+    // panel's key still brings it back, the file still in its tab.
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
-    until(cx, "remembered file", |cx| {
-        cx.debug_bounds("file-view-note.txt").is_some() && cx.debug_bounds("files-send").is_some()
-    });
-    assert!(panel_open(cx));
-    click(cx, "panel-back");
-    until(cx, "back to the tree, the file picked", |cx| {
+    until(cx, "the list, the file picked", |cx| {
         cx.debug_bounds("picked-note.txt").is_some() && cx.debug_bounds("files-send").is_none()
     });
+    assert!(panel_open(cx));
+    click(cx, note_tab);
+    until(cx, "the file as it was", |cx| {
+        cx.debug_bounds("file-view-note.txt").is_some() && cx.debug_bounds("files-send").is_some()
+    });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    tree(cx, "file-row-note.txt");
     // Ctrl+Shift+O over a file opened brings the find over the list; again, with
     // the find in hand, it puts the panel away.
     click(cx, "file-row-note.txt");
@@ -314,14 +316,12 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
     tree(cx, "panel-to-files");
     click(cx, "file-row-note.txt");
     tree(cx, "file-view-note.txt");
-    // Ctrl+W closes the panel's tab, not the file in it.
+    // Ctrl+W closes the file's tab, and the list shows again.
     cx.simulate_keystrokes("ctrl-w");
-    slid(cx);
     until(cx, "its tab closed", |cx| {
-        cx.debug_bounds("panel-right").is_none()
+        cx.debug_bounds(note_tab).is_none() && cx.debug_bounds("file-row-note.txt").is_some()
     });
-    cx.simulate_keystrokes("ctrl-shift-i");
-    slid(cx);
+    click(cx, "file-row-note.txt");
     tree(cx, "file-view-note.txt");
     // An edit stays in the panel until it is done: only saved contents cross.
     click(cx, "files-edit");
@@ -445,6 +445,10 @@ fn a_printed_path_opens_the_one_files_panel_and_the_windows_make_room(cx: &mut T
     until(cx, "the panel's file", |cx| {
         cx.debug_bounds("file-view-note.txt").is_some()
             && cx.debug_bounds("files-code-top-9").is_some()
+    });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    until(cx, "the list again", |cx| {
+        cx.debug_bounds("file-view-note.txt").is_none()
     });
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
@@ -626,7 +630,7 @@ fn printed_paths_with_spaces_unicode_home_and_ellipsis_open_whole(cx: &mut TestA
             cx,
         )
     });
-    let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
     let row = leak(format!("row-{}::beta", running.id));
     until(cx, "terminal session", |cx| cx.debug_bounds(row).is_some());
     ahjo_testkit::app::right_click(cx, row);
@@ -678,10 +682,13 @@ fn printed_paths_with_spaces_unicode_home_and_ellipsis_open_whole(cx: &mut TestA
         let text = std::fs::read_to_string(path).unwrap();
         slid(cx);
         until(cx, leak(format!("{want} in the panel")), |cx| {
-            panel.read_with(cx, |p, cx| {
-                p.opened.as_ref().is_some_and(|o| {
-                    o.path == want && matches!(o.show, ahjo_files_app::open::Show::Text { .. })
-                }) && p.code.read(cx).text() == text
+            page.read_with(cx, |p, cx| {
+                p.panel_tabs().iter().any(|t| {
+                    let t = t.read(cx);
+                    t.opened.as_ref().is_some_and(|o| {
+                        o.path == want && matches!(o.show, ahjo_files_app::open::Show::Text { .. })
+                    }) && t.code.read(cx).text() == text
+                })
             })
         });
     };
@@ -726,8 +733,13 @@ fn printed_paths_with_spaces_unicode_home_and_ellipsis_open_whole(cx: &mut TestA
     print_and_click(cx, "./lines.txt:20:9", "lines");
     opened(cx, &out.join("lines.txt"));
     until(cx, "line 20 at column 9", |cx| {
-        panel.read_with(cx, |p, cx| {
-            let code = p.code.read(cx);
+        page.read_with(cx, |p, cx| {
+            let tabs = p.panel_tabs();
+            let mut shown = tabs.iter().map(|t| t.read(cx));
+            let lines = shown.find(|t| t.opened.as_ref().is_some_and(|o| o.name == "lines.txt"));
+            let Some(code) = lines.map(|t| t.code.read(cx)) else {
+                return false;
+            };
             let at = code.selection();
             code.selected_text() == "alpha" && code.text()[..at.start].matches('\n').count() == 19
         })
@@ -1124,6 +1136,10 @@ fn a_breadcrumb_menu_shows_the_folder_and_opens_what_is_in_it(cx: &mut TestAppCo
         cx.debug_bounds("file-view-b.txt").is_some()
     });
 
+    cx.simulate_keystrokes("ctrl-shift-i");
+    until(cx, "the list again", |cx| {
+        cx.debug_bounds("file-view-b.txt").is_none()
+    });
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
     until(cx, "panel away", |cx| {
@@ -2943,7 +2959,7 @@ fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestApp
     let reopened = |cx: &mut VisualTestContext| {
         page.update_in(cx, |p, w, cx| {
             p.save(cx);
-            p.back_to_list(cx);
+            p.opened = None;
             p.code.update(cx, |c, cx| c.set("", cx));
             p.open(note.1.clone(), w, cx);
         });
@@ -3055,7 +3071,7 @@ fn a_read_answered_late_does_not_put_the_old_text_back(cx: &mut TestAppContext) 
     let note = root.join("note.txt").to_string_lossy().into_owned();
     late.armed.store(true, SeqCst);
     page.update_in(cx, |p, w, cx| {
-        p.back_to_list(cx);
+        p.opened = None;
         p.open(note, w, cx);
     });
     until(cx, "the first read held", |_| late.held.load(SeqCst));
@@ -3184,67 +3200,252 @@ fn a_question_goes_when_the_edit_is_undone_unless_a_save_overtakes_it(cx: &mut T
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// The question about the panel's unsaved edits is answered by the user
-/// alone: not by a save that lands, and by Esc from the list too
-/// (ahjo-3cd1).
-#[gpui::test]
-fn the_panels_question_waits_for_an_answer(cx: &mut TestAppContext) {
-    let root = ahjo_testkit::fresh_dir("files-panel-question");
-    for name in ["one.txt", "two.txt"] {
-        std::fs::write(root.join(name), "before").unwrap();
-    }
-    let running = start(root.clone());
+/// Files' list open in the panel beside the toy page; hands back the page,
+/// whose the tabs are.
+fn in_panel<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<()>,
+) -> (
+    gpui::Entity<ahjo_app_shell::Shell>,
+    gpui::Entity<ahjo_files_app::FilesPage>,
+    &'a mut VisualTestContext,
+) {
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let url = running.url.clone();
     let (shell, cx) = cx.add_window_view(move |w, cx| {
         ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), None, w, cx)
     });
+    // Files looks at the disk only while its window is the one in use.
+    cx.update(|window, _| window.activate_window());
     shell.update(cx, |s, cx| {
         s.hub()
             .update(cx, |h, cx| h.set_panel_width(480., false, cx))
     });
-    cx.simulate_keystrokes("ctrl-shift-i");
-    slid(cx);
-    let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());
-    for name in ["one.txt", "two.txt"] {
-        let row = leak(format!("file-row-{name}"));
-        if cx.debug_bounds("panel-back").is_some() {
-            click(cx, "panel-back");
-        }
-        tree(cx, row);
-        click(cx, row);
-        begin_edit(cx, &panel, name);
-    }
-    let asked = |cx: &mut VisualTestContext| cx.debug_bounds("files-close-discard").is_some();
-    panel.update(cx, |p, cx| p.save(cx));
-    press(cx, "escape");
-    click(cx, "panel-tab-close-files/files");
-    until(cx, "saved, no longer edited", |cx| {
-        panel.read_with(cx, |p, _| {
-            p.drafts.len() == 1 && p.opened.as_ref().is_some_and(|o| !o.editing)
+    until(cx, "node connected", |cx| {
+        shell.read_with(cx, |s, cx| {
+            !ahjo_app_kit::Host::new(s.hub()).nodes(cx).is_empty()
         })
     });
-    until(cx, "still asked about the other", asked);
+    cx.simulate_keystrokes("ctrl-shift-i");
+    slid(cx);
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    (shell, page, cx)
+}
 
-    panel.update_in(cx, |p, w, cx| {
-        p.cancel_close_panel(cx);
-        p.back_to_list(cx);
-        w.focus(&p.focus, cx);
+/// The tabs of the panel, by what they are called.
+fn panel_labels(
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    cx.update(|_, cx| {
+        let hub = shell.read(cx).hub().read(cx);
+        let parts = hub.panel.parts().iter();
+        let tabs = parts.flat_map(|p| p.tabs_on("toy").map(|t| t.label(cx).to_string()));
+        tabs.collect()
+    })
+}
+
+/// Clicks `name` in the panel's list, and waits for its text; hands back
+/// its tab's view.
+fn open_in_tab(
+    cx: &mut VisualTestContext,
+    page: &gpui::Entity<ahjo_files_app::FilesPage>,
+    name: &str,
+) -> gpui::Entity<ahjo_files_app::FilesPage> {
+    let row = leak(format!("file-row-{name}"));
+    if cx.debug_bounds(row).is_none() {
+        cx.simulate_keystrokes("ctrl-shift-i");
+    }
+    tree(cx, row);
+    click(cx, row);
+    tree(cx, leak(format!("file-view-{name}")));
+    page.read_with(cx, |p, cx| {
+        let tabs = p.panel_tabs();
+        let mut of = tabs.into_iter().filter(|t| {
+            let shown = t.read(cx).opened.as_ref();
+            shown.is_some_and(|o| o.name == name)
+        });
+        of.next().expect("its tab")
+    })
+}
+
+/// A file merely clicked gives its tab to the next; one written in keeps
+/// it, and asks about what is not saved when its tab closes (ahjo-blmw.6).
+#[gpui::test]
+fn a_clicked_file_gives_its_tab_to_the_next_until_it_is_edited(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-tabs");
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        std::fs::write(root.join(name), "before").unwrap();
+    }
+    let running = start(root.clone());
+    let (shell, page, cx) = in_panel(cx, &running);
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        open_in_tab(cx, &page, name);
+        assert_eq!(panel_labels(&shell, cx), ["Files", name]);
+    }
+    let three = open_in_tab(cx, &page, "three.txt");
+    begin_edit(cx, &three, "three.txt");
+    open_in_tab(cx, &page, "one.txt");
+    assert_eq!(panel_labels(&shell, cx), ["Files", "one.txt", "three.txt"]);
+    // Closing it asks, and Cancel leaves it as it is.
+    let close = leak(format!(
+        "panel-tab-close-files/file/{}/{}",
+        running.id,
+        root.join("three.txt").display()
+    ));
+    click(cx, close);
+    shows(cx, "files-close-save");
+    cx.simulate_keystrokes("escape");
+    until(cx, "nothing asked", |cx| {
+        cx.debug_bounds("files-close-save").is_none()
     });
-    until(cx, "nothing asked", |cx| !asked(cx));
-    cx.simulate_keystrokes("ctrl-w");
-    until(cx, "asked from the list", asked);
-    let is_open =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open());
-    cx.simulate_keystrokes("escape");
-    until(cx, "the question put away", |cx| !asked(cx));
-    assert!(is_open(cx));
-    // Escape again hides the panel, asking nothing: the edit is kept.
-    cx.simulate_keystrokes("escape");
-    until(cx, "hidden", |cx| !is_open(cx));
-    assert!(!asked(cx));
-    assert!(panel.read_with(cx, |p, _| p.drafts.len() == 1));
+    assert_eq!(text_of(cx, &three), "edited");
+    click(cx, close);
+    click(cx, "files-close-save");
+    until(cx, "closed, saved", |cx| {
+        panel_labels(&shell, cx) == ["Files", "one.txt"]
+    });
+    assert_eq!(std::fs::read(root.join("three.txt")).unwrap(), b"edited");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Files another page asks for, one after another, leave one tab; the same
+/// path on another device is another file, and both say where they are
+/// (ahjo-blmw.6).
+#[gpui::test]
+fn files_opened_from_another_page_reuse_a_tab_per_device(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-asked");
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        std::fs::write(root.join(name), "before").unwrap();
+    }
+    let running = start(root.clone());
+    let (shell, page, cx) = in_panel(cx, &running);
+    let host = shell.read_with(cx, |s, _| {
+        ahjo_app_kit::Host::new(s.hub()).for_page("toy", &[])
+    });
+    let ask = |cx: &mut VisualTestContext, node: &str, name: &str| {
+        let ask = ahjo_app_kit::Ask::OpenPath {
+            node: ahjo_core::NodeId(node.into()),
+            path: root.join(name).to_string_lossy().into_owned(),
+            beside: true,
+        };
+        cx.update(|_, cx| host.ask(ask, cx).unwrap());
+        cx.run_until_parked();
+    };
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        ask(cx, &running.id, name);
+        tree(cx, leak(format!("file-view-{name}")));
+        assert_eq!(panel_labels(&shell, cx), ["Files", name]);
+    }
+    let three = page.read_with(cx, |p, _| p.panel_tabs()[0].clone());
+    begin_edit(cx, &three, "three.txt");
+    ask(cx, "elsewhere", "three.txt");
+    let labels = panel_labels(&shell, cx);
+    assert_eq!(labels.len(), 3, "{labels:?}");
+    assert!(labels[1..].iter().all(|l| l.starts_with("three.txt on ")));
+    assert_ne!(labels[1], labels[2]);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Of many files open in the panel, the one shown alone is looked at on
+/// disk; another is read again once its tab shows (ahjo-blmw.6).
+#[gpui::test]
+fn only_the_file_shown_in_the_panel_follows_the_disk(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-many");
+    let names: Vec<String> = (0..30).map(|n| format!("{n:02}.txt")).collect();
+    for name in &names {
+        std::fs::write(root.join(name), "before").unwrap();
+    }
+    let running = start(root.clone());
+    let (shell, page, cx) = in_panel(cx, &running);
+    tree(cx, "file-row-00.txt");
+    for name in &names {
+        let key = key_of(&running, &root, name);
+        let list = page.read_with(cx, |p, _| p.panel.clone().unwrap());
+        list.update_in(cx, |p, w, cx| p.open_as(key.1, true, w, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(panel_labels(&shell, cx).len(), 31);
+    let tabs = page.read_with(cx, |p, _| p.panel_tabs());
+    until(cx, "every one read", |cx| {
+        tabs.iter().all(|t| text_of(cx, t) == "before")
+    });
+    for name in &names {
+        std::fs::write(root.join(name), "changed on disk").unwrap();
+    }
+    until(cx, "the one shown", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        text_of(cx, &tabs[29]) == "changed on disk"
+    });
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+    }
+    assert!(tabs[..29].iter().all(|t| text_of(cx, t) == "before"));
+    let first = key_of(&running, &root, "00.txt");
+    let list = page.read_with(cx, |p, _| p.panel.clone().unwrap());
+    list.update_in(cx, |p, w, cx| p.open_as(first.1, true, w, cx));
+    until(cx, "the first, once it shows", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        text_of(cx, &tabs[0]) == "changed on disk"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Files of one name say their folders; a rename made in the list carries
+/// the open file and its edit along, and a delete closes its tab
+/// (ahjo-blmw.6).
+#[gpui::test]
+fn the_panels_open_files_follow_what_the_list_does(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-follow");
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("note.txt"), folder).unwrap();
+    }
+    let running = start(root.clone());
+    let (shell, page, cx) = in_panel(cx, &running);
+    tree(cx, "file-row-a");
+    let list = page.read_with(cx, |p, _| p.panel.clone().unwrap());
+    for folder in ["a", "b"] {
+        let key = key_of(&running, &root, &format!("{folder}/note.txt"));
+        list.update_in(cx, |p, w, cx| p.open_as(key.1, true, w, cx));
+        cx.run_until_parked();
+    }
+    until(cx, "told apart", |cx| {
+        panel_labels(&shell, cx) == ["Files", "a/note.txt", "b/note.txt"]
+    });
+    let shown = page.read_with(cx, |p, _| p.panel_tabs()[1].clone());
+    begin_edit(cx, &shown, "note.txt");
+    cx.simulate_keystrokes("ctrl-shift-i");
+    menu_on(cx, "file-row-b");
+    menu(cx, "Rename");
+    shows(cx, "files-name");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("c");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the open file followed", |cx| {
+        panel_labels(&shell, cx) == ["Files", "a/note.txt", "c/note.txt"]
+    });
+    let moved = key_of(&running, &root, "c/note.txt");
+    assert!(shown.read_with(cx, |p, _| p.drafts.contains_key(&moved)));
+    menu_on(cx, "file-row-a");
+    menu(cx, "Delete");
+    menu(cx, "Delete");
+    until(cx, "the deleted one closed, the other alone", |cx| {
+        panel_labels(&shell, cx) == ["Files", "note.txt"]
+    });
+    // Deleted from the list, a file with an edit keeps its tab and that.
+    menu_on(cx, "file-row-c");
+    menu(cx, "Delete");
+    menu(cx, "Delete");
+    until(cx, "deleted", |_| !root.join("c").exists());
+    cx.run_until_parked();
+    assert_eq!(panel_labels(&shell, cx), ["Files", "note.txt"]);
+    assert_eq!(text_of(cx, &shown), "edited");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -3266,9 +3467,8 @@ fn the_panels_file_follows_the_disk_after_it_was_out_of_sight(cx: &mut TestAppCo
     cx.update(|window, _| window.activate_window());
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
-    let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());
-    tree(cx, "file-row-one.txt");
-    click(cx, "file-row-one.txt");
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let panel = open_in_tab(cx, &page, "one.txt");
     until(cx, "the file read", |cx| text_of(cx, &panel) == "before");
     let open = |cx: &mut VisualTestContext, open: bool| {
         shell.update(cx, |s, cx| {
@@ -4903,7 +5103,7 @@ fn every_file_act_in_the_files_panel_reaches_the_disk(cx: &mut TestAppContext) {
             == Some("written")
     });
     click(cx, "files-discard");
-    click(cx, "panel-back");
+    cx.simulate_keystrokes("ctrl-shift-i");
     tree(cx, "file-row-new.txt");
     menu_on(cx, "file-row-new.txt");
     menu(cx, "Delete");
@@ -5825,6 +6025,33 @@ fn save_both_keeps_the_edit_and_what_changed_on_disk(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A file renamed before its first read is answered is read by its new name
+/// (ahjo-4djg).
+#[gpui::test]
+fn a_file_renamed_while_it_is_read_shows_its_text(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-renamed-reading");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::before(&running.url);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &["other.txt"]);
+    let note = root.join("note.txt").to_string_lossy().into_owned();
+    late.armed.store(true, SeqCst);
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    until(cx, "the read held", |_| late.held.load(SeqCst));
+    menu_on(cx, "file-row-note.txt");
+    menu(cx, "Rename");
+    shows(cx, "files-name");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("new.txt");
+    cx.simulate_keystrokes("enter");
+    until(cx, "its text", |cx| text_of(cx, &page) == "before");
+    late.release.store(true, SeqCst);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The same line changed on both sides: saved together once a side is
 /// picked, and the pick can change.
 #[gpui::test]
@@ -5995,9 +6222,9 @@ fn undone_and_left_while_save_both_is_on_its_way_still_asks(cx: &mut TestAppCont
     shows(cx, "conflict-both");
     page.update_in(cx, |p, w, cx| p.save_both(w, cx));
     press(cx, "ctrl-z");
-    page.update(cx, |p, cx| {
+    page.update(cx, |p, _| {
         assert!(p.opened.as_ref().unwrap().saving.is_some());
-        p.back_to_list(cx);
+        p.opened = None;
     });
     let both = "my one\ntwo\nfirst\n";
     until(cx, "saved", |_| on_disk(&root) == both);
@@ -6099,7 +6326,7 @@ fn an_edit_opened_again_after_a_change_still_saves_both(cx: &mut TestAppContext)
     std::fs::write(root.join("note.txt"), "one\ntwo\ntheirs\n").unwrap();
     let path = root.join("note.txt").to_string_lossy().into_owned();
     page.update_in(cx, |p, w, cx| {
-        p.back_to_list(cx);
+        p.opened = None;
         p.code.update(cx, |c, cx| c.set("", cx));
         p.open(path, w, cx);
     });

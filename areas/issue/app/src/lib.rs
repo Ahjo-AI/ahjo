@@ -1505,8 +1505,8 @@ impl Issue {
     }
 
     /// A link in an item's text: a Bead id shows that Bead, `#n` its issue
-    /// or pull request (or GitHub's page when not read), anything else
-    /// opens in the browser.
+    /// or pull request (or GitHub's page when not read), a file's path the
+    /// file in the panel, anything else opens in the browser.
     pub fn follow_link(&mut self, link: &str, project: usize, cx: &mut Context<Self>) {
         if let Some(id) = link.strip_prefix(prose::BEAD_LINK) {
             if let Some(row) = self.board.find_from(id, project) {
@@ -1527,9 +1527,56 @@ impl Issue {
                     }
                 }
             }
+        } else if let Some(path) = link.strip_prefix(prose::FILE_LINK) {
+            self.open_file(path, project, cx);
+        } else if !link.contains(':') && !link.starts_with('#') {
+            self.open_file(link, project, cx);
         } else {
             cx.open_url(link);
         }
+    }
+
+    /// Opens the file an item's text names, in the panel: whole from the
+    /// top, or from the folder of the item's project.
+    fn open_file(&mut self, named: &str, project: usize, cx: &mut Context<Self>) {
+        let (path, part) = prose::split_place(named);
+        let Some(node) = self.node_for_project(project).map(NodeId) else {
+            return;
+        };
+        let path = match (&self.board.projects[project].checkout, path) {
+            (_, path) if path.starts_with('/') => path.to_owned(),
+            (Some(folder), path) => {
+                let path = path.strip_prefix("./").unwrap_or(path);
+                format!("{}/{path}", folder.trim_end_matches('/'))
+            }
+            (None, _) => {
+                self.host
+                    .toast(&format!("{path}: its repository is not on this device"), cx);
+                return;
+            }
+        };
+        let ask = match part {
+            Some(part) => Ask::Reveal {
+                what: "path".into(),
+                id: path,
+                node: Some(node),
+                part: Some(part.to_owned()),
+                beside: true,
+            },
+            None => Ask::OpenPath {
+                node,
+                path,
+                beside: true,
+            },
+        };
+        cx.emit(beside::OpensFile);
+        // Its tab, if it stands in one, is kept by then.
+        let host = self.host.clone();
+        cx.defer(move |cx| {
+            if let Err(error) = host.ask(ask, cx) {
+                host.toast(&error.message, cx);
+            }
+        });
     }
 
     /// A family link: the row if the node read it, else nothing to open.

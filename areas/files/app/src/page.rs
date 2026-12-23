@@ -1,6 +1,7 @@
 //! Page state, file requests and user actions.
 mod edit;
 mod nav;
+mod panel;
 mod theirs;
 use crate::{
     open::{self, Draft, OnDisk, Opened, Show},
@@ -167,8 +168,6 @@ pub struct FilesPage {
     /// A name renamed where it is shown.
     pub name_edit: Entity<InlineEdit>,
     copy_ordinal: usize,
-    /// The panel asked to close with unsaved edits: what to do with them.
-    pub confirm_close_panel: bool,
     pub drawn: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// The pictures the open Markdown shows, by node, the Markdown's path
     /// and the picture's, read once while it is open.
@@ -207,8 +206,12 @@ pub struct FilesPage {
     reveal_pending: Option<String>,
     /// Folders asked for and not answered yet.
     listing: std::collections::HashSet<String>,
-    /// This is the window's Files panel, not the page.
+    /// This is in the window's panel, not the page: the list, or one file.
     pub is_panel: bool,
+    /// The file's tab this is in the panel; none for the list.
+    pub(crate) panel_tab: Option<panel::PanelTab>,
+    /// The page's: the files open in the panel, each a view of its own.
+    file_tabs: Vec<WeakEntity<FilesPage>>,
     pub shown: bool,
     /// The page's: the Files panel it lends the other pages.
     pub panel: Option<Entity<FilesPage>>,
@@ -580,12 +583,6 @@ impl Page for FilesPage {
                 self.open_unasked(file, true, window, cx);
                 self.tab_into_view_soon(window, cx);
             }
-            if let (Some(panel), Some(file)) = (&self.panel, kept.panel_file) {
-                panel.update(cx, |p, cx| {
-                    p.open_unasked(file, true, window, cx);
-                    p.watch(window, cx);
-                });
-            }
         }
     }
     fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -813,7 +810,6 @@ impl FilesPage {
             name_field,
             name_edit: name_edit.clone(),
             copy_ordinal: 1,
-            confirm_close_panel: false,
             drawn: Vec::new(),
             md_pictures: Default::default(),
             head_room: Default::default(),
@@ -832,6 +828,8 @@ impl FilesPage {
             reveal_pending: None,
             listing: Default::default(),
             is_panel: false,
+            panel_tab: None,
+            file_tabs: Vec::new(),
             shown: false,
             panel: None,
             owner: None,
@@ -925,9 +923,8 @@ impl FilesPage {
         self.host.report(Status::failure(text), cx);
     }
 
-    /// The window's Files panel: a Files of its own in one column (the
-    /// list, or the file opened from it), which the page lends the other
-    /// pages at the edge its setting says.
+    /// The list in the window's panel: a Files of its own, which the page
+    /// lends the other pages. What it opens has tabs of its own.
     pub fn panel(
         owner: WeakEntity<Self>,
         host: Host,
@@ -1022,13 +1019,9 @@ impl FilesPage {
             self.tree.roots.is_empty() || paths::root_of(&self.tree.roots, f).is_some()
         });
         panel.update(cx, |p, cx| {
-            if let Some((node, folder)) = folder.filter(|_| find || p.opened.is_none()) {
+            if let Some((node, folder)) = folder {
                 p.on_node(&node, cx);
-                p.opened = None;
                 p.show_folder(folder, cx);
-            } else if find {
-                // The find stands over the list, not the file.
-                p.back_to_list(cx);
             }
             p.refresh_recent(cx);
             p.watch(window, cx);
@@ -1071,9 +1064,8 @@ impl FilesPage {
     }
 
     /// A file asked for beside another page (a path clicked in a
-    /// terminal, evidence in a run): it opens in the Files panel, at
-    /// `line` when one is named, and the panel opens, the page beside
-    /// making room for it.
+    /// terminal, evidence in a run): it opens in a tab of the panel, at
+    /// `line` when one is named, the page beside making room for it.
     fn open_in_panel(
         &mut self,
         node: NodeId,
@@ -1083,16 +1075,14 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.panel.clone() else {
-            return;
+        let to = panel::ToOpen {
+            node: node.to_string(),
+            path,
+            line,
+            column,
+            ..Default::default()
         };
-        panel.update(cx, |p, cx| {
-            p.on_node(node.as_str(), cx);
-            p.show_in_tree(&path, cx);
-            p.open_at(path, line, column, window, cx);
-            p.watch(window, cx);
-        });
-        self.show_panel(cx);
+        self.open_panel_tab(to, window, cx);
     }
     fn request(
         &self,
@@ -1251,7 +1241,7 @@ impl FilesPage {
     /// Opens the file an Enter pressed before any answer waited for.
     pub(crate) fn open_first_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.find.as_mut().and_then(|f| f.take_first()) {
-            self.open(path, window, cx);
+            self.open_as(path, true, window, cx);
             cx.notify();
         }
     }
@@ -1312,24 +1302,12 @@ impl FilesPage {
         self.keep(cx);
         cx.notify();
     }
-    /// In the panel: from the file back to the list, the file
-    /// picked in it.
-    pub fn back_to_list(&mut self, cx: &mut Context<Self>) {
-        if let Some(o) = self.opened.take() {
-            self.pick = Some(Pick::Node(o.path));
-            self.scroll_pending = !self.scroll_to_pick();
-        }
-        self.keep(cx);
-        cx.notify();
-    }
     /// A breadcrumb's folder: in the list when the side is the folders,
-    /// otherwise as a place. The panel is the file or the list, so the
-    /// file gives way or the list never appears.
-    pub fn show_crumb(&mut self, path: &str, cx: &mut Context<Self>) {
-        if self.is_panel && self.opened.take().is_some() {
-            self.keep(cx);
-        }
-        if self.side == Side::Folders {
+    /// otherwise as a place. Over a file in the panel, in the list there.
+    pub fn show_crumb(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_tab.is_some() {
+            self.show_in_list(path.to_owned(), window, cx);
+        } else if self.side == Side::Folders {
             self.show_in_tree(path, cx);
         } else {
             self.show_place(path.to_owned(), cx);
@@ -1698,7 +1676,17 @@ impl FilesPage {
             },
             Pick::Hit(i) => {
                 let hit = self.find.as_ref().and_then(|f| f.matches().get(i).cloned());
+                let is_apart = hit.as_ref().is_some_and(|h| self.opens_apart(&h.path));
                 match (hit, self.find.as_mut()) {
+                    (Some(hit), _) if is_apart => {
+                        let to = panel::ToOpen {
+                            path: hit.path,
+                            line: hit.line,
+                            keep,
+                            ..Default::default()
+                        };
+                        self.open_apart(to, window, cx);
+                    }
                     (Some(hit), _) => self.open_at(hit.path, hit.line, None, window, cx),
                     // Enter before any answer: the first file found opens.
                     (None, Some(find)) if i == 0 && find.widening => find.open_first = true,
@@ -1727,6 +1715,15 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.opens_apart(&path) {
+            let to = panel::ToOpen {
+                path,
+                line,
+                column,
+                ..Default::default()
+            };
+            return self.open_apart(to, window, cx);
+        }
         let key = (self.tree.node.clone(), path.clone());
         // At a line it opens to its source, from its first frame: a page
         // asked for at a line never runs.
@@ -1779,9 +1776,10 @@ impl FilesPage {
         Some(paths::join(&folder, &neighbor.name))
     }
 
-    /// Opens a file in a tab of its own, and shows it in the tree.
+    /// Opens a file in a tab of its own, and shows it in the tree. From
+    /// the panel it was merely clicked: the next one takes its tab.
     pub fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_as(path, true, window, cx)
+        self.open_as(path, !self.is_panel, window, cx)
     }
     /// Opens a file the user did not ask to see as a page now.
     fn open_unasked(
@@ -1804,6 +1802,14 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.opens_apart(&path) {
+            let to = panel::ToOpen {
+                path,
+                keep,
+                ..Default::default()
+            };
+            return self.open_apart(to, window, cx);
+        }
         if store::kinds::browsable(&path) {
             let folder = paths::parent(&path);
             if !self.tree.listings.contains_key(&folder) && !self.listing.contains(&folder) {
@@ -1857,10 +1863,6 @@ impl FilesPage {
         self.seen.remove(&path);
         self.symbols.clear();
         self.opened = Some(Opened::reading(node.clone(), path.clone()));
-        // In the panel, the file takes the list's place: the keys go with it.
-        if self.is_panel && self.query.read(cx).is_focused(window) {
-            window.focus(&self.focus, cx);
-        }
         self.follow_open(&path);
         self.ask_status(&paths::parent(&path), cx);
         self.keep(cx);
@@ -2137,7 +2139,7 @@ impl FilesPage {
             && self.query.read(cx).is_focused(window)
             && self.query.read(cx).text.is_empty()
         {
-            self.escape_panel(cx);
+            self.hide_panel(cx);
             cx.stop_propagation();
             return;
         }
@@ -2275,7 +2277,7 @@ impl FilesPage {
             // In the panel, Esc hides it with its drafts kept, with a find
             // under the file shown too.
             "escape" if self.is_panel && (self.find.is_none() || self.opened.is_some()) => {
-                self.escape_panel(cx);
+                self.hide_panel(cx);
             }
             "escape" => {
                 if self.find.is_some() {
@@ -2506,35 +2508,9 @@ impl FilesPage {
                     return;
                 }
                 if let Naming::Rename(from) = &naming {
-                    let to = &made;
-                    store::drafts::move_drafts(&mut p.drafts, &node, from, to);
-                    // Tabs follow what they show.
-                    let under: Vec<store::tabs::Key> = p
-                        .tabs
-                        .open
-                        .iter()
-                        .map(|t| t.key.clone())
-                        .filter(|k| k.0 == node && paths::inside(from, &k.1))
-                        .collect();
-                    for k in under {
-                        p.tab_kept.remove(&k);
-                        let path = format!("{to}{}", &k.1[from.len()..]);
-                        p.tabs.moved(&k, (node.clone(), path));
-                    }
-                    if let Some(opened) = p
-                        .opened
-                        .as_mut()
-                        .filter(|o| o.node == node && paths::inside(from, &o.path))
-                    {
-                        opened.path = format!("{to}{}", &opened.path[from.len()..]);
-                        opened.name = paths::base_name(&opened.path).to_owned();
-                        // A save on its way answers for the old name: it
-                        // must not hold back the next.
-                        opened.saving = None;
-                    }
-                    if p.tree.open.remove(from) {
-                        p.tree.open.insert(to.clone());
-                    }
+                    p.moved(&node, from, &made, cx);
+                    let (at, from, to) = (node.clone(), from.clone(), made.clone());
+                    p.tell_others(move |p, cx| p.moved(&at, &from, &to, cx), cx);
                 }
                 p.naming = None;
                 p.name_field
@@ -2548,8 +2524,18 @@ impl FilesPage {
                 p.keep(cx);
                 // A new file opens, to be written.
                 if file {
-                    p.open(made.clone(), window, cx);
-                    p.edit_due = true;
+                    if p.opens_apart(&made) {
+                        let to = panel::ToOpen {
+                            path: made.clone(),
+                            keep: true,
+                            edit: true,
+                            ..Default::default()
+                        };
+                        p.open_apart(to, window, cx);
+                    } else {
+                        p.open(made.clone(), window, cx);
+                        p.edit_due = true;
+                    }
                 }
                 cx.notify();
             });
@@ -2586,24 +2572,9 @@ impl FilesPage {
                 if let Err(error) = answer {
                     p.fail(error.message, cx);
                 } else {
-                    let gone: Vec<store::tabs::Key> = p
-                        .tabs
-                        .open
-                        .iter()
-                        .map(|t| t.key.clone())
-                        .filter(|k| k.0 == node && paths::inside(&path, &k.1))
-                        .collect();
-                    for k in gone {
-                        p.drafts.remove(&k);
-                        p.close_now(k, cx);
-                    }
-                    if p.opened
-                        .as_ref()
-                        .is_some_and(|o| o.node == node && paths::inside(&path, &o.path))
-                    {
-                        p.opened = None;
-                    }
-                    p.tree.open.remove(&path);
+                    p.gone(&node, &path, cx);
+                    let (at, gone) = (node.clone(), path.clone());
+                    p.tell_others(move |p, cx| p.gone_elsewhere(&at, &gone, cx), cx);
                     p.list(paths::parent(&path), cx);
                     p.refresh_status(cx);
                     p.refresh_recent(cx);
@@ -3148,13 +3119,12 @@ impl FilesPage {
         self.send_path(path, cx);
     }
     pub(crate) fn keep(&self, cx: &mut Context<Self>) {
-        if self.split_of.is_some() {
+        if self.split_of.is_some() || self.panel_tab.is_some() {
             return;
         }
         let mut k: store::Kept = self.host.setting(cx).unwrap_or_default();
         if self.is_panel {
             k.panel_tree = self.tree.kept();
-            k.panel_file = self.opened.as_ref().map(|o| o.path.clone());
         } else {
             k.tree = self.tree.kept();
             k.file = self
@@ -3183,7 +3153,9 @@ impl FilesPage {
                 p.split.is_some() && p.seen_now(cx)
             });
         }
-        if self.is_panel {
+        if self.panel_tab.is_some() {
+            self.host.panel_shows(&self.panel_name(), cx)
+        } else if self.is_panel {
             self.host.panel_shows(PANEL, cx) && self.host.shown_page(cx) != Some(<Self as Page>::ID)
         } else {
             self.shown

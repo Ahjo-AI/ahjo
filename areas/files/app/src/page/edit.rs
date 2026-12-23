@@ -11,17 +11,6 @@ impl FilesPage {
         self.host.put_panel_away(cx);
     }
 
-    pub fn cancel_close_panel(&mut self, cx: &mut Context<Self>) {
-        self.confirm_close_panel = false;
-        cx.notify();
-    }
-
-    pub fn discard_and_close_panel(&mut self, cx: &mut Context<Self>) {
-        self.drafts.clear();
-        self.drop_answered();
-        self.host.close_panel(crate::page::PANEL, cx);
-    }
-
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         let Some(o) = self.opened.as_ref() else {
             return;
@@ -29,6 +18,9 @@ impl FilesPage {
         let text = self.code.read(cx).text().to_owned();
         let key = o.key();
         self.tabs.keep(&key);
+        if self.panel_tab.is_some() {
+            self.host.keep_panel(&self.panel_name(), cx);
+        }
         self.symbols = store::symbols::of(&o.name, &text);
         if self.infile.is_some() {
             self.refind(false, cx);
@@ -64,21 +56,11 @@ impl FilesPage {
                 o.asks = None;
             }
         }
-        self.confirm_close_panel &= !drafts.is_empty();
     }
     /// Puts `question` away if the file shown is asked it; whether it was.
     pub(super) fn take_question(&mut self, question: Question) -> bool {
         let asks = self.opened.as_mut().map(|o| &mut o.asks);
         asks.is_some_and(|q| q.take_if(|q| *q == question).is_some())
-    }
-    /// Esc in the panel's list or its empty find: the question about its
-    /// unsaved edits goes first, then the panel.
-    pub(super) fn escape_panel(&mut self, cx: &mut Context<Self>) {
-        if self.confirm_close_panel {
-            self.cancel_close_panel(cx);
-        } else {
-            self.hide_panel(cx);
-        }
     }
 
     pub fn edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -104,10 +86,6 @@ impl FilesPage {
         }
         if self.asked_to_close().is_some() {
             self.close_cancel(cx);
-            return;
-        }
-        if self.confirm_close_panel {
-            self.cancel_close_panel(cx);
             return;
         }
         if self.opened.as_ref().is_some_and(|o| !o.editing) {
@@ -346,6 +324,9 @@ impl FilesPage {
                     }
                 }
                 p.tabs.moved(&key, new_key.clone());
+                if target != path {
+                    p.tell_others(|_, _| {}, cx);
+                }
                 // Asked while the save was on its way: about what was typed
                 // since, if anything was.
                 p.drop_answered();

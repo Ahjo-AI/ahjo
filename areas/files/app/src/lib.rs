@@ -17,8 +17,8 @@ pub fn build(
 ) -> ahjo_app_kit::Mounted {
     ahjo_app_kit::mount(host, window, cx, |host, window, cx| {
         let mut page = FilesPage::new(host.clone(), window, cx);
-        // Files in the window's panel, on the other pages: a Files of its
-        // own in one column, the list or the file opened from it.
+        // The list in the window's panel, on the other pages, is a Files of
+        // its own; the files opened from it have tabs of their own there.
         let owner = cx.weak_entity();
         let panel = gpui::AppContext::new(cx, |cx| FilesPage::panel(owner, host, window, cx));
         page.panel = Some(panel);

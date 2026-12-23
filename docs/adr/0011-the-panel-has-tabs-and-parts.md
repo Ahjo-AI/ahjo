@@ -30,10 +30,10 @@ themselves had each grown their own look, keys, layout and dismissal, and
 duplicated features such as Files beside the Files page.
 
 Tabs came first (ahjo-blmw.1), then Send and a relay's card under them
-(ahjo-blmw.5) and a tab for each issue (ahjo-blmw.2). A tab for each file,
-parts, named panels and coming back after a restart are built by the other
-Beads under ahjo-blmw; until each is closed, Files has one tab for all it
-opens, and the panel has one part and no name.
+(ahjo-blmw.5) and a tab for each issue (ahjo-blmw.2) and each file
+(ahjo-blmw.6). Parts, named panels and coming back after a restart are built
+by the other Beads under ahjo-blmw; until each is closed, the panel has one
+part and no name.
 
 ## Considered options
 

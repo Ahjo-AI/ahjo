@@ -6,7 +6,8 @@ use crate::Issue;
 use crate::drafts::Fact;
 use crate::store::issue::RowKey;
 use crate::tests::snapshot;
-use ahjo_app_kit::{Host, Hub};
+use ahjo_app_kit::hub::HubEvent;
+use ahjo_app_kit::{Answers, Ask, Host, Hub};
 use ahjo_core::NodeId;
 use ahjo_issue_contract::{ProjectView, Snapshot, commands::EditIssue};
 use gpui::{AppContext, Entity, Render, TestAppContext, VisualTestContext};
@@ -230,6 +231,53 @@ fn a_link_to_an_item_of_another_node_opens_it_there(cx: &mut TestAppContext) {
     let mut open = tabs(&hub, cx);
     open.sort();
     assert_eq!(open, ["An old question", "Grill brain ownership"]);
+}
+
+#[gpui::test]
+fn a_file_its_text_names_opens_and_the_issue_keeps_its_tab(cx: &mut TestAppContext) {
+    let (work, hub, cx) = page(cx);
+    read(&work, "node", snapshot(), cx);
+    let open_asks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = open_asks.clone();
+    hub.update(cx, |h, _| {
+        h.set_answers(vec![(
+            "files",
+            &[Answers::OpenPath, Answers::Reveal("path")],
+        )])
+    });
+    let _hearing = cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+            if let HubEvent::Ask { ask, .. } = event {
+                hears.borrow_mut().push(ask.clone());
+            }
+        })
+    });
+    open(&work, ZVI, false, cx);
+    let shown = card(&work, 0, cx).read_with(cx, |c, _| c.work.clone());
+    shown.update(cx, |w, cx| {
+        let project = w.board.rows[w.shown_row().expect("the item")].project;
+        w.follow_link("file-path:docs/a.md", project, cx);
+        w.follow_link("file-path:/srv/b.rs:3", project, cx);
+    });
+    cx.run_until_parked();
+    let node = NodeId("node".into());
+    let asked = [
+        Ask::OpenPath {
+            node: node.clone(),
+            path: "/srv/data/context/docs/a.md".into(),
+            beside: true,
+        },
+        Ask::Reveal {
+            what: "path".into(),
+            id: "/srv/b.rs".into(),
+            node: Some(node),
+            part: Some("3".into()),
+            beside: true,
+        },
+    ];
+    assert_eq!(*open_asks.borrow(), asked);
+    open(&work, OLD, false, cx);
+    assert_eq!(tabs(&hub, cx).len(), 2);
 }
 
 #[gpui::test]
