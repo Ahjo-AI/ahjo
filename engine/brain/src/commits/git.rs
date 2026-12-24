@@ -194,7 +194,7 @@ impl Repo {
     /// What Git lacks to say whom a commit is by, as settings for one
     /// command: none where it knows, as by the user's own settings. Someone
     /// who never set Git up is named by their account on this machine, and
-    /// has an address nobody else can have.
+    /// has an address nobody else can have, unless `EMAIL` says theirs.
     pub fn unnamed(&self) -> Vec<String> {
         let account = (["USER", "LOGNAME", "USERNAME"].iter())
             .filter_map(|name| std::env::var(name).ok())
@@ -205,7 +205,9 @@ impl Repo {
             true => letter,
             false => '-',
         };
-        let address = account.chars().map(plain).collect::<String>() + "@localhost";
+        let address = (std::env::var("EMAIL").ok())
+            .filter(|address| !address.trim().is_empty())
+            .unwrap_or_else(|| account.chars().map(plain).collect::<String>() + "@localhost");
         let mut lacks: Vec<String> = Vec::new();
         // The address first: Git may know the name from the machine.
         for (setting, value) in [("user.email", address), ("user.name", account)] {

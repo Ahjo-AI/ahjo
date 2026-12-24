@@ -1142,6 +1142,7 @@ impl Turn {
         let turn = (self.turn.try_clone()).map_err(|error| failed(error.to_string()))?;
         let merged = (self.repo.git())
             .env("LC_ALL", "C")
+            .args(as_settings(&self.repo.unnamed()))
             .args(["-c", "merge.autoStash=false", "merge", "--no-edit", "--ff"])
             .args(["--commit", "--no-squash", "--quiet", &theirs])
             .stdin(turn)

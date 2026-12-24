@@ -1102,6 +1102,38 @@ fn a_page_is_saved_where_git_does_not_know_who_the_user_is() {
     }
 }
 
+/// The same for the commit that joins a pull with what is here.
+#[test]
+fn a_pull_is_joined_where_git_does_not_know_who_the_user_is() {
+    let home = Home::new();
+    home.git(&["init", "-q", "-b", "main"]);
+    home.git(&["config", "user.useConfigOnly", "true"]);
+    let mut command = home.command(&["serve"]);
+    command.env("USER", "robin");
+    let _serving = home.serve_by(command);
+    let text = home.dir.path().join("text");
+    std::fs::write(&text, "# A page\n").unwrap();
+    let text = text.to_str().unwrap();
+    let write = |page| home.brain(&["write", page, "-m", page, "--new", "--file", text]);
+    write("first.md");
+    let folder = |name: &str| home.dir.path().join(name).to_str().unwrap().to_owned();
+    let (remote, other) = (folder("remote.git"), folder("other"));
+    home.git(&["clone", "-q", "--bare", ".", &remote]);
+    home.git(&["clone", "-q", &remote, &other]);
+    let theirs = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    home.git(&[&["-C", other.as_str()][..], &theirs].concat());
+    home.git(&["-C", &other, "push", "-q", "origin", "main"]);
+    write("second.md");
+    // Only now, so that the server has nothing to push before the pull.
+    home.git(&["remote", "add", "origin", &remote]);
+    home.git(&["config", "branch.main.remote", "origin"]);
+    home.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    home.brain(&["pull"]);
+    let joined = home.git(&["log", "-1", "--merges", "--format=%an <%ae>|%cn <%ce>"]);
+    let by = "robin <robin@localhost>";
+    assert_eq!(joined, format!("{by}|{by}\n"));
+}
+
 /// A `git` that kills the server it runs under, once HEAD has moved.
 #[cfg(unix)]
 #[test]

@@ -599,7 +599,7 @@ fn brain_alone_installs_with_git_and_not_what_only_swarm_needs() {
         .says("done: Ahjo Brain 0.2.0 is installed")
         .says("brain ask needs one to answer");
     // The stand-in for Git knows a name.
-    assert!(!ran.said().contains("does not know your name"));
+    assert!(!ran.said().contains("has no name and address set"));
     let runs = trial.ahjo_runs();
     assert!(runs.starts_with("install brain --app "), "{runs}");
     assert!(runs.trim_end().ends_with("/ahjo-brain"), "{runs}");
@@ -614,7 +614,7 @@ fn brain_alone_installs_with_git_and_not_what_only_swarm_needs() {
     trial
         .run(&["brain"])
         .exits(0)
-        .says("Git does not know your name yet");
+        .says("Git has no name and address set for you");
     trial.remove("git");
     trial.run(&["brain"]).exits(4).says("git is missing");
 }
