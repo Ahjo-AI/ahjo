@@ -12,11 +12,16 @@ use super::corpus::{self, GOOD};
 use super::{Duration, Home, Instant, PATIENCE, POLICY, Serving, holds};
 
 /// Serves `home` with `script` as the only coding agent it finds.
+/// `stays` in it waits until the home has a file `go`, and ends the agent
+/// once there is no home.
 pub(super) fn serve_with(home: &Home, script: &str, ask: &str) -> Serving {
     let bin = home.dir.path().join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let at = home.dir.path().display();
-    let script = format!("#!/bin/sh\ncat > '{at}/prompt'\necho \"$*\" > '{at}/flags'\n{script}\n");
+    let script = format!(
+        "#!/bin/sh\nstays() {{ while [ ! -e '{at}/go' ]; do [ -d '{at}' ] || exit 5; sleep 0.1; done; }}\n\
+         cat > '{at}/prompt'\necho \"$*\" > '{at}/flags'\n{script}\n"
+    );
     std::fs::write(bin.join("claude"), script).unwrap();
     std::fs::set_permissions(bin.join("claude"), PermissionsExt::from_mode(0o755)).unwrap();
     let file = home.file();
@@ -158,7 +163,7 @@ fn a_brain_that_does_not_hold_it_says_so_and_a_failure_is_told_apart() {
 fn never_answers(home: &Home) -> (Serving, PathBuf) {
     let at = home.dir.path().join("child");
     let script = format!(
-        "sleep 600 &\necho $! > '{0}.new'; mv '{0}.new' '{0}'\nwait",
+        "stays &\necho $! > '{0}.new'; mv '{0}.new' '{0}'\nwait",
         at.display()
     );
     (serve_with(home, &script, ""), at)
@@ -239,12 +244,7 @@ fn a_slow_answer_is_picked_up_with_its_key() {
         &[claim("Oak is cheap.", "boats", "Oak is cheap for now.")],
         "",
     );
-    // It ends by itself when a cut-off run leaves it behind: a process left
-    // over keeps the job's heavy slot (ahjo-o028).
-    let script = format!(
-        "echo began >> '{at}/runs'\nn=0\nwhile [ ! -e '{at}/go' ]; do\n\
-         n=$((n+1)); [ -d '{at}' ] && [ $n -lt 600 ] || exit 5; sleep 0.1; done\n{answers}"
-    );
+    let script = format!("echo began >> '{at}/runs'\nstays\n{answers}");
     let _serving = serve_with(&home, &script, "");
     let asked = json!({"question": "oak", "key": "wood"});
     // One caller leaves without a word, as a chat's client does.

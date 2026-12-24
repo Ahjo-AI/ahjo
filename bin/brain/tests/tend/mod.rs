@@ -202,7 +202,7 @@ fn a_server_that_stops_waits_for_no_agent() {
     let before = home.git(&["rev-parse", "HEAD"]);
 
     let at = "[brain.gardener]\nat = \"03:30\"\n";
-    let mut serving = serve_with(&home, "exec sleep 600", at);
+    let mut serving = serve_with(&home, "stays", at);
     let started = Instant::now();
     while !home.dir.path().join("flags").exists() {
         assert!(started.elapsed() < PATIENCE, "the agent never began");

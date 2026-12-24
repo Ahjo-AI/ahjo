@@ -523,7 +523,7 @@ fn a_connector_is_made_only_with_a_good_name_and_something_to_do() {
 fn one_question_is_answered_at_a_time_and_one_begun_outlives_no_chat() {
     let home = with_door(in_git(GOOD));
     let begun = home.dir.path().join("begun");
-    let script = format!("touch '{}'\nsleep 600", begun.display());
+    let script = format!("touch '{}'\nstays", begun.display());
     let _serving = super::ask::serve_with(&home, &script, "");
     let chat = Chat::new(&home, "pine", "read,ask");
     let question = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",

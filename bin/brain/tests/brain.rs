@@ -32,6 +32,36 @@ struct Home {
     /// given to another test's, which then refuses what was meant for this
     /// one (ahjo-boof).
     name: String,
+    #[cfg(unix)]
+    _cut_off: CutOff,
+}
+
+/// Ends what serves a home, and removes the home, when the test is killed.
+/// What a fake agent waits for ends with the home, so that nothing keeps the
+/// heavy slot the test ran in (ahjo-o028).
+#[cfg(unix)]
+struct CutOff(ahjo_testkit::warden::Warden);
+
+#[cfg(unix)]
+impl CutOff {
+    fn new(home: &Path) -> CutOff {
+        let script = r#"for it in /proc/[0-9]*; do
+            [ "$(readlink "$it/cwd")" != "$1" ] || kill -9 "${it#/proc/}"
+        done
+        rm -rf "$1""#;
+        CutOff(ahjo_testkit::warden::Warden::new(
+            script,
+            &[home.as_os_str()],
+        ))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CutOff {
+    /// The test ended by itself, and has done all this.
+    fn drop(&mut self) {
+        self.0.dismiss();
+    }
 }
 
 impl Home {
@@ -55,7 +85,12 @@ impl Home {
 
     fn named(name: String, text: &str) -> Home {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home { dir, name };
+        let home = Home {
+            #[cfg(unix)]
+            _cut_off: CutOff::new(dir.path()),
+            dir,
+            name,
+        };
         std::fs::create_dir_all(home.config()).unwrap();
         std::fs::write(home.file(), text).unwrap();
         home
