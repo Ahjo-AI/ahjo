@@ -39,6 +39,7 @@ const RULES: &str = "AHJO_ADMISSION_RULES";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Rules {
     pool: u64,
+    windows_ramp_ms: u64,
     front_after_ms: u64,
     repeated_within_ms: u64,
     look_ms: u64,
@@ -47,6 +48,7 @@ struct Rules {
 
 const RULE: Rules = Rules {
     pool: 16 * GIB,
+    windows_ramp_ms: 3 * MINUTE,
     front_after_ms: 60 * MINUTE,
     repeated_within_ms: 60 * MINUTE,
     look_ms: 10 * MINUTE,
@@ -99,7 +101,7 @@ fn admission(dir: &Path, rules: &str) -> Admission {
             wsl_total: 31 * GIB,
             wsl_floor: 8 * GIB,
             windows_floor: 4 * GIB,
-            windows_ramp_ms: 3 * MINUTE,
+            windows_ramp_ms: rules.windows_ramp_ms,
             all_core_jobs: 2,
             card_headroom: GIB / 2,
             front_after_ms: rules.front_after_ms,
@@ -2510,7 +2512,11 @@ fn a_job_behind_its_gate_is_confirmed_in_the_repaired_ledger() {
 #[test]
 fn a_live_scope_the_record_does_not_tell_of_holds_all_it_may() {
     for (limit, hold) in [(Some("3221225472\n"), 3), (Some("max\n"), 16), (None, 16)] {
-        let machine = Machine::new(&format!("repair-unknown-{hold}-{}", limit.is_some()), RULE);
+        let rules = Rules {
+            windows_ramp_ms: since_the_start(),
+            ..RULE
+        };
+        let machine = Machine::new(&format!("repair-unknown-{hold}-{}", limit.is_some()), rules);
         runs(&machine, "known", on_card(1, CardNeed::Memory(4 * GIB)));
         let path = make_group(&machine.dir, "unknown");
         if let Some(limit) = limit {
@@ -2543,8 +2549,7 @@ fn a_live_scope_the_record_does_not_tell_of_holds_all_it_may() {
         );
         machine.edit(|ledger| {
             for grant in &mut ledger.granted {
-                let before = grant.granted_at.checked_sub(3 * MINUTE);
-                grant.granted_at = before.expect("the machine is up for three minutes");
+                grant.granted_at = 0;
             }
             ledger.freed += 1;
         });
