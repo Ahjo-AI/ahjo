@@ -47,7 +47,7 @@ use ahjo_core::Error;
 use serde::{Deserialize, Serialize};
 
 use crate::{pages, remote};
-use git::{Blob, Entries, Repo, failed, fed, line, out, parts, sync_folder};
+use git::{Blob, Entries, Repo, as_settings, failed, fed, line, out, parts, sync_folder};
 use placing::Operation;
 pub use placing::{Cleared, Kept, Settle, Stopped, Write, hash};
 use queue::Place;
@@ -754,20 +754,26 @@ impl Turn {
                 return Ok(None);
             }
             let written = line(self.repo.with_index(&tree).arg("write-tree"))?;
-            let mut git = self.repo.git();
-            git.args(["commit-tree", &written]);
-            if let Some(parent) = &parent {
-                git.args(["-p", parent]);
-            }
             // It does not read the setting itself.
             let signs = (self.repo.git())
                 .args(["config", "--type=bool", "commit.gpgSign"])
                 .output()
                 .is_ok_and(|said| said.stdout.starts_with(b"true"));
-            if signs {
-                git.arg("-S");
-            }
-            let made = fed(&mut git, format!("{}\n", message.trim()).into_bytes())?;
+            let make = |named: &[String]| {
+                let mut git = self.repo.git();
+                git.args(as_settings(named)).args(["commit-tree", &written]);
+                if let Some(parent) = &parent {
+                    git.args(["-p", parent]);
+                }
+                if signs {
+                    git.arg("-S");
+                }
+                fed(&mut git, format!("{}\n", message.trim()).into_bytes())
+            };
+            let made = make(&[]).or_else(|error| match self.repo.unnamed() {
+                lacks if lacks.is_empty() => Err(error),
+                lacks => make(&lacks),
+            })?;
             let built = Built {
                 commit: String::from_utf8_lossy(&made).trim().to_owned(),
                 parent,

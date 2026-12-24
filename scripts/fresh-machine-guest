@@ -935,9 +935,6 @@ model=$HOME/.local/share/ahjo/brain-model
 
 brain_before() {
 	mkdir -p "$answers"
-	# The user's own, as install.sh asks for.
-	git config --global user.name Robin
-	git config --global user.email robin@example.invalid
 	home_files >"$answers/home-before.txt"
 	lacks tmux bd ahjo brain ahjo-brain
 	if sudo -n true 2>/dev/null; then fail no-sudo "$USER can sudo"; else pass no-sudo "$USER cannot sudo"; fi
@@ -968,7 +965,7 @@ brain_write() {
 		return
 	fi
 	pages=$(brain where --pages)
-	if [[ $(git -C "$pages" log --format=%s 2>&1 | tr '\n' ' ') == "Bread The lamp " && -z $(git -C "$pages" status --short) ]]; then
+	if [[ $(git -C "$pages" log --format=%s 2>&1 | tr '\n' ' ') == "Bread The lamp " && -z $(git -C "$pages" status --short) && ! -e $HOME/.gitconfig ]]; then
 		pass brain-commits "$pages holds a commit for each page, by $(git -C "$pages" log -1 --format=%an)"
 	else
 		fail brain-commits "$pages: $(git -C "$pages" log --oneline 2>&1 | head -5); $(git -C "$pages" status --short)"

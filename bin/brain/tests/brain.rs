@@ -1062,6 +1062,46 @@ fn a_commit_says_what_became_of_it() {
     assert_eq!(refused.status.code(), Some(2));
 }
 
+/// Somebody who never set Git up saves pages all the same: a commit is by
+/// their account, and by whatever Git does know of them. Nothing is written
+/// to their settings.
+#[test]
+fn a_page_is_saved_where_git_does_not_know_who_the_user_is() {
+    let made = "robin smith <robin-smith@localhost>";
+    let known = "Robin <robin-smith@localhost>";
+    for (settings, by) in [
+        (&["user.useConfigOnly=true"][..], Some(made)),
+        (&["user.useConfigOnly=true", "user.name=Robin"], Some(known)),
+        // Git may then know a name from the machine.
+        (&[], None),
+    ] {
+        let home = Home::new();
+        home.git(&["init", "-q", "-b", "main"]);
+        for setting in settings {
+            let (name, value) = setting.split_once('=').unwrap();
+            home.git(&["config", name, value]);
+        }
+        let config = home.pages().join(".git/config");
+        let before = std::fs::read_to_string(&config).unwrap();
+        let mut command = home.command(&["serve"]);
+        command.env("USER", "robin smith");
+        let _serving = home.serve_by(command);
+        for page in ["first.md", "second.md"] {
+            let from = home.dir.path().join("text");
+            std::fs::write(&from, "# A page\n").unwrap();
+            let from = from.to_str().unwrap();
+            home.brain(&["write", page, "-m", "A page", "--new", "--file", from]);
+        }
+        let said = home.git(&["log", "--format=%an <%ae>|%cn <%ce>"]);
+        assert_eq!(said.lines().count(), 2, "{said}");
+        if let Some(by) = by {
+            assert_eq!(said, format!("{by}|{by}\n").repeat(2));
+        }
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+        assert!(!home.dir.path().join(".gitconfig").exists());
+    }
+}
+
 /// A `git` that kills the server it runs under, once HEAD has moved.
 #[cfg(unix)]
 #[test]

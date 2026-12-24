@@ -50,6 +50,11 @@ pub fn make(folder: &Path) -> Result<(), Error> {
     out(git(above).args(["init", "-q", "-b", "main"]).arg(name)).map(drop)
 }
 
+/// `settings` as Git takes them for one command.
+pub fn as_settings(settings: &[String]) -> impl Iterator<Item = &str> {
+    settings.iter().flat_map(|setting| ["-c", setting.as_str()])
+}
+
 pub fn failed(message: impl Into<String>) -> Error {
     Error::new("git_failed", message)
 }
@@ -184,6 +189,43 @@ impl Repo {
         let mut git = self.git();
         git.env("GIT_INDEX_FILE", index);
         git
+    }
+
+    /// What Git lacks to say whom a commit is by, as settings for one
+    /// command: none where it knows, as by the user's own settings. Someone
+    /// who never set Git up is named by their account on this machine, and
+    /// has an address nobody else can have.
+    pub fn unnamed(&self) -> Vec<String> {
+        let account = (["USER", "LOGNAME", "USERNAME"].iter())
+            .filter_map(|name| std::env::var(name).ok())
+            .map(|name| name.trim().to_owned())
+            .find(|name| !name.is_empty())
+            .unwrap_or_else(|| "brain".into());
+        let plain = |letter: char| match letter.is_ascii_alphanumeric() || "._-".contains(letter) {
+            true => letter,
+            false => '-',
+        };
+        let address = account.chars().map(plain).collect::<String>() + "@localhost";
+        let mut lacks: Vec<String> = Vec::new();
+        // The address first: Git may know the name from the machine.
+        for (setting, value) in [("user.email", address), ("user.name", account)] {
+            let is_known = ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
+                .iter()
+                .all(|who| {
+                    let mut git = self.git();
+                    git.args(as_settings(&lacks)).args(["var", who]);
+                    out(&mut git).is_ok()
+                });
+            if is_known {
+                break;
+            }
+            let said = line(self.git().args(["config", "--get", setting]));
+            if said.is_ok_and(|said| !said.trim().is_empty()) {
+                continue;
+            }
+            lacks.push(format!("{setting}={value}"));
+        }
+        lacks
     }
 
     /// The commit a name means, if it means one.

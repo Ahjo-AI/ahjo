@@ -180,9 +180,9 @@ check_systemd() {
 
 check_optional() {
 	if [ "$product" = brain ]; then
-		# Git has no commit without them, so the first page would be refused.
+		# Without them the server names the account.
 		if ! git config --get user.name >/dev/null 2>&1 || ! git config --get user.email >/dev/null 2>&1; then
-			warn "Git does not know your name yet, and Ahjo Brain commits each change to its pages in it: git config --global user.name 'Your Name'; git config --global user.email you@example.com"
+			warn "Git does not know your name yet. Ahjo Brain works without it, and the history of its pages then names your account, $user; to have your name there: git config --global user.name 'Your Name'; git config --global user.email you@example.com"
 		fi
 		have claude || have codex || warn "neither claude nor codex is on PATH; Ahjo Brain works without them, but brain ask needs one to answer (then run this again so the server's PATH has it)"
 		return

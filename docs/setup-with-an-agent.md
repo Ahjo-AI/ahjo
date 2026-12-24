@@ -148,9 +148,9 @@ Beads are not.
    It installs `brain`, the app `ahjo-brain` and `ahjo` in `~/.local/bin`,
    puts what it searches by meaning with in `~/.local/share/ahjo/brain-model`
    and starts the brain's server as the systemd user service
-   `ahjo-brain-main`. Every change to a page is a Git commit, so if it warns
-   that Git does not know the user's name, ask for the name and address to
-   set.
+   `ahjo-brain-main`. Every change to a page is a Git commit. If it warns
+   that Git does not know the user's name, pages are saved all the same, by
+   the name of their account; ask whether they want their own name there.
 3. **The pages.** Ask the user whether they have notes to use. If not, there
    is nothing to do: the new brain is an empty Git repository, and `brain
    where --pages` says where. If they have, the notes must be Markdown files
