@@ -239,8 +239,11 @@ fn a_slow_answer_is_picked_up_with_its_key() {
         &[claim("Oak is cheap.", "boats", "Oak is cheap for now.")],
         "",
     );
+    // It ends by itself when a cut-off run leaves it behind: a process left
+    // over keeps the job's heavy slot (ahjo-o028).
     let script = format!(
-        "echo began >> '{at}/runs'\nwhile [ ! -e '{at}/go' ]; do sleep 0.1; done\n{answers}"
+        "echo began >> '{at}/runs'\nn=0\nwhile [ ! -e '{at}/go' ]; do\n\
+         n=$((n+1)); [ -d '{at}' ] && [ $n -lt 600 ] || exit 5; sleep 0.1; done\n{answers}"
     );
     let _serving = serve_with(&home, &script, "");
     let asked = json!({"question": "oak", "key": "wood"});
