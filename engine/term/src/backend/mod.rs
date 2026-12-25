@@ -14,7 +14,7 @@ use std::pin::Pin;
 
 use anyhow::{Result, bail};
 
-pub use client::{ControlClient, Reader, Writer};
+pub use client::{ControlClient, Reader, Watcher, Writer};
 
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub type Attaching<'a> = Reply<'a, ControlClient>;

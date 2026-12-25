@@ -358,7 +358,7 @@ impl Backend for Socket {
     /// variables with ours.
     #[cfg(unix)]
     fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
-        use super::{ControlClient, tmux_socket};
+        use super::{ControlClient, Watcher, tmux_socket};
         Box::pin(async move {
             let path = self.path();
             let imsg = tmux_socket::imsg(self).await?;
@@ -367,7 +367,7 @@ impl Backend for Socket {
                 parser: crate::control::Parser::new(),
                 reader: Box::pin(tokio::io::BufReader::new(attached.reader)),
                 writer: Box::pin(attached.writer),
-                watcher: Some(attached.watcher),
+                watcher: Some(Watcher::new(attached.watcher)),
             })
         })
     }
