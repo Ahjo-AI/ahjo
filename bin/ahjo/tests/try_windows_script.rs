@@ -22,14 +22,25 @@ const GIT: &str = r#"#!/bin/sh
 case "$*" in *rev-parse*) echo 0123456789abcdef0123456789abcdef01234567 ;; esac
 "#;
 
-/// A build that leaves a server running, as cargo may leave sccache's, waits
-/// for the trial's word and then fails.
+/// A build that leaves a server running, as cargo may leave sccache's, has a
+/// compiler at work below it, waits for the trial's word and then fails; the
+/// node's can be told to end well before that.
 const HEAVY: &str = r#"#!/bin/sh
+sh -c 'sleep 60 & echo $! >> "$TRIAL/compilers"; wait' > /dev/null 2>&1 &
 sleep 60 > /dev/null 2>&1 &
 echo $$ >> "$TRIAL/builds"
 echo $! >> "$TRIAL/servers"
-while [ ! -e "$TRIAL/go" ]; do sleep 0.05; done
+case "$*" in *"try-windows node"*) echo $$ > "$TRIAL/node-build"; node=1 ;; esac
+while [ ! -e "$TRIAL/go" ]; do
+  [ -z "$node" ] || [ ! -e "$TRIAL/node-ends" ] || exit 0
+  sleep 0.05
+done
 exit 1
+"#;
+
+/// Windows' PowerShell, which notes what it is asked.
+const POWERSHELL: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$TRIAL/asked-windows"
 "#;
 
 struct Trial {
@@ -47,8 +58,11 @@ impl Trial {
         for (name, text) in [("git", GIT), ("heavy", HEAVY), ("wslpath", wslpath)] {
             write_script(&dir.join("tools").join(name), text);
         }
+        let powershell = dir.join("windows/WindowsPowerShell/v1.0");
+        std::fs::create_dir_all(&powershell).unwrap();
+        write_script(&powershell.join("powershell.exe"), POWERSHELL);
         let mut script = std::fs::read_to_string(SCRIPT).unwrap();
-        for (name, value) in [("WIN", "win"), ("RUN", "run/$$")] {
+        for (name, value) in [("WIN", "win"), ("RUN", "run/$$"), ("W", "windows")] {
             let lines: Vec<&str> = (script.lines())
                 .filter(|line| line.starts_with(&format!("{name}=")))
                 .collect();
@@ -73,6 +87,8 @@ impl Trial {
             .env("HOME", self.dir.join("home"))
             .env("AHJO_TMUX", "true")
             .env("TRIAL", &self.dir)
+            // What a test has the script's shell read first, if anything.
+            .env("BASH_ENV", self.dir.join("shell"))
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -90,7 +106,8 @@ impl Trial {
         child
     }
 
-    /// The `builds` that ran, or the `servers` they left running.
+    /// The `builds` that ran, the `compilers` below them, or the `servers`
+    /// they left running.
     fn pids(&self, kind: &str) -> Vec<String> {
         let pids = std::fs::read_to_string(self.dir.join(kind)).unwrap_or_default();
         pids.lines().map(str::to_owned).collect()
@@ -101,8 +118,8 @@ impl Drop for Trial {
     fn drop(&mut self) {
         // Lets every stand-in build end, on a failed test too.
         let _ = std::fs::write(self.dir.join("go"), "");
-        for pid in self.pids("servers") {
-            let _ = Command::new("kill").arg(pid).status();
+        for pid in [self.pids("servers"), self.pids("compilers")].concat() {
+            let _ = Command::new("kill").arg(pid).stderr(Stdio::null()).status();
         }
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.dir);
@@ -169,4 +186,65 @@ fn a_stopped_try_stops_its_builds() {
     for build in trial.pids("builds") {
         assert!(!is_running(&build), "build {build} runs on");
     }
+    // The next try has its turn at once.
+    let lock = trial.dir.join("home/.cache/ahjo-dev/try.lock");
+    let free = Command::new("flock")
+        .arg("-n")
+        .arg(lock)
+        .arg("true")
+        .status();
+    assert!(free.unwrap().success(), "the lock is held");
+}
+
+/// ahjo-5ob6: a compiler outlives the cargo that started it, and would write
+/// into the next try's build. Windows is asked to end its own.
+#[test]
+fn a_stopped_try_stops_the_compilers_below_its_builds() {
+    let trial = Trial::new();
+    let mut stopped = trial.start_building("a-commit");
+    let until = Instant::now() + timeout(Duration::from_secs(20));
+    while trial.pids("compilers").len() < 2 {
+        assert!(Instant::now() < until, "no compiler started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = stopped.id().to_string();
+    assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+    stopped.wait().unwrap();
+    for compiler in trial.pids("compilers") {
+        while is_running(&compiler) {
+            assert!(Instant::now() < until, "compiler {compiler} runs on");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let asked = std::fs::read_to_string(trial.dir.join("asked-windows")).unwrap();
+    let folder = format!("{}/win\\target\\", trial.dir.display());
+    assert!(asked.contains(&folder), "{asked}");
+}
+
+/// The id of a build that has ended may be another program's by now, so a
+/// stopped try signals only what still runs of its own. The shell's `kill`
+/// here notes what it is given and says every id is there, as a reused one is.
+#[test]
+fn a_stopped_try_signals_no_build_that_has_ended() {
+    let trial = Trial::new();
+    let kill = "kill() {\n  echo \"$*\" >> \"$TRIAL/signalled\"\n  \
+                [ \"$1\" = -0 ] || builtin kill \"$@\"\n}\n";
+    std::fs::write(trial.dir.join("shell"), kill).unwrap();
+    let mut stopped = trial.start_building("a-commit");
+    std::fs::write(trial.dir.join("node-ends"), "").unwrap();
+    let ended = trial.pids("node-build").remove(0);
+    let until = Instant::now() + timeout(Duration::from_secs(20));
+    while is_running(&ended) {
+        assert!(Instant::now() < until, "the node's build runs on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = stopped.id().to_string();
+    assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+    stopped.wait().unwrap();
+    let signalled = std::fs::read_to_string(trial.dir.join("signalled")).unwrap();
+    let signalled: Vec<&str> = signalled.split_whitespace().collect();
+    let builds = trial.pids("builds");
+    let apps = builds.iter().find(|build| **build != ended).unwrap();
+    assert!(signalled.contains(&apps.as_str()), "{signalled:?}");
+    assert!(!signalled.contains(&ended.as_str()), "{signalled:?}");
 }

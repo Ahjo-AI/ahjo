@@ -442,7 +442,9 @@ impl Machine {
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             command.pre_exec(move || {
-                libc::fcntl(fd, libc::F_SETFD, 0);
+                // Above any number a shell uses: the keepers' own takes 3, and
+                // one that lost this pipe to it would not be waited for.
+                libc::fcntl(fd, libc::F_DUPFD, 100);
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 Ok(())
             });

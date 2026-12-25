@@ -5,7 +5,7 @@
 //! `ahjo upgrade` wrote, and the install script.
 //!
 //! - `GET /apps/<platform>`: the manifest, `{version, files: [{name, size,
-//!   sha256}]}`, or `no_apps` (404) when no build for this version is kept.
+//!   sha256}]}`, with Brain's search model as `model` beside `files`, or `no_apps` (404) when no build for this version is kept.
 //!   Its `ETag` is the manifest's SHA-256. With `?unless=<etag>&wait=<s>`
 //!   the answer waits, up to `wait` seconds (at most [`WAIT_LONGEST`]),
 //!   until the manifest is another: a machine following this node hears of
@@ -48,6 +48,12 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u32>,
     pub files: Vec<File>,
+    /// What the `brain` among `files` searches by meaning with, where this
+    /// node has it. Apart from them, since a machine that follows this node
+    /// refuses a manifest whose `files` name one it does not know, and one
+    /// from before there was a model reads past this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model: Vec<File>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,7 +215,8 @@ async fn file(
         Err(failure) => return failure.into_response(),
     };
     // Only what the manifest names: no other path is reachable.
-    if !manifest.files.iter().any(|f| f.name == name) {
+    let mut named = manifest.files.iter().chain(&manifest.model);
+    if !named.any(|f| f.name == name) {
         return Failure(
             StatusCode::NOT_FOUND,
             Error::new(
