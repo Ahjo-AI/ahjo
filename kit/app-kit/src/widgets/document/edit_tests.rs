@@ -813,6 +813,16 @@ fn tab_in_code_indents() {
     nothing("```\na|\n```", Out);
 }
 
+/// HTML and footnotes are words like any other, with all their letters.
+#[test]
+fn html_and_footnotes_are_edited_as_text() {
+    check("<div>a|</div>", &[Type("x")], "<div>ax|</div>");
+    check("<div>|a</div>", &[Back], "<div|a</div>");
+    check("a <b>x</b>|", &[Back], "a <b>x</b|");
+    check("a[^1|]\n\n[^1]: b", &[Type("2")], "a[^12|]\n\n[^1]: b");
+    check("a[^1]\n\n[^1]: b|", &[Type("x")], "a[^1]\n\n[^1]: bx|");
+}
+
 /// A place below the last code or table.
 #[test]
 fn down_from_the_last_code_goes_below_it() {
