@@ -305,6 +305,7 @@ pub struct DayList {
 
 /// Days of the user's, both ends included.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DaySpan {
     /// Such as 2031-02-03; the day of the first commit when not said.
     #[serde(default, skip_serializing_if = "Option::is_none")]

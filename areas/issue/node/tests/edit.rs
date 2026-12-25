@@ -450,7 +450,7 @@ async fn comments_are_added_and_read_back_newest_last() {
         .unwrap();
     assert_eq!(short["earlier_comments"], 24, "{short}");
     // A bd that gives no count is said to give none, and its comments are read.
-    std::fs::write(dir.join(".beads/no-counts"), "").unwrap();
+    ahjo_testkit::beads::write(&dir, "no-counts", "");
     let short = node
         .call("issue_show", json!({"ref": "cm-1", "full": false}))
         .await
@@ -463,6 +463,7 @@ async fn comments_are_added_and_read_back_newest_last() {
         .unwrap();
     assert_eq!(whole["earlier_comments"], 4, "{whole}");
     std::fs::remove_file(dir.join(".beads/no-counts")).unwrap();
+    ahjo_testkit::beads::changed(&dir);
 
     // Refusals write nothing.
     calls(&dir);
