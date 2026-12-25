@@ -75,7 +75,6 @@ impl At<'_> {
             path: shown.page.path,
             file: shown.file,
             text: shown.text,
-            front_lines: shown.front_lines,
             version: shown.version,
             links: links.into_iter().collect(),
         })

@@ -8,6 +8,7 @@ mod arrange;
 mod brain;
 mod camera;
 mod corpus;
+mod draft;
 mod editor;
 mod front;
 mod history;

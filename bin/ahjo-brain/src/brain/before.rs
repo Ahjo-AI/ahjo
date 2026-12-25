@@ -108,7 +108,6 @@ pub async fn show(url: &str, path: &str) -> Result<Shown, Error> {
         .filter_map(|link| Some((link.target.clone(), link.page.as_ref()?.path.clone())));
     Ok(Shown {
         text: page.text(),
-        front_lines: page.front.split_inclusive('\n').count(),
         // It writes a page from the newest commit of it.
         version: (page.history.first()).map_or_else(String::new, |commit| commit.hash.clone()),
         links: links.collect(),

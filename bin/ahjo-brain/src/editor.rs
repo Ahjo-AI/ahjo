@@ -1,33 +1,40 @@
-//! Editing a page in place.
+//! A page or a note as it is typed in: what the brain has of it, what was
+//! typed since, and how that comes to the brain.
 //!
-//! The page's Markdown is written in the kit's text view (its undo, its
-//! selection, its keys), coloured by its marks, beside the page itself,
-//! which the reader shows live as it is written. What a writer of notes
-//! expects is here: `[[` offers the brain's pages by name, Enter goes on
-//! with a list, Ctrl+B and Ctrl+I mark words, Ctrl+1 to 3 make a heading,
-//! Ctrl+F finds. Ctrl+S hands the page to the brain's home, which checks and
-//! commits it, so what is saved is a page the brain accepts or a refusal that
-//! says why. A draft is kept
-//! beside the app's cache while it is unsaved, so leaving loses nothing.
+//! The words are typed in the kit's document. This keeps them. While they
+//! are not in the brain they are a draft in the app's cache, written at each
+//! pause; and once the page is left, or by Ctrl+S, the brain's home checks
+//! and commits them. One stay in a page is so one commit, and a page left as
+//! it was is none. Where somebody else changed the page meanwhile both texts
+//! are shown, and nothing is written over theirs. The page's bytes, its
+//! header among them, are in reach in the Markdown view (Ctrl+E).
 
-use crate::brain::{Brain, NotWritten, Over, Shown, Written, is_gone};
-use crate::front::{self, Head};
-use crate::tokens::editor as e;
-use ahjo_app_kit::Error;
-use ahjo_app_kit::link::server::off;
-use ahjo_app_kit::theme::{FAMILY, alpha, size, theme};
+use crate::brain::{Brain, NotWritten, Over, Shown, Written, is_away, is_gone};
+use crate::draft::{self, Draft};
+use crate::front;
+use crate::reader::{self, Paper, Reader};
+use crate::tokens::{chrome, editor as e, reader as r};
+use ahjo_app_kit::link::server::runtime;
+use ahjo_app_kit::text::find_all;
+use ahjo_app_kit::theme::{FAMILY, Theme, alpha, size, theme};
 use ahjo_app_kit::widgets::code::{Code, CodeEvent};
+use ahjo_app_kit::widgets::document::{DocumentEvent, Page};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::merge::{self, Choice, Merge, OnChoice};
+use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::syntax::MARKDOWN;
+use ahjo_app_kit::{Error, frame};
 use gpui::{
-    Context, Entity, EventEmitter, Hsla, KeyDownEvent, MouseButton, ParentElement, Render, Window,
-    anchored, deferred, div, prelude::*, px,
+    Anchor, AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, StyleRefinement,
+    Window, anchored, canvas, deferred, div, prelude::*, px,
 };
-use serde::{Deserialize, Serialize};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// A page a link can name, as `[[` offers it.
@@ -41,26 +48,16 @@ pub struct Name {
 }
 
 /// What the editor tells the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
-    /// The text settled after a change: the page shown beside it follows.
-    Changed,
-    /// The brain has the page.
+    /// The brain has all that was typed.
     Saved,
-    /// Done (Esc): back to reading.
-    Leave,
     /// A save did not write the page; the editor says why.
     NotSaved,
-}
-
-/// What is written: a page of the brain in place, or a note over the sky.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// A page of the brain, beside itself as it is written: Done goes back
-    /// to reading, and what is not saved stays a draft.
-    Page,
-    /// A note over the sky, saved when it is closed: filed in the inbox.
-    Note,
+    /// Escape, or a note's Done.
+    Leave,
+    /// A link in a note was followed.
+    Follow(String),
 }
 
 /// A note not yet in the brain.
@@ -72,102 +69,1291 @@ pub struct Fresh {
     pub start: String,
 }
 
-/// The page as it is written, and where it came from.
+/// What an editor begins with. Its paper shows the text the brain has, or
+/// where it has none, nothing.
 pub struct Opened {
     /// The page's path in the brain; a note not yet named is kept under a
     /// draft's name until it is.
     pub path: String,
     pub title: String,
-    /// Its text as read when editing began.
-    pub base: String,
-    /// The version that text is. None: no such page is in the brain yet.
+    /// The version of the text the brain has. None: no such page is there.
     pub version: Option<String>,
-    /// The draft kept from before, when there is one.
+    /// What was typed before and did not come to the brain.
     pub draft: Option<Draft>,
-    pub mode: Mode,
     pub fresh: Option<Fresh>,
+    pub lock: Option<Lock>,
 }
 
-/// An unsaved page, kept in the app's cache.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct Draft {
-    pub path: String,
-    /// The text the draft was begun from.
-    pub base: String,
-    /// The version that text was. None: the draft was begun as a new page, or
-    /// kept by an app that did not keep versions.
-    #[serde(default)]
-    pub version: Option<String>,
-    pub text: String,
+/// Why a page is not typed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    Record,
+    Away,
 }
 
-/// Where a page's draft is kept.
-pub fn draft_file(cache: &Path, path: &str) -> PathBuf {
-    cache
-        .join("drafts")
-        .join(format!("{}.json", path.replace(['/', '\\'], "__")))
-}
-
-pub fn read_draft(cache: &Path, path: &str) -> Option<Draft> {
-    let bytes = std::fs::read(draft_file(cache, path)).ok()?;
-    serde_json::from_slice::<Draft>(&bytes)
-        .ok()
-        .filter(|d| d.path == path)
-}
-
-fn keep_draft(cache: &Path, draft: &Draft) -> std::io::Result<()> {
-    let file = draft_file(cache, &draft.path);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+impl Lock {
+    pub fn says(self) -> &'static str {
+        match self {
+            Lock::Record => "Read only: records stay as received",
+            Lock::Away => "Read only: the brain is away",
+        }
     }
-    let tmp = file.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec(draft)?)?;
-    std::fs::rename(&tmp, &file)
 }
 
-fn drop_draft(cache: &Path, path: &str) {
-    let _ = std::fs::remove_file(draft_file(cache, path));
+/// How what was typed stands with the brain.
+enum Stand {
+    /// Nothing to tell but whether there is something to save.
+    Fine,
+    Saving,
+    /// The brain is away; the draft waits for it.
+    Waits,
+    /// The brain did not take it, and why.
+    Refused(String),
+    /// Somebody else changed the page: both texts, the version of theirs,
+    /// and whether they are on show.
+    Both {
+        merge: Merge,
+        version: String,
+        is_shown: bool,
+    },
+    /// Somebody else took the page out of the brain.
+    Gone,
 }
 
-/// What a note caught and not yet named is kept under: a name of its own,
-/// so a note still being filed and the next one caught never share one.
-const CAUGHT: &str = "caught/note-";
-
-pub fn caught_key() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("{CAUGHT}{now}")
+/// The open `[[`: where its typed words start, and the pages offered.
+struct Picking {
+    start: usize,
+    picks: Vec<usize>,
+    at: usize,
 }
 
-/// The newest note caught and never filed, but those named in `except`.
-pub fn caught_draft(cache: &Path, except: &[String]) -> Option<Draft> {
-    let prefix = draft_file(cache, CAUGHT);
-    let prefix = prefix.file_name()?.to_str()?.trim_end_matches(".json");
-    let mut found: Vec<Draft> = std::fs::read_dir(cache.join("drafts"))
-        .ok()?
-        .flatten()
-        .filter(|f| {
-            f.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with(prefix))
+pub struct Editor {
+    brain: Brain,
+    /// The folder of the brain a new note is filed in.
+    inbox: String,
+    pub paper: Paper,
+    /// How the document reads the text, but for whether it is typed in.
+    page: Page,
+    lock: Option<Lock>,
+    /// Draws the document as the page read; a note draws its own.
+    reader: Option<Entity<Reader>>,
+    /// The Markdown view, while it is open.
+    code: Option<Entity<Code>>,
+    find: Entity<TextField>,
+    finding: bool,
+    found: Vec<Range<usize>>,
+    path: String,
+    title: String,
+    /// The text of the brain that was typed in, and its version. None:
+    /// there was no such page.
+    base: String,
+    version: Option<String>,
+    /// The text and what it was typed in, before it was put together with
+    /// somebody else's.
+    before: Option<(String, String, Option<String>)>,
+    stand: Stand,
+    /// It was saved, and no letter typed since.
+    is_saved: bool,
+    /// Its page is not on show any more.
+    is_left: bool,
+    saves: Saves,
+    names: Rc<Vec<Name>>,
+    picking: Option<Picking>,
+    /// A change not yet settled, by its count.
+    pending: u64,
+    /// A note not yet in the brain.
+    fresh: Option<Fresh>,
+    /// The note's summary as last filled from its words.
+    filled: Option<String>,
+    /// The name it was opened under.
+    begun_as: String,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<EditorEvent> for Editor {}
+
+impl Focusable for Editor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// The saves on their way to the brain, which the app waits for as it ends.
+#[derive(Clone, Default)]
+pub struct Saves(Arc<AtomicUsize>);
+
+/// One of them, until it is dropped.
+struct OnItsWay(Saves);
+
+impl Saves {
+    fn begin(&self) -> OnItsWay {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        OnItsWay(self.clone())
+    }
+
+    /// Waits until all have ended, for `most` at the longest.
+    pub fn wait(&self, most: Duration) {
+        let until = Instant::now() + most;
+        while self.0.load(Ordering::SeqCst) > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What an editor needs of the app around it.
+pub struct Around {
+    pub brain: Brain,
+    pub inbox: Option<String>,
+    pub names: Rc<Vec<Name>>,
+    pub saves: Saves,
+}
+
+impl Editor {
+    pub fn new(
+        around: Around,
+        opened: Opened,
+        paper: Paper,
+        page: Page,
+        reader: Option<Entity<Reader>>,
+        cx: &mut Context<Self>,
+    ) -> Editor {
+        let document = paper.document.clone();
+        cx.subscribe(&document, |me, _, ev, cx| match ev {
+            DocumentEvent::Changed => me.changed(cx),
+            DocumentEvent::OpenLink(to) if me.reader.is_none() => {
+                cx.emit(EditorEvent::Follow(to.clone()))
+            }
+            _ => {}
         })
-        .filter_map(|f| serde_json::from_slice::<Draft>(&std::fs::read(f.path()).ok()?).ok())
-        .filter(|d| d.path.starts_with(CAUGHT) && !except.contains(&d.path))
-        .collect();
-    found.sort_by(|a, b| a.path.len().cmp(&b.path.len()).then(a.path.cmp(&b.path)));
-    found.pop()
+        .detach();
+        // The pages offered go when the caret leaves the brackets.
+        cx.observe(&document, |me, _, cx| {
+            if me.picking.is_some() {
+                me.look_for_link(cx);
+            }
+        })
+        .detach();
+        let find = cx.new(|cx| TextField::new(cx, "Find in the page"));
+        cx.subscribe(&find, |me, _, ev, cx| match ev {
+            FieldEvent::Changed => me.refind(cx),
+            FieldEvent::Submit | FieldEvent::Down => me.step_find(true, cx),
+            FieldEvent::Up => me.step_find(false, cx),
+            _ => {}
+        })
+        .detach();
+        let base = document.read(cx).text().to_string();
+        // A summary that is the one its words would make was filled in for
+        // the note, and is filled again as the note grows.
+        let (head, body) = front::split(&base);
+        let auto = front::summary(body);
+        let filled = match opened.fresh {
+            Some(_) => Some(String::new()),
+            None => (front::field(&head.fields, "summary") == Some(&*auto)).then_some(auto),
+        };
+        let mut me = Editor {
+            brain: around.brain,
+            inbox: around.inbox.unwrap_or_default(),
+            paper,
+            page,
+            lock: opened.lock,
+            reader,
+            code: None,
+            find,
+            finding: false,
+            found: vec![],
+            begun_as: opened.path.clone(),
+            path: opened.path,
+            title: opened.title,
+            base,
+            version: opened.version,
+            before: None,
+            stand: Stand::Fine,
+            is_saved: false,
+            is_left: false,
+            saves: around.saves,
+            names: around.names,
+            picking: None,
+            pending: 0,
+            fresh: opened.fresh,
+            filled,
+            focus: cx.focus_handle(),
+        };
+        if let Some(fresh) = &me.fresh {
+            let text = opened.draft.map_or(fresh.start.clone(), |d| d.text);
+            document.update(cx, |d, cx| {
+                d.open(text, me.typed_page(), cx);
+                d.go_to_end(cx);
+            });
+            return me;
+        }
+        document.update(cx, |d, cx| d.set_page(me.typed_page(), cx));
+        let Some(kept) = opened.draft.filter(|d| d.text != me.base) else {
+            return me;
+        };
+        if me.version.is_some() && kept.base == me.base {
+            // Typed in the page as it is: undo goes back to that.
+            document.update(cx, |d, cx| d.change_to(&kept.text, None, cx));
+            return me;
+        }
+        let theirs = std::mem::replace(&mut me.base, kept.base);
+        let version = std::mem::replace(&mut me.version, kept.version);
+        document.update(cx, |d, cx| d.open(kept.text, me.typed_page(), cx));
+        match version {
+            Some(version) => {
+                me.changed_by_others(theirs, version, cx);
+            }
+            None => me.stand = Stand::Gone,
+        }
+        me
+    }
+
+    fn typed_page(&self) -> Page {
+        Page {
+            may_type: self.lock.is_none(),
+            ..self.page.clone()
+        }
+    }
+
+    /// The page's text as it stands, its header and all.
+    pub fn text<'a>(&self, cx: &'a App) -> &'a str {
+        match &self.code {
+            Some(code) => code.read(cx).text(),
+            None => self.paper.document.read(cx).text(),
+        }
+    }
+
+    /// Typed and not yet in the brain.
+    pub fn unsaved(&self, cx: &App) -> bool {
+        self.text(cx) != self.base
+    }
+
+    /// Something was typed: a note begun and left as it began holds nothing
+    /// to file.
+    pub fn written(&self, cx: &App) -> bool {
+        match &self.fresh {
+            Some(f) => {
+                let now = self.text(cx);
+                now != f.start && !front::title(front::split(now).1).is_empty()
+            }
+            None => self.unsaved(cx),
+        }
+    }
+
+    /// Whether it writes in `brain`, and not in another read before it.
+    pub fn is_of(&self, brain: &Brain) -> bool {
+        self.brain.from() == brain.from()
+    }
+
+    /// The machine whose brain it writes in: none for this one's.
+    pub fn of(&self) -> Option<&str> {
+        self.brain.from().map(|from| from.name.as_str())
+    }
+
+    pub fn is_note(&self) -> bool {
+        self.reader.is_none()
+    }
+
+    pub fn lock(&self) -> Option<Lock> {
+        self.lock
+    }
+
+    /// Somebody else changed the page, and the two are not put together.
+    pub fn is_both(&self) -> bool {
+        matches!(self.stand, Stand::Both { .. })
+    }
+
+    pub fn is_gone(&self) -> bool {
+        matches!(self.stand, Stand::Gone)
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.stand, Stand::Waits)
+    }
+
+    /// A save is on its way to the brain.
+    pub fn is_saving(&self) -> bool {
+        matches!(self.stand, Stand::Saving)
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The name the note was begun under, kept as a draft until filed.
+    pub fn begun_as(&self) -> &str {
+        &self.begun_as
+    }
+
+    /// What the page is called, by its words as they are now.
+    pub fn title(&self, cx: &App) -> String {
+        let body = front::split(self.text(cx)).1;
+        match self.is_filed_note() {
+            true => front::title(body),
+            false => front::heading(body).unwrap_or(&self.title).to_owned(),
+        }
+    }
+
+    /// A note of the inbox, whose header is filled in for it.
+    fn is_filed_note(&self) -> bool {
+        let in_inbox = self.path.strip_prefix(&*self.inbox);
+        self.fresh.is_some()
+            || !self.inbox.is_empty() && in_inbox.is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// How it stands, in a few words.
+    pub fn status(&self, cx: &App) -> &'static str {
+        if let Some(lock) = self.lock {
+            return lock.says();
+        }
+        match self.stand {
+            Stand::Saving => "Saving…",
+            Stand::Waits => "Kept here until the brain is back",
+            Stand::Refused(_) | Stand::Both { .. } | Stand::Gone => "Not saved",
+            Stand::Fine if !self.written(cx) => match (self.is_note(), &self.fresh) {
+                (true, Some(_)) => "",
+                (true, None) => "In the inbox",
+                (false, _) if self.is_saved => "Saved",
+                (false, _) => "",
+            },
+            Stand::Fine if self.is_note() => "Esc files it in the inbox",
+            Stand::Fine => "Saves when you leave",
+        }
+    }
+
+    /// The brain has no such page any more, as its list says.
+    pub fn is_out(&mut self, cx: &mut Context<Self>) {
+        if self.unsaved(cx) && !self.is_saving() {
+            self.stand = Stand::Gone;
+        }
+    }
+
+    // ---- Shown and left.
+
+    /// The keys go to its words.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        match &self.code {
+            Some(code) => Code::focus(code, window, cx),
+            None => window.focus(&self.paper.document.focus_handle(cx), cx),
+        }
+    }
+
+    /// The keys are its own.
+    pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window)
+            || self.find.read(cx).is_focused(window)
+            || (self.code.as_ref()).is_some_and(|code| code.read(cx).is_focused(window))
+            || (self.paper.document.focus_handle(cx)).is_focused(window)
+    }
+
+    /// Whether the page shows its Markdown.
+    pub fn is_over(&self) -> bool {
+        self.code.is_some()
+    }
+
+    /// It is on show again: in `reader`, or as a note.
+    pub fn come_back(&mut self, reader: Option<Entity<Reader>>, cx: &mut Context<Self>) {
+        self.is_left = false;
+        self.reader = reader;
+        self.show_both(true, cx);
+    }
+
+    /// Its page is left: what was typed is kept, and goes to the brain,
+    /// unless somebody else changed the page or took it out.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.is_left = true;
+        self.picking = None;
+        self.show_both(false, cx);
+        self.close_code(cx);
+        self.keep_now(cx);
+        self.save_unasked(cx);
+    }
+
+    /// Saves without the user asking for it: what only they can settle, a
+    /// page somebody else changed or took out, stays as it is.
+    pub fn save_unasked(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.stand, Stand::Both { .. } | Stand::Gone) {
+            self.save(cx);
+        }
+    }
+
+    /// The page as it was read again. It takes the place of a text nothing
+    /// was typed in; over one that something was, the save finds out.
+    pub fn reread(&mut self, shown: &Shown, is_kept: bool, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        let was_away = !is_kept && self.lock == Some(Lock::Away);
+        if was_away {
+            self.lock = None;
+        }
+        let page = self.typed_page();
+        let document = self.paper.document.clone();
+        document.update(cx, |d, cx| d.set_page(page, cx));
+        if is_kept || self.is_saving() || self.version.as_ref() == Some(&shown.version) {
+            return;
+        }
+        let (text, version) = (shown.text.clone(), shown.version.clone());
+        if !self.unsaved(cx) {
+            if let Some(code) = &self.code {
+                code.update(cx, |c, cx| c.reload(&text, cx));
+            }
+            document.update(cx, |d, cx| d.set(text.clone(), cx));
+            (self.base, self.version, self.before) = (text, Some(version), None);
+            self.stand = Stand::Fine;
+        } else if was_away {
+            self.changed_by_others(text, version, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the page's Markdown, every byte of it, or puts it away.
+    pub fn turn_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code.is_some() {
+            self.close_code(cx);
+        } else {
+            self.show_both(false, cx);
+            let (text, may_type) = (self.text(cx).to_string(), self.lock.is_none());
+            let code = cx.new(|cx| {
+                let mut c = Code::new(cx);
+                c.set_wrap(true, cx);
+                c.set_prose(true, cx);
+                c.set_text_size(e::TEXT, cx);
+                c.set_lang(Some(&MARKDOWN), cx);
+                c.set(&text, cx);
+                c.edit(may_type, window, cx);
+                c
+            });
+            cx.subscribe_in(&code, window, |me, _, ev, window, cx| match ev {
+                CodeEvent::Changed => me.changed(cx),
+                CodeEvent::Save => me.save(cx),
+                CodeEvent::Escape => me.turn_over(window, cx),
+                CodeEvent::Moved => {}
+            })
+            .detach();
+            self.picking = None;
+            self.code = Some(code);
+        }
+        self.focus(window, cx);
+        self.refind(cx);
+        cx.notify();
+    }
+
+    fn close_code(&mut self, cx: &mut Context<Self>) {
+        if let Some(code) = self.code.take() {
+            let text = code.read(cx).text().to_string();
+            (self.paper.document).update(cx, |d, cx| d.change_to(&text, None, cx));
+        }
+    }
+
+    // ---- What was typed is kept.
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.is_saved = false;
+        // Undone to before it was put together with theirs, it does not
+        // have theirs, and is not written over them.
+        let words = |text: &str| front::split(text).1.to_string();
+        if (self.before.as_ref()).is_some_and(|(mine, ..)| words(mine) == words(self.text(cx)))
+            && let Some((_, base, version)) = self.before.take()
+        {
+            (self.base, self.version) = (base, version);
+        }
+        self.look_for_link(cx);
+        if self.finding {
+            self.refind(cx);
+        }
+        self.pending += 1;
+        let pending = self.pending;
+        cx.spawn(async move |me, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(e::SETTLE_MS))
+                .await;
+            let _ = me.update(cx, |me, cx| {
+                if me.pending == pending {
+                    // One kept while a save is on its way is there before
+                    // the save ends.
+                    me.keep_draft(me.is_saving(), cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Keeps what is typed before anything else is done.
+    pub fn keep_now(&mut self, cx: &mut Context<Self>) {
+        self.keep_draft(true, cx);
+    }
+
+    /// Keeps the text as a draft while it is not in the brain, and forgets
+    /// the draft once it is; `now`, or in the background.
+    fn keep_draft(&mut self, now: bool, cx: &mut Context<Self>) {
+        let Some(cache) = self.brain.folder().map(Path::to_owned) else {
+            return;
+        };
+        self.pending += 1;
+        let path = self.path.clone();
+        let draft = self.written(cx).then(|| Draft {
+            path: path.clone(),
+            base: self.base.clone(),
+            version: self.version.clone(),
+            text: self.text(cx).to_string(),
+            goes_by_itself: !self.is_note(),
+        });
+        let kept = move || match draft {
+            Some(d) => {
+                if let Err(err) = draft::keep_draft(&cache, &d) {
+                    log::warn!("the draft of {path} was not kept: {err}");
+                }
+            }
+            None => draft::drop_draft(&cache, &path),
+        };
+        match now {
+            true => kept(),
+            false => cx.background_spawn(async move { kept() }).detach(),
+        }
+    }
+
+    // ---- Links to pages.
+
+    /// Opens or closes the pages offered for the `[[` before the caret.
+    fn look_for_link(&mut self, cx: &mut Context<Self>) {
+        let was = self.picking.take();
+        if self.code.is_none()
+            && let Some((words, caret)) = self.paper.document.read(cx).at_caret()
+            && let Some(start) = link_open(words, caret)
+        {
+            let picks = complete(&words[start..caret], &self.names);
+            let at = (was.as_ref()).filter(|was| was.start == start && was.picks == picks);
+            self.picking = (!picks.is_empty()).then_some(Picking {
+                start,
+                at: at.map_or(0, |was| was.at),
+                picks,
+            });
+        }
+        if was.is_some() || self.picking.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Writes the page picked in place of the open `[[`, as a link.
+    fn take_pick(&mut self, n: usize, cx: &mut Context<Self>) {
+        let Some(p) = self.picking.take() else {
+            return;
+        };
+        let Some(&name) = p.picks.get(n) else {
+            return;
+        };
+        let link = format!("[[{}]]", self.names[name].slug);
+        self.paper.document.update(cx, |d, cx| {
+            let Some((words, caret)) = d.at_caret() else {
+                return;
+            };
+            let closed = words[caret..].starts_with("]]");
+            let end = if closed { caret + 2 } else { caret };
+            d.put(p.start - 2..end, &link, cx);
+        });
+        cx.notify();
+    }
+
+    /// The pages offered for a link take the arrows and Enter.
+    fn pick(&mut self, by: Option<isize>, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.picking else {
+            return;
+        };
+        match by {
+            Some(by) => p.at = (p.at as isize + by).rem_euclid(p.picks.len() as isize) as usize,
+            None => {
+                let at = p.at;
+                self.take_pick(at, cx);
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    // ---- Keys and find.
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = &k.modifiers;
+        let ctrl = (m.control || m.platform) && !m.alt && !m.shift;
+        match k.key.as_str() {
+            "f" if ctrl => self.open_find(window, cx),
+            "s" if ctrl => self.save(cx),
+            "e" if ctrl => self.turn_over(window, cx),
+            // One thing at a time, from the last opened.
+            "escape" if self.picking.is_some() => self.picking = None,
+            "escape" if self.finding => self.close_find(window, cx),
+            "escape" if self.is_both_shown() => {
+                self.show_both(false, cx);
+                self.focus(window, cx);
+            }
+            "escape" => cx.emit(EditorEvent::Leave),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = true;
+        let chosen = match &self.code {
+            Some(code) => code.read(cx).selected_text().to_string(),
+            None => {
+                let d = self.paper.document.read(cx);
+                d.selection()
+                    .map_or(String::new(), |r| d.text()[r].to_string())
+            }
+        };
+        self.find.update(cx, |f, cx| {
+            match chosen.is_empty() || chosen.contains('\n') {
+                true => f.select_everything(cx),
+                false => f.set(&chosen, true, cx),
+            }
+        });
+        field::focus(&self.find, window, cx);
+        self.refind(cx);
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = false;
+        self.refind(cx);
+        self.focus(window, cx);
+    }
+
+    /// Finds the words again in the text as it is now; none once the find
+    /// is closed.
+    fn refind(&mut self, cx: &mut Context<Self>) {
+        let words = match self.finding {
+            true => self.find.read(cx).text.clone(),
+            false => String::new(),
+        };
+        self.found = match &self.code {
+            Some(code) => {
+                let found = find_all(code.read(cx).text(), &words);
+                code.update(cx, |c, cx| c.set_found(found.clone(), cx));
+                found
+            }
+            None => (self.paper.document).update(cx, |d, cx| d.find(&words, cx).to_vec()),
+        };
+        cx.notify();
+    }
+
+    /// The next find after the caret (or the one before), chosen.
+    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let at = match &self.code {
+            Some(code) => code.read(cx).selection(),
+            None => self.paper.document.read(cx).chosen(),
+        };
+        let next = match forward {
+            true => (self.found.iter().find(|f| f.start > at.start)).or(self.found.first()),
+            false => (self.found.iter().rfind(|f| f.start < at.start)).or(self.found.last()),
+        };
+        let Some(next) = next.cloned() else {
+            return;
+        };
+        match &self.code {
+            Some(code) => code.update(cx, |c, cx| c.select(next, cx)),
+            None => (self.paper.document).update(cx, |d, cx| d.go_to(next, cx)),
+        }
+    }
+
+    // ---- To the brain.
+
+    /// The text as it is saved on `day`, and the summary filled in for a
+    /// note. A page says the day it was updated, where it keeps one; the
+    /// rest of its header is the writer's.
+    fn dated(&self, day: &str, cx: &App) -> (String, Option<String>) {
+        let (mut head, body) = front::split(self.text(cx));
+        let mut auto = None;
+        head.fields = match self.is_filed_note() {
+            true => {
+                let (fields, summary) =
+                    front::fill_note(&head.fields, body, day, self.filled.as_deref());
+                auto = summary;
+                fields
+            }
+            false => front::fill_page(&head.fields, day),
+        };
+        (front::join(&head, body), auto)
+    }
+
+    /// Changes the header under the words, beside the steps to undo.
+    fn amend(&mut self, text: &str, cx: &mut Context<Self>) {
+        let head = |text: &str| text.len() - front::split(text).1.len();
+        match &self.code {
+            Some(code) => code.update(cx, |c, cx| {
+                let (was, now) = (head(c.text()), head(text));
+                if c.text()[..was] != text[..now] {
+                    let place = |at: usize| match at.checked_sub(was) {
+                        Some(on) => now + on,
+                        None => at.min(now),
+                    };
+                    let chosen = c.selection();
+                    c.replace_all(&[0..was], &text[..now], cx);
+                    c.select(place(chosen.start)..place(chosen.end), cx);
+                }
+            }),
+            None => (self.paper.document).update(cx, |d, cx| d.amend(text, cx)),
+        }
+    }
+
+    /// Hands what was typed to the brain, if anything was. It is never
+    /// written over what somebody else wrote: then both are shown, and this
+    /// saves the two together, once every place is picked. A page taken out
+    /// is a new one by this only.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        match &self.stand {
+            Stand::Saving => return,
+            Stand::Both { is_shown: true, .. } => return self.save_both(cx),
+            Stand::Both { .. } => return self.show_both(true, cx),
+            _ => {}
+        }
+        if self.lock.is_some() || !self.written(cx) {
+            return;
+        }
+        let today = time::OffsetDateTime::now_local()
+            .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+            .date();
+        let day = today.to_string();
+        let text = self.dated(&day, cx).0;
+        self.title = self.title(cx);
+        // A note not yet in the brain is named by its first line.
+        let named = self.fresh.as_ref().is_some_and(|f| f.named);
+        let name = match named {
+            true => Place::First(front::note_stem(&self.inbox, &day, &self.title)),
+            false => Place::Of(self.path.clone()),
+        };
+        let message = match (self.is_filed_note(), self.fresh.is_some()) {
+            (true, true) => format!("Catch a note in Ahjo Brain: {}", self.title),
+            (true, false) => format!("Write on a note in Ahjo Brain: {}", self.title),
+            (false, _) => format!("Edit {} in Ahjo Brain", self.title),
+        };
+        let over = match (&self.stand, &self.version) {
+            (Stand::Gone, _) | (_, None) => Over::Nothing,
+            (_, Some(version)) => Over::Version(version.clone()),
+        };
+        self.keep_now(cx);
+        self.stand = Stand::Saving;
+        cx.notify();
+        let (brain, sent, held) = (self.brain.clone(), text.clone(), self.saves.begin());
+        let (path, typed) = (self.path.clone(), self.text(cx).to_string());
+        // It runs to its end also when the app does not wait for it.
+        let job = runtime().spawn(async move {
+            let saved = write(&brain, name, sent, message, over).await;
+            if let (Ok(Saved::Written(_)), Some(cache)) = (&saved, brain.folder())
+                && draft::read_draft(cache, &path).is_some_and(|d| d.text == typed)
+            {
+                draft::drop_draft(cache, &path);
+            }
+            drop(held);
+            saved
+        });
+        // Held until it ends, also when its page is left meanwhile.
+        let me = cx.entity();
+        let sent_over = self.version.clone();
+        cx.spawn(async move |_, cx| {
+            let saved = job.await;
+            me.update(cx, |me, cx| {
+                me.stand = Stand::Fine;
+                match saved {
+                    Ok(Ok(Saved::Written(written))) => {
+                        let typed_in = (me.base.clone(), me.version.clone());
+                        let is_undone = me.version != sent_over;
+                        me.is_written(text, &day, written, cx);
+                        // Undone meanwhile to before it was put together
+                        // with theirs: the next save finds theirs there.
+                        if is_undone {
+                            (me.base, me.version) = typed_in;
+                        }
+                        me.goes_on(cx);
+                    }
+                    Ok(Ok(Saved::Changed(Some(theirs)))) => {
+                        if me.changed_by_others(theirs.text, theirs.version, cx) {
+                            me.goes_on(cx);
+                        }
+                    }
+                    Ok(Ok(Saved::Changed(None))) => me.not_saved(Stand::Gone, cx),
+                    Ok(Err(why)) if is_away(&why) => me.not_saved(Stand::Waits, cx),
+                    Ok(Err(why)) => me.not_saved(Stand::Refused(why.message), cx),
+                    Err(why) => me.not_saved(Stand::Refused(why.to_string()), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn not_saved(&mut self, stand: Stand, cx: &mut Context<Self>) {
+        self.stand = stand;
+        self.keep_now(cx);
+        cx.emit(EditorEvent::NotSaved);
+    }
+
+    /// The brain has `text`, sent on `day`; what was typed since is typed
+    /// in that.
+    fn is_written(&mut self, text: String, day: &str, written: Written, cx: &mut Context<Self>) {
+        let (now, auto) = self.dated(day, cx);
+        self.filled = auto.or(self.filled.take());
+        let was = std::mem::replace(&mut self.path, written.path);
+        self.begun_as = self.path.clone();
+        (self.base, self.version) = (text, Some(written.version));
+        self.fresh = None;
+        self.amend(&now, cx);
+        // What was typed since is kept under the page's name before the
+        // draft under the old one goes.
+        self.keep_now(cx);
+        if let Some(folder) = self.brain.folder()
+            && was != self.path
+        {
+            draft::drop_draft(folder, &was);
+        }
+    }
+
+    /// A left page goes on until the brain has all of it.
+    fn goes_on(&mut self, cx: &mut Context<Self>) {
+        if self.is_left && self.unsaved(cx) {
+            return self.save(cx);
+        }
+        self.keep_now(cx);
+        self.is_saved = !self.unsaved(cx);
+        cx.emit(EditorEvent::Saved);
+    }
+
+    // ---- Somebody else's text.
+
+    /// The page is `theirs` now. Where they left its words alone, what was
+    /// typed goes on over theirs at once, and this answers so; else the two
+    /// stand beside each other until the user puts them together.
+    fn changed_by_others(
+        &mut self,
+        theirs: String,
+        version: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mine = self.text(cx).to_string();
+        let merge = Merge::of(&self.base, &mine, &theirs);
+        let words = |text: &str| front::split(text).1.to_string();
+        if let Some(both) = merge.text().filter(|both| words(both) == words(&mine)) {
+            (self.base, self.version) = (theirs, Some(version));
+            self.amend(&both, cx);
+            return true;
+        }
+        let stand = Stand::Both {
+            merge,
+            version,
+            is_shown: !self.is_left,
+        };
+        self.not_saved(stand, cx);
+        false
+    }
+
+    fn is_both_shown(&self) -> bool {
+        matches!(self.stand, Stand::Both { is_shown: true, .. })
+    }
+
+    /// Shows both texts, if there are two, or goes back to the user's own.
+    fn show_both(&mut self, on: bool, cx: &mut Context<Self>) {
+        let mine = self.text(cx).to_string();
+        if let Stand::Both {
+            merge, is_shown, ..
+        } = &mut self.stand
+        {
+            // Typed on since.
+            if on && merge.mine() != mine {
+                *merge = Merge::of(&self.base, &mine, &merge.theirs());
+            }
+            *is_shown = on;
+            cx.notify();
+        }
+    }
+
+    /// Saves the two put together, once every place is picked.
+    fn save_both(&mut self, cx: &mut Context<Self>) {
+        let Stand::Both { merge, version, .. } = &self.stand else {
+            return;
+        };
+        let Some(text) = merge.text() else {
+            return;
+        };
+        let (mine, theirs) = (merge.mine(), merge.theirs());
+        let version = Some(version.clone());
+        let was = std::mem::replace(&mut self.base, theirs);
+        let was = (mine, was, std::mem::replace(&mut self.version, version));
+        self.before = Some(was).filter(|(mine, ..)| *mine != text);
+        self.stand = Stand::Fine;
+        match &self.code {
+            Some(code) => code.update(cx, |c, cx| {
+                c.replace_all(&[0..c.text().len()], &text, cx);
+            }),
+            None => (self.paper.document).update(cx, |d, cx| d.change_to(&text, None, cx)),
+        }
+        match self.unsaved(cx) {
+            true => self.save(cx),
+            false => self.goes_on(cx),
+        }
+    }
+
+    fn chose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        match choice {
+            Choice::Pick(piece, side) => {
+                if let Stand::Both { merge, .. } = &mut self.stand {
+                    merge.pieces[piece].pick = Some(side);
+                }
+            }
+            Choice::SaveBoth => self.save_both(cx),
+            Choice::KeepEditing => self.show_both(false, cx),
+            // Not offered: nothing is written over theirs.
+            Choice::Overwrite => {}
+        }
+        if !self.is_both_shown() {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
 }
 
-/// A draft of a page that the brain no longer has, but those named in
-/// `except`: no page read offers it any more.
-pub fn gone_draft(cache: &Path, has: impl Fn(&str) -> bool, except: &[String]) -> Option<Draft> {
-    (std::fs::read_dir(cache.join("drafts")).ok()?.flatten())
-        .filter(|file| file.path().extension().is_some_and(|it| it == "json"))
-        .filter_map(|file| serde_json::from_slice::<Draft>(&std::fs::read(file.path()).ok()?).ok())
-        .filter(|d| !d.path.starts_with(CAUGHT) && !has(&d.path) && !except.contains(&d.path))
-        .min_by(|a, b| a.path.cmp(&b.path))
+/// What a save writes.
+enum Place {
+    /// The page at this path.
+    Of(String),
+    /// A new page, at the first path from this stem that no page has.
+    First(String),
+}
+
+/// How a save ended.
+enum Saved {
+    Written(Written),
+    /// Not written: someone else changed the page meanwhile, and this is how
+    /// it is now. None: it is gone.
+    Changed(Option<Shown>),
+}
+
+/// How many names a new note is tried under.
+const NAMES: usize = 1000;
+
+async fn write(
+    brain: &Brain,
+    name: Place,
+    text: String,
+    message: String,
+    over: Over,
+) -> Result<Saved, Error> {
+    let path = match name {
+        Place::Of(path) => path,
+        Place::First(stem) => {
+            for n in 1..=NAMES {
+                let path = match n {
+                    1 => format!("{stem}.md"),
+                    n => format!("{stem}-{n}.md"),
+                };
+                match brain.write(&path, &text, &message, Over::Nothing).await {
+                    Ok(written) => return Ok(Saved::Written(written)),
+                    Err(NotWritten::Changed) => {}
+                    Err(NotWritten::Refused(why)) => return Err(why),
+                }
+            }
+            let why = format!("{NAMES} notes are called {stem} already");
+            return Err(Error::new("no_name_left", why));
+        }
+    };
+    match brain.write(&path, &text, &message, over).await {
+        Ok(written) => return Ok(Saved::Written(written)),
+        Err(NotWritten::Changed) => {}
+        Err(NotWritten::Refused(why)) => return Err(why),
+    }
+    match brain.show(&path).await {
+        Ok(theirs) => Ok(Saved::Changed(Some(theirs))),
+        Err(error) if is_gone(&error) => Ok(Saved::Changed(None)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Turns the page of `ed` over to its Markdown, and back.
+pub fn turner(ed: &Entity<Editor>, is_over: bool, t: &Theme) -> impl IntoElement {
+    let ed = ed.clone();
+    let kind = if is_over { Kind::Plain } else { Kind::Quiet };
+    kit::button(t, "markdown", "Markdown", kind)
+        .debug_selector(|| "markdown".into())
+        .tooltip(kit::tip("The page's Markdown, with its header (Ctrl+E)"))
+        .on_click(move |_, window, cx| ed.update(cx, |ed, cx| ed.turn_over(window, cx)))
+}
+
+impl Editor {
+    /// A note's head: what it is, how it stands, and Done.
+    fn bar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let written = self.written(cx);
+        let name = match self.fresh.is_some() && !written {
+            true => "New note",
+            false => "Note",
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(size::HEAD_GAP))
+            .h(px(e::BAR))
+            .px(px(e::PAD))
+            .border_b_1()
+            .border_color(t.divider)
+            .text_size(px(size::TEXT))
+            .child(div().flex_1().child(kit::label(t, name)))
+            .child(div().flex_none().text_color(t.dim).child(self.status(cx)))
+            .child(turner(&cx.entity(), self.code.is_some(), t))
+            .child(
+                kit::button(
+                    t,
+                    "done",
+                    "Done",
+                    if written { Kind::Primary } else { Kind::Quiet },
+                )
+                .tooltip(kit::tip("File it in the inbox and close (Esc)"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Leave))),
+            )
+    }
+
+    /// Why it is not saved, and what can be done, over the words.
+    fn trouble(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (words, act): (String, Option<AnyElement>) = match &self.stand {
+            Stand::Refused(why) => (format!("Not saved: {why}"), None),
+            Stand::Gone => {
+                let words = "This page was taken out of the brain. Your text is kept, and \
+                             Ctrl+S puts it back as a new page.";
+                (words.into(), None)
+            }
+            Stand::Both { is_shown, .. } if !is_shown => {
+                let show = pane::act(t, "show-both", "Show both")
+                    .debug_selector(|| "show-both".into())
+                    .on_click(cx.listener(|me, _, _, cx| me.show_both(true, cx)));
+                let words = "Somebody else changed this page. Your text is kept.";
+                (words.into(), Some(show.into_any_element()))
+            }
+            _ => return None,
+        };
+        Some(
+            div()
+                .debug_selector(|| "not-saved".into())
+                .flex_none()
+                .px(px(e::PAD))
+                .py(px(size::HEAD_GAP))
+                .bg(t.surface)
+                .border_b_1()
+                .border_color(t.divider)
+                .text_size(px(size::TEXT))
+                .child(pane::asks(t, words, act))
+                .into_any_element(),
+        )
+    }
+
+    /// Both texts, theirs beside what was typed.
+    fn both(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Stand::Both {
+            merge,
+            is_shown: true,
+            ..
+        } = &self.stand
+        else {
+            return None;
+        };
+        let me = cx.weak_entity();
+        let on: OnChoice = Rc::new(move |choice, window, cx| {
+            let _ = me.update(cx, |me, cx| me.chose(choice, window, cx));
+        });
+        let choices = merge::choices(t, merge.is_settled(), None, false, &on);
+        Some(
+            pane::scroll("both")
+                .debug_selector(|| "both".into())
+                .size_full()
+                .p(px(e::PAD))
+                .gap(px(size::HEAD_GAP))
+                .text_size(px(e::TEXT))
+                .child(pane::asks(t, merge.says(""), choices))
+                .child(merge::prose("both-texts", merge, "", &on))
+                .into_any_element(),
+        )
+    }
+
+    fn find_band(&self, t: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
+        let count = match self.found.len() {
+            0 if self.find.read(cx).text.is_empty() => String::new(),
+            0 => "None found".into(),
+            n => format!("{n} found"),
+        };
+        self.finding.then(|| {
+            div()
+                .debug_selector(|| "find".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(size::HEAD_GAP))
+                .px(px(e::PAD))
+                .py(px(size::HEAD_GAP))
+                .border_b_1()
+                .border_color(t.divider)
+                .text_size(px(size::TEXT))
+                .child(div().flex_1().child(self.find.clone()))
+                .child(div().flex_none().text_color(t.dim).child(count))
+        })
+    }
+
+    /// The pages offered for a link, under the caret as this frame has it:
+    /// what was typed is laid out only while the frame is drawn.
+    fn offered(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let document = self.paper.document.clone();
+        self.picking.as_ref().map(|p| {
+            let mut list = div()
+                .debug_selector(|| "picks".into())
+                .w(px(e::PICK_W))
+                .py(px(4.))
+                .rounded(px(size::RADIUS))
+                .bg(t.raised)
+                .border_1()
+                .border_color(t.divider)
+                .shadow(vec![gpui::BoxShadow {
+                    color: t.shadow(),
+                    offset: gpui::point(px(0.), px(6.)),
+                    blur_radius: px(18.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .font_family(FAMILY)
+                .text_size(px(size::TEXT));
+            for (i, &n) in p.picks.iter().enumerate() {
+                let name = &self.names[n];
+                list = list.child(
+                    div()
+                        .id(("pick", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .cursor_pointer()
+                        .when(i == p.at, |d| d.bg(alpha(t.accent, 0.16)))
+                        .hover(|s| s.bg(alpha(t.text, 0.06)))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |me, _, _, cx| me.take_pick(i, cx)))
+                        .child(div().flex_none().size(px(7.)).rounded_full().bg(name.hue))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.text)
+                                .child(name.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(t.dim)
+                                .child(name.subject.clone()),
+                        ),
+                );
+            }
+            // A note is itself on the frame's stack.
+            let order = if self.is_note() { frame::STACK + 1 } else { 1 };
+            let place = move |b: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                let caret = document.read(cx).caret()?;
+                // Over the line where the window ends too soon under it.
+                let room = window.viewport_size().height - caret.bottom();
+                let (corner, at, gap) = match room > px(e::PICKS as f32 * size::CONTROL) {
+                    true => (Anchor::TopLeft, caret.bottom_left(), px(4.)),
+                    false => (Anchor::BottomLeft, caret.origin, px(-4.)),
+                };
+                let list = anchored()
+                    .anchor(corner)
+                    .position(at + gpui::point(px(0.), gap))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(list);
+                let list = deferred(list).with_priority(order);
+                let mut list = list.into_any_element();
+                list.prepaint_as_root(b.origin, b.size.map(Into::into), window, cx);
+                Some(list)
+            };
+            let paint = |_, list: Option<AnyElement>, window: &mut Window, cx: &mut App| {
+                if let Some(mut list) = list {
+                    list.paint(window, cx);
+                }
+            };
+            canvas(place, paint).absolute().size_full()
+        })
+    }
+
+    /// A note's words, on a page of their own.
+    fn note(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let document = self.paper.document.clone();
+        document.update(cx, |d, cx| d.set_look(reader::look(t, r::BODY), cx));
+        pane::scroll("note-words")
+            .size_full()
+            .track_scroll(&self.paper.scroll)
+            .px(px(r::PAD_X))
+            .pt(px(e::PAD))
+            .font_family(t.ty.reading)
+            .child(div().w_full().flex_none().child(document))
+            .child(
+                reader::foot(&self.paper.document)
+                    .flex_1()
+                    .min_h(px(r::FOOT)),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx).clone();
+        let body = match (self.both(&t, cx), &self.code, &self.reader) {
+            (Some(both), ..) => {
+                // The words are out of sight; their keys are here.
+                if self.is_typing(window, cx) && !self.focus.is_focused(window) {
+                    window.focus(&self.focus, cx);
+                }
+                both
+            }
+            (None, Some(code), _) => div()
+                .size_full()
+                .max_w(px(e::MEASURE))
+                .px(px(e::PAD))
+                .pt(px(e::PAD))
+                .child(code.clone())
+                .into_any_element(),
+            (None, None, Some(reader)) => AnyView::from(reader.clone())
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
+            (None, None, None) => self.note(&t, cx),
+        };
+        let bar = self.is_note().then(|| self.bar(&t, cx).into_any_element());
+        let (trouble, find) = (self.trouble(&t, cx), self.find_band(&t, cx));
+        // The page itself leaves room for the buttons of the sheet over it.
+        let is_page = self.code.is_none() && !self.is_both_shown();
+        let is_under = !self.is_note() && !(is_page && trouble.is_none() && find.is_none());
+        div()
+            .id("editor")
+            .debug_selector(|| "editor".into())
+            .when(self.is_both_shown(), |d| d.track_focus(&self.focus))
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(self.is_note(), |d| d.bg(t.bg))
+            .when(is_under, |d| d.pt(px(chrome::SHEET_BAR + size::CONTROL)))
+            .font_family(FAMILY)
+            .when(self.picking.is_some(), |d| {
+                d.capture_action(cx.listener(|me, _: &field::Up, _, cx| me.pick(Some(-1), cx)))
+                    .capture_action(cx.listener(|me, _: &field::Down, _, cx| me.pick(Some(1), cx)))
+                    .capture_action(cx.listener(|me, _: &field::Enter, _, cx| me.pick(None, cx)))
+                    .capture_action(cx.listener(|me, _: &field::Tab, _, cx| me.pick(None, cx)))
+            })
+            .on_key_down(cx.listener(Self::key))
+            .children(bar)
+            .children(trouble)
+            .children(find)
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .children(self.offered(&t, cx))
+    }
 }
 
 /// Where `[[` was opened before the caret and not yet closed on its line:
@@ -224,1199 +1410,6 @@ pub fn complete(query: &str, names: &[Name]) -> Vec<usize> {
     ranked.into_iter().take(e::PICKS).map(|r| r.2).collect()
 }
 
-/// What Enter does at the end of a list's line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Next {
-    /// The next item, begun with this.
-    Item(String),
-    /// The item was empty: the list ends, its mark taken away.
-    End,
-}
-
-/// A list's, a task list's or a quote's line, as written before the caret:
-/// how Enter goes on with it.
-pub fn list_next(line: &str) -> Option<Next> {
-    let trimmed = line.trim_start();
-    let indent = &line[..line.len() - trimmed.len()];
-    let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-    let (mark, rest) = if let Some((m, rest)) = ["- ", "* ", "+ ", "> "]
-        .iter()
-        .find_map(|m| trimmed.strip_prefix(m).map(|r| (m.to_string(), r)))
-    {
-        (m, rest)
-    } else if digits > 0 && digits < 10 {
-        let after = &trimmed[digits..];
-        let close = after.chars().next().filter(|c| *c == '.' || *c == ')')?;
-        let rest = after[1..].strip_prefix(' ')?;
-        let n: u64 = trimmed[..digits].parse().ok()?;
-        (format!("{}{close} ", n + 1), rest)
-    } else {
-        return None;
-    };
-    let boxed = ["[ ] ", "[x] ", "[X] "].iter().any(|b| rest.starts_with(b));
-    let words = if boxed { &rest[4..] } else { rest };
-    if words.trim().is_empty() {
-        return Some(Next::End);
-    }
-    let task = if boxed { "[ ] " } else { "" };
-    Some(Next::Item(format!("{indent}{mark}{task}")))
-}
-
-/// Marks `sel` with `mark` on both sides (`**` bold, `*` emphasis), or
-/// takes the marks away when they are already there: the stretch to
-/// replace, what goes there, and what is selected after.
-pub fn toggle_mark(
-    text: &str,
-    sel: Range<usize>,
-    mark: &str,
-) -> (Range<usize>, String, Range<usize>) {
-    let m = mark.len();
-    let inner = &text[sel.clone()];
-    let marked = sel.start >= m
-        && text.get(sel.start - m..sel.start) == Some(mark)
-        && text.get(sel.end..sel.end + m) == Some(mark);
-    if marked {
-        (
-            sel.start - m..sel.end + m,
-            inner.to_string(),
-            sel.start - m..sel.end - m,
-        )
-    } else {
-        (
-            sel.clone(),
-            format!("{mark}{inner}{mark}"),
-            sel.start + m..sel.end + m,
-        )
-    }
-}
-
-/// A line as a heading of `level`, or as plain text when it already is
-/// one of that level.
-pub fn heading(line: &str, level: usize) -> String {
-    let hashes = line.chars().take_while(|c| *c == '#').count();
-    let words = if hashes > 0 && line[hashes..].starts_with(' ') {
-        &line[hashes + 1..]
-    } else if hashes > 0 && line.len() == hashes {
-        ""
-    } else {
-        line
-    };
-    if hashes == level && words.len() < line.len() {
-        words.to_string()
-    } else {
-        format!("{} {words}", "#".repeat(level))
-    }
-}
-
-/// Where `needle` is in `text`, ignoring the case of Latin letters.
-pub fn find_all(text: &str, needle: &str) -> Vec<Range<usize>> {
-    let n = needle.len();
-    if n == 0 {
-        return vec![];
-    }
-    let (hay, pin) = (text.as_bytes(), needle.as_bytes());
-    let mut out = vec![];
-    let mut at = 0;
-    while at + n <= hay.len() {
-        if text.is_char_boundary(at)
-            && text.is_char_boundary(at + n)
-            && hay[at..at + n].eq_ignore_ascii_case(pin)
-        {
-            out.push(at..at + n);
-            at += n;
-        } else {
-            at += 1;
-        }
-    }
-    out
-}
-
-/// What the editor says of the page: how it stands, or why it was not
-/// written.
-#[derive(Clone, Debug, PartialEq)]
-enum Said {
-    Note(String),
-    Refused(String),
-}
-
-/// The open `[[`: where its typed words start, and the pages offered.
-struct Picking {
-    start: usize,
-    picks: Vec<usize>,
-    at: usize,
-}
-
-pub struct Editor {
-    brain: Brain,
-    /// The folder of the brain a new note is filed in.
-    inbox: String,
-    /// The page's words, without its header.
-    pub code: Entity<Code>,
-    /// The header's fields, shown only when asked for.
-    head: Entity<Code>,
-    /// The lines that open and close the header, as read.
-    fence: Head,
-    showing_head: bool,
-    find: Entity<TextField>,
-    finding: bool,
-    found: Vec<Range<usize>>,
-    path: String,
-    title: String,
-    /// The text as it was when this began (or last saved).
-    base: String,
-    /// What a save writes over, so that it finds out whether someone else
-    /// changed the page meanwhile. None: what this was begun from is no
-    /// longer known, so the save has to look first.
-    over: Option<Over>,
-    /// The page as it was when the text was begun, once a save was refused
-    /// because it has changed. A draft is kept as begun from that, so that
-    /// one opened again later says so before it writes over the change.
-    begun: Option<(String, Option<String>)>,
-    /// What the brain holds of this page, as far as this editor knows.
-    saved: String,
-    names: Rc<Vec<Name>>,
-    picking: Option<Picking>,
-    said: Option<Said>,
-    saving: bool,
-    /// A change not yet settled, by its count.
-    pending: u64,
-    mode: Mode,
-    /// A note not yet in the brain.
-    fresh: Option<Fresh>,
-    /// The note's summary as last filled from its words.
-    filled: Option<String>,
-    /// When the note was last saved, to say so.
-    saved_at: Option<Instant>,
-    /// The name it was opened under.
-    begun_as: String,
-}
-
-impl EventEmitter<EditorEvent> for Editor {}
-
-impl Editor {
-    pub fn new(
-        brain: Brain,
-        inbox: String,
-        opened: Opened,
-        names: Rc<Vec<Name>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Editor {
-        let back = match opened.mode {
-            Mode::Note => "Your note from before is back.",
-            Mode::Page => "Your unsaved draft is back. Ctrl+S saves it to the brain.",
-        };
-        let (text, said) = match &opened.draft {
-            Some(d) if d.text != opened.base && d.base == opened.base => {
-                (d.text.clone(), Some(Said::Note(back.into())))
-            }
-            Some(d) if d.text != opened.base => (
-                d.text.clone(),
-                Some(Said::Note(
-                    "Your unsaved draft is back, but the page changed in the brain since you \
-                     began it."
-                        .into(),
-                )),
-            ),
-            _ => (opened.base.clone(), None),
-        };
-        // A note begun now says nothing of a draft.
-        let said = said.filter(|_| {
-            opened
-                .fresh
-                .as_ref()
-                .is_none_or(|f| opened.draft.as_ref().is_none_or(|d| d.text != f.start))
-        });
-        // A draft begun from an older page saves against that page, so the
-        // save says the page changed instead of writing over it unseen.
-        let older = opened.draft.as_ref().filter(|d| d.base != opened.base);
-        let (base, over) = match older.filter(|d| d.text != opened.base) {
-            Some(d) => (d.base.clone(), d.version.clone().map(Over::Version)),
-            None => (
-                opened.base.clone(),
-                Some(opened.version.map_or(Over::Nothing, Over::Version)),
-            ),
-        };
-        let (fence, body) = front::split(&text);
-        let prose = |text: &str, cx: &mut Context<Code>| {
-            let mut c = Code::new(cx);
-            c.set_wrap(true, cx);
-            c.set_prose(true, cx);
-            c.set_text_size(e::TEXT, cx);
-            c.set_lang(Some(&MARKDOWN), cx);
-            c.set(text, cx);
-            c
-        };
-        let code = cx.new(|cx| prose(body, cx));
-        let head = cx.new(|cx| prose(&fence.fields, cx));
-        let mode = opened.mode;
-        code.update(cx, |c, cx| {
-            c.edit(true, window, cx);
-            // A page opens at its first words; a note where it goes on.
-            let at = match mode {
-                Mode::Page => 0,
-                Mode::Note => c.text().len(),
-            };
-            c.select(at..at, cx);
-            if mode == Mode::Note {
-                c.show_end(cx);
-            }
-        });
-        head.update(cx, |c, cx| c.edit(true, window, cx));
-        cx.subscribe_in(&code, window, |me, _, ev, window, cx| match ev {
-            CodeEvent::Changed => me.changed(cx),
-            CodeEvent::Save => me.save(cx),
-            CodeEvent::Escape => {
-                if me.picking.take().is_some() {
-                    cx.notify();
-                } else {
-                    let _ = window;
-                    cx.emit(EditorEvent::Leave);
-                }
-            }
-            CodeEvent::Moved => {
-                if me.picking.is_some() {
-                    me.look_for_link(cx);
-                }
-            }
-        })
-        .detach();
-        cx.subscribe_in(&head, window, |me, _, ev, window, cx| match ev {
-            CodeEvent::Changed => me.changed(cx),
-            CodeEvent::Save => me.save(cx),
-            // Esc in the header goes back to the words.
-            CodeEvent::Escape => me.show_head(false, window, cx),
-            CodeEvent::Moved => {}
-        })
-        .detach();
-        let find = cx.new(|cx| TextField::new(cx, "Find in the page"));
-        cx.subscribe_in(&find, window, |me, _, ev, window, cx| match ev {
-            FieldEvent::Changed => me.refind(cx),
-            FieldEvent::Submit | FieldEvent::Down => me.step_find(true, window, cx),
-            FieldEvent::Up => me.step_find(false, window, cx),
-            _ => {}
-        })
-        .detach();
-        // A summary that is the one its words would make was filled in for
-        // the note, and is filled again as the note grows.
-        let filled = match (&opened.fresh, opened.mode) {
-            (Some(_), _) => Some(String::new()),
-            (None, Mode::Note) => {
-                let (head, body) = front::split(&opened.base);
-                let auto = front::summary(body);
-                (front::field(&head.fields, "summary") == Some(auto.as_str())).then_some(auto)
-            }
-            (None, Mode::Page) => None,
-        };
-        Editor {
-            brain,
-            inbox,
-            begun_as: opened.path.clone(),
-            code,
-            head,
-            fence,
-            showing_head: false,
-            find,
-            finding: false,
-            found: vec![],
-            path: opened.path,
-            title: opened.title,
-            base,
-            over,
-            begun: None,
-            saved: opened.base,
-            names,
-            picking: None,
-            said,
-            saving: false,
-            pending: 0,
-            mode,
-            fresh: opened.fresh,
-            filled,
-            saved_at: None,
-        }
-    }
-
-    /// The page as it would be saved: its header put back on its words.
-    pub fn text(&self, cx: &gpui::App) -> String {
-        let head = Head {
-            fields: self.head.read(cx).text().to_string(),
-            ..self.fence.clone()
-        };
-        front::join(&head, self.code.read(cx).text())
-    }
-
-    /// Written and not yet in the brain.
-    pub fn unsaved(&self, cx: &gpui::App) -> bool {
-        self.text(cx) != self.saved
-    }
-
-    /// Something was written: a note begun and left as it began holds
-    /// nothing to file.
-    pub fn written(&self, cx: &gpui::App) -> bool {
-        match &self.fresh {
-            Some(f) => {
-                let now = self.text(cx);
-                now != f.start && !front::title(front::split(&now).1).is_empty()
-            }
-            None => self.unsaved(cx),
-        }
-    }
-
-    /// Whether leaving it saves it: a note is filed so, but never over what
-    /// somebody else wrote there.
-    pub fn files_when_left(&self, cx: &gpui::App) -> bool {
-        self.mode == Mode::Note && !self.is_refused() && self.written(cx)
-    }
-
-    /// Why the last save was refused, while that is said.
-    #[cfg(test)]
-    pub fn refused(&self) -> Option<&str> {
-        match &self.said {
-            Some(Said::Refused(why)) => Some(why),
-            _ => None,
-        }
-    }
-
-    /// Whether it writes in `brain`, and not in another read before it.
-    pub fn is_of(&self, brain: &Brain) -> bool {
-        self.brain.from() == brain.from()
-    }
-
-    /// The machine whose brain it writes in: none for this one's.
-    pub fn of(&self) -> Option<&str> {
-        self.brain.from().map(|from| from.name.as_str())
-    }
-
-    pub fn mode(&self) -> Mode {
-        self.mode
-    }
-
-    /// A save was refused because the page had changed, and none has written
-    /// it since: only the user's own Ctrl+S writes over that.
-    pub fn is_refused(&self) -> bool {
-        self.begun.is_some()
-    }
-
-    /// It was refused because the brain no longer has the page.
-    pub fn is_gone(&self) -> bool {
-        self.is_refused() && self.over == Some(Over::Nothing)
-    }
-
-    /// A save is on its way to the brain.
-    pub fn is_saving(&self) -> bool {
-        self.saving
-    }
-
-    /// Shows the header's fields above the words, or puts them away.
-    pub fn show_head(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.showing_head = on;
-        let to = if on { &self.head } else { &self.code };
-        Code::focus(to, window, cx);
-        cx.notify();
-        // Its long lines wrap once it is drawn; the band grows to them.
-        if on {
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
-    }
-
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        self.look_for_link(cx);
-        if self.finding {
-            self.refind(cx);
-        }
-        if matches!(self.said, Some(Said::Note(_))) {
-            self.said = None;
-        }
-        self.pending += 1;
-        let pending = self.pending;
-        cx.spawn(async move |me, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(e::SETTLE_MS))
-                .await;
-            let _ = me.update(cx, |me, cx| {
-                if me.pending == pending {
-                    me.settled(cx);
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Typing paused: the page beside follows, and the draft is kept.
-    fn settled(&mut self, cx: &mut Context<Self>) {
-        cx.emit(EditorEvent::Changed);
-        self.keep(cx);
-    }
-
-    /// What the brain holds of this page, as far as this editor knows.
-    pub fn saved_text(&self) -> &str {
-        &self.saved
-    }
-
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    /// The name the note was begun under, kept as a draft until filed.
-    pub fn begun_as(&self) -> &str {
-        &self.begun_as
-    }
-
-    /// What the page is called: a note by its first line as it is now.
-    pub fn title(&self, cx: &gpui::App) -> String {
-        match self.mode {
-            Mode::Note => front::title(self.code.read(cx).text()),
-            Mode::Page => self.title.clone(),
-        }
-    }
-
-    /// Keeps the text as a draft while it is unsaved, and forgets the
-    /// draft once it is not; a note begun keeps none until something is
-    /// written in it.
-    pub fn keep(&mut self, cx: &mut Context<Self>) {
-        // One kept while a save is on its way is there before the save ends.
-        self.keep_draft(self.saving, cx);
-    }
-
-    /// As [`keep`](Self::keep), before anything else is done: an editor that
-    /// is left may be opened again from the draft at once.
-    pub fn keep_now(&mut self, cx: &mut Context<Self>) {
-        self.keep_draft(true, cx);
-    }
-
-    /// Keeps it `now`, or in the background.
-    fn keep_draft(&mut self, now: bool, cx: &mut Context<Self>) {
-        let Some(cache) = self.brain.folder().map(Path::to_owned) else {
-            return;
-        };
-        let text = self.text(cx);
-        let path = self.path.clone();
-        // A new note as it was begun, or emptied, is nothing to keep.
-        let begun = self.fresh.as_ref().is_some_and(|f| {
-            f.start == text
-                || front::split(&text)
-                    .1
-                    .trim()
-                    .trim_start_matches('#')
-                    .trim()
-                    .is_empty()
-        });
-        let (base, version) = self.begun.clone().unwrap_or_else(|| self.writes_over());
-        let draft = (text != self.saved && !begun).then(|| Draft {
-            path: path.clone(),
-            base,
-            version,
-            text,
-        });
-        let kept = move || match draft {
-            Some(d) => {
-                if let Err(err) = keep_draft(&cache, &d) {
-                    log::warn!("the draft of {path} was not kept: {err}");
-                }
-            }
-            None => drop_draft(&cache, &path),
-        };
-        match now {
-            true => kept(),
-            false => cx.background_spawn(async move { kept() }).detach(),
-        }
-    }
-
-    /// The text a save writes over, and its version.
-    fn writes_over(&self) -> (String, Option<String>) {
-        let version = match &self.over {
-            Some(Over::Version(version)) => Some(version.clone()),
-            _ => None,
-        };
-        (self.base.clone(), version)
-    }
-
-    /// Opens or closes the pages offered for the `[[` before the caret.
-    fn look_for_link(&mut self, cx: &mut Context<Self>) {
-        let code = self.code.read(cx);
-        let caret = code.selection().end;
-        let text = code.text();
-        let open = code
-            .selection()
-            .is_empty()
-            .then(|| link_open(text, caret))
-            .flatten();
-        self.picking = open.and_then(|start| {
-            let picks = complete(&text[start..caret], &self.names);
-            (!picks.is_empty()).then_some(Picking {
-                start,
-                picks,
-                at: 0,
-            })
-        });
-        cx.notify();
-    }
-
-    /// Writes the page picked into the open `[[`, closed.
-    fn take_pick(&mut self, n: usize, cx: &mut Context<Self>) {
-        let Some(p) = self.picking.take() else {
-            return;
-        };
-        let Some(&name) = p.picks.get(n) else {
-            return;
-        };
-        let slug = self.names[name].slug.clone();
-        self.code.update(cx, |c, cx| {
-            let caret = c.selection().end;
-            let closed = c.text()[caret..].starts_with("]]");
-            let with = if closed {
-                slug.clone()
-            } else {
-                format!("{slug}]]")
-            };
-            c.replace_all(&[p.start..caret], &with, cx);
-            let after = p.start + slug.len() + 2;
-            c.select(after..after, cx);
-        });
-        cx.notify();
-    }
-
-    /// The keys a writer of notes expects, before the text view's own.
-    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
-        let m = &k.modifiers;
-        let ctrl = (m.control || m.platform) && !m.alt;
-        let plain = !m.control && !m.platform && !m.alt;
-        let in_text = self.code.read(cx).is_focused(window);
-        // The pages offered for a link take the arrows and Enter.
-        if let Some(p) = &mut self.picking
-            && in_text
-            && plain
-        {
-            let n = p.picks.len();
-            let handled = match k.key.as_str() {
-                "down" => {
-                    p.at = (p.at + 1) % n;
-                    true
-                }
-                "up" => {
-                    p.at = (p.at + n - 1) % n;
-                    true
-                }
-                "enter" | "tab" => {
-                    let at = p.at;
-                    self.take_pick(at, cx);
-                    true
-                }
-                "escape" => {
-                    self.picking = None;
-                    true
-                }
-                _ => false,
-            };
-            if handled {
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-        }
-        if self.finding && !in_text && k.key == "escape" {
-            self.close_find(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if ctrl && k.key == "f" && !m.shift {
-            self.open_find(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if !in_text {
-            return;
-        }
-        let done = match k.key.as_str() {
-            "enter" if plain && !m.shift => self.go_on_with_list(cx),
-            "b" if ctrl && !m.shift => self.mark("**", cx),
-            "i" if ctrl && !m.shift => self.mark("*", cx),
-            "1" | "2" | "3" if ctrl && !m.shift => {
-                let level = k.key.parse().unwrap_or(1);
-                self.make_heading(level, cx)
-            }
-            _ => false,
-        };
-        if done {
-            cx.stop_propagation();
-            window.prevent_default();
-        }
-    }
-
-    /// Enter on a list's line begins the next item; on an empty item it
-    /// ends the list.
-    fn go_on_with_list(&mut self, cx: &mut Context<Self>) -> bool {
-        self.code.update(cx, |c, cx| {
-            let sel = c.selection();
-            if !sel.is_empty() {
-                return false;
-            }
-            let text = c.text();
-            let line = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
-            let end = text[sel.start..]
-                .find('\n')
-                .map_or(text.len(), |i| sel.start + i);
-            match list_next(&text[line..sel.start]) {
-                Some(Next::Item(mark)) => {
-                    c.replace_all(std::slice::from_ref(&sel), &format!("\n{mark}"), cx);
-                    true
-                }
-                Some(Next::End) if end == sel.start => {
-                    c.replace_all(&[line..sel.start], "", cx);
-                    true
-                }
-                _ => false,
-            }
-        })
-    }
-
-    fn mark(&mut self, mark: &str, cx: &mut Context<Self>) -> bool {
-        self.code.update(cx, |c, cx| {
-            let (range, with, after) = toggle_mark(c.text(), c.selection(), mark);
-            c.replace_all(&[range], &with, cx);
-            c.select(after, cx);
-        });
-        true
-    }
-
-    fn make_heading(&mut self, level: usize, cx: &mut Context<Self>) -> bool {
-        self.code.update(cx, |c, cx| {
-            let text = c.text();
-            let at = c.selection().start;
-            let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-            let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-            let with = heading(&text[start..end], level);
-            let after = start + with.len();
-            c.replace_all(&[start..end], &with, cx);
-            c.select(after..after, cx);
-        });
-        true
-    }
-
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finding = true;
-        let chosen = self.code.read(cx).selected_text().to_string();
-        if !chosen.is_empty() && !chosen.contains('\n') {
-            self.find.update(cx, |f, cx| f.set(&chosen, true, cx));
-        } else {
-            self.find.update(cx, |f, cx| f.select_everything(cx));
-        }
-        field::focus(&self.find, window, cx);
-        self.refind(cx);
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finding = false;
-        self.found.clear();
-        self.code.update(cx, |c, cx| c.set_found(vec![], cx));
-        Code::focus(&self.code, window, cx);
-        cx.notify();
-    }
-
-    fn refind(&mut self, cx: &mut Context<Self>) {
-        let needle = self.find.read(cx).text.clone();
-        self.found = find_all(self.code.read(cx).text(), &needle);
-        let found = self.found.clone();
-        self.code.update(cx, |c, cx| c.set_found(found, cx));
-        cx.notify();
-    }
-
-    /// The next find after the caret (or the one before), selected.
-    fn step_find(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if self.found.is_empty() {
-            return;
-        }
-        let sel = self.code.read(cx).selection();
-        let next = if forward {
-            self.found
-                .iter()
-                .find(|f| f.start > sel.start)
-                .or(self.found.first())
-        } else {
-            self.found
-                .iter()
-                .rev()
-                .find(|f| f.start < sel.start)
-                .or(self.found.last())
-        };
-        if let Some(f) = next.cloned() {
-            self.code.update(cx, |c, cx| c.select(f, cx));
-        }
-    }
-
-    /// Writes the page in the brain, unless someone else changed it since
-    /// this began: then it says so, and a second Ctrl+S writes over
-    /// theirs knowingly. A note's header is filled in for it first, and a
-    /// note not yet in the brain is named by its first line.
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
-            return;
-        }
-        if self.fresh.is_some() && !self.written(cx) {
-            self.said = Some(Said::Note("Write something first.".into()));
-            cx.notify();
-            return;
-        }
-        if self.text(cx) == self.saved {
-            self.said = Some(Said::Note("Nothing new to save.".into()));
-            cx.notify();
-            return;
-        }
-        let today = time::OffsetDateTime::now_local()
-            .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-            .date();
-        let day = format!(
-            "{}-{:02}-{:02}",
-            today.year(),
-            u8::from(today.month()),
-            today.day()
-        );
-        // The header is the writer's to leave alone: a page says the day
-        // it was updated, where it keeps one; a note gets its kind, its
-        // origin and a summary from its words.
-        let body = self.code.read(cx).text().to_string();
-        let fields = self.head.read(cx).text().to_string();
-        let filled = match self.mode {
-            Mode::Page => front::fill_page(&fields, &day),
-            Mode::Note => {
-                let (f, auto) = front::fill_note(&fields, &body, &day, self.filled.as_deref());
-                if auto.is_some() {
-                    self.filled = auto;
-                }
-                f
-            }
-        };
-        if filled != fields {
-            self.head.update(cx, |c, cx| {
-                let sel = c.selection();
-                c.replace_all(&[0..c.text().len()], &filled, cx);
-                let end = c.text().len();
-                c.select(sel.start.min(end)..sel.end.min(end), cx);
-            });
-        }
-        if self.mode == Mode::Note {
-            self.title = front::title(&body);
-        }
-        // A note not yet in the brain is named by its first line.
-        let named = self.fresh.as_ref().is_some_and(|f| f.named);
-        let name = match named {
-            true => Place::First(front::note_stem(&self.inbox, &day, &self.title)),
-            false => Place::Of(self.path.clone()),
-        };
-        let draft_path = self.path.clone();
-        let text = self.text(cx);
-        self.saving = true;
-        self.said = Some(Said::Note("Saving…".into()));
-        cx.notify();
-        let message = match (self.mode, self.fresh.is_some()) {
-            (Mode::Note, true) => format!("Catch a note in Ahjo Brain: {}", self.title),
-            (Mode::Note, false) => format!("Write on a note in Ahjo Brain: {}", self.title),
-            (Mode::Page, _) => format!("Edit {} in Ahjo Brain", self.title),
-        };
-        let job = off(write(
-            self.brain.clone(),
-            name,
-            text.clone(),
-            message,
-            self.over.clone(),
-        ));
-        // Held until it ends, also when the editor is closed meanwhile.
-        let me = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let result = job.await;
-            me.update(cx, |me, cx| {
-                me.saving = false;
-                match result {
-                    Ok(Saved::Written(written)) => {
-                        me.saved = text.clone();
-                        me.path = written.path;
-                        me.begun_as = me.path.clone();
-                        me.base = text;
-                        me.begun = None;
-                        me.over = Some(Over::Version(written.version));
-                        me.saved_at = Some(Instant::now());
-                        me.said = Some(Said::Note(match (me.mode, written.commit) {
-                            (Mode::Note, _) => "Filed in the inbox.".into(),
-                            (Mode::Page, Some(commit)) if commit.is_empty() => {
-                                "Saved to the brain.".into()
-                            }
-                            (Mode::Page, Some(commit)) => {
-                                format!("Saved to the brain as {}.", &commit[..commit.len().min(7)])
-                            }
-                            (Mode::Page, None) => "The brain already reads this way.".into(),
-                        }));
-                        me.fresh = None;
-                        // What was written since is kept under the page's
-                        // name before the draft under the old one goes.
-                        me.keep_draft(true, cx);
-                        if let Some(folder) = me.brain.folder()
-                            && draft_path != me.path
-                        {
-                            drop_draft(folder, &draft_path);
-                        }
-                        cx.emit(EditorEvent::Saved);
-                    }
-                    Ok(Saved::Changed(Some(theirs))) => {
-                        // Changed meanwhile: the next save writes over it.
-                        me.begun.get_or_insert(me.writes_over());
-                        me.base = theirs.text;
-                        me.over = Some(Over::Version(theirs.version));
-                        me.said = Some(Said::Refused(
-                            "This page changed in the brain since you began. Ctrl+S again \
-                             writes yours over theirs, and theirs is lost; Done keeps yours \
-                             as a draft."
-                                .into(),
-                        ));
-                        cx.emit(EditorEvent::NotSaved);
-                    }
-                    Ok(Saved::Changed(None)) => {
-                        me.begun.get_or_insert(me.writes_over());
-                        me.base = String::new();
-                        me.over = Some(Over::Nothing);
-                        me.said = Some(Said::Refused(
-                            "This page was taken out of the brain since you began. Ctrl+S \
-                             again writes yours as a new page; Done keeps it as a draft."
-                                .into(),
-                        ));
-                        cx.emit(EditorEvent::NotSaved);
-                    }
-                    Err(why) => {
-                        me.said = Some(Said::Refused(why.message));
-                        cx.emit(EditorEvent::NotSaved);
-                    }
-                }
-                // Written on while it saved, or not saved: kept as a draft.
-                me.keep_draft(true, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-}
-
-/// What a save writes.
-enum Place {
-    /// The page at this path.
-    Of(String),
-    /// A new page, at the first path from this stem that no page has.
-    First(String),
-}
-
-/// How a save ended.
-enum Saved {
-    Written(Written),
-    /// Not written: someone else changed the page meanwhile, and this is how
-    /// it is now. None: it is gone.
-    Changed(Option<Shown>),
-}
-
-/// How many names a new note is tried under.
-const NAMES: usize = 1000;
-
-async fn write(
-    brain: Brain,
-    name: Place,
-    text: String,
-    message: String,
-    over: Option<Over>,
-) -> Result<Saved, Error> {
-    let path = match name {
-        Place::Of(path) => path,
-        Place::First(stem) => {
-            for n in 1..=NAMES {
-                let path = match n {
-                    1 => format!("{stem}.md"),
-                    n => format!("{stem}-{n}.md"),
-                };
-                match brain.write(&path, &text, &message, Over::Nothing).await {
-                    Ok(written) => return Ok(Saved::Written(written)),
-                    Err(NotWritten::Changed) => {}
-                    Err(NotWritten::Refused(why)) => return Err(why),
-                }
-            }
-            let why = format!("{NAMES} notes are called {stem} already");
-            return Err(Error::new("no_name_left", why));
-        }
-    };
-    if let Some(over) = over {
-        match brain.write(&path, &text, &message, over).await {
-            Ok(written) => return Ok(Saved::Written(written)),
-            Err(NotWritten::Changed) => {}
-            Err(NotWritten::Refused(why)) => return Err(why),
-        }
-    }
-    match brain.show(&path).await {
-        Ok(theirs) => Ok(Saved::Changed(Some(theirs))),
-        Err(error) if is_gone(&error) => Ok(Saved::Changed(None)),
-        Err(error) => Err(error),
-    }
-}
-
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx).clone();
-        let unsaved = self.unsaved(cx);
-        let note = self.mode == Mode::Note;
-        let written = self.written(cx);
-        let status = match (&self.said, note, unsaved) {
-            (Some(Said::Note(n)), _, _) => n.clone(),
-            (_, true, _) if self.fresh.is_some() && !written => String::new(),
-            (_, true, true) => "Esc files it in the inbox".into(),
-            (_, true, false) => "In the inbox".into(),
-            (_, false, true) => "Unsaved: Ctrl+S saves it to the brain".into(),
-            (_, false, false) => "As in the brain".into(),
-        };
-        let title = self.title(cx);
-        let (title, titled) = match title.is_empty() {
-            true => ("New note".to_string(), false),
-            false => (title, true),
-        };
-        let header_tip = if self.showing_head {
-            "Put the header away (Esc in it)"
-        } else {
-            "The page's header: its kind, summary and dates"
-        };
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(10.))
-            .h(px(e::BAR))
-            .px(px(e::PAD))
-            .border_b_1()
-            .border_color(t.divider)
-            .child(kit::label(&t, if note { "Note" } else { "Editing" }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(size::TEXT))
-                    .text_color(if titled { t.text } else { t.dim })
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(size::TEXT))
-                    .text_color(if unsaved && !note { t.text2 } else { t.dim })
-                    .child(status),
-            )
-            .child(
-                kit::button(
-                    &t,
-                    "header",
-                    "Header",
-                    if self.showing_head {
-                        Kind::Plain
-                    } else {
-                        Kind::Quiet
-                    },
-                )
-                .tooltip(kit::tip(header_tip))
-                .on_click(cx.listener(|me, _, window, cx| {
-                    let on = !me.showing_head;
-                    me.show_head(on, window, cx)
-                })),
-            )
-            .when(!note, |d| {
-                d.child(
-                    kit::button(
-                        &t,
-                        "save",
-                        "Save",
-                        if unsaved { Kind::Primary } else { Kind::Plain },
-                    )
-                    .tooltip(kit::tip("Save to the brain (Ctrl+S)"))
-                    .on_click(cx.listener(|me, _, _, cx| me.save(cx))),
-                )
-            })
-            .child(
-                kit::button(
-                    &t,
-                    "done",
-                    "Done",
-                    if note && written {
-                        Kind::Primary
-                    } else {
-                        Kind::Quiet
-                    },
-                )
-                .tooltip(kit::tip(if note {
-                    "File it in the inbox and close (Esc)"
-                } else {
-                    "Back to reading (Esc)"
-                }))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Leave))),
-            );
-        let head = self.showing_head.then(|| {
-            // Its lines, or the rows they wrap to as last drawn.
-            let head = self.head.read(cx);
-            let lines = head
-                .text()
-                .lines()
-                .count()
-                .max(head.rows())
-                .clamp(1, e::HEAD_LINES);
-            div()
-                .flex_none()
-                .w_full()
-                .h(px(lines as f32 * (e::TEXT * 1.55).round() + e::PAD))
-                .px(px(e::PAD))
-                .pt(px(e::PAD / 2.))
-                .bg(t.surface)
-                .border_b_1()
-                .border_color(t.divider)
-                .child(self.head.clone())
-        });
-        let refused = match &self.said {
-            Some(Said::Refused(why)) => Some(
-                div()
-                    .flex_none()
-                    .px(px(e::PAD))
-                    .py(px(10.))
-                    .bg(alpha(t.error, 0.08))
-                    .border_b_1()
-                    .border_color(alpha(t.error, 0.3))
-                    .text_size(px(size::TEXT))
-                    .text_color(t.error)
-                    .child(ahjo_app_kit::widgets::select::label(
-                        "not-saved",
-                        format!("Not saved. {why}"),
-                    )),
-            ),
-            _ => None,
-        };
-        let find = self.finding.then(|| {
-            let n = self.found.len();
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(10.))
-                .px(px(e::PAD))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(t.divider)
-                .child(div().flex_1().child(self.find.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(size::TEXT))
-                        .text_color(t.dim)
-                        .child(match n {
-                            0 if self.find.read(cx).text.is_empty() => String::new(),
-                            0 => "None found".into(),
-                            1 => "1 found".into(),
-                            n => format!("{n} found"),
-                        }),
-                )
-        });
-        let hint = div()
-            .flex_none()
-            .px(px(e::PAD))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(t.divider)
-            .text_size(px(size::TEXT - 1.))
-            .text_color(t.dim)
-            .truncate()
-            .child(
-                "[[ links a page · Ctrl+B bold · Ctrl+I emphasis · Ctrl+1–3 heading · \
-                 Ctrl+F find · Ctrl+Z undo",
-            );
-        let caret = self
-            .picking
-            .is_some()
-            .then(|| self.code.update(cx, |c, cx| c.caret_bounds(window, cx)))
-            .flatten();
-        let picks = self.picking.as_ref().zip(caret).map(|(p, caret)| {
-            let mut list = div()
-                .w(px(e::PICK_W))
-                .py(px(4.))
-                .rounded(px(size::RADIUS))
-                .bg(t.raised)
-                .border_1()
-                .border_color(t.divider)
-                .shadow(vec![gpui::BoxShadow {
-                    color: t.shadow(),
-                    offset: gpui::point(px(0.), px(6.)),
-                    blur_radius: px(18.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .font_family(FAMILY)
-                .text_size(px(size::TEXT));
-            for (i, &n) in p.picks.iter().enumerate() {
-                let name = &self.names[n];
-                list = list.child(
-                    div()
-                        .id(("pick", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .cursor_pointer()
-                        .when(i == p.at, |d| d.bg(alpha(t.accent, 0.16)))
-                        .hover(|s| s.bg(alpha(t.text, 0.06)))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |me, _, _, cx| me.take_pick(i, cx)))
-                        .child(div().flex_none().size(px(7.)).rounded_full().bg(name.hue))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(t.text)
-                                .child(name.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(t.dim)
-                                .child(name.subject.clone()),
-                        ),
-                );
-            }
-            deferred(
-                anchored()
-                    .position(caret.bottom_left() + gpui::point(px(0.), px(4.)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list),
-            )
-            .with_priority(1)
-        });
-        div()
-            .id("editor")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(t.bg)
-            .font_family(FAMILY)
-            .capture_key_down(cx.listener(Self::key))
-            .child(bar)
-            .children(refused)
-            .children(head)
-            .children(find)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .max_w(px(e::MEASURE))
-                    .px(px(e::PAD))
-                    .pt(px(e::PAD))
-                    .child(self.code.clone()),
-            )
-            .child(hint)
-            .children(picks)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1456,85 +1449,5 @@ mod tests {
         assert_eq!(complete("arden", &names), [0]);
         assert_eq!(complete("", &names), [0, 1, 2, 3]);
         assert!(complete("nothing", &names).is_empty());
-    }
-
-    #[test]
-    fn enter_goes_on_with_a_list() {
-        assert_eq!(list_next("- milk"), Some(Next::Item("- ".into())));
-        assert_eq!(list_next("  * nested"), Some(Next::Item("  * ".into())));
-        assert_eq!(list_next("9. ninth"), Some(Next::Item("10. ".into())));
-        assert_eq!(list_next("- [x] done"), Some(Next::Item("- [ ] ".into())));
-        assert_eq!(list_next("> said"), Some(Next::Item("> ".into())));
-        assert_eq!(list_next("- "), Some(Next::End));
-        assert_eq!(list_next("- [ ] "), Some(Next::End));
-        assert_eq!(list_next("Plain words"), None);
-        assert_eq!(list_next("2024 was"), None);
-    }
-
-    #[test]
-    fn marks_go_on_and_come_off() {
-        let text = "a word here";
-        let (r, with, sel) = toggle_mark(text, 2..6, "**");
-        assert_eq!((r, with.as_str(), sel), (2..6, "**word**", 4..8));
-        let text = "a **word** here";
-        let (r, with, sel) = toggle_mark(text, 4..8, "**");
-        assert_eq!((r, with.as_str(), sel), (2..10, "word", 2..6));
-        // Nothing chosen: the marks, the caret between them.
-        let (_, with, sel) = toggle_mark("ab", 1..1, "*");
-        assert_eq!((with.as_str(), sel), ("**", 2..2));
-    }
-
-    #[test]
-    fn a_line_becomes_a_heading_and_back() {
-        assert_eq!(heading("Words", 2), "## Words");
-        assert_eq!(heading("# Words", 2), "## Words");
-        assert_eq!(heading("## Words", 2), "Words");
-        assert_eq!(heading("#tag", 1), "# #tag");
-    }
-
-    #[test]
-    fn find_ignores_case_and_keeps_to_letters() {
-        assert_eq!(find_all("Sky and sky", "sky"), [0..3, 8..11]);
-        assert_eq!(find_all("äsky", "sky"), [2..5]);
-        assert!(find_all("x", "").is_empty());
-    }
-
-    #[test]
-    fn a_draft_is_kept_and_read_back_by_its_page() {
-        let dir = std::env::temp_dir().join(format!("brain-drafts-{}", std::process::id()));
-        let d = Draft {
-            path: "knowledge/a/b.md".into(),
-            base: "old".into(),
-            version: Some("v1".into()),
-            text: "new".into(),
-        };
-        keep_draft(&dir, &d).unwrap();
-        assert_eq!(read_draft(&dir, "knowledge/a/b.md"), Some(d));
-        assert_eq!(read_draft(&dir, "knowledge/a/c.md"), None);
-        drop_draft(&dir, "knowledge/a/b.md");
-        assert_eq!(read_draft(&dir, "knowledge/a/b.md"), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_newest_note_caught_comes_back_but_one_being_filed() {
-        let dir = std::env::temp_dir().join(format!("ahjo-brain-caught-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(caught_draft(&dir, &[]), None);
-        let note = |path: &str| Draft {
-            path: path.into(),
-            base: String::new(),
-            version: None,
-            text: format!("# {path}"),
-        };
-        for p in ["caught/note-900", "caught/note-1000", "knowledge/a.md"] {
-            keep_draft(&dir, &note(p)).unwrap();
-        }
-        assert_eq!(caught_draft(&dir, &[]), Some(note("caught/note-1000")));
-        assert_eq!(
-            caught_draft(&dir, &["caught/note-1000".into()]),
-            Some(note("caught/note-900"))
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

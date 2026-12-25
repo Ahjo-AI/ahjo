@@ -527,18 +527,11 @@ pub mod editor {
     /// The pages `[[` offers, and their list's width.
     pub const PICKS: usize = 8;
     pub const PICK_W: f32 = 380.;
-    /// A pause in typing this long and the page beside follows, and the
-    /// draft is kept.
+    /// A pause in typing this long, and the draft is kept.
     pub const SETTLE_MS: u64 = 150;
-    /// The least the source takes beside the page; less, and it takes the
-    /// window.
-    pub const LEAST: f32 = 480.;
-    /// The source's widest: about ninety letters a line, wrapped.
+    /// The Markdown's widest: about ninety letters a line, wrapped.
     pub const MEASURE: f32 = 860.;
     /// A note over the sky: at most this wide and tall.
     pub const NOTE_W: f32 = 880.;
     pub const NOTE_H: f32 = 760.;
-    /// The header shown above the words: at most this many lines before it
-    /// scrolls.
-    pub const HEAD_LINES: usize = 8;
 }

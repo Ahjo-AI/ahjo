@@ -642,6 +642,11 @@ impl Document {
         Some(self.typing.selected.clone()).filter(|r| !r.is_empty())
     }
 
+    /// The bytes chosen, or the caret's place.
+    pub fn chosen(&self) -> Range<usize> {
+        self.typing.selected.clone()
+    }
+
     /// Chooses the text's `bytes`.
     pub fn select(&mut self, bytes: Range<usize>, cx: &mut Context<Self>) {
         select::take(select::Holder::Document(cx.weak_entity()), cx);

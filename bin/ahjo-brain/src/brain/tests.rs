@@ -65,7 +65,7 @@ fn works(made: &Made, brain: &Brain) {
 
     let tides = now(brain.show("sea/tides.md")).unwrap();
     assert_eq!(tides.text, TIDES);
-    assert_eq!(tides.body().trim_start().lines().next(), Some("# Tides"));
+    assert!(tides.text.contains("\n# Tides\n"));
     assert_eq!(tides.linked("kelp"), Some("sea/kelp.md"));
     assert_eq!(tides.linked("sand"), None);
     assert_eq!(

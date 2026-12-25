@@ -116,6 +116,12 @@ impl Made {
         git(&self.pages(), &["show", &format!("HEAD:{path}")])
     }
 
+    /// How many commits the page at `path` came by.
+    pub fn commits(&self, path: &str) -> usize {
+        let log = ["log", "--format=%H", "--", path];
+        git(&self.pages(), &log).lines().count()
+    }
+
     /// Serves it as Ahjo Brain does, at the address it had before.
     pub fn serve(&self) -> Server {
         let at = std::fs::read_to_string(self.dir.join("at")).unwrap_or("127.0.0.1:0".into());

@@ -97,8 +97,6 @@ pub struct Shown {
     /// Its file, on the machine the brain is on.
     pub file: String,
     pub text: String,
-    /// How many lines of the text are its header.
-    front_lines: usize,
     /// What names this version of it.
     pub version: String,
     /// The path of the page that each link leads to, by how it is written.
@@ -106,12 +104,6 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Its words, without its header.
-    pub fn body(&self) -> &str {
-        let lines = self.text.split_inclusive('\n').take(self.front_lines);
-        &self.text[lines.map(str::len).sum()..]
-    }
-
     /// The path of the page that the link `written` leads to.
     pub fn linked(&self, written: &str) -> Option<&str> {
         self.links.get(written).map(String::as_str)

@@ -8,58 +8,91 @@
 //! where in the sky each link goes, and pointing at one lights its star.
 
 use crate::app::{BrainApp, Data};
-use crate::brain::{Shown, is_away};
+use crate::brain::{Read, Shown, is_away};
 use crate::corpus;
+use crate::draft::{self, Draft};
 use crate::front;
-use crate::tokens::reader as r;
+use crate::tokens::{self, reader as r};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, theme};
 use ahjo_app_kit::widgets::document::{Document, DocumentEvent, Look, Page};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Render,
-    ScrollHandle, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Render,
+    ScrollHandle, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use std::rc::Rc;
+
+/// A document, and the scroll area it stands in.
+#[derive(Clone)]
+pub struct Paper {
+    pub document: Entity<Document>,
+    pub scroll: ScrollHandle,
+}
+
+impl Paper {
+    pub fn new(cx: &mut App) -> Paper {
+        let scroll = ScrollHandle::new();
+        Paper {
+            document: cx.new(|cx| Document::new(cx).in_scroll(&scroll)),
+            scroll,
+        }
+    }
+}
 
 pub struct Reader {
     app: WeakEntity<BrainApp>,
     data: Option<Rc<Data>>,
     page: Option<usize>,
     /// The page's words, once `read`; or why they did not read.
-    pub(crate) document: Entity<Document>,
+    pub(crate) paper: Paper,
     read: Option<Result<(), Error>>,
     /// The page as it was read, which says where its links lead.
     shown: Option<Rc<Shown>>,
-    scroll: ScrollHandle,
     asked: u64,
     /// The body's size as zoomed (`ahjo_app_kit::zoom`); the rest of the
     /// page and its measure follow it.
     text: f32,
-    /// The page as it is being written (its title and summary), shown
-    /// live instead of as the brain last read it.
-    live: Option<(String, String)>,
+    /// The page's summary, as its header had it when it was last drawn.
+    summary: String,
+    _heard: Subscription,
+}
+
+/// A page read from the brain, for the app to have typed in.
+pub struct Arrived {
+    pub shown: Rc<Shown>,
+    /// It is as kept here, its home being away.
+    pub is_kept: bool,
+    pub draft: Option<Draft>,
+    pub page: Page,
 }
 
 impl Reader {
     pub fn new(app: WeakEntity<BrainApp>, cx: &mut Context<Self>) -> Reader {
-        let scroll = ScrollHandle::new();
-        let document = cx.new(|cx| Document::new(cx).in_scroll(&scroll));
-        cx.subscribe(&document, |me, _, e, cx| me.heard(e, cx))
-            .detach();
+        let paper = Paper::new(cx);
         Reader {
             app,
             data: None,
             page: None,
-            document,
+            _heard: Self::hears(&paper, cx),
+            paper,
             read: None,
             shown: None,
-            scroll,
             asked: 0,
             text: r::BODY,
-            live: None,
+            summary: String::new(),
         }
+    }
+
+    fn hears(paper: &Paper, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(&paper.document, |me, _, e, cx| me.heard(e, cx))
+    }
+
+    fn put(&mut self, paper: Paper, cx: &mut Context<Self>) {
+        self._heard = Self::hears(&paper, cx);
+        self.paper = paper;
+        cx.notify();
     }
 
     /// A link pointed at lights its page's star; one followed opens its
@@ -84,7 +117,6 @@ impl Reader {
                 Target::Web(url) => cx.open_url(&url),
                 Target::Nowhere => {}
             },
-            // The reader is only read.
             DocumentEvent::Chosen | DocumentEvent::Changed | DocumentEvent::Leaves { .. } => {}
         }
     }
@@ -104,11 +136,11 @@ impl Reader {
 
     /// Moves the page by `by` pixels (down above zero), as far as it goes.
     pub fn scroll_by(&mut self, by: f32, cx: &mut Context<Self>) {
-        let most = f32::from(self.scroll.max_offset().y);
-        let at = f32::from(self.scroll.offset().y);
+        let most = f32::from(self.paper.scroll.max_offset().y);
+        let at = f32::from(self.paper.scroll.offset().y);
         let to = (at - by).clamp(-most, 0.);
         if to != at {
-            self.scroll.set_offset(gpui::point(px(0.), px(to)));
+            self.paper.scroll.set_offset(gpui::point(px(0.), px(to)));
             cx.notify();
         }
     }
@@ -116,7 +148,7 @@ impl Reader {
     /// Moves the page by `pages` of what the sheet shows, keeping a line
     /// of the last in view.
     pub fn scroll_pages(&mut self, pages: f32, cx: &mut Context<Self>) {
-        let seen = f32::from(self.scroll.bounds().size.height);
+        let seen = f32::from(self.paper.scroll.bounds().size.height);
         let step = (seen - r::BODY_LINE * self.k() * 2.).max(r::BODY_LINE);
         self.scroll_by(step * pages, cx);
     }
@@ -128,128 +160,138 @@ impl Reader {
 
     /// To the page's top, or its end.
     pub fn scroll_end(&mut self, end: bool, cx: &mut Context<Self>) {
-        let most = f32::from(self.scroll.max_offset().y);
-        self.scroll
+        let most = f32::from(self.paper.scroll.max_offset().y);
+        self.paper
+            .scroll
             .set_offset(gpui::point(px(0.), px(if end { -most } else { 0. })));
         cx.notify();
     }
 
-    /// Shows `page`, reading it from the brain.
-    pub fn show(&mut self, data: Rc<Data>, page: usize, cx: &mut Context<Self>) {
-        if self.page == Some(page) && self.data.as_ref().is_some_and(|d| Rc::ptr_eq(d, &data)) {
-            return;
-        }
+    /// Shows `page`, reading it from the brain; one shown already stays as
+    /// it is until it is read again. `left` is the paper of one that was
+    /// left with words not in the brain yet.
+    pub fn show(
+        &mut self,
+        data: Rc<Data>,
+        page: usize,
+        left: Option<Paper>,
+        cx: &mut Context<Self>,
+    ) {
+        let path = &data.corpus.pages[page].path;
+        let is_same = self.path().is_some_and(|it| it == path);
         self.page = Some(page);
         self.data = Some(data);
-        self.read = None;
-        self.shown = None;
-        self.live = None;
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        if !is_same || left.is_some() {
+            self.read = left.is_some().then_some(Ok(()));
+            self.shown = None;
+            let paper = left.unwrap_or_else(|| Paper::new(cx));
+            self.put(paper, cx);
+        }
         cx.notify();
         self.ask(cx);
     }
 
-    /// Reads the page shown again, as the brain holds it. Until it is here
-    /// the page stays as it was.
-    pub fn reread(&mut self, cx: &mut Context<Self>) {
-        self.ask(cx);
+    /// No page is shown.
+    pub fn clear(&mut self) {
+        self.page = None;
+        self.asked += 1;
     }
 
-    fn ask(&mut self, cx: &mut Context<Self>) {
-        let (Some(data), Some(page)) = (self.data.clone(), self.page) else {
+    /// The path of the page shown.
+    fn path(&self) -> Option<&str> {
+        Some(&self.data.as_ref()?.corpus.pages.get(self.page?)?.path)
+    }
+
+    /// Reads the page shown again, as the brain holds it. Until it is here
+    /// the page stays as it was.
+    pub fn ask(&mut self, cx: &mut Context<Self>) {
+        let (Some(data), Some(path)) = (&self.data, self.path().map(str::to_owned)) else {
             return;
         };
         self.asked += 1;
         let asked = self.asked;
-        let path = data.corpus.pages[page].path.clone();
         let brain = data.brain.clone();
-        let read = off(async move { brain.read(&path).await });
+        let read = off(async move {
+            let read = brain.read(&path).await?;
+            let kept = (brain.folder()).and_then(|folder| draft::read_draft(folder, &path));
+            Ok((read, kept))
+        });
+        let app = self.app.clone();
         cx.spawn(async move |me, cx| {
             let read = read.await;
             let is_home_away = match &read {
-                Ok(read) => read.is_kept,
+                Ok((read, _)) => read.is_kept,
                 Err(error) => is_away(error),
             };
-            let _ = me.update(cx, |me, cx| {
-                if me.asked == asked {
-                    me.take(read.map(|read| read.shown), cx);
+            let arrived = me.update(cx, |me, cx| match me.asked == asked {
+                true => me.take(read, cx),
+                false => None,
+            });
+            let _ = app.update(cx, |app, cx| {
+                if let Some(arrived) = arrived.ok().flatten() {
+                    app.page_arrived(arrived, cx);
                 }
-                let _ = me.app.update(cx, |app, cx| app.heard(is_home_away, cx));
+                app.heard(is_home_away, cx)
             });
         })
         .detach();
     }
 
-    /// The page as it was read, or why it was not.
-    fn take(&mut self, read: Result<Shown, Error>, cx: &mut Context<Self>) {
-        self.live = None;
-        self.shown = None;
-        let again = matches!(self.read, Some(Ok(())));
-        self.read = Some(read.map(|shown| {
-            let shown = Rc::new(shown);
-            self.shown = Some(shown.clone());
-            let page = self.reading(Some(shown.clone()), cx);
-            let text = shown.text.clone();
-            self.document.update(cx, |d, cx| match again {
-                true => {
-                    d.set_page(page, cx);
-                    d.set(text, cx);
-                }
-                false => d.open(text, page, cx),
-            });
-        }));
+    /// The page as it was read, for its editor; or why it was not. Words on
+    /// show stay when it does not read again.
+    fn take(
+        &mut self,
+        read: Result<(Read, Option<Draft>), Error>,
+        cx: &mut Context<Self>,
+    ) -> Option<Arrived> {
         cx.notify();
-    }
-
-    /// Shows the page read as `text` says it, as it is being written: its
-    /// title, summary and body, where the page was scrolled to.
-    pub fn preview(&mut self, text: String, cx: &mut Context<Self>) {
-        let (Some(data), Some(page)) = (self.data.clone(), self.page) else {
-            return;
-        };
-        // What the brain is still reading is older than this.
-        self.asked += 1;
-        let (head, body) = front::split(&text);
-        let slug = &data.corpus.pages[page].slug;
-        let title = front::heading(body).unwrap_or(slug).to_owned();
-        let summary = front::field(&head.fields, "summary").unwrap_or_default();
-        let first = self.live.replace((title, summary.to_owned())).is_none();
-        let page = first.then(|| self.reading(None, cx));
-        let again = matches!(self.read, Some(Ok(())));
-        self.read = Some(Ok(()));
-        self.document.update(cx, |d, cx| match (page, again) {
-            (Some(page), false) => d.open(text, page, cx),
-            (page, _) => {
-                if let Some(page) = page {
-                    d.set_page(page, cx);
-                }
-                d.set(text, cx);
+        let was_read = matches!(self.read, Some(Ok(())));
+        let (read, draft) = match read {
+            Ok(read) => read,
+            Err(_) if was_read => return None,
+            Err(error) => {
+                self.read = Some(Err(error));
+                return None;
             }
-        });
-        cx.notify();
+        };
+        let shown = Rc::new(read.shown);
+        self.shown = Some(shown.clone());
+        self.read = Some(Ok(()));
+        let page = self.reading(cx);
+        if !was_read {
+            let (text, page) = (shown.text.clone(), page.clone());
+            (self.paper.document).update(cx, |d, cx| d.open(text, page, cx));
+        }
+        Some(Arrived {
+            shown,
+            is_kept: read.is_kept,
+            draft,
+            page,
+        })
     }
 
     /// The page this link leads to, or the web address it names.
     fn target(&self, written: &str) -> Target {
-        let Some(data) = &self.data else {
-            return Target::Nowhere;
-        };
-        if written.contains("://") {
-            return Target::Web(written.to_string());
+        match (&self.data, self.path()) {
+            (Some(data), Some(here)) => target(data, self.shown.as_deref(), here, written),
+            _ => Target::Nowhere,
         }
-        // As it is being written, only the names the app knows can tell; as it
-        // was read, its home said where each leads.
-        if self.live.is_none()
-            && let Some(shown) = &self.shown
-        {
-            return led(data, shown, written).map_or(Target::Nowhere, Target::Page);
-        }
-        let path = written.split('#').next().unwrap_or(written);
-        if path.ends_with(".md") {
-            let here = self
-                .page
-                .map(|p| data.corpus.pages[p].path.as_str())
-                .unwrap_or("");
+    }
+}
+
+/// Where the link `written` in the page at `here` leads: as its home said
+/// when the page was `shown`; and one typed since, by the names the app
+/// knows.
+pub fn target(data: &Data, shown: Option<&Shown>, here: &str, written: &str) -> Target {
+    if written.contains("://") {
+        return Target::Web(written.to_string());
+    }
+    if let Some(page) = shown.and_then(|shown| led(data, shown, written)) {
+        return Target::Page(page);
+    }
+    let path = written.split('#').next().unwrap_or(written);
+    let page = match path.ends_with(".md") {
+        true => {
             let mut parts: Vec<&str> = here.split('/').collect();
             parts.pop();
             for seg in path.split('/') {
@@ -262,18 +304,12 @@ impl Reader {
                 }
             }
             let joined = parts.join("/");
-            if let Some(p) = data.corpus.by_path(&joined) {
-                return Target::Page(p);
-            }
-            return data
-                .corpus
-                .resolve(&corpus::slug_of_path(&joined))
-                .map_or(Target::Nowhere, Target::Page);
+            let by_name = || data.corpus.resolve(&corpus::slug_of_path(&joined));
+            data.corpus.by_path(&joined).or_else(by_name)
         }
-        data.corpus
-            .resolve(path)
-            .map_or(Target::Nowhere, Target::Page)
-    }
+        false => data.corpus.resolve(path),
+    };
+    page.map_or(Target::Nowhere, Target::Page)
 }
 
 /// The page that the link `written` in the page `shown` leads to.
@@ -285,7 +321,7 @@ fn led(data: &Data, shown: &Shown, written: &str) -> Option<usize> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Target {
+pub enum Target {
     Page(usize),
     Web(String),
     Nowhere,
@@ -321,88 +357,81 @@ pub fn age(updated: i32, today: i32) -> String {
     }
 }
 
+/// A link's colour: its page's subject's, and quieter for the web and for a
+/// page that is not there.
+fn ink(data: &Data, to: Target, t: &Theme) -> Hsla {
+    match to {
+        Target::Page(p) => tokens::words(t, data.hues[data.corpus.pages[p].subject]),
+        Target::Web(_) => t.text2,
+        Target::Nowhere => t.dim,
+    }
+}
+
+/// How the document of the page at `path` reads its text: its header out of
+/// sight, and a link to a page by that page's title, in its subject's
+/// colour.
+pub fn page_of(data: &Rc<Data>, shown: Option<Rc<Shown>>, path: &str) -> Page {
+    let leads = {
+        let (data, path) = (data.clone(), path.to_owned());
+        Rc::new(move |written: &str| target(&data, shown.as_deref(), &path, written))
+    };
+    let (names, named) = (leads.clone(), data.clone());
+    let data = data.clone();
+    Page {
+        hides: Some(Rc::new(|text| {
+            let header = text.len() - front::split(text).1.len();
+            std::iter::once(0..header).collect()
+        })),
+        names: Some(Rc::new(move |to| match names(to) {
+            Target::Page(p) => Some(named.corpus.pages[p].title.clone()),
+            _ => None,
+        })),
+        link: Some(Rc::new(move |written, cx| {
+            ink(&data, leads(written), theme(cx))
+        })),
+        ..Page::default()
+    }
+}
+
+/// The reading type at `text` pixels for the body.
+pub fn look(t: &Theme, text: f32) -> Look {
+    let k = text / r::BODY;
+    Look {
+        line: r::BODY_LINE * k,
+        code: r::CODE * k,
+        title: (r::TITLE * k, r::TITLE_LINE * k),
+        heads: [r::H2 * k, r::H2 * k, r::H3 * k],
+        gap: r::PARA_GAP * k,
+        item_gap: r::LIST_GAP * k,
+        head_gap: (r::HEAD_GAP - r::PARA_GAP) * k,
+        indent: r::INDENT * k,
+        quote_bar: r::QUOTE_BAR,
+        corner: r::RADIUS,
+        ..Look::of(t, text)
+    }
+}
+
 impl Reader {
-    fn hue_of(&self, page: usize, t: &Theme) -> Hsla {
-        match &self.data {
-            Some(d) => crate::tokens::words(t, d.hues[d.corpus.pages[page].subject]),
-            None => t.text2,
-        }
-    }
-
-    /// A link's colour: its page's subject's, and quieter for the web and
-    /// for a page that is not there.
-    fn ink(&self, written: &str, t: &Theme) -> Hsla {
-        match self.target(written) {
-            Target::Page(p) => self.hue_of(p, t),
-            Target::Web(_) => t.text2,
-            Target::Nowhere => t.dim,
-        }
-    }
-
-    /// The page in reading type, zoomed.
-    fn look(&self, t: &Theme) -> Look {
-        let k = self.k();
-        Look {
-            line: r::BODY_LINE * k,
-            code: r::CODE * k,
-            title: (r::TITLE * k, r::TITLE_LINE * k),
-            heads: [r::H2 * k, r::H2 * k, r::H3 * k],
-            gap: r::PARA_GAP * k,
-            item_gap: r::LIST_GAP * k,
-            head_gap: (r::HEAD_GAP - r::PARA_GAP) * k,
-            indent: r::INDENT * k,
-            quote_bar: r::QUOTE_BAR,
-            corner: r::RADIUS,
-            ..Look::of(t, self.text)
-        }
-    }
-
-    /// How a page's document is read: its header out of sight, a link to a
-    /// page by that page's title, coloured by its subject. `shown` is the
-    /// page as it was read; without it, as it is being written.
-    fn reading(&self, shown: Option<Rc<Shown>>, cx: &Context<Self>) -> Page {
-        let data = self.data.clone();
-        let header = (shown.as_ref()).map(|s| s.text.len() - s.body().len());
-        let (me, under) = (cx.weak_entity(), cx.weak_entity());
+    /// How the page's document is read, its summary under its title.
+    fn reading(&self, cx: &Context<Self>) -> Page {
+        let (Some(data), Some(path)) = (&self.data, self.path()) else {
+            return Page::default();
+        };
+        let me = cx.weak_entity();
         Page {
-            hides: Some(Rc::new(move |text| {
-                let header = header.unwrap_or_else(|| text.len() - front::split(text).1.len());
-                std::iter::once(0..header).collect()
-            })),
-            names: Some(Rc::new(move |target| {
-                let data = data.as_ref()?;
-                let page = match &shown {
-                    Some(shown) => led(data, shown, target),
-                    None => data.corpus.resolve(target),
-                };
-                Some(data.corpus.pages[page?].title.clone())
-            })),
-            link: Some(Rc::new(move |written, cx| {
-                let t = theme(cx);
-                me.upgrade().map_or(t.dim, |me| me.read(cx).ink(written, t))
-            })),
             under_title: Some(Rc::new(move |_, cx| {
-                let under = under.upgrade().map(|me| me.read(cx).under_title(theme(cx)));
+                let under = me.upgrade().map(|me| me.read(cx).under_title(theme(cx)));
                 under.unwrap_or_else(div).into_any_element()
             })),
-            ..Page::default()
+            ..page_of(data, self.shown.clone(), path)
         }
-    }
-
-    /// The page's title and summary as they stand.
-    fn named(&self) -> (String, String) {
-        let read = || {
-            let page = &self.data.as_ref()?.corpus.pages[self.page?];
-            Some((page.title.clone(), page.summary.clone()))
-        };
-        self.live.clone().or_else(read).unwrap_or_default()
     }
 
     /// The summary and the line that close the page's head, under its
     /// title.
     fn under_title(&self, t: &Theme) -> Div {
         let k = self.k();
-        let (_, summary) = self.named();
+        let summary = self.summary.clone();
         let hue = match (&self.data, self.page) {
             (Some(data), Some(p)) => data.hues[data.corpus.pages[p].subject],
             _ => t.divider,
@@ -486,7 +515,7 @@ impl Reader {
                         div()
                             .flex_none()
                             .text_size(px(r::META * k))
-                            .text_color(alpha(crate::tokens::words(t, hue), 0.8))
+                            .text_color(alpha(tokens::words(t, hue), 0.8))
                             .child(data.corpus.subjects[page.subject].name.clone()),
                     ),
             );
@@ -513,7 +542,7 @@ impl Render for Reader {
         let t = theme(cx).clone();
         let sheet = pane::scroll("reader")
             .size_full()
-            .track_scroll(&self.scroll);
+            .track_scroll(&self.paper.scroll);
         let (Some(data), Some(p)) = (self.data.clone(), self.page) else {
             return sheet;
         };
@@ -527,13 +556,21 @@ impl Render for Reader {
         }
         let minutes = (page.words as f32 / 220.).ceil().max(1.) as u32;
         meta.push(format!("{minutes} min read"));
-        let look = self.look(&t);
-        self.document.update(cx, |d, cx| d.set_look(look, cx));
+        let look = look(&t, self.text);
+        self.paper.document.update(cx, |d, cx| d.set_look(look, cx));
         let is_read = matches!(self.read, Some(Ok(())));
-        let (has_title, blocks) = {
-            let d = self.document.read(cx);
-            (is_read && d.has_title(), d.blocks().len())
+        let (has_title, has_words, summary) = {
+            let d = self.paper.document.read(cx);
+            let (head, _) = front::split(d.text());
+            let summary = front::field(&head.fields, "summary").unwrap_or_default();
+            (
+                is_read && d.has_title(),
+                (d.blocks().iter().skip(usize::from(d.has_title())))
+                    .any(|b| b.pieces.iter().any(|p| !p.text.trim().is_empty())),
+                summary.to_owned(),
+            )
         };
+        self.summary = summary;
         let head = div()
             .flex()
             .flex_col()
@@ -550,7 +587,7 @@ impl Render for Reader {
                     .child(div().size(px(r::DOT)).rounded(px(r::DOT)).bg(hue))
                     .child(
                         div()
-                            .text_color(crate::tokens::words(&t, hue))
+                            .text_color(tokens::words(&t, hue))
                             .child(meta[0].clone()),
                     )
                     .children(meta[1..].iter().map(|m| div().child(format!("· {m}")))),
@@ -563,7 +600,7 @@ impl Render for Reader {
                         .font_family(t.ty.display)
                         .font_weight(t.ty.display_weight)
                         .text_color(t.text)
-                        .child(self.named().0),
+                        .child(page.title.clone()),
                 )
             });
         let body: AnyElement = match &self.read {
@@ -577,9 +614,10 @@ impl Render for Reader {
                 .into_any_element(),
             Some(Ok(())) => div()
                 .when(has_title, |d| d.pt(px(r::HEAD_ROW)))
-                .child(self.document.clone())
-                .when(blocks <= usize::from(has_title), |d| {
-                    d.child(div().text_color(t.dim).child("This page has no words yet."))
+                .child(self.paper.document.clone())
+                .when(!has_words, |d| {
+                    let says = foot(&self.paper.document).text_color(t.dim);
+                    d.child(says.child("This page has no words yet."))
                 })
                 .into_any_element(),
         };
@@ -591,6 +629,7 @@ impl Render for Reader {
             .collect();
         let column = div()
             .w_full()
+            .flex_none()
             .max_w(px(r::MEASURE * k))
             .flex()
             .flex_col()
@@ -602,14 +641,27 @@ impl Render for Reader {
             })
             .when(!inc.is_empty(), |d| {
                 d.child(self.pages("Linked from", &inc, &t, cx).pt(px(r::PART_GAP)))
-            })
-            .child(div().h(px(r::FOOT)));
+            });
         sheet
             .px(px(r::PAD_X))
             .pt(px(r::PAD_TOP))
             .font_family(t.ty.reading)
             .child(column)
+            .child(foot(&self.paper.document).flex_1().min_h(px(r::FOOT)))
     }
+}
+
+/// What stands under the words of `document`: a press on it goes on typing
+/// after the last of them.
+pub fn foot(document: &Entity<Document>) -> gpui::Div {
+    let document = document.clone();
+    div()
+        .cursor_text()
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            document.update(cx, |d, cx| d.go_to_end(cx));
+            window.focus(&gpui::Focusable::focus_handle(&document, cx), cx);
+            window.prevent_default();
+        })
 }
 
 /// How wide the reader's sheet is in a window this wide, its text zoomed

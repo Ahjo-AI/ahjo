@@ -15,11 +15,12 @@ use crate::arrange::{self, Orbit};
 use crate::brain::{Brain, Hit, News, Pages, Pushes, Remote, Shown, is_away, is_gone};
 use crate::camera::{Camera, Flight, ease_in_out, ease_out};
 use crate::corpus::{self, Corpus};
-use crate::editor::{self, Editor, EditorEvent, Mode};
+use crate::draft::{self, Draft};
+use crate::editor::{self, Around, Editor, EditorEvent, Lock, Saves};
 use crate::front;
 use crate::inbox;
 use crate::paint::{self, Align, Dot, Face, Label, Light, Line, Picture, Ring, Shape};
-use crate::reader::{self, Reader};
+use crate::reader::{self, Arrived, Paper, Reader, Target};
 use crate::sky::{self, Rect, Role, Sky};
 use crate::source;
 use crate::tokens::{self, chrome, lift, motion, search, sky as k, veil};
@@ -32,6 +33,7 @@ use ahjo_app_kit::pointer;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
 use ahjo_app_kit::settings_file::{self, KeepsSettings, SettingsFile};
 use ahjo_app_kit::theme::{Direction, FAMILY, Theme, alpha, art, size, theme};
+use ahjo_app_kit::widgets::document::Page;
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::theme_picker::{self, Picker};
 use ahjo_app_kit::widgets::{kit, pane};
@@ -181,6 +183,17 @@ impl Action {
     }
 }
 
+/// How long the window is out of use before the page left open in it is
+/// saved: agents read the brain, and not a draft.
+const UNATTENDED: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+
+/// How long after an away brain was asked it is asked again, while words
+/// typed here wait for it. With none, nothing is asked.
+const ASKS_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the app, its window closed, waits for its last saves.
+const LAST_SAVES: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What the app draws over the whole window on the frame's stack (a
 /// note), drawn again whenever the app changes.
 struct Over {
@@ -317,15 +330,23 @@ pub struct BrainApp {
     /// and the zoom keys anywhere but the page read.
     app_size: u16,
     app_wheel: Rc<std::cell::Cell<zoom::Wheel>>,
-    /// The page read, being written in place beside itself.
+    /// The page read, as it is typed in.
     editing: Option<Entity<Editor>>,
     /// A note over the sky: one caught, the day's, or one from the inbox.
     note: Option<Entity<Editor>>,
     /// Counts the notes asked for, so that one that comes late stays away.
     note_asked: u64,
-    /// Pages closed while their save runs: told how it went, and written on
-    /// in the same editor when opened again before it ends.
+    /// Pages left while their save runs: told how it went, and typed in
+    /// again in the same editor when opened before it ends.
     leaving: Vec<Entity<Editor>>,
+    saves: Saves,
+    /// Saves the page read once the window has been out of use for a while.
+    unattended: Option<gpui::Task<()>>,
+    /// Asks an away brain again, while words typed here wait for it.
+    asks_again: Option<gpui::Task<()>>,
+    /// Drafts of pages may wait for the brain, which was away or not asked
+    /// yet.
+    sends_kept: bool,
     /// Notes closed while their save runs, to tell how it went.
     filing: Vec<Entity<Editor>>,
     /// A note closed that its save did not file: Ctrl+N brings it back.
@@ -417,9 +438,12 @@ impl BrainApp {
         });
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |me, window, cx| {
+            me.unattended = None;
             if window.is_window_active() {
                 me.updates.update(cx, |u, cx| u.check(cx));
                 me.look_again(cx);
+            } else {
+                me.unattended = Some(me.save_when_unattended(cx));
             }
         })
         .detach();
@@ -443,13 +467,22 @@ impl BrainApp {
         let me = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(me) = me.upgrade() {
-                me.update(cx, |me, cx| me.keep_all(cx));
+                me.update(cx, |me, cx| me.finish(cx));
             }
             true
         });
         // An update ends it without closing its window.
         cx.on_app_quit(|me, cx| {
-            me.keep_all(cx);
+            me.finish(cx);
+            async {}
+        })
+        .detach();
+        // The window is closed by now: the saves get a while to end. What
+        // does not come to the brain in it is a draft for the next start.
+        let saves = Saves::default();
+        let last = saves.clone();
+        App::on_app_quit(cx, move |_| {
+            last.wait(LAST_SAVES);
             async {}
         })
         .detach();
@@ -558,6 +591,10 @@ impl BrainApp {
             note: None,
             note_asked: 0,
             leaving: vec![],
+            saves,
+            unattended: None,
+            asks_again: None,
+            sends_kept: true,
             filing: vec![],
             held: vec![],
             passed: vec![],
@@ -682,10 +719,24 @@ impl BrainApp {
                     self.status = Some(format!("The brain did not come: {}", error.message));
                 }
                 self.away_from = Some(error);
+                self.sends_kept = true;
+                self.ask_again(cx);
                 return Some(gpui::Task::ready(()));
             }
         };
-        self.away_from = None;
+        // The page read may be as it was kept, and not typed in.
+        if self.away_from.take().is_some() {
+            self.reader.update(cx, |r, cx| r.ask(cx));
+        }
+        self.asks_again = None;
+        for ed in self.editing.iter().chain(&self.note) {
+            if ed.read(cx).is_waiting() {
+                ed.update(cx, |ed, cx| ed.save(cx));
+            }
+        }
+        if std::mem::take(&mut self.sends_kept) {
+            self.send_kept(cx);
+        }
         self.news = news;
         let Some((built, pages)) = built else {
             self.open_what_waited(cx);
@@ -741,6 +792,7 @@ impl BrainApp {
         self.framed = false;
         self.again = false;
         self.away_from = None;
+        self.sends_kept = true;
         // A note still being read is the other brain's.
         self.note_asked += 1;
         self.taken_out.clear();
@@ -944,12 +996,7 @@ impl BrainApp {
             self.camera = Camera::fit(data.sky.bounds, self.free(), k::FIT_MOST, k::FIT_PAD);
         }
         if let Some(p) = self.reading {
-            self.reader.update(cx, |r, cx| r.show(data.clone(), p, cx));
-            // Written meanwhile: the page beside the source stays as written.
-            if let Some(ed) = &self.editing {
-                let text = ed.read(cx).text(cx).to_string();
-                self.reader.update(cx, |r, cx| r.preview(text, cx));
-            }
+            (self.reader).update(cx, |r, cx| r.show(data.clone(), p, None, cx));
         }
         self.open_what_waited(cx);
         if !self.query.is_empty() || !self.field.read(cx).text.is_empty() {
@@ -1114,7 +1161,7 @@ impl BrainApp {
             let data = Rc::new(data);
             self.data = Some(data.clone());
             if let Some(p) = self.reading {
-                self.reader.update(cx, |r, cx| r.show(data, p, cx));
+                self.reader.update(cx, |r, cx| r.show(data, p, None, cx));
             }
         }
     }
@@ -1278,16 +1325,31 @@ impl BrainApp {
         let Some(data) = self.data.clone() else {
             return;
         };
-        if self.reading != Some(page) {
+        // Of one page there is one editor, or two would write over each
+        // other's draft: one left while it saves comes back.
+        let path = data.corpus.pages[page].path.clone();
+        if self
+            .editing
+            .as_ref()
+            .is_none_or(|ed| ed.read(cx).path() != path)
+        {
             self.stop_editing(cx);
+            self.editing = self.take_left(&path, cx);
         }
+        let left = self.editing.clone().map(|ed| {
+            let reader = Some(self.reader.clone());
+            ed.update(cx, |ed, cx| {
+                ed.come_back(reader, cx);
+                ed.paper.clone()
+            })
+        });
         self.reading = Some(page);
         self.open_on_arrival = None;
         self.link = None;
         self.hover = None;
         self.trace = Some((page, Instant::now()));
         self.replanned = true;
-        self.reader.update(cx, |r, cx| r.show(data, page, cx));
+        self.reader.update(cx, |r, cx| r.show(data, page, left, cx));
         self.leave_field = true;
         cx.notify();
     }
@@ -1323,166 +1385,273 @@ impl BrainApp {
         .detach();
     }
 
-    // ---- Editing the page read in place.
+    // ---- Typing in the page read.
 
-    /// Writes the page read in place: its text (and a draft kept from
-    /// before) read first, then the source beside the page.
-    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The page read is here: it is typed in from now on, with what was
+    /// typed before and did not come to the brain.
+    pub fn page_arrived(&mut self, arrived: Arrived, cx: &mut Context<Self>) {
         let (Some(data), Some(p)) = (self.data.clone(), self.reading) else {
             return;
         };
-        if self.editing.is_some() {
+        let Arrived {
+            shown,
+            is_kept,
+            draft,
+            page,
+        } = arrived;
+        let path = data.corpus.pages[p].path.clone();
+        if let Some(ed) = &self.editing {
+            ed.update(cx, |ed, cx| ed.reread(&shown, is_kept, page, cx));
             return;
         }
-        if !self.may_write(cx) {
+        // Typed in as a note, it is read here until that is closed.
+        let is_note = |ed: &&Entity<Editor>| ed.read(cx).path() == path;
+        let mut notes = self.note.iter().chain(&self.filing).chain(&self.held);
+        if notes.any(|ed| is_note(&ed)) {
             return;
         }
-        let page = data.corpus.pages[p].clone();
-        if self.goes_on(&page.path, window, cx) {
-            return;
+        let it = &data.corpus.pages[p];
+        let lock = match is_kept {
+            _ if it.is_record && !it.is_waiting => Some(Lock::Record),
+            true => Some(Lock::Away),
+            false => None,
+        };
+        let opened = editor::Opened {
+            path,
+            title: it.title.clone(),
+            version: Some(shown.version.clone()),
+            draft,
+            fresh: None,
+            lock,
+        };
+        let paper = self.reader.read(cx).paper.clone();
+        let reader = Some(self.reader.clone());
+        let ed = self.editor(&data, opened, paper, page, reader, cx);
+        self.editing = Some(ed);
+        cx.notify();
+    }
+
+    /// An editor that tells the app how it goes.
+    fn editor(
+        &mut self,
+        data: &Data,
+        opened: editor::Opened,
+        paper: Paper,
+        page: Page,
+        reader: Option<Entity<Reader>>,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let around = Around {
+            brain: self.brain.clone(),
+            inbox: data.inbox.clone(),
+            names: link_names(data, data.corpus.by_path(&opened.path)),
+            saves: self.saves.clone(),
+        };
+        let ed = cx.new(|cx| Editor::new(around, opened, paper, page, reader, cx));
+        cx.subscribe(&ed, |me, ed, ev, cx| match ev {
+            EditorEvent::Saved | EditorEvent::NotSaved => {
+                me.told(&ed, *ev == EditorEvent::Saved, cx)
+            }
+            EditorEvent::Leave if me.note.as_ref() == Some(&ed) => me.leave_note(cx),
+            EditorEvent::Leave => me.leave_field = true,
+            EditorEvent::Follow(to) => me.follow(&ed, to, cx),
+        })
+        .detach();
+        ed
+    }
+
+    /// A save of `ed` ended. On show it says so itself; one that was left is
+    /// told of here.
+    fn told(&mut self, ed: &Entity<Editor>, is_saved: bool, cx: &mut Context<Self>) {
+        let (title, is_waiting) = (ed.read(cx).title(cx), ed.read(cx).is_waiting());
+        if let Some(i) = self.leaving.iter().position(|l| l == ed) {
+            self.leaving.remove(i);
+            match is_saved {
+                true => self.say(format!("Saved: {title}"), cx),
+                false => self.tell_not_saved(ed, cx),
+            }
+        } else if let Some(i) = self.filing.iter().position(|f| f == ed) {
+            self.filing.remove(i);
+            if is_saved {
+                self.say(format!("Filed in the inbox: {title}"), cx);
+            } else {
+                self.held.push(ed.clone());
+                let kept = self.kept(ed, cx);
+                self.fail(format!("Not saved: {title}. {kept}"), cx);
+                if ed.read(cx).is_gone() {
+                    self.took_out(ed, cx);
+                }
+            }
         }
-        let names = link_names(&data, Some(p));
-        let (brain, path) = (self.brain.clone(), page.path.clone());
-        let from = brain.from().cloned();
+        if is_waiting {
+            self.heard(true, cx);
+            self.ask_again(cx);
+        } else if ed.read(cx).is_of(&self.brain) {
+            // What was asked for before the save is older than it.
+            self.reader.update(cx, |r, cx| r.ask(cx));
+            self.look_again(cx);
+        }
+    }
+
+    /// Says of a page left why the brain does not have what was typed.
+    fn tell_not_saved(&mut self, ed: &Entity<Editor>, cx: &mut Context<Self>) {
+        let title = ed.read(cx).title(cx);
+        if ed.read(cx).is_gone() {
+            self.took_out(ed, cx);
+            let kept = self.kept(ed, cx);
+            self.fail(format!("{title} was taken out of the brain. {kept}"), cx);
+        } else if ed.read(cx).is_both() {
+            let words = format!(
+                "Somebody else changed {title}. Your text is kept: open the page to see both."
+            );
+            self.fail(words, cx);
+        } else if ed.read(cx).is_waiting() {
+            let words =
+                format!("The brain is away. {title} is kept here, and saved once it is back.");
+            self.say(words, cx);
+        } else {
+            let words = format!("{title} was not saved. Your text is kept: open the page.");
+            self.fail(words, cx);
+        }
+    }
+
+    /// Sends the brain what was typed in pages and did not come to it: the
+    /// app ended before, or the brain was away.
+    fn send_kept(&mut self, cx: &mut Context<Self>) {
+        let brain = self.brain.clone();
         let read = off(async move {
-            let shown = brain.show(&path).await?;
-            let draft = (brain.folder()).and_then(|folder| editor::read_draft(folder, &path));
-            Ok((shown, draft))
+            let mut read = vec![];
+            for draft in brain.folder().map_or(vec![], draft::unsent) {
+                match brain.show(&draft.path).await {
+                    Ok(shown) => read.push((draft, shown)),
+                    // Ctrl+N offers it.
+                    Err(e) if is_gone(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(read)
         });
-        let window_handle = window.window_handle();
+        let brain = self.brain.clone();
         cx.spawn(async move |me, cx| {
             let read = read.await;
-            let _ = cx.update_window(window_handle, |_, window, cx| {
-                let _ = me.update(cx, |me, cx| {
-                    if me.brain.from() != from.as_ref() {
-                        return;
+            let _ = me.update(cx, |me, cx| match (read, me.data.clone()) {
+                _ if me.brain != brain => {}
+                (Ok(read), Some(data)) => {
+                    for (draft, shown) in read {
+                        me.send(&data, draft, shown, cx);
                     }
-                    let (shown, draft) = match read {
-                        Ok(r) => r,
-                        Err(e) if is_gone(&e) => {
-                            let words = "This page was taken out of the brain. What you wrote in \
-                                         it and did not save, if anything, opens with Ctrl+N.";
-                            me.fail(words.into(), cx);
-                            me.look_again(cx);
-                            return;
-                        }
-                        Err(e) => {
-                            me.heard(is_away(&e), cx);
-                            me.fail(format!("This page did not read: {}", e.message), cx);
-                            return;
-                        }
-                    };
-                    if me.reading != Some(p)
-                        || me.editing.is_some()
-                        || me.note.is_some()
-                        || me.goes_on(&page.path, window, cx)
-                    {
-                        return;
-                    }
-                    let opened = editor::Opened {
-                        path: page.path.clone(),
-                        title: page.title.clone(),
-                        base: shown.text,
-                        version: Some(shown.version),
-                        draft,
-                        mode: Mode::Page,
-                        fresh: None,
-                    };
-                    let brain = me.brain.clone();
-                    let inbox = data.inbox.clone().unwrap_or_default();
-                    let ed = cx.new(|cx| Editor::new(brain, inbox, opened, names, window, cx));
-                    cx.subscribe_in(&ed, window, |me, ed, ev, window, cx| match ev {
-                        // Left, it says nothing of the page read now.
-                        EditorEvent::Changed if me.editing.as_ref() != Some(ed) => {}
-                        EditorEvent::Changed => {
-                            let text = ed.read(cx).text(cx).to_string();
-                            me.reader.update(cx, |r, cx| r.preview(text, cx));
-                        }
-                        EditorEvent::Saved => {
-                            if let Some(i) = me.leaving.iter().position(|l| l == ed) {
-                                me.leaving.remove(i);
-                                let title = ed.read(cx).title(cx);
-                                let words = match ed.read(cx).unsaved(cx) {
-                                    true => format!(
-                                        "Saved: {title}. What you wrote after that is kept \
-                                         as a draft."
-                                    ),
-                                    false => format!("Saved: {title}"),
-                                };
-                                me.say(words, cx);
-                            }
-                            me.look_again(cx);
-                        }
-                        EditorEvent::NotSaved => {
-                            if let Some(i) = me.leaving.iter().position(|l| l == ed) {
-                                me.leaving.remove(i);
-                                let title = ed.read(cx).title(cx);
-                                let words = match ed.read(cx).is_gone() {
-                                    true => {
-                                        me.took_out(ed, cx);
-                                        let kept = me.kept(ed, cx);
-                                        format!(
-                                            "{title} was taken out of the brain, so it was not \
-                                             saved. {kept}"
-                                        )
-                                    }
-                                    false => format!(
-                                        "{title} was not saved. Your text is kept as a draft: \
-                                         open the page and press E."
-                                    ),
-                                };
-                                me.fail(words, cx);
-                                me.look_again(cx);
-                            }
-                        }
-                        EditorEvent::Leave => {
-                            me.stop_editing(cx);
-                            window.focus(&me.focus, cx);
-                        }
-                    })
-                    .detach();
-                    me.write_in(ed, window, cx);
-                });
+                }
+                _ => me.sends_kept = true,
             });
         })
         .detach();
     }
 
-    /// Goes on in the editor that the page at `path` has, if it has one:
-    /// open, or closed while it saves, or kept since. Two of one page would
-    /// write over each other's draft.
-    fn goes_on(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let open = (self.note.iter().chain(&self.editing)).find(|ed| ed.read(cx).path() == path);
-        if let Some(ed) = open {
-            let code = ed.read(cx).code.clone();
-            ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
-            return true;
-        }
-        if let Some(ed) = self.take_note(path, cx) {
-            self.show_note(ed, window, cx);
-            return true;
-        }
-        let page = (self.data.as_ref()).and_then(|data| data.corpus.by_path(path));
-        if let Some(p) = page
-            && let Some(ed) = self.take_left(path, cx)
+    fn send(&mut self, data: &Rc<Data>, draft: Draft, shown: Shown, cx: &mut Context<Self>) {
+        let editors = (self.editing.iter().chain(&self.note))
+            .chain(&self.leaving)
+            .chain(&self.filing)
+            .chain(&self.held);
+        if editors
+            .into_iter()
+            .any(|ed| ed.read(cx).path() == draft.path)
         {
-            if self.reading != Some(p) {
+            return;
+        }
+        let paper = Paper::new(cx);
+        let page = reader::page_of(data, None, &draft.path);
+        (paper.document).update(cx, |d, cx| d.open(shown.text, page.clone(), cx));
+        let opened = editor::Opened {
+            path: draft.path.clone(),
+            title: (data.corpus.by_path(&draft.path))
+                .map_or_else(String::new, |p| data.corpus.pages[p].title.clone()),
+            version: Some(shown.version),
+            draft: Some(draft),
+            fresh: None,
+            lock: None,
+        };
+        let reader = Some(self.reader.clone());
+        let ed = self.editor(data, opened, paper, page, reader, cx);
+        self.leave(ed, cx);
+    }
+
+    /// Leaves a page: what was typed in it goes to the brain.
+    fn leave(&mut self, ed: Entity<Editor>, cx: &mut Context<Self>) {
+        ed.update(cx, |ed, cx| ed.leave(cx));
+        if ed.read(cx).is_saving() {
+            self.leaving.push(ed);
+        } else if ed.read(cx).unsaved(cx) && ed.read(cx).lock().is_none() {
+            self.tell_not_saved(&ed, cx);
+        }
+    }
+
+    /// E: the caret goes into the page read; one that is not typed in says
+    /// why.
+    fn type_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ed) = self.editing.clone() else {
+            return;
+        };
+        if let Some(lock) = ed.read(cx).lock() {
+            self.say(format!("{}.", lock.says()), cx);
+        }
+        self.leave_field = false;
+        ed.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Follows a link of the note `ed`, which is closed for it.
+    fn follow(&mut self, ed: &Entity<Editor>, to: &str, cx: &mut Context<Self>) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        match reader::target(&data, None, ed.read(cx).path(), to) {
+            Target::Page(p) => {
+                self.leave_note(cx);
                 self.open(p, cx);
             }
-            self.write_in(ed, window, cx);
-            return true;
-        }
-        false
-    }
-
-    /// Keeps what is written now, as the window closes.
-    fn keep_all(&self, cx: &mut App) {
-        for ed in self.note.iter().chain(&self.editing) {
-            ed.update(cx, |ed, cx| ed.keep_now(cx));
+            Target::Web(url) => cx.open_url(&url),
+            Target::Nowhere => {}
         }
     }
 
-    /// The editor of the page at `path`, closed while it saves.
+    /// Keeps what is typed now, as the app ends, and sends what was typed in
+    /// the page read.
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        if let Some(note) = &self.note {
+            note.update(cx, |ed, cx| ed.keep_now(cx));
+        }
+        if let Some(ed) = &self.editing {
+            ed.update(cx, |ed, cx| ed.leave(cx));
+        }
+    }
+
+    /// Asks the away brain again in a while, if words typed here wait for it.
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        let mut open = self.editing.iter().chain(&self.note);
+        let waits = open.any(|ed| ed.read(cx).is_waiting())
+            || (self.brain.folder()).is_some_and(|cache| !draft::unsent(cache).is_empty());
+        self.asks_again = waits.then(|| {
+            cx.spawn(async move |me, cx| {
+                cx.background_executor().timer(ASKS_AGAIN).await;
+                let _ = me.update(cx, |me, cx| me.look_again(cx));
+            })
+        });
+    }
+
+    /// The page read stays open in a window that is not used: what was typed
+    /// in it goes to the brain once, after a while.
+    fn save_when_unattended(&self, cx: &Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |me, cx| {
+            cx.background_executor().timer(UNATTENDED).await;
+            let _ = me.update(cx, |me, cx| {
+                if let Some(ed) = &me.editing {
+                    ed.update(cx, |ed, cx| ed.save_unasked(cx));
+                }
+            });
+        })
+    }
+
+    /// The editor of the page at `path`, left while it saves.
     fn take_left(&mut self, path: &str, cx: &App) -> Option<Entity<Editor>> {
         let i = self.leaving.iter().position(|ed| {
             let ed = ed.read(cx);
@@ -1526,20 +1695,6 @@ impl BrainApp {
                     .into()
             }
         }
-    }
-
-    /// The page read is written in `ed`, the keys its.
-    fn write_in(&mut self, ed: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
-        let text = ed.read(cx).text(cx).to_string();
-        if text != ed.read(cx).saved_text() {
-            self.reader.update(cx, |r, cx| r.preview(text, cx));
-        }
-        let code = ed.read(cx).code.clone();
-        ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
-        // Opening its page asked for the keys to go to that.
-        self.leave_field = false;
-        self.editing = Some(ed);
-        cx.notify();
     }
 
     // ---- Notes over the sky.
@@ -1586,7 +1741,7 @@ impl BrainApp {
             Some(left) => {
                 let mut passed = std::mem::take(&mut self.passed);
                 passed.push(left);
-                self.leave_note(window, cx);
+                self.leave_note(cx);
                 self.passed = passed;
             }
             None => self.passed.clear(),
@@ -1601,7 +1756,7 @@ impl BrainApp {
             return;
         }
         if let Some(gone) = self.gone_draft(cx) {
-            self.open_note(gone, window, cx);
+            self.open_note(gone, String::new(), window, cx);
             return;
         }
         if self.notes_in(cx).is_none() {
@@ -1612,34 +1767,27 @@ impl BrainApp {
         let filing: Vec<String> = (self.filing.iter().chain(&self.held))
             .map(|ed| ed.read(cx).begun_as().to_string())
             .collect();
-        let kept = (self.brain.folder()).and_then(|c| editor::caught_draft(c, &filing));
+        let kept = (self.brain.folder()).and_then(|c| draft::caught_draft(c, &filing));
         let path = kept
             .as_ref()
-            .map_or_else(editor::caught_key, |d| d.path.clone());
-        let draft = kept.unwrap_or(editor::Draft {
-            path: path.clone(),
-            base: String::new(),
-            version: None,
-            text: start.clone(),
-        });
+            .map_or_else(draft::caught_key, |d| d.path.clone());
         self.open_note(
             editor::Opened {
                 path,
                 title: String::new(),
-                base: String::new(),
                 version: None,
-                draft: Some(draft),
-                mode: Mode::Note,
+                draft: kept,
                 fresh: Some(editor::Fresh { named: true, start }),
+                lock: None,
             },
+            String::new(),
             window,
             cx,
         );
     }
 
     /// What was written in a page that the brain has no more. It is known
-    /// only once the whole brain is read. Its draft says what it was written
-    /// over, so that a save is refused first, and the next makes a new page.
+    /// only once the whole brain is read.
     fn gone_draft(&self, cx: &App) -> Option<editor::Opened> {
         let data = self.data.as_ref().filter(|_| self.news.partial.is_none())?;
         let busy: Vec<String> = (self.leaving.iter().chain(&self.filing))
@@ -1650,23 +1798,18 @@ impl BrainApp {
         let has = |path: &str| {
             data.corpus.by_path(path).is_some() && !self.taken_out.iter().any(|it| it == path)
         };
-        let draft = editor::gone_draft(self.brain.folder()?, has, &busy)?;
-        let is_note = (data.inbox.as_ref())
-            .and_then(|inbox| draft.path.strip_prefix(inbox.as_str()))
-            .is_some_and(|rest| rest.starts_with('/'));
+        let draft = draft::gone_draft(self.brain.folder()?, has, &busy)?;
         Some(editor::Opened {
             path: draft.path.clone(),
             title: front::title(front::split(&draft.text).1),
-            // What it was written over is gone, and a save says so first.
-            base: String::new(),
-            version: draft.version.clone(),
-            mode: if is_note { Mode::Note } else { Mode::Page },
+            version: None,
             // One that never was in the brain is still a note begun.
             fresh: (draft.version.is_none() && draft.base.is_empty()).then(|| editor::Fresh {
                 named: false,
                 start: String::new(),
             }),
             draft: Some(draft),
+            lock: None,
         })
     }
 
@@ -1681,8 +1824,7 @@ impl BrainApp {
         if let Some(ed) = &self.note
             && ed.read(cx).path() == path
         {
-            let code = ed.read(cx).code.clone();
-            ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
+            ed.update(cx, |ed, cx| ed.focus(window, cx));
             return;
         }
         let heading = format!(
@@ -1710,7 +1852,7 @@ impl BrainApp {
     ) {
         self.close_inbox(cx);
         if self.note.is_some() {
-            self.leave_note(window, cx);
+            self.leave_note(cx);
         }
         if self.goes_on(&path, window, cx) {
             return;
@@ -1722,7 +1864,7 @@ impl BrainApp {
                 Err(e) if is_gone(&e) => None,
                 Err(e) => return Err(e),
             };
-            let kept = (brain.folder()).and_then(|folder| editor::read_draft(folder, &at));
+            let kept = (brain.folder()).and_then(|folder| draft::read_draft(folder, &at));
             Ok((shown, kept))
         });
         self.note_asked += 1;
@@ -1754,108 +1896,76 @@ impl BrainApp {
         .detach();
     }
 
+    /// Goes on in the editor that the page at `path` has, if it has one: on
+    /// show, or closed while it is filed, or kept since.
+    fn goes_on(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = (self.note.iter().chain(&self.editing)).find(|ed| ed.read(cx).path() == path);
+        if let Some(ed) = open.cloned() {
+            self.leave_field = false;
+            ed.update(cx, |ed, cx| ed.focus(window, cx));
+            return true;
+        }
+        let Some(ed) = (self.take_note(path, cx)).or_else(|| self.take_left(path, cx)) else {
+            return false;
+        };
+        self.show_note(ed, window, cx);
+        true
+    }
+
     /// Opens the note at `path` as it was read, or begins it as `start`.
     fn open_read(
         &mut self,
         path: String,
         shown: Option<Shown>,
-        kept: Option<editor::Draft>,
+        draft: Option<Draft>,
         start: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (base, version) = match shown {
+        let fresh = (start.filter(|_| shown.is_none())).map(|start| editor::Fresh {
+            named: false,
+            start,
+        });
+        let (text, version) = match shown {
             Some(shown) => (shown.text, Some(shown.version)),
             None => (String::new(), None),
         };
-        let fresh = match (&version, start) {
-            (None, Some(start)) => Some(editor::Fresh {
-                named: false,
-                start,
-            }),
-            _ => None,
+        let opened = editor::Opened {
+            path,
+            title: front::title(front::split(&text).1),
+            version,
+            draft,
+            fresh,
+            lock: None,
         };
-        let draft = match &fresh {
-            Some(f) => Some(kept.unwrap_or(editor::Draft {
-                path: path.clone(),
-                base: String::new(),
-                version: None,
-                text: f.start.clone(),
-            })),
-            None => kept,
-        };
-        let title = front::title(front::split(&base).1);
-        self.open_note(
-            editor::Opened {
-                path,
-                title,
-                base,
-                version,
-                draft,
-                mode: Mode::Note,
-                fresh,
-            },
-            window,
-            cx,
-        );
+        self.open_note(opened, text, window, cx);
     }
 
-    /// A note's editor over the sky, the keys its.
-    fn open_note(&mut self, opened: editor::Opened, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a note over the sky, the keys its; the brain has it as `text`.
+    fn open_note(
+        &mut self,
+        opened: editor::Opened,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(data) = self.data.clone() else {
             return;
         };
-        let names = link_names(&data, data.corpus.by_path(&opened.path));
-        let brain = self.brain.clone();
-        let inbox = data.inbox.clone().unwrap_or_default();
-        let ed = cx.new(|cx| Editor::new(brain, inbox, opened, names, window, cx));
-        cx.subscribe_in(&ed, window, |me, ed, ev, window, cx| match ev {
-            EditorEvent::Changed => {}
-            EditorEvent::Saved => {
-                // Closed while it saved: said here, as the pane is gone.
-                if let Some(i) = me.filing.iter().position(|f| f == ed) {
-                    // What was written while it saved is filed too.
-                    if ed.read(cx).files_when_left(cx) {
-                        ed.update(cx, |ed, cx| ed.save(cx));
-                    }
-                    if !ed.read(cx).is_saving() {
-                        me.filing.remove(i);
-                        let title = ed.read(cx).title(cx);
-                        let words = match ed.read(cx).mode() {
-                            Mode::Note => format!("Filed in the inbox: {title}"),
-                            Mode::Page if ed.read(cx).unsaved(cx) => {
-                                me.held.push(ed.clone());
-                                let kept = me.kept(ed, cx);
-                                format!("Saved: {title}, but not what you wrote after. {kept}")
-                            }
-                            Mode::Page => format!("Saved: {title}"),
-                        };
-                        me.say(words, cx);
-                    }
-                }
-                me.look_again(cx);
-            }
-            EditorEvent::NotSaved => {
-                if let Some(i) = me.filing.iter().position(|f| f == ed) {
-                    me.filing.remove(i);
-                    me.held.push(ed.clone());
-                    let (title, kept) = (ed.read(cx).title(cx), me.kept(ed, cx));
-                    me.fail(format!("Not saved: {title}. {kept}"), cx);
-                    if ed.read(cx).is_gone() {
-                        me.took_out(ed, cx);
-                        me.look_again(cx);
-                    }
-                }
-            }
-            EditorEvent::Leave => me.leave_note(window, cx),
-        })
-        .detach();
+        let paper = Paper::new(cx);
+        let page = reader::page_of(&data, None, &opened.path);
+        (paper.document).update(cx, |d, cx| d.open(text, page.clone(), cx));
+        let ed = self.editor(&data, opened, paper.clone(), page, None, cx);
+        // It goes on where it ends.
+        paper.document.update(cx, |d, cx| d.go_to_end(cx));
         self.show_note(ed, window, cx);
     }
 
     fn show_note(&mut self, ed: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
-        let code = ed.read(cx).code.clone();
-        ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
+        ed.update(cx, |ed, cx| {
+            ed.come_back(None, cx);
+            ed.focus(window, cx);
+        });
         self.note_asked += 1;
         // The user has gone on to this.
         self.open_on_arrival = None;
@@ -1875,11 +1985,11 @@ impl BrainApp {
             .middle()
             .closes_outside()
             .keeps_escape()
-            .on_dismiss(move |window, cx| {
+            .on_dismiss(move |_, cx| {
                 let _ = weak.update(cx, |me, cx| {
                     // It is told late, when another note may be open.
                     if me.note.as_ref().is_some_and(|ed| ed.entity_id() == shown) {
-                        me.leave_note(window, cx);
+                        me.leave_note(cx);
                     }
                 });
             });
@@ -1891,31 +2001,23 @@ impl BrainApp {
     /// Closes the note, filing what was written in it: the pane goes at
     /// once and the save goes on, told when it ends. A note begun and left
     /// empty leaves nothing behind.
-    fn leave_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_note(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = self.note.take() else {
             return;
         };
         self.passed.clear();
         self.frame.update(cx, |f, cx| f.close(NOTE, cx));
-        ed.update(cx, |ed, cx| {
-            ed.keep_now(cx);
-            if ed.files_when_left(cx) {
-                ed.save(cx);
-            }
-        });
+        ed.update(cx, |ed, cx| ed.leave(cx));
         if ed.read(cx).is_saving() {
             self.filing.push(ed);
         } else if ed.read(cx).written(cx) {
             self.say(format!("Not saved. {}", self.kept(&ed, cx)), cx);
             self.held.push(ed);
+        } else if self.editing.is_none() {
+            // The page read may be this note.
+            self.reader.update(cx, |r, cx| r.ask(cx));
         }
-        match &self.editing {
-            Some(page) => {
-                let code = page.read(cx).code.clone();
-                ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
-            }
-            None => window.focus(&self.focus, cx),
-        }
+        self.leave_field = true;
         cx.notify();
     }
 
@@ -2023,30 +2125,19 @@ impl BrainApp {
         cx.notify();
     }
 
-    /// Back to reading: the page as the brain holds it. A page written and
-    /// not saved stays a draft, to come back to.
+    /// The page read is left: what was typed in it goes to the brain. Where
+    /// that has the page no more, it is kept.
     fn stop_editing(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = self.editing.take() else {
             return;
         };
-        ed.update(cx, |ed, cx| ed.keep_now(cx));
-        let is_out = ed.read(cx).is_gone()
-            || self.news.partial.is_none()
-                && (self.data.as_ref())
-                    .is_some_and(|data| data.corpus.by_path(ed.read(cx).path()).is_none());
-        if ed.read(cx).is_saving() {
-            // Told once it ends.
-            self.leaving.push(ed);
-        } else if is_out && ed.read(cx).unsaved(cx) {
-            self.took_out(&ed, cx);
-            let (title, kept) = (ed.read(cx).title(cx), self.kept(&ed, cx));
-            self.say(format!("{title} was taken out of the brain. {kept}"), cx);
-            self.look_again(cx);
-        } else if ed.read(cx).unsaved(cx) {
-            self.say("Your draft is kept. E writes on.".into(), cx);
+        let is_out = self.news.partial.is_none()
+            && (self.data.as_ref())
+                .is_some_and(|data| data.corpus.by_path(ed.read(cx).path()).is_none());
+        if is_out {
+            ed.update(cx, |ed, cx| ed.is_out(cx));
         }
-        self.reader.update(cx, |r, cx| r.reread(cx));
-        cx.notify();
+        self.leave(ed, cx);
     }
 
     /// The page read before this one; back past the first lets the sky
@@ -2061,6 +2152,7 @@ impl BrainApp {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.stop_editing(cx);
+        self.reader.update(cx, |r, _| r.clear());
         self.reading = None;
         self.open_on_arrival = None;
         self.back.clear();
@@ -2440,30 +2532,40 @@ impl BrainApp {
             return;
         }
         // Ctrl+I opens the inbox's list, or closes it.
-        if (m.control || m.platform)
-            && !m.alt
-            && !m.shift
-            && ks.key == "i"
-            && self.editing.is_none()
-        {
+        if (m.control || m.platform) && !m.alt && !m.shift && ks.key == "i" {
             self.inbox_by_key(cx);
             cx.stop_propagation();
             return;
         }
-        // Writing in place, the keys are the source's; Ctrl+E goes back to
-        // reading as it came.
-        if self.editing.is_some() {
-            if (m.control || m.platform) && !m.alt && ks.key == "e" {
-                self.stop_editing(cx);
-                window.focus(&self.focus, cx);
-                cx.stop_propagation();
-            }
+        // The page's own keys, also while they are the app's.
+        let ed = self.editing.clone().filter(|_| !typing);
+        let in_page = ed
+            .as_ref()
+            .is_some_and(|ed| ed.read(cx).is_typing(window, cx));
+        let ctrl = (m.control || m.platform) && !m.alt && !m.shift;
+        if let Some(ed) = &ed
+            && ctrl
+            && matches!(ks.key.as_str(), "e" | "s")
+        {
+            ed.update(cx, |ed, cx| match ks.key.as_str() {
+                "e" => ed.turn_over(window, cx),
+                _ => ed.save(cx),
+            });
+            cx.stop_propagation();
             return;
         }
-        // E (or Ctrl+E) writes the page read in place.
-        if self.reading.is_some() && !typing && ks.key == "e" && !m.alt && !m.shift {
-            self.edit(window, cx);
+        if !in_page && ed.is_some() && ks.key == "e" && !m.modified() {
+            self.type_in(window, cx);
             cx.stop_propagation();
+            return;
+        }
+        // Typing in the page, what it does not take is nobody's.
+        if in_page && !matches!(ks.key.as_str(), "pagedown" | "pageup") {
+            let is_letter = ks.key_char.is_some() && !m.control && !m.alt && !m.platform;
+            if is_letter && let Some(lock) = ed.and_then(|ed| ed.read(cx).lock()) {
+                self.say(format!("{}.", lock.says()), cx);
+                cx.stop_propagation();
+            }
             return;
         }
         // The page read scrolls from the keyboard as any page does; Left
@@ -2940,9 +3042,6 @@ impl Render for BrainApp {
         }
         if self.reading.is_some() {
             root = root.child(self.sheet(&t, cx));
-            if let Some(ed) = &self.editing {
-                root = root.child(self.source_pane(ed));
-            }
         } else if let Some(sheet) = self.timeline_sheet(&t, cx) {
             root = root.child(sheet);
         }

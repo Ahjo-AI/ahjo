@@ -889,21 +889,31 @@ impl BrainApp {
         let back = !self.back.is_empty();
         let bar = div()
             .absolute()
-            .top(px(chrome::SHEET_BAR))
+            .top(px(0.))
+            .left(px(0.))
             .right(px(chrome::SHEET_BAR))
+            .pt(px(chrome::SHEET_BAR))
             .flex()
+            .items_center()
+            .justify_end()
             .gap(px(4.))
+            // The page scrolls under it.
+            .bg(veil(t, 1.))
+            .children(self.editing.as_ref().map(|ed| {
+                div()
+                    .debug_selector(|| "page-status".into())
+                    .pr(px(size::HEAD_GAP))
+                    .text_size(px(size::TEXT))
+                    .text_color(t.dim)
+                    .child(ed.read(cx).status(cx))
+            }))
             .child(
                 kit::button(t, "send", "Send to session", kit::Kind::Quiet)
                     .tooltip(kit::tip("Send it to a session, in Ahjo Swarm"))
                     .on_click(cx.listener(|me, _, _, cx| me.send_page(cx))),
             )
-            .when(self.editing.is_none() && self.away_from.is_none(), |d| {
-                d.child(
-                    kit::button(t, "edit", "Edit", kit::Kind::Quiet)
-                        .tooltip(kit::tip("Write this page (E)"))
-                        .on_click(cx.listener(|me, _, window, cx| me.edit(window, cx))),
-                )
+            .when_some(self.editing.as_ref(), |d, ed| {
+                d.child(editor::turner(ed, ed.read(cx).is_over(), t))
             })
             .when(back, |d| {
                 d.child(
@@ -918,9 +928,12 @@ impl BrainApp {
         let me = cx.entity().downgrade();
         side_sheet(t, w)
             .h_full()
-            .child(
-                AnyView::from(self.reader.clone()).cached(StyleRefinement::default().size_full()),
-            )
+            .child(match &self.editing {
+                Some(ed) => ed.clone().into_any_element(),
+                None => AnyView::from(self.reader.clone())
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+            })
             .child(zoom::catch(self.reader_wheel.clone(), move |n, _, cx| {
                 let _ = me.update(cx, |me, cx| {
                     let z = if n > 0 { Zoom::In } else { Zoom::Out };
@@ -958,30 +971,6 @@ impl BrainApp {
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    }
-
-    /// The page's source, left of the page it makes; the whole window when
-    /// the page leaves too little beside it.
-    pub(super) fn source_pane(&self, ed: &Entity<Editor>) -> impl IntoElement {
-        let sheet = reader::sheet_width(self.size.0, self.reader_k());
-        let room = self.size.0 - sheet;
-        let w = if room >= tokens::editor::LEAST {
-            room
-        } else {
-            self.size.0
-        };
-        div()
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .w(px(w))
-            .h_full()
-            .occlude()
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(ed.clone())
     }
 }
 
