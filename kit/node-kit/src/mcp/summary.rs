@@ -5,6 +5,8 @@
 //! a list, `cursor` for the next ones where there is one list. A summary's
 //! `shortened` says what it left out and which of them gives it.
 
+use serde::Serialize;
+
 use super::{chat, through_connectors};
 
 /// Whether to answer with a summary: as `full` says, and when the caller did
@@ -23,6 +25,26 @@ pub fn cut(text: &str, most: usize) -> String {
         Some((at, _)) => format!("{}…", text[..at].trim_end()),
         None => text.to_owned(),
     }
+}
+
+/// The bytes `value` takes in an answer.
+pub fn size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(0, |json| json.len())
+}
+
+/// Keeps the first of `items` that take at most `most` bytes in an answer
+/// together, one at least, and says whether any went.
+pub fn fit<T: Serialize>(items: &mut Vec<T>, most: usize) -> bool {
+    let mut taken = 0;
+    let fits = items.iter().take_while(|item| {
+        // Its comma too.
+        taken += size(item) + 1;
+        taken <= most
+    });
+    let fits = fits.count().max(1);
+    let is_cut = items.len() > fits;
+    items.truncate(fits);
+    is_cut
 }
 
 /// What a summary's `shortened` says, of the parts that were left out; none
@@ -51,5 +73,15 @@ mod tests {
     fn a_text_is_cut_between_characters() {
         assert_eq!(cut("äänikirja", 4), "ääni…");
         assert_eq!(cut("ääni", 4), "ääni");
+    }
+
+    #[test]
+    fn a_list_fits_its_bytes_and_keeps_one() {
+        let mut items = vec!["one", "two", "three"];
+        assert!(!fit(&mut items, 20));
+        assert!(fit(&mut items, 19));
+        assert_eq!(items, ["one", "two"]);
+        assert!(fit(&mut items, 1));
+        assert_eq!(items, ["one"]);
     }
 }

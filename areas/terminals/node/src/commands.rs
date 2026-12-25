@@ -372,8 +372,20 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
             (total, more)
         }
     };
-    let last = sessions.last().map(|session| session.id.clone());
     let is_summary = ahjo_node_kit::mcp::summary(args.full);
+    let mut sessions: Vec<ListedSession> = (sessions.into_iter())
+        .map(|session| match is_summary {
+            true => ListedSession::Line(line(session)),
+            false => ListedSession::Full(Box::new(session)),
+        })
+        .collect();
+    let is_cut =
+        is_summary && args.limit.is_none() && ahjo_node_kit::mcp::fit(&mut sessions, CHAT_BYTES);
+    let more = more || is_cut;
+    let last = sessions.last().map(|session| match session {
+        ListedSession::Line(session) => session.id.clone(),
+        ListedSession::Full(session) => session.id.clone(),
+    });
     let left_out = [
         (is_summary && more).then(|| "more sessions: next_cursor as cursor, or limit".to_owned()),
         (is_summary && !sessions.is_empty()).then(|| {
@@ -382,13 +394,9 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
                 .to_owned()
         }),
     ];
-    let listed = |session: SessionSummary| match is_summary {
-        true => ListedSession::Line(line(session)),
-        false => ListedSession::Full(Box::new(session)),
-    };
     Ok(SessionsListed {
         node: ctx.node.clone(),
-        sessions: sessions.into_iter().map(listed).collect(),
+        sessions,
         total,
         next_cursor: last.filter(|_| more),
         shortened: ahjo_node_kit::mcp::shortened(left_out.into_iter().flatten()),
@@ -428,6 +436,10 @@ const REPORT: usize = 80;
 /// no limit: a whole list was 27 KB to say whether anything runs
 /// (ahjo-k1dq.10).
 const CHAT_PAGE: usize = 20;
+
+/// The most bytes they take in its answer, so that long names and reports
+/// make a shorter page and no longer answer.
+const CHAT_BYTES: usize = 4_700;
 
 async fn session_summary(
     ctx: &Ctx,

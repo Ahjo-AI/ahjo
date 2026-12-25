@@ -36,6 +36,12 @@ const MOST_LETTERS: usize = 200_000;
 /// rest the start says whether to go on; of each line, enough to choose by.
 const CHAT_RESULTS: usize = 8;
 const CHAT_LETTERS: usize = 6_000;
+/// The most bytes that such an answer of a page takes, but for its own words
+/// on what it left out: quotes, new lines and letters outside ASCII take more
+/// than one each, and what is said of the page goes with its text.
+const CHAT_BYTES: usize = 9_600;
+/// The least of a page's text that is given, whatever else there is.
+const LEAST_LETTERS: usize = 1_000;
 const CHAT_RELATED: usize = 8;
 const CHAT_LINE: usize = 120;
 /// How many topics the map names at most.
@@ -200,7 +206,7 @@ struct WritePage {
     message: String,
     /// Create the page; refused if it exists.
     new: Option<bool>,
-    /// The page as you read it whole: brain_show's version, not a part's part_of, or brain_page_history's first revision. The write is refused if the page has changed since.
+    /// The page as you read it whole: brain_show's version, not a part's part_of. The write is refused if the page has changed since.
     base: Option<String>,
     /// Overwrite the page whatever it holds now.
     replace: Option<bool>,
@@ -742,6 +748,25 @@ fn window(text: &str, offset: usize, most: usize) -> (String, Option<usize>) {
     (part, next)
 }
 
+/// Where the letter `offset` of `text` starts, in bytes.
+fn letter(text: &str, offset: usize) -> usize {
+    (text.char_indices().nth(offset)).map_or(text.len(), |(at, _)| at)
+}
+
+/// How many letters `text` starts with that take at most `bytes` in JSON.
+fn letters_in(text: &str, bytes: usize) -> usize {
+    let mut taken = 0;
+    let fit = text.chars().take_while(|letter| {
+        taken += match letter {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            letter if letter.is_control() => 6,
+            letter => letter.len_utf8(),
+        };
+        taken <= bytes
+    });
+    fit.count()
+}
+
 /// Its first `most`, and whether there were more.
 fn first<T>(mut items: Vec<T>, most: usize) -> (Vec<T>, bool) {
     let is_cut = items.len() > most;
@@ -878,7 +903,7 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
         Some(most @ 1..=MOST_LETTERS) => most,
         Some(_) => return Err(bad(format!("limit is from 1 to {MOST_LETTERS}"))),
     };
-    let read = |now, revision, version, text: &str| {
+    let read = |now: Option<PageNow>, revision, version, text: &str| {
         let length = text.chars().count();
         if offset > 0 && offset >= length {
             return Err(bad(format!(
@@ -886,26 +911,35 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
                  at or past its end"
             )));
         }
-        let (content, next_offset) = window(text, offset, most);
         let mut read = PageRead {
             now,
             revision,
             version,
             part_of: None,
-            content,
-            truncated: next_offset.is_some(),
-            next_offset,
+            content: String::new(),
+            truncated: false,
+            next_offset: None,
             shortened: None,
         };
+        let mut less_said = Vec::new();
+        if is_summary && let Some(now) = &mut read.now {
+            shorten(now, offset, &mut less_said);
+        }
+        let mut most = most;
+        if is_summary && asked.limit.is_none() {
+            let bytes = CHAT_BYTES.saturating_sub(mcp::size(&read));
+            let fits = letters_in(&text[letter(text, offset)..], bytes);
+            most = most.min(fits.max(LEAST_LETTERS));
+        }
+        (read.content, read.next_offset) = window(text, offset, most);
+        read.truncated = read.next_offset.is_some();
         let mut left_out = Vec::new();
         if is_chats && (read.truncated || offset > 0) {
             read.version = None;
             read.part_of = Some(part_of(text));
             left_out.push(rest(&read, offset, length));
         }
-        if is_summary && let Some(now) = &mut read.now {
-            shorten(now, offset, &mut left_out);
-        }
+        left_out.extend(less_said);
         read.shortened = mcp::shortened(left_out);
         Ok(read)
     };
@@ -944,19 +978,24 @@ fn rest(read: &PageRead, offset: usize, length: usize) -> String {
         Some(_) => "next_offset as offset, or ",
         None => "",
     };
+    // A revision stays as it was, and is no base to write on.
+    let (version, changed) = match read.revision {
+        Some(_) => ("", ""),
+        None => (
+            ", which also gives the version",
+            "; if part_of differs on the next part, the page has changed",
+        ),
+    };
     let whole = if length <= LETTERS {
-        format!("{next}full without offset, which also gives the version")
+        format!("{next}full without offset{version}")
     } else if length <= MOST_LETTERS {
-        format!("{next}limit {length} without offset, which also gives the version")
+        format!("{next}limit {length} without offset{version}")
     } else if next.is_empty() {
         "the parts before".to_owned()
     } else {
         "next_offset as offset; it is too long to give whole".to_owned()
     };
-    format!(
-        "characters {offset} to {end} of {length}: {whole}; if part_of differs on the next part, \
-         the page has changed"
-    )
+    format!("characters {offset} to {end} of {length}: {whole}{changed}")
 }
 
 /// Leaves of `now` what a chat gets. A later part has only what says which
@@ -1242,6 +1281,17 @@ mod tests {
         assert_eq!(window(text, 0, 3), ("höy".into(), Some(3)));
         assert_eq!(window(text, 3, 9), ("läys".into(), None));
         assert_eq!(window(text, 9, 9), (String::new(), None));
+    }
+
+    #[test]
+    fn letters_are_counted_by_what_json_makes_of_them() {
+        let text = "a\"\n\\ä–\u{1}\u{8}b";
+        for bytes in 0..40 {
+            let fit = letters_in(text, bytes);
+            let part: String = text.chars().take(fit).collect();
+            assert!(mcp::size(&part) - 2 <= bytes, "{bytes}: {part:?}");
+        }
+        assert_eq!(letters_in(text, 40), text.chars().count());
     }
 
     #[test]

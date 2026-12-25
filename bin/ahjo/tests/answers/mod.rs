@@ -15,6 +15,8 @@ const SESSIONS: usize = 27;
 const CHILDREN: usize = 22;
 const OTHERS: usize = 240;
 const PAGES: usize = 40;
+/// How many of the sessions ask for something on an ordinary day.
+const ASKING: usize = 3;
 
 /// Each command with what a chat gives it, and what its answer must be asked
 /// for the rest with.
@@ -45,6 +47,13 @@ fn asked() -> [(&'static str, Value, &'static [&'static str]); 6] {
 /// bytes in an answer, and a dash three.
 fn prose(length: usize) -> String {
     let said = "The connector answers a \"chat\" with what it asked for – and says what it left.\n";
+    said.chars().cycle().take(length).collect()
+}
+
+/// `length` characters of short lines, as lists and code are: more bytes in an
+/// answer than any page of the user's.
+fn lines(length: usize) -> String {
+    let said = "- \"oak\" – 3\n- \"ash\" – 5\n";
     said.chars().cycle().take(length).collect()
 }
 
@@ -101,6 +110,11 @@ fn beads() -> Value {
     beads.into()
 }
 
+/// The `n`th session's name, as long as the user's at most.
+fn session(n: usize) -> String {
+    format!("cc-connector-work-and-its-review-{n:02}")
+}
+
 /// Pages about one subject, each naming some of the others, with as much said
 /// of each as of the user's at most.
 fn pages() -> Vec<(String, String)> {
@@ -116,7 +130,7 @@ fn pages() -> Vec<(String, String)> {
             line(900),
             line(75),
             links.join(", "),
-            prose(9_000)
+            lines(9_000)
         );
         (format!("knowledge/{}.md", slug(n)), text)
     };
@@ -130,6 +144,28 @@ async fn read(door: SocketAddr, command: &str, arguments: &Value) -> Value {
     let (_, answer) = post(door, "/mcp/assistant", request("tools/call", params)).await;
     assert_eq!(answer["result"]["isError"], false, "{command}: {answer}");
     answer["result"]["structuredContent"].clone()
+}
+
+/// The agent of each of these sessions asks for something.
+async fn asks(own: SocketAddr, ids: &[String]) {
+    for id in ids {
+        let event = format!("http://{own}/api/agent/event?session=%24{id}&event=needs-input");
+        let asks = json!({ "message": line(300), "notification_type": "permission_prompt" });
+        let args = [event, asks.to_string()];
+        let report = move || ahjo_node_kit::hook::report(&args);
+        tokio::task::spawn_blocking(report).await.unwrap();
+    }
+}
+
+/// The `n`th prompt waits to be sent.
+async fn waits(own: SocketAddr, n: usize) {
+    let prompt = json!({
+        "name": format!("{n}: {}", line(60)), "prompt": "Check", "every": 60,
+        "sessions": [session(0)],
+    });
+    let params = json!({ "name": "scheduled_create", "arguments": prompt });
+    let (_, made) = post(own, "/mcp", request("tools/call", params)).await;
+    assert_eq!(made["result"]["isError"], false, "{made}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -152,7 +188,7 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
          *) exit 1 ;;\nesac\n",
     );
     for n in 0..SESSIONS {
-        let name = format!("cc-connector-work-for-it-{n:02}");
+        let name = session(n);
         let folder = store.to_str().unwrap();
         tmux.run(&["new-session", "-d", "-s", &name, "-c", folder, "sleep 600"]);
         let issue = format!("bead:n1:{folder}#{EPIC}.{}", n % CHILDREN + 1);
@@ -184,30 +220,39 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 
-    // Each agent asks for something, and prompts wait to be sent.
-    for id in read(own, "session_list", &json!({})).await["sessions"]
-        .as_array()
-        .unwrap()
-    {
-        let id = &id["id"].as_str().unwrap()[1..];
-        let event = format!("http://{own}/api/agent/event?session=%24{id}&event=needs-input");
-        let asks = json!({ "message": line(300), "notification_type": "permission_prompt" });
-        let args = [event, asks.to_string()];
-        let report = move || ahjo_node_kit::hook::report(&args);
-        tokio::task::spawn_blocking(report).await.unwrap();
-    }
-    for n in 0..4 {
-        let prompt = json!({
-            "name": format!("{n}: {}", line(60)), "prompt": "Check", "every": 60,
-            "sessions": ["cc-connector-work-for-it-00"],
-        });
-        let params = json!({ "name": "scheduled_create", "arguments": prompt });
-        let (_, made) = post(own, "/mcp", request("tools/call", params)).await;
-        assert_eq!(made["result"]["isError"], false, "{made}");
-    }
-
     let limits: Value = serde_json::from_str(BASELINE).unwrap();
     let mut over = Vec::new();
+    let mut held = |name: &str, answer: &Value, of: usize| {
+        let now = answer.to_string().len();
+        println!("{name}: {now} bytes of {of}");
+        let most = limits["answers"][name].as_u64().unwrap() as usize;
+        if now > most {
+            over.push(format!("{name}: {now} bytes, over {most}"));
+        }
+    };
+    let ids: Vec<String> = (read(own, "session_list", &json!({})).await["sessions"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .map(|session| session["id"].as_str().unwrap()[1..].to_owned())
+    .collect();
+
+    // An ordinary day, whose answers have a limit of their own: at that of
+    // the worst day they could double unseen.
+    asks(own, &ids[..ASKING]).await;
+    waits(own, 0).await;
+    for command in ["attention_show", "session_list"] {
+        let short = read(door, command, &json!({})).await;
+        let whole = read(own, command, &json!({})).await;
+        let name = format!("{command}, ordinary");
+        held(&name, &short, whole.to_string().len());
+    }
+
+    // The worst: each agent asks for something, and more prompts wait.
+    asks(own, &ids[ASKING..]).await;
+    for n in 1..4 {
+        waits(own, n).await;
+    }
     for (command, arguments, ways) in asked() {
         let short = read(door, command, &arguments).await;
         let mut full = arguments.clone();
@@ -216,12 +261,7 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
             read(door, command, &full).await,
             read(own, command, &arguments).await,
         );
-        let (now, all) = (short.to_string().len(), whole.to_string().len());
-        println!("{command}: {now} bytes of {all}");
-        let most = limits["answers"][command].as_u64().unwrap() as usize;
-        if now > most {
-            over.push(format!("{command}: {now} bytes, over {most}"));
-        }
+        held(command, &short, whole.to_string().len());
         let said = short["shortened"].as_str().unwrap_or_default();
         for way in ways {
             assert!(said.contains(way), "{command} names no {way}: {said}");

@@ -628,6 +628,16 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     home.write(CARE, &format!("{long}More.\n"));
     let next = json!({"slug": "boat-care", "offset": part["next_offset"]});
     assert_ne!(asks("brain_show", next)["part_of"], part["part_of"]);
+    // A revision neither gives a version nor changes, so its parts say neither.
+    let first = home.git(&["log", "--format=%H", "-1", "--", CARE]);
+    let old = json!({"slug": "boat-care", "revision": first.trim()});
+    let old = asks("brain_show", old);
+    let said = old["shortened"].as_str().unwrap();
+    holds(said, &["next_offset", "full without offset"]);
+    assert!(
+        !said.contains("version") && !said.contains("changed"),
+        "{said}"
+    );
     // Full stops at 100,000 characters, a limit at 200,000, and what is said
     // to give the rest does.
     let said = |length: usize, asked: Value| {
