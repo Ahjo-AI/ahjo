@@ -156,12 +156,16 @@ impl Processes {
         if private.is_empty() {
             return private;
         }
-        // A node without the terminals area follows no session.
-        let sessions = (self.provided.as_ref())
-            .and_then(|provided| provided.get::<dyn ahjo_term::Sessions>().ok());
-        match sessions {
-            Some(sessions) => private.with_sessions(sessions.private_names().await.ok()),
-            None => private,
+        let Some(provided) = &self.provided else {
+            return private;
+        };
+        match provided.get::<dyn ahjo_term::Sessions>() {
+            Ok(sessions) => private.with_sessions(sessions.private_names().await.ok()),
+            // A node without the terminals area knows of no session, so only
+            // paths and folders' names are hidden there: a session named
+            // unlike its folder shows.
+            Err(error) if error.code == "not_provided" => private,
+            Err(_) => private.with_sessions(None),
         }
     }
 

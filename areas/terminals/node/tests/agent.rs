@@ -5,6 +5,7 @@
 //! without tmux unless `AHJO_REQUIRE_TMUX=1`.
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1578,6 +1579,15 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let mut names = h.node.sessions().private_names().await.unwrap();
     names.sort();
     assert_eq!(names, ["hidden", "hidden-copy", "nowhere"]);
+    // They are not told from an earlier listing while the server refuses one.
+    let socket = h.tmux.socket_path();
+    let mode = |mode| std::fs::set_permissions(&socket, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    let refused = h.node.sessions().private_names().await;
+    mode(0o700);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("could not be listed"), "{refused}");
+    assert_eq!(h.node.sessions().private_names().await.unwrap().len(), 3);
     // A project made since, inside another, is found for a session in it.
     let new = h.projects.join("games/korpi/tools");
     std::fs::create_dir_all(&new).unwrap();

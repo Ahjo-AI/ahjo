@@ -33,6 +33,7 @@ impl Sessions for Provided {
     fn private_names(&self) -> Reply<'_, Vec<String>> {
         Box::pin(async move {
             self.hub.ready().await?;
+            self.hub.all_listed()?;
             let mut names = Vec::new();
             for session in self.hub.sessions() {
                 // One that ended meanwhile cannot be told any more.

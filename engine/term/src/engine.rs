@@ -190,6 +190,9 @@ struct State {
     panes: HashMap<PaneId, Pane>,
     /// The supervisor has listed the server's sessions once.
     listed: bool,
+    /// Why the last listing failed, if it did: the sessions and their names
+    /// are then those of an earlier one, or none.
+    unlisted: Option<String>,
 }
 
 struct Session {
@@ -798,6 +801,13 @@ impl Engine {
         let _ = listed.changed().await;
     }
 
+    /// Why the last listing of the server failed, if it did.
+    /// [`Engine::fresh`] and [`Engine::ready`] return after one that failed
+    /// too, and [`Engine::sessions`] then says what an earlier one found.
+    pub fn unlisted(&self) -> Option<String> {
+        self.shared.state.lock().unwrap().unlisted.clone()
+    }
+
     /// A receiver that changes whenever sessions or panes come or go.
     pub fn watch(&self) -> watch::Receiver<u64> {
         self.shared.generation.subscribe()
@@ -1160,11 +1170,12 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
     loop {
-        match list_sessions(shared.backend.as_ref()).await {
+        let unlisted = match list_sessions(shared.backend.as_ref()).await {
             Ok(found) => {
                 // Three server-wide reads, independent of the number of
                 // sessions, keep list-only clients cheap on a large fleet.
-                let discovered = if shared.lazy && !found.is_empty() {
+                let discovers = shared.lazy && !found.is_empty();
+                let discovered = if discovers {
                     discover_all(shared.backend.as_ref()).await
                 } else {
                     None
@@ -1224,10 +1235,20 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                 if let Some(discovered) = &discovered {
                     read_unfollowed(&shared, discovered).await;
                 }
+                // Without it, a session renamed since keeps its old name here.
+                (discovers && discovered.is_none())
+                    .then(|| "the sessions' panes could not be read".to_owned())
             }
-            Err(error) => eprintln!("ahjo: listing sessions: {error:#}"),
-        }
-        let first = !std::mem::replace(&mut shared.state.lock().unwrap().listed, true);
+            Err(error) => {
+                eprintln!("ahjo: listing sessions: {error:#}");
+                Some(format!("{error:#}"))
+            }
+        };
+        let first = {
+            let mut state = shared.state.lock().unwrap();
+            state.unlisted = unlisted;
+            !std::mem::replace(&mut state.listed, true)
+        };
         if first {
             shared.bump();
         }

@@ -27,7 +27,8 @@ pub trait Sessions: Send + Sync {
     fn listed(&self) -> Reply<'_, Vec<SessionInfo>>;
 
     /// The names of the sessions in a private workspace, listed for this
-    /// ask. One that cannot be told not to be in one is among them.
+    /// ask. One that cannot be told not to be in one is among them; an
+    /// error when a server's sessions could not be listed.
     fn private_names(&self) -> Reply<'_, Vec<String>>;
 
     /// The Unix users besides the node's own whose servers are followed.
