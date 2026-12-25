@@ -2630,7 +2630,7 @@ fn select_line(s: &mut Screen, line: usize, query: &str) {
     let Some((start, end)) = s.history_rows(line) else {
         return;
     };
-    let history = s.term.grid().history_size();
+    let history = s.above();
     let cols = s.term.grid().columns();
     // A joined tmux line can span several rows. Bring the row containing the
     // query into view while selecting the whole logical line.

@@ -59,6 +59,12 @@ pub struct Screen {
     /// many rows were above the live screen then. Rows leaving the screen
     /// are kept while there are any.
     marks: Vec<(u32, usize)>,
+    /// How many rows above the screen are kept once a history is grown and
+    /// none is still to be.
+    limit: usize,
+    /// Rows gone from the top of the grown history, past the limit, since
+    /// it was grown: rows go on being counted from its oldest line.
+    dropped: usize,
 }
 
 /// What became of a history to grow above the live screen.
@@ -104,6 +110,8 @@ impl Screen {
             ready: false,
             history_lines: Vec::new(),
             marks: Vec::new(),
+            limit: history,
+            dropped: 0,
         }
     }
 
@@ -118,6 +126,26 @@ impl Screen {
 
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut Clusters(&mut self.term), bytes);
+        self.trim();
+    }
+
+    /// Drops the oldest rows above the limit of a grown history and counts
+    /// them. The grid itself has no limit meanwhile: it would drop them
+    /// uncounted, and what is being read would move.
+    fn trim(&mut self) {
+        if self.history_lines.is_empty()
+            || !self.marks.is_empty()
+            || self.mode().contains(TermMode::ALT_SCREEN)
+        {
+            return;
+        }
+        let over = (self.term.grid().history_size()).saturating_sub(self.limit);
+        if over > 0 {
+            let grid = self.term.grid_mut();
+            grid.update_history(self.limit);
+            grid.update_history(usize::MAX);
+            self.dropped += over;
+        }
     }
 
     /// A pane's history as the node reads it (lines oldest first, wrapped
@@ -164,6 +192,7 @@ impl Screen {
         if self.marks.is_empty() && self.history_lines.is_empty() {
             self.term.set_options(config(0));
         }
+        self.trim();
     }
 
     /// Reading back on the live screen: the pane's lines as the node read
@@ -204,13 +233,9 @@ impl Screen {
         std::mem::swap(self.term.grid_mut(), read.term.grid_mut());
         self.term.selection = None;
         self.history_lines = read.history_lines;
-        // Rows kept for another history have no limit until it is grown.
-        let most = if self.marks.is_empty() {
-            most
-        } else {
-            usize::MAX
-        };
-        self.term.set_options(config(most));
+        self.limit = most;
+        self.dropped = 0;
+        self.term.set_options(config(usize::MAX));
         // Another history's mark counts the rows above the screen, which are
         // now others. Its place is as many rows up as before.
         let now = self.term.grid().history_size();
@@ -232,25 +257,36 @@ impl Screen {
     /// still to be grown stay until it is.
     pub fn drop_history(&mut self) {
         self.history_lines.clear();
+        self.dropped = 0;
         if self.marks.is_empty() {
             self.term.set_options(config(0));
         }
     }
 
-    /// The row a reader's view starts at, counted from the oldest line. It
-    /// stays put as output arrives below.
+    /// The row a reader's view starts at, counted from the oldest line there
+    /// was when the history was grown. It stays put as output arrives below.
     pub fn top(&self) -> usize {
-        let grid = self.term.grid();
-        grid.history_size() - grid.display_offset()
+        self.above() - self.term.grid().display_offset()
+    }
+
+    /// The rows above the live screen, with those that are gone: what the
+    /// live screen's first row is counted as.
+    pub fn above(&self) -> usize {
+        self.dropped + self.term.grid().history_size()
+    }
+
+    /// The row a reader's view started at is no longer kept: so much came
+    /// since that the view shows later ones.
+    pub fn is_gone(&self, top: usize) -> bool {
+        top < self.dropped
     }
 
     /// Shows the view starting at row `top`, for one reader's paint or
     /// scroll; `live_view` puts it back, so the screen reads as live to
     /// everyone else.
     pub fn view(&mut self, top: usize) {
-        let grid = self.term.grid();
-        let offset = grid.history_size().saturating_sub(top) as i32;
-        let now = grid.display_offset() as i32;
+        let offset = self.above().saturating_sub(top) as i32;
+        let now = self.term.grid().display_offset() as i32;
         self.term.scroll_display(Scroll::Delta(offset - now));
     }
 
@@ -268,6 +304,7 @@ impl Screen {
         at
     }
 
+    /// The rows of the history's line `line`, counted as [`Self::top`] is.
     pub fn history_rows(&self, line: usize) -> Option<(usize, usize)> {
         let start = *self.history_lines.get(line)?;
         let grid = self.term.grid();
@@ -276,7 +313,7 @@ impl Screen {
             .get(line + 1)
             .copied()
             .map(|next| next.saturating_sub(1))
-            .unwrap_or(grid.history_size() + grid.cursor.point.line.0.max(0) as usize);
+            .unwrap_or(self.above() + grid.cursor.point.line.0.max(0) as usize);
         Some((start, end.max(start)))
     }
 
@@ -575,6 +612,62 @@ mod tests {
         assert!(!s.has_history());
         s.forget_history(3);
         assert_eq!(all_rows(&s), numbered(130..140));
+    }
+
+    fn feed_numbered(s: &mut Screen, lines: std::ops::Range<usize>) {
+        for line in numbered(lines) {
+            s.feed(format!("\r\n{line}").as_bytes());
+        }
+    }
+
+    /// A short history leaves room for few rows more. Past that the oldest
+    /// go, and the lines being read stay until it is their turn; then the
+    /// screen says so (ahjo-61dd).
+    #[test]
+    fn lines_being_read_stay_until_they_are_gone_and_then_it_says_so() {
+        let mut s = live(&["line 6", "line 7", "line 8", "line 9"], 20, 4);
+        let text = numbered(0..10).join("\n");
+        assert_eq!(grow(&mut s, &text), Grown::Above);
+        let limit = s.limit;
+        let top = s.scroll_view(s.top(), 2).unwrap();
+        let read = |s: &mut Screen| {
+            s.view(top);
+            let text = s.text();
+            s.live_view();
+            text
+        };
+        let before = read(&mut s);
+        assert!(before.starts_with(&format!("line {top}\n")), "{before}");
+        // As many as fit, then until the first line read is the oldest.
+        let room = limit - s.term.grid().history_size();
+        feed_numbered(&mut s, 10..10 + room);
+        assert_eq!(s.dropped, 0);
+        feed_numbered(&mut s, 0..top);
+        assert_eq!(s.dropped, top);
+        assert_eq!(s.term.grid().history_size(), limit);
+        assert_eq!(read(&mut s), before, "the lines being read moved");
+        assert!(!s.is_gone(top));
+        feed_numbered(&mut s, 0..1);
+        assert!(s.is_gone(top));
+        // A scroll from there goes on from the oldest line there is.
+        let now = s.scroll_view(top, -1).unwrap();
+        assert!(!s.is_gone(now));
+    }
+
+    /// A second history for a pane being read back, from another window on
+    /// it, takes the limit off only until it is forgotten (ahjo-pxzj).
+    #[test]
+    fn a_second_history_forgotten_leaves_the_limit_as_it_was() {
+        let mut s = live(&["line 6", "line 7", "line 8", "line 9"], 20, 4);
+        assert_eq!(grow(&mut s, &numbered(0..10).join("\n")), Grown::Above);
+        let limit = s.limit;
+        s.mark_history(1);
+        feed_numbered(&mut s, 10..10 + 2 * limit);
+        assert!(s.term.grid().history_size() > limit, "kept for the second");
+        s.forget_history(1);
+        assert_eq!(s.term.grid().history_size(), limit);
+        feed_numbered(&mut s, 0..limit);
+        assert_eq!(s.term.grid().history_size(), limit);
     }
 
     /// Where the screen started over after a history arrived, the two do

@@ -5,7 +5,6 @@
 
 use super::super::page::Terminals;
 use crate::term::{drag, mouse};
-use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use gpui::{Context, MouseMoveEvent, Pixels, Point, Window, point, px};
 
@@ -97,7 +96,7 @@ impl Terminals {
         let (top, offset, rows, cols) = {
             let mut s = screen.lock();
             let top = s.scroll_view(h.top, -amount).unwrap_or(s.top());
-            (top, s.term.grid().history_size() - top, s.rows, s.cols)
+            (top, s.above() - top, s.rows, s.cols)
         };
         if let Some(h) = self.histories.get_mut(&i) {
             h.top = top;
