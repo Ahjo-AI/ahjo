@@ -370,8 +370,10 @@ fn prose_row(
         // An empty line keeps its height.
         None if row.text.is_empty() => div().child("\u{a0}"),
         None => {
+            // A side left out has no colour: the accent would say it is the
+            // user's own.
             let mark = HighlightStyle {
-                background_color: Some(alpha(wash.unwrap_or(t.accent), WORDS)),
+                background_color: wash.map(|c| alpha(c, WORDS)),
                 ..Default::default()
             };
             let line = HighlightStyle {
