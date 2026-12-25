@@ -296,7 +296,8 @@ macro_rules! assistant {
                     + "\n\nThe company brain's own tools come as it serves them to every client: \
                 the few used most are listed, and command_search finds the rest, such as those \
                 that write and edit its pages. So it does the Desk's, \
-                where agents ask the user to decide."
+                where agents ask the user to decide. You can make pictures: media_make, then \
+                media_show; video is an agent's job."
             },
         }
     };

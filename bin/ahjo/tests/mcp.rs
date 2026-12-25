@@ -2693,3 +2693,31 @@ async fn a_chat_reads_a_long_answer_whole_in_parts() {
     let gone = gone["message"].as_str().unwrap();
     assert!(gone.contains("read again without cursor"), "{gone}");
 }
+
+/// A chat reads in the connectors' instructions that it can make a picture
+/// and with which commands, and those are ones it can run (ahjo-gpx3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_is_told_that_it_can_make_pictures() {
+    let Some((_tmux, node)) = fresh_node_with("ahjo-pictures", DOOR) else {
+        return;
+    };
+    let door = node.door();
+    for set in ["/mcp/assistant", "/mcp/muse"] {
+        let said = rpc(door, set, "initialize", json!({})).await;
+        let said = said["result"]["instructions"].as_str().unwrap().to_owned();
+        let sentence = said.split(". ").last().unwrap();
+        assert!(
+            sentence.starts_with("You can make pictures"),
+            "{set}: {sentence}"
+        );
+        for command in ["media_make", "media_show"] {
+            assert!(sentence.contains(command), "{set}: {sentence}");
+            let query = json!({ "query": command });
+            let found = call(door, set, "command_search", query).await;
+            assert!(
+                found["structuredContent"].to_string().contains(command),
+                "{found}"
+            );
+        }
+    }
+}
