@@ -2,15 +2,15 @@
   "sets": {
     "muse": {
       "tools": 15,
-      "list_bytes": 13048,
-      "instructions_bytes": 1534,
-      "tokens_estimate": 3645
+      "list_bytes": 13414,
+      "instructions_bytes": 1677,
+      "tokens_estimate": 3772
     },
     "assistant": {
       "tools": 15,
-      "list_bytes": 13048,
-      "instructions_bytes": 1534,
-      "tokens_estimate": 3645
+      "list_bytes": 13414,
+      "instructions_bytes": 1677,
+      "tokens_estimate": 3772
     }
   },
   "discovery": {
@@ -26,7 +26,7 @@
       "recall_at_1": 0.89,
       "recall_at_3": 1.0,
       "precision_at_3": 0.62,
-      "mean_answer_bytes": 648
+      "mean_answer_bytes": 649
     }
   }
 }
