@@ -20,7 +20,7 @@ use crate::agent_events::{Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
 use crate::place::{Found, Place, Places};
-use crate::private::PrivateWorkspaces;
+use crate::private::{self, PrivateWorkspaces};
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
@@ -182,16 +182,17 @@ impl Hub {
             }),
         };
         let private = self.private.as_ref().is_some_and(|private| {
-            let below = |path: &std::path::Path| private.holds(Some(&path.to_string_lossy()));
-            private.holds(launch_folder.as_deref())
-                || private.holds(now)
+            let roots = private.now();
+            let holds = |folder: Option<&str>| private::holds(&roots, folder);
+            holds(launch_folder.as_deref())
+                || holds(now)
                 || match &found {
-                    None => private.holds(None),
+                    None => holds(None),
                     Some(Found { ways, project }) => {
                         (ways.as_ref()).map_or_else(
-                            || private.holds(None),
-                            |ways| ways.iter().any(|way| below(way)),
-                        ) || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
+                            || holds(None),
+                            |ways| ways.iter().any(|way| roots.holds(way)),
+                        ) || (project.as_ref()).is_some_and(|p| roots.holds(p.folder.as_ref()))
                     }
                 }
         });
@@ -221,7 +222,9 @@ impl Hub {
             .command(&["list-panes", "-s", "-t", id, "-F", "#{pane_current_path}"])
             .await?;
         let mut folders = folders.lines().map(|f| Some(f).filter(|f| !f.is_empty()));
-        let is_private = self.place(&known).private || folders.any(|folder| private.holds(folder));
+        let roots = private.now();
+        let is_private =
+            self.place(&known).private || folders.any(|folder| private::holds(&roots, folder));
         if private.has_changed() {
             self.generation.send_modify(|n| *n += 1);
         }
