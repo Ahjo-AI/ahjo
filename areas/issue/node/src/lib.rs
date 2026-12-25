@@ -281,7 +281,15 @@ impl Area for WorkArea {
                 let limit = args.limit.map(|n| page::limit(Some(n))).transpose()?;
                 let reference = work.place(&args.reference).await?;
                 let (item, live) = tokio::join!(work.read(&reference), live::read(&commands));
-                let shown = shown(&work, node, item?).await?;
+                let item = item?;
+                // bd takes as long to read them as to read the store, and
+                // the store has their count.
+                let comments = if is_summary && limit.is_none() {
+                    (Vec::new(), item.comment_count as usize)
+                } else {
+                    work.comments(&item).await?
+                };
+                let shown = shown(&work, node, item, comments).await;
                 let standing = work.standing(&shown.item, &live);
                 let stands = IssueStands { shown, standing };
                 Ok(if is_summary {
@@ -487,26 +495,29 @@ impl Area for WorkArea {
 }
 /// What `issue_show` answers for `item`: also the line that names it to an
 /// agent, the items its family names and a Bead's latest comments.
-async fn shown(work: &Issues, node: String, item: Item) -> Result<IssueShown, Error> {
-    let (comments, earlier_comments) = work.comments(&item).await?;
+async fn shown(
+    work: &Issues,
+    node: String,
+    item: Item,
+    (comments, earlier_comments): (Vec<IssueComment>, usize),
+) -> IssueShown {
     let line = work.reference_line(&item).await;
     let family = work.family(&item);
-    Ok(IssueShown {
+    IssueShown {
         node,
         item,
         line,
         family,
         comments,
         earlier_comments,
-    })
+    }
 }
 /// As [`shown`], for an item just changed: a failure here leaves the change
 /// made, and says so.
 async fn shown_changed(work: &Issues, node: String, item: Item) -> Result<IssueShown, Error> {
-    let reference = item.reference.clone();
-    shown(work, node, item)
-        .await
-        .map_err(|error| issues::change_stands(&reference, &error))
+    let comments = (work.comments(&item).await)
+        .map_err(|error| issues::change_stands(&item.reference, &error))?;
+    Ok(shown(work, node, item, comments).await)
 }
 struct Socket(issues::Channel);
 impl Channel for Socket {

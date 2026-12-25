@@ -151,7 +151,7 @@ pub struct IssueSummary {
     /// Its parent first, then what is not closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub family: Vec<Relative>,
-    /// A Bead's latest comments, the newest last, each cut short.
+    /// A Bead's latest comments, the newest last, each cut short: with limit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<IssueComment>,
     /// How many earlier comments there are beyond those shown.

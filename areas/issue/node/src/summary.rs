@@ -18,9 +18,9 @@ const BODY: usize = 2_500;
 /// Of a longer one, what is given of its description and of each part after.
 const DESCRIPTION: usize = 1_200;
 const PART: usize = 500;
-/// Relatives and comments given when no limit is named.
+/// Relatives given when no limit is named; comments are then only counted.
 const FAMILY: usize = 10;
-const COMMENTS: usize = 2;
+/// Of each comment, what is given of it.
 const COMMENT: usize = 300;
 
 /// Shortens `items` to what tells them apart, and says what went.
@@ -66,12 +66,12 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
         ));
     }
 
-    let older = (comments.len()).saturating_sub(limit.unwrap_or(COMMENTS));
+    let older = (comments.len()).saturating_sub(limit.unwrap_or(0));
     comments.drain(..older);
     let earlier_comments = shown.earlier_comments + older;
     if earlier_comments > 0 {
         left_out.push(format!(
-            "{earlier_comments} earlier comments: limit, or issue_list_comments"
+            "{earlier_comments} comments: limit, or issue_list_comments"
         ));
     }
     let is_long = |comment: &IssueComment| comment.text.chars().count() > COMMENT;
@@ -218,13 +218,12 @@ mod tests {
         let ids: Vec<&str> = short.family.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids[..3], ["a-0", "other-9", "a-3"], "{ids:?}");
         assert_eq!(ids.len(), FAMILY);
-        assert_eq!(short.comments[1].text, "comment 4");
-        assert_eq!(short.earlier_comments, 6);
+        assert_eq!((short.comments.len(), short.earlier_comments), (0, 8));
         let said = short.shortened.unwrap();
         for part in [
             "4947 characters whole: full",
             "4 of 14 in the family: limit",
-            "6 earlier comments: limit",
+            "8 comments: limit",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
