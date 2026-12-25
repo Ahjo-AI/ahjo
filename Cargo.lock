@@ -361,6 +361,7 @@ dependencies = [
  "ahjo-brain",
  "ahjo-brain-contract",
  "ahjo-core",
+ "ahjo-node-kit",
  "ahjo-terminals",
  "ahjo-terminals-app",
  "ahjo-testkit",

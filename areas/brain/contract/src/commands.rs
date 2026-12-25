@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::pages::{DaysListed, FiledListed, PageMark, PagesSynced};
+use crate::pages::{DaysListed, FiledListed, PageMark, PagesSynced, PartialIndex};
 use crate::{Collection, Commit, File, Found, Listed, Page, PageRef, Text};
 
 /// Search the brain for pages.
@@ -88,6 +88,9 @@ pub struct BrainSearchResults {
     /// The search found more than it gave: narrow the words to see the rest.
     #[serde(default)]
     pub truncated: bool,
+    /// The brain has not read every page yet, so more may be found in a moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<PartialIndex>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

@@ -195,8 +195,14 @@ impl Panel {
             if let Some(e) = &b.search_error {
                 out.push(note(e.clone(), t.error).into_any_element());
             } else if b.results.is_empty() && !b.searching {
+                let nothing = pane::empty(t, b.nothing(), None);
+                let nothing_id = match b.partial {
+                    Some(_) => "brain-nothing-yet",
+                    None => "brain-nothing",
+                };
                 out.push(
-                    pane::empty(t, format!("Nothing found for “{}”.", b.query), None)
+                    nothing
+                        .debug_selector(move || nothing_id.into())
                         .into_any_element(),
                 );
             }
