@@ -6769,6 +6769,189 @@ fn a_name_the_node_refuses_stays_in_its_field(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// Opens the name field of `key` from its rail row's menu, or its window's.
+fn rename_from_menu(
+    page: &Entity<Terminals>,
+    key: &Key,
+    from_rail: bool,
+    cx: &mut VisualTestContext,
+) {
+    let run = page.read_with(cx, |p, _| {
+        let items = match from_rail {
+            true => p.row_menu(key),
+            false => p.session_menu(0, key),
+        };
+        let rename = items.into_iter().find(|r| r.label.starts_with("Rename"));
+        rename.and_then(|r| r.run).expect("the menu renames")
+    });
+    cx.update(|window, cx| run(window, cx));
+    until(cx, "the name's field", |cx| {
+        cx.debug_bounds("session-name-field").is_some()
+    });
+}
+
+/// Types `name` over what is in the name field and keeps it, as Enter does,
+/// with no turn for the app to hear a node's answer in.
+fn commit_name(page: &Entity<Terminals>, name: &str, cx: &mut VisualTestContext) {
+    let edit = page.read_with(cx, |p, _| p.name_edit.clone());
+    edit.update(cx, |e, cx| {
+        e.field().update(cx, |f, cx| f.set(name, false, cx));
+        e.commit(cx);
+    });
+}
+
+/// Takes beta from what the app lists, so only the node knows its name is
+/// taken.
+fn forget_beta(p: &mut Terminals, node: &str) {
+    let known = p.fleet.get_mut(node).unwrap();
+    known.sessions.retain(|s| s.name != "beta");
+    p.fleet.all.retain(|s| s.name != "beta");
+}
+
+/// A name refused after the keyboard left its field is offered again on the
+/// status line, in the window it was typed in or, once that has let the
+/// session go, in the rail (ahjo-8g52).
+#[gpui::test]
+fn a_name_refused_after_its_field_closed_is_taken_up_again(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-rename-again") else {
+        return;
+    };
+    let (_, cx, settings) = open_with_alpha(&running, "rename-again", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let key = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    rename_from_menu(&page, &key, false, cx);
+    cx.simulate_input("beta");
+    page.update(cx, |p, _| forget_beta(p, &running.node));
+    let window = cx.debug_bounds("window-0").expect("the window");
+    cx.simulate_click(window.center(), Modifiers::none());
+    until(cx, "the node's refusal", |cx| {
+        page.read_with(cx, |p, _| p.renames.is_empty())
+            && cx.debug_bounds("status-action").is_some()
+    });
+    let has_keyboard = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let field = page.read(cx).name_edit.clone();
+            gpui::Focusable::focus_handle(field.read(cx), cx).is_focused(window)
+        })
+    };
+    assert!(cx.debug_bounds("session-name-field").is_none());
+    assert!(!has_keyboard(cx), "the keyboard is where the user went");
+
+    let typed =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.name_edit.read(cx).text(cx));
+    click(cx, "status-action".into());
+    until(cx, "the name's field in its window", |cx| {
+        let field = cx.debug_bounds("session-name-field");
+        field.is_some_and(|field| window.contains(&field.center()))
+    });
+    assert_eq!(typed(cx), "beta");
+    assert!(has_keyboard(cx));
+
+    // Left again with the name still refused, by the app now that it lists
+    // beta, and the window has let alpha go; the rail is shut.
+    until(cx, "beta listed again", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    cx.simulate_click(window.center(), Modifiers::none());
+    until(cx, "the name left behind", |cx| {
+        cx.debug_bounds("session-name-field").is_none()
+    });
+    page.update(cx, |p, _| p.settings.workspace.unbind(0, &key));
+    cx.simulate_keystrokes("ctrl-shift-s");
+    let row: &'static str = Box::leak(format!("row-{}::alpha", running.node).into_boxed_str());
+    until(cx, "the rail shut", |cx| cx.debug_bounds(row).is_none());
+    click(cx, "status-action".into());
+    until(cx, "the name's field in the rail", |cx| {
+        let field = cx.debug_bounds("session-name-field");
+        let row = cx.debug_bounds(row);
+        field.is_some_and(|field| row.is_some_and(|row| row.contains(&field.center())))
+    });
+    assert_eq!(typed(cx), "beta");
+    cx.simulate_input("beta2");
+    cx.simulate_keystrokes("enter");
+    let renamed = Key {
+        name: "beta2".into(),
+        ..key
+    };
+    until(cx, "alpha renamed beta2", |cx| {
+        page.read_with(cx, |p, _| p.fleet.session(&renamed).is_some())
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A second name typed while the node has the first is asked for once the
+/// first is answered, done or refused, and one still being typed then keeps
+/// its field (ahjo-wejr).
+#[gpui::test]
+fn a_second_name_waits_for_the_first(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-rename-twice") else {
+        return;
+    };
+    let (_, cx, settings) = open_with_alpha(&running, "rename-twice", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let named = |name: &str| Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: name.into(),
+    };
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    let settled = |cx: &mut VisualTestContext, name: &str| {
+        until(cx, name, |cx| {
+            page.read_with(cx, |p, _| {
+                p.renames.is_empty() && p.fleet.session(&named(name)).is_some()
+            }) && cx.debug_bounds("session-name-field").is_none()
+        });
+        let shown = page.read_with(cx, |p, _| p.settings.workspace.shown(0).cloned());
+        assert_eq!(shown.expect("its tag").key, named(name));
+    };
+
+    rename_from_menu(&page, &named("alpha"), true, cx);
+    commit_name(&page, "one", cx);
+    commit_name(&page, "two", cx);
+    let asked = page.read_with(cx, |p, _| p.renames.len());
+    assert_eq!(asked, 1, "one name at a time");
+    settled(cx, "two");
+
+    // The first refused, the second is asked for all the same.
+    rename_from_menu(&page, &named("two"), false, cx);
+    page.update(cx, |p, _| forget_beta(p, &running.node));
+    commit_name(&page, "beta", cx);
+    commit_name(&page, "three", cx);
+    settled(cx, "three");
+
+    // The first is done while the second is being typed, in the rail, whose
+    // rows go by the node's list.
+    rename_from_menu(&page, &named("three"), true, cx);
+    commit_name(&page, "four", cx);
+    page.update(cx, |p, cx| {
+        let field = p.name_edit.read(cx).field().clone();
+        field.update(cx, |f, cx| f.set("fi", false, cx));
+    });
+    until(cx, "three renamed four", |cx| {
+        page.read_with(cx, |p, _| {
+            p.renames.is_empty() && p.fleet.session(&named("four")).is_some()
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("session-name-field").is_some());
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("ve");
+    cx.simulate_keystrokes("enter");
+    settled(cx, "five");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// A narrow window's head keeps the session's whole name: Send, which its
 /// menu has too, gives way first.
 #[gpui::test]

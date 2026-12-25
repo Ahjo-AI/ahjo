@@ -360,6 +360,22 @@ impl Terminals {
             .into_any_element()
     }
 
+    /// Has the rail draw `key`'s row: open, its filter emptied and the
+    /// row's group unfolded where they leave the row out.
+    pub(super) fn show_row(&mut self, key: &Key, cx: &mut Context<Self>) {
+        self.host.set_side_open(true, cx);
+        if self.rail_shown.contains(key) {
+            return;
+        }
+        self.clear_rail_search(cx);
+        let folds: Vec<String> = (self.fleet.session(key).into_iter())
+            .flat_map(|s| sessions::groups(&[s]))
+            .map(|group| group.fold_key(&key.node))
+            .collect();
+        (self.settings.collapsed_groups).retain(|fold| !folds.contains(fold));
+        self.save(cx);
+    }
+
     fn collapsed(&self, fold_key: &str) -> bool {
         let collapsed = &self.settings.collapsed_groups;
         collapsed.iter().any(|key| key == fold_key)
@@ -542,7 +558,10 @@ impl Terminals {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(if self.renaming_at(&key, NameAt::Rail) {
-                                self.name_field().into_any_element()
+                                self.name_field()
+                                    .relative()
+                                    .child(self.name_field_revealer())
+                                    .into_any_element()
                             } else {
                                 name_label(&s.name, &found, t)
                                     .id(gpui::SharedString::from(format!("name-{}", key.text())))
