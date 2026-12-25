@@ -142,15 +142,27 @@ impl IssueAnswer {
         }
     }
 }
+/// What a command that changes an issue answers: all of it, or for a chat a
+/// summary.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum IssueChanged {
+    Full(Box<IssueShown>),
+    Summary(Box<IssueSummary>),
+}
 /// An issue in short. Its fields read as those of the whole answer do.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct IssueSummary {
     pub node: String,
+    /// The fields that an issue_edit gave; they are below as they stand now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
     pub item: ItemSummary,
-    /// Its parent first, then what is not closed.
+    /// What was just linked to it, its parent, then what is not closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub family: Vec<Relative>,
-    /// A Bead's latest comments, the newest last, each cut short: with limit.
+    /// A Bead's latest comments, the newest last, each cut short: with limit,
+    /// or one just added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<IssueComment>,
     /// How many earlier comments there are beyond those shown.
@@ -393,6 +405,9 @@ pub struct EditIssue {
     /// Why it closes; only with status closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Claim a Bead for yourself: assigns it and sets it in_progress, refused as
 /// claimed when someone else holds it and not_claimable when it is closed.
@@ -407,6 +422,9 @@ pub struct ClaimIssue {
     /// changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Give a Bead back: unassigns it, and sets it open again if it was
 /// in_progress, whoever held it. Answers the item and its family as
@@ -416,6 +434,9 @@ pub struct ClaimIssue {
 pub struct ReleaseIssue {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Add a comment to a Bead, such as a progress note, leaving its
 /// description as it is; a repeated call adds it again. Answers the item,
@@ -432,6 +453,9 @@ pub struct CommentIssue {
     /// names them when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Link two Beads in one store, read as "ref <type> to": supersedes and
 /// duplicates also close the replaced item. Answers ref and its family as
@@ -444,6 +468,9 @@ pub struct LinkIssue {
     pub to: String,
     #[serde(rename = "type")]
     pub kind: IssueLinkKind,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Remove a link made as issue_link makes it, named the same way ("ref
 /// <type> to"); refused as not_linked when there is none. An item a
@@ -457,6 +484,9 @@ pub struct UnlinkIssue {
     pub to: String,
     #[serde(rename = "type")]
     pub kind: IssueLinkKind,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// How ref stands to `to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -603,13 +633,13 @@ ahjo_core::typed_commands! {
     FileReport => "report_create", Report, timeout Duration::from_secs(95);
     ListReports => "report_list", ReportsListed, timeout Duration::from_secs(30);
     SortReport => "report_move", Report, timeout Duration::from_secs(95);
-    EditIssue => "issue_edit", IssueShown, timeout Duration::from_secs(185);
-    ClaimIssue => "issue_claim", IssueShown, timeout Duration::from_secs(95);
-    ReleaseIssue => "issue_release", IssueShown, timeout Duration::from_secs(95);
+    EditIssue => "issue_edit", IssueChanged, timeout Duration::from_secs(185);
+    ClaimIssue => "issue_claim", IssueChanged, timeout Duration::from_secs(95);
+    ReleaseIssue => "issue_release", IssueChanged, timeout Duration::from_secs(95);
     EndWork => "issue_end_work", WorkEnded, timeout Duration::from_secs(95);
-    CommentIssue => "issue_comment", IssueShown, timeout Duration::from_secs(95);
-    LinkIssue => "issue_link", IssueShown, timeout Duration::from_secs(95);
-    UnlinkIssue => "issue_unlink", IssueShown, timeout Duration::from_secs(95);
+    CommentIssue => "issue_comment", IssueChanged, timeout Duration::from_secs(95);
+    LinkIssue => "issue_link", IssueChanged, timeout Duration::from_secs(95);
+    UnlinkIssue => "issue_unlink", IssueChanged, timeout Duration::from_secs(95);
     ReadSnapshot => "issue_read_snapshot", SnapshotTextRead, timeout Duration::from_secs(30);
     WriteIssue => "issue_write", IssueWritten, timeout Duration::from_secs(95);
     ListComments => "issue_list_comments", CommentsListed, timeout Duration::from_secs(35);

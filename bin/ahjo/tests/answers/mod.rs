@@ -137,10 +137,14 @@ fn pages() -> Vec<(String, String)> {
     (0..PAGES).map(page).collect()
 }
 
-/// `command` as `door` answers it, and once the node has read its store.
+/// `command` as `door` answers it.
 async fn read(door: SocketAddr, command: &str, arguments: &Value) -> Value {
+    runs(door, "command_read", command, arguments).await
+}
+
+async fn runs(door: SocketAddr, tool: &str, command: &str, arguments: &Value) -> Value {
     let arguments = json!({ "command": command, "arguments": arguments });
-    let params = json!({ "name": "command_read", "arguments": arguments });
+    let params = json!({ "name": tool, "arguments": arguments });
     let (_, answer) = post(door, "/mcp/assistant", request("tools/call", params)).await;
     assert_eq!(answer["result"]["isError"], false, "{command}: {answer}");
     answer["result"]["structuredContent"].clone()
@@ -183,9 +187,9 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
     std::fs::write(store.join(".beads/comments.json"), comments.to_string()).unwrap();
     write_script(
         &bin.join("bd"),
-        "#!/bin/sh\ncase \"$2\" in\n  list) cat .beads/list.json ;;\n  \
+        "#!/bin/sh\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\ncase \"$1\" in\n  list) cat .beads/list.json ;;\n  \
          comments) cat .beads/comments.json ;;\n  config) echo '{\"value\":\"app\"}' ;;\n  \
-         *) exit 1 ;;\nesac\n",
+         update|dep) echo '[{}]' ;;\n  *) exit 1 ;;\nesac\n",
     );
     for n in 0..SESSIONS {
         let name = session(n);
@@ -273,6 +277,32 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
             "attention_show" => assert_eq!(full["issues"], whole["issues"]),
             _ => assert_eq!(full, whole, "{command}"),
         }
+    }
+
+    // A change to an issue answers a chat with as little of it (ahjo-v6a1).
+    for (command, arguments) in [
+        (
+            "issue_edit",
+            json!({ "ref": EPIC, "status": "in_progress", "notes": prose(29_440) }),
+        ),
+        ("issue_comment", json!({ "ref": EPIC, "text": prose(600) })),
+        (
+            "issue_link",
+            json!({ "ref": EPIC, "to": "app-long9", "type": "related" }),
+        ),
+    ] {
+        let short = runs(door, "command_change", command, &arguments).await;
+        let whole = runs(own, "command_change", command, &arguments).await;
+        held(command, &short, whole.to_string().len());
+        let said = short["shortened"].as_str().unwrap_or_default();
+        for way in ["by issue_show", "limit", "full"] {
+            assert!(said.contains(way), "{command} names no {way}: {said}");
+        }
+        assert!(whole.get("shortened").is_none(), "{command}: {whole}");
+        let mut full = arguments.clone();
+        full["full"] = true.into();
+        let full = runs(door, "command_change", command, &full).await;
+        assert_eq!(full, whole, "{command}");
     }
 
     // What the ahjo skill says of everybody else, by its own examples.

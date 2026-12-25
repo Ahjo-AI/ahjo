@@ -10,7 +10,7 @@ use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::widgets::merge::{Kind, Merge, Side};
 use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::{
-    CommentIssue, EditIssue, IssueComment, IssueShown, IssueWritten, WriteIssue, WriteOutcome,
+    CommentIssue, EditIssue, IssueChanged, IssueComment, IssueWritten, WriteIssue, WriteOutcome,
 };
 use ahjo_issue_contract::{CHANGE_MADE, CHANGE_UNKNOWN, TextPart};
 use ahjo_terminals_contract::commands::SessionSend;
@@ -595,6 +595,7 @@ impl Drafts {
             reference: target.reference.clone(),
             text: text.clone(),
             author: None,
+            full: None,
         };
         self.withdraw(reference, About::Write(Field::Comment), cx);
         let answer = host.call(NodeId(target.node.clone()), comment, cx);
@@ -616,14 +617,16 @@ impl Drafts {
     fn commented(
         &mut self,
         target: &Target,
-        answer: Result<IssueShown, Error>,
+        answer: Result<IssueChanged, Error>,
         cx: &mut Context<Self>,
     ) {
         let reference = target.reference.clone();
         let draft = self.get_mut(&reference, Field::Comment);
         let answer = match answer {
             Err(error) if !is_made(&error) => Err(error),
-            saved => Ok(saved.ok()),
+            Ok(IssueChanged::Full(shown)) => Ok(Some(shown)),
+            // Made, and its comments are to be read.
+            Ok(IssueChanged::Summary(_)) | Err(_) => Ok(None),
         };
         match answer {
             Ok(shown) => {

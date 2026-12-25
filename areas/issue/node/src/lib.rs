@@ -311,7 +311,11 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.edit(&args).await?;
-                shown_changed(&work, node, item).await
+                let change = summary::Change {
+                    edited: edited(&args),
+                    ..Default::default()
+                };
+                shown_changed(&work, node, item, args.full, change).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -321,7 +325,7 @@ impl Area for WorkArea {
                 let item = work
                     .claim(&args.reference, args.assignee.as_deref())
                     .await?;
-                shown_changed(&work, node, item).await
+                shown_changed(&work, node, item, args.full, Default::default()).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -329,7 +333,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.release(&args.reference).await?;
-                shown_changed(&work, node, item).await
+                shown_changed(&work, node, item, args.full, Default::default()).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -345,7 +349,11 @@ impl Area for WorkArea {
                 let item = work
                     .comment(&args.reference, &args.text, args.author.as_deref())
                     .await?;
-                shown_changed(&work, node, item).await
+                let change = summary::Change {
+                    is_comment: true,
+                    ..Default::default()
+                };
+                shown_changed(&work, node, item, args.full, change).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -353,7 +361,11 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.link(&args.reference, &args.to, args.kind).await?;
-                shown_changed(&work, node, item).await
+                let change = summary::Change {
+                    linked: Some(args.to),
+                    ..Default::default()
+                };
+                shown_changed(&work, node, item, args.full, change).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -361,7 +373,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.unlink(&args.reference, &args.to, args.kind).await?;
-                shown_changed(&work, node, item).await
+                shown_changed(&work, node, item, args.full, Default::default()).await
             }
         });
         let work = self.work.clone();
@@ -519,13 +531,40 @@ async fn shown(
         earlier_comments,
     }
 }
-/// As [`shown`], for an item just changed: a failure here leaves the change
-/// made, and says so.
-async fn shown_changed(work: &Issues, node: String, item: Item) -> Result<IssueShown, Error> {
-    let comments = (work.comments(&item).await)
-        .map_err(|error| issues::change_stands(&item.reference, &error))?;
-    Ok(shown(work, node, item, comments).await)
+/// As [`shown`], for an item just changed, and in short for a chat that does
+/// not ask for it in `full`: a failure here leaves the change made, and says so.
+async fn shown_changed(
+    work: &Issues,
+    node: String,
+    item: Item,
+    full: Option<bool>,
+    change: summary::Change,
+) -> Result<IssueChanged, Error> {
+    let is_summary = mcp::summary(full);
+    let comments = if is_summary && !change.is_comment {
+        (Vec::new(), item.comment_count as usize)
+    } else {
+        (work.comments(&item).await)
+            .map_err(|error| issues::change_stands(&item.reference, &error))?
+    };
+    let shown = shown(work, node, item, comments).await;
+    Ok(if is_summary {
+        IssueChanged::Summary(Box::new(summary::changed(shown, change)))
+    } else {
+        IssueChanged::Full(Box::new(shown))
+    })
 }
+
+/// The fields that `edit` gives, by the names its caller gave them.
+fn edited(edit: &EditIssue) -> Vec<String> {
+    let Ok(serde_json::Value::Object(given)) = serde_json::to_value(edit) else {
+        return Vec::new();
+    };
+    (given.into_iter().map(|(field, _)| field))
+        .filter(|field| !matches!(field.as_str(), "ref" | "full"))
+        .collect()
+}
+
 struct Socket(issues::Channel);
 impl Channel for Socket {
     fn receive(&mut self, frame: Vec<u8>) -> BoxFuture<'_, ()> {
