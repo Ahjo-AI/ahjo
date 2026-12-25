@@ -219,6 +219,32 @@ step() {
   [ -e "$RUN/done-$n.txt" ] || die "Windows step '$1': $(cat "$RUN/failed-$n.txt" 2>/dev/null || echo 'no answer in 100 s')"
 }
 
+# Process $1 and all below it, by id.
+tree() {
+  local child
+  echo "$1"
+  for child in $(ps -o pid= --ppid "$1"); do tree "$child"; done
+}
+
+# Ends the builds that still run or queue, with their compilers: those outlive
+# a cargo that is told to stop, and the next try builds in the same folders.
+# A Windows one is out of reach of its cargo.exe's id here, and is known by the
+# apps' build folder, which is this try's alone while it holds the lock.
+stop_builds() {
+  local build all=() windows=
+  for build in "${builds[@]}"; do
+    kill -0 "$build" 2>/dev/null || continue
+    mapfile -t -O ${#all[@]} all < <(tree "$build")
+    [ "$build" != "${apps_build:-}" ] || windows=1
+  done
+  [ ${#all[@]} -gt 0 ] || return 0
+  kill "${all[@]}" 2>/dev/null
+  wait "${builds[@]}" 2>/dev/null
+  [ -z "$windows" ] || $W/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command \
+    "Get-CimInstance Win32_Process | Where-Object { \$_.Name -in 'cargo.exe','rustc.exe','link.exe','build-script-build.exe' -and \"\$(\$_.ExecutablePath) \$(\$_.CommandLine)\".Contains('$(wslpath -w "$WIN")\\target\\') } | ForEach-Object { Stop-Process -Force -Id \$_.ProcessId }" \
+    < /dev/null > /dev/null 2>&1 || say "could not ask Windows to stop the apps' compilers"
+}
+
 cleanup() {
   set +e
   local try stopped=yes
@@ -234,9 +260,7 @@ cleanup() {
   for f in "$RUN"/appdata/Ahjo/*.log; do
     [ -e "$f" ] && cp "$f" "$out/"
   done
-  # A try stopped while it builds, or queues to, takes its builds along: the
-  # next one uses the same checkouts.
-  [ ${#builds[@]} -gt 0 ] && kill "${builds[@]}" 2>/dev/null && wait "${builds[@]}" 2>/dev/null
+  stop_builds
   [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null && wait "${pids[@]}" 2>/dev/null
   "$TMUX_BIN" -S "$S/tmux.sock" kill-server 2>/dev/null
   rm -rf "$S" 2>/dev/null
