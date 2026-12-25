@@ -1176,6 +1176,10 @@ fn what_lies_over_the_windows_takes_every_click_inside_it(cx: &mut TestAppContex
     let Some(running) = start_config("terminals-over", false, false, true, false) else {
         return;
     };
+    const MARK: &str = "overmark";
+    // Before the pages open: they have the node list its files, and a find
+    // answers from that list while it is new.
+    std::fs::write(running.fixture.join(format!("{MARK}-note.txt")), "found\n").unwrap();
     let (shell, cx, settings) = open_pages_with_alpha(
         &running,
         "over",
@@ -1195,6 +1199,7 @@ fn what_lies_over_the_windows_takes_every_click_inside_it(cx: &mut TestAppContex
             p.settings.workspace.set_windows(0, 2);
             p.settings.workspace.bind_in(0, 1, beta.clone(), None);
             p.settings.workspace.focus = 0;
+            p.sync(cx);
             cx.notify();
         })
     });
@@ -1204,7 +1209,6 @@ fn what_lies_over_the_windows_takes_every_click_inside_it(cx: &mut TestAppContex
         })
     });
     let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
-    const MARK: &str = "overmark";
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{MARK}-paste")));
     let untouched = |cx: &mut VisualTestContext, what: &str, focus: usize| {
         cx.run_until_parked();
@@ -1281,7 +1285,6 @@ fn what_lies_over_the_windows_takes_every_click_inside_it(cx: &mut TestAppContex
 
     // A panel opened by its key has the keyboard in its find. Files: Ctrl+Shift+O,
     // type, Enter opens the file found; Esc closes it.
-    std::fs::write(running.fixture.join(format!("{MARK}-note.txt")), "found\n").unwrap();
     let cd = format!("cd {}", running.fixture.display());
     tmux(&running, &["send-keys", "-t", "alpha", &cd, "Enter"]);
     let sessions = cx

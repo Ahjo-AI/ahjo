@@ -145,6 +145,11 @@ impl View {
     pub(super) fn position(&self, x: f32, y: f32) -> (f32, f32) {
         (x * self.zoom + self.pan.0, y * self.zoom + self.pan.1)
     }
+    /// How wide the board is on screen; None before it is first laid out.
+    pub(super) fn width(&self) -> Option<f32> {
+        let (_, _, w, _) = self.bounds.get();
+        (w > 0.).then_some(w)
+    }
     pub(super) fn zoom(&self) -> f32 {
         self.zoom
     }
@@ -318,6 +323,25 @@ impl RelaysPage {
     /// reading rows shaped for the room it has, each card keeping room
     /// under it for its comments.
     pub(super) fn shown_board(&self, relay: &Relay, running: bool, cx: &gpui::App) -> board::Board {
+        let drag = self.board_drag.state(cx);
+        // A card let go stays there while its place is still being saved.
+        let mut held: Vec<_> = self.places_unsaved().collect();
+        if let Some(Drag::Card { id, now, .. }) = &drag {
+            held.push((id, *now));
+        }
+        self.board_held(relay, running, &held)
+    }
+    /// The board as saved, without the places cards are only passing or
+    /// waiting to be saved in.
+    pub(super) fn still_board(&self, relay: &Relay) -> board::Board {
+        self.board_held(relay, false, &[])
+    }
+    fn board_held(
+        &self,
+        relay: &Relay,
+        running: bool,
+        held: &[(&str, (f32, f32))],
+    ) -> board::Board {
         let flow = flow::build(relay);
         // Places nobody chose by hand (Arrange's own, or none) give way to
         // the reading rows for this room.
@@ -346,10 +370,10 @@ impl RelaysPage {
                 .collect();
             layout.extend(shaped);
         }
-        if let Some(Drag::Card { id, now, .. }) = &self.board_drag.state(cx) {
+        for (id, now) in held {
             layout.retain(|p| p.id != *id);
             layout.push(LayoutCard {
-                id: id.clone(),
+                id: (*id).to_owned(),
                 x: now.0.round() as i64,
                 y: now.1.round() as i64,
             });
@@ -1203,10 +1227,11 @@ impl RelaysPage {
         from: String,
         lifted: Option<String>,
         to: Option<String>,
+        mode: WriteMode,
         cx: &mut Context<Self>,
     ) {
         if let Some(patch) = wire_patch(&from, lifted.as_deref(), to.as_deref()) {
-            self.write_board(patch, WriteMode::Edit, cx);
+            self.write_board(patch, mode, cx);
         }
     }
     /// The pointer let go at `at`, on the board or anywhere else: a moved
@@ -1232,6 +1257,7 @@ impl RelaysPage {
             } => {
                 if moved {
                     self.flow_focus = Some(id.clone());
+                    self.new_change();
                     self.canvas_move(&id, from, now, cx);
                 } else {
                     self.edit_step(&id, cx);
@@ -1240,7 +1266,7 @@ impl RelaysPage {
             Drag::Wire { from, lifted, .. } => {
                 let target =
                     board::drop_target(ports, &from, world).map(|port| port.endpoint.clone());
-                self.canvas_wire(from, lifted, target, cx);
+                self.canvas_wire(from, lifted, target, WriteMode::Edit, cx);
             }
             Drag::Pan(down, _) => {
                 let d = at - down;
@@ -1290,38 +1316,35 @@ impl RelaysPage {
     /// Deletes a card the user said yes to deleting: at once, or once the
     /// write under way is over.
     fn delete_confirmed(&mut self, kind: EditKind, id: &str, cx: &mut Context<Self>) {
-        if self.writing {
-            self.delete_waits = Some((kind, id.to_owned()));
-        } else if self.state.relay.is_some() {
+        if self.is_saving() || self.state.relay.is_some() {
             self.write_board(edits::delete_card_patch(kind, id), WriteMode::Edit, cx);
         } else {
             self.say_not_deleted(cx);
         }
     }
-    /// The delete that waited for the write now over, whichever way it went.
-    pub(super) fn delete_waiting(&mut self, cx: &mut Context<Self>) {
-        if self.writing {
-            return;
-        }
-        let Some((kind, id)) = self.delete_waits.take() else {
-            return;
-        };
-        if self.state.relay.is_none() || self.state.relay_etag.is_none() {
-            self.say_not_deleted(cx);
-        } else if self.on_board(&id) {
-            // What the last write could not do stays said.
-            self.write_board(edits::delete_card_patch(kind, &id), WriteMode::Queued, cx);
-        }
-    }
     fn say_not_deleted(&mut self, cx: &mut Context<Self>) {
         let lost = "The card was not deleted: the relay was not loaded. Delete it again.";
-        self.state.error = Some(match self.state.error.take() {
-            Some(error) => format!("{error} {lost}"),
-            None => lost.to_owned(),
-        });
+        self.say_refused(lost.into());
         cx.notify();
     }
+    /// A move that waited, from where the card stands now. One taken off
+    /// the board meanwhile has no place to keep.
+    pub(super) fn move_waited(&mut self, id: &str, to: (f32, f32), cx: &mut Context<Self>) {
+        let from = self.state.relay.as_ref().and_then(|relay| {
+            let board = self.still_board(relay);
+            let card = board.cards.iter().find(|c| c.id == id)?;
+            Some((card.x, card.y))
+        });
+        if let Some(from) = from {
+            self.canvas_move(id, from, to, cx);
+        }
+    }
     fn canvas_move(&mut self, id: &str, from: (f32, f32), to: (f32, f32), cx: &mut Context<Self>) {
+        if self.is_saving() {
+            let id = id.to_owned();
+            self.wait(waiting::Waiting::Move { id, to });
+            return;
+        }
         let before = LayoutCard {
             id: id.into(),
             x: from.0.round() as i64,
@@ -1339,7 +1362,7 @@ impl RelaysPage {
         let unsaved = |c: &board::Card| !saved.is_some_and(|n| n.iter().any(|p| p.id == c.id));
         let rest: Vec<LayoutCard> = match self.state.relay.as_ref() {
             Some(m) => {
-                let board = self.shown_board(m, false, cx);
+                let board = self.still_board(m);
                 if self.state.layout_arranged || board.cards.iter().any(unsaved) {
                     board
                         .cards
@@ -1367,20 +1390,27 @@ impl RelaysPage {
                 ..Default::default()
             },
             reverse,
+            self.move_words(id),
             false,
             cx,
         );
+        if self.writing {
+            let id = id.to_owned();
+            self.in_flight = Some(waiting::Waiting::Move { id, to });
+        }
     }
     /// Save a change to the board's places (`{"nodes":…}`, or
-    /// `{"arrange":true}` for Arrange's own), undone by `reverse`.
+    /// `{"arrange":true}` for Arrange's own), undone by `reverse`; `what` is
+    /// what to call it when it cannot be saved.
     pub(super) fn canvas_layout(
         &mut self,
         change: EditLayout,
         reverse: Vec<LayoutCard>,
+        what: String,
         reframe: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
+        if self.is_saving() {
             return;
         }
         let (Some((node, slug)), Some(etag), Some(relay)) = (
@@ -1411,6 +1441,7 @@ impl RelaysPage {
                     return;
                 }
                 p.writing = false;
+                p.in_flight = None;
                 match result {
                     Ok(v) => {
                         let etag = v.etag.clone();
@@ -1429,9 +1460,7 @@ impl RelaysPage {
                         });
                         p.history.record(entry);
                     }
-                    Err(error) => {
-                        p.state.error = Some(error.message);
-                    }
+                    Err(error) => p.say_not_saved(&what, &error.message),
                 }
                 // A staffing pick made while the places were writing goes
                 // on its seat now, whichever way the write went.
@@ -2647,6 +2676,20 @@ impl RelaysPage {
         if self.leaves_first(move |p, cx| p.place_card(kind, beside.as_deref(), cx)) {
             return;
         }
+        if self.is_saving() {
+            let after = after.map(str::to_owned);
+            self.wait(waiting::Waiting::Place { kind, after });
+            return;
+        }
+        self.place_now(kind, after, WriteMode::Edit, cx);
+    }
+    pub(super) fn place_now(
+        &mut self,
+        kind: board::Kind,
+        after: Option<&str>,
+        mode: WriteMode,
+        cx: &mut Context<Self>,
+    ) {
         let Some(relay) = self.state.relay.clone() else {
             return;
         };
@@ -2681,16 +2724,17 @@ impl RelaysPage {
         self.canvas.show((spot.0, spot.1, size.0, size.1));
         let (x, y) = (spot.0 as i64, spot.1 as i64);
         let patch = place_patch(kind, after, x, y);
-        if !self.writing
-            && matches!(
-                kind,
-                board::Kind::Step | board::Kind::End | board::Kind::Limit
-            )
-        {
+        if matches!(
+            kind,
+            board::Kind::Step | board::Kind::End | board::Kind::Limit
+        ) {
             self.new_step = Some((kind, beside.and_then(|c| leaving_port(&relay, &c.id))));
         }
-        self.write_board(patch, WriteMode::Edit, cx);
-        if !self.writing {
+        self.write_board(patch, mode, cx);
+        if self.writing {
+            let after = after.map(str::to_owned);
+            self.in_flight = Some(waiting::Waiting::Place { kind, after });
+        } else {
             self.new_step = None;
         }
     }
@@ -2710,7 +2754,9 @@ impl RelaysPage {
                     .map(|e| e.id.clone())
             });
             if let (Some(from), Some(end)) = (from, end) {
-                self.canvas_wire(from, None, Some(format!("{end}:in")), cx);
+                let to = Some(format!("{end}:in"));
+                // Part of adding it, not a change of its own.
+                self.canvas_wire(from, None, to, WriteMode::Queued, cx);
                 self.wires_new = self.writing;
             }
             return;
@@ -2746,7 +2792,7 @@ impl RelaysPage {
         }
         if let (Some(from), Some(port)) = (from, step.inputs.first()) {
             let to = format!("{}:{}", step.id, port.id);
-            self.canvas_wire(from, None, Some(to), cx);
+            self.canvas_wire(from, None, Some(to), WriteMode::Queued, cx);
             self.wires_new = self.writing;
         }
     }

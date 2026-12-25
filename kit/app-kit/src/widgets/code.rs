@@ -956,7 +956,11 @@ impl Code {
         if !self.editable {
             return;
         }
-        let r = self.marked.take().unwrap_or(self.selected.clone());
+        if let Some(r) = self.marked.take() {
+            // Composing noted the step when it began.
+            return self.replace(r, s, cx);
+        }
+        let r = self.selected.clone();
         self.snapshot(if s.chars().count() == 1 && s != "\n" {
             TextEdit::Type {
                 caret: r.start + s.len(),
@@ -1376,8 +1380,13 @@ impl EntityInputHandler for Code {
             return;
         }
         if let Some(r) = r {
-            self.marked = None;
-            self.selected = self.utf16_to(r.start)..self.utf16_to(r.end);
+            let r = self.utf16_to(r.start)..self.utf16_to(r.end);
+            // What is being composed ends as this text.
+            if self.marked.is_some() {
+                self.marked = Some(r);
+            } else {
+                self.selected = r;
+            }
         }
         let text = if text == "\r" { "\n" } else { text };
         self.insert(text, cx);
@@ -1392,6 +1401,10 @@ impl EntityInputHandler for Code {
     ) {
         if !self.editable {
             return;
+        }
+        // Composing starts a step: undo goes back to before it.
+        if self.marked.is_none() {
+            self.snapshot(TextEdit::Whole);
         }
         let r = r
             .map(|r| self.utf16_to(r.start)..self.utf16_to(r.end))
@@ -2256,6 +2269,32 @@ mod tests {
             *heard.borrow(),
             [CodeEvent::Changed, CodeEvent::Save, CodeEvent::Escape]
         );
+    }
+
+    /// Undo goes back to before composing began, never to the letters half
+    /// composed, whether or not the input method names the range (ahjo-txkp).
+    #[gpui::test]
+    fn a_composed_word_undoes_whole(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let (code, cx) = cx.add_window_view(|_, cx| Code::new(cx));
+        for named in [None, Some(3..5)] {
+            cx.update(|window, cx| {
+                code.update(cx, |c, cx| {
+                    c.set("sää tuuli", cx);
+                    c.edit(true, window, cx);
+                    // The space and the word after it are written over.
+                    c.selected = 5..c.text.len();
+                    c.replace_and_mark_text_in_range(None, "n", None, window, cx);
+                    c.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    c.replace_text_in_range(named, "日本", window, cx);
+                    assert_eq!((c.text.as_str(), c.marked.clone()), ("sää日本", None));
+                    c.restore(true, cx);
+                    assert_eq!((c.text.as_str(), c.selected.clone()), ("sää tuuli", 5..11));
+                    c.restore(false, cx);
+                    assert_eq!(c.text, "sää日本");
+                });
+            });
+        }
     }
 
     #[gpui::test]

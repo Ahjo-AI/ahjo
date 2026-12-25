@@ -2193,3 +2193,47 @@ async fn what_codex_writes_its_own_way_is_shown_and_kept() {
     }
     ended(node, &w).await;
 }
+
+/// With the home folder shown, the user's files are also where a project's
+/// would be: each is listed once, and what is in it counts once
+/// (ahjo-hjo3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_home_folder_lists_each_file_once() {
+    let w = world();
+    let config = format!("[harness]\nhome = {:?}\npath = []\n", w.home);
+    let node = Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
+        .await
+        .unwrap();
+    for harness in HARNESSES.iter().filter(|h| h.reads).map(|h| h.id) {
+        let shape = node
+            .call(
+                "harness_show_shape",
+                json!({"harness": harness, "dir": w.home}),
+            )
+            .await
+            .unwrap();
+        for (list, key) in [("files", "path"), ("instructions", "path")] {
+            let mut all: Vec<&str> = shape[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f[key].as_str().unwrap())
+                .collect();
+            all.sort_unstable();
+            let mut once = all.clone();
+            once.dedup();
+            assert_eq!(all, once, "{harness} {list}");
+        }
+        let hooks = shape["hooks"].as_array().unwrap().len();
+        match harness {
+            "claude" => {
+                assert_eq!(hooks, 1, "{shape}");
+                let settings = shape["settings"].as_array().unwrap();
+                let model = settings.iter().filter(|s| s["key"] == "model").count();
+                assert_eq!(model, 1, "{shape}");
+            }
+            "codex" => assert_eq!(hooks, 2, "{shape}"),
+            _ => {}
+        }
+    }
+}

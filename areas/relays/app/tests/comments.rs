@@ -431,3 +431,68 @@ fn open_comments_cover_the_dots_under_them(cx: &mut TestAppContext) {
     assert_eq!(doc["relay"]["wire"].as_array().unwrap().len(), 2);
     assert!(has(cx, "canvas-comment-field"));
 }
+
+/// Open comments are whole in the board's view, however near its edge their
+/// card stands, in a wide window and a narrow one (ahjo-91ng).
+#[gpui::test]
+fn open_comments_are_whole_in_view_on_any_card(cx: &mut TestAppContext) {
+    let running = start();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    let relay = format!("relay-{}-hello", running.id);
+    until(cx, "relay", |cx| has(cx, &relay));
+    click(cx, &relay);
+    let pin = "canvas-comment-pin-fmn_work";
+    until(cx, "the board", |cx| has(cx, pin));
+    // This node has not every area, which a notice says over the board.
+    until(cx, "the notice", |cx| has(cx, "status-close"));
+    click(cx, "status-close");
+    for (width, height) in [(1600., 1000.), (1100., 700.), (800., 500.)] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        cx.run_until_parked();
+        // The card's mark in the board's middle, and near each corner.
+        for (across, down) in [
+            (0.5, 0.5),
+            (0.05, 0.1),
+            (0.95, 0.1),
+            (0.05, 0.8),
+            (0.95, 0.8),
+        ] {
+            let board = cx.debug_bounds("relay-canvas").unwrap();
+            let to =
+                board.origin + gpui::point(board.size.width * across, board.size.height * down);
+            let by = to - cx.debug_bounds(pin).unwrap().center();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: board.origin + gpui::point(gpui::px(4.), gpui::px(4.)),
+                delta: gpui::ScrollDelta::Pixels(by),
+                modifiers: Default::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            click(cx, pin);
+            until(
+                cx,
+                &format!("the field at {across} {down} of {width}"),
+                |cx| has(cx, "canvas-comment-field"),
+            );
+            cx.run_until_parked();
+            for part in ["canvas-comment-fmn_work", "canvas-comment-save-fmn_work"] {
+                let part = cx.debug_bounds(part).expect("drawn");
+                assert!(
+                    part.left() >= board.left()
+                        && part.top() >= board.top()
+                        && part.right() <= board.right()
+                        && part.bottom() <= board.bottom(),
+                    "{across} {down} of {width}: {part:?} in {board:?}"
+                );
+            }
+            click(cx, "canvas-comment-close-fmn_work");
+            until(cx, "closed", |cx| !has(cx, "canvas-comment-field"));
+        }
+    }
+}

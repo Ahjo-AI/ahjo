@@ -417,7 +417,6 @@ impl RelaysPage {
                         let is_closing = !keep || page.leaving.is_some();
                         if unchanged && !keep {
                             page.editor = None;
-                            page.resolve_wanted(cx);
                         } else if let Some(editor) = &mut page.editor {
                             editor.busy = false;
                             if is_closing && held != draft {
@@ -427,6 +426,10 @@ impl RelaysPage {
                             editor.baseline = Some(held);
                         }
                         page.staff_picked_meanwhile(cx);
+                        // Opening another relay would drop what still waits.
+                        if page.editor.is_none() && !page.writing {
+                            page.resolve_wanted(cx);
+                        }
                         cx.notify();
                     }
                     Ok(steps) => page.write_editor_steps(node, slug, steps, held, cx),
