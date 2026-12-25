@@ -48,9 +48,11 @@ fn said(kind: TurnWaitKind) -> &'static str {
 pub(crate) fn waits(told: &SeatConversation, within: (u64, u64)) -> Vec<TurnWait> {
     let mut waits = Vec::new();
     for action in told.said.iter().flat_map(|said| &said.actions) {
-        // Heavy's line counts only for a command that runs heavy: one that
-        // prints an old log of it did not wait.
-        let ran_heavy = action.target.split_whitespace().any(|word| word == "heavy");
+        // The line that tells the wait counts only for a command that asks
+        // for room: one that prints an old log of it did not wait.
+        let ran_heavy = action.target.contains("ahjo host run")
+            || (action.target.split_whitespace())
+                .any(|word| word == "heavy" || word.ends_with("run_gpu_job.sh"));
         let (kind, ms) = if ran_heavy && action.queued_ms >= LONG_MS {
             (TurnWaitKind::Heavy, action.queued_ms)
         } else if action.took_ms >= LONG_MS
@@ -176,12 +178,26 @@ mod tests {
                     ),
                     action(1_700_000, "Bash", "sleep 10", 10_000, 0),
                     action(1_710_000, "Bash", "cat checks.log", 1_000, 69_000),
+                    action(
+                        1_800_000,
+                        "Bash",
+                        "ahjo host run --memory 4 -- make",
+                        90_000,
+                        80_000,
+                    ),
+                    action(
+                        1_900_000,
+                        "Bash",
+                        "/srv/gpu-lock/run_gpu_job.sh note train",
+                        90_000,
+                        70_000,
+                    ),
                 ],
                 ..Said::default()
             }],
             ..SeatConversation::default()
         };
-        let waits = waits(&told, (0, 1_650_000));
+        let waits = waits(&told, (0, 1_950_000));
         let got: Vec<_> = waits
             .iter()
             .map(|w| (w.kind, w.from_ms, w.until_ms, w.said.as_str()))
@@ -196,7 +212,19 @@ mod tests {
                     "Waited for a heavy slot"
                 ),
                 (TurnWaitKind::Ci, 900_000, 1_500_000, "Watched CI"),
-                (TurnWaitKind::Sleep, 1_600_000, 1_650_000, "Slept or polled"),
+                (TurnWaitKind::Sleep, 1_600_000, 1_690_000, "Slept or polled"),
+                (
+                    TurnWaitKind::Heavy,
+                    1_800_000,
+                    1_880_000,
+                    "Waited for a heavy slot"
+                ),
+                (
+                    TurnWaitKind::Heavy,
+                    1_900_000,
+                    1_950_000,
+                    "Waited for a heavy slot"
+                ),
             ]
         );
         assert_eq!(waits[1].card_id, "stp_land");

@@ -202,7 +202,7 @@ impl Story {
     fn finish(&mut self, i: usize, j: usize, took_ms: u64, failed: bool, output: &str) {
         if let Some(action) = self.said.get_mut(i).and_then(|s| s.actions.get_mut(j)) {
             action.took_ms += took_ms;
-            action.queued_ms += heavy_queue_ms(output);
+            action.queued_ms += queue_ms(output);
             action.failed |= failed;
         }
     }
@@ -254,21 +254,24 @@ impl Story {
     }
 }
 
-/// How long `heavy` held a command before admitting it, from the line it
-/// prints when it admits a job that waited (`[heavy] admitted after 240s:
-/// <note>`); 0 when there is none. Several (nested or repeated jobs) add up.
-fn heavy_queue_ms(output: &str) -> u64 {
-    output
-        .match_indices("[heavy] admitted after ")
-        .filter_map(|(at, marker)| {
-            let rest = &output[at + marker.len()..];
-            let digits = rest.find(|c: char| !c.is_ascii_digit())?;
-            (rest[digits..].starts_with('s'))
-                .then(|| rest[..digits].parse::<u64>().ok())
-                .flatten()
-        })
-        .sum::<u64>()
-        * 1000
+/// How long heavy or Ahjo Host held a command before it began, from the line
+/// each prints for a job that waited (`[heavy] admitted after 240s: <note>`,
+/// `ahjo host: it waited 240 s for room`); 0 when there is none. Several
+/// (nested or repeated jobs) add up.
+fn queue_ms(output: &str) -> u64 {
+    let told = |before: &str, after: &str| -> u64 {
+        output
+            .match_indices(before)
+            .filter_map(|(at, _)| {
+                let rest = &output[at + before.len()..];
+                let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+                (rest[digits..].starts_with(after))
+                    .then(|| rest[..digits].parse::<u64>().ok())
+                    .flatten()
+            })
+            .sum()
+    };
+    (told("[heavy] admitted after ", "s") + told("ahjo host: it waited ", " s for room")) * 1000
 }
 
 /// Cuts at a character boundary, marking the cut.
@@ -855,7 +858,7 @@ mod tests {
 
 #[cfg(test)]
 mod heavy_queue {
-    use super::heavy_queue_ms;
+    use super::queue_ms;
 
     /// Heavy's admission line says how long a command queued; several add up,
     /// and a job admitted at once says nothing.
@@ -863,8 +866,11 @@ mod heavy_queue {
     fn heavy_says_how_long_a_command_queued() {
         let output = "[heavy] waiting: slice full\n[heavy] admitted after 240s: cargo test\nok\n\
                       [heavy] admitted after 12s: nested";
-        assert_eq!(heavy_queue_ms(output), 252_000);
-        assert_eq!(heavy_queue_ms("[heavy] admitted after soon"), 0);
-        assert_eq!(heavy_queue_ms("test result: ok"), 0);
+        assert_eq!(queue_ms(output), 252_000);
+        assert_eq!(queue_ms("[heavy] admitted after soon"), 0);
+        assert_eq!(queue_ms("test result: ok"), 0);
+        let output = "ahjo host: cargo waits: other jobs have the memory\nahjo host: it waited 75 s \
+                      for room\nahjo host: cargo starts: 4 GiB of memory is reserved for it";
+        assert_eq!(queue_ms(output), 75_000);
     }
 }

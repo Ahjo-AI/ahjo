@@ -38,6 +38,8 @@ pub(super) const LEDGER_UNREADABLE: i32 = 69;
 
 /// Between looks for a group that is about to appear, or to end.
 const SOON: Duration = Duration::from_millis(5);
+/// A shorter wait for room is not worth a line at the start.
+const WAIT_TOLD_FROM: Duration = Duration::from_secs(10);
 /// How long sccache's server may take to start.
 const SCCACHE_WITHIN: Duration = Duration::from_secs(60);
 /// How long a job that left something running is waited for without a word.
@@ -169,8 +171,14 @@ impl<S: Scopes> Starter<S> {
         if needs.hold == self.admission.limits.pool {
             tell(words::takes_the_pool(&name, &from));
         }
+        let asked = Instant::now();
         match signals.stoppable(|| self.admission.wait(job.ask, read, stop)) {
-            Ok(Outcome::Granted) => {}
+            Ok(Outcome::Granted) => {
+                let waited = asked.elapsed();
+                if waited >= WAIT_TOLD_FROM {
+                    tell(words::waited(waited.as_secs()));
+                }
+            }
             Ok(Outcome::Refused(short, Refused::DoesNotFitAlone)) => {
                 let limits = &self.admission.limits;
                 let why = words::does_not_fit_alone(&name, &short, &needs, limits);

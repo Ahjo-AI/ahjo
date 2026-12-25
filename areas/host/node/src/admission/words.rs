@@ -214,6 +214,12 @@ pub(super) fn takes_the_pool(program: &str, from: &FigureFrom) -> String {
     )
 }
 
+/// Relays read it from a command's output, for how much of its time was
+/// waiting (`queue_ms` in `engine/relays`).
+pub(super) fn waited(seconds: u64) -> String {
+    format!("it waited {seconds} s for room")
+}
+
 pub(super) fn starts(program: &str, needs: &Needs, from: &FigureFrom) -> String {
     let from = match from {
         FigureFrom::Declared => "as asked for",
