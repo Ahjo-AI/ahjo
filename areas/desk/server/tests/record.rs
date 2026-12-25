@@ -99,7 +99,7 @@ fn an_agents_copy_of_an_answer_is_the_agents_and_the_users_stays_the_users() {
         grill(&copied),
         grill(&next),
     ] {
-        let agents = (Whose::Agent, Some("pine".to_owned()));
+        let agents = (Whose::Agent, None);
         assert_eq!(whose(&more, FORGED), agents, "{more}");
         assert_eq!(whose(&more, REAL), (Whose::User, None), "{more}");
     }

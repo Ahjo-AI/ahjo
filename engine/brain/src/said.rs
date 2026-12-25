@@ -225,7 +225,6 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
     let head = ASKED.captures(asked)?;
     let day = |at: usize| Some(head[at].to_owned()).filter(|day| expiry::is_date(day));
     let (asked, answered) = (day(1)?, day(3)?);
-    let asker = Some(head[2].to_owned()).filter(|name| name != "an agent");
 
     let questions: Vec<usize> = (lines.iter().enumerate())
         .filter(|(_, line)| QUESTION.is_match(line))
@@ -264,13 +263,15 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
         line.starts_with("Follows round ") || line.starts_with("**Document to mark:**")
     };
     // Whoever asks says who that is, so the user's name there proves nothing.
-    let is_agents = asker.as_deref() != Some(user);
+    let is_agents = &head[2] != user;
     let mut asks = |lines: &[&str]| {
         let own = lines.split(|line| is_desks(line)).filter(|_| is_agents);
         parts.extend(own.map(|lines| Part {
             text: lines.join("\n"),
             whose: Whose::Agent,
-            name: asker.clone(),
+            // The desk puts the computer's account there when an agent gives
+            // no name, which would read as the user's.
+            name: None,
             day: Some(asked.clone()),
         }));
     };
