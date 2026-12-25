@@ -1686,3 +1686,59 @@ async fn an_edited_file_stays_as_private_as_it_was() {
     assert!(codex.symlink_metadata().unwrap().is_symlink());
     ended(node, &w).await;
 }
+
+/// Entries that stay in a JSON file stay in their order.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_out_leaves_the_order_of_the_rest() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap() + "\n";
+    let hook = |run: &str| json!([{"hooks": [{"type": "command", "command": run}]}]);
+    let all = json!({
+        "model": "x", "env": {"A": "1", "B": "2", "C": "3"}, "one": {"two": 2},
+        "hooks": {"Stop": hook("stop"), "PreToolUse": hook("pre"), "SessionEnd": hook("end")},
+        "theme": "dark", "verbose": true,
+    });
+    let without = |way: &[&str]| {
+        let mut v = all.clone();
+        let (last, above) = way.split_last().unwrap();
+        let map = above.iter().fold(&mut v, |v, name| &mut v[*name]);
+        map.as_object_mut().unwrap().shift_remove(*last).unwrap();
+        pretty(&v)
+    };
+    for (key, way) in [
+        ("model", vec!["model"]),
+        ("env.A", vec!["env", "A"]),
+        // What it was in is empty, and goes too.
+        ("one.two", vec!["one"]),
+    ] {
+        put(&claude, &pretty(&all));
+        let unset = json!({"harness": "claude", "file": claude, "key": key, "unset": true});
+        node.call("harness_edit_setting", unset).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&claude).unwrap(), without(&way));
+    }
+    for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+        put(file, &pretty(&all));
+        let gone = json!({"harness": harness, "file": file, "event": "Stop", "group": 0,
+                          "index": 0, "was": "stop"});
+        node.call("harness_delete_hook", gone).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            without(&["hooks", "Stop"]),
+            "{harness}"
+        );
+    }
+    // The last hook takes `hooks` with it.
+    let few = json!({"model": "x", "hooks": {"Stop": hook("stop")}, "a": 1, "b": 2});
+    put(&claude, &pretty(&few));
+    let gone = json!({"harness": "claude", "file": claude, "event": "Stop", "group": 0,
+                      "index": 0, "was": "stop"});
+    node.call("harness_delete_hook", gone).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&claude).unwrap(),
+        pretty(&json!({"model": "x", "a": 1, "b": 2}))
+    );
+    ended(node, &w).await;
+}

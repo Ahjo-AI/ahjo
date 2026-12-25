@@ -781,7 +781,7 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
                     }
                 }
                 if let Some(o) = v["hooks"][event][g]["hooks"][i].as_object_mut() {
-                    o.remove("__ahjo");
+                    o.shift_remove("__ahjo");
                 }
             }
         }

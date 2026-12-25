@@ -418,12 +418,12 @@ pub fn take(
     if groups.is_empty()
         && let Some(o) = v["hooks"].as_object_mut()
     {
-        o.remove(&at.event);
+        o.shift_remove(&at.event);
     }
     if v["hooks"].as_object().is_some_and(|o| o.is_empty())
         && let Some(o) = v.as_object_mut()
     {
-        o.remove("hooks");
+        o.shift_remove("hooks");
     }
     Ok((matcher, h))
 }
@@ -704,7 +704,7 @@ pub fn set_json(v: &mut Value, keys: &[&str], value: &Value) {
             match path.split_first() {
                 None => {
                     if let Some(o) = v.as_object_mut() {
-                        o.remove(last);
+                        o.shift_remove(last);
                     }
                 }
                 Some((first, rest)) => {
@@ -713,7 +713,7 @@ pub fn set_json(v: &mut Value, keys: &[&str], value: &Value) {
                         if inner.as_object().is_some_and(|o| o.is_empty())
                             && let Some(o) = v.as_object_mut()
                         {
-                            o.remove(*first);
+                            o.shift_remove(*first);
                         }
                     }
                 }
