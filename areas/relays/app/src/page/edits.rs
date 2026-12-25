@@ -35,7 +35,12 @@ struct Pending {
 
 impl RelaysPage {
     pub(super) fn step_history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if self.writing || self.editor.as_ref().is_some_and(|editor| editor.busy) {
+        if self.is_saving() {
+            // It cannot wait as other changes do: were the save refused, it
+            // would take back an older step than the one meant.
+            let what = if redo { "redo" } else { "undo" };
+            let text = format!("Still saving; {what} again once it is saved");
+            self.host.toast(&text, cx);
             return;
         }
         if self.unsaved(cx).is_some() {
@@ -324,10 +329,11 @@ impl RelaysPage {
             self.history_refresh(pending.node, pending.slug, pending.generation, cx);
         } else {
             self.writing = false;
-            if mode == Mode::Edit && self.editor.is_none() {
+            self.staff_picked_meanwhile(cx);
+            // Opening another relay would drop what still waits to be saved.
+            if mode == Mode::Edit && self.editor.is_none() && !self.writing {
                 self.resolve_wanted(cx);
             }
-            self.staff_picked_meanwhile(cx);
             cx.notify();
         }
     }

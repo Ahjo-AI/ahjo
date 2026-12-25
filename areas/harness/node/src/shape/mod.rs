@@ -39,7 +39,7 @@ use ahjo_harness_contract::shape::{
     Basis, HARNESSES, Harness, INVALID, Instruction, Load, Origin, SeenSkill, Shape, Source,
     harness,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use super::Home;
@@ -287,6 +287,16 @@ pub fn source(path: &Path, origin: Origin, hooks: bool) -> Source {
         present: path.is_file(),
         hooks,
     }
+}
+
+/// Each file once, under the first name it has: with the home folder shown,
+/// the user's settings are also where a project's would be.
+pub fn once(files: Vec<Source>) -> Vec<Source> {
+    let mut seen = BTreeSet::new();
+    let new = |f: &Source| seen.insert(canonical(Path::new(&f.path)));
+    let mut files = files;
+    files.retain(new);
+    files
 }
 
 /// The front matter of a `SKILL.md`: its `key: value` lines, a folded or

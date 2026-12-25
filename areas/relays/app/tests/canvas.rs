@@ -498,11 +498,15 @@ fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
     });
 }
 
-/// Writes to a relay wait while `is_held`, as on a slow node.
+/// Writes to a relay wait while `is_held`, as on a slow node, and those of
+/// its cards' places are then refused if `refuses_places`.
 #[derive(Default)]
 struct Slow {
     is_held: AtomicBool,
+    refuses_places: AtomicBool,
     waiting: AtomicUsize,
+    /// The relay's own file, once the node has it.
+    file: std::sync::OnceLock<std::path::PathBuf>,
 }
 struct SlowArea(Arc<dyn Area>, Arc<Slow>);
 impl Area for SlowArea {
@@ -514,12 +518,16 @@ impl Area for SlowArea {
         for command in &mut commands {
             if command.name == "relay_edit" || command.name == "layout_edit" {
                 let (original, slow) = (command.call.clone(), self.1.clone());
+                let is_places = command.name == "layout_edit";
                 command.call = Arc::new(move |args| {
                     let (original, slow) = (original.clone(), slow.clone());
                     Box::pin(async move {
                         slow.waiting.fetch_add(1, Ordering::SeqCst);
                         while slow.is_held.load(Ordering::SeqCst) {
                             tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        if is_places && slow.refuses_places.load(Ordering::SeqCst) {
+                            return Err(ahjo_core::Error::new("io", "The disk is full."));
                         }
                         original(args).await
                     })
@@ -538,6 +546,7 @@ impl Area for SlowArea {
 fn start_slow(slow: &Arc<Slow>) -> Served<()> {
     let slow = slow.clone();
     serve(move || async move {
+        let told = slow.clone();
         let build = move |setup: &Setup| {
             let slow = slow.clone();
             Ok(match (ahjo_relays::LISTING.build)(setup)? {
@@ -557,6 +566,7 @@ fn start_slow(slow: &Arc<Slow>) -> Served<()> {
         std::fs::create_dir_all(&folder).unwrap();
         let relay = include_str!("fixtures/solo-lab.relay.toml");
         std::fs::write(folder.join("hello.relay.toml"), relay).unwrap();
+        told.file.set(folder.join("hello.relay.toml")).unwrap();
         Started::new(node, ())
     })
 }
@@ -638,4 +648,219 @@ fn a_step_added_late_takes_no_keys_meant_for_another_field(cx: &mut TestAppConte
     cx.simulate_keystrokes("ctrl-a ctrl-c");
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("hello"), "typed into the filter");
+}
+
+fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, by: (f32, f32)) {
+    let to = point(from.x + px(by.0), from.y + px(by.1));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+}
+fn middle(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point<gpui::Pixels> {
+    cx.debug_bounds(selector).expect(selector).center()
+}
+/// The relay's board, its writes held from here on.
+fn open_held<'a>(
+    slow: &Arc<Slow>,
+    running: &Served<()>,
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    let relay: &'static str = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
+    until(cx, "relay", |cx| cx.debug_bounds(relay).is_some());
+    ahjo_testkit::app::click(cx, relay);
+    until(cx, "canvas", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
+    ahjo_testkit::app::click(cx, "canvas-fit");
+    slow.is_held.store(true, Ordering::SeqCst);
+    cx
+}
+
+/// A move and a wire taken off while an earlier move is still being saved
+/// are written after it, and the cards stay where they were let go meanwhile
+/// (ahjo-ekm4).
+#[gpui::test]
+fn what_is_done_to_the_board_during_a_save_is_written_after_it(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    let end = middle(cx, "relay-card-end_done");
+    let apart = move |cx: &mut VisualTestContext| {
+        let now = middle(cx, "relay-card-end_done").y - middle(cx, "relay-card-fmn_work").y;
+        f32::from(now) - f32::from(end.y - work.y)
+    };
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    drag(cx, end, (0., 90.));
+    cx.run_until_parked();
+    assert!((apart(cx) - 30.).abs() < 3., "both shown: {}", apart(cx));
+    let port = middle(cx, "relay-port-end_done:in");
+    drag(cx, port, (0., -200.));
+    slow.is_held.store(false, Ordering::SeqCst);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    let read = |name: &str, full: bool| {
+        let mut args = serde_json::json!({"relay":"hello"});
+        if full {
+            args["full"] = true.into();
+        }
+        (runtime.block_on(common::call(&client, name, args))).unwrap()
+    };
+    until(cx, "the wire is off", |_| {
+        let relay = read("relay_show", true)["relay"].clone();
+        relay["wire"]
+            .as_array()
+            .is_some_and(|wires| wires.len() == 1)
+    });
+    let places = read("layout_show", false)["layout"]["card"].clone();
+    let y = |id: &str| {
+        let card = (places.as_array().unwrap().iter()).find(|card| card["id"] == id);
+        card.unwrap()["y"].as_i64().unwrap()
+    };
+    assert!(y("end_done") > y("fmn_work"), "both moves saved: {places}");
+    cx.run_until_parked();
+    assert!((apart(cx) - 30.).abs() < 3., "both kept: {}", apart(cx));
+    assert!(cx.debug_bounds("relays-error").is_none());
+}
+
+/// What could not be saved is said by name, each of them, and what could be
+/// is saved all the same (ahjo-ekm4).
+#[gpui::test]
+fn what_waited_for_a_save_and_was_refused_is_named(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    slow.refuses_places.store(true, Ordering::SeqCst);
+    let cx = open_held(&slow, &running, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    let end = middle(cx, "relay-card-end_done");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    drag(cx, end, (0., 60.));
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked about the end", |cx| {
+        cx.debug_bounds("menu-label-Delete end").is_some()
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, "answered", |cx| cx.debug_bounds("popup").is_none());
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the end is gone, the moves said", |cx| {
+        cx.debug_bounds("relay-card-end_done").is_none()
+            && cx.debug_bounds("relays-error").is_some()
+    });
+    let words = cx.debug_bounds("relays-error").unwrap();
+    let at = point(words.origin.x + px(20.), words.origin.y + px(8.));
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-c");
+    let said = (cx.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
+    assert!(said.contains("The move of “Work” was not saved"), "{said}");
+    assert!(said.contains("The move of “Done” was not saved"), "{said}");
+}
+
+/// Starts a move whose save is held, and takes the wire to the end off
+/// while it is.
+fn move_then_take_wire_off(slow: &Arc<Slow>, cx: &mut VisualTestContext) {
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    let port = middle(cx, "relay-port-end_done:in");
+    drag(cx, port, (0., -200.));
+    cx.run_until_parked();
+}
+
+/// What was refused because the relay's file was edited meanwhile stays said
+/// when the relay is read again for that edit (ahjo-ekm4, from its review).
+#[gpui::test]
+fn a_refusal_stays_said_when_the_edited_file_is_read_again(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    move_then_take_wire_off(&slow, cx);
+    // Its version stays as it was.
+    let file = slow.file.get().unwrap();
+    let mut text = std::fs::read_to_string(file).unwrap();
+    text.push_str("\n[[end]]\nid = \"end_more\"\ntitle = \"More\"\noutcome = \"done\"\n");
+    std::fs::write(file, text).unwrap();
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the file's new end", |cx| {
+        cx.debug_bounds("relay-card-end_more").is_some()
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("relays-error").is_some(),
+        "the refusal is said"
+    );
+}
+
+/// Closing the window asks first while a change waits for a save
+/// (ahjo-ekm4, from its review).
+#[gpui::test]
+fn closing_asks_while_a_change_waits_for_a_save(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    move_then_take_wire_off(&slow, cx);
+    assert!(!cx.simulate_close());
+    until(cx, "asked", |cx| cx.debug_bounds("close-guard").is_some());
+    ahjo_testkit::app::click(cx, "close-stay");
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "all is saved", |cx| cx.simulate_close());
+}
+
+/// Two presses of Add step during a save add two steps (ahjo-ekm4, from its
+/// review).
+#[gpui::test]
+fn two_steps_added_during_a_save_are_two(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    ahjo_testkit::app::click(cx, "new-step");
+    ahjo_testkit::app::click(cx, "new-step");
+    slow.is_held.store(false, Ordering::SeqCst);
+    let file = slow.file.get().unwrap();
+    until(cx, "both steps", |_| {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.matches("[[step]]").count() == 3
+    });
+}
+
+/// Undo pressed during a save says why nothing is undone (ahjo-9i72).
+#[gpui::test]
+fn undo_during_a_save_says_it_is_still_saving(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    assert!(cx.debug_bounds("toast").is_none());
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(cx.debug_bounds("toast").is_some(), "it says why");
+    slow.is_held.store(false, Ordering::SeqCst);
 }
