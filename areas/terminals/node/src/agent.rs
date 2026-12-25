@@ -24,6 +24,7 @@ use ahjo_terminals_contract::{
     commands::{AgentState as State, *},
 };
 use anyhow::{Context, Result, bail};
+use serde_json::json;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::agent_events::{Event, Kind};
@@ -268,6 +269,31 @@ pub(crate) fn report_summary(event: &Event) -> AgentReport {
     }
 }
 
+/// What a waiting agent asks, its options, and the call that answers it, as
+/// an answer says them after a sentence of its own; `None` when it asks
+/// nothing. Which option is the user's to choose: nothing here chooses.
+fn asks(look: &Look, session: &str) -> Option<String> {
+    let question = look.question.as_ref()?;
+    let screen = look.screen.as_deref().unwrap_or_default();
+    let options = ahjo_term::waiting::options(screen.lines());
+    let options: Vec<String> = (options.iter())
+        .map(|(n, option)| format!("{n} {option}"))
+        .collect();
+    let options = match options.is_empty() {
+        true => String::new(),
+        false => format!(" Options: {}.", options.join("; ")),
+    };
+    // A narrow screen cuts the question off.
+    let question = match question.is_empty() {
+        true => "It asks something; its screen shows what.".to_owned(),
+        false => format!("It asks: {question:?}."),
+    };
+    Some(format!(
+        "{question}{options} Answer it with session_reply {}.",
+        json!({ "session": session, "text": "<the option's number>" })
+    ))
+}
+
 /// The details shared by each answer about a session's agent.
 fn detail(look: &Look, lines: usize) -> AgentDetail {
     AgentDetail {
@@ -449,6 +475,11 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         None => None,
     };
     let short = issue.as_ref().map(|issue| short(&issue.reference));
+    // The words of a brief the caller gave none of, for it to send if this
+    // launch cannot.
+    let lead_brief = (args.brief.is_none())
+        .then(|| short.as_deref().map(lead))
+        .flatten();
     let brief = match (args.brief.as_deref().map(str::trim), &short) {
         (Some(""), _) => bail!("brief is empty: say what the agent is to do"),
         (Some(brief), None) => Some(brief.to_owned()),
@@ -602,13 +633,19 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
          and answer it with session_reply; from a shell, ahjo session show {} --wait 60.",
         info.name, info.name
     );
+    let text = lead_brief.as_deref().unwrap_or("<the brief>");
+    let mut again = json!({ "session": info.name, "text": text });
+    if let Some(issue) = &short {
+        again["issue"] = json!(issue);
+    }
+    let asks = asks(&now, &info.name).map_or_else(String::new, |asks| format!(" {asks}"));
     let said = match (&sent, &now.state) {
         (Err(_), _) if quit => format!(
             "Opened {} in Swarm, but {} quit before it took the brief, which was not sent. Its \
              screen says why; launch again once that is put right.",
             info.name, harness.id
         ),
-        (Err(why), _) if pasted => format!("Opened {} in Swarm, but {why}.", info.name),
+        (Err(why), _) if pasted => format!("Opened {} in Swarm, but {why}.{asks}", info.name),
         (Ok(()), _) if quit => format!(
             "Opened {} in Swarm, but {} quit as the brief went in and did not take it: its \
              shell runs nothing again. Its screen says why; launch again once that is put right.",
@@ -621,22 +658,21 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
             now.state.word()
         ),
         (Ok(()), _) => format!(
-            "Opened {} in Swarm and sent {} the brief; it is {} after {} s.",
+            "Opened {} in Swarm and sent {} the brief; it is {} after {} s.{asks}",
             info.name,
             harness.id,
             now.state.word(),
             begun.elapsed().as_secs()
         ),
+        (Err(_), _) if now.question.is_some() => format!(
+            "Opened {} in Swarm, but the brief was not sent: the agent asks something \
+             first.{asks} Once it asks nothing more, send the brief with session_reply {again}.",
+            info.name
+        ),
         (Err(why), _) => format!(
-            "Opened {} in Swarm, but the brief was not sent: {why}.{} Send the brief with \
-             session_reply once it is answered.",
-            info.name,
-            match &now.question {
-                Some(question) => format!(
-                    " It asks: {question:?}; answer with session_reply and the option's number."
-                ),
-                None => String::new(),
-            }
+            "Opened {} in Swarm, but the brief was not sent: {why}. Once session_show shows it \
+             ready, send the brief with session_reply {again}.",
+            info.name
         ),
     };
     Ok(SessionLaunched {
@@ -719,10 +755,10 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     Ok(SessionShown {
         node: ctx.node.clone(),
         detail: Some(detail(&now, lines)),
+        say: asks(&now, &info.name),
         name: Some(info.name.clone()),
         session: info.id,
         state: now.state,
-        say: None,
         waited_seconds: (wait > 0).then(|| begun.elapsed().as_secs()),
     })
 }

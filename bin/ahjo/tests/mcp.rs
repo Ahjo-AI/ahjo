@@ -28,14 +28,15 @@ fn fresh_node_with(label: &str, more: &str) -> Option<(Server, Node)> {
     Some(node_on(Server::start_in(label)?, more))
 }
 
-/// A node on `tmux`, its scratch folder the one files root, with `more`
-/// config after its own.
+/// A node on `tmux`, its scratch folder the one files root and the place of
+/// `launch.conf`, if the test writes one, with `more` config after its own.
 fn node_on(tmux: Server, more: &str) -> (Server, Node) {
     let config = tmux.dir().join("config.toml");
     std::fs::write(
         &config,
         format!(
-            "[terminals]\nsocket = {:?}\n[files]\nroots = [{:?}]\n{more}",
+            "[terminals]\nsocket = {:?}\nlaunch = \"launch.conf\"\n\
+             [files]\nroots = [{:?}]\n{more}",
             tmux.socket_path(),
             tmux.dir()
         ),
@@ -2363,8 +2364,7 @@ async fn a_bead_a_chat_changes_names_the_chat() {
 /// them all, as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_gets_the_session_list_in_pages() {
-    let more = "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n";
-    let Some((tmux, node)) = fresh_node_with("ahjo-pages", more) else {
+    let Some((tmux, node)) = fresh_node_with("ahjo-pages", DOOR) else {
         return;
     };
     for n in 0..23 {
@@ -2511,4 +2511,114 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     assert!(refused.contains("issue_search finds"), "{refused}");
     let found = read("issue_search", json!({ "query": "nowhere" })).await;
     assert_eq!(found["isError"], false, "{found}");
+}
+
+/// The connectors' door, on a port of its own.
+const DOOR: &str = "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n";
+
+/// A stand-in harness: `trust` asks as Claude Code asks to trust a folder,
+/// with options that carry no numbers and `No, exit` marked; `update` offers
+/// an update as Codex does. Then it echoes what it is sent.
+const ASKS_FIRST: &str = r#"#!/bin/bash
+stty -echo
+printf '\033[?2004h\033[2J\033[H'
+if [ "$1" = trust ]; then
+  printf ' Accessing workspace:\n\n Is this a project you created or one you trust?\n\n'
+  printf ' \xe2\x9d\xaf No, exit\n   Yes, I trust this folder\n\n Enter to confirm \xc2\xb7 Esc to cancel'
+  IFS= read -r keys
+  [[ $keys == *$'\e[B'* ]] || exit 1
+  picked=2
+else
+  printf '\n  Update available \xc2\xb7 1.0 \xe2\x86\x92 1.1\n\n\xe2\x80\xba 1. Update now (runs `x`)\n  2. Skip\n\n'
+  printf '  enter continue \xc2\xb7 esc skip\n'
+  read -rsn1 picked
+fi
+printf '\033[2J\033[H'
+echo "picked $picked"
+while printf '> \033[?2004h'; IFS= read -r line; do printf '\033[?2004l'; echo "got: $line"; done
+"#;
+
+/// The arguments that `say` gives for its `n`th call of `session_reply`.
+fn said_call(say: &str, n: usize) -> Value {
+    let from = say.split("session_reply ").nth(n + 1).expect(say);
+    let mut calls = serde_json::Deserializer::from_str(from).into_iter::<Value>();
+    calls.next().unwrap().expect(say)
+}
+
+/// A chat's launch that stops at a question before the brief says so, with
+/// the calls that answer it and then send the brief, answers nothing itself,
+/// and stays in what needs attention until it is answered (ahjo-8zt8.11).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chats_launch_at_a_start_up_question_says_how_to_go_on() {
+    let Some(tmux) = Server::start_in("ahjo-asks-first") else {
+        return;
+    };
+    let dir = tmux.dir().to_owned();
+    let harness = dir.join("asks-first");
+    ahjo_testkit::tmux::write_script(&harness, ASKS_FIRST);
+    let harness = harness.display();
+    let harnesses =
+        format!("harness truster {harness} trust\nharness updater {harness} update\nsize 100x30\n");
+    std::fs::write(dir.join("launch.conf"), harnesses).unwrap();
+    let folder = dir.join("work");
+    std::fs::create_dir(&folder).unwrap();
+    let (tmux, node) = node_on(tmux, DOOR);
+    let door = node.door();
+    let chat = async |tool: &str, arguments: Value| {
+        let answer = call(door, "/mcp/assistant", tool, arguments).await;
+        assert_eq!(answer["isError"], false, "{tool}: {answer}");
+        answer["structuredContent"].clone()
+    };
+    let waiting = async || -> Vec<String> {
+        let shown = chat("attention_show", json!({})).await;
+        let lines = shown["attention"]["lines"].as_array().unwrap().iter();
+        lines
+            .map(|line| line["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let trust = "Is this a project you created or one you trust?";
+    for (harness, question, options) in [
+        (
+            "truster",
+            trust,
+            "Options: 1 No, exit; 2 Yes, I trust this folder.",
+        ),
+        (
+            "updater",
+            "Update available · 1.0 → 1.1",
+            "Options: 1 Update now (runs `x`); 2 Skip.",
+        ),
+    ] {
+        let brief = "Tidy the island.";
+        let launched = json!({
+            "folder": folder, "brief": brief, "harness": harness, "name": harness,
+        });
+        let launched = chat("session_launch", launched).await;
+        assert_eq!(launched["brief_sent"], false, "{launched}");
+        assert_eq!(launched["question"], question, "{launched}");
+        let say = launched["say"].as_str().unwrap();
+        assert!(say.contains("asks something first"), "{say}");
+        assert!(say.contains(question) && say.contains(options), "{say}");
+        // Nothing answered it, and whoever looks later is told as much.
+        let screen = tmux.run(&["capture-pane", "-p", "-t", harness]);
+        assert!(!screen.contains("picked"), "{screen}");
+        let shown = chat("session_show", json!({ "session": harness })).await;
+        assert!(shown["say"].as_str().unwrap().contains(options), "{shown}");
+        assert_eq!(waiting().await, [harness]);
+
+        let mut answer = said_call(say, 0);
+        answer["text"] = json!("2");
+        let answered = chat("session_reply", answer).await;
+        assert_ne!(answered["state"], "needs-input", "{answered}");
+        assert!(waiting().await.is_empty());
+        let mut send = said_call(say, 1);
+        assert_eq!(send["text"], "<the brief>");
+        send["text"] = json!(brief);
+        chat("session_reply", send).await;
+        ahjo_testkit::tmux::eventually("the brief is taken after the answer", || {
+            let screen = tmux.run(&["capture-pane", "-p", "-t", harness]);
+            (screen.contains("picked 2") && screen.contains(brief)).then_some(())
+        })
+        .await;
+    }
 }
