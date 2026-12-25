@@ -129,6 +129,7 @@ version = "0.1.0"
 dependencies = [
  "ahjo-attention",
  "ahjo-brain",
+ "ahjo-brain-server",
  "ahjo-core",
  "ahjo-files",
  "ahjo-harness",

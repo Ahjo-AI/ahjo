@@ -5,9 +5,8 @@
 //!   instructions, and a token estimate, with the brain's tools that the set
 //!   forwards, as a client loads them all. Growth past the baseline's slack
 //!   fails until the baseline is rewritten on purpose, and so does a set over
-//!   `MOST_TOKENS`. A brain of the test's own lists `brain_tools.json`, a copy
-//!   of what the live one listed on 2026-12-23, with the user's name taken
-//!   out: copy it again when the brain's tools change.
+//!   `MOST_TOKENS`. The brain is Ahjo Brain's own server over a made-up
+//!   brain, so a listed tool that grows there fails here.
 //! - Each listed tool of Ahjo's own: a description of at most `LONG`
 //!   characters, a schema without nulls and defaults that say nothing, and an
 //!   idempotency key on a change. The brain's descriptions are its own;
@@ -28,6 +27,7 @@
 use std::net::SocketAddr;
 use std::process::Command;
 
+use ahjo_node_kit::product::{self, Instance};
 use ahjo_testkit::{process::Node, tmux::Server};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -103,10 +103,10 @@ const TUNED: &[Query] = &[
     ("what needs my attention", &["attention_show"]),
     ("what changed since I last looked", &["attention_show"]),
     ("show the overview", &["attention_show"]),
-    ("search the brain", &["search"]),
-    ("ask the company brain a question", &["ask_context"]),
-    ("list the topics in the brain", &["map"]),
-    ("fix a wrong fact on a brain page", &["edit_page"]),
+    ("search the brain", &["brain_search"]),
+    ("ask the company brain a question", &["brain_ask"]),
+    ("list the topics in the brain", &["brain_map"]),
+    ("fix a wrong fact on a brain page", &["brain_edit_page"]),
 ];
 
 /// Intents written after the vocabulary was, to see that it generalises;
@@ -151,16 +151,28 @@ const HELD_OUT: &[Query] = &[
     ("turn mouse mode on", &["session_edit_mouse"]),
     ("host facts", &["host_show"]),
     ("mark the report seen", &["session_mark_seen"]),
-    ("create a brain page", &["write_page"]),
-    ("history of a brain page", &["page_history"]),
-    ("read a brain source", &["read_source"]),
-    ("what does the brain know about a person", &["entity"]),
+    ("create a brain page", &["brain_write_page"]),
+    ("history of a brain page", &["brain_page_history"]),
+    ("read a brain source", &["brain_read_source"]),
+    ("what does the brain know about a person", &["brain_entity"]),
 ];
 
 const BASELINE: &str = include_str!("mcp_quality.json");
 
-/// The brain's tools, as its server lists them.
-const BRAIN_TOOLS: &str = include_str!("brain_tools.json");
+/// What the made-up brain sorts its pages by, as many names as the user's
+/// has: a tool's schema lists them.
+const BRAIN_SORTS: &str = r#"
+entities = ["person", "organization", "project", "product", "system", "place", "concept"]
+[kinds.topic]
+[kinds.research]
+[kinds.note]
+[kinds.user-note]
+[kinds.source]
+[collections.knowledge]
+[collections.evidence]
+[collections.projects]
+[collections.self]
+"#;
 
 /// The most a client may have to load, in estimated tokens. The aim is 4,000
 /// (ahjo-k1dq.6).
@@ -171,12 +183,18 @@ const LONG: usize = 240;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
-    let brain = brain_listing_its_tools().await;
-    let config = format!("[brain]\nbridge = \"http://{brain}/mcp\"\n");
-    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &config) else {
+    let brain = Brain::start().await;
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &brain.bridge()) else {
         return;
     };
     let address = node.address;
+    let (_, brains) = post(
+        brain.server.address,
+        "/mcp/agent",
+        request("tools/list", json!({})),
+    )
+    .await;
+    let brains = names(&brains);
     let mut measured = json!({ "sets": {}, "discovery": {} });
 
     // A description an agent reads is whole sentences, however its doc
@@ -218,8 +236,10 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             tool["annotations"]["readOnlyHint"] != true
                 && tool["inputSchema"]["properties"]["idempotency_key"].is_null()
         });
-        let theirs = set.forwarded.unwrap_or_default();
-        let own = |name: &&Value| !theirs.iter().any(|&t| **name == t);
+        // The set gives them by names they had before, or have now.
+        let theirs = names_of(&|tool| brains.contains(&tool["name"]));
+        assert_eq!(Some(theirs.len()), set.forwarded.map(<[_]>::len));
+        let own = |name: &&Value| !theirs.contains(name);
         let long_own: Vec<_> = long.iter().filter(own).collect();
         assert!(long_own.is_empty(), "over {LONG} characters: {long_own:?}");
         assert!(unkeyed.is_empty(), "changes without a key: {unkeyed:?}");
@@ -280,8 +300,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
 
     // What a chat is not shown it finds by name: every tool that was listed
     // before the list was cut, and every one of the brain's.
-    let brains: Value = serde_json::from_str(BRAIN_TOOLS).unwrap();
-    let brains = (brains.as_array().unwrap().iter()).map(|t| t["name"].as_str().unwrap());
+    let brains = brains.iter().map(|name| name.as_str().unwrap());
     for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(brains) {
         let (found, _) = search(address, name).await;
         assert_eq!(found, [name]);
@@ -585,21 +604,38 @@ fn fresh_node(label: &str) -> Option<(Server, Node)> {
     fresh_node_with(label, "")
 }
 
-/// A brain that lists [`BRAIN_TOOLS`] and answers nothing else.
-async fn brain_listing_its_tools() -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let tools: Value = serde_json::from_str(BRAIN_TOOLS).unwrap();
-    let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools } }).to_string();
-    let app = axum::Router::new().route(
-        "/mcp",
-        axum::routing::post(move || {
-            let answer = answer.clone();
-            async move { ([("content-type", "application/json")], answer) }
-        }),
-    );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    address
+/// Ahjo Brain's own server, over a made-up brain in a folder of its own.
+struct Brain {
+    server: product::Server,
+    _dir: tempfile::TempDir,
+}
+
+impl Brain {
+    async fn start() -> Brain {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = dir.path().join("pages");
+        std::fs::create_dir(&pages).unwrap();
+        std::fs::write(pages.join("brain.toml"), BRAIN_SORTS).unwrap();
+        // It searches by words alone: the folder of its model is not there.
+        let config = "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n\
+                      [brain]\npages = \"pages\"\nmodel = \"none\"\n";
+        let file = dir.path().join("main.toml");
+        std::fs::write(&file, config).unwrap();
+        let instance = Instance::load(product::BRAIN, &file).unwrap();
+        let server = product::serve(&instance, &[ahjo_brain_server::LISTING]).await;
+        Brain {
+            server: server.unwrap(),
+            _dir: dir,
+        }
+    }
+
+    /// The config of a node that forwards its tools.
+    fn bridge(&self) -> String {
+        format!(
+            "[brain]\nbridge = \"http://{}/mcp/agent\"\n",
+            self.server.address
+        )
+    }
 }
 
 /// As [`fresh_node`], with `more` config after its own.

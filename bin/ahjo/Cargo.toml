@@ -45,6 +45,8 @@ ahjo-relays-contract = { path = "../../areas/relays/contract" }
 ahjo-scheduled-contract = { path = "../../areas/scheduled/contract" }
 ahjo-terminals-contract = { path = "../../areas/terminals/contract" }
 ahjo-node-kit = { path = "../../kit/node-kit", features = ["named-commands"] }
+# The brain whose tools a connector lists, for tests/mcp_quality.rs.
+ahjo-brain-server = { path = "../../areas/brain/server" }
 schemars.workspace = true
 serde = { version = "1", features = ["derive"] }
 ahjo-testkit = { path = "../../kit/testkit" }
