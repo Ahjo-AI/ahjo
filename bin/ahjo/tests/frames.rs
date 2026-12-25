@@ -318,7 +318,10 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             "claim refused",
             terminals::claim_refused(7, "held by another client"),
         ),
-        ("input untaken", terminals::input_untaken(7)),
+        (
+            "input untaken",
+            terminals::input_untaken(7, terminals::Untaken::GivenUp),
+        ),
         // host.
         ("host on", ahjo_host_contract::encode_on(true)),
         (

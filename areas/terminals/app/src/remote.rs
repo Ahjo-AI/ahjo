@@ -10,7 +10,7 @@ use crate::store::sessions;
 use crate::store::workspace::LinkState;
 use crate::term::screen::Screen;
 use ahjo_terminals_contract::{
-    Down, Launch, Launcher, MAX_SEND, Outcome, Session, SizingPane, Up, encode_up,
+    Down, Launch, Launcher, MAX_SEND, Outcome, Session, SizingPane, Untaken, Up, encode_up,
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -81,8 +81,11 @@ pub enum Notice {
         id: u32,
     },
     ClaimRefused(String),
-    /// What was typed into the pane went nowhere: its agent has quit.
-    InputUntaken(u32),
+    /// What was typed into the pane went nowhere.
+    InputUntaken {
+        pane: u32,
+        why: Untaken,
+    },
 }
 
 /// A session a launch started, with what did not go as asked: no
@@ -483,7 +486,7 @@ impl Remote {
             Down::ClaimRefused { reason, .. } => {
                 vec![Notice::ClaimRefused(reason)]
             }
-            Down::InputUntaken(pane) => vec![Notice::InputUntaken(pane)],
+            Down::InputUntaken { pane, why } => vec![Notice::InputUntaken { pane, why }],
             Down::Screen { .. } | Down::Output { .. } => vec![],
         }
     }

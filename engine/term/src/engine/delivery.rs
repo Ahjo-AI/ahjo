@@ -53,7 +53,7 @@
 //! draws its composer first and its update menu over it later. So a delivery
 //! that waited looks once more before its Enter, and withholds it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -65,7 +65,7 @@ use anyhow::{Result, bail};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::{LineReader, Pending, send, shell_reads};
+use super::{LineReader, Pending, Readers, send, shell_reads};
 use crate::control::{self, PaneId};
 
 /// How long a paste settles before Enter: CHROTE's proven delay.
@@ -86,14 +86,33 @@ pub(super) const HARNESS_STARTS: Duration = Duration::from_secs(5);
 /// they type is for its shell: time to be told, and to stop.
 pub(super) const TYPING_PAUSE: Duration = Duration::from_secs(2);
 
-/// The client a person typed keys at, told when the keys go nowhere because
-/// the harness they were for has gone.
+/// Why keys a person typed went nowhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untaken {
+    /// The harness they were for has gone.
+    HarnessGone,
+    /// They waited behind a text that someone else gave up with Ctrl+C.
+    GivenUp,
+}
+
+/// The client a person typed keys at, told when the keys go nowhere.
 #[derive(Clone, Debug)]
 pub struct Typist {
     /// The pane as the client knows it.
     pub pane: PaneId,
-    /// Hears that pane's id.
-    pub untaken: mpsc::UnboundedSender<PaneId>,
+    /// Hears that pane's id and why.
+    pub untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
+}
+
+impl Typist {
+    /// Whether both are the same client.
+    fn is(&self, other: &Typist) -> bool {
+        self.untaken.same_channel(&other.untaken)
+    }
+
+    fn tell(&self, why: Untaken) {
+        let _ = self.untaken.send((self.pane, why));
+    }
 }
 
 /// Keys for a pane. `by` is none for a command's, which has already
@@ -536,19 +555,48 @@ enum Queued {
 /// A pane whose harness has gone while someone may still be typing for it.
 struct Left {
     pane: PaneId,
-    /// When it went, or the last key since that was dropped.
-    last: Instant,
-    /// The clients told.
-    told: Vec<Typist>,
+    /// Until when what a client not in `typing` types is for the harness.
+    until: Instant,
+    typing: Vec<Typing>,
+}
+
+/// A client that has typed since the harness went.
+struct Typing {
+    by: Typist,
+    until: Instant,
+    /// When it was last told.
+    told: Instant,
 }
 
 impl Left {
-    /// Tells `by` that its keys went nowhere, once.
-    fn tell(&mut self, by: Typist) {
-        if !(self.told.iter()).any(|told| told.untaken.same_channel(&by.untaken)) {
-            let _ = by.untaken.send(by.pane);
-            self.told.push(by);
+    /// Whether what `by` types at `now` is still for the harness and goes
+    /// nowhere. It hears so, again after each [`TYPING_PAUSE`] it types on.
+    fn takes(&mut self, by: &Typist, is_ctrl_c: bool, now: Instant) -> bool {
+        let known = (self.typing.iter_mut()).find(|typing| typing.by.is(by));
+        let until = known.as_ref().map_or(self.until, |typing| typing.until);
+        let takes = !is_ctrl_c && now < until;
+        // After Ctrl+C or a pause what it types is for the shell.
+        let until = if takes { now + TYPING_PAUSE } else { now };
+        let tells = match known {
+            Some(typing) => {
+                typing.until = until;
+                let tells = takes && now >= typing.told + TYPING_PAUSE;
+                if tells {
+                    typing.told = now;
+                }
+                tells
+            }
+            None => {
+                let by = by.clone();
+                let told = now;
+                self.typing.push(Typing { by, until, told });
+                takes
+            }
+        };
+        if tells {
+            by.tell(Untaken::HarnessGone);
         }
+        takes
     }
 }
 
@@ -561,13 +609,14 @@ pub(super) struct Deliveries {
     left: Option<Left>,
     /// What read each launched pane's terminal as its harness's command line
     /// went in: the shell that reads again once the harness has gone.
-    readers: HashMap<PaneId, LineReader>,
+    readers: Readers,
 }
 
 impl Deliveries {
-    pub fn new(has_pane_modes: bool) -> Self {
+    pub fn new(has_pane_modes: bool, readers: Readers) -> Self {
         let mut new = Self::default();
         new.has_pane_modes = has_pane_modes;
+        new.readers = readers;
         new
     }
 
@@ -600,13 +649,9 @@ impl Deliveries {
         let is_ctrl_c = input.data == [0x03];
         if let Some(by) = &input.by
             && let Some(left) = self.left.as_mut().filter(|left| left.pane == pane)
+            && left.takes(by, is_ctrl_c, now)
         {
-            if !is_ctrl_c && now < left.last + TYPING_PAUSE {
-                left.last = now;
-                left.tell(by.clone());
-                return;
-            }
-            self.left = None;
+            return;
         }
         if self.current.is_none() && self.queue.is_empty() {
             let keys = control::send_keys_hex(pane, &input.data);
@@ -619,7 +664,14 @@ impl Deliveries {
             && self.readying().is_some_and(|(at, _)| at == pane)
             && self.current.as_ref().is_some_and(|c| c.pace == Pace::Agent);
         if stops {
-            self.take_typed(pane);
+            // Who pressed it knows; anyone else who typed here is told.
+            let mut told: Vec<Typist> = input.by.iter().cloned().collect();
+            for by in self.take_typed(pane) {
+                if !told.iter().any(|told| told.is(&by)) {
+                    by.tell(Untaken::GivenUp);
+                    told.push(by);
+                }
+            }
         }
         self.queue.push_back(Queued::Input(input));
         if stops {
@@ -648,11 +700,11 @@ impl Deliveries {
     fn harness_gone(&mut self, pane: PaneId, now: Instant) {
         let mut left = Left {
             pane,
-            last: now,
-            told: vec![],
+            until: now + TYPING_PAUSE,
+            typing: vec![],
         };
         for by in self.take_typed(pane) {
-            left.tell(by);
+            left.takes(&by, false, now);
         }
         self.left = Some(left);
     }
@@ -679,7 +731,8 @@ impl Deliveries {
         let Some(current) = &self.current else {
             return false;
         };
-        let reader = self.readers.get(&current.pane);
+        let readers = self.readers.lock().unwrap();
+        let reader = readers.get(&current.pane);
         (current.shell.as_deref()).is_some_and(|shell| {
             shell_reads(shell) || reader.is_some_and(|reader| reader.reads(shell))
         })
@@ -847,7 +900,7 @@ impl Deliveries {
                 if current.pace == Pace::FreshShell
                     && let Some(reader) = current.pid.as_deref().and_then(LineReader::now)
                 {
-                    self.readers.insert(current.pane, reader);
+                    self.readers.lock().unwrap().insert(current.pane, reader);
                 }
             }
             Step::Guard if ok => {
@@ -1460,7 +1513,8 @@ mod tests {
 
     /// ahjo-z6xf: what was typed at another client while a text waited for
     /// a harness that has gone is not typed into its shell, nor the rest of
-    /// a line still being typed; each client is told once. What a command
+    /// a line still being typed; the client is told, and again as it types on.
+    /// What a command
     /// sent still arrives, and so does what is typed after a pause.
     #[test]
     fn keys_typed_for_a_harness_that_has_gone_are_not_for_its_shell() {
@@ -1485,9 +1539,9 @@ mod tests {
             assert!(!out.contains("-H"), "all wait: {out}");
             let mut gone = Instant::now() + HARNESS_STARTS;
             if pasted_first {
-                gone = Instant::now();
                 let why = Some(Withheld::HarnessGone);
                 deliveries.settled("$1", why, &mut out, &mut pending);
+                gone = Instant::now();
             } else {
                 deliveries.looked("$1", Readiness::Shell, gone, &mut out, &mut pending);
             }
@@ -1497,7 +1551,7 @@ mod tests {
                     .collect()
             };
             assert_eq!(sent(&out), ["62", "63"], "{out}");
-            assert_eq!(told.try_recv().ok(), Some(104));
+            assert_eq!(told.try_recv().ok(), Some((104, Untaken::HarnessGone)));
 
             // Still typing, twice as long as the pause; then after one.
             let step = TYPING_PAUSE / 2;
@@ -1506,33 +1560,48 @@ mod tests {
                 deliveries.input("$1", input, gone + step * n, &mut out, &mut pending);
             }
             assert_eq!(sent(&out), ["62", "63"], "{out}");
-            assert!(told.try_recv().is_err(), "told once");
+            let again: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            assert_eq!(again.len(), 2, "once a pause: {again:?}");
+
+            // Another client's pause is its own.
+            let (untaken, mut other_told) = mpsc::unbounded_channel();
+            let other = Typist { pane: 4, untaken };
+            let input = keys(4, b"g".to_vec(), Some(&other));
+            let late = gone + step * 4;
+            deliveries.input("$1", input, late, &mut out, &mut pending);
+            assert_eq!(sent(&out), ["62", "63", "67"], "{out}");
+            assert!(other_told.try_recv().is_err());
             let after = gone + step * 4 + TYPING_PAUSE;
             for data in [b"e", b"f"] {
                 let input = keys(4, data.to_vec(), Some(&peek));
                 deliveries.input("$1", input, after, &mut out, &mut pending);
             }
-            assert_eq!(sent(&out), ["62", "63", "65", "66"], "{out}");
+            assert_eq!(sent(&out), ["62", "63", "67", "65", "66"], "{out}");
         }
     }
 
     /// ahjo-z6xf: Ctrl+C gives up what was typed after the waiting text too,
-    /// which a shell would otherwise run.
+    /// which a shell would otherwise run. Whoever else typed there is told,
+    /// once; who pressed it knows.
     #[test]
     fn ctrl_c_gives_up_what_was_typed_behind_the_waiting_text() {
-        let (untaken, _told) = mpsc::unbounded_channel();
+        let (untaken, mut told) = mpsc::unbounded_channel();
         let by = Typist { pane: 4, untaken };
+        let (untaken, mut other_told) = mpsc::unbounded_channel();
+        let other = Typist { pane: 104, untaken };
         let mut deliveries = Deliveries::default();
         let (mut out, mut pending) = (String::new(), VecDeque::new());
         let wait = Duration::from_secs(30);
         let (brief, _heard) = Delivery::for_harness(4, "hi".into(), true, wait, "7".into());
         deliveries.push("$1", brief, &mut out, &mut pending);
-        for data in [b"x", b"\r", b"\x03"] {
-            let input = keys(4, data.to_vec(), Some(&by));
+        for (data, by) in [(b"x", &by), (b"y", &other), (b"\r", &other), (b"\x03", &by)] {
+            let input = keys(4, data.to_vec(), Some(by));
             deliveries.input("$1", input, Instant::now(), &mut out, &mut pending);
         }
         assert!(out.contains("-H 03") && !out.contains("-H 78"), "{out}");
-        assert!(!out.contains("-H 0d"), "{out}");
+        assert!(!out.contains("-H 0d") && !out.contains("-H 79"), "{out}");
+        assert_eq!(other_told.try_recv().ok(), Some((104, Untaken::GivenUp)));
+        assert!(other_told.try_recv().is_err() && told.try_recv().is_err());
     }
 
     fn futures_block(d: Delivering) -> Result<()> {

@@ -773,6 +773,68 @@ async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
     engine.stop().await;
 }
 
+/// ahjo-z6xf: a session is still an agent's once the client that followed it
+/// is gone and another follows. One marked that no listing holds is not kept:
+/// a tmux that starts again gives its id to another.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_of_a_harness_lasts_as_long_as_its_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let shell = "exec /bin/bash --noprofile --norc -i";
+    let new = || {
+        let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", shell]);
+        id.trim().to_owned()
+    };
+    let first = new();
+    let follower = || {
+        let args = ["list-clients", "-t", &first, "-F", "#{client_pid}"];
+        Some(server.run(&args)).filter(|pids| !pids.trim().is_empty())
+    };
+    let pane_of = |id: String| {
+        let engine = &engine;
+        async move {
+            eventually("its pane", || {
+                let sessions = engine.snapshot().sessions;
+                let pane = sessions.iter().find(|s| s.id == id)?.panes.first()?.id;
+                engine.text(pane).map(|_| pane)
+            })
+            .await
+        }
+    };
+    pane_of(first.clone()).await;
+    engine.runs_harness(&first);
+    let before = eventually("a follower", follower).await;
+    server.run(&["detach-client", "-s", &first]);
+    eventually("another follower", || {
+        follower().filter(|now| *now != before)
+    })
+    .await;
+    let pane = pane_of(first.clone()).await;
+    let wait = Duration::from_secs(20);
+    let brief = engine.deliver_when_ready(pane, "true".into(), true, wait);
+    let error = brief.await.unwrap().await.unwrap_err();
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+
+    // The id of the next session to come.
+    let number: u32 = first.trim_start_matches('$').parse().unwrap();
+    let next = format!("${}", number + 1);
+    engine.runs_harness(&next);
+    // The first may end with a listing begun before the mark.
+    engine.fresh().await;
+    engine.fresh().await;
+    assert_eq!(new(), next);
+    engine.fresh().await;
+    let pane = pane_of(next).await;
+    let marker = server.dir().join("ran");
+    let line = format!("touch '{}'", marker.display());
+    let sent = engine.deliver_when_ready(pane, line, true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the shell runs it", || marker.exists().then_some(())).await;
+    engine.stop().await;
+}
+
 /// ahjo-6h05: a harness that never started leaves a shell that may read
 /// with bracketed paste off. It is told from a harness still to come.
 #[tokio::test(flavor = "multi_thread")]

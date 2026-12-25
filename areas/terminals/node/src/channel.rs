@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use ahjo_node_kit::{BoxFuture, Channel, Client};
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::PaneUpdate;
+use ahjo_term::engine::{PaneUpdate, Untaken};
 use ahjo_term::search::Target;
 use ahjo_terminals_contract::{self as contract, Up};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -49,10 +49,10 @@ pub(crate) struct Terminal {
     first: VecDeque<Vec<u8>>,
     outbox: mpsc::Sender<Vec<u8>>,
     outgoing: mpsc::Receiver<Vec<u8>>,
-    /// The panes whose agent had quit when the client typed for it.
+    /// The panes that did not get what the client typed, and why.
     untaken: (
-        mpsc::UnboundedSender<PaneId>,
-        mpsc::UnboundedReceiver<PaneId>,
+        mpsc::UnboundedSender<(PaneId, Untaken)>,
+        mpsc::UnboundedReceiver<(PaneId, Untaken)>,
     ),
     changes: watch::Receiver<u64>,
     launcher_changes: watch::Receiver<Arc<Config>>,
@@ -262,7 +262,13 @@ impl Channel for Terminal {
             }
             tokio::select! {
                 frame = self.outgoing.recv() => frame,
-                pane = self.untaken.1.recv() => pane.map(contract::input_untaken),
+                untaken = self.untaken.1.recv() => untaken.map(|(pane, why)| {
+                    let why = match why {
+                        Untaken::HarnessGone => contract::Untaken::AgentQuit,
+                        Untaken::GivenUp => contract::Untaken::GivenUp,
+                    };
+                    contract::input_untaken(pane, why)
+                }),
                 changed = self.changes.changed() => {
                     changed.ok()?;
                     Some(sessions(&self.hub, self.me))

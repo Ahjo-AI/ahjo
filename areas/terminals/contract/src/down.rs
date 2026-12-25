@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CLAIM_REFUSED, DELIVERED, HISTORY, INPUT_UNTAKEN, LAUNCHER, MATCH, OUTPUT, Outcome, PANE_GONE,
-    PaneId, SCREEN, SEARCHED, SESSIONS, THUMBNAIL,
+    PaneId, SCREEN, SEARCHED, SESSIONS, THUMBNAIL, Untaken,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -213,8 +213,11 @@ pub enum Down {
         pane: PaneId,
         reason: String,
     },
-    /// What the client typed into the pane went nowhere: its agent has quit.
-    InputUntaken(PaneId),
+    /// What the client typed into the pane went nowhere.
+    InputUntaken {
+        pane: PaneId,
+        why: Untaken,
+    },
 }
 
 impl SizingPane {
@@ -497,7 +500,14 @@ pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {
             pane: u32_at(b, 0)?,
             reason: text(b, 4),
         },
-        INPUT_UNTAKEN => Down::InputUntaken(u32_at(b, 0)?),
+        INPUT_UNTAKEN => Down::InputUntaken {
+            pane: u32_at(b, 0)?,
+            why: match b.get(4)? {
+                0 => Untaken::AgentQuit,
+                1 => Untaken::GivenUp,
+                _ => return None,
+            },
+        },
         _ => return None,
     })
 }

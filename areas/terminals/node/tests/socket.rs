@@ -1094,7 +1094,7 @@ async fn a_client_is_told_that_its_keys_were_for_an_agent_that_quit() {
     let typed = Up::Input(pane, b"touch typed\r".to_vec());
     ws.send(frame(typed)).await.unwrap();
     let mut told = vec![
-        protocol::input_untaken(pane),
+        protocol::input_untaken(pane, protocol::Untaken::AgentQuit),
         protocol::delivered(pane, 7, protocol::Outcome::Failed),
     ];
     until(&mut ws, "told that neither went in", |f| {

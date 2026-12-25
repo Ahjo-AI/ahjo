@@ -24,7 +24,9 @@ use crate::private::PrivateWorkspaces;
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typist};
+use ahjo_term::engine::{
+    Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typist, Untaken,
+};
 use ahjo_terminals_contract::commands::UnlistedServer;
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
@@ -721,12 +723,12 @@ impl Hub {
     }
 
     /// What a client typed into the pane, told to `untaken` with the pane's
-    /// id if it goes nowhere ([`Engine::type_input`]).
+    /// id and why if it goes nowhere ([`Engine::type_input`]).
     pub async fn type_input(
         &self,
         pane: PaneId,
         data: Vec<u8>,
-        untaken: mpsc::UnboundedSender<PaneId>,
+        untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
     ) -> Result<()> {
         let by = Typist { pane, untaken };
         let (server, pane) = self.pane(pane).context("unknown pane")?;

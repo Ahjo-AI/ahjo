@@ -46,7 +46,9 @@ use crate::utf8::Utf8Gate;
 
 mod delivery;
 use delivery::{Deliveries, Delivery, Readiness, Withheld};
-pub use delivery::{Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist};
+pub use delivery::{
+    Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
+};
 
 /// How long a delivery into a just-launched pane waits for the pane to get
 /// ready for a paste (#242): an agent harness can take seconds to start.
@@ -195,9 +197,10 @@ struct State {
     unlisted: Option<String>,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
-    /// Sessions launched to run a harness before a listing held them
-    /// ([`Engine::runs_harness`]).
-    launched: HashSet<String>,
+    /// Sessions launched to run a harness that no listing has held yet, or
+    /// none since what followed them ended ([`Engine::runs_harness`]). One
+    /// that the next listing lacks has gone, and its id may come again.
+    launched: HashMap<String, Readers>,
 }
 
 /// A server whose last listing failed ([`Engine::unlisted`]).
@@ -227,6 +230,7 @@ struct Session {
     /// It was launched to run a harness, not as a shell
     /// ([`Engine::runs_harness`]).
     harness: bool,
+    readers: Readers,
 }
 
 impl Session {
@@ -939,7 +943,7 @@ impl Engine {
             Some(session) => session.harness = true,
             // A launch may be ahead of the listing.
             None => {
-                state.launched.insert(id.to_owned());
+                state.launched.insert(id.to_owned(), Readers::default());
             }
         }
     }
@@ -1216,8 +1220,18 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
     loop {
+        // Marked before this listing began, so it holds them if they live.
+        let marked: Vec<String> = {
+            let state = shared.state.lock().unwrap();
+            state.launched.keys().cloned().collect()
+        };
         let unlisted = match list_sessions(shared.backend.as_ref()).await {
             Ok(found) => {
+                for id in marked {
+                    if !found.iter().any(|(listed, _)| *listed == id) {
+                        shared.state.lock().unwrap().launched.remove(&id);
+                    }
+                }
                 // Three server-wide reads, independent of the number of
                 // sessions, keep list-only clients cheap on a large fleet.
                 let discovers = shared.lazy && !found.is_empty();
@@ -1250,7 +1264,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     let (requests, requests_rx) = mpsc::channel(64);
                     let follow = shared.lazy.then(|| Arc::new(Notify::new()));
                     let mut state = shared.state.lock().unwrap();
-                    let harness = state.launched.remove(&id);
+                    let launched = state.launched.remove(&id);
                     state.sessions.insert(
                         id.clone(),
                         Session {
@@ -1264,7 +1278,8 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             follow: follow.clone(),
                             following: !shared.lazy,
                             read: None,
-                            harness,
+                            harness: launched.is_some(),
+                            readers: launched.unwrap_or_default(),
                         },
                     );
                     drop(state);
@@ -1323,6 +1338,13 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         for msg in msgs {
             if let SupervisorMsg::Ended(id) = msg {
                 tasks.remove(&id);
+                // The session may live on, and is then listed anew.
+                let mut state = shared.state.lock().unwrap();
+                let harness = state.sessions.get(&id).filter(|session| session.harness);
+                if let Some(readers) = harness.map(|session| session.readers.clone()) {
+                    state.launched.insert(id.clone(), readers);
+                }
+                drop(state);
                 forget_session(&shared, &id);
             }
         }
@@ -1820,6 +1842,9 @@ struct LineReader {
     line: Vec<u8>,
 }
 
+/// Each launched pane's, kept while its session lives.
+type Readers = Arc<Mutex<HashMap<PaneId, LineReader>>>;
+
 impl LineReader {
     /// What has the terminal now of the pane whose first process is `pane`.
     /// None where it cannot be read.
@@ -1993,7 +2018,13 @@ async fn follow_inner(
     let mut pending = VecDeque::new();
 
     let mut seat = Seat::default();
-    let mut deliveries = Deliveries::new(shared.backend.has_pane_modes());
+    let readers = {
+        let state = shared.state.lock().unwrap();
+        let session = state.sessions.get(session);
+        session.map(|session| session.readers.clone())
+    };
+    let mut deliveries =
+        Deliveries::new(shared.backend.has_pane_modes(), readers.unwrap_or_default());
     // When Enter is due for the delivery whose paste is settling.
     let settle = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(settle);

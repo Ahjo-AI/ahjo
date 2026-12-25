@@ -295,10 +295,20 @@ pub struct Launch {
     pub issue: Option<String>,
 }
 
-/// `0x2c`, pane: what the client typed there went nowhere, because the agent
-/// it was typed for has quit. Said once until its typing is taken again.
-pub fn input_untaken(pane: PaneId) -> Vec<u8> {
-    [&[INPUT_UNTAKEN][..], &pane.to_le_bytes()].concat()
+/// Why what a client typed went nowhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Untaken {
+    /// The agent it was typed for has quit (0). What it types on goes nowhere
+    /// too, until it pauses.
+    AgentQuit = 0,
+    /// It waited behind a text that someone else gave up with Ctrl+C (1).
+    GivenUp = 1,
+}
+
+/// `0x2c`, pane, why u8: what the client typed there went nowhere.
+pub fn input_untaken(pane: PaneId, why: Untaken) -> Vec<u8> {
+    [&[INPUT_UNTAKEN][..], &pane.to_le_bytes(), &[why as u8]].concat()
 }
 
 /// A sizing claim was refused, with the pane id and an explanation.
