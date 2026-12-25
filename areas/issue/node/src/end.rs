@@ -37,8 +37,11 @@ pub async fn end(
     let beads: Vec<&Item> = stores.iter().flat_map(|items| items.iter()).collect();
     let family = family(&issue, &beads);
     let listed = ask(commands, SessionList::every(), WAIT).await;
+    let listed = listed.map_err(|error| unread("the sessions", error.message))?;
+    if let Some(server) = listed.unlisted.first() {
+        return Err(unread("the sessions", server.to_string()));
+    }
     let started: Vec<(SessionSummary, String)> = listed
-        .map_err(|error| unread("the sessions", error.message))?
         .whole()
         .filter(|session| session.dedicated)
         .filter_map(|session| {

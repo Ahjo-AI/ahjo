@@ -100,6 +100,15 @@ async fn show(
         ),
         every_open_issue(&commands),
     );
+    // The rest are shown, and these as they were.
+    if let (command, Ok(listed)) = &sessions {
+        unavailable.extend((listed.unlisted.iter()).map(|server| Unavailable {
+            part: "sessions".to_owned(),
+            command: (*command).to_owned(),
+            code: "unlisted".to_owned(),
+            message: format!("{server}: those told are of an earlier listing"),
+        }));
+    }
     let read = Read {
         sessions: kept("sessions", sessions, &mut unavailable),
         runs: kept("runs", runs, &mut unavailable),

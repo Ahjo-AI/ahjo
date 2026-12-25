@@ -399,6 +399,7 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
         sessions,
         total,
         next_cursor: last.filter(|_| more),
+        unlisted: ctx.hub.unlisted(),
         shortened: ahjo_node_kit::mcp::shortened(left_out.into_iter().flatten()),
     })
 }
@@ -606,6 +607,7 @@ async fn search(ctx: Arc<Ctx>, args: SessionSearch) -> Result<SessionsSearched> 
         matches,
         panes: summary.panes,
         truncated: summary.truncated,
+        unlisted: ctx.hub.unlisted(),
     })
 }
 
@@ -811,7 +813,14 @@ pub(crate) fn find(ctx: &Ctx, wanted: &str) -> Result<SessionInfo> {
         (Some(_), Some(_)) => {
             bail!("several sessions are named {wanted}; give its id, as ahjo session list shows it")
         }
-        (None, _) => bail!("no session named {wanted}; ahjo session list shows them"),
+        (None, _) => {
+            let unlisted = ctx.hub.unlisted();
+            let unlisted = unlisted.iter().map(|server| format!("; {server}"));
+            bail!(
+                "no session named {wanted}; ahjo session list shows them{}",
+                unlisted.collect::<String>()
+            )
+        }
     }
 }
 

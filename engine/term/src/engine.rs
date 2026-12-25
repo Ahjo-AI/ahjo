@@ -193,6 +193,16 @@ struct State {
     /// Why the last listing failed, if it did: the sessions and their names
     /// are then those of an earlier one, or none.
     unlisted: Option<String>,
+    /// When the last listing that did not fail was made.
+    listed_at: Option<SystemTime>,
+}
+
+/// A server whose last listing failed ([`Engine::unlisted`]).
+#[derive(Clone, Debug)]
+pub struct Unlisted {
+    pub why: String,
+    /// When the sessions told instead were listed; `None` when none ever were.
+    pub listed_at: Option<SystemTime>,
 }
 
 struct Session {
@@ -811,8 +821,13 @@ impl Engine {
     /// Why the last listing of the server failed, if it did.
     /// [`Engine::fresh`] and [`Engine::ready`] return after one that failed
     /// too, and [`Engine::sessions`] then says what an earlier one found.
-    pub fn unlisted(&self) -> Option<String> {
-        self.shared.state.lock().unwrap().unlisted.clone()
+    pub fn unlisted(&self) -> Option<Unlisted> {
+        let state = self.shared.state.lock().unwrap();
+        let why = state.unlisted.clone()?;
+        Some(Unlisted {
+            why,
+            listed_at: state.listed_at,
+        })
     }
 
     /// A receiver that changes whenever sessions or panes come or go.
@@ -1253,6 +1268,9 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         };
         let first = {
             let mut state = shared.state.lock().unwrap();
+            if unlisted.is_none() {
+                state.listed_at = Some(SystemTime::now());
+            }
             state.unlisted = unlisted;
             !std::mem::replace(&mut state.listed, true)
         };

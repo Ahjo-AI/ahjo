@@ -755,6 +755,7 @@ pub async fn wait(ctx: Arc<Ctx>, args: SessionWait) -> Result<SessionsWaited> {
         sessions: now,
         changed: args.since.as_ref() != Some(&cursor),
         cursor,
+        unlisted: ctx.hub.unlisted(),
     })
 }
 

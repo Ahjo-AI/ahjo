@@ -289,5 +289,21 @@ async fn an_area_turned_off_or_missing_is_named_unavailable() {
     assert_eq!(part("runs")["code"], "unknown_command");
     assert_eq!(part("issues")["code"], "unknown_command");
     assert_eq!(shown["sessions"]["total"], 1, "{shown}");
+
+    // A server that refuses its listing: its sessions are told as they were,
+    // and it is said that they are (ahjo-uruy).
+    use std::os::unix::fs::PermissionsExt;
+    let socket = tmux.socket_path().to_owned();
+    let mode = |mode| std::fs::set_permissions(&socket, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    let shown = node.call("attention_show", json!({})).await;
+    mode(0o700);
+    let shown = shown.unwrap();
+    assert_eq!(shown["sessions"]["total"], 1, "{shown}");
+    let unavailable = shown["unavailable"].as_array().unwrap();
+    let sessions = unavailable.iter().find(|part| part["part"] == "sessions");
+    let sessions = sessions.unwrap_or_else(|| panic!("sessions in {shown}"));
+    assert_eq!(sessions["code"], "unlisted", "{shown}");
+    assert_eq!(sessions["command"], "session_list", "{shown}");
     node.stop().await;
 }

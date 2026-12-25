@@ -1140,6 +1140,73 @@ async fn cli_launches_on_the_offered_users_scratch_server() {
     node.stop().await;
 }
 
+/// A server that refuses is named with the time its sessions were last listed,
+/// and the others' are told as they are now (ahjo-uruy).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_cannot_be_listed_is_named_with_the_age_of_its_sessions() {
+    use std::os::unix::fs::PermissionsExt;
+    let (Some(own), Some(other)) = (
+        Server::start_in("unlisted-own"),
+        Server::start_in("unlisted-other"),
+    ) else {
+        return;
+    };
+    own.run(&["new-session", "-d", "-s", "mine", "sleep 600"]);
+    other.run(&["new-session", "-d", "-s", "theirs", "sleep 600"]);
+    let config = format!(
+        "[terminals]\nsocket = {:?}\nusers = {{ guest = {:?} }}\n",
+        own.socket_path(),
+        other.socket_path()
+    );
+    let node = TestNode::start(&[ahjo_terminals::LISTING], &config)
+        .await
+        .unwrap();
+    let names = |answer: &Value| -> Vec<String> {
+        let sessions = answer["sessions"].as_array().unwrap().iter();
+        let mut names: Vec<_> = sessions
+            .map(|session| session["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let call = async |command: &str, args: Value| node.call(command, args).await;
+    let before = call("session_list", json!({})).await.unwrap();
+    assert_eq!(names(&before), ["mine", "theirs"], "{before}");
+    assert!(before.get("unlisted").is_none(), "{before}");
+    let now = || {
+        let now = std::time::SystemTime::now();
+        now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    };
+    let asked = now();
+
+    let socket = other.socket_path().to_owned();
+    let mode = |mode| std::fs::set_permissions(&socket, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    own.run(&["new-session", "-d", "-s", "new", "sleep 600"]);
+    let listed = call("session_list", json!({})).await.unwrap();
+    let searched = call("session_search", json!({ "query": "x" })).await;
+    let waited = call("session_wait", json!({})).await;
+    let missing = call("session_read", json!({ "session": "nope" })).await;
+    mode(0o700);
+    assert_eq!(names(&listed), ["mine", "new", "theirs"], "{listed}");
+    for answer in [&listed, &searched.unwrap(), &waited.unwrap()] {
+        let unlisted = answer["unlisted"].as_array().unwrap();
+        assert_eq!(unlisted.len(), 1, "{answer}");
+        assert_eq!(unlisted[0]["user"], "guest", "{answer}");
+        assert!(!unlisted[0]["why"].as_str().unwrap().is_empty());
+        let last = unlisted[0]["last_listed"].as_u64().unwrap();
+        assert!((asked - 5..=now()).contains(&last), "{answer}");
+    }
+    let missing = missing.unwrap_err().to_string();
+    assert!(
+        missing.contains("the sessions of guest could not be listed"),
+        "{missing}"
+    );
+    let after = call("session_list", json!({})).await.unwrap();
+    assert!(after.get("unlisted").is_none(), "{after}");
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn launcher_lists_accessible_folders_and_explains_missing_ones() {
     let Some(node) = Node::start("launcher-folders").await else {
