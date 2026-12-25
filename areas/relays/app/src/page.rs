@@ -109,9 +109,8 @@ pub struct RelaysPage {
     /// what to call it, and that write's own change.
     waiting: std::collections::VecDeque<(String, waiting::Waiting)>,
     in_flight: Option<waiting::Waiting>,
-    /// What was refused since the last change made with nothing being saved,
-    /// each said once, with how many times it was.
-    refused: Vec<(String, usize)>,
+    /// What was refused since the last change made with nothing being saved.
+    refused: Vec<waiting::Refusal>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -826,7 +825,7 @@ impl RelaysPage {
             return;
         };
         self.wanted = None;
-        self.open(node.clone(), slug.clone(), cx);
+        self.open_keeping_refused(node.clone(), slug.clone(), cx);
         if self.state.selected.as_ref() != Some(&(node, slug)) {
             self.wanted = Some(wanted);
             return;
@@ -1339,10 +1338,11 @@ impl RelaysPage {
                     return;
                 }
                 page.writing = false;
-                page.in_flight = None;
+                let saved = page.in_flight.take();
                 let wires_new = std::mem::take(&mut page.wires_new);
                 match result {
                     Ok(v) => {
+                        page.forget_refused(saved.as_ref());
                         let steps = if reverse.is_empty() {
                             undo::answered(&patch, &relay, &v.definition.relay)
                         } else {
@@ -1401,12 +1401,8 @@ impl RelaysPage {
                         if matches!(mode, WriteMode::Edit) {
                             page.state.error = None;
                         }
-                        if matches!(mode, WriteMode::Queued) || !page.waiting.is_empty() {
-                            let what = page.change_words(&patch);
-                            page.say_not_saved(&what, &error);
-                        } else {
-                            page.say_refused(error);
-                        }
+                        let what = page.change_words(&patch);
+                        page.say_not_saved(&what, &error, saved);
                     }
                 }
                 page.staff_picked_meanwhile(cx);
@@ -1875,6 +1871,9 @@ impl RelaysPage {
             true,
             cx,
         );
+        if self.writing {
+            self.in_flight = Some(waiting::Waiting::Arrange);
+        }
     }
     fn delete_card(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = &mut self.editor else {

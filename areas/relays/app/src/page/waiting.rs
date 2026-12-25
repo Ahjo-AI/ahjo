@@ -30,6 +30,43 @@ impl Waiting {
             _ => false,
         }
     }
+    /// Whether this, once saved, leaves nothing of `refused` to be done:
+    /// the same change, or a later choice for the same thing.
+    fn makes_up_for(&self, refused: &Self) -> bool {
+        match (self, refused) {
+            (Self::Move { id: a, .. }, Self::Move { id: b, .. }) => a == b,
+            // Arrange places every card.
+            (Self::Arrange, Self::Move { .. }) => true,
+            (Self::Board { patch: a, .. }, Self::Board { patch: b, .. }) => {
+                staffed_seat(a).is_some_and(|seat| staffed_seat(b) == Some(seat))
+                    || self.repeats(refused)
+            }
+            _ => self.repeats(refused),
+        }
+    }
+}
+
+/// A change that could not be saved, as the user is told of it.
+pub(super) struct Refusal {
+    words: String,
+    /// It is said once, however often it was refused.
+    times: usize,
+    /// The change, where a later one can make up for it.
+    change: Option<Waiting>,
+    /// The relay it was on, once another is open.
+    relay: Option<String>,
+}
+impl Refusal {
+    fn said(&self) -> String {
+        let mut said = match &self.relay {
+            Some(relay) => format!("On “{relay}”: {}", self.words),
+            None => self.words.clone(),
+        };
+        if self.times > 1 {
+            said += &format!(" ({} times)", self.times);
+        }
+        said
+    }
 }
 
 impl RelaysPage {
@@ -62,7 +99,7 @@ impl RelaysPage {
                 && self.state.relay_etag.is_some()
                 && (!is_place || self.state.layout_etag.is_some());
             if !is_loaded {
-                self.say_not_saved(&what, "the relay was not loaded. Do it again.");
+                self.say_not_saved(&what, "the relay was not loaded. Do it again.", Some(next));
                 cx.notify();
                 continue;
             }
@@ -105,18 +142,60 @@ impl RelaysPage {
                 _ => None,
             })
     }
-    pub(super) fn say_not_saved(&mut self, what: &str, why: &str) {
-        self.say_refused(format!("{what} was not saved: {why}"));
+    pub(super) fn say_not_saved(&mut self, what: &str, why: &str, change: Option<Waiting>) {
+        self.say_refused(&format!("{what} was not saved: {why}"), change);
     }
     /// Adds to what was refused already: several can be in a row. No other
-    /// message takes its place.
-    pub(super) fn say_refused(&mut self, words: String) {
+    /// message takes its place. Of a relay no longer open, as one deleted,
+    /// there is nothing to say.
+    pub(super) fn say_refused(&mut self, words: &str, change: Option<Waiting>) {
+        if self.state.selected.is_none() {
+            return;
+        }
         if let Some(leaving) = &mut self.leaving {
             leaving.is_refused = true;
         }
-        match self.refused.iter_mut().find(|(said, _)| *said == words) {
-            Some((_, times)) => *times += 1,
-            None => self.refused.push((words, 1)),
+        // The cards it names are this relay's, whichever is open later.
+        let words = crate::store::validation::plain_error(self.state.relay.as_ref(), words);
+        let mut said = self.refused.iter_mut();
+        match said.find(|r| r.words == words && r.relay.is_none()) {
+            Some(refusal) => refusal.times += 1,
+            None => self.refused.push(Refusal {
+                words,
+                times: 1,
+                change,
+                relay: None,
+            }),
+        }
+    }
+    /// `saved` is saved now: that it once was not is past.
+    pub(super) fn forget_refused(&mut self, saved: Option<&Waiting>) {
+        if let Some(saved) = saved {
+            self.refused.retain(|refusal| {
+                (refusal.change.as_ref()).is_none_or(|change| !saved.makes_up_for(change))
+            });
+        }
+    }
+    /// Opens a relay asked for earlier, which may open by itself: what was
+    /// refused on the one left stays said, with that relay's name.
+    pub(super) fn open_keeping_refused(
+        &mut self,
+        node: String,
+        slug: String,
+        cx: &mut Context<Self>,
+    ) {
+        let left = self.state.selected.clone();
+        let title = self.state.relay.as_ref().map(|relay| relay.title.clone());
+        let refused = std::mem::take(&mut self.refused);
+        self.open(node, slug, cx);
+        self.refused = refused;
+        if self.state.selected == left {
+            return;
+        }
+        let title = title.or(left.map(|(_, slug)| slug)).unwrap_or_default();
+        for refusal in &mut self.refused {
+            refusal.change = None;
+            refusal.relay.get_or_insert_with(|| title.clone());
         }
     }
     /// The user makes a change: with nothing being saved, what was refused
@@ -128,15 +207,8 @@ impl RelaysPage {
     }
     /// What was refused, to read and copy as one.
     pub(super) fn refused_words(&self) -> Option<String> {
-        let relay = self.state.relay.as_ref();
-        let each = self.refused.iter().map(|(words, times)| {
-            let words = crate::store::validation::plain_error(relay, words);
-            match times {
-                1 => words,
-                _ => format!("{words} ({times} times)"),
-            }
-        });
-        (!self.refused.is_empty()).then(|| each.collect::<Vec<_>>().join(" "))
+        let each: Vec<_> = self.refused.iter().map(Refusal::said).collect();
+        (!each.is_empty()).then(|| each.join(" "))
     }
     pub(super) fn move_words(&self, id: &str) -> String {
         format!("The move of “{}”", self.name_of(id))
@@ -159,6 +231,16 @@ impl RelaysPage {
     fn name_of(&self, id: &str) -> String {
         let relay = self.state.relay.as_ref();
         relay.map_or(id, |relay| relay.card_name(id)).to_owned()
+    }
+}
+
+/// The seat `patch` puts an agent in.
+fn staffed_seat(patch: &RelayChange) -> Option<(&str, &str)> {
+    match patch {
+        RelayChange::StaffSeat {
+            step_id, seat_id, ..
+        } => Some((step_id, seat_id)),
+        _ => None,
     }
 }
 

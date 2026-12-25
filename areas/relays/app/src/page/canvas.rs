@@ -1317,7 +1317,7 @@ impl RelaysPage {
     }
     fn say_not_deleted(&mut self, cx: &mut Context<Self>) {
         let lost = "The card was not deleted: the relay was not loaded. Delete it again.";
-        self.say_refused(lost.into());
+        self.say_refused(lost, None);
         cx.notify();
     }
     /// A move that waited, from where the card stands now. One taken off
@@ -1434,9 +1434,10 @@ impl RelaysPage {
                     return;
                 }
                 p.writing = false;
-                p.in_flight = None;
+                let saved = p.in_flight.take();
                 match result {
                     Ok(v) => {
+                        p.forget_refused(saved.as_ref());
                         let etag = v.etag.clone();
                         // The saved layout says whose places these are.
                         p.state.set_layout(v.layout, v.etag);
@@ -1453,7 +1454,7 @@ impl RelaysPage {
                         });
                         p.history.record(entry);
                     }
-                    Err(error) => p.say_not_saved(&what, &error.message),
+                    Err(error) => p.say_not_saved(&what, &error.message, saved),
                 }
                 // A staffing pick made while the places were writing goes
                 // on its seat now, whichever way the write went.

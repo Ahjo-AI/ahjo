@@ -327,7 +327,12 @@ impl RelaysPage {
         // An edit's error is told once, beside the edit that caused it.
         self.state.error = None;
         if let Some(error) = error.filter(|_| !(mode == Mode::Edit && self.editor.is_some())) {
-            self.say_refused(error);
+            let what = match mode {
+                Mode::Edit => "An edit",
+                Mode::Undo => "Undo",
+                Mode::Redo => "Redo",
+            };
+            self.say_not_saved(what, &error, None);
         }
         if refresh {
             self.history_refresh(pending.node, pending.slug, pending.generation, cx);
