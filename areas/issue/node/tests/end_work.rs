@@ -285,6 +285,11 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     work.call("scheduled_create", prompt).await;
     work.runs("runs", "sleep 1000");
     work.runs("busy", &busy.display().to_string());
+    // A session with several windows ends without tmux crashing (ahjo-w1e9).
+    for name in ["root", "child"] {
+        work.tmux
+            .run(&["new-window", "-d", "-t", &format!("={name}:")]);
+    }
     // A process left in each session that ends, which ends with it.
     let mut inside = Vec::new();
     for name in ["root", "child"] {

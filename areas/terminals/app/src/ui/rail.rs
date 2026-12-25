@@ -161,13 +161,13 @@ impl Terminals {
         let mut shown = 0;
         // What a pick counts from: the rows as drawn, collapsed groups out.
         self.rail_shown.clear();
-        let mut existing = std::collections::HashSet::new();
-        for d in &devices {
-            for n in &d.nodes {
-                existing.extend(n.sessions.iter().map(|s| Key::of(s).text()));
-            }
-        }
-        self.pick.retain_existing(|k| existing.contains(k));
+        let nodes = devices.iter().flat_map(|d| &d.nodes);
+        let listed: Vec<_> = nodes.flat_map(|n| &n.sessions).collect();
+        self.pick.follow(|key, held| {
+            let node = key.split(':').next()?;
+            let s = (listed.iter()).find(|s| s.node == node && held.is(s) != Some(false))?;
+            Some(Key::of(s).text())
+        });
         for d in &devices {
             if !devices::visible_in_search(d, &query) {
                 continue;
@@ -360,6 +360,22 @@ impl Terminals {
             .into_any_element()
     }
 
+    /// Has the rail draw `key`'s row: open, its filter emptied and the
+    /// row's group unfolded where they leave the row out.
+    pub(super) fn show_row(&mut self, key: &Key, cx: &mut Context<Self>) {
+        self.host.set_side_open(true, cx);
+        if self.rail_shown.contains(key) {
+            return;
+        }
+        self.clear_rail_search(cx);
+        let folds: Vec<String> = (self.fleet.session(key).into_iter())
+            .flat_map(|s| sessions::groups(&[s]))
+            .map(|group| group.fold_key(&key.node))
+            .collect();
+        (self.settings.collapsed_groups).retain(|fold| !folds.contains(fold));
+        self.save(cx);
+    }
+
     fn collapsed(&self, fold_key: &str) -> bool {
         let collapsed = &self.settings.collapsed_groups;
         collapsed.iter().any(|key| key == fold_key)
@@ -542,7 +558,10 @@ impl Terminals {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(if self.renaming_at(&key, NameAt::Rail) {
-                                self.name_field().into_any_element()
+                                self.name_field()
+                                    .relative()
+                                    .child(self.name_field_revealer())
+                                    .into_any_element()
                             } else {
                                 name_label(&s.name, &found, t)
                                     .id(gpui::SharedString::from(format!("name-{}", key.text())))
@@ -662,7 +681,7 @@ impl Terminals {
         };
         let mut items = vec![];
         if peek {
-            items.push(acts.row("Peek", Act::Peek(key.clone())));
+            items.push(acts.row("Peek", self.peek_offer(key.clone()).1));
         }
         items.extend([
             acts.row(sees, Act::Sees(key.clone())),
@@ -687,7 +706,7 @@ impl Terminals {
             items.push(acts.row("Unassign", Act::Unassign(key.clone())));
         }
         items.push(MenuRow::rule());
-        items.push(acts.row("Kill session", Act::Kill(key.clone())).danger());
+        items.extend(self.kill_row(key));
         items
     }
 

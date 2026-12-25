@@ -38,10 +38,11 @@ pub struct Place {
 }
 
 /// What a folder is on disk, as last read.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Read {
     /// The paths it goes by ([`ways`]). A folder that has gone keeps those
-    /// it had, so it stays private if it was.
+    /// it had, so it stays private if it was; for one gone before it was
+    /// ever read they are not known.
     ways: Vec<PathBuf>,
     gone: bool,
     /// Why it is not known what the folder stands for: it may be a private
@@ -155,7 +156,7 @@ impl Places {
                 if now.gone {
                     now = Read {
                         gone: true,
-                        ..before.clone().unwrap_or_default()
+                        ..before.clone().unwrap_or(now)
                     };
                 }
                 if before.as_ref() != Some(&now) {
@@ -200,10 +201,11 @@ fn holding(ways: &[PathBuf], projects: &[ProjectSummary]) -> Option<SessionProje
 /// itself with links resolved, and as given.
 fn ways(folder: &Path) -> Read {
     let real = match folder.canonicalize() {
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             return Read {
+                ways: Vec::new(),
                 gone: true,
-                ..Read::default()
+                unknown: Some("it was gone before it was read".into()),
             };
         }
         // Windows resolves to a `\\?\` path, which no project is written as.
@@ -288,6 +290,33 @@ mod tests {
         assert!(being_read());
         let answered = places.read(vec![folder.clone()]).now_or_never();
         assert!(answered.is_some(), "it does not wait");
+    }
+
+    /// A folder gone before the node read it may have been a private one's
+    /// copy or worktree; one read before keeps what it was (ahjo-cq1t).
+    #[tokio::test]
+    async fn a_folder_gone_before_it_was_read_is_not_known_and_one_gone_since_is() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-place-gone");
+        let launcher = Launcher::load(dir.join("launch.conf")).unwrap();
+        let projects = Arc::new(Projects::new(Arc::new(launcher), "bd".into(), None));
+        let places = Arc::new(Places::new(projects));
+        let folder = |name: &str| dir.join(name).display().to_string();
+        std::fs::create_dir(dir.join("read")).unwrap();
+        std::fs::write(dir.join("file"), "").unwrap();
+        let (read, gone, under_a_file) = (folder("read"), folder("gone"), folder("file/gone"));
+
+        places.read_now(vec![read.clone()]).await;
+        std::fs::remove_dir(dir.join("read")).unwrap();
+        // Read twice: a second look at a gone folder teaches nothing.
+        for _ in 0..2 {
+            let all = vec![read.clone(), gone.clone(), under_a_file.clone()];
+            places.read_now(all).await;
+            for unknown in [&gone, &under_a_file] {
+                assert!(places.of("$0", unknown).unwrap().ways.is_none());
+            }
+            let ways = places.of("$1", &read).unwrap().ways.unwrap();
+            assert!(ways.contains(&PathBuf::from(&read)));
+        }
     }
 
     #[test]

@@ -38,6 +38,10 @@ const PATIENCE: Duration = Duration::from_secs(120);
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(5);
 
+/// How old a lock is that is told of. No push or fetch of the brain's own has
+/// one for so long.
+const STAYS: Duration = Duration::from_secs(180);
+
 /// A commit that is not on the remote.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Unpushed {
@@ -55,15 +59,20 @@ pub struct Unpushed {
 impl Unpushed {
     /// Since when, such as 2026-12-19T05:30:00Z.
     pub fn since(&self) -> String {
-        jiff::Timestamp::try_from(self.since)
-            .map(|since| since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
-            .unwrap_or_default()
+        written(self.since)
     }
 
     /// All of it in a line.
     pub fn told(&self) -> String {
         format!("not pushed since {}: {}", self.since(), self.why)
     }
+}
+
+/// Such as 2026-12-19T05:30:00Z.
+fn written(time: SystemTime) -> String {
+    jiff::Timestamp::try_from(time)
+        .map(|time| time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
 }
 
 /// What a refusal hangs on.
@@ -89,6 +98,7 @@ pub struct Remote {
     thread: Option<thread::JoinHandle<()>>,
     unpushed: Arc<Mutex<Option<Unpushed>>>,
     asking: Arc<Mutex<()>>,
+    lock: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Remote {
@@ -99,11 +109,13 @@ impl Remote {
         let unpushed = Arc::new(Mutex::new(left));
         let is_stopped = Arc::new(AtomicBool::new(false));
         let asking = Arc::new(Mutex::new(()));
+        let lock = Arc::new(Mutex::new(None));
         let pusher = Pusher {
             asking: asking.clone(),
             pages: pages.to_owned(),
             is_stopped: is_stopped.clone(),
             unpushed: unpushed.clone(),
+            lock: lock.clone(),
         };
         let thread = thread::spawn(move || pusher.run(&woken));
         Remote {
@@ -112,7 +124,35 @@ impl Remote {
             thread: Some(thread),
             unpushed,
             asking,
+            lock,
         }
+    }
+
+    /// Ends what the remote is asked, and asks it nothing more. What is not
+    /// pushed yet is the next server's to push.
+    pub fn close(&self) {
+        self.is_stopped.store(true, Ordering::Relaxed);
+        let _ = self.wake.send(Wake::Stop);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.is_stopped.load(Ordering::Relaxed)
+    }
+
+    /// Git's lock on the remote's branch here, when it has stayed so long that
+    /// whoever took it must be gone. It is not removed: that is not certain.
+    pub fn stuck_lock(&self) -> Option<String> {
+        let lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = lock.as_ref()?;
+        let since = fs::metadata(lock).and_then(|lock| lock.modified()).ok()?;
+        (since.elapsed().ok()? > STAYS).then(|| {
+            format!(
+                "Git's lock {} has been there since {}: while it is, brain pull fails. When no \
+                 Git command runs there, delete it",
+                lock.display(),
+                written(since)
+            )
+        })
     }
 
     /// A commit was made. Nobody waits for its push.
@@ -144,8 +184,7 @@ impl Remote {
 
 impl Drop for Remote {
     fn drop(&mut self) {
-        self.is_stopped.store(true, Ordering::Relaxed);
-        let _ = self.wake.send(Wake::Stop);
+        self.close();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -160,6 +199,8 @@ pub struct Pusher {
     unpushed: Arc<Mutex<Option<Unpushed>>>,
     /// Held while the remote is asked.
     asking: Arc<Mutex<()>>,
+    /// Where Git puts its lock on what a pull fetches.
+    lock: Arc<Mutex<Option<PathBuf>>>,
 }
 
 /// How a push ended.
@@ -182,6 +223,7 @@ impl Pusher {
             is_stopped: Arc::default(),
             unpushed: Arc::default(),
             asking: Arc::default(),
+            lock: Arc::default(),
         };
         pusher.push(true);
         pusher.held()
@@ -239,6 +281,7 @@ impl Pusher {
         let Some(repo) = Repo::of(&self.pages)? else {
             return Ok(None);
         };
+        self.watch(repo.lock_on_upstream()?);
         // The journal as it was while HEAD stood there: read apart, HEAD could
         // hold a commit that the journal read does not know of.
         let mut head = repo.commit("HEAD")?;
@@ -395,6 +438,10 @@ impl Pusher {
         }));
     }
 
+    fn watch(&self, lock: Option<PathBuf>) {
+        *self.lock.lock().unwrap_or_else(PoisonError::into_inner) = lock;
+    }
+
     fn settled(&self) {
         self.set(None);
     }
@@ -433,6 +480,8 @@ enum Next {
 /// What an ended command printed. No status is one that was ended.
 pub struct Said {
     status: Option<ExitStatus>,
+    /// Ended because it was over, and not for its time.
+    is_over: bool,
     out: String,
     err: String,
 }
@@ -444,6 +493,7 @@ impl Said {
             Some(status) if status.success() => None,
             Some(status) if self.err.trim().is_empty() => Some(format!("git ended with {status}")),
             Some(_) => Some(self.err.trim().to_owned()),
+            None if self.is_over => Some("the brain's server stopped meanwhile".to_owned()),
             None => Some(format!("there was no answer in {} s", PATIENCE.as_secs())),
         }
     }
@@ -482,13 +532,14 @@ pub fn run(mut git: Command, is_over: impl Fn() -> bool) -> Result<Said, Error> 
     );
     let began = Instant::now();
     let mut pause = Duration::from_millis(2);
-    let status = loop {
+    let (status, is_over) = loop {
         if let Some(status) = child.try_wait().map_err(error)? {
-            break Some(status);
+            break (Some(status), false);
         }
-        if is_over() || began.elapsed() > PATIENCE {
+        let is_over = is_over();
+        if is_over || began.elapsed() > PATIENCE {
             end(&mut child);
-            break None;
+            break (None, is_over);
         }
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(100));
@@ -498,6 +549,7 @@ pub fn run(mut git: Command, is_over: impl Fn() -> bool) -> Result<Said, Error> 
     };
     Ok(Said {
         status,
+        is_over,
         out: text(out),
         err: text(err),
     })

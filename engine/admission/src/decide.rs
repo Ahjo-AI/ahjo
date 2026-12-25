@@ -189,7 +189,8 @@ pub enum Refused {
     /// It would not fit even with every other granted job gone. A new request
     /// is told so once it is old. The card the user reserved and main memory
     /// their Windows programs use are waited for. Card memory those programs
-    /// use is not: the asker is told, and can ask for less.
+    /// use is not: the asker is told, and can ask for less, also while Windows'
+    /// memory was not read.
     ///
     /// A change is told at once, since it keeps others from the room its job
     /// has, and of a reserved card too. Only for Windows' memory it waits.
@@ -549,7 +550,11 @@ impl Machine<'_> {
         let free = self.readings.windows_available;
         let needs_none = needs.windows == 0 && self.readings.has_no_windows;
         if !needs_none && free.is_none_or(|free| free < needed) {
-            return short(Limit::WindowsFloor, needed, free);
+            // Where Windows was not read, what was read is told of first.
+            let card = needs.card.filter(|_| free.is_none());
+            let card = card.and_then(|card| self.card_shortfall(kept, card));
+            let card = card.filter(|short| short.available.is_some());
+            return card.or_else(|| short(Limit::WindowsFloor, needed, free));
         }
         self.card_shortfall(kept, needs.card?)
     }

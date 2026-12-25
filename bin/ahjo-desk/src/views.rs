@@ -2473,7 +2473,7 @@ fn no_desks(t: &Theme) -> AnyElement {
         .justify_center()
         .gap(px(GAP))
         .child(div().text_size(px(tokens::TITLE)).font_weight(FontWeight::SEMIBOLD).child("No desks yet"))
-        .child(div().text_color(t.text2).child("Name one with --desk Name=http://127.0.0.1:8774, AHJO_DESK_DESKS, or \"desks\" in desk.json: the others on its host are found from it."))
+        .child(div().text_color(t.text2).child("Name one with --desk Name=http://127.0.0.1:7320, AHJO_DESK_DESKS, or \"desks\" in desk.json: the others on its host are found from it."))
         .into_any_element()
 }
 

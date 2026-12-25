@@ -10,8 +10,9 @@ use ahjo_host_contract::claims;
 use ahjo_host_contract::record::Measured;
 
 use super::ledger::Ledger;
+use super::wait::AskWindows;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken<T> {
     /// When the reading began, on [`super::clock_ms`].
     pub at: u64,
@@ -25,6 +26,8 @@ pub struct Taken<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     pub windows: Option<Taken<Windows>>,
+    /// How that was read: `UnlessRecent` where it is an earlier answer.
+    pub windows_asked: AskWindows,
     /// None too where nobody needs the card, and it was not asked.
     pub card: Option<Taken<Card>>,
     /// Why the card is not to be waited for: it has failed again and again.
@@ -161,7 +164,10 @@ impl Readings {
         ages: &Ages,
         ledger: &Ledger,
     ) -> (engine::Readings, claims::Readings) {
-        let windows = fresh(&self.windows, ages.windows, now).copied();
+        let windows = match self.windows_asked == AskWindows::No {
+            true => Err("was not asked".into()),
+            false => fresh(&self.windows, ages.windows, now).copied(),
+        };
         let has_no_windows = windows == Ok(Windows::Absent);
         let windows = windows.and_then(|windows| match windows {
             Windows::Memory { total, available } => Ok((total, available)),

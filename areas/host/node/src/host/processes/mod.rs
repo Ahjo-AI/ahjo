@@ -160,12 +160,15 @@ impl Processes {
             return private;
         };
         match provided.get::<dyn ahjo_term::Sessions>() {
-            Ok(sessions) => private.with_sessions(sessions.private_names().await.ok()),
+            Ok(sessions) => {
+                let names = sessions.private_names().await;
+                private.with_sessions(names.map_err(|why| format!("{why:#}")))
+            }
             // A node without the terminals area knows of no session, so only
             // paths and folders' names are hidden there: a session named
             // unlike its folder shows.
             Err(error) if error.code == "not_provided" => private,
-            Err(_) => private.with_sessions(None),
+            Err(error) => private.with_sessions(Err(error.message)),
         }
     }
 
@@ -470,7 +473,8 @@ impl Processes {
     /// timer's or path unit's is its service's, which may be asked for by
     /// its own id. A private workspace's is refused, the timer's name and
     /// the service's both asked of; another's has what names a private
-    /// workspace hidden ([`private::Private::scrub_log`]).
+    /// workspace hidden ([`private::Private::scrub_log`]), and with every
+    /// line hidden the answer says why.
     pub async fn log(
         &self,
         id: &str,
@@ -506,24 +510,26 @@ impl Processes {
         // it logs: those words are hidden, and every path while the list
         // does not read.
         let private = self.hidden_in_logs().await;
-        Ok(
-            match units::journal::log(&manager, &unit, lines, invocation).await {
-                Ok(lines) => ServiceLog {
-                    lines: lines
-                        .into_iter()
-                        .map(|line| LogLine {
-                            text: private.scrub_log(&line.text),
-                            ..line
-                        })
-                        .collect(),
-                    errors: vec![],
-                },
-                Err(e) => ServiceLog {
-                    lines: vec![],
-                    errors: vec![private.scrub_log(&e)],
-                },
+        let mut log = match units::journal::log(&manager, &unit, lines, invocation).await {
+            Ok(lines) => ServiceLog {
+                lines: lines
+                    .into_iter()
+                    .map(|line| LogLine {
+                        text: private.scrub_log(&line.text),
+                        ..line
+                    })
+                    .collect(),
+                errors: vec![],
             },
-        )
+            Err(e) => ServiceLog {
+                lines: vec![],
+                errors: vec![private.scrub_log(&e)],
+            },
+        };
+        if !(log.lines.is_empty() && log.errors.is_empty()) {
+            log.errors.extend(private.sessions_unread());
+        }
+        Ok(log)
     }
 }
 
