@@ -22,6 +22,7 @@ const GUIDE: &str = "notes/loops/guide.md";
 const RIG: &str = "notes/rig.md";
 const HULL: &str = "notes/hull.md";
 const ALONE: &str = "notes/alone.md";
+const LOG: &str = "notes/log.md";
 const FRESH: &str = "notes/made/fresh.md";
 
 /// The pages there are before anything is written.
@@ -33,6 +34,10 @@ const BEFORE: &[(&str, &str)] = &[
     ),
     (HULL, "# Hull\n\nTied with [[knots|a knot]].\n"),
     (ALONE, "# Alone\n"),
+    (
+        LOG,
+        "# Log\n\n<!-- expires: 2001-01-01 -->\nFrayed.\n\nHolds.\n",
+    ),
 ];
 
 /// Files by path, each with its text or none.
@@ -44,6 +49,22 @@ const DOES: &[(&str, Files)] = &[
     ("edit", &[(ALONE, Some("# Alone\n\nEdited.\n"))]),
     ("new", &[(FRESH, Some("# Fresh\n"))]),
     ("delete", &[(ALONE, None)]),
+    (
+        "expire",
+        &[
+            (LOG, Some("# Log\n\nHolds.\n")),
+            (
+                "expired/notes/log-parts.md",
+                Some(
+                    "---\nsummary: \"Expired parts from log\"\norigin: expiry-archive\n\
+                     expired_on: 2001-01-01\nexpired_from: \"notes/log.md\"\n---\n\
+                     # Expired parts from log\n\n\
+                     <!-- archived expiry part 1 -->\n## Expired 2001-01-01 — Log\n\n\
+                     Source: [[log]] (notes/log.md)\n\nFrayed.\n",
+                ),
+            ),
+        ],
+    ),
     (
         "move",
         &[
@@ -90,6 +111,9 @@ pub fn run(brain: &Brain, does: &str) -> Result<Written, ahjo_core::Error> {
         }
         "new" => brain.write(FRESH, "# Fresh\n", "a write", From::Nothing),
         "delete" => brain.delete("alone", "a write", Some(&base(ALONE))),
+        "expire" => {
+            (brain.archive_parts(LOG, &crate::expiry::today(), false)).map(|(written, _)| written)
+        }
         "clear" => brain.clear(None).map(|_| Written::default()),
         "move" => brain.move_page("knots", GUIDE, "a write", Some(&base(KNOTS))),
         _ => panic!("{does}"),
