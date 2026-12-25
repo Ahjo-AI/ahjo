@@ -170,7 +170,7 @@ where
         Ok(done) => return done.map_err(|e| format!("{e:#}")),
         Err(_) if d.withdraw() => {
             return Err(format!(
-                "its turn did not come within {} s; withdrawn unsent",
+                "it did not go in within {} s; withdrawn unsent",
                 deadline.as_secs_f32()
             ));
         }

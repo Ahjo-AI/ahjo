@@ -12,9 +12,10 @@
 //! paste never lands between the first and its Enter. Typing keeps its place
 //! in that order: keys typed while a delivery is in flight or waiting go to
 //! the pane after it, so they never become part of the submitted text.
-//! A delivery whose waiter has gone before its turn is dropped unsent, so
-//! one given up on (a deadline passed) never pastes late; one that has
-//! started finishes, and its waiter can tell which it was ([`Delivering`]).
+//! A delivery whose waiter has gone before its text goes in is dropped
+//! unsent, so one given up on (a deadline passed) never pastes late; one
+//! whose text is going in finishes, and its waiter can tell which it was
+//! ([`Delivering`]).
 //!
 //! A text that went in without its Enter is neither delivered nor refused:
 //! the user must look before sending it again, so it is
@@ -255,7 +256,7 @@ pub(super) struct Delivery {
     pub shell: Option<String>,
     pub pace: Pace,
     pub done: oneshot::Sender<Heard>,
-    /// [`WAITING`], then [`STARTED`] when its turn comes or [`WITHDRAWN`]
+    /// [`WAITING`], then [`STARTED`] when its text goes in or [`WITHDRAWN`]
     /// if its waiter gives up first: whichever happens first holds.
     pub turn: Arc<AtomicU8>,
 }
@@ -263,6 +264,12 @@ pub(super) struct Delivery {
 const WAITING: u8 = 0;
 const STARTED: u8 = 1;
 const WITHDRAWN: u8 = 2;
+
+/// Whether a delivery's text may go in: its waiter had not given up.
+fn starts(turn: &AtomicU8) -> bool {
+    turn.compare_exchange(WAITING, STARTED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
 
 impl Delivery {
     /// A delivery and what its waiter holds.
@@ -325,7 +332,7 @@ impl Delivery {
 
 /// A queued delivery's outcome: whether tmux took the text, and pressed
 /// Enter if asked, against the pane it was meant for. Dropping it before
-/// the delivery's turn withdraws the delivery.
+/// the text goes in withdraws the delivery.
 pub struct Delivering {
     heard: oneshot::Receiver<Heard>,
     turn: Arc<AtomicU8>,
@@ -352,8 +359,9 @@ impl Delivering {
         self.turn.load(Ordering::Acquire) == STARTED
     }
 
-    /// Withdraws the delivery if its turn has not come: true if it will
-    /// never be sent, false if it has started and runs to its end.
+    /// Withdraws the delivery if its text is not going in yet, as while it
+    /// waits for its pane to get ready: true if it will never be sent, false
+    /// if it has started and runs to its end.
     pub fn withdraw(&self) -> bool {
         match self
             .turn
@@ -429,6 +437,8 @@ struct Current {
     harness_seen: bool,
     pace: Pace,
     done: oneshot::Sender<Heard>,
+    /// See [`Delivery::turn`].
+    turn: Arc<AtomicU8>,
     phase: Phase,
     /// Replies still to come in this phase.
     outstanding: usize,
@@ -632,23 +642,25 @@ impl Deliveries {
         let quiet = now >= quiet_since + quiet_for;
         current.harness_seen |= matches!(readiness, Readiness::Ready | Readiness::Asking);
         // A harness still to come may be slow to take the terminal.
-        let starts = (!current.harness_seen)
+        let shows_by = (!current.harness_seen)
             .then(|| current.waited.unwrap_or(now) + HARNESS_STARTS)
-            .filter(|starts| readiness == Readiness::Shell && *starts > now);
+            .filter(|by| readiness == Readiness::Shell && *by > now);
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
-            Readiness::Ready if quiet => {
+            Readiness::Ready if quiet && starts(&current.turn) => {
                 current.paste(session, self.has_pane_modes, out, pending);
                 return;
             }
+            // Its waiter gave up meanwhile, and hears nothing.
+            Readiness::Ready if quiet => Heard::NotReady,
             Readiness::Asking if quiet => Heard::NotReady,
-            Readiness::Shell if quiet && starts.is_none() => Heard::HarnessGone,
+            Readiness::Shell if quiet && shows_by.is_none() => Heard::HarnessGone,
             _ if now >= deadline => Heard::NotReady,
             _ => {
                 // Only output changes what the pane shows, and output looks
                 // again sooner.
                 let next = if quiet {
-                    starts.unwrap_or(deadline).min(deadline)
+                    shows_by.unwrap_or(deadline).min(deadline)
                 } else {
                     (quiet_since + quiet_for).min(deadline)
                 };
@@ -801,10 +813,13 @@ impl Deliveries {
                     continue;
                 }
             };
-            if turn
-                .compare_exchange(WAITING, STARTED, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
+            // One that waits for its pane can be withdrawn until then.
+            let waits = ready.filter(|_| !text.is_empty());
+            let is_withdrawn = match waits {
+                Some(_) => turn.load(Ordering::Acquire) == WITHDRAWN,
+                None => !starts(&turn),
+            };
+            if is_withdrawn {
                 // Its waiter gave up before its turn: never sent.
                 continue;
             }
@@ -817,6 +832,7 @@ impl Deliveries {
                 harness_seen: false,
                 pace,
                 done,
+                turn,
                 phase: Phase::Pasting,
                 outstanding: 0,
                 pid: None,
@@ -825,7 +841,7 @@ impl Deliveries {
                 paste_failed: false,
                 blocked: None,
             };
-            match ready {
+            match waits {
                 _ if current.text.is_empty() => {}
                 Some(wait) => {
                     let now = Instant::now();
@@ -990,6 +1006,32 @@ mod tests {
         assert!(!out.contains("second"), "withdrawn, never pasted: {out}");
         assert!(out.contains("third"), "the next one in line goes: {out}");
         assert!(third_heard.started());
+    }
+
+    /// ahjo-nsb6: one waiting for its pane to get ready is not under way, so
+    /// it can still be withdrawn; from its paste on it cannot.
+    #[test]
+    fn a_delivery_is_withdrawn_until_its_text_goes_in() {
+        let quiet = Instant::now() + READY_QUIET;
+        for gives_up in [true, false] {
+            let mut deliveries = Deliveries::default();
+            let mut out = String::new();
+            let mut pending = VecDeque::new();
+            let wait = Some(Duration::from_secs(30));
+            let (first, first_heard) = Delivery::new(4, "first".into(), true, wait);
+            let (next, next_heard) = Delivery::new(4, "next".into(), false, None);
+            deliveries.push("$1", first, &mut out, &mut pending);
+            deliveries.push("$1", next, &mut out, &mut pending);
+            assert!(!first_heard.started(), "nothing has gone in");
+            if gives_up {
+                assert!(first_heard.withdraw());
+            }
+            let quiet = quiet + Duration::from_secs(1);
+            deliveries.looked("$1", Readiness::Ready, quiet, &mut out, &mut pending);
+            assert_eq!(out.contains("first"), !gives_up, "{out}");
+            assert_eq!(next_heard.started(), gives_up, "the next in line: {out}");
+            assert_eq!(first_heard.withdraw(), gives_up);
+        }
     }
 
     /// ahjo-6h05: a pane whose program never gets ready does not lock its
