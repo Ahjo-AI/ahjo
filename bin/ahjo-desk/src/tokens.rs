@@ -261,6 +261,8 @@ pub const REPLY_CARD: f32 = 340.;
 pub const REPLY_CHAR: f32 = 9.;
 pub const REPLY_LINE: f32 = 24.;
 pub const REPLY_CARD_FRAME: f32 = 72.;
+/// How much of the accent lies over the place a dragged file would take.
+pub const DROP_LIT: f32 = 0.16;
 /// Fading, the bar that says how far the other picture shows.
 pub const FADE_BAR: f32 = 240.;
 /// How far past a mark the line between two swiped pictures goes to bring

@@ -62,9 +62,12 @@ pub struct Staged {
     index: usize,
     /// The panel it is drawn in.
     slot: usize,
-    natural: (f32, f32),
+    /// Its own size, in its pixels.
+    pub natural: (f32, f32),
     /// Compared, it is drawn over the one in front of the same panel.
     over: bool,
+    /// His own picture stands here: `item` is the one it covers.
+    pub his: bool,
     sf: f32,
 }
 
@@ -113,6 +116,60 @@ pub(crate) fn caption(t: &Theme, item: &Item, rec: Option<usize>) -> Option<gpui
 }
 
 impl DeskApp {
+    /// The picture of his that is compared in the place of `media`.
+    pub fn stand_in(&self, media: &str) -> Option<String> {
+        self.draft().stand_ins.get(media).cloned()
+    }
+
+    /// Whether his own picture is seen now where `media` would be.
+    pub(crate) fn is_covered(&self, media: &str) -> bool {
+        let is_it = |s: &Staged| s.his && s.item.media.id == media;
+        self.view.side && self.staged.iter().any(is_it)
+    }
+
+    /// Why his own picture takes no mark: the agent would be told of one on
+    /// a picture it never showed.
+    pub(crate) fn no_marks_on_his(&mut self, cx: &mut Context<Self>) {
+        self.toast("Your own picture takes no marks. Write about it", cx);
+    }
+
+    /// `item` as it is compared: his picture in its place, named as his, or
+    /// itself.
+    fn compared_as(
+        &mut self,
+        ask: &Ask,
+        desk: usize,
+        item: &Item,
+        playing: bool,
+        cx: &mut Context<Self>,
+    ) -> (Shown, Item, bool) {
+        let his = self.stand_in(&item.media.id).filter(|_| self.view.side);
+        let Some(id) = his else {
+            return (
+                self.shown(ask, desk, item, playing, cx),
+                item.clone(),
+                false,
+            );
+        };
+        let shown = match self.pasted_picture(desk, &ask.id, &id, cx) {
+            Some(Pic::Ready { image, w, h, .. }) => Shown::Picture(image.clone(), (*w, *h)),
+            Some(Pic::Failed(e)) => Shown::Failed(e.clone()),
+            _ => Shown::Waiting("Fetching your picture".into()),
+        };
+        (shown, self.named(item), true)
+    }
+
+    /// `item` as it is named where it is compared.
+    fn named(&self, item: &Item) -> Item {
+        let mut named = item.clone();
+        if self.view.side && self.stand_in(&item.media.id).is_some() {
+            named.option = None;
+            named.tag = "Your picture".into();
+            named.media.caption.clear();
+        }
+        named
+    }
+
     fn shown(
         &mut self,
         ask: &Ask,
@@ -724,7 +781,8 @@ impl DeskApp {
     fn selected_badge(&self) -> Option<(Item, Bounds<Pixels>)> {
         let id = self.selected.as_ref()?;
         let m = self.marks().into_iter().find(|m| &m.id == id)?;
-        let on = (self.staged.iter()).find(|s| Some(&s.item.media.id) == m.media.as_ref())?;
+        let is_its = |s: &&Staged| !s.his && Some(&s.item.media.id) == m.media.as_ref();
+        let on = self.staged.iter().find(is_its)?;
         let room = self.room_of(on)?;
         let to = self.drawn(on)?;
         let size = gpui::size(px(tokens::BADGE), px(tokens::BADGE));
@@ -819,6 +877,12 @@ impl DeskApp {
         let Some(on) = self.staged.iter().find(is_it).filter(|_| self.view.side) else {
             return false;
         };
+        if on.his {
+            // Only alone does the picture it covers show.
+            self.view.side = false;
+            self.staged.clear();
+            return false;
+        }
         if !self.staged.iter().any(|s| s.over) {
             return true;
         }
@@ -851,7 +915,7 @@ impl DeskApp {
     /// The mark under `p` in the window, of the picture seen there: near a
     /// pin, a line or a box's edge, or with `inside` anywhere in a box.
     fn mark_under(&self, p: Point<Pixels>, inside: bool) -> Option<String> {
-        let on = self.facing(Some(p))?;
+        let on = self.facing(Some(p)).filter(|on| !on.his)?;
         let b = self.drawn(on)?;
         let item = &on.item;
         let (w, h) = (
@@ -941,7 +1005,13 @@ impl DeskApp {
         self.drawn_at.borrow_mut().resize(slots.len(), None);
         self.drawn_at.borrow_mut().truncate(slots.len());
         let sf = window.scale_factor();
-        let over = over_at.and_then(|p| match self.shown(ask, desk, &items[p], false, cx) {
+        let other = over_at.map(|p| self.compared_as(ask, desk, &items[p], false, cx));
+        let over_his = other.as_ref().is_some_and(|(.., his)| *his);
+        let names = over_at.map(|p| {
+            let named = |i: usize| self.named(&items[i]);
+            (named(at), named(p))
+        });
+        let over = other.and_then(|(shown, ..)| match shown {
             Shown::Picture(image, natural) => Some(Over {
                 ink: Ink::default(),
                 image,
@@ -952,9 +1022,9 @@ impl DeskApp {
             }),
             _ => None,
         });
-        let over_controls = over_at
+        let over_controls = names
             .zip(over.as_ref())
-            .map(|(p, o)| self.over_controls(t, o, &items[at], &items[p], window, cx))
+            .map(|((front, other), o)| self.over_controls(t, o, &front, &other, window, cx))
             .unwrap_or_default();
         let mut over_controls = Some(over_controls);
         let fading = over.is_some() && mode == Compare::Fade;
@@ -962,25 +1032,29 @@ impl DeskApp {
         let mut natural = None;
         for (slot, &i) in slots.iter().enumerate() {
             let item = &items[i];
-            let shown = self.shown(ask, desk, item, slot == 0, cx);
+            let (shown, named, his) = self.compared_as(ask, desk, item, slot == 0, cx);
             if slot == 0
                 && let Shown::Picture(_, n) = &shown
             {
                 natural = Some(*n);
                 self.last_shape.set(n.0 / n.1.max(1.));
             }
-            let staged = |index: usize, natural, over| Staged {
+            let staged = |index: usize, natural, over, his| Staged {
                 item: items[index].clone(),
                 index,
                 slot,
                 natural,
                 over,
+                his,
                 sf,
             };
             if let Shown::Picture(_, n) = &shown {
-                self.staged.push(staged(i, *n, false));
+                self.staged.push(staged(i, *n, false, his));
             }
-            let mut ink = self.ink(ask, desk, item, cx);
+            let mut ink = match his {
+                true => Ink::default(),
+                false => self.ink(ask, desk, item, cx),
+            };
             let (mut over, controls) = if slot == 0 {
                 (over.clone(), over_controls.take().unwrap_or_default())
             } else {
@@ -989,8 +1063,10 @@ impl DeskApp {
             if let Some((o, p)) = over.as_mut().zip(over_at)
                 && matches!(shown, Shown::Picture(..))
             {
-                self.staged.push(staged(p, o.natural, true));
-                o.ink = self.ink(ask, desk, &items[p], cx);
+                self.staged.push(staged(p, o.natural, true, over_his));
+                if !over_his {
+                    o.ink = self.ink(ask, desk, &items[p], cx);
+                }
                 if fading {
                     // Two pictures' marks at once would not say whose each
                     // is: those of the one that shows more.
@@ -999,18 +1075,26 @@ impl DeskApp {
                     hidden.replies.clear();
                 }
             }
+            let places = match over_at.filter(|_| slot == 0) {
+                Some(p) => vec![item.media.id.clone(), items[p].media.id.clone()],
+                None if slots.len() > 1 => vec![item.media.id.clone()],
+                None => vec![],
+            };
+            let split = (mode == Compare::Swipe).then_some(self.view.split);
+            let places = drop_places(t, places, split.unwrap_or(0.5), cx);
             panels.push((
                 i,
                 self.panel(
                     t,
                     slot,
-                    item,
+                    &named,
                     shown,
                     rec,
                     slots.len() > 1,
                     ink,
                     over,
                     controls,
+                    places,
                     cx.weak_entity(),
                 ),
             ));
@@ -1114,8 +1198,12 @@ impl DeskApp {
                         return;
                     }
                     if drawing {
-                        if let Some((item, n)) = app.on_picture(e.position) {
-                            app.draw_start(&item.media.id, n, cx);
+                        match app.on_picture(e.position) {
+                            Some((item, n)) => app.draw_start(&item.media.id, n, cx),
+                            None if app.facing(Some(e.position)).is_some_and(|on| on.his) => {
+                                app.no_marks_on_his(cx)
+                            }
+                            None => {}
                         }
                         return;
                     }
@@ -1149,10 +1237,14 @@ impl DeskApp {
                 cx.listener(move |app, e: &MouseDownEvent, window, cx| {
                     window.focus(&app.focus, cx);
                     app.drawing = None;
-                    let target = Target::Surface {
-                        item: app.facing_item(Some(e.position)),
-                        at: app.on_picture(e.position).map(|(_, at)| at),
-                        mark: app.mark_under(e.position, true),
+                    let his = app.facing(Some(e.position)).filter(|on| on.his);
+                    let target = match his {
+                        Some(on) => Target::StandIn(on.item.media.id.clone()),
+                        None => Target::Surface {
+                            item: app.facing_item(Some(e.position)),
+                            at: app.on_picture(e.position).map(|(_, at)| at),
+                            mark: app.mark_under(e.position, true),
+                        },
                     };
                     app.context_menu(target, Spot::point(e.position), cx);
                 }),
@@ -1279,7 +1371,7 @@ impl DeskApp {
 
     /// The reply pin under `p` in the window, on the picture seen there.
     fn reply_under(&self, p: Point<Pixels>) -> Option<String> {
-        let on = self.facing(Some(p))?;
+        let on = self.facing(Some(p)).filter(|on| !on.his)?;
         let b = self.drawn(on)?;
         let reach = tokens::BADGE / 2. + tokens::MARK_REACH / 2.;
         self.replies_on(&on.item.media.id)
@@ -1301,7 +1393,7 @@ impl DeskApp {
         let mut taken: Vec<Bounds<Pixels>> = Vec::new();
         let compared = self.staged.len() > 1;
         let mut cards = Vec::new();
-        for on in &self.staged {
+        for on in self.staged.iter().filter(|on| !on.his) {
             let Some(to) = self.drawn(on) else { continue };
             for (n, reply) in self.replies_on(&on.item.media.id) {
                 let q = reply.was.points[0];
@@ -1488,9 +1580,9 @@ impl DeskApp {
     }
 
     /// The picture seen at `p` and where on it that is, 0 to 1 across it;
-    /// off it, nothing.
+    /// off it, or on one of his own, nothing.
     fn on_picture(&self, p: Point<Pixels>) -> Option<(Item, [f64; 2])> {
-        let on = self.facing(Some(p))?;
+        let on = self.facing(Some(p)).filter(|on| !on.his)?;
         let at = across(self.drawn(on)?, p);
         (at.iter().all(|v| (0. ..=1.).contains(v))).then(|| (on.item.clone(), at))
     }
@@ -1515,6 +1607,7 @@ impl DeskApp {
         mut ink: Ink,
         mut over: Option<Over>,
         controls: Vec<AnyElement>,
+        places: Vec<AnyElement>,
         me: gpui::WeakEntity<Self>,
     ) -> AnyElement {
         let rooms = self.rooms.clone();
@@ -1671,6 +1764,7 @@ impl DeskApp {
             .h_full()
             .child(body)
             .children(caption.map(|c| c.absolute().left(px(GAP)).top(px(GAP)).max_w(relative(0.8))))
+            .children(places)
             .when(two && slot == 0, |d| d.border_r_1().border_color(t.divider))
             .into_any_element()
     }
@@ -2089,6 +2183,40 @@ impl DeskApp {
             .into_any_element(),
         )
     }
+}
+
+/// Where a file can be dropped on a panel to be compared there: the place of
+/// each of `media`, the first left of `split`, the other right of it. One
+/// alone has the whole panel. A place shows itself only under what is dragged.
+fn drop_places(
+    t: &Theme,
+    media: Vec<String>,
+    split: f32,
+    cx: &mut Context<DeskApp>,
+) -> Vec<AnyElement> {
+    let lit = alpha(t.accent, tokens::DROP_LIT);
+    let two = media.len() > 1;
+    let place = |(n, media): (usize, String)| {
+        let (from, to) = match (two, n) {
+            (false, _) => (0., 1.),
+            (true, 0) => (0., split),
+            (true, _) => (split, 1.),
+        };
+        let name = format!("drop-{media}");
+        div()
+            .debug_selector(move || name)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative(from))
+            .w(relative(to - from))
+            .drag_over::<gpui::ExternalPaths>(move |d, _, _, _| d.bg(lit))
+            .on_drop(cx.listener(move |app, paths: &gpui::ExternalPaths, _, cx| {
+                app.drop_at(Some(media.clone()), paths.paths(), cx)
+            }))
+            .into_any_element()
+    };
+    media.into_iter().enumerate().map(place).collect()
 }
 
 /// What a picture is called where two are compared: its option's letter

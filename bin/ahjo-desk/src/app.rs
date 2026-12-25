@@ -1365,6 +1365,9 @@ impl DeskApp {
         if self.read_only() {
             return;
         }
+        if self.is_covered(&item.media.id) {
+            return self.no_marks_on_his(cx);
+        }
         if item.doc || item.kind() == Some(MediaKind::Text) {
             // The document is marked by its words, an attached text not at
             // all; a word on all of it is his answer.
@@ -2503,7 +2506,20 @@ impl DeskApp {
     }
 
     pub(crate) fn drop_files(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
-        self.attach(paths.iter().cloned().map(Pasted::File).collect(), cx);
+        self.drop_at(None, paths, cx);
+    }
+
+    /// Files dropped on the compared picture `place`: they go with his
+    /// answer, and the first picture of them is compared in its place until
+    /// he sends it.
+    pub(crate) fn drop_at(
+        &mut self,
+        place: Option<String>,
+        paths: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        let files = paths.iter().cloned().map(Pasted::File).collect();
+        self.attach(files, place, cx);
     }
 
     fn paste_pictures(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
@@ -2517,10 +2533,10 @@ impl DeskApp {
                 _ => {}
             }
         }
-        self.attach(pasted, cx);
+        self.attach(pasted, None, cx);
     }
 
-    fn attach(&mut self, pasted: Vec<Pasted>, cx: &mut Context<Self>) {
+    fn attach(&mut self, pasted: Vec<Pasted>, mut place: Option<String>, cx: &mut Context<Self>) {
         let Some(draft) = self.draft_key() else {
             return;
         };
@@ -2558,10 +2574,17 @@ impl DeskApp {
                     match got {
                         Ok(a) => {
                             let answer = app.drafts.entry(draft.clone()).or_default();
+                            let is_picture = a.name.is_none();
                             if let Some(name) = a.name {
                                 answer.file_names.insert(a.id.clone(), name);
                             }
-                            answer.attachments.push(a.id);
+                            let is_there = answer.attachments.contains(&a.id);
+                            if place.is_none() || !is_there {
+                                answer.attachments.push(a.id.clone());
+                            }
+                            if is_picture && let Some(media) = place.take() {
+                                answer.stand_in(media, &a.id);
+                            }
                             app.drafts_changed = true;
                             // The round may be over since.
                             let d = app.desks.iter().position(|d| d.place.url == draft.0);
@@ -2582,8 +2605,7 @@ impl DeskApp {
     /// it goes nowhere unless sent.
     pub fn unpaste(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(d) = self.draft_mut() {
-            d.file_names.remove(id);
-            d.attachments.retain(|p| p != id);
+            d.take_out(id);
         }
         cx.notify();
     }

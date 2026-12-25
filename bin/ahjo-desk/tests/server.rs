@@ -14,7 +14,8 @@ use std::time::Duration;
 use ahjo_app_desk::answer::Verdict;
 use ahjo_app_desk::app::{DeskApp, Pic, Reach};
 use ahjo_app_desk::desk::{self, Place, Unread};
-use ahjo_app_desk::model::{Mark, Stamp};
+use ahjo_app_desk::marks::Tool;
+use ahjo_app_desk::model::{Compare, Mark, Stamp};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::http;
 use ahjo_desk_contract::{
@@ -665,5 +666,95 @@ fn an_answer_given_elsewhere_waits_for_the_node(cx: &mut gpui::TestAppContext) {
         node.sent().len() == 1
     });
     assert!(server.call(&untold).ids.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Drops the file at `path` on what `selector` names.
+fn drop_on(cx: &mut VisualTestContext, selector: &'static str, path: &Path) {
+    let position = centre(cx, selector);
+    let paths = gpui::ExternalPaths(std::iter::once(path.to_owned()).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+}
+
+/// What is seen in the middle of the place `selector` names: whose place it
+/// is, and how wide his picture there is, if it is one of his.
+fn seen(
+    app: &Entity<DeskApp>,
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> (String, Option<f32>) {
+    cx.run_until_parked();
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    app.read_with(cx, |a, _| {
+        let on = a.facing(Some(at)).expect("a picture");
+        (on.item.media.id.clone(), on.his.then_some(on.natural.0))
+    })
+}
+
+/// A picture file dropped on either of two compared pictures is compared in
+/// its place, however they are compared, and goes with the answer
+/// (ahjo-6368).
+#[gpui::test]
+fn a_picture_dropped_on_a_compared_one_stands_in_its_place(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-stand-in");
+    let server = Server::start(&dir, DESKS);
+    let shown = Draft {
+        media: vec![server.picture("oak.png"), server.picture("ash.png")],
+        ..titled("Which wood?")
+    };
+    server.post("lamps", None, shown);
+    let (app, cx) = open(&server, None, &dir, cx);
+    until(cx, "the ask", |cx| {
+        app.read_with(cx, |a, _| a.queue().len() == 1)
+    });
+    show(&app, cx, "L1");
+    let mut width = 40;
+    for mode in [Compare::Swipe, Compare::Fade, Compare::Side] {
+        app.update(cx, |a, cx| a.set_compare(mode, cx));
+        for (place, media, fade) in [("drop-m1", "m1", 0.2), ("drop-m2", "m2", 0.8)] {
+            app.update(cx, |a, cx| {
+                a.view.fade = fade;
+                cx.notify();
+            });
+            until(cx, "both pictures", |cx| {
+                app.read_with(cx, |a, _| a.compared() == 2)
+            });
+            let before = seen(&app, cx, place);
+            assert_eq!(before.0, media, "{mode:?}");
+            width += 1;
+            let file = dir.join(format!("mine-{width}.png"));
+            image::RgbImage::new(width, 30).save(&file).unwrap();
+            drop_on(cx, place, &file);
+            let now = (media.to_owned(), Some(width as f32));
+            until(cx, "his picture in its place", |cx| {
+                app.read_with(cx, |a, _| a.compared() == 2) && seen(&app, cx, place) == now
+            });
+        }
+    }
+    let draft = app.read_with(cx, |a, _| a.draft());
+    assert_eq!(draft.attachments.len(), 2, "one a place: {draft:?}");
+
+    // The agent never showed them, so they take no marks.
+    app.update(cx, |a, cx| a.set_tool(Tool::Pin, cx));
+    click(cx, "drop-m2");
+    app.update(cx, |a, cx| a.set_tool(Tool::Look, cx));
+    assert!(app.read_with(cx, |a, _| a.marks().is_empty()));
+
+    // One is taken out again, and the agent's stands there as before.
+    let at = centre(cx, "drop-m1");
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    click(cx, "menu-label-Take your picture out");
+    assert_eq!(seen(&app, cx, "drop-m1"), ("m1".into(), None));
+
+    app.update(cx, |a, cx| a.send(Verdict::Send, cx));
+    after_undo(cx);
+    until(cx, "the answer", |_| {
+        server.ask("lamps", "L1").now.status == Status::Answered
+    });
+    let answer = server.ask("lamps", "L1").now.answer.unwrap();
+    assert_eq!(answer.attachments.len(), 1);
+    assert!(answer.attachments[0].name.ends_with(".png"));
     let _ = std::fs::remove_dir_all(dir);
 }

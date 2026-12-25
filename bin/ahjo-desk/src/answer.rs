@@ -48,9 +48,30 @@ pub struct Draft {
     #[serde(rename = "pictures")]
     pub attachments: Vec<String>,
     pub file_names: BTreeMap<String, String>,
+    /// Which of them stand in a compared picture's place until it is sent,
+    /// by the media id of that picture.
+    pub stand_ins: BTreeMap<String, String>,
 }
 
 impl Draft {
+    /// Puts his picture `id`, just attached, in the place of `media`. The one
+    /// that stood there leaves the answer, unless it stands elsewhere too.
+    pub fn stand_in(&mut self, media: String, id: &str) {
+        if let Some(old) = self.stand_ins.insert(media, id.to_owned())
+            && !self.stand_ins.values().any(|it| *it == old)
+        {
+            self.take_out(&old);
+        }
+    }
+
+    /// Takes the attachment `id` out of the answer, and out of every place it
+    /// stood in.
+    pub fn take_out(&mut self, id: &str) {
+        self.file_names.remove(id);
+        self.attachments.retain(|it| it != id);
+        self.stand_ins.retain(|_, it| it != id);
+    }
+
     pub fn said(&self, q: &Question) -> Said {
         self.grill.get(&q.id).cloned().unwrap_or_default()
     }
@@ -350,6 +371,7 @@ mod tests {
             marks: Some(vec![mark]),
             attachments: vec!["pasted-1.png".into(), "file-a".into()],
             file_names: BTreeMap::from([("file-a".into(), "notes.txt".into())]),
+            stand_ins: BTreeMap::from([("m1".into(), "file-a".into())]),
         };
         let desk = "http://127.0.0.1:8774".to_string();
         drafts.insert((desk.clone(), "AQ2".into(), 2), written.clone());

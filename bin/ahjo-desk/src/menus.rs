@@ -26,6 +26,8 @@ pub enum Target {
         at: Option<[f64; 2]>,
         mark: Option<String>,
     },
+    /// His own picture, compared in the place of this media.
+    StandIn(String),
     /// The document, at its character.
     Paper(usize),
     /// A published page, shown here or in the browser.
@@ -77,6 +79,7 @@ impl DeskApp {
         let mut rows = self.prose_rows(spot.pressed(), &target);
         rows.extend(match target {
             Target::Surface { item, at, mark } => self.surface_rows(item, at, mark, cx),
+            Target::StandIn(media) => self.stand_in_rows(&media, cx),
             Target::Paper(at) => self.paper_rows(at, cx),
             Target::Page => self.page_rows(cx),
             Target::Written => self.written_rows(spot.pressed()),
@@ -124,6 +127,19 @@ impl DeskApp {
         self.frame.read(cx).stack.iter().any(|s| {
             matches!(s, ahjo_app_kit::frame::Surface::Popup(p) if p.name().starts_with(CONTEXT))
         })
+    }
+
+    /// His picture in the place of `media`: it takes no marks, and leaves
+    /// with one row.
+    fn stand_in_rows(&self, media: &str, cx: &mut Context<Self>) -> Vec<MenuRow> {
+        let Some(id) = self.stand_in(media).filter(|_| !self.read_only()) else {
+            return vec![];
+        };
+        let act = Act(cx.weak_entity());
+        vec![MenuRow::new(
+            "Take your picture out",
+            act.run(move |app, cx| app.unpaste(&id, cx)),
+        )]
     }
 
     /// The picture or clip `item`: the mark under the pointer, a note
