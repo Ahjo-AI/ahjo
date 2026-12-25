@@ -725,6 +725,33 @@ pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: 
     closes && dismiss_top(frame, window, cx)
 }
 
+/// Tab and Shift+Tab that nothing with the keyboard took (a terminal and a
+/// code editor take theirs): the keyboard goes to the window's next control,
+/// or the one before. Not while something is open over the page, which the
+/// keyboard would leave. True when it was this key.
+pub fn tab_key(
+    frame: &Entity<AppFrame>,
+    e: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let held = e.keystroke.modifiers;
+    if e.keystroke.key != "tab"
+        || held.control
+        || held.alt
+        || held.platform
+        || !frame.read(cx).stack.is_empty()
+    {
+        return false;
+    }
+    if held.shift {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    true
+}
+
 /// The note of a zoom says the reset key puts it back: while it shows, the
 /// key does, wherever the keyboard and the pointer are. One press resets one
 /// thing: held, it does not go on to what else has a zoom. True when the key

@@ -178,6 +178,11 @@ impl Render for OwnWindow {
             .text_size(px(size::TEXT))
             .capture_key_down(cx.listener(Self::key))
             .on_key_down(cx.listener(Self::zoom_key))
+            .on_key_down(cx.listener(|view, e, window, cx| {
+                if frame::tab_key(&view.frame, e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .relative()

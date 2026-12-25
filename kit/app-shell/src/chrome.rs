@@ -802,6 +802,12 @@ impl Render for Shell {
             .text_size(px(size::TEXT))
             .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::zoom_key))
+            .on_key_down(cx.listener(|s, e, window, cx| {
+                let frame = s.hub.read(cx).frame.clone();
+                if frame::tab_key(&frame, e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(Self::hears_presses(cx))
             .child(self.render_tab_bar(window, cx))
             .child(

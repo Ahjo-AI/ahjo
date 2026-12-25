@@ -303,6 +303,8 @@ pub fn tab_bar(t: &Theme) -> Div {
         )
 }
 
+/// A button, reachable with Tab and pressed with Enter or Space. A click
+/// on it leaves the keyboard to the page around it.
 pub fn button(
     t: &Theme,
     id: impl Into<ElementId>,
@@ -321,6 +323,14 @@ pub fn button(
         .text_size(px(size::TEXT))
         .cursor_pointer()
         .relative()
+        .keyboard_stop()
+        // The key that presses it does nothing more in the page around it.
+        .on_key_down(|e, _, cx| {
+            let key = &e.keystroke;
+            if matches!(key.key.as_str(), "enter" | "space") && !key.modifiers.modified() {
+                cx.stop_propagation();
+            }
+        })
         .child(text.into())
         // A press here quiets its tooltip and places the menu it opens.
         .child(crate::pointer::watch());
