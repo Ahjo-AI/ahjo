@@ -127,7 +127,8 @@ impl RelaysRead {
 /// - `[…]`, a list of runs, when every run of the node was read, in this
 ///   frame or in those before it on the same watch;
 /// - `{"runs": […], "unread": [{"run_id": "…", "why": "…"}]}` while some
-///   could not be: `unread` names every one that still cannot;
+///   could not be: `unread` names every one that still cannot, so a run
+///   neither read nor named there is gone;
 /// - `{"error": "…"}` alone when the runs could not be listed.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]

@@ -360,7 +360,11 @@ mod tests {
         let RunsRead::Failed { error } = told_runs(&mut channel).await else {
             panic!("the failure is told");
         };
-        assert!(error.contains("runs: "), "{error}");
+        assert!(error.starts_with("runs: "), "{error}");
+        // `run list` tells a chat the same, without where the folder is.
+        let listed = channel.relays.coordinator.list(None, false).unwrap_err();
+        assert_eq!(listed.message, error);
+        assert!(!error.contains(root.to_str().unwrap()), "{error}");
         // The next change lists them again, all of them.
         std::fs::remove_file(root.join("runs")).unwrap();
         std::fs::rename(root.join("aside"), root.join("runs")).unwrap();
@@ -406,6 +410,24 @@ mod tests {
         };
         let ids: Vec<_> = runs.iter().map(|r| r.run_id.as_str()).collect();
         assert_eq!(ids, ["run_test", "run_torn"]);
+        drop(channel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_run_whose_file_cannot_be_looked_at_is_unread_not_gone() {
+        let (root, relays) = lab("relays-run-unseen");
+        // A link to itself cannot be followed, for any user.
+        let file = root.join("runs/run_loop.ndjson");
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let frozen = relays.coordinator.frozen_relay("run_loop").unwrap_err();
+        assert_ne!(frozen.code, "not_found");
+        let mut channel = Connection::new(relays);
+        channel.receive(&[WATCH_RUNS, 1]).unwrap();
+        let RunsRead::Part { runs, unread } = told_runs(&mut channel).await else {
+            panic!("the run is named");
+        };
+        assert!(runs.is_empty());
+        assert_eq!(unread[0].run_id, "run_loop");
         drop(channel);
         std::fs::remove_dir_all(root).unwrap();
     }

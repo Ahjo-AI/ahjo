@@ -262,12 +262,13 @@ impl Coordinator {
         ))
     }
     pub fn run(&self, id: &str) -> Result<RunProjection, crate::Error> {
-        // An id no run could have is no run either.
-        if self
-            .ledger(id)
-            .is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput)
-            || self.ledger(id).is_ok_and(|ledger| !ledger.path().exists())
-        {
+        let is_run = match self.ledger(id) {
+            // A file that cannot be looked at may still be there.
+            Ok(ledger) => ledger.path().try_exists().map_err(crate::error::io)?,
+            // An id no run could have is no run either.
+            Err(error) => error.kind() != io::ErrorKind::InvalidInput,
+        };
+        if !is_run {
             return Err(crate::Error::new(
                 "not_found",
                 format!("there is no run {id:?} on this node; ahjo run list shows its runs"),
@@ -284,7 +285,7 @@ impl Coordinator {
     pub fn frozen_relay(&self, id: &str) -> Result<ahjo_relay_model::Relay, crate::Error> {
         (|| -> io::Result<ahjo_relay_model::Relay> {
             let ledger = self.ledger(id)?;
-            if !ledger.path().exists() {
+            if !ledger.path().try_exists()? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "run not found"));
             }
             let path = self
@@ -327,11 +328,14 @@ impl Coordinator {
     }
     /// Every run that can be read, the oldest first, and each that cannot
     /// with why. No `runs` folder is no runs; one that cannot be listed is
-    /// the error.
+    /// the error, which a chat can read, so it does not say where the folder
+    /// is.
     pub fn read_all(&self) -> Result<RunsHeld, crate::Error> {
         let mut runs = Vec::new();
         let mut unread = Vec::new();
-        for id in crate::links::list_names(&self.inner.root.join("runs"), ".ndjson")? {
+        let ids = crate::links::names_in(&self.inner.root.join("runs"), ".ndjson")
+            .map_err(|error| crate::Error::new("io", format!("runs: {error}")))?;
+        for id in ids {
             match self.run(&id) {
                 Ok(run) => runs.push(run),
                 // Gone since it was listed, or a file no run could have.

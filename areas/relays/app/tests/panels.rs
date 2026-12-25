@@ -653,10 +653,25 @@ fn after_a_restart_the_relays_are_at_the_view_they_had(cx: &mut TestAppContext) 
 }
 
 /// A run deleted while the app was closed is not waited for: the panel is at
-/// the list once the node's runs are read.
+/// the list once the node's runs are listed, also while another cannot be
+/// read.
 #[gpui::test]
 fn after_a_restart_the_relays_leave_a_run_that_is_gone(cx: &mut TestAppContext) {
+    leaves_a_gone_run(cx, false);
+}
+
+#[gpui::test]
+fn a_run_that_is_gone_is_left_beside_one_that_cannot_be_read(cx: &mut TestAppContext) {
+    leaves_a_gone_run(cx, true);
+}
+
+fn leaves_a_gone_run(cx: &mut TestAppContext, other_is_torn: bool) {
     let running = start(true);
+    if other_is_torn {
+        let id = running.run.clone().unwrap();
+        let runs = (running.settings.parent().unwrap()).join("relays/runs");
+        std::fs::write(runs.join(format!("{id}.ndjson")), "not a run\n").unwrap();
+    }
     let place = format!("run/{}/gone", running.id);
     let (shell, cx) = restarted_at(cx, &running, &place);
     until(cx, "the panel at the list", |cx| {

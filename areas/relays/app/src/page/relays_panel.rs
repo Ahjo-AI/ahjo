@@ -1140,7 +1140,7 @@ impl Render for RelaysPanel {
             let store = &page.read(cx).state;
             let is_here = |node: &str, run: &str| {
                 let feed = store.nodes.get(node);
-                feed.is_some_and(|feed| feed.runs.contains_key(run))
+                feed.is_some_and(|feed| feed.has_run(run))
             };
             let trail = &self.trail;
             self.unheard

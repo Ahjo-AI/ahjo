@@ -40,8 +40,8 @@ pub struct Feed {
     >,
     pub relays: Option<Vec<RelayListing>>,
     pub runs: BTreeMap<String, RunProjection>,
-    /// The node has read and sent every run it has, so one that is not in
-    /// `runs` is gone rather than not yet read.
+    /// The node has listed its runs, so one it neither sent nor named as
+    /// unread is gone rather than not yet read.
     pub runs_read: bool,
     /// The runs the node has but cannot read, with why.
     unread: BTreeMap<String, String>,
@@ -91,11 +91,16 @@ impl Feed {
         if let Some(why) = self.unread.get(id) {
             return Some(format!("This run could not be read: {why}"));
         }
-        // Another run that cannot be read says nothing of one that was.
-        if self.runs.contains_key(id) && !self.unread.is_empty() {
+        // Another run that cannot be read says nothing of this one.
+        if !self.unread.is_empty() {
             return None;
         }
         self.errors.get(&RUNS_SNAPSHOT).cloned()
+    }
+
+    /// The node has run `id`, whether or not it could be read.
+    pub fn has_run(&self, id: &str) -> bool {
+        self.runs.contains_key(id) || self.unread.contains_key(id)
     }
 
     pub fn errors(&self) -> impl Iterator<Item = &String> {
@@ -277,7 +282,7 @@ impl Store {
                 feed.relays = Some(snapshot.relays);
             }
             Frame::Runs(read) => {
-                feed.runs_read = matches!(read, RunsRead::All(_));
+                feed.runs_read = !matches!(read, RunsRead::Failed { .. });
                 feed.unread.clear();
                 let runs = match read {
                     RunsRead::All(runs) => runs,
@@ -324,27 +329,29 @@ mod tests {
         assert!(store.nodes["node"].errors.contains_key(&SNAPSHOT));
     }
 
-    /// A run counts as gone only once every run was read; until then the
-    /// feed says which could not be, or that none could be listed.
+    /// Once the runs are listed, one neither read nor named as unread is
+    /// gone; while they cannot be listed, none is.
     #[test]
-    fn runs_the_node_could_not_read_are_not_taken_for_gone() {
+    fn only_a_run_the_node_does_not_name_is_gone() {
         let mut store = Store::default();
         let mut take = |body: &str| {
             let frame = store.read_frame("node", RUNS_SNAPSHOT, body.as_bytes());
             store.apply_frame("node", frame.expect("it reads"));
             let feed = &store.nodes["node"];
-            (feed.runs_read, feed.run_unread("a"), feed.run_unread("b"))
+            let gone = |id| feed.runs_read && !feed.has_run(id);
+            let why = (feed.run_unread("a"), feed.run_unread("b"));
+            ((gone("a"), gone("b")), why)
         };
         let failed = Some("The node's runs could not be read: denied".to_owned());
         assert_eq!(
             take(r#"{"error":"denied"}"#),
-            (false, failed.clone(), failed)
+            ((false, false), (failed.clone(), failed))
         );
-        let (is_read, a, b) = take(r#"{"runs":[],"unread":[{"run_id":"a","why":"cut off"}]}"#);
-        assert!(!is_read);
+        let (gone, (a, b)) = take(r#"{"runs":[],"unread":[{"run_id":"a","why":"cut off"}]}"#);
+        assert_eq!(gone, (false, true));
         assert_eq!(a.unwrap(), "This run could not be read: cut off");
-        assert_eq!(b.unwrap(), "Run a could not be read: cut off");
-        assert_eq!(take("[]"), (true, None, None));
+        assert_eq!(b, None);
+        assert_eq!(take("[]"), ((true, true), (None, None)));
     }
 
     /// A small graph is routed again when its board's shape changes, even
