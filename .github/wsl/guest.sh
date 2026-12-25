@@ -7,7 +7,7 @@ node=http://127.0.0.1:7300
 export AHJO_RELEASES=file://$HOME/releases
 t0=$(date +%s.%N)
 pass() { echo "PASS $1: $2"; }
-fail() { echo "FAIL $1: $2"; }
+fail() { echo "FAIL $1: $2"; echo "$1: $2" >>"$out/failed.txt"; }
 took() { awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f s",b-a}'; }
 case $1 in
 root)
@@ -25,8 +25,8 @@ before)
   ls -la /mnt/wslg /tmp/.X11-unix "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" 2>&1
   systemctl is-system-running
   systemctl --user status 2>&1 | head -5
-  mkdir -p "$HOME/releases/latest/download" "$HOME/releases/download/v0.1.0"
-  cp "$dist"/* "$HOME/releases/latest/download/"; cp "$dist"/* "$HOME/releases/download/v0.1.0/" ;;
+  mkdir -p "$HOME/releases/latest/download" "$HOME/releases/download/v0.1.1"
+  cp "$dist"/* "$HOME/releases/latest/download/"; cp "$dist"/* "$HOME/releases/download/v0.1.1/" ;;
 swarm-no-bd)
   sh "$HOME/releases/latest/download/install.sh"; echo "exit $?" ;;
 bd)

@@ -4,58 +4,20 @@ on:
     branches: [wsl-check]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: wsl-check
   cancel-in-progress: true
 jobs:
-  linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with: { ref: b59b3b0153728156a8f9ab3a5a356c02759eb3c8 }
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - run: >
-          sudo apt-get update && sudo apt-get install -y pkg-config
-          libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev
-          libwayland-dev libfontconfig1-dev libfreetype-dev
-      - run: scripts/release-build
-      - run: |
-          stem=ahjo-0.1.1-x86_64-linux
-          mkdir -p "dist/$stem"
-          cp target/release/{ahjo,ahjo-swarm,desk,ahjo-desk,brain,ahjo-brain} "dist/$stem/"
-          scripts/brain-model "dist/$stem/brain-model"
-          cp bin/ahjo/install.sh dist/
-          cd dist && tar --owner=0 --group=0 --numeric-owner -czf "$stem.tar.gz" "$stem" && rm -r "$stem"
-          sha256sum "$stem.tar.gz" install.sh > SHA256SUMS
-          ls -l; cat SHA256SUMS
-      - uses: actions/upload-artifact@v7
-        with: { name: dist, path: dist/, if-no-files-found: error, retention-days: 3 }
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-        with: { ref: b59b3b0153728156a8f9ab3a5a356c02759eb3c8 }
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p ahjo -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk
-      - run: |
-          mkdir apps
-          foreach ($f in 'ahjo','ahjo-swarm','ahjo-brain','ahjo-desk') { copy "target\release\$f.exe" apps\ }
-      - uses: actions/upload-artifact@v7
-        with: { name: winapps, path: apps/, if-no-files-found: error, retention-days: 3 }
   # The app of Linux in a WSL window, on the Windows screen (ahjo-ssz1.22, step 1).
   wsl-window:
-    needs: linux
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
-        with: { name: dist, path: 'C:\dist' }
+        with: { name: dist, path: 'C:\dist', run-id: 51823541247, github-token: '${{ github.token }}' }
       - name: a clean Ubuntu in WSL, and Swarm by the README
         shell: pwsh
         run: |
@@ -88,21 +50,26 @@ jobs:
             Get-Content "$Out\$p-wsl.log" | Select-Object -Last 15
             wsl.exe -d $D -- pkill $p
           }
+      - name: every check passed
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path C:\check\failed.txt) { Get-Content C:\check\failed.txt; exit 1 }
+          if (-not (Test-Path C:\check)) { "nothing was checked"; exit 1 }
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: wsl-window, path: 'C:\check', retention-days: 7 }
   # Windows with a node in WSL: the PowerShell line, each app connected (ahjo-ssz1.18, cases 3 and 4).
   windows-install:
-    needs: [linux, windows]
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
-        with: { name: dist, path: 'C:\dist' }
+        with: { name: dist, path: 'C:\dist', run-id: 51823541247, github-token: '${{ github.token }}' }
       - uses: actions/download-artifact@v7
-        with: { name: winapps, path: 'C:\winapps' }
+        with: { name: winapps, path: 'C:\winapps', run-id: 51823541247, github-token: '${{ github.token }}' }
       - name: a clean Ubuntu in WSL, and Swarm, Desk and Brain by the README
         shell: pwsh
         run: |
@@ -129,7 +96,7 @@ jobs:
           New-Item -ItemType Directory -Force "$env:APPDATA\Ahjo" | Out-Null
           [IO.File]::WriteAllText("$env:APPDATA\Ahjo\desk.json", '{"desks":[],"order":"newest"}')
           $t = Get-Date
-          try { irm http://127.0.0.1:7300/install.ps1 | iex; "PASS install-ps1: $([int]((Get-Date) - $t).TotalSeconds) s" } catch { "FAIL install-ps1: $_" }
+          try { irm http://127.0.0.1:7300/install.ps1 | iex; "PASS install-ps1: $([int]((Get-Date) - $t).TotalSeconds) s" } catch { "FAIL install-ps1: $_"; Add-Content C:\check\failed.txt "install-ps1: $_" }
           Guest view
           Start-Sleep 15
           Shot swarm-on-windows
@@ -142,11 +109,16 @@ jobs:
           Get-ChildItem "$([Environment]::GetFolderPath('Programs'))\Ahjo*" | ForEach-Object Name
           Guest state
           wsl.exe -d $D -- bash -lc '~/.local/bin/ahjo installed'
+      - name: every check passed
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path C:\check\failed.txt) { Get-Content C:\check\failed.txt; exit 1 }
+          if (-not (Test-Path C:\check)) { "nothing was checked"; exit 1 }
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: windows-install, path: 'C:\check', retention-days: 7 }
   keep:
-    needs: linux
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -158,7 +130,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
-        with: { name: dist, path: 'C:\dist' }
+        with: { name: dist, path: 'C:\dist', run-id: 51823541247, github-token: '${{ github.token }}' }
       - shell: pwsh
         run: |
           . .github/wsl/lib.ps1
@@ -176,30 +148,9 @@ jobs:
           foreach ($i in 1..18) { Start-Sleep 10; "$($i*10) s: $((wsl.exe -l -v | Select-String Ubuntu) -join '')" }
           if ('${{ matrix.with }}' -eq 'session') { Guest node-kept }
           Guest state
-  # The four clean-machine checks of the release commit (ahjo-ssz1.22).
-  machine:
-    needs: linux
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [fresh-machine-check, follow-machine-check, fresh-desk-check, fresh-brain-check]
-    steps:
-      - uses: actions/checkout@v7
-        with: { ref: b59b3b0153728156a8f9ab3a5a356c02759eb3c8 }
-      - uses: actions/download-artifact@v7
-        with: { name: dist, path: dist }
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils mtools openssh-client curl ffmpeg iproute2
-          sudo chmod 666 /dev/kvm; ls -l /dev/kvm; free -g; df -h /
-          mv dist "$RUNNER_TEMP/dist"
-      - run: scripts/${{ matrix.check }} --dir "$RUNNER_TEMP/run" --dist "$RUNNER_TEMP/dist"
-      - if: always()
+      - name: every check passed
+        if: always()
+        shell: pwsh
         run: |
-          mkdir out; cd "$RUNNER_TEMP/run"
-          find . -type f -size -5M \( -name '*.png' -o -name '*.log' -o -name '*.txt' \) -exec cp --parents {} "$GITHUB_WORKSPACE/out/" \;
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with: { name: "machine-${{ matrix.check }}", path: out/, retention-days: 7 }
+          if (Test-Path C:\check\failed.txt) { Get-Content C:\check\failed.txt; exit 1 }
+          if (-not (Test-Path C:\check)) { "nothing was checked"; exit 1 }
