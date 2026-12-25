@@ -11,7 +11,7 @@ const TEA: &str = "---\nkind: note\nsummary: \"Of tea\"\naliases: [\"Cha\"]\n\
 
 impl Home {
     /// What the server answers to a command.
-    fn call(&self, command: &str, asked: &Value) -> Value {
+    pub(super) fn call(&self, command: &str, asked: &Value) -> Value {
         let at = std::fs::read_to_string(self.config().join("data/listen")).unwrap();
         let (at, asked) = (at.trim(), asked.to_string());
         let mut stream = std::net::TcpStream::connect(at).unwrap();

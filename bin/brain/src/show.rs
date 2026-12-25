@@ -1,9 +1,9 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    BrainStatus, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine, PageShown,
-    PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound, PagesPulled,
-    QuestionAnswered, RelationsListed, TendingShown,
+    Became, BrainStatus, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine,
+    PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound, PagesPulled,
+    QuestionAnswered, RelationsListed, SpanShown, TendingShown,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -339,6 +339,52 @@ pub fn history(listed: &PageVersions) -> String {
         lines.push(format!(
             "{commit}  {time}  {}  {}",
             version.author, version.message
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The pages of a span; with `has_commits`, the commits that touched them.
+pub fn span(shown: &SpanShown, has_commits: bool) -> String {
+    let span = &shown.span;
+    let day = |day: &Option<String>| day.clone().unwrap_or_default();
+    let (from, to) = (day(&span.from), day(&span.to));
+    let mut lines = vec![format!("{from} to {to}, {}", span.zone)];
+    if shown.pages.is_empty() {
+        lines.push("no page was changed".into());
+    }
+    lines.extend(shown.pages.iter().map(|page| {
+        let became = match page.became {
+            Became::Made => "made",
+            Became::Changed => "changed",
+            Became::Moved => "moved",
+            Became::Deleted => "deleted",
+            Became::Unknown => "touched",
+        };
+        let was = (page.moved_from.iter()).map(|from| format!(", from {from}"));
+        let desk = if page.is_desk { ", a desk record" } else { "" };
+        let changes = match page.commits.len() {
+            1 => "1 change".into(),
+            many => format!("{many} changes"),
+        };
+        let was = was.collect::<String>();
+        format!("{became:<8} {}  ({changes}{was}{desk})", page.path)
+    }));
+    if has_commits {
+        lines.extend(shown.commits.iter().map(|commit| {
+            let by = match &commit.by {
+                Some(by) => format!("by {by}"),
+                None => "by whom is not known".into(),
+            };
+            let (hash, time) = (&commit.commit[..10], &commit.time);
+            let (author, message) = (&commit.author, &commit.message);
+            format!("{hash}  {time}  {by}, in the name of {author}  {message}")
+        }));
+    }
+    if shown.reordered > 0 {
+        let commits = shown.reordered;
+        lines.push(format!(
+            "left out: {commits} commit(s) that changed a great many pages at once"
         ));
     }
     lines.join("\n")

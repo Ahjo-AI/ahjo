@@ -293,7 +293,36 @@ pub struct PageHistory {
 /// List the days on which pages were worked on, the oldest first, as Git
 /// remembers them.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
-pub struct DayList {}
+pub struct DayList {
+    /// Only these days, each of them, also those with nothing. A server
+    /// from before spans refuses it, having done nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<DaySpan>,
+}
+
+/// Days of the user's, both ends included.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DaySpan {
+    /// Such as 2031-02-03; the day of the first commit when not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Today when not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The time zone whose days they are, such as Europe/Helsinki.
+    pub zone: String,
+}
+
+/// Show what came of the pages between the start of one day and the end of
+/// another: those made, changed, moved and deleted, with who did it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SpanShow {
+    pub span: DaySpan,
+    /// Only this page, with its text at the two ends: its slug, its path in
+    /// the brain, its title or an alias; its path when it is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
 
 /// The last commits that touched the brain, the newest first.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -758,6 +787,10 @@ pub struct PageVersion {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DaysListed {
+    /// The time zone whose days they are; empty where no span was asked for,
+    /// and from a server that knows none: then they are days in UTC.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zone: String,
     pub days: Vec<DayWorked>,
     /// How many commits changed so many pages at once that they say nothing
     /// of any one of them. They are left out.
@@ -766,10 +799,88 @@ pub struct DaysListed {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DayWorked {
-    /// Such as 2031-02-03, in UTC.
+    /// Such as 2031-02-03.
     pub day: String,
     /// The paths the pages have now. Some may be gone since.
     pub pages: Vec<String>,
+    /// The pages that were deleted that day, by the paths they had last.
+    /// Told only of a span.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpanShown {
+    /// The span that was shown, its two ends and its time zone.
+    pub span: DaySpan,
+    /// The pages that the span's days have, by path.
+    pub pages: Vec<SpannedPage>,
+    /// The commits that touched `pages`, the newest first.
+    pub commits: Vec<SpannedCommit>,
+    /// How many commits changed so many pages at once that they say nothing
+    /// of any one of them. They are left out.
+    pub reordered: usize,
+}
+
+/// What came of a page in a span.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpannedPage {
+    /// The path it has now, or had last.
+    pub path: String,
+    /// Its title as the span ended; of a page deleted by then, the last one
+    /// it had before the span, or none.
+    pub title: String,
+    pub became: Became,
+    /// Where it was when the span began, if it was elsewhere then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+    /// Ahjo Desk wrote it: a record of the user's answers.
+    pub is_desk: bool,
+    /// The hashes of the commits that touched it in the span, the newest
+    /// first: as many as it has changes.
+    pub commits: Vec<String>,
+    /// Its text as the span began; none for a page that was not there. Only
+    /// where one page was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// Its text as the span ended; none for a page that was gone. Only where
+    /// one page was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// What a page is at the end of a span, beside what it was at the start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Became {
+    Made,
+    Changed,
+    /// It has another path, and its text may have changed too.
+    Moved,
+    /// It may have been made in the span as well.
+    Deleted,
+    /// Something this release does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpannedCommit {
+    pub commit: String,
+    /// When, such as 2031-02-03T04:05:06Z.
+    pub time: String,
+    /// Its day in the span's time zone.
+    pub day: String,
+    /// Whose Git made it. The user's own also makes the commits of agents
+    /// and chats.
+    pub author: String,
+    /// The chat that signed it, or the co-authors it names. None when the
+    /// commit does not say, so whether the user or an agent made the change
+    /// is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1012,6 +1123,7 @@ ahjo_core::typed_commands! {
     PageHistory => "page_history", PageVersions, timeout CHECKING;
     PageVersionShow => "page_version_show", PageVersionShown, timeout CHECKING;
     DayList => "day_list", DaysListed, timeout CHECKING;
+    SpanShow => "span_show", SpanShown, timeout CHECKING;
     ChangeList => "change_list", ChangesListed, timeout CHECKING;
     FiledList => "filed_list", FiledListed, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;
@@ -1021,4 +1133,56 @@ ahjo_core::typed_commands! {
     PagePull => "page_pull", PagesPulled, timeout PULLING;
     KeptClear => "kept_clear", KeptCleared, timeout COMMITTING;
     WriteSettle => "write_settle", PageWritten, timeout COMMITTING;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The contract as it was before spans, to read answers with.
+    #[derive(Debug, Deserialize, Serialize, PartialEq)]
+    struct OlderDays {
+        days: Vec<OlderDay>,
+        reordered: usize,
+    }
+
+    #[derive(Debug, Deserialize, Serialize, PartialEq)]
+    struct OlderDay {
+        day: String,
+        pages: Vec<String>,
+    }
+
+    #[test]
+    fn days_are_read_by_an_older_app_and_from_an_older_server() {
+        let older = json!({"days": [{"day": "2031-02-03", "pages": ["a.md"]}], "reordered": 2});
+        let read: DaysListed = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!((read.zone.as_str(), read.reordered), ("", 2));
+        assert!(read.days[0].gone.is_empty());
+        // What is asked and answered without a span is what it was.
+        assert_eq!(serde_json::to_value(&read).unwrap(), older);
+        let asked = serde_json::to_value(DayList::default()).unwrap();
+        assert_eq!(asked, json!({}));
+
+        let newer = DaysListed {
+            zone: "Europe/Helsinki".into(),
+            days: vec![DayWorked {
+                day: "2031-02-03".into(),
+                pages: vec!["a.md".into()],
+                gone: vec!["b.md".into()],
+            }],
+            reordered: 2,
+        };
+        let read: OlderDays = serde_json::from_value(serde_json::to_value(newer).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), older);
+    }
+
+    #[test]
+    fn a_page_that_became_something_newer_still_reads() {
+        let page = json!({"path": "a.md", "title": "A", "became": "split", "is_desk": false,
+            "commits": [], "halves": 2});
+        let page: SpannedPage = serde_json::from_value(page).unwrap();
+        assert_eq!(page.became, Became::Unknown);
+    }
 }

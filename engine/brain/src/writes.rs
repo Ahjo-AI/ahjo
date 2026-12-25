@@ -105,7 +105,7 @@ pub fn version(text: &[u8]) -> String {
     commits::hash(text)[..SHOWN].to_owned()
 }
 
-fn bad(message: impl Into<String>) -> Error {
+pub(crate) fn bad(message: impl Into<String>) -> Error {
     Error::new("bad_request", message)
 }
 

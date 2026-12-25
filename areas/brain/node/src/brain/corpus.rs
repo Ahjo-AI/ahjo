@@ -216,9 +216,11 @@ impl Corpus {
                 .map(|day| DayWorked {
                     day: day.day,
                     pages: day.pages,
+                    gone: day.gone,
                 })
                 .collect(),
             reordered: worked.reordered,
+            ..DaysListed::default()
         })
     }
 

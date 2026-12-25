@@ -115,7 +115,7 @@ impl At<'_> {
     }
 
     pub async fn days(&self) -> Result<DaysListed, Error> {
-        self.call(&DayList {}).await
+        self.call(&DayList::default()).await
     }
 
     pub async fn filed(&self) -> Result<FiledListed, Error> {

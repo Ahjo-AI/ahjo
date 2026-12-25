@@ -41,11 +41,12 @@ use ahjo_brain_contract::pages::{
     PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync, PageVersionShow, PageVersionShown,
     PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted, PagesPulled,
     QuestionAnswered, QuestionAsk, RelationList, RelationsListed, STAGED_OTHERWISE, Settling,
-    SourceAdd, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION,
-    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    SourceAdd, SpanShow, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE,
+    UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
+use ahjo_node_kit::product::chat_names;
 use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup, mcp};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
@@ -69,6 +70,8 @@ struct Server {
     keyed: Arc<keyed::Keyed<QuestionAnswered>>,
     /// This machine's folders that a refusal may name, the longest first.
     folders: Arc<[String]>,
+    /// The server's own folder.
+    data: PathBuf,
     gardener: Arc<gardener::Gardener>,
     /// What it does at its own time, which ends with the server.
     _tasks: tokio::task::JoinSet<()>,
@@ -104,6 +107,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     tasks.spawn(gardener.clone().keep_tending());
     Built::now(Server {
         folders,
+        data: setup.dir.clone(),
         asker: Arc::new(asker),
         keyed: Arc::default(),
         brain,
@@ -241,7 +245,21 @@ impl Area for Server {
                     text,
                 })
             }),
-            self.reads(|brain, _: DayList| Ok(wire::worked(brain.worked()?))),
+            self.reads(|brain, asked: DayList| {
+                let (zone, worked) = match &asked.span {
+                    Some(span) => brain.worked_in(wire::days(span))?,
+                    None => (String::new(), brain.worked()?),
+                };
+                Ok(wire::worked(zone, worked))
+            }),
+            self.reads({
+                let data = self.data.clone();
+                move |brain, asked: SpanShow| {
+                    let page = asked.page.as_deref();
+                    let span = brain.span(wire::days(&asked.span), page)?;
+                    Ok(wire::span(span, page.is_some(), &chat_names(&data)?))
+                }
+            }),
             self.reads(|brain, asked: ChangeList| {
                 let limit = asked.limit.unwrap_or(30);
                 if !(1..=200).contains(&limit) {
