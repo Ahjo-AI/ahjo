@@ -7,6 +7,8 @@ use crate::open::{Question, Show};
 use crate::store::{drafts, tabs::Key};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::panel::Kept;
+use ahjo_core::NodeId;
+use ahjo_files_contract::commands::{FileList, ListContent};
 use gpui::{App, AppContext, Context, Entity, SharedString, WeakEntity, Window};
 
 /// A file to open in the panel; merely clicked, unless said otherwise.
@@ -90,6 +92,37 @@ impl FilesPage {
         cx: &mut Context<Self>,
     ) {
         to.path = self.written_whole(&to.node, to.path, cx);
+        // What a restart brings back has to stand in its tab at once.
+        if to.path.starts_with("~/") && !to.unasked {
+            return self.open_once_placed(to, window, cx);
+        }
+        self.show_panel_tab(to, window, cx);
+    }
+
+    /// Opens a file written `~/…` whose node has not said where its home is:
+    /// by the path the node gives its folder, so it has one tab however it
+    /// was named; as written when the node does not list that folder.
+    fn open_once_placed(&mut self, mut to: ToOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = FileList {
+            path: Some(paths::parent(&to.path)),
+            limit: Some(1),
+            ..FileList::default()
+        };
+        let answer = self.host.call(NodeId(to.node.clone()), folder, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.map(|a| a.content);
+            let _ = this.update_in(cx, |p, window, cx| {
+                if let Ok(ListContent::Folder(folder)) = answer {
+                    to.path = paths::join(&folder.path, paths::base_name(&to.path));
+                }
+                p.show_panel_tab(to, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Shows a file, its path written whole, in the tab it has or a new one.
+    fn show_panel_tab(&mut self, to: ToOpen, window: &mut Window, cx: &mut Context<Self>) {
         self.file_tabs.retain(|t| t.upgrade().is_some());
         let key: Key = (to.node.clone(), to.path.clone());
         let mut open = self.panel_tabs().into_iter();
@@ -129,8 +162,8 @@ impl FilesPage {
         self.tell_panel_tabs_apart(cx);
     }
 
-    /// A path written `~/…` as the list has it, so that a file has one tab
-    /// however it was named; as it is while home is no root known here.
+    /// A path written `~/…` as the list has it; as it is while home is no
+    /// root known here.
     fn written_whole(&self, node: &str, path: String, cx: &App) -> String {
         let Some(rest) = path.strip_prefix("~/") else {
             return path;
@@ -292,6 +325,7 @@ impl FilesPage {
     /// the tabs and the edits follow it.
     pub(super) fn moved(&mut self, node: &str, from: &str, to: &str, cx: &mut Context<Self>) {
         drafts::move_drafts(&mut self.drafts, node, from, to);
+        self.spots_moved(node, from, to);
         for k in self.tabs_under(node, from) {
             let now: Key = (node.to_owned(), drafts::moved(&k.1, from, to));
             // One not shown is read again by its new name, unless a save on

@@ -74,6 +74,23 @@ impl Jump {
 }
 
 impl FilesPage {
+    /// Back and Forward go to what was at or under `from` on `node` where
+    /// it is now, at `to`.
+    pub(super) fn spots_moved(&mut self, node: &str, from: &str, to: &str) {
+        // A folder is shown on the node the list is on.
+        let is_listed = self.tree.node == node;
+        for spot in self.back.iter_mut().chain(&mut self.forward) {
+            let path = match spot {
+                Spot::File { node: on, path, .. } if on == node => path,
+                Spot::Folder(path) if is_listed => path,
+                _ => continue,
+            };
+            if paths::inside(from, path) {
+                *path = store::drafts::moved(path, from, to);
+            }
+        }
+    }
+
     /// Where the reader is now.
     pub(crate) fn spot(&self, cx: &App) -> Option<Spot> {
         if let Some(folder) = &self.place {

@@ -6668,6 +6668,48 @@ fn what_git_says_stays_with_its_node(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A file named from `~`, where home is no root but a folder in it is, has
+/// the one tab its full path has (ahjo-58kq).
+#[gpui::test]
+fn a_file_named_from_a_home_that_is_no_root_has_one_tab(cx: &mut TestAppContext) {
+    let home = ahjo_testkit::fresh_dir("files-home-no-root");
+    let root = home.join("work");
+    std::fs::create_dir(&root).unwrap();
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(root.join(name), "text").unwrap();
+    }
+    let running = start_with_terminal(root.clone(), None, Some(home.clone()));
+    let (shell, page, cx) = in_panel(cx, &running);
+    let host = shell.read_with(cx, |s, _| {
+        ahjo_app_kit::Host::new(s.hub()).for_page("toy", &[])
+    });
+    let whole = |name: &str| root.join(name).to_string_lossy().into_owned();
+    let from_home = |name: &str| format!("~/work/{name}");
+    for (name, paths) in [
+        ("one.txt", [from_home("one.txt"), whole("one.txt")]),
+        ("two.txt", [whole("two.txt"), from_home("two.txt")]),
+    ] {
+        for path in paths {
+            let ask = ahjo_app_kit::Ask::OpenPath {
+                node: ahjo_core::NodeId(running.id.clone()),
+                path,
+                beside: true,
+            };
+            cx.update(|_, cx| host.ask(ask, cx).unwrap());
+            settle(cx);
+            tree(cx, leak(format!("file-view-{name}")));
+            assert_eq!(panel_labels(&shell, cx), ["Files", name]);
+            let open = page.read_with(cx, |p, cx| {
+                let tab = p.panel_tabs()[0].read(cx);
+                tab.opened.as_ref().unwrap().path.clone()
+            });
+            assert_eq!(open, whole(name));
+        }
+    }
+    drop(running);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 /// Renames note.txt in the list to new.txt.
 fn rename_note(cx: &mut VisualTestContext) {
     menu_on(cx, "file-row-note.txt");
@@ -6677,6 +6719,33 @@ fn rename_note(cx: &mut VisualTestContext) {
     cx.simulate_input("new.txt");
     cx.simulate_keystrokes("enter");
     shows(cx, "file-row-new.txt");
+}
+
+/// Back goes to a file by the name it was given since (ahjo-58kq).
+#[gpui::test]
+fn back_goes_to_a_renamed_file_by_its_new_name(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-back-renamed");
+    std::fs::write(root.join("note.txt"), "the note").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &[]);
+    for (row, text) in [
+        ("file-row-note.txt", "the note"),
+        ("file-row-other.txt", "other"),
+    ] {
+        tree(cx, row);
+        click(cx, row);
+        until(cx, "read", |cx| text_of(cx, &page) == text);
+    }
+    rename_note(cx);
+    page.update_in(cx, |p, w, cx| p.travel(true, w, cx));
+    until(cx, "the note", |cx| text_of(cx, &page) == "the note");
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.opened.as_ref().unwrap().name, "new.txt");
+        assert_eq!(p.tabs.open.len(), 2);
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// An edit whose file went with its folder is saved back, the folders made
