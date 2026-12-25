@@ -95,6 +95,11 @@ pub trait Area: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The node is about to stop, and requests may still be under way: what
+    /// makes one of them wait long is to end. [`Area::stop`] follows once they
+    /// are answered. This returns at once.
+    fn stopping(&self) {}
+
     /// Stops what it runs, as the node stops.
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})

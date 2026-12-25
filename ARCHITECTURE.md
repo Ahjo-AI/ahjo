@@ -71,7 +71,9 @@ These boundaries hold across them:
   through it and keep no knowledge rules of their own. Swarm's tool sets
   forward the server's own MCP tools, or leave the brain to its own connector,
   and define no brain tool of their own, so every MCP client sees one brain
-  interface. Our own brain's weekly editor is still Context Citadel's
+  interface. The sets forward the Desk's tools in the same way: Ahjo Desk's
+  server defines what a chat can do with an ask, and Swarm defines no Desk
+  command of its own. Our own brain's weekly editor is still Context Citadel's
   (`/srv/context-citadel`): it drafts in its own clone and commits checked
   changes through the server, for as long as its check by a second model is
   not part of Ahjo Brain (AH217).

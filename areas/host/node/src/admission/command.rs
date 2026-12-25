@@ -200,6 +200,10 @@ const MOST_SECONDS: f64 = 366. * 86_400.;
 
 /// For how long Windows or the card fails before its errors are the answer.
 const FAILS_AFTER: Duration = Duration::from_secs(60);
+
+/// A request that waits for Windows' memory, or behind another one, asks
+/// Windows no more often.
+const WINDOWS_RECENT_FOR: Duration = Duration::from_secs(15);
 const PROGRAM_WITHIN: Duration = Duration::from_secs(20);
 /// The meter asks the journal how a job ended before it tells.
 const METER_TELLS_WITHIN: Duration = Duration::from_secs(30);
@@ -887,6 +891,7 @@ impl Settings {
                 windows: written.windows.map(program),
                 card: written.card.map(program),
                 fails_after: FAILS_AFTER,
+                windows_recent_for: WINDOWS_RECENT_FOR,
                 hand_back: written.hand_back.into_iter().map(Into::into).collect(),
             },
             appears_within: time("starts_within_s", written.starts_within_s, 60.)?,

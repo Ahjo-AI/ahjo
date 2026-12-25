@@ -1140,6 +1140,20 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
         "{script}"
     );
     assert!(script.is_ascii(), "Windows PowerShell reads it as ANSI");
+    // And opens the Desk app on the desk here, main where there are more.
+    assert!(script.contains("$desk = ''"), "{script}");
+    let desks = machine.desk_file("main").parent().unwrap().to_owned();
+    std::fs::create_dir_all(&desks).unwrap();
+    for (name, port) in [("main", 7391), ("other", 7392)] {
+        let text = format!("[server]\ndata = \"/nowhere/{name}\"\nlisten = \"127.0.0.1:{port}\"\n");
+        std::fs::write(machine.desk_file(name), text).unwrap();
+        let script = String::from_utf8(get(&listen, "/install.ps1").1).unwrap();
+        assert!(
+            script.contains("$desk = 'http://127.0.0.1:7391'"),
+            "{script}"
+        );
+    }
+    std::fs::remove_dir_all(&desks).unwrap();
 
     // From the installed build, the apps alone: nothing restarts.
     let pid = machine.node_pid();
@@ -2721,6 +2735,14 @@ async fn a_desk_that_fails_to_install_changes_nothing_or_can_be_removed() {
     let build = machine.desk_build("first");
     let refused = machine.install_desk_build(&build, &["--app", "/nowhere/ahjo-desk"]);
     machine.refused(&refused, "no_binary");
+    // An ahjo that came with Swarm alone has no Desk beside it, and says
+    // where to get one.
+    let swarms = machine.desk_build("swarms");
+    std::fs::remove_file(swarms.with_file_name("desk")).unwrap();
+    let root = machine.dir.join("root");
+    let args = ["install", "desk", "--root", root.to_str().unwrap()];
+    let said = machine.refused(&machine.product(&swarms, &args), "no_binary");
+    assert!(said.contains("install.sh | sh -s -- desk"), "{said}");
     assert!(!machine.desk_file("main").exists());
     assert!(!machine.dir.join("root").exists());
 

@@ -80,6 +80,10 @@ there yet (macOS has not been tried).
    `ahjo help` lists the node's commands. Then the user opens the app with
    `ahjo-swarm`. If the script warned that the app lacks libraries, ask
    before you install them with the `apt-get` line it gave.
+   In WSL the script ends with how to keep Linux running when the last
+   terminal closes; without that the node and its sessions stop then. It
+   changes a Windows file and restarts WSL, which would end you too if you
+   run there, so give the user the steps.
 4. **Teach the harness**, **MCP** and **Ask before acting**: steps 4 to 6
    of the next section. The commit after the `+` in `ahjo version`'s
    first line names the skill to take.

@@ -400,7 +400,12 @@ impl Brain {
         let quiet = self.remote.quiet();
         let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
         let settled = turn.settled.take();
-        let brought = turn.pull()?;
+        let brought = turn.pull(|| self.remote.is_closed());
+        if brought.is_err() {
+            // The branch may be another by now, with a lock on it.
+            self.remote.push();
+        }
+        let brought = brought?;
         drop(quiet);
         let done = self.finish(turn, None, settled, Checked::default(), Vec::new());
         self.remote.push_now();
@@ -411,6 +416,18 @@ impl Brain {
     /// on their way, or nobody's to push.
     pub fn unpushed(&self) -> Option<Unpushed> {
         self.remote.unpushed()
+    }
+
+    /// A lock of Git's that stands in the way of pulls and that nobody seems to
+    /// hold any more, and what to do; none when there is none.
+    pub fn stuck_lock(&self) -> Option<String> {
+        self.remote.stuck_lock()
+    }
+
+    /// Its server stops: what waits for the remote ends, a pull too, and is
+    /// not begun again. All else goes on until the brain is dropped.
+    pub fn close(&self) {
+        self.remote.close();
     }
 
     /// What differs from the last commit, as paths in the brain.
