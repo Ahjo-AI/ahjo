@@ -35,16 +35,7 @@ fn siblings(blocks: &[Stands], blank: &dyn Fn(usize) -> bool) -> Vec<Option<usiz
 impl On<'_> {
     /// One level out, with what stands in it. At the outermost it becomes a
     /// paragraph when `leaves`.
-    pub(super) fn outdented(&self, n: usize, leaves: bool) -> Option<Edit> {
-        self.outdented_from(n, leaves, None)
-    }
-
-    pub(super) fn outdented_from(
-        &self,
-        n: usize,
-        leaves: bool,
-        stays: Option<usize>,
-    ) -> Option<Edit> {
+    pub(super) fn outdented(&self, n: usize, leaves: bool, stays: Option<usize>) -> Option<Edit> {
         let b = &self.blocks[n];
         let within = self.within(n, b.depth);
         let mut draft = self.draft(n, n);

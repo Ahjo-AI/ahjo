@@ -137,6 +137,15 @@ impl Document {
 
     // ---- Changing the text ----
 
+    /// Asks the text as it now reads.
+    fn on<T>(&self, ask: impl FnOnce(&On) -> T) -> T {
+        ask(&On {
+            text: &self.typing.text,
+            blocks: &self.blocks,
+            read: &|text, caret| self.page.read(text, caret),
+        })
+    }
+
     /// Makes the edits a key asks for, each a step to undo; whether there
     /// were any.
     fn change(
@@ -144,14 +153,7 @@ impl Document {
         cx: &mut Context<Self>,
         edits: impl FnOnce(&On, &Range<usize>, Option<&[Style]>) -> Vec<Edit>,
     ) -> bool {
-        let page = self.page.clone();
-        let read = move |text: &str, caret: usize| page.read(text, caret);
-        let on = On {
-            text: &self.typing.text,
-            blocks: &self.blocks,
-            read: &read,
-        };
-        let edits = edits(&on, &self.typing.selected, self.next.as_deref());
+        let edits = self.on(|on| edits(on, &self.typing.selected, self.next.as_deref()));
         let (any, changes) = (
             !edits.is_empty(),
             edits.iter().any(|e| !e.changes.is_empty()),
@@ -318,14 +320,20 @@ impl Document {
         cx.notify();
     }
 
-    /// The rows of block `n`, across and down from where it begins.
-    fn places(&mut self, n: usize, window: &mut Window, cx: &mut App) -> Vec<Place> {
+    /// The texts of block `n`, laid out from where it begins. Only to know
+    /// where they stand: it is not drawn from here.
+    fn laid_out(&mut self, n: usize, window: &mut Window, cx: &mut App) -> Vec<TextLayout> {
         let (mut el, layouts) = self.build(n, window, cx);
-        // Only to know where its texts stand: it is not drawn from here.
         let _ = window.transact(|window| {
             el.prepaint_at(Point::default(), window, cx);
             Err::<(), ()>(())
         });
+        layouts
+    }
+
+    /// The rows of block `n`, across and down from where it begins.
+    fn places(&mut self, n: usize, window: &mut Window, cx: &mut App) -> Vec<Place> {
+        let layouts = self.laid_out(n, window, cx);
         let of = |(piece, layout): (usize, &TextLayout)| {
             let at = layout
                 .placed_bounds()
@@ -455,11 +463,7 @@ impl Document {
     ) -> Option<(usize, Bounds<Pixels>)> {
         let (n, piece, i) = self.drawn_at(self.typing.cursor())?;
         let upper = self.typing.upper;
-        let (mut el, layouts) = self.build(n, window, cx);
-        let _ = window.transact(|window| {
-            el.prepaint_at(Point::default(), window, cx);
-            Err::<(), ()>(())
-        });
+        let layouts = self.laid_out(n, window, cx);
         Some((n, caret_in(layouts.get(piece)?, i, upper)?))
     }
 
@@ -588,14 +592,8 @@ impl Document {
             self.change(cx, |on, at, _| on.styled(at, &style).into_iter().collect());
             return;
         }
-        let page = self.page.clone();
-        let read = move |text: &str, caret: usize| page.read(text, caret);
-        let on = On {
-            text: &self.typing.text,
-            blocks: &self.blocks,
-            read: &read,
-        };
-        self.next = on.toggled(self.typing.cursor(), self.next.as_deref(), &style);
+        let (at, next) = (self.typing.cursor(), self.next.as_deref());
+        self.next = self.on(|on| on.toggled(at, next, &style));
     }
 
     fn head(&mut self, level: u8, cx: &mut Context<Self>) {
@@ -801,15 +799,9 @@ impl Document {
         step: TextEdit,
         cx: &mut Context<Self>,
     ) {
-        let page = self.page.clone();
-        let read = move |text: &str, caret: usize| page.read(text, caret);
-        let on = On {
-            text: &self.typing.text,
-            blocks: &self.blocks,
-            read: &read,
-        };
         let styles = self.next.clone();
-        let Some(edit) = on.composed(r, text, styles.as_deref(), step) else {
+        let edit = self.on(|on| on.composed(r, text, styles.as_deref(), step));
+        let Some(edit) = edit else {
             return;
         };
         let was = self.typing.text.clone();

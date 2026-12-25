@@ -43,6 +43,22 @@ pub enum TextEdit {
     Join,
 }
 
+/// How many bytes two texts begin with alike, and end with after those,
+/// each a whole number of letters.
+pub fn same_ends(a: &str, b: &str) -> (usize, usize) {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let mut head = x.iter().zip(y).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(head) || !b.is_char_boundary(head) {
+        head -= 1;
+    }
+    let ends = x[head..].iter().rev().zip(y[head..].iter().rev());
+    let mut tail = ends.take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(a.len() - tail) || !b.is_char_boundary(b.len() - tail) {
+        tail -= 1;
+    }
+    (head, tail)
+}
+
 /// Texts as they stood, the newest whole.
 #[derive(Default)]
 struct Stack {
@@ -63,23 +79,10 @@ struct Older {
 
 impl Older {
     fn new(state: TextState, after: &str) -> Older {
-        let (old, new) = (state.text.as_bytes(), after.as_bytes());
-        let mut head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        while !state.text.is_char_boundary(head) || !after.is_char_boundary(head) {
-            head -= 1;
-        }
-        let mut tail = (old[head..].iter().rev())
-            .zip(new[head..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !state.text.is_char_boundary(old.len() - tail)
-            || !after.is_char_boundary(new.len() - tail)
-        {
-            tail -= 1;
-        }
+        let (head, tail) = same_ends(&state.text, after);
         Older {
-            at: head..new.len() - tail,
-            was: state.text[head..old.len() - tail].to_string(),
+            at: head..after.len() - tail,
+            was: state.text[head..state.text.len() - tail].to_string(),
             selected: state.selected,
             reversed: state.reversed,
             upper: state.upper,

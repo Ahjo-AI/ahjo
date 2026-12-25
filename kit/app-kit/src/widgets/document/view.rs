@@ -18,6 +18,7 @@ use crate::popup;
 use crate::text::text_select::word_at;
 use crate::widgets::select;
 use crate::widgets::typing::Typing;
+use crate::widgets::undo::same_ends;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent,
@@ -973,17 +974,6 @@ impl Element for Column {
         }
         Document::paint_caret(&self.0, bounds, window, cx);
     }
-}
-
-/// How many bytes two texts begin with alike, and end with after those.
-fn same_ends(a: &str, b: &str) -> (usize, usize) {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
-    let most = a.len().min(b.len()) - head;
-    let tail = (a.iter().rev().zip(b.iter().rev()).take(most))
-        .take_while(|(a, b)| a == b)
-        .count();
-    (head, tail)
 }
 
 #[cfg(test)]
