@@ -1650,7 +1650,14 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     // Other areas are told the same, by name.
     let mut names = h.node.sessions().private_names().await.unwrap();
     names.sort();
-    assert_eq!(names, ["hidden", "hidden-copy", "nowhere"]);
+    let private = [
+        "hidden",
+        "hidden-copy",
+        "nowhere",
+        "secret-again",
+        "secret-step",
+    ];
+    assert_eq!(names, private);
     // They are not told from an earlier listing while the server refuses one.
     let socket = h.tmux.socket_path();
     let mode = |mode| std::fs::set_permissions(&socket, PermissionsExt::from_mode(mode)).unwrap();
@@ -1659,7 +1666,8 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     mode(0o700);
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("could not be listed"), "{refused}");
-    assert_eq!(h.node.sessions().private_names().await.unwrap().len(), 3);
+    let after = h.node.sessions().private_names().await.unwrap();
+    assert_eq!(after.len(), private.len());
     // A project made since, inside another, is found for a session in it.
     let new = h.projects.join("games/korpi/tools");
     std::fs::create_dir_all(&new).unwrap();
