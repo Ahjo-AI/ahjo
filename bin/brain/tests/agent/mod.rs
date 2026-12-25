@@ -731,11 +731,13 @@ fn a_cursor_holds_to_its_search_and_says_when_the_results_changed() {
         let (code, said) = agent.refused("brain_search", next(other));
         assert_eq!(code, "bad_request");
         assert!(said.contains("is of another search"), "{said}");
+        assert!(said.contains("search again without a cursor"), "{said}");
     }
     for made_up in ["1", "1.2", "x.1.1", "1.1.1.1"] {
         let (code, said) = agent.refused("brain_search", next(json!({"cursor": made_up})));
         assert_eq!(code, "bad_request");
         assert!(said.contains("is not a cursor"), "{said}");
+        assert!(said.contains("search again without a cursor"), "{said}");
     }
     let changed = |answer: &Value| {
         let said = answer["message"].as_str().unwrap_or_default();

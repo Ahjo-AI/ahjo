@@ -902,12 +902,15 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     let cursor = match &asked.cursor {
         None => None,
         Some(told) => {
-            let cursor = Cursor::read(told)
-                .ok_or_else(|| bad(format!("{told:?} is not a cursor a search gave")))?;
+            let cursor = Cursor::read(told).ok_or_else(|| {
+                bad(format!(
+                    "{told:?} is not a cursor a search gave: search again without a cursor"
+                ))
+            })?;
             if cursor.search != search {
                 return Err(bad(
                     "this cursor is of another search: give it with the query, kind, facet and \
-                     collection that search had, or search without it"
+                     collection that search had, or search again without a cursor"
                         .into(),
                 ));
             }
