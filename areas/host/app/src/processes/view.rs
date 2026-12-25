@@ -6,6 +6,7 @@
 
 use super::store::{self, Change, Grouped, NodeProcesses, Process, ProcessKind};
 use super::{ProcessesPage, Row};
+use crate::host_store::bytes;
 use crate::tokens;
 use ahjo_app_kit::{
     menu::MenuRow,
@@ -231,9 +232,7 @@ impl ProcessesPage {
             .debug_selector(move || selector)
             .child(glyph(t, p.state))
             .child(pane::cell(p.name.clone()).text_color(t.text))
-            .when_some(p.memory, |row, m| {
-                row.child(pane::meta(t, store::memory(m), None))
-            })
+            .when_some(p.memory, |row, m| row.child(pane::meta(t, bytes(m), None)))
             .child(
                 div()
                     .debug_selector(move || state_selector)
