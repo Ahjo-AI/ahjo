@@ -297,9 +297,19 @@ impl BrainApp {
     pub(in crate::app) fn timeline_sheet(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let slider = self.slider()?;
         let k = self.reader_k();
-        let content = match &slider.opened {
-            Some(opened) => self.changed_page(t, k, opened, cx),
-            None => self.changed_pages(t, k, slider, cx),
+        let (content, back) = match (&slider.opened, slider.sum()) {
+            (Some(opened), sum) => {
+                let back = match sum {
+                    Some(_) => "Back to what this added up to (Esc)",
+                    None => "Back to the pages (Esc)",
+                };
+                (self.changed_page(t, k, opened, cx), Some(back))
+            }
+            (None, Some(sum)) => {
+                let content = self.summed_up(t, k, slider, sum, cx);
+                (content, Some("Back to the pages (Esc)"))
+            }
+            (None, None) => (self.changed_pages(t, k, slider, cx), None),
         };
         let bar = div()
             .absolute()
@@ -307,10 +317,10 @@ impl BrainApp {
             .right(px(chrome::SHEET_BAR))
             .flex()
             .gap(px(4.))
-            .when(slider.opened.is_some(), |bar| {
-                let back = back_arrow(t, "back-to-days", "Back to the pages (Esc)");
-                bar.child(back.on_click(cx.listener(|me, _, _, cx| me.close_row(cx))))
-            })
+            .children(back.map(|tip| {
+                back_arrow(t, "back-to-days", tip)
+                    .on_click(cx.listener(|me, _, _, cx| me.timeline_escape(cx)))
+            }))
             .child(
                 kit::close(t, "close-timeline", None)
                     .on_click(cx.listener(|me, _, _, cx| me.close_timeline(cx))),
@@ -365,7 +375,8 @@ impl BrainApp {
             .px(px(r::PAD_X))
             .child(self.sheet_title(t, k, slider.title()).pb(px(r::HEAD_GAP)))
             .child(head)
-            .children(self.not_told(t, k, slider, cx));
+            .children(self.not_told(t, k, slider, cx))
+            .children(self.sum_line(t, k, slider, cx));
         let below = pane::long_list(
             "changed-rows",
             lines.len(),
@@ -497,7 +508,7 @@ impl BrainApp {
         }
     }
 
-    fn sheet_title(&self, t: &Theme, k: f32, words: String) -> Div {
+    pub(super) fn sheet_title(&self, t: &Theme, k: f32, words: String) -> Div {
         div()
             .flex_none()
             // Clear of the controls at the sheet's corner.
@@ -675,14 +686,22 @@ impl BrainApp {
                     prose()
                         .debug_selector(|| "old-and-new".into())
                         .pt(px(r::HEAD_GAP))
-                        .child(merge::prose(
-                            ElementId::Name(
-                                format!("changed-{}-{}", opened.key.nth, opened.key.path).into(),
-                            ),
-                            words,
-                            "",
-                            &on,
-                        ))
+                        .child(
+                            merge::prose(
+                                ElementId::Name(
+                                    format!("changed-{}-{}", opened.key.nth, opened.key.path)
+                                        .into(),
+                                ),
+                                words,
+                                "",
+                                &on,
+                            )
+                            .pointing(Some(merge::Pointed {
+                                words: change.quoted.clone(),
+                                scroll: opened.scroll.clone(),
+                                reveal: opened.reveal.clone(),
+                            })),
+                        )
                 }))
             }
         };
@@ -700,7 +719,7 @@ impl BrainApp {
 }
 
 /// Words of less weight, beside others.
-fn quiet(t: &Theme, k: f32, words: String) -> Div {
+pub(super) fn quiet(t: &Theme, k: f32, words: String) -> Div {
     div()
         .flex_none()
         .font_family(FAMILY)
@@ -709,7 +728,7 @@ fn quiet(t: &Theme, k: f32, words: String) -> Div {
         .child(words)
 }
 
-fn heading(t: &Theme, k: f32, words: String) -> Div {
+pub(super) fn heading(t: &Theme, k: f32, words: String) -> Div {
     div()
         .flex_1()
         .min_w_0()

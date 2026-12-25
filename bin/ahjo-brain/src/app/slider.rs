@@ -15,9 +15,14 @@ use ahjo_app_kit::widgets::drag::Held;
 use ahjo_app_kit::widgets::merge::{self, Merge};
 use ahjo_app_kit::widgets::pick::{Highlight, Keyed};
 use ahjo_brain_contract::pages::{Became, DaySpan, DaysListed, SpanShown};
+use std::cell::Cell;
 use tokens::{days as d, reader as r};
 
 mod drawn;
+mod summed;
+
+pub(super) use summed::Sum;
+use summed::{Quote, Summing};
 
 pub(super) enum Timeline {
     Reading,
@@ -51,6 +56,9 @@ pub(super) struct Slider {
     is_held: bool,
     scroll: UniformListScrollHandle,
     opened: Option<Opened>,
+    summing: Summing,
+    /// The statement of the answer pointed at or stood on.
+    stated: Highlight<usize>,
     playing: Option<Playing>,
     /// The sky as it was before, which closing brings back.
     camera: Camera,
@@ -110,6 +118,10 @@ pub(super) struct Row {
 struct Opened {
     key: Key,
     title: String,
+    /// The words it is opened at, and whether they are yet to be brought
+    /// into view.
+    quote: Option<Quote>,
+    reveal: Rc<Cell<bool>>,
     asked: u64,
     asking: Option<Task<()>>,
     change: Option<Result<Rc<Change>, Error>>,
@@ -123,6 +135,8 @@ struct Change {
     says: Vec<String>,
     /// Its words then and now, if they differ.
     words: Option<Merge>,
+    /// Where those have the words it was opened at.
+    quoted: Arc<[(usize, std::ops::Range<usize>)]>,
 }
 
 /// What the brain says of the days chosen, or of the page opened.
@@ -353,7 +367,7 @@ impl<'a> OfDesk<'a> {
 
 impl Change {
     /// What `told` says of the page it was asked for.
-    fn new(told: SpanShown, key: &Key, today: Day) -> Change {
+    fn new(told: SpanShown, key: &Key, quote: Option<&Quote>, today: Day) -> Change {
         let keys = Key::all(told.pages.iter().map(|it| it.path.as_str()));
         let at = keys.iter().position(|it| it == key);
         // One that went by this path then has another now.
@@ -362,6 +376,7 @@ impl Change {
             return Change {
                 says: vec!["It did not change on these days.".into()],
                 words: None,
+                quoted: Arc::default(),
             };
         };
         let by: HashMap<&str, _> = (told.commits.iter())
@@ -412,14 +427,29 @@ impl Change {
             });
         }
         let who: Vec<Option<&str>> = commits.iter().map(|it| it.by.as_deref()).collect();
-        // The header is shown only where nothing else differs.
-        let (was, is) = match differ {
-            true => (was.1, is.1),
-            false => (was.0, is.0),
+        let shown = |was: &str, is: &str| {
+            let words = (was != is).then(|| Merge::of(was, was, is))?;
+            let quoted = quote.map(|quote| summed::find(&words.rows(), quote));
+            Some((words, quoted))
         };
+        let whole = || {
+            let of = |then: &Option<String>| then.clone().unwrap_or_default();
+            shown(&of(&page.before), &of(&page.after))
+        };
+        // The header is shown only where nothing else differs, or where the
+        // words are that it is opened at.
+        let words = match differ {
+            true => match shown(was.1, is.1) {
+                Some((_, Some(quoted))) if quoted.is_empty() => whole(),
+                words => words,
+            },
+            false => shown(was.0, is.0),
+        };
+        let (words, quoted) = words.unzip();
         Change {
             says: vec![became, history::who(&who)],
-            words: (was != is).then(|| Merge::of(was, was, is)),
+            words,
+            quoted: quoted.flatten().unwrap_or_default().into(),
         }
     }
 }
@@ -491,6 +521,8 @@ impl Slider {
             is_held: false,
             scroll: UniformListScrollHandle::new(),
             opened: None,
+            summing: Summing::default(),
+            stated: Highlight::new(),
             playing: None,
             camera,
         };
@@ -502,7 +534,8 @@ impl Slider {
     /// does.
     fn read_again(&mut self, history: History, (zone, today): (String, Day), data: &Data) {
         let range = history.held(self.range);
-        if std::mem::replace(&mut self.range, range) != range {
+        // The days of another time zone are others too.
+        if std::mem::replace(&mut self.range, range) != range || self.zone != zone {
             self.left();
         }
         let was_last = self.last == self.history.strip().last();
@@ -518,8 +551,18 @@ impl Slider {
     /// theirs.
     fn left(&mut self) {
         self.told = None;
+        self.summing = Summing::Unasked;
         if let Some(opened) = &mut self.opened {
             opened.change = None;
+        }
+    }
+
+    /// The days chosen, as the brain is asked for them.
+    fn span(&self) -> DaySpan {
+        DaySpan {
+            from: Some(history::iso(self.range.from)),
+            to: Some(history::iso(self.range.to)),
+            zone: self.zone.clone(),
         }
     }
 
@@ -648,11 +691,19 @@ impl Slider {
             for &page in self.pages[self.history.within(self.range)].iter().flatten() {
                 lit.warmth[page] = 1.;
             }
-            let ringed = self.list.pages.iter().filter_map(|row| row.page);
-            lit.ringed = ringed.take(k::NAMED_MOST).collect();
-            lit.pointed = match &self.opened {
-                Some(opened) => opened.key.page(&data.corpus),
-                None => (self.lit.lit()).and_then(|key| key.page(&data.corpus)),
+            let ringed = match self.sum() {
+                Some(sum) => sum.pages(&data.corpus),
+                None => (self.list.pages.iter())
+                    .filter_map(|row| row.page)
+                    .collect(),
+            };
+            lit.ringed = ringed.into_iter().take(k::NAMED_MOST).collect();
+            lit.pointed = match (&self.opened, self.sum()) {
+                (Some(opened), _) => opened.key.page(&data.corpus),
+                (None, Some(sum)) => {
+                    (self.stated.lit()).and_then(|nth| sum.page(*nth, &data.corpus))
+                }
+                (None, None) => (self.lit.lit()).and_then(|key| key.page(&data.corpus)),
             };
         }
         for (page, warmth) in lit.warmth.iter().enumerate() {
@@ -841,7 +892,7 @@ impl BrainApp {
         let opened = self.slider_mut().and_then(|it| it.opened.as_mut());
         let Some(opened) = opened else { return };
         opened.asked = asked;
-        let page = opened.key.clone();
+        let page = (opened.key.clone(), opened.quote.clone());
         let asking = self.ask_span(asked, Some(page), cx);
         if let Some(opened) = self.slider_mut().and_then(|it| it.opened.as_mut()) {
             opened.asking = asking;
@@ -851,27 +902,28 @@ impl BrainApp {
     /// Asks once the days have rested, for as long as the task is kept: other
     /// days chosen meanwhile take its place, and it is never sent. The wait is
     /// off the thread that draws, so that a slow frame does not hold it up.
-    fn ask_span(&self, asked: u64, page: Option<Key>, cx: &mut Context<Self>) -> Option<Task<()>> {
+    fn ask_span(
+        &self,
+        asked: u64,
+        page: Option<(Key, Option<Quote>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
         let slider = self.slider()?;
-        let (range, today, brain) = (slider.range, slider.today, self.brain.clone());
-        let zone = slider.zone.clone();
+        let (span, today, brain) = (slider.span(), slider.today, self.brain.clone());
         let rest = cx
             .background_executor()
             .timer(std::time::Duration::from_millis(motion::SEARCH_WAIT));
         let told = cx.background_spawn(async move {
             rest.await;
             off(async move {
-                let span = DaySpan {
-                    from: Some(history::iso(range.from)),
-                    to: Some(history::iso(range.to)),
-                    zone,
-                };
                 let told = brain
-                    .span(span, page.as_ref().map(|it| it.path.clone()))
+                    .span(span, page.as_ref().map(|(key, _)| key.path.clone()))
                     .await?;
                 // Two long texts take a while to compare.
                 Ok(match page {
-                    Some(page) => Told::Page(Change::new(told, &page, today)),
+                    Some((key, quote)) => {
+                        Told::Page(Change::new(told, &key, quote.as_ref(), today))
+                    }
                     None => Told::Days(told),
                 })
             })
@@ -930,10 +982,26 @@ impl BrainApp {
         if let (true, Some(page)) = (is_older, row.page) {
             return self.open(page, cx);
         }
+        self.open_changed(row.key, row.title, None, cx);
+    }
+
+    /// Shows what changed in one page, from the words of `quote` if any.
+    fn open_changed(
+        &mut self,
+        key: Key,
+        title: String,
+        quote: Option<Quote>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slider) = self.slider_mut() else {
+            return;
+        };
         slider.playing = None;
         slider.opened = Some(Opened {
-            key: row.key,
-            title: row.title,
+            key,
+            title,
+            reveal: Rc::new(Cell::new(quote.is_some())),
+            quote,
             asked: 0,
             asking: None,
             change: None,
@@ -1054,11 +1122,6 @@ impl BrainApp {
             cx.notify();
             return true;
         }
-        let scrolled = |scroll: &ScrollHandle, by: f32| {
-            let most = f32::from(scroll.max_offset().y);
-            let to = (f32::from(scroll.offset().y) - by).clamp(-most, 0.);
-            scroll.set_offset(point(px(0.), px(to)));
-        };
         let page = |scroll: &ScrollHandle| f32::from(scroll.bounds().size.height) * d::PAGE;
         if let Some(opened) = &slider.opened {
             let by = match key {
@@ -1078,6 +1141,9 @@ impl BrainApp {
             scrolled(&opened.scroll, by);
             cx.notify();
             return true;
+        }
+        if slider.sum().is_some() {
+            return self.sum_key(key, cx);
         }
         let order: Vec<Key> = slider.rows().map(|row| row.key.clone()).collect();
         match slider.lit.key(&order, key) {
@@ -1106,11 +1172,20 @@ impl BrainApp {
 
     /// Escape lets go of what opened last.
     pub(super) fn timeline_escape(&mut self, cx: &mut Context<Self>) {
-        match self.slider() {
-            Some(slider) if slider.opened.is_some() => self.close_row(cx),
-            _ => self.close_timeline(cx),
+        if self.slider().is_some_and(|it| it.opened.is_some()) {
+            self.close_row(cx);
+        } else if !self.sum_escape(cx) {
+            self.close_timeline(cx);
         }
     }
+}
+
+/// Moves what `scroll` holds by `by` pixels, down above zero, as far as it
+/// goes.
+fn scrolled(scroll: &ScrollHandle, by: f32) {
+    let most = f32::from(scroll.max_offset().y);
+    let to = (f32::from(scroll.offset().y) - by).clamp(-most, 0.);
+    scroll.set_offset(point(px(0.), px(to)));
 }
 
 #[cfg(test)]
