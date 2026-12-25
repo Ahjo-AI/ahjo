@@ -800,22 +800,22 @@ fn two_toy_pages_plug_in_through_their_host(cx: &mut TestAppContext) {
     assert_eq!(rates(cx), kept);
     assert!(cx.debug_bounds("setting-table-refused").is_none());
     // A press is taken as the key is let go.
-    let let_go = |cx: &mut VisualTestContext, key: &str| {
-        let keystroke = gpui::Keystroke::parse(key).unwrap();
+    let let_go = |cx: &mut VisualTestContext| {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.run_until_parked();
     };
     // Tab goes on to the row's Remove, then Add, then out of the table;
     // Shift+Tab leaves it at the first cell.
     cx.simulate_keystrokes("tab tab enter");
-    let_go(cx, "enter");
+    let_go(cx);
     assert_eq!(
         rates(cx).as_array().unwrap().len(),
         2,
         "Add, by the keyboard"
     );
     cx.simulate_keystrokes("tab tab tab enter");
-    let_go(cx, "enter");
+    let_go(cx);
     assert_eq!(rates(cx), kept, "the new row's Remove");
     for way in ["tab tab tab tab tab", "shift-tab"] {
         click(cx, "setting-toy-a-rates-0-name");
