@@ -39,12 +39,14 @@ pub trait Reads {
 }
 
 /// Each time starts a Windows program, and many may wait at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AskWindows {
     /// Something else keeps the request waiting, whatever Windows has.
     No,
-    /// What it answered a little before will do.
+    /// What it answered a little before will do to go on waiting, but not to
+    /// be given room.
     UnlessRecent,
+    #[default]
     Anew,
 }
 
@@ -269,9 +271,9 @@ impl Admission {
                         || short.limit == Limit::WindowsFloor
                         || short.available.is_none();
                     match told.told.is_to_look_again {
+                        _ if !may_matter => AskWindows::No,
                         true => AskWindows::Anew,
-                        false if may_matter => AskWindows::UnlessRecent,
-                        false => AskWindows::No,
+                        false => AskWindows::UnlessRecent,
                     }
                 }
             };

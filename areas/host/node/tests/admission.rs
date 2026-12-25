@@ -142,7 +142,7 @@ fn readings(dir: &Path, ledger: &Ledger) -> Readings {
         }),
         pool: taken(Pool { held, other: 0 }),
         wsl_available: taken(says.wsl),
-        is_windows_unasked: false,
+        windows_asked: ahjo_host::admission::AskWindows::Anew,
         card_fails: None,
     }
 }

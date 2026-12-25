@@ -454,6 +454,28 @@ fn a_card_that_is_taken_is_told_of_before_windows_that_was_not_read() {
     waits(&now, &read, &next, Limit::Card, false);
 }
 
+/// It waits for cores, and is told all the same that the card will not do.
+#[test]
+fn an_old_request_is_refused_for_the_card_though_windows_was_not_read() {
+    let with_all = Needs {
+        all_cores: true,
+        ..memory(1)
+    };
+    let running = [runs("a", with_all.clone()), runs("b", with_all.clone())];
+    let mut read = all_held(&running);
+    read.windows_available = None;
+    let render = Needs {
+        card: Some(CardNeed::Memory(14 * GIB)),
+        ..with_all
+    };
+    read.card_free = Some(14 * GIB);
+    let now = ledger(&running, &[]);
+    match decide(&now, &read, &settings(), &asks("render", 60, render), NOW) {
+        Answer::Refuse(short, Refused::DoesNotFitAlone) => assert_eq!(short.limit, Limit::Card),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_running_job_that_does_not_answer_grants_nothing_and_refuses_nothing() {
     let running = [runs("a", memory(2))];

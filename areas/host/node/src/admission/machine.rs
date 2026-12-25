@@ -313,12 +313,12 @@ impl Reads for Reader<'_> {
             let age = at.checked_sub(recent.at);
             age.is_some_and(|age| age < recent_for)
         });
-        let windows = match asks.windows {
-            AskWindows::No => None,
-            AskWindows::UnlessRecent if recent.is_some() => recent,
+        let (windows, windows_asked) = match asks.windows {
+            AskWindows::No => (None, AskWindows::No),
+            AskWindows::UnlessRecent if recent.is_some() => (recent, AskWindows::UnlessRecent),
             AskWindows::UnlessRecent | AskWindows::Anew => {
                 self.recent_windows = self.windows().map(|value| Taken { at, value });
-                self.recent_windows
+                (self.recent_windows, AskWindows::Anew)
             }
         };
         let at = clock_ms();
@@ -336,7 +336,7 @@ impl Reads for Reader<'_> {
         let wsl_available = self.wsl_available().map(|value| Taken { at, value });
         Readings {
             windows,
-            is_windows_unasked: asks.windows == AskWindows::No,
+            windows_asked,
             card,
             card_fails,
             pool,

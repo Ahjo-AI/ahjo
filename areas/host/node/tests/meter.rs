@@ -382,7 +382,7 @@ fn ask(
                     free: 16 * GIB,
                 },
             }),
-            is_windows_unasked: false,
+            windows_asked: ahjo_host::admission::AskWindows::Anew,
             card_fails: None,
             pool: Some(Taken {
                 at: clock_ms(),
