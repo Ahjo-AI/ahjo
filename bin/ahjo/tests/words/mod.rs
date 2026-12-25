@@ -392,6 +392,11 @@ struct Allowed {
 
 const ALLOWED: &[Allowed] = &[
     Allowed {
+        source: "skills/ahjo/SKILL.md",
+        phrase: "brain_ask",
+        why: "the exact name of the tool that asks the brain, which an agent has to type",
+    },
+    Allowed {
         source: "engine/relays/src/conversation_story.rs",
         phrase: "task",
         why: "Claude Code's own name for its helper-agent tool, which a conversation is read for",
