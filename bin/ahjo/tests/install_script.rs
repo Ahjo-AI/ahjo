@@ -792,8 +792,27 @@ fn wsl_without_systemd_stops_with_the_steps_to_turn_it_on() {
     let trial = Trial::new().with_releases();
     trial.set("kernel", "6.6.36.6-microsoft-standard-WSL2");
     trial.set("linger", "no");
-    trial.run(&[]).exits(0).says("machine: Linux (WSL)");
+    trial
+        .run(&[])
+        .exits(0)
+        .says("machine: Linux (WSL)")
+        .says("the node and every session in it with it")
+        .says("instanceIdleTimeout=-1");
     assert!(!trial.read("calls").contains("loginctl"));
+
+    // Desk's own words, and elsewhere nothing is said of it.
+    let trial = Trial::new().with_releases();
+    trial.set("kernel", "6.6.36.6-microsoft-standard-WSL2");
+    let ran = trial.run(&["desk"]);
+    ran.exits(0).says("and Ahjo Desk's server with it");
+    let trial = Trial::new().with_releases();
+    let ran = trial.run(&[]);
+    ran.exits(0);
+    assert!(
+        !ran.said().contains("instanceIdleTimeout"),
+        "{}",
+        ran.said()
+    );
 }
 
 #[test]

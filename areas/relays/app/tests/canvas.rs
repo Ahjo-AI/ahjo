@@ -499,13 +499,15 @@ fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
 }
 
 /// Writes to a relay wait while `is_held`, as on a slow node, those of all but
-/// its cards' places also while `holds_edits`; the places are then refused if
-/// `refuses_places`.
+/// its cards' places also while `holds_edits`, and the write of number
+/// `holds_from` and those after it until that is 0 again; the places are then
+/// refused if `refuses_places`.
 #[derive(Default)]
 struct Slow {
     is_held: AtomicBool,
     holds_edits: AtomicBool,
     refuses_places: AtomicBool,
+    holds_from: AtomicUsize,
     waiting: AtomicUsize,
     /// The relay's own file, once the node has it.
     file: std::sync::OnceLock<std::path::PathBuf>,
@@ -524,8 +526,10 @@ impl Area for SlowArea {
                 command.call = Arc::new(move |args| {
                     let (original, slow) = (original.clone(), slow.clone());
                     Box::pin(async move {
-                        slow.waiting.fetch_add(1, Ordering::SeqCst);
+                        let number = slow.waiting.fetch_add(1, Ordering::SeqCst) + 1;
+                        let is_after = |from: usize| from != 0 && number >= from;
                         while slow.is_held.load(Ordering::SeqCst)
+                            || is_after(slow.holds_from.load(Ordering::SeqCst))
                             || (!is_places && slow.holds_edits.load(Ordering::SeqCst))
                         {
                             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -736,8 +740,17 @@ fn what_is_done_to_the_board_during_a_save_is_written_after_it(cx: &mut TestAppC
     assert!(cx.debug_bounds("relays-error").is_none());
 }
 
-/// The first of what the page says went wrong, as it is copied.
+/// The first of what the page says went wrong, as it is copied. Asking to
+/// close during a save brought up the window's question: the press would only
+/// put that away, and the keys go to the field that had them before it.
 fn first_words(cx: &mut VisualTestContext) -> String {
+    if cx.debug_bounds("close-guard").is_some() {
+        ahjo_testkit::app::click(cx, "close-stay");
+        until(cx, "the question put away", |cx| {
+            cx.debug_bounds("close-guard").is_none()
+        });
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
     let words = cx.debug_bounds("relays-error").unwrap();
     let at = point(words.origin.x + px(20.), words.origin.y + px(8.));
     cx.simulate_event(gpui::MouseDownEvent {
@@ -927,9 +940,15 @@ fn a_refusal_stays_said_when_a_queued_step_is_wired(cx: &mut TestAppContext) {
         slow.waiting.load(Ordering::SeqCst) == 2
     });
     ahjo_testkit::app::click(cx, "canvas-next-fmn_work");
+    slow.holds_from.store(4, Ordering::SeqCst);
     slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the step open, its wire being saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 4 && cx.debug_bounds("step-title").is_some()
+    });
+    assert!(!cx.simulate_close());
+    slow.holds_from.store(0, Ordering::SeqCst);
     until(cx, "the step and its wire are saved", |cx| {
-        slow.waiting.load(Ordering::SeqCst) == 4 && cx.simulate_close()
+        cx.simulate_close()
     });
     let said = first_words(cx);
     assert!(said.contains("The move of “Work” was not saved"), "{said}");

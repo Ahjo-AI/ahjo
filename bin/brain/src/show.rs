@@ -413,9 +413,11 @@ pub fn status(status: &BrainStatus) -> String {
     let unpushed = status.unpushed.iter().map(|it| it.text.clone());
     let needs = !status.kept.stopped.is_empty() || !status.kept.edits.is_empty();
     let kept = needs.then(|| kept(&status.kept));
+    let lock = status.lock_fault.clone();
     let meaning = status.meaning_fault.clone();
     let tending = status.tending_fault.clone();
-    let lines: Vec<String> = (unpushed.chain(kept))
+    let lines: Vec<String> = (unpushed.chain(lock))
+        .chain(kept)
         .chain(meaning)
         .chain(tending)
         .collect();

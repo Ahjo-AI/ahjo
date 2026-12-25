@@ -679,3 +679,61 @@ fn a_push_that_did_not_happen_is_said_until_one_does() {
     assert_eq!(pushed(), home.git(&["rev-parse", "HEAD"]));
     assert_eq!(home.brain(&["pull"]), "nothing new on the remote\n");
 }
+
+/// A lock that a killed Git left on the remote's branch is said by brain
+/// status, and a pull that waits for a silent
+/// remote does not hold up the server's stop.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_stays_is_said_and_a_stop_ends_a_pull() {
+    let home = in_git(GOOD);
+    let remote = home.dir.path().join("remote");
+    let remote = remote.to_str().unwrap();
+    home.git(&["init", "-q", "--bare", "-b", "main", remote]);
+    home.git(&["remote", "add", "origin", remote]);
+    home.git(&["push", "-q", "-u", "origin", "main"]);
+    let lock = home.pages().join(".git/refs/remotes/origin/main.lock");
+    let mut serving = home.serve();
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    let left = std::fs::File::create(&lock).unwrap();
+    left.set_modified(ago).unwrap();
+    home.brain(&["edit", "hull", "-m", "x", "--old", "Round", "--new", "Flat"]);
+    let began = std::time::Instant::now();
+    let until = |what: &str, is_so: &dyn Fn() -> bool| {
+        while !is_so() {
+            assert!(began.elapsed() < super::PATIENCE, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let names = "refs/remotes/origin/main.lock has been there since";
+    until("the lock is said", &|| {
+        home.brain(&["status"]).contains(names)
+    });
+    let status = home.json(&["status"]);
+    holds(status["lock_fault"].as_str().unwrap(), &[names]);
+    std::fs::remove_file(&lock).unwrap();
+    assert!(!home.brain(&["status"]).contains(names));
+
+    let asked = home.dir.path().join("asked");
+    let silent = format!(
+        "touch '{0}'; while [ -e '{0}' ]; do sleep 0.1; done; :",
+        asked.display()
+    );
+    home.git(&["config", "remote.origin.uploadpack", &silent]);
+    let pull = (home.command(&["pull"]))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the remote is asked", &|| asked.exists());
+    let server = serving.0.id().to_string();
+    let told = std::process::Command::new("kill").arg(&server).status();
+    assert!(told.unwrap().success());
+    let pull = pull.wait_with_output().unwrap();
+    assert!(!pull.status.success());
+    holds(
+        &String::from_utf8_lossy(&pull.stderr),
+        &["nothing was pulled", "server stopped"],
+    );
+    assert!(serving.0.wait().unwrap().success());
+}

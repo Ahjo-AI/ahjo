@@ -442,6 +442,11 @@ const ALLOWED: &[Allowed] = &[
         why: "the desk's records keep each ask's rounds, the shared glossary's Round",
     },
     Allowed {
+        source: "SECURITY.md",
+        phrase: "with its rounds, marks and captions",
+        why: "a chat reads each ask's rounds, the shared glossary's Round",
+    },
+    Allowed {
         source: "CODING_STANDARDS.md",
         phrase: "`--role` was stored as `agent id` and shown as role, and `session stem`",
         why: "the rule's reason quotes the old names it replaced",

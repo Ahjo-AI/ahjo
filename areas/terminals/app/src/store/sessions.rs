@@ -46,6 +46,12 @@ impl HeldBy {
         self.told(&s.id, s.created)
     }
 
+    /// Whether it was held before the node said when it was made, and `s` has
+    /// a time: `s` may then be another, from a tmux started again since.
+    pub fn is_older_than_its_time(&self, s: &Session) -> bool {
+        self.created.is_none() && s.created.is_some()
+    }
+
     fn told(&self, id: &str, created: Option<i64>) -> Option<bool> {
         if self.id != id {
             return Some(false);
@@ -532,6 +538,22 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// One offered before its time was known is still that session for Edit
+    /// name, and Kill can tell that it was (ahjo-lcbo).
+    #[test]
+    fn a_session_held_before_its_time_is_known_by_its_id() {
+        let mut s = Session {
+            id: "$1".into(),
+            ..Session::default()
+        };
+        let held = HeldBy::of(&s);
+        assert!(!held.is_older_than_its_time(&s));
+        s.created = Some(7);
+        assert_eq!(held.is(&s), Some(true));
+        assert!(held.is_older_than_its_time(&s));
+        assert!(!HeldBy::of(&s).is_older_than_its_time(&s));
     }
 
     #[test]

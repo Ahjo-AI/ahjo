@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use ahjo_admission::{CardNeed, Class, Needs, Settings};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Card, Exit, Job, JobEnd, Ledger, Programs, Reader,
-    Readings, Reads, Sccache, Scope, Scopes, Signals, Starter, Taken, clock_ms,
+    Admission, Ages, Ask, AskWindows, Asker, CLAIM_VARIABLE, Card, Exit, Job, JobEnd, Ledger,
+    Programs, Reader, Readings, Reads, Sccache, Scope, Scopes, Signals, Starter, Taken, clock_ms,
 };
 use ahjo_host::history;
 use ahjo_host::meter::hours::{self, PrivateList};
@@ -132,7 +132,13 @@ fn readings(reader: &mut Reader, ledger: &Ledger) -> Readings {
         }),
         card_fails: None,
         wsl_available: taken(26 * GIB),
-        ..reader.read(ledger, false)
+        ..reader.read(
+            ledger,
+            ahjo_host::admission::Asks {
+                windows: AskWindows::Anew,
+                card: false,
+            },
+        )
     }
 }
 
@@ -140,6 +146,7 @@ const NO_PROGRAMS: Programs = Programs {
     windows: None,
     card: None,
     fails_after: Duration::ZERO,
+    windows_recent_for: Duration::ZERO,
     hand_back: Vec::new(),
 };
 
