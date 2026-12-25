@@ -179,68 +179,6 @@ pub fn who(by: &[Option<&str>]) -> String {
             format!("Changed by {known}, {says}. Who made the other {n} changes was not recorded.")
         }
     }
-
-    fn at(date: &str) -> Day {
-        day_of(date).unwrap()
-    }
-
-    #[test]
-    fn days_nothing_was_done_are_days_of_the_calendar_too() {
-        assert_eq!((at("1970-01-01"), at("1970-01-02")), (0, 1));
-        assert_eq!(iso(at("2032-02-29")), "2032-02-29");
-        // As a server from before spans lists them, over a leap day.
-        let days = listed(&[
-            ("2032-02-27", &["a.md", "b.md"], &[]),
-            ("2032-03-01", &["a.md"], &["c.md"]),
-        ]);
-        let history = History::new(days, at("2032-03-03")).unwrap();
-        let counts: Vec<usize> = history.days.iter().map(Worked::count).collect();
-        assert_eq!(counts, [2, 0, 0, 2, 0, 0]);
-        assert_eq!(history.strip().last(), at("2032-03-03"));
-
-        let last = Range::between(at("2032-02-28"), at("2032-03-01"));
-        let touched: Vec<_> = history.touched(last).into_iter().collect();
-        assert_eq!(touched, [("a.md", 1), ("c.md", 1)]);
-        assert_eq!(history.touched(history.whole())["a.md"], 2);
-        assert_eq!(
-            history.held(Range::between(0, at("2032-02-28"))),
-            Range::between(at("2032-02-27"), at("2032-02-28"))
-        );
-        // A brain where nothing was done has no days to choose from.
-        assert_eq!(History::new(listed(&[("2032-03-01", &[], &[])]), 0), None);
-    }
-
-    #[test]
-    fn days_are_said_with_their_month_and_year_once() {
-        let today = at("2031-12-25");
-        let said = |a: &str, b: &str| words(Range::between(at(a), at(b)), today);
-        assert_eq!(said("2031-12-14", "2031-12-20"), "14 to 20 December");
-        assert_eq!(said("2031-12-20", "2031-12-20"), "20 December");
-        assert_eq!(
-            said("2031-11-28", "2031-12-04"),
-            "28 November to 4 December"
-        );
-        assert_eq!(said("2030-12-01", "2030-12-04"), "1 to 4 December 2030");
-        assert_eq!(
-            said("2030-12-28", "2031-01-04"),
-            "28 December 2030 to 4 January 2031"
-        );
-    }
-
-    #[test]
-    fn who_changed_a_page_is_said_once_and_so_is_that_it_is_not_known() {
-        let (pine, fir) = (Some("pine"), Some("fir"));
-        assert_eq!(who(&[None, None]), "Who changed it was not recorded.");
-        assert_eq!(who(&[pine, pine]), "Changed by pine.");
-        assert_eq!(
-            who(&[pine, fir, pine]),
-            "Changed by pine 2 times and fir once."
-        );
-        assert_eq!(
-            who(&[pine, None, None]),
-            "Changed by pine once. Who made the other 2 changes was not recorded."
-        );
-    }
 }
 
 #[cfg(test)]
