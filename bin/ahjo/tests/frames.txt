@@ -1,6 +1,6 @@
-protocol 27
-hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":27,"off":["relays"]}
-nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":27,"state":"online","address":"100.64.0.1:7777"}]
+protocol 28
+hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":28,"off":["relays"]}
+nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":28,"state":"online","address":"100.64.0.1:7777"}]
 nodes on	\x1b\x01
 view shown	\xb0{"page":"sessions"}
 view done	\xb1\x04\x00\x00\x00{"ok":true,"view":{"page":"sessions"}}
@@ -26,6 +26,7 @@ match	&\x05\x00\x00\x00\x07\x00\x00\x00x\x00\x00\x00a\x0aerror\x0ab
 searched	'\x05\x00\x00\x00\x01\x00\x00\x00\x03\x00\x00\x00\x01
 history	(\x06\x00\x00\x00\x07\x00\x00\x00\x01a\x0ab
 claim refused	)\x07\x00\x00\x00held by another client
+input untaken	,\x07\x00\x00\x00\x01
 host on	0\x01
 host state	1{"facts":{"os":"Linux","kernel":"6.18","cpu":"Ryzen","user":"u","threads":16},"minutes":[[1000,12.5,50.0,50.0,25.0,12.5,[37.5]]],"latest":{"at":1000,"cpu":12.5,"memory":{"used":4,"total":8},"swap":{"used":1,"total":8},"swap_activity_bps":2.5,"gpu_reason":"no nvidia-smi","disks":[{"name":"/","mount":"/","used":3,"total":8}],"gpus":[{"name":"RTX","util":50.0,"memory":{"used":2,"total":8},"temp":60.0}],"uptime":60,"load":1.5,"windows_memory":{"used":6,"total":8},"heavy":[{"name":"rustc","cwd":"/srv/a","pids":[42],"cpu":90.0,"memory":1024}]},"events":[{"at":7,"kind":"peer","failure":true,"text":"rig went away"}]}
 host reading	2{"reading":{"at":1000,"cpu":12.5,"memory":{"used":4,"total":8},"swap":{"used":1,"total":8},"swap_activity_bps":2.5,"gpu_reason":"no nvidia-smi","disks":[{"name":"/","mount":"/","used":3,"total":8}],"gpus":[{"name":"RTX","util":50.0,"memory":{"used":2,"total":8},"temp":60.0}],"uptime":60,"load":1.5,"windows_memory":{"used":6,"total":8},"heavy":[{"name":"rustc","cwd":"/srv/a","pids":[42],"cpu":90.0,"memory":1024}]},"point":[1000,12.5,50.0,50.0,25.0,12.5,[37.5]]}

@@ -75,6 +75,7 @@ pub fn out(command: &mut Command) -> Result<Vec<u8>, Error> {
 
 /// The commands used here, to name one that failed.
 const WORDS: &[&str] = &[
+    "blame",
     "cat-file",
     "commit-tree",
     "diff-tree",

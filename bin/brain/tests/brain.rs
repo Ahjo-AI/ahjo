@@ -9,6 +9,8 @@ mod corpus;
 mod days;
 mod limits;
 mod mixed;
+mod signs;
+mod sum_up;
 mod tend;
 #[cfg(unix)]
 mod used;
@@ -777,6 +779,7 @@ fn read_only_reads_and_refuses_every_write() {
         &["check"],
         &["where"],
         &["kept"],
+        &["signs"],
         &["status"],
     ] {
         assert_eq!(run(read).2, 0, "{read:?}");
@@ -791,6 +794,7 @@ fn read_only_reads_and_refuses_every_write() {
         &["delete", "boats"],
         &["move", "boats", "x"],
         &["kept", "--clear"],
+        &["signs", "--holds", "x"],
         &["settle", "x", "--undo"],
         &["pull"],
         &["mcp"],
@@ -822,6 +826,7 @@ fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
         &["edit", "boats", "-m", "x", "--old", "a"],
         &["settle", "x", "--undo", "--finish"],
         &["kept", "--clear", "--discard", "x"],
+        &["signs", "--by", "Robin"],
         &["pull", "x"],
         &["status", "x"],
     ] {

@@ -3,7 +3,8 @@
 use ahjo_brain_contract::pages::{
     Became, BrainStatus, Citation, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles,
     PageLine, PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound,
-    PagesPulled, QuestionAnswered, RelationsListed, SpanShown, TendingShown, Whose,
+    PagesPulled, QuestionAnswered, RelationsListed, SignsListed, SpanShown, SpanSummed, Statement,
+    TendingShown, UnsupportedClaim, Whose,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -68,15 +69,94 @@ pub fn answer(answered: &QuestionAnswered) -> String {
         parts.push(format!("Not in the brain: {}", answered.missing));
     }
     if !answered.unsupported.is_empty() {
-        let claims = answered.unsupported.iter();
-        let lines = claims.map(|claim| format!("\n  {} ({})", claim.text, claim.why.join("; ")));
-        parts.push(format!(
-            "Left out, as no page bears it out:{}",
-            lines.collect::<String>()
-        ));
+        parts.push(unsupported(&answered.unsupported));
     }
     parts.join("\n\n")
 }
+
+fn unsupported(claims: &[UnsupportedClaim]) -> String {
+    let lines = (claims.iter())
+        .map(|claim| format!("\n  {} ({})", claim.text, claim.why.join("; ")))
+        .collect::<String>();
+    format!("Left out, as no page bears it out:{lines}")
+}
+
+/// What the changes of a span add up to.
+pub fn summed(summed: &SpanSummed) -> String {
+    let span = &summed.span;
+    let day = |day: &Option<String>| day.clone().unwrap_or_default();
+    let (from, to) = (day(&span.from), day(&span.to));
+    let mut parts = vec![format!("{from} to {to}, {}", span.zone)];
+    let words = |stated: &Statement| {
+        let quote: Vec<&str> = stated.quote.split_whitespace().collect();
+        let gone = if stated.is_there { "" } else { " (deleted)" };
+        format!("{}{gone}  \"{}\"", stated.path, quote.join(" "))
+    };
+    if !summed.changed.is_empty() {
+        parts.push("No longer true:".into());
+    }
+    parts.extend(summed.changed.iter().map(|belief| {
+        let was = &belief.was;
+        let now = belief.now.as_ref().map_or_else(String::new, |now| {
+            format!("\n  now: {}\n    {}", now.text, words(now))
+        });
+        format!("{}\n    {}{now}", was.text, words(was))
+    }));
+    if !summed.new.is_empty() {
+        parts.push("New:".into());
+    }
+    parts.extend((summed.new.iter()).map(|new| format!("{}\n    {}", new.text, words(new))));
+    if summed.changed.is_empty() && summed.new.is_empty() {
+        parts.push(match summed.unsupported.is_empty() {
+            true => "There is nothing to say of these days.".into(),
+            false => "What was written of these days could not be shown to be true.".into(),
+        });
+    }
+    if !summed.unsupported.is_empty() {
+        parts.push(unsupported(&summed.unsupported));
+    }
+    let read = &summed.read;
+    let mut lines = vec![format!("Read: the changed words of {} page(s)", read.pages)];
+    let some = |paths: &[String]| {
+        let more = paths.len().saturating_sub(NAMED);
+        let more = (more > 0).then(|| format!("and {more} more"));
+        let named = paths.iter().take(NAMED).cloned().chain(more);
+        named.collect::<Vec<_>>().join(", ")
+    };
+    if !read.cut.is_empty() {
+        let (count, paths) = (read.cut.len(), some(&read.cut));
+        lines.push(format!(
+            "Read only in part, for want of room: {count} page(s): {paths}"
+        ));
+    }
+    if !read.left_out.is_empty() {
+        let (count, paths) = (read.left_out.len(), some(&read.left_out));
+        lines.push(format!(
+            "Not read, for want of room: {count} page(s): {paths}"
+        ));
+    }
+    let others = [
+        (read.desk_records, "desk record(s)"),
+        (read.inbox, "page(s) in the inbox"),
+        (read.unchanged, "page(s) that say what they said"),
+        (
+            read.reordered,
+            "commit(s) that changed a great many pages at once",
+        ),
+    ];
+    let others = others.iter().filter(|(count, _)| *count > 0);
+    let others: Vec<String> = others
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if !others.is_empty() {
+        lines.push(format!("Not read: {}", others.join(", ")));
+    }
+    parts.push(lines.join("\n"));
+    parts.join("\n\n")
+}
+
+/// How many pages a line names.
+const NAMED: usize = 10;
 
 /// Whose words a source quotes, and when they were said.
 fn recorded(source: &Citation) -> String {
@@ -443,6 +523,33 @@ pub fn kept(kept: &KeptFiles) -> String {
             "{count} other file(s), {} bytes, as they were committed; brain kept --clear removes them",
             kept.others_bytes
         ),
+    });
+    lines.join("\n")
+}
+
+pub fn signs(listed: &SignsListed) -> String {
+    let mut lines: Vec<String> = listed.fault.iter().cloned().collect();
+    lines.extend(
+        listed
+            .unseen
+            .iter()
+            .map(|what| format!("not looked at: {what}")),
+    );
+    lines.extend(listed.signs.iter().map(|sign| {
+        let since = (sign.since.iter()).map(|day| format!("  since {day}"));
+        format!(
+            "{}:{}{}  ({})\n    {}\n    > {}",
+            sign.page.path,
+            sign.line,
+            since.collect::<String>(),
+            sign.id,
+            sign.why,
+            sign.text
+        )
+    }));
+    lines.push(match listed.signs.len() {
+        0 => "no sign that a page is wrong".into(),
+        many => format!("{many} sign(s); brain signs --holds SIGN takes one off that still holds"),
     });
     lines.join("\n")
 }

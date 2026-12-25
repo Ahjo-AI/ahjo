@@ -14,6 +14,7 @@
 //! save is kept in it and shown until the user takes or discards it. What a brain asks of its pages is its
 //! own ([`policy`]), never this program's.
 
+mod changed;
 mod changes;
 mod check;
 mod commits;
@@ -37,6 +38,7 @@ mod relation;
 mod remote;
 mod said;
 mod search;
+mod signs;
 mod sources;
 mod tend;
 mod vectors;
@@ -45,11 +47,12 @@ mod writes;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 
+pub use changed::{ChangedPage, ChangedWords};
 pub use changes::{Changed, Changes, Mark};
 pub use check::{Checked, Finding};
 pub use commits::git::make as make_repository;
@@ -75,6 +78,7 @@ use remote::Remote;
 pub use remote::Unpushed;
 pub use said::{Said, Whose};
 pub use search::{Found, Partial, Results, Search};
+pub use signs::{Sign, SignKind, Signs};
 pub use sources::Unread;
 pub use tend::{Left, Moved, Tended, Way};
 pub use writes::{From, New, Version, Written, version};
@@ -91,6 +95,7 @@ pub struct Brain {
     /// Pushes what is committed, until dropped.
     remote: Remote,
     changed: past::Changed,
+    signs: Mutex<signs::Cache>,
 }
 
 /// What a commit is for.
@@ -275,6 +280,7 @@ impl Brain {
             meaning,
             remote: Remote::start(&places.pages),
             changed: past::Changed::default(),
+            signs: Mutex::default(),
         })
     }
 

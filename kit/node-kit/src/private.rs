@@ -13,8 +13,9 @@
 //! since a folder read from the machine has its links resolved.
 //!
 //! With no list named nothing is private. A list named that is missing or
-//! does not read, or that names `~/` with no home known, tells nothing
-//! apart, so every folder counts as private until it reads again (ahjo-vrj8).
+//! does not read, or that names a root no folder could be under (`tavern`,
+//! `~`, or `~/` with no home known), tells nothing apart, so every folder
+//! counts as private until it reads again (ahjo-vrj8).
 //!
 //! Nothing is kept between readings: a list that may no longer be read, or
 //! a root's link that now leads elsewhere, holds from the next one.
@@ -65,12 +66,20 @@ impl PrivateList {
                 e.column()
             )
         })?;
-        (parsed.roots.into_iter())
-            .map(|root| match root.path.strip_prefix("~/") {
+        (parsed.roots.into_iter().enumerate())
+            .map(|(at, root)| match root.path.strip_prefix("~/") {
                 Some(rest) => (self.home.as_ref())
-                    .map(|home| home.join(rest))
+                    .map(|home| home.join(rest.trim_start_matches('/')))
                     .ok_or_else(|| format!("{} names ~ and no home is known", list.display())),
-                None => Ok(PathBuf::from(root.path)),
+                None => Some(PathBuf::from(root.path))
+                    .filter(|root| root.has_root())
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: root {} is no whole path (/... or ~/...)",
+                            list.display(),
+                            at + 1
+                        )
+                    }),
             })
             .collect()
     }
@@ -201,6 +210,8 @@ mod tests {
             assert_eq!(standing, Standing::NotPrivate, "{folder}");
         }
         assert_eq!(roots.standing(None), Standing::NotKnown);
+        let doubled = list(dir.path(), r#"{"roots":[{"path":"~//tavern"}]}"#).read();
+        assert!(doubled.holds(Path::new("/home/u/tavern/x")));
         // Above a root, by whole names.
         for (folder, above) in [
             ("/home/u", true),
@@ -257,6 +268,12 @@ mod tests {
             r#"{"roots": [{"path": 7, "x": "/retreat"}]}"#,
             r#"["/retreat"]"#,
             "",
+            // Roots no folder is under, also beside one that is whole.
+            r#"{"roots": [{"path": "retreat"}]}"#,
+            r#"{"roots": [{"path": "/srv/open"}, {"path": "./tavern"}]}"#,
+            r#"{"roots": [{"path": "~"}]}"#,
+            r#"{"roots": [{"path": "~u/tavern"}]}"#,
+            r#"{"roots": [{"path": ""}]}"#,
         ] {
             read.push(list(dir.path(), json).read());
         }

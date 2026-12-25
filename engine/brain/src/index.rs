@@ -1162,7 +1162,7 @@ mod tests {
     fn a_page_kept_otherwise_has_the_index_made_again() {
         let policy = Policy::read("[collections.notes]\n").unwrap();
         let text = "---\nkind: note\nsummary: A keel\naliases: [Backbone]\nentity: part\n\
-                    expires: 2031-02-03\nsame_as: [\"[[spine]]\"]\n---\n# Keel\n\nSee [[mast|the mast]].\n";
+                    expires: 2031-02-03\nsame_as: [\"[[spine]]\"]\n---\n# Keel\n\nSee [[mast\\|the mast]].\n";
         let page = Page::read("notes/keel.md", text, &policy);
         assert_eq!(
             (FORMAT, front(&page).as_str()),

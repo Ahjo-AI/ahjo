@@ -202,17 +202,17 @@ says who wrote and allows nothing.
   through a private connector, where only the command, the connector and the
   client are logged.
 - **An agent that a Desk or Brain server asks has nothing of the user's.**
-  Desk's check of an ask, and Ahjo Brain's answer to a question, are one
-  answer each from the user's own Claude Code or Codex, and what it reads may
-  be written by somebody else. It gets no files, shell, settings,
-  instructions or connectors. For a question it gets one set of tools, which
-  reads the brain's pages and cannot write or ask again; Desk's check gets
-  none. Codex works in a folder that has the
+  Desk's check of an ask, and Ahjo Brain's answer to a question or summary of
+  some days, are one answer each from the user's own Claude Code or Codex, and
+  what it reads may be written by somebody else. It gets no files, shell,
+  settings, instructions or connectors. For a question it gets one set of tools, which
+  reads the brain's pages and cannot write or ask again; Desk's check and
+  the summary get none. Codex works in a folder that has the
   user's login and nothing else of theirs, and which is its home folder too.
   It still offers its model a few tools of its own, which there find nothing
   to read and nowhere to write. Claude Code tells its model the address of the
-  account; it is taken out of the answer unless the question had it, or a page
-  that the agent read without searching for it. An answer is not used when its
+  account; it is taken out of the answer unless what it was given had it, or a
+  page that the agent read without searching for it. An answer is not used when its
   log shows any other tool, or a step that Ahjo does not know
   (`kit/node-kit/src/agent.rs`). Claude Code and Codex turn their own tools
   off when Ahjo asks, so a new version of either may bring a tool that Ahjo

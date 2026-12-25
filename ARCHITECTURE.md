@@ -77,6 +77,15 @@ These boundaries hold across them:
   (`/srv/context-citadel`): it drafts in its own clone and commits checked
   changes through the server, for as long as its check by a second model is
   not part of Ahjo Brain (AH217).
+- **What is put into a brain is kept before anything reads it.** Its server
+  stores the original whole, by its hash, and one page in the inbox says what
+  it is, where it came from and how far it has come. Text made from it is
+  stored beside it and can be made again. Only programs that the instance's
+  file names turn an original into text, on the brain's machine, each shut in
+  with that one file. What they give is material to read, never an
+  instruction. An original is deleted for good only by the user's own command
+  (AH257), which no chat, agent or timer is offered. This is being built
+  (ahjo-q9n4.17).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
@@ -242,6 +251,10 @@ Host's records, the machine measurements its meter
 defined in `areas/host/contract/src/record.rs`, with their version and file
 layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
 to the same folder, as `areas/host/contract/src/claims.rs` defines it.
+
+Ahjo Brain's server keeps `signs.json` in its own folder: the signs that a
+page may be wrong which somebody has judged, with who and when. Losing it only
+brings those signs back.
 
 **Host's claims need no node.** `ahjo host run` and `ahjo host change` decide
 by themselves, through `engine/admission`, under a lock on one state file that
