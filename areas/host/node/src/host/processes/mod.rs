@@ -41,6 +41,7 @@ use ahjo_host_contract::{
     Process, ProcessKind, ProcessManager, ProcessState, Service, ServiceLog, parse_process_id,
     process_id,
 };
+use ahjo_node_kit::private::{PrivateList, PrivateRoots};
 use tokio::sync::Mutex;
 
 use super::units::{self, Manager, Refusal, Unit};
@@ -234,9 +235,7 @@ impl Processes {
         );
         // The private roots, with their real paths: no project is looked
         // for under one, nor anywhere while they are not known.
-        let roots = private::roots(self.private.as_deref(), self.home.as_deref())
-            .ok()
-            .map(private::with_real);
+        let roots = self.private_list().read();
         let machine = Live {
             roots: roots.clone(),
             setup: self.setup.clone(),
@@ -298,13 +297,10 @@ impl Processes {
         // What a path unit watches, or a description says, in a private
         // workspace is not named.
         for p in &mut out {
-            private::hide_paths(&mut p.triggers, roots.as_deref());
-            p.description =
-                private::hide_paths_in(&p.description, roots.as_deref(), self.home.as_deref());
+            private::hide_paths(&mut p.triggers, &roots);
+            p.description = private::hide_paths_in(&p.description, &roots, self.home.as_deref());
         }
-        let private = self
-            .hide_private(&mut out, &transient, roots.as_deref())
-            .await;
+        let private = self.hide_private(&mut out, &transient, &roots).await;
         Read {
             rows: out,
             errors,
@@ -314,8 +310,8 @@ impl Processes {
     }
 
     /// Where the list of private workspaces is.
-    pub fn private_list(&self) -> private::PrivateList {
-        private::PrivateList {
+    pub fn private_list(&self) -> PrivateList {
+        PrivateList {
             list: self.private.clone(),
             home: self.home.clone(),
         }
@@ -331,7 +327,7 @@ impl Processes {
         &self,
         out: &mut [Process],
         transient: &BTreeSet<String>,
-        roots: Option<&[PathBuf]>,
+        roots: &PrivateRoots,
     ) -> BTreeSet<String> {
         let home = self.home.as_deref();
         let mut private: BTreeSet<String> = BTreeSet::new();
@@ -347,10 +343,7 @@ impl Processes {
                 .iter()
                 .flat_map(|p| std::iter::once(p.unit.as_str()).chain(p.starts.as_deref()))
                 .collect();
-            let found = match roots {
-                Some(roots) => self.private_among(&systemd, &names, roots).await.ok(),
-                None => None,
-            };
+            let found = self.private_among(&systemd, &names, roots).await.ok();
             private.extend(
                 rows.iter()
                     .filter(|p| {
@@ -365,9 +358,10 @@ impl Processes {
         private.extend(
             out.iter()
                 .filter(|p| matches!(p.manager, ProcessManager::OtherUser(_)))
-                .filter(|p| roots.is_none_or(|roots| private::holds(roots, home, &p.unit, "")))
+                .filter(|p| private::holds(roots, home, &p.unit, ""))
                 .map(|p| p.id.clone()),
         );
+        let any_path = PrivateRoots::default();
         for p in out.iter_mut().filter(|p| private.contains(&p.id)) {
             let made = transient.contains(&p.id)
                 || p.starts
@@ -375,10 +369,10 @@ impl Processes {
                     .is_some_and(|s| transient.contains(&process_id(&p.manager, s)));
             p.description = match made {
                 true => String::new(),
-                false => private::hide_paths_in(&p.description, None, home),
+                false => private::hide_paths_in(&p.description, &any_path, home),
             };
             p.owner = None;
-            private::hide_paths(&mut p.triggers, None);
+            private::hide_paths(&mut p.triggers, &any_path);
         }
         private
     }
@@ -580,20 +574,21 @@ impl Processes {
         manager: &Manager,
         names: &[&str],
     ) -> Result<BTreeSet<String>, Unknown> {
-        let roots =
-            private::roots(self.private.as_deref(), self.home.as_deref()).map_err(Unknown::List)?;
-        self.private_among(manager, names, &private::with_real(roots))
-            .await
+        let roots = self.private_list().read();
+        self.private_among(manager, names, &roots).await
     }
 
-    /// [`Processes::private_units`] under `roots`, with their real paths
-    /// ([`private::with_real`]), resolved once by the caller.
+    /// [`Processes::private_units`] under `roots`, read once by the
+    /// caller.
     async fn private_among(
         &self,
         manager: &Manager,
         names: &[&str],
-        roots: &[PathBuf],
+        roots: &PrivateRoots,
     ) -> Result<BTreeSet<String>, Unknown> {
+        if let Some(why) = roots.unread() {
+            return Err(Unknown::List(why.to_owned()));
+        }
         let mut asked: Vec<&str> = Vec::new();
         for name in names {
             if !asked.contains(name) {
@@ -737,8 +732,7 @@ pub trait Machine {
 }
 
 struct Live {
-    /// The private roots and their real paths; none while not known.
-    roots: Option<Vec<PathBuf>>,
+    roots: PrivateRoots,
     setup: Option<PathBuf>,
     cgroups: PathBuf,
     home_units: Option<PathBuf>,
@@ -746,7 +740,7 @@ struct Live {
 
 impl Machine for Live {
     fn link(&self, path: &Path) -> Option<PathBuf> {
-        if private::under(self.roots.as_deref(), path) {
+        if self.roots.holds(path) {
             return None;
         }
         let to = std::fs::read_link(path).ok()?;
@@ -757,7 +751,7 @@ impl Machine for Live {
     }
     fn project(&self, path: &Path) -> Option<String> {
         // Nothing under a private root is looked at.
-        match private::under(self.roots.as_deref(), path) {
+        match self.roots.holds(path) {
             true => None,
             false => setup::project_of(path),
         }
@@ -779,7 +773,7 @@ impl Machine for Live {
     }
     fn description_in(&self, file: &Path) -> Option<String> {
         // Nothing under a private root is read.
-        if private::under(self.roots.as_deref(), file) {
+        if self.roots.holds(file) {
             return None;
         }
         setup::description_in(file)
@@ -1450,7 +1444,7 @@ mod tests {
         let units = dir.join("units");
         std::fs::create_dir_all(&units).unwrap();
         std::os::unix::fs::symlink(&file, units.join("sweep.service")).unwrap();
-        let live = |roots: Option<Vec<PathBuf>>| Live {
+        let live = |roots: PrivateRoots| Live {
             roots,
             setup: None,
             cgroups: dir.join("cgroups"),
@@ -1462,15 +1456,15 @@ mod tests {
             &units.join("sweep.service").display().to_string(),
         );
 
-        let open = live(Some(Vec::new()));
+        let open = live(PrivateRoots::named(Vec::new()));
         assert_eq!(owner(&sweep, None, &open).as_deref(), Some("tools"));
         assert!(open.description_in(&file).is_some());
 
-        let private = live(Some(private::with_real(vec![root.clone()])));
+        let private = live(PrivateRoots::named(vec![root.clone()]));
         assert_eq!(owner(&sweep, None, &private), None);
         assert_eq!(private.description_in(&file), None);
 
-        let unknown = live(None);
+        let unknown = live(PrivateRoots::default());
         assert_eq!(unknown.link(&units.join("sweep.service")), None);
         assert_eq!(owner(&sweep, None, &unknown), None);
         assert_eq!(unknown.description_in(&file), None);
