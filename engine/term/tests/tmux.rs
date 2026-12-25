@@ -812,18 +812,21 @@ async fn pasted_text_cannot_end_its_paste_or_press_a_key() {
     read_text(&engine, pane, "ready").await;
     let plain = "[from a (b) · claude · high · x-1]\tåäö ✓ 日本 👩\u{200d}💻 e\u{301}\u{a0}~";
     let text = format!("{plain}\none\r\ntwo\rthree\x1b[201~\x03\x08\x7f\u{9b}201~\u{85}end");
-    let sent = engine.deliver(pane, text, false).await;
+    let sent = engine.deliver(pane, text.clone(), false).await;
     sent.unwrap().await.expect("tmux took the text");
-    let read = eventually("the paste to end", || {
+    // A person's paste in the app comes as keys, with its marks on.
+    let own = format!("\x1b[200~{text}\x1b[201~");
+    engine.send_input(pane, own.into_bytes()).await.unwrap();
+    let read = eventually("both pastes to end", || {
         let read = std::fs::read_to_string(&file).ok()?;
-        read.ends_with("end\x1b[201~").then_some(read)
+        (read.matches("end\x1b[201~").count() == 2).then_some(read)
     })
     .await;
     engine.stop().await;
     let _ = std::fs::remove_file(&file);
     // tmux turns each line feed into a carriage return.
     let whole = format!("{plain}\rone\rtwo\rthree^[[201~^C^H^?M-^[201~M-^Eend");
-    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~"));
+    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~").repeat(2));
 }
 
 /// ahjo-p2kw: bash takes the byte after a lone Escape as part of the same
@@ -843,6 +846,25 @@ async fn text_sent_to_bash_after_escape_arrives_whole() {
     engine.send_input(pane, vec![0x1b]).await.unwrap();
     let sent = engine.deliver(pane, "b-$((40+2))".into(), true).await;
     sent.unwrap().await.expect("tmux took the text");
+    read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
+/// ahjo-61vi: the paste a person makes in the app, which goes in as keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_own_paste_after_escape_arrives_whole_in_bash() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    // The draft is kept, and the Enter typed at once comes after the paste.
+    for keys in ["echo a", "\x1b", "\x1b[200~b-$((40+2))\x1b[201~", "\r"] {
+        engine.send_input(pane, keys.into()).await.unwrap();
+    }
     read_text(&engine, pane, "\nab-42").await;
     engine.stop().await;
 }
@@ -899,6 +921,10 @@ async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
         let sent = engine.deliver(pane, "text".into(), false).await;
         sent.unwrap().await.expect("tmux took the text");
         read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+        for keys in ["\x1b", "\x1b[200~own\x1b[201~", "x"] {
+            engine.send_input(pane, keys.into()).await.unwrap();
+        }
+        read_text(&engine, pane, "text^[[201~^[^[[200~own^[[201~x").await;
     }
     engine.stop().await;
 }
