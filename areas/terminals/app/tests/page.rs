@@ -3281,6 +3281,10 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     until(cx, "keyboard opens Peek for its close control", |cx| {
         cx.debug_bounds("peek-send").is_some()
     });
+    // It stands in Peek's own head, on none of the page's words.
+    let card = cx.debug_bounds("peek").expect("Peek");
+    let close = cx.debug_bounds("peek-close").expect("its ×");
+    assert_eq!(card.intersect(&close), close, "{close:?} in {card:?}");
     click(cx, "peek-close".into());
     until(cx, "its × closes Peek", |cx| {
         cx.debug_bounds("peek-send").is_none()

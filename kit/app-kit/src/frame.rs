@@ -119,13 +119,16 @@ pub enum Cover {
 }
 
 /// How a layer stands over its room, and so where the shell draws its
-/// close control: every layer shows one unless it is an edit in place.
+/// close control: every layer shows one unless it is an edit in place, and
+/// one the page shows through draws its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     /// Its view fills the room and draws its own head along the room's
     /// top; the close control stands at the room's top right, on that head.
     Cover,
-    /// A cover the page shows through, around a card its view draws. What
+    /// A cover the page shows through, around a card its view draws, with
+    /// the close control ([`crate::widgets::kit::close`]) in the card's own
+    /// head: at the room's corner it would stand on the page's words. What
     /// is said moves none of it: the notices stand over its corner, as over
     /// the page's own.
     SeeThrough,
@@ -1399,12 +1402,10 @@ fn render_layer(frame: &Entity<AppFrame>, layer: Layer, cx: &mut App) -> AnyElem
             // painted after the record, so the layer does not hide it.
             .child(record(frame, layer.name.clone(), cx))
             .child(layer.view)
-            .child(
-                close
-                    .absolute()
-                    .top(px(COVER_CLOSE_INSET))
-                    .right(px(COVER_CLOSE_INSET)),
-            )
+            .when(layer.shape == Shape::Cover, |d| {
+                let inset = px(COVER_CLOSE_INSET);
+                d.child(close.absolute().top(inset).right(inset))
+            })
             .into_any_element(),
         Shape::Card { middle, .. } => {
             let room = drops(div())
