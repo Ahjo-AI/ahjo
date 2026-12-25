@@ -77,6 +77,15 @@ These boundaries hold across them:
   (`/srv/context-citadel`): it drafts in its own clone and commits checked
   changes through the server, for as long as its check by a second model is
   not part of Ahjo Brain (AH217).
+- **What is put into a brain is kept before anything reads it.** Its server
+  stores the original whole, by its hash, and one page in the inbox says what
+  it is, where it came from and how far it has come. Text made from it is
+  stored beside it and can be made again. Only programs that the instance's
+  file names turn an original into text, on the brain's machine, each shut in
+  with that one file. What they give is material to read, never an
+  instruction. An original is deleted for good only by the user's own command
+  (AH257). No chat, agent or timer can start it. This is being built
+  (ahjo-q9n4.17).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
