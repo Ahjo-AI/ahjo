@@ -1,9 +1,9 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    Became, BrainStatus, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine,
-    PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound, PagesPulled,
-    QuestionAnswered, RelationsListed, SpanShown, TendingShown,
+    Became, BrainStatus, Citation, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles,
+    PageLine, PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound,
+    PagesPulled, QuestionAnswered, RelationsListed, SpanShown, TendingShown, Whose,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -55,7 +55,8 @@ pub fn answer(answered: &QuestionAnswered) -> String {
             let (slug, page) = (&source.page.slug, &source.page);
             // On one line, whatever the page's own are.
             let quote: Vec<&str> = source.quote.split_whitespace().collect();
-            format!("\n  [[{slug}]]{}  \"{}\"", until(page), quote.join(" "))
+            let (until, said) = (until(page), recorded(source));
+            format!("\n  [[{slug}]]{until}  \"{}\"\n    {said}", quote.join(" "))
         });
         format!("{}{}", claim.text, sources.collect::<String>())
     });
@@ -75,6 +76,30 @@ pub fn answer(answered: &QuestionAnswered) -> String {
         ));
     }
     parts.join("\n\n")
+}
+
+/// Whose words a source quotes, and when they were said.
+fn recorded(source: &Citation) -> String {
+    let name = (source.name.iter()).map(|name| format!(" ({name})"));
+    let whose = match source.whose {
+        Whose::User => "the user's words".into(),
+        Whose::Agent => format!("an agent's words{}", name.collect::<String>()),
+        Whose::Unknown => "whose words is not known".to_owned(),
+    };
+    let when = match (&source.said_on, &source.on_page_since) {
+        (Some(day), _) => format!("of {day}"),
+        (None, Some(day)) => format!("nor when; on the page since {day}"),
+        (None, None) => "nor when".into(),
+    };
+    match (source.whose, &source.said_on) {
+        (Whose::Unknown, Some(_)) => format!("{when}; {whose}"),
+        (Whose::Unknown, None) => format!("{whose}, {when}"),
+        (_, Some(_)) => format!("{whose}, {when}"),
+        (_, None) => format!(
+            "{whose}; {}",
+            when.replacen("nor when", "when is not known", 1)
+        ),
+    }
 }
 
 /// What there is to say of a search besides the pages it found.

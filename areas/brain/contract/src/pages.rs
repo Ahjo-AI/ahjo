@@ -442,6 +442,32 @@ pub struct Claim {
 pub struct Citation {
     pub page: PageLine,
     pub quote: String,
+    /// The day they were said or written, such as 2031-02-03, where the page
+    /// or its history records it. None when it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_on: Option<String>,
+    /// The day since which the page has had them, as Git remembers it. They
+    /// may be older, so it is not when they were said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_page_since: Option<String>,
+    #[serde(default)]
+    pub whose: Whose,
+    /// The agent or the chat whose words they are, where that is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Whose words are quoted, as the brain records it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Whose {
+    User,
+    /// An agent's or a chat's.
+    Agent,
+    /// It is not known, or this release does not know the answer.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1177,6 +1203,31 @@ mod tests {
         };
         let read: OlderDays = serde_json::from_value(serde_json::to_value(newer).unwrap()).unwrap();
         assert_eq!(serde_json::to_value(read).unwrap(), older);
+    }
+
+    #[test]
+    fn a_citation_is_read_by_an_older_app_and_from_an_older_server() {
+        #[derive(Debug, Deserialize, Serialize)]
+        struct OlderCitation {
+            page: PageLine,
+            quote: String,
+        }
+        let page = serde_json::to_value(PageLine::default()).unwrap();
+        let older = json!({"page": page, "quote": "Oak is cheap."});
+        let read: Citation = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!((read.said_on, read.on_page_since), (None, None));
+        assert_eq!((read.whose, read.name), (Whose::Unknown, None));
+
+        let mut newer = json!({"page": page, "quote": "Oak is cheap.", "said_on": "2031-02-03",
+            "on_page_since": "2031-02-04", "whose": "user"});
+        let read: Citation = serde_json::from_value(newer.clone()).unwrap();
+        assert_eq!(read.whose, Whose::User);
+        assert_eq!(serde_json::to_value(read).unwrap(), newer);
+        let read: OlderCitation = serde_json::from_value(newer.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), older);
+        newer["whose"] = json!("a_choir");
+        let read: Citation = serde_json::from_value(newer).unwrap();
+        assert_eq!(read.whose, Whose::Unknown);
     }
 
     #[test]

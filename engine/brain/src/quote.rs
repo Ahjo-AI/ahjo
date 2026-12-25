@@ -72,7 +72,7 @@ fn says(text: &str, quote: &str, today: &str) -> Result<(), NotSaid> {
 }
 
 /// Whether `text` has `quote` as whole words and whole numbers.
-fn has(text: &str, quote: &str) -> bool {
+pub(crate) fn has(text: &str, quote: &str) -> bool {
     let inside = |letter: Option<char>| {
         letter.is_some_and(|letter| letter.is_alphanumeric() || letter == '_')
     };
@@ -168,7 +168,7 @@ fn is_cut_after(quote: &str, after: &str) -> bool {
 /// `text` as it reads: one space between words however its lines are broken,
 /// and without the marks that a reader leaves out when they copy it.
 /// Everything that carries meaning stays, a minus sign too.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let lines = text.lines().map(|line| {
         let line = line.trim_start();
         line.trim_start_matches(['>', '#']).trim_start()
