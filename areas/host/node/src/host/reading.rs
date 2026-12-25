@@ -101,6 +101,7 @@ impl Probe {
             uptime: os::uptime(),
             load: os::load(),
             windows_memory: None,
+            windows_held_for_linux: None,
             heavy: Some(heavy),
         }
     }

@@ -2,10 +2,13 @@
 //!
 //! - [`dial`]: a stone lit from inside, brighter the more is used, its
 //!   figure in the middle, as wide as its place up to [`WIDEST`].
+//! - [`split`]: the same with what is used in two parts, told apart by how
+//!   strongly they are drawn, and [`split_key`], the words for them.
 //! - [`ring`]: the same at a row's height, a closed ring and no figure.
 
 use crate::theme::{Theme, alpha, size};
 use crate::widgets::boundary::paint;
+use crate::widgets::chart::swatch;
 use gpui::{
     Bounds, Corners, Div, Hsla, PathBuilder, Pixels, SharedString, Window, canvas, div, fill,
     point, prelude::*, px, size as sz,
@@ -29,6 +32,10 @@ const GLOW: f32 = 0.31;
 /// The light at nothing used and at all of it.
 const DARK: f32 = 0.05;
 const LIT: f32 = 0.32;
+/// How strongly each part of a split dial is drawn, and the gap between
+/// them, in radians.
+const PARTS: [f32; 2] = [1., 0.66];
+const GAP: f32 = 0.05;
 /// A ring's arc, and its radius as a share of its size.
 const RING_ARC: f32 = 3.;
 const RING_RADIUS: f32 = 0.4;
@@ -36,8 +43,49 @@ const RING_RADIUS: f32 = 0.4;
 /// `share` (0 to 1, none when it was not read) of a whole, `figure` in the
 /// middle, in the failed colour when `failing`.
 pub fn dial(t: &Theme, share: Option<f32>, figure: impl Into<SharedString>, failing: bool) -> Div {
+    drawn(t, share, None, figure.into(), failing)
+}
+
+/// [`dial`] for `parts` (each 0 to 1) of one whole, one after the other:
+/// lit as their sum is.
+pub fn split(t: &Theme, parts: [f32; 2], figure: impl Into<SharedString>, failing: bool) -> Div {
+    let [first, second] = parts;
+    drawn(t, Some(first + second), Some(first), figure.into(), failing)
+}
+
+/// What the parts of a [`split`] dial are, `words` for each beside its mark.
+pub fn split_key(t: &Theme, words: [String; 2]) -> Div {
+    let mut key = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_size(px(size::SMALL))
+        .text_color(t.text2);
+    for (words, strength) in words.into_iter().zip(PARTS) {
+        key = key.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(size::POPUP_GAP))
+                .whitespace_nowrap()
+                .child(swatch(alpha(t.chart, strength)))
+                .child(words),
+        );
+    }
+    key
+}
+
+/// `share` as an arc; with `first`, that much of it as one part and the rest
+/// as another.
+fn drawn(
+    t: &Theme,
+    share: Option<f32>,
+    first: Option<f32>,
+    figure: SharedString,
+    failing: bool,
+) -> Div {
     let ink = if failing { t.error } else { t.chart };
-    let track = t.divider;
+    let (track, surface) = (t.divider, t.surface);
     let words = match (failing, share) {
         (true, _) => t.error,
         (false, Some(_)) => t.text,
@@ -59,21 +107,26 @@ pub fn dial(t: &Theme, share: Option<f32>, figure: impl Into<SharedString>, fail
                     if let Some(s) = share {
                         glow(b, d * GLOW, alpha(ink, DARK + LIT * s), window);
                     }
-                    arc(b, d * RADIUS, (FROM, SWEEP), d * ARC, track, window);
+                    let mut lit = |from: f32, sweep: f32, ink: Hsla| {
+                        arc(b, d * RADIUS, (from, sweep), d * ARC, ink, window);
+                    };
+                    lit(FROM, SWEEP, track);
                     if let Some(s) = share {
                         // A little is still seen.
-                        arc(
-                            b,
-                            d * RADIUS,
-                            (FROM, SWEEP * s.max(0.01)),
-                            d * ARC,
-                            ink,
-                            window,
-                        );
+                        let whole = SWEEP * s.max(0.01);
+                        let one = first.map_or(whole, |f| (SWEEP * f.max(0.)).min(whole));
+                        lit(FROM, one, ink);
+                        let rest = whole - one - GAP;
+                        if rest > 0. {
+                            // On the surface, not on the track: else it takes
+                            // the track's colour.
+                            lit(FROM + one + GAP, rest, surface);
+                            lit(FROM + one + GAP, rest, alpha(ink, PARTS[1]));
+                        }
                     }
                     for i in 0..=TICKS {
                         let at = i as f32 / TICKS as f32;
-                        let lit = share.is_some_and(|s| at <= s);
+                        let is_lit = share.is_some_and(|s| at <= s);
                         let (sin, cos) = (FROM + SWEEP * at).sin_cos();
                         let on = |r: f32| {
                             point(
@@ -85,7 +138,7 @@ pub fn dial(t: &Theme, share: Option<f32>, figure: impl Into<SharedString>, fail
                         tick.move_to(on(TICK_FROM));
                         tick.line_to(on(TICK_TO));
                         if let Ok(p) = tick.build() {
-                            window.paint_path(p, if lit { ink } else { track });
+                            window.paint_path(p, if is_lit { ink } else { track });
                         }
                     }
                 }),
@@ -103,7 +156,7 @@ pub fn dial(t: &Theme, share: Option<f32>, figure: impl Into<SharedString>, fail
                 .text_size(px(size::TEXT))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(words)
-                .child(figure.into()),
+                .child(figure),
         )
 }
 
