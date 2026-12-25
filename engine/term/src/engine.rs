@@ -1218,12 +1218,14 @@ impl Pane {
 }
 
 impl State {
-    /// See [`Engine::ready`].
+    /// See [`Engine::ready`]. A session whose follower ended gets no panes
+    /// before it is listed anew, so it is not waited for.
     fn ready(&self) -> bool {
         self.listed
             && self.sessions.values().all(|session| {
-                !session.panes.is_empty()
-                    && session.panes.iter().all(|id| self.panes.contains_key(id))
+                session.requests.is_closed()
+                    || !session.panes.is_empty()
+                        && session.panes.iter().all(|id| self.panes.contains_key(id))
             })
     }
 }
@@ -1367,6 +1369,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                 // The session may live on: the next listing that succeeds
                 // says, and until then it is told of as it was (ahjo-72ri).
                 tasks.remove(&id);
+                shared.bump();
             }
         }
     }
@@ -2041,6 +2044,8 @@ async fn follow(
     if let Err(error) = follow_inner(&shared, &session, &mut requests, &supervisor).await {
         eprintln!("ahjo: following {session}: {error:#}");
     }
+    // Closed before the end is told, for whoever looks then.
+    drop(requests);
     let _ = supervisor.send(SupervisorMsg::Ended(session));
 }
 

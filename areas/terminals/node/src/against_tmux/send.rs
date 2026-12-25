@@ -924,7 +924,8 @@ struct Interrupted {
     /// own client stays until `lets_go` has a permit, so tmux does press it.
     ends_at_enter: Arc<AtomicBool>,
     lets_go: Arc<Semaphore>,
-    /// The server answers no listing, and `unheard` counts those asked for.
+    /// The server answers no listing, which `unheard` counts, and lets no
+    /// follower attach.
     is_silent: Arc<AtomicBool>,
     unheard: Arc<AtomicUsize>,
 }
@@ -974,6 +975,7 @@ impl Backend for Interrupted {
     fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
         Box::pin(async move {
             drop(self.opens.acquire().await?);
+            anyhow::ensure!(!self.is_silent.load(Ordering::SeqCst), "no answer");
             let mut client = self.socket.attach(session).await?;
             if !self.ends_at_enter.load(Ordering::SeqCst) {
                 return Ok(client);
@@ -1462,5 +1464,36 @@ async fn a_session_stays_listed_until_a_listing_lacks_it() {
         (names() == ["other"]).then_some(())
     })
     .await;
+    engine.stop().await;
+}
+
+/// ahjo-72ri: a session listed just before its server falls silent has no
+/// panes yet and gets none. Whoever waits for the others is not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_could_not_be_followed_keeps_nobody_waiting() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("agent", 80, 24);
+    let mut silent = Interrupted::new(&server);
+    let opens = Arc::new(Semaphore::new(0));
+    silent.opens = opens.clone();
+    let is_silent = silent.is_silent.clone();
+    let engine = Engine::start(silent);
+    eventually("the session listed", || {
+        (engine.sessions().len() == 1).then_some(())
+    })
+    .await;
+
+    is_silent.store(true, Ordering::SeqCst);
+    // It waits already when the follower fails to attach.
+    let waits = tokio::time::timeout(Duration::from_secs(20), engine.ready());
+    let (waited, ()) = tokio::join!(waits, async { opens.add_permits(1) });
+    waited.expect("nothing is left to wait for");
+    eventually("a listing in vain", || engine.unlisted()).await;
+    assert_eq!(engine.sessions().len(), 1);
+
+    is_silent.store(false, Ordering::SeqCst);
+    seeded_pane(&engine).await;
     engine.stop().await;
 }
