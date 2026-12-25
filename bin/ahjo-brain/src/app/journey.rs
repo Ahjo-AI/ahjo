@@ -5,7 +5,7 @@
 use super::*;
 use crate::brain::Over;
 use crate::brain::made::{INBOX, Made, Server};
-use ahjo_testkit::app::{bounds, click, until};
+use ahjo_testkit::app::{bounds, click, held_still, until};
 use gpui::{TestAppContext, VisualTestContext, size};
 
 /// A brain of a few pages in two subjects, linked, and its server.
@@ -893,4 +893,54 @@ fn a_page_not_read_yet_comes_back_unless_the_user_went_on(cx: &mut TestAppContex
         note.read_with(cx, |e, cx| e.text(cx))
             .contains("Still here.")
     );
+}
+
+/// A page read: its first heading is its title, once; a link to a page
+/// goes by that page's title, lights its star while the pointer is on it
+/// and opens it; and what is chosen is copied as Markdown.
+#[gpui::test]
+fn a_page_is_read_by_its_links(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let reader = app.read_with(cx, |a, _| a.reader.clone());
+    let place = |words: &str, cx: &mut VisualTestContext| {
+        let mut at = None;
+        until(cx, words, |cx| {
+            let document = reader.read_with(cx, |r, _| r.document.clone());
+            at = document.read_with(cx, |d, _| d.where_is(words));
+            at.is_some()
+        });
+        at.unwrap()
+    };
+    place("Birch", cx);
+    // The sheet comes in from the side.
+    held_still(cx, "document");
+    let (start, end) = place("Birch", cx);
+    let titles = reader.read_with(cx, |r, cx| {
+        let d = r.document.read(cx);
+        (d.has_title(), d.blocks().len())
+    });
+    assert_eq!(titles, (true, 2), "a title and a paragraph");
+
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, none);
+    cx.simulate_keystrokes("ctrl-c");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard());
+    let copied = copied.and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("[[birch]]"));
+
+    let on = gpui::point(start.x + px(4.), start.y);
+    cx.simulate_mouse_move(on, None, none);
+    cx.run_until_parked();
+    let birch = |a: &BrainApp| {
+        let pages = &a.data.as_ref().unwrap().corpus.pages;
+        pages.iter().position(|p| p.path == "wood/birch.md")
+    };
+    app.read_with(cx, |a, _| assert_eq!(a.link, birch(a), "its star is lit"));
+    cx.simulate_click(on, none);
+    until(cx, "the page it leads to", |cx| {
+        app.read_with(cx, |a, _| a.reading == birch(a))
+    });
 }
