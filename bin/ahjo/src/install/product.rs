@@ -585,11 +585,25 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             .with_file_name(product.name),
     };
     let from = std::fs::canonicalize(&from).map_err(|e| {
+        // A release puts in one product, so beside an ahjo that came with
+        // another there is no program of this one (ahjo-ssz1.18). It would
+        // serve one here, which is not what --home asks for.
+        let or = match (&flags.from, &flags.home) {
+            (Some(_), _) | (_, Some(_)) => String::new(),
+            (None, None) => format!(
+                "; {} comes with a release: curl -fsSL {}/latest/download/install.sh | sh -s -- {}; \
+                 or",
+                product.title,
+                super::release::RELEASES,
+                product.name
+            ),
+        };
         Error::new(
             "no_binary",
             format!(
-                "{}: {e}; give the {} program with --from",
+                "{}: {e}{or}{} give the {} program with --from",
                 from.display(),
+                if or.is_empty() { ";" } else { "" },
                 product.name
             ),
         )
