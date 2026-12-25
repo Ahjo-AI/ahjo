@@ -2691,6 +2691,14 @@ async fn a_desk_that_fails_to_install_changes_nothing_or_can_be_removed() {
     let build = machine.desk_build("first");
     let refused = machine.install_desk_build(&build, &["--app", "/nowhere/ahjo-desk"]);
     machine.refused(&refused, "no_binary");
+    // An ahjo that came with Swarm alone has no Desk beside it, and says
+    // where to get one.
+    let swarms = machine.desk_build("swarms");
+    std::fs::remove_file(swarms.with_file_name("desk")).unwrap();
+    let root = machine.dir.join("root");
+    let args = ["install", "desk", "--root", root.to_str().unwrap()];
+    let said = machine.refused(&machine.product(&swarms, &args), "no_binary");
+    assert!(said.contains("install.sh | sh -s -- desk"), "{said}");
     assert!(!machine.desk_file("main").exists());
     assert!(!machine.dir.join("root").exists());
 

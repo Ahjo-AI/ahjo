@@ -58,9 +58,11 @@ builds themselves; you put them there once per build:
    trust (Tailscale encrypts it). It needs no administrator rights. It puts
    the apps and `ahjo.exe` in `%LOCALAPPDATA%\Ahjo`, adds that folder to
    your `PATH` and the apps to the Start menu. The Brain and Desk apps come along and need
-   a server each, from the first release after 0.1.0: `ahjo install desk` and
-   `ahjo install brain` on your node set them up. Update, in the app's top bar, brings everything to the
-   node's build; running the line again repairs an install.
+   a server each on your node, from the first release after 0.1.0. Set them up
+   there with the README's lines for [Desk](../README.md#-ahjo-desk) and
+   [Brain](../README.md#-ahjo-brain), before you run this one. Update, in the
+   app's top bar, brings everything to the node's build; running the line
+   again repairs an install.
 
 ## Linux
 

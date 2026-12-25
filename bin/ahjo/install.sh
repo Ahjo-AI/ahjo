@@ -310,6 +310,14 @@ install_product() {
 	fi
 	[ "$on_path" = yes ] ||
 		say "add $HOME/.local/bin to your shell's PATH to run ahjo by name: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
+	# A service does not keep a WSL distribution running, only a program
+	# started from Windows does (ahjo-ssz1.18).
+	case $product in desk | brain) stops="its server" ;; *) stops="the node and every session in it" ;; esac
+	[ "$wsl" = no ] || printf '%s\n' \
+		"install.sh: Windows stops this Linux about 15 seconds after its last terminal closes, and $stops with it. To keep it running, put these two lines in the file .wslconfig in your Windows user folder:" \
+		"  [general]" \
+		"  instanceIdleTimeout=-1" \
+		"  then run wsl --shutdown in PowerShell, which ends everything running in WSL, and open your WSL terminal again. Do that once after each restart of Windows too."
 	# Codex's workspace-write sandbox (--full-auto) refuses every connection,
 	# those to 127.0.0.1 too, unless network_access is on (ahjo-ssz1.2.6).
 	case $product in
