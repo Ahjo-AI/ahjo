@@ -463,6 +463,7 @@ async fn comments_are_added_and_read_back_newest_last() {
         .unwrap();
     assert_eq!(whole["earlier_comments"], 4, "{whole}");
     std::fs::remove_file(dir.join(".beads/no-counts")).unwrap();
+    ahjo_testkit::beads::changed(&dir);
 
     // Refusals write nothing.
     calls(&dir);
