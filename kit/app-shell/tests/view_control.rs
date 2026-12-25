@@ -3,13 +3,14 @@
 //! testkit node, with the headless shell connected to it showing two toy
 //! pages defined here.
 
+use ahjo_app_kit::frame::NOTICE_SHOWN;
 use ahjo_app_kit::widgets::code::Code;
 use ahjo_app_kit::widgets::field::{self, TextField};
 use ahjo_app_kit::{Answers, Ask, Host, Mounted, Page, Setting, mount};
 use gpui::{Context, Entity, Focusable, TestAppContext, Window, div, prelude::*};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 thread_local! {
     static REVEALED: RefCell<Vec<Ask>> = const { RefCell::new(vec![]) };
@@ -311,7 +312,9 @@ fn an_agent_opens_a_page_and_a_path_on_it_in_the_app(cx: &mut TestAppContext) {
 
 /// While the user types in a field or an editor, a command that names
 /// another page leaves them there and offers it on the status line; their
-/// press opens it. An editor that is only read gives way.
+/// press opens it. Once those words went, the page's name has a mark until
+/// a press there has gone to each thing offered. An editor that is only
+/// read gives way.
 #[gpui::test]
 fn a_command_offers_a_page_while_the_user_types_on_another(cx: &mut TestAppContext) {
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
@@ -347,7 +350,20 @@ fn a_command_offers_a_page_while_the_user_types_on_another(cx: &mut TestAppConte
     let asked = REVEALED.with(|r| std::mem::take(&mut *r.borrow_mut()));
     assert!(matches!(asked.as_slice(), [Ask::Send { .. }]), "{asked:?}");
 
-    // The user's press opens it, with what the command named.
+    // The user's press opens it, with what the command named. The words
+    // are as new as the press, however slow this machine is.
+    let said_at = |cx: &mut gpui::VisualTestContext, at: SystemTime| {
+        shell.update(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.clone();
+            frame.update(cx, |f, cx| {
+                f.status.as_mut().expect("it is said").at = at;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("offered-files").is_some());
+    said_at(cx, SystemTime::now());
     ahjo_testkit::app::click(cx, "status-action");
     cx.run_until_parked();
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("files"));
@@ -356,6 +372,32 @@ fn a_command_offers_a_page_while_the_user_types_on_another(cx: &mut TestAppConte
         matches!(asked.as_slice(), [Ask::Reveal { id, .. }] if id == "/tmp/x"),
         "{asked:?}"
     );
+
+    assert!(cx.debug_bounds("offered-files").is_none(), "gone to");
+
+    // Two offered, whose words went: each press on the page's name goes to
+    // the next.
+    shell.update_in(cx, |s, window, cx| s.show_id("writes", window, cx));
+    cx.update(|window, cx| field::focus(&field, window, cx));
+    cx.run_until_parked();
+    for path in ["/tmp/y", "/tmp/z", "/tmp/y"] {
+        let open = ["open", "--page", "files", "--path", path];
+        let (exit, opened) = ahjo(&rt, cx, &url, &open);
+        assert_eq!((exit, opened), (0, json!({ "page": "writes" })));
+    }
+    said_at(cx, SystemTime::now() - NOTICE_SHOWN);
+    assert!(cx.debug_bounds("status-action").is_none());
+    for (path, waits) in [("/tmp/y", true), ("/tmp/z", false)] {
+        ahjo_testkit::app::click(cx, "tab-files");
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("files"));
+        let asked = REVEALED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        assert!(
+            matches!(asked.as_slice(), [Ask::Reveal { id, .. }] if id == path),
+            "{asked:?}"
+        );
+        assert_eq!(cx.debug_bounds("offered-files").is_some(), waits);
+    }
 
     // The same in an editor while it is edited, not while it is read.
     for (is_edited, shows) in [(true, "writes"), (false, "files")] {
@@ -368,6 +410,8 @@ fn a_command_offers_a_page_while_the_user_types_on_another(cx: &mut TestAppConte
         cx.run_until_parked();
         let (exit, opened) = ahjo(&rt, cx, &url, &open_files);
         assert_eq!((exit, opened), (0, json!({ "page": shows })), "{is_edited}");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("offered-files").is_some(), is_edited);
     }
 
     rt.block_on(node.stop());

@@ -14,6 +14,7 @@ use crate::link::client::{LinkState, Notice};
 use crate::link::devices;
 use crate::link::fleet::Fleet;
 use crate::link::socket::{Event, Net};
+use crate::offers::{Offer, Offers};
 use crate::panel::PartId;
 use crate::panels::PanelId;
 use crate::settings::Settings;
@@ -145,6 +146,8 @@ pub struct Hub {
     shown_by_user: bool,
     /// How often the user pressed or typed in the app.
     acts: u64,
+    /// What commands asked to show while the user typed.
+    offers: Offers,
     /// The views that may hold unsaved work, each with the page it is from.
     guards: Vec<Guard>,
     /// The app's own build (`AHJO_VERSION`), as its binary names it; empty
@@ -228,6 +231,7 @@ impl Hub {
             shown: None,
             shown_by_user: false,
             acts: 0,
+            offers: Offers::default(),
             guards: vec![],
             build: "",
             versions: vec![],
@@ -944,13 +948,40 @@ impl Hub {
         self.shown_by_user
     }
 
-    /// The shell shows page `page`, `by_user` or not. The tab that shows in the panel may
-    /// change with it: a tab shows only beside the pages its content stands
-    /// on.
+    pub fn offers(&self) -> &Offers {
+        &self.offers
+    }
+
+    /// `offer` waits for the user.
+    pub fn offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        self.offers.add(offer);
+        cx.notify();
+    }
+
+    /// The first that waits on `page`: the user goes to it.
+    pub fn take_offer(&mut self, page: &str, cx: &mut Context<Self>) -> Option<Offer> {
+        let offer = self.offers.take(page)?;
+        cx.notify();
+        Some(offer)
+    }
+
+    /// `offer` was shown some other way.
+    pub fn forget_offer(&mut self, offer: &Offer, cx: &mut Context<Self>) {
+        if self.offers.forget(offer) {
+            cx.notify();
+        }
+    }
+
+    /// The shell shows page `page`, `by_user` or not. The tab that shows in
+    /// the panel may change with it: a tab shows only beside the pages its
+    /// content stands on.
     pub fn set_shown(&mut self, page: Option<&'static str>, by_user: bool, cx: &mut Context<Self>) {
         let before = self.panel_pages();
         self.shown_by_user = by_user;
         self.shown = page;
+        if let Some(page) = page {
+            self.forget_offer(&Offer { page, reveal: None }, cx);
+        }
         let after = self.panel_pages();
         if before != after {
             self.lent_panel(before, after, cx);

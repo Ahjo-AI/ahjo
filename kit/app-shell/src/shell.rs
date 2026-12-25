@@ -488,9 +488,20 @@ impl Shell {
         self.show_page(i, true, window, cx);
     }
 
-    /// Shows page `i`, `by_user` or not: the one shown before hides and turns its channels
-    /// off unless what it lent shows, this one turns its on. A page
-    /// without a tab is never shown.
+    /// The user presses the name of page `i`: it shows, and with it the
+    /// first thing a command offered there, if one waits.
+    pub(crate) fn go_to(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(i, window, cx);
+        let id = self.pages[i].meta.id;
+        let offer = self.hub.update(cx, |h, cx| h.take_offer(id, cx));
+        if let Some(ask) = offer.and_then(|o| o.reveal) {
+            self.pages[i].take_offer(ask, window, cx);
+        }
+    }
+
+    /// Shows page `i`, `by_user` or not: the one shown before hides and
+    /// turns its channels off unless what it lent shows, this one turns its
+    /// on. A page without a tab is never shown.
     pub(crate) fn show_page(
         &mut self,
         i: usize,
@@ -844,7 +855,7 @@ impl Shell {
             let shell = cx.entity().downgrade();
             let meta = self.pages[i].meta;
             let mut chord = Chord::new(format!("Show {}", meta.title), move |window, cx| {
-                let _ = shell.update(cx, |s, cx| s.show(i, window, cx));
+                let _ = shell.update(cx, |s, cx| s.go_to(i, window, cx));
             })
             .ctrl(f_key)
             .id(format!("page.{}", meta.id))

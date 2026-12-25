@@ -310,9 +310,14 @@ impl Terminals {
         }
         let mut tiles: Vec<Option<AnyElement>> =
             (0..n).map(|i| Some(self.render_tile(i, cx))).collect();
+        let takes_keys =
+            self.slot_pane(self.settings.workspace.focus).is_some() || self.holds_typing(cx);
         let grid = div()
             .id("grid")
             .track_focus(&self.term_focus)
+            .when(takes_keys, |d| {
+                d.key_context(ahjo_app_kit::widgets::TYPED_INTO)
+            })
             .flex_1()
             .min_h_0()
             .flex()

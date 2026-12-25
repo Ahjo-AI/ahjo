@@ -1768,6 +1768,34 @@ async fn view_open_reaches_the_app_and_answers_its_answer() {
     .unwrap();
     sending.await.unwrap();
 
+    // So does what is opened as the user.
+    let sending = {
+        let client = NodeClient::new(Some(&url)).unwrap();
+        tokio::spawn(async move {
+            let call = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "view_open", "arguments": { "page": "sessions" },
+                    "_meta": { ahjo_core::view::BY_USER: true },
+                },
+            });
+            let sent = client.request(Method::POST, "/mcp", Some(call), None);
+            sent.await.unwrap();
+        })
+    };
+    let told = ws.next().await.unwrap().unwrap().into_data();
+    let command: Value = serde_json::from_slice(&told[5..]).unwrap();
+    assert_eq!(
+        command,
+        json!({ "do": "open", "page": "sessions", "by_user": true })
+    );
+    ws.send(Message::Binary(
+        [&[0xb1][..], &told[1..5], answer].concat().into(),
+    ))
+    .await
+    .unwrap();
+    sending.await.unwrap();
+
     // An app that does not answer.
     let args = json!({ "page": "files" });
     assert_eq!(

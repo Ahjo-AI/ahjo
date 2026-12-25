@@ -353,5 +353,9 @@ fn open_command(args: ViewOpen, node: &NodeId) -> Result<Value, Error> {
     if !shown.is_empty() {
         command["node"] = json!(node);
     }
+    // Only what the user opens may change what they see and its size.
+    if crate::from::by_user() {
+        command["by_user"] = json!(true);
+    }
     Ok(command)
 }

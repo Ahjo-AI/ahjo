@@ -27,6 +27,7 @@ use ahjo_app_kit::widgets::inline_edit::{InlineEdit, InlineEditEvent};
 use ahjo_app_kit::{Answers, Ask, Page, Setting};
 use ahjo_core::NodeId;
 use ahjo_core::frame::Kinds;
+use ahjo_terminals_contract::Session;
 use ahjo_terminals_contract::{Launch, Outcome, SessionList, decode_down};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -1212,6 +1213,7 @@ impl Terminals {
         // A window whose session went stops sizing it.
         self.fleet.watch(&panes);
         self.publish_sessions(cx);
+        self.forget_seen_offers(cx);
     }
 
     // ---- reporting ----
@@ -2604,10 +2606,10 @@ impl Terminals {
         self.open_peek_at(k, None, true, window, cx);
     }
 
-    /// Peek at session `k` for a command: the keyboard stays where the user
-    /// types, unless nothing has it. Over what the user has open (a menu, a
-    /// name being typed, a Peek they type in) it would close that or take
-    /// its keys, so the status line offers it instead.
+    /// Peek at session `k` for a command: the keyboard stays where it is,
+    /// unless nothing has it. While the user types, or has something open (a
+    /// menu, a Peek), the session is offered instead: it waits on its row
+    /// and on the page's name.
     fn offer_peek(
         &mut self,
         k: Key,
@@ -2615,21 +2617,86 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let has_keys = self.peek_has_keys(cx);
-        if self.host.nothing_open(cx) || (self.peek_on_top(cx) && !has_keys) {
+        let mut peeked = self.peek.iter();
+        if peeked.any(|p| p.key == k && (pane.is_none() || p.pane == pane)) {
+            return;
+        }
+        if self.host.nothing_open(cx) && !ahjo_app_kit::widgets::is_typing(window) {
             let takes_keys = window.focused(cx).is_none();
             self.open_peek_at(k, pane, takes_keys, window, cx);
             return;
         }
-        let peeked = self.peek.as_ref().filter(|_| has_keys);
-        if peeked.is_some_and(|p| p.key == k && (pane.is_none() || p.pane == pane)) {
-            return;
+        if let Some(session) = self.fleet.session(&k) {
+            let ask = Ask::Reveal {
+                what: "session".into(),
+                id: session.id.clone(),
+                node: Some(NodeId(k.node.clone())),
+                part: pane.map(|p| p.to_string()),
+                beside: false,
+            };
+            self.host.offer(ask, cx);
         }
-        let said = format!("A command asks to show {}.", k.name);
+        let said = format!("A command asks to show the session {}.", k.name);
         let offer = self.peek_offer(k);
         self.report(&said, false, Some(offer));
         self.flush(cx);
         cx.notify();
+    }
+
+    /// The session a command's `ask` would show, while it is listed.
+    fn offered_session(&self, ask: &Ask) -> Option<&Session> {
+        let Ask::Reveal { what, id, node, .. } = ask else {
+            return None;
+        };
+        let node = match node {
+            Some(node) => node.as_str(),
+            None => self.fleet.here_id()?,
+        };
+        let named = |s: &&Session| s.node == node && (s.id == *id || s.name == *id);
+        (what == "session").then(|| self.fleet.all.iter().find(named))?
+    }
+
+    /// Whether a command asked to show `s` and the user has not seen it.
+    pub(super) fn is_offered(&self, s: &Session, cx: &App) -> bool {
+        let offers = self.host.offers(cx);
+        let mut sessions = offers.iter().filter_map(|ask| self.offered_session(ask));
+        sessions.any(|o| Key::of(o) == Key::of(s))
+    }
+
+    /// The names of the sessions offered that are found in tab `tab`: those
+    /// its windows show, and on the tab shown those no tab does.
+    pub(super) fn offered_in(&self, tab: usize, cx: &App) -> Vec<String> {
+        let ws = &self.settings.workspace;
+        let offers = self.host.offers(cx);
+        let sessions = offers.iter().filter_map(|ask| self.offered_session(ask));
+        sessions
+            .filter(|s| {
+                let key = Key::of(s);
+                let shows = |t: &crate::store::workspace::Tab| {
+                    let mut all = t.shown().iter().flat_map(|w| &w.sessions);
+                    all.any(|b| b.key == key)
+                };
+                let at = ws.shown_tabs().iter().position(shows);
+                at.unwrap_or(ws.active) == tab
+            })
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    /// Sessions in view, in Peek or in a window, wait no longer.
+    fn forget_seen_offers(&self, cx: &mut Context<Self>) {
+        for ask in self.host.offers(cx) {
+            let Some(key) = self.offered_session(&ask).map(Key::of) else {
+                continue;
+            };
+            let ws = &self.settings.workspace;
+            let mut windows = (0..ws.windows().len()).filter(|_| self.shown);
+            if self.peek.as_ref().is_some_and(|p| p.key == key)
+                || windows.any(|w| ws.shown(w).is_some_and(|b| b.key == key))
+            {
+                self.host.forget_offer(ask, cx);
+            }
+        }
     }
 
     /// Peek at session `k`, at its `pane` (else its first), with the
@@ -2932,6 +2999,7 @@ impl Page for Terminals {
             true => self.sizing.shown_by_user(),
             false => self.finds_sessions(|_| true, cx),
         }
+        self.forget_seen_offers(cx);
         // The rail may go without telling its rows the pointer left.
         self.quota_tip = None;
         if !shown {
@@ -2942,6 +3010,21 @@ impl Page for Terminals {
             }
         }
         cx.notify();
+    }
+
+    /// The session a command asked to show opens in Peek, for the user.
+    fn take_offer(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match self.offered_session(&ask).map(Key::of) {
+            Some(key) => {
+                let part = match &ask {
+                    Ask::Reveal { part, .. } => part.as_deref(),
+                    _ => None,
+                };
+                let pane = part.and_then(|p| p.trim_start_matches('%').parse().ok());
+                self.open_peek_at(key, pane, true, window, cx);
+            }
+            None => self.answer(ask, "", window, cx),
+        }
     }
 
     /// Send to Session with what another page hands over, aimed at the

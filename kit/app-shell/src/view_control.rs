@@ -13,6 +13,7 @@ use ahjo_app_kit::Ask;
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::link::socket::LinkId;
+use ahjo_app_kit::offers::{self, Offer};
 use ahjo_app_kit::page::{BY_AGENT, Meta};
 use ahjo_app_kit::widgets;
 use ahjo_core::view as frames;
@@ -30,6 +31,7 @@ const EVERY: Duration = Duration::from_millis(250);
 /// An `open` command: the page, and what to reveal on it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Open {
+    pub by_user: bool,
     pub page: String,
     pub reveal: Option<Ask>,
 }
@@ -48,6 +50,7 @@ pub fn command(json: &[u8]) -> Result<Open, String> {
     if what != "open" {
         return Err(format!("this app does not do \"{what}\""));
     }
+    let by_user = v.remove("by_user") == Some(Value::Bool(true));
     let page = text(&mut v, "page")?.ok_or("open names a page")?;
     let node = text(&mut v, "node")?;
     let part = text(&mut v, "step")?;
@@ -64,7 +67,11 @@ pub fn command(json: &[u8]) -> Result<Open, String> {
         (Some((what, _)), None) => return Err(format!("{what} is not text")),
         (Some(_), Some(_)) => return Err("open shows one thing at a time".into()),
     };
-    Ok(Open { page, reveal })
+    Ok(Open {
+        by_user,
+        page,
+        reveal,
+    })
 }
 
 /// A `send` command: the text, and whether the user pressed Send in another
@@ -280,7 +287,7 @@ impl Shell {
     /// Shows the page `open` names and reveals its thing there. A page
     /// without a tab is never shown: it takes only a thing it reveals
     /// beside, in the panel, over the page that shows (ADR 0007). While the
-    /// user types in a field or an editor, another page is only offered.
+    /// user types, another page is only offered.
     fn view_open(
         &mut self,
         open: Open,
@@ -315,34 +322,52 @@ impl Shell {
                 return Err(format!("{} cannot {}", meta.id, ask.describe()));
             }
         }
-        if tab && self.shown != Some(i) && widgets::is_typing(window) {
+        let by_user = open.by_user;
+        if tab && !by_user && self.shown != Some(i) && widgets::is_typing(window) {
             self.offer_page(i, reveal, cx);
             return Ok(self.view_snapshot());
         }
         if tab {
-            self.show_page(i, false, window, cx);
+            self.show_page(i, by_user, window, cx);
         }
         if let Some(ask) = reveal {
-            self.pages[i].answer(ask, BY_AGENT, window, cx);
+            // What the page cannot show now it offers again itself.
+            let page = self.pages[i].meta.id;
+            let reveal = Some(ask.clone());
+            self.hub
+                .update(cx, |h, cx| h.forget_offer(&Offer { page, reveal }, cx));
+            let from = if by_user { "" } else { BY_AGENT };
+            self.pages[i].answer(ask, from, window, cx);
         }
         Ok(self.view_snapshot())
     }
 
-    /// The user types on another page, which would lose the keyboard: the
-    /// status line offers page `i`, and their press opens it.
+    /// The user types on another page, which would lose the keyboard: page
+    /// `i` with `reveal` waits on its name until they go to it, and the
+    /// status line says so for a moment.
     fn offer_page(&mut self, i: usize, reveal: Option<Ask>, cx: &mut Context<Self>) {
-        let said = format!("A command asks to show {}.", self.pages[i].meta.title);
+        let meta = self.pages[i].meta;
+        let said = offers::words(meta.title, reveal.as_ref());
+        let offer = Offer {
+            page: meta.id,
+            reveal,
+        };
         let me = cx.weak_entity();
-        let offer = Status::new(said).action("Open", move |window, cx| {
-            let reveal = reveal.clone();
+        let waits = offer.clone();
+        let status = Status::new(said).action("Open", move |window, cx| {
+            let offer = waits.clone();
             let _ = me.update(cx, |s, cx| {
+                s.hub.update(cx, |h, cx| h.forget_offer(&offer, cx));
                 s.show(i, window, cx);
-                if let Some(ask) = reveal {
-                    s.pages[i].answer(ask, "", window, cx);
+                if let Some(ask) = offer.reveal {
+                    s.pages[i].take_offer(ask, window, cx);
                 }
             });
         });
-        self.hub.update(cx, |h, cx| h.report(offer, cx));
+        self.hub.update(cx, |h, cx| {
+            h.offer(offer, cx);
+            h.report(status, cx);
+        });
     }
 }
 
@@ -355,6 +380,7 @@ mod tests {
         assert_eq!(
             command(br#"{"do":"open","page":"p"}"#),
             Ok(Open {
+                by_user: false,
                 page: "p".into(),
                 reveal: None
             })
@@ -362,6 +388,7 @@ mod tests {
         assert_eq!(
             command(br#"{"do":"open","page":"p","run":"r1","step":"build","node":"n"}"#),
             Ok(Open {
+                by_user: false,
                 page: "p".into(),
                 reveal: Some(Ask::Reveal {
                     what: "run".into(),
@@ -374,6 +401,8 @@ mod tests {
         );
         assert!(command(br#"{"do":"open","page":"p","path":"/a","item":"x"}"#).is_err());
         assert!(command(br#"{"do":"open"}"#).is_err());
+        let by_user = command(br#"{"do":"open","page":"p","by_user":true}"#);
+        assert!(by_user.is_ok_and(|o| o.by_user && o.reveal.is_none()));
         assert_eq!(
             command(br#"{"do":"close","tab":1}"#),
             Err("this app does not do \"close\"".into())

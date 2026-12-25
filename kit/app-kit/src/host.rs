@@ -10,6 +10,7 @@ use crate::link::client::LinkState;
 use crate::link::http;
 use crate::link::socket::Tap;
 use crate::menu::{Menu, MenuRow};
+use crate::offers::Offer;
 use crate::popup::{Popup, PopupId, Spot};
 use crate::settings::KnownNode;
 use ahjo_core::frame::{Kinds, owns};
@@ -868,6 +869,36 @@ impl Host {
             side + h.panel_room(page).unwrap_or(0.)
         })
         .unwrap_or(crate::theme::size::SIDE)
+    }
+
+    /// What commands asked to show on this page while the user typed.
+    pub fn offers(&self, cx: &App) -> Vec<Ask> {
+        self.read(cx, |h| {
+            let offers = h.offers().of(self.page);
+            offers.filter_map(|o| o.reveal.clone()).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// `ask`, a command's, waits on this page's name for the user.
+    pub fn offer(&self, ask: Ask, cx: &mut App) {
+        let (page, reveal) = (self.page, Some(ask));
+        self.update(cx, |h, cx| h.offer(Offer { page, reveal }, cx));
+    }
+
+    /// The first of [`Self::offers`], for the user who presses the page's
+    /// name.
+    pub fn take_offer(&self, cx: &mut App) -> Option<Ask> {
+        let page = self.page;
+        self.update(cx, |h, cx| h.take_offer(page, cx))
+            .flatten()?
+            .reveal
+    }
+
+    /// The user sees what `ask` would show.
+    pub fn forget_offer(&self, ask: Ask, cx: &mut App) {
+        let (page, reveal) = (self.page, Some(ask));
+        self.update(cx, |h, cx| h.forget_offer(&Offer { page, reveal }, cx));
     }
 
     /// Shows this page.

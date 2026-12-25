@@ -6,8 +6,9 @@ use serde_json::Value;
 
 use crate::commands::View;
 
-/// The key in a `tools/call` request's `_meta` by which another app says
-/// that the user pressed it there. A call without it is an agent's.
+/// The key in a `tools/call` request's `_meta` by which another app (or a
+/// try of a commit, `try-windows`) says that it acts as the user. A call
+/// without it is an agent's.
 pub const BY_USER: &str = "ahjo/by-user";
 
 /// What an app shows, up: its [`View`] as JSON.

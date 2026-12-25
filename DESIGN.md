@@ -138,8 +138,8 @@ resizing its terminal window reflows its program for all of them. So a
 terminal window changes size only when the user acts: they open or put away
 the panel, for example when a path they click, Send or an item's card opens
 it, or they drag an edge. Their own click or typing in a terminal may take
-its size back from another client. An agent never changes it: what an agent
-opens in a closed panel waits there, and the panel stays closed and shows
+its size back from another client. What an agent opens or sends never changes
+it: what an agent opens in a closed panel waits there, and the panel stays closed and shows
 that something new waits in it. An open panel may change what it shows. A
 page showing, another tab of the panel and Peek never resize it. The panel
 still makes room rather than covering the windows, because what it shows is

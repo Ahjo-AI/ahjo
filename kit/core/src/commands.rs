@@ -114,7 +114,7 @@ pub struct ViewOpen {
 }
 
 /// Open Swarm's Send to Session with text for the user to send. An agent's
-/// waits in a hidden panel until the user opens it.
+/// waits in a hidden panel until the user opens it, or closes the app.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewSend {

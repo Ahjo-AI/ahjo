@@ -1130,6 +1130,13 @@ impl<T: Named> Parts<T> {
         self.news.iter().any(|n| n == name)
     }
 
+    /// Tab `name`, just put back, has not been seen by the user.
+    pub(crate) fn put_back_news(&mut self, name: &str) {
+        if !self.is_open() && self.holding(name).is_some() && !self.waits(name) {
+            self.news.push(name.to_owned());
+        }
+    }
+
     fn forget_news(&mut self, name: &str) {
         self.news.retain(|n| n != name);
         self.held.retain(|c| c.name() != name);

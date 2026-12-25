@@ -1572,6 +1572,7 @@ fn render_menu(
                 row.keys_shown(cx)
                     .map(|c| div().text_size(px(size::SMALL)).text_color(t.dim).child(c)),
             )
+            .when(row.waits, |d| d.child(kit::waiting_dot(&t)))
             .children(row.info.clone().map(|i| div().text_color(t.text2).child(i)));
         let selector = format!("menu-row-{at}{i}");
         list = list.child(

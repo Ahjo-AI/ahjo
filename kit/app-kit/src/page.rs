@@ -96,6 +96,12 @@ pub trait Page: Render + Sized + 'static {
     ) {
     }
 
+    /// The user goes to what a command asked to show here while they typed
+    /// ([`Host::offer`]): it shows as for them.
+    fn take_offer(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer(ask, "", window, cx);
+    }
+
     /// Opens content of its own in the panel again, as
     /// [`crate::panel::PanelView::kept`] told of it, after a restart: with [`Host::show_panel`] before this
     /// returns, and without the keyboard. The tab it has stays where it is.
@@ -206,6 +212,9 @@ impl Mounted {
     pub fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App) {
         self.slot.answer(ask, from, window, cx)
     }
+    pub fn take_offer(&self, ask: Ask, window: &mut Window, cx: &mut App) {
+        self.slot.take_offer(ask, window, cx)
+    }
     pub fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App) {
         self.slot.reopen(content, window, cx)
     }
@@ -232,6 +241,7 @@ trait Slot {
     fn tabs(&self, shown: bool, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn shown(&self, shown: bool, window: &mut Window, cx: &mut App);
     fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App);
+    fn take_offer(&self, ask: Ask, window: &mut Window, cx: &mut App);
     fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App);
     fn settings_changed(&self, window: &mut Window, cx: &mut App);
     fn chords(&self, cx: &App) -> Vec<Chord>;
@@ -260,6 +270,9 @@ impl<P: Page> Slot for Entity<P> {
     }
     fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App) {
         self.update(cx, |p, cx| p.answer(ask, from, window, cx))
+    }
+    fn take_offer(&self, ask: Ask, window: &mut Window, cx: &mut App) {
+        self.update(cx, |p, cx| p.take_offer(ask, window, cx))
     }
     fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App) {
         self.update(cx, |p, cx| p.reopen(content, window, cx))
