@@ -260,6 +260,9 @@ pub const REPLY_LINE: f32 = 24.;
 pub const REPLY_CARD_FRAME: f32 = 72.;
 /// Fading, the bar that says how far the other picture shows.
 pub const FADE_BAR: f32 = 240.;
+/// How far past a mark the line between two swiped pictures goes to bring
+/// it in sight, as a share of the panel's width.
+pub const UNCOVER: f32 = 0.1;
 /// The count of asks waiting on a rail tile's corner, ring included.
 pub const COUNT: f32 = 20.;
 pub const COUNT_TEXT: f32 = 11.;

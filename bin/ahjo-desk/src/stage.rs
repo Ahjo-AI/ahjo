@@ -53,9 +53,25 @@ struct Ink {
     lens: Option<(Arc<RenderImage>, u32, [f64; 2])>,
 }
 
+/// A picture as the last frame had it on the surface: what a press lands
+/// on, and what a mark set there is stored with.
+#[derive(Clone)]
+pub struct Staged {
+    pub item: Item,
+    /// Its place among the ask's items.
+    index: usize,
+    /// The panel it is drawn in.
+    slot: usize,
+    natural: (f32, f32),
+    /// Compared, it is drawn over the one in front of the same panel.
+    over: bool,
+    sf: f32,
+}
+
 /// The other picture drawn over the one in front, swiping or fading.
 #[derive(Clone)]
 struct Over {
+    ink: Ink,
     image: Arc<RenderImage>,
     natural: (f32, f32),
     mode: Compare,
@@ -147,6 +163,7 @@ impl DeskApp {
     ) -> AnyElement {
         let t = theme(cx).clone();
         let items = self.items();
+        self.staged.clear();
         let Some(key) = self.current.clone() else {
             return div().size_full().bg(t.term_bg).into_any_element();
         };
@@ -595,8 +612,8 @@ impl DeskApp {
 
     /// Note: a word on the whole of what is shown, not on a point of it.
     fn note_button(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let item = self.shown_item();
-        let at = self.clip_at().map(|a| a.1);
+        let item = self.facing_item(None);
+        let at = (item.as_ref()).and_then(|i| self.clip_of(&i.media.id).map(|a| a.1));
         let on = self.selected.as_ref().is_some_and(|id| {
             self.marks().iter().any(|m| {
                 &m.id == id
@@ -700,20 +717,23 @@ impl DeskApp {
         )
     }
 
-    /// Where the selected mark's number stands on the picture in front,
-    /// in the window, as `paint_ink` draws it: what its card stands
-    /// beside. Worked out from the room the picture had last frame and the
-    /// view now, so the card keeps to its mark as the picture moves.
-    fn selected_badge(&self, natural: (f32, f32), window: &Window) -> Option<Bounds<Pixels>> {
+    /// Where the selected mark's number stands on its picture, in the
+    /// window, as `paint_ink` draws it: what its card stands beside.
+    /// Worked out from the room the picture had last frame and the view
+    /// now, so the card keeps to its mark as the picture moves.
+    fn selected_badge(&self) -> Option<(Item, Bounds<Pixels>)> {
         let id = self.selected.as_ref()?;
         let m = self.marks().into_iter().find(|m| &m.id == id)?;
-        let room = *self.rooms.borrow().first()?;
-        let to = placed(room, natural, self.view, window.scale_factor());
+        let on = (self.staged.iter()).find(|s| Some(&s.item.media.id) == m.media.as_ref())?;
+        let room = self.room_of(on)?;
+        let to = self.drawn(on)?;
         let size = gpui::size(px(tokens::BADGE), px(tokens::BADGE));
         if marks::is_whole(&m) {
-            let x = to.origin.x + to.size.width - px(GAP + tokens::BADGE + tokens::PIN);
-            let y = to.origin.y + px(GAP);
-            return Some(Bounds::new(point(x, y), size));
+            let split = self.swiped().then_some(self.view.split);
+            let inside = to.intersect(&whole_room(seen(room, split, on.over), on.over));
+            let x = inside.right() - px(GAP + tokens::BADGE + tokens::PIN);
+            let y = inside.origin.y + px(GAP);
+            return Some((on.item.clone(), Bounds::new(point(x, y), size)));
         }
         let p = m.points.first()?;
         let at = point(
@@ -725,7 +745,7 @@ impl DeskApp {
         let x = (at.x + px(tokens::PIN)).clamp(room.origin.x, room.right() - size.width);
         let y = (at.y - px(tokens::BADGE + tokens::PIN / 2.))
             .clamp(room.origin.y, room.bottom() - size.height);
-        Some(Bounds::new(point(x, y), size))
+        Some((on.item.clone(), Bounds::new(point(x, y), size)))
     }
 
     /// Whether the picture in front has been drawn, and so can be marked.
@@ -733,11 +753,107 @@ impl DeskApp {
         self.drawn_at.borrow().first().is_some_and(Option::is_some)
     }
 
-    /// The mark of the picture in front under `p` in the window: near a
+    /// How many pictures the surface shows, so that each can be marked.
+    pub fn compared(&self) -> usize {
+        self.staged.len()
+    }
+
+    /// Two pictures share a panel, one each side of the line.
+    fn swiped(&self) -> bool {
+        self.staged.iter().any(|s| s.over) && self.compare_mode() == Compare::Swipe
+    }
+
+    /// The room of the panel `on` is drawn in.
+    fn room_of(&self, on: &Staged) -> Option<Bounds<Pixels>> {
+        self.rooms.borrow().get(on.slot).copied()
+    }
+
+    /// Where `on` is drawn, in the window.
+    fn drawn(&self, on: &Staged) -> Option<Bounds<Pixels>> {
+        // Before its first frame there is nothing to press.
+        (*self.drawn_at.borrow().get(on.slot)?)?;
+        Some(placed(self.room_of(on)?, on.natural, self.view, on.sf))
+    }
+
+    /// The picture that takes a mark at `p`, the one seen there: swiping,
+    /// the one on that side of the line; fading, the one that shows more;
+    /// side by side, the one in that panel. Without a spot, or between two
+    /// panels, the one in front, or the one a fade shows more.
+    pub fn facing(&self, p: Option<Point<Pixels>>) -> Option<&Staged> {
+        let front = self.staged.first()?;
+        if let Some(other) = self.staged.iter().find(|s| s.over) {
+            let on_other = match (self.compare_mode(), p) {
+                (Compare::Swipe, Some(p)) => self
+                    .room_of(front)
+                    .is_some_and(|b| p.x >= b.origin.x + b.size.width * self.view.split),
+                (Compare::Fade, _) => self.view.fade > 0.5,
+                _ => false,
+            };
+            return Some(if on_other { other } else { front });
+        }
+        let within = |s: &&Staged| {
+            p.zip(self.room_of(s))
+                .is_some_and(|(p, room)| room.contains(&p))
+        };
+        self.staged.iter().find(within).or(Some(front))
+    }
+
+    /// What `facing` finds, or the item in front when no picture is drawn.
+    pub fn facing_item(&self, p: Option<Point<Pixels>>) -> Option<Item> {
+        let front = self.shown_item()?;
+        // Another came in front since the last frame.
+        let current = |s: &Staged| s.item.media.id == front.media.id;
+        match self.facing(p) {
+            Some(on) if self.staged.first().is_some_and(current) => Some(on.item.clone()),
+            _ => Some(front),
+        }
+    }
+
+    /// Brings the compared picture at `index` of the ask's items in sight
+    /// where `mark` is, moving the line or the fade; false when it is not
+    /// among those compared.
+    pub(crate) fn uncover(&mut self, index: usize, mark: &Mark) -> bool {
+        let is_it = |s: &&Staged| {
+            s.index == index && s.item.media.id.as_str() == mark.media.as_deref().unwrap_or("")
+        };
+        let Some(on) = self.staged.iter().find(is_it).filter(|_| self.view.side) else {
+            return false;
+        };
+        if !self.staged.iter().any(|s| s.over) {
+            return true;
+        }
+        let over = on.over;
+        if self.compare_mode() == Compare::Fade {
+            if (self.view.fade > 0.5) != over {
+                self.view.fade = if over { 1. } else { 0. };
+            }
+            return true;
+        }
+        let split = self.view.split;
+        let spot = mark.points.first().filter(|_| !marks::is_whole(mark));
+        self.view.split = match (spot, self.room_of(on), self.drawn(on)) {
+            (Some(p), Some(room), Some(to)) => {
+                let x = to.origin.x + to.size.width * p[0] as f32;
+                let x = f32::from(x - room.origin.x) / f32::from(room.size.width).max(1.);
+                match over {
+                    true if x < split => (x - tokens::UNCOVER).max(0.),
+                    false if x >= split => (x + tokens::UNCOVER).min(1.),
+                    _ => split,
+                }
+            }
+            // Of a note on the whole, enough of the picture to hold it.
+            _ if over => split.min(1. - tokens::UNCOVER),
+            _ => split.max(tokens::UNCOVER),
+        };
+        true
+    }
+
+    /// The mark under `p` in the window, of the picture seen there: near a
     /// pin, a line or a box's edge, or with `inside` anywhere in a box.
     fn mark_under(&self, p: Point<Pixels>, inside: bool) -> Option<String> {
-        let b = (*self.drawn_at.borrow().first()?)?;
-        let item = self.shown_item()?;
+        let on = self.facing(Some(p))?;
+        let b = self.drawn(on)?;
+        let item = &on.item;
         let (w, h) = (
             f32::from(b.size.width).max(1.),
             f32::from(b.size.height).max(1.),
@@ -746,12 +862,13 @@ impl DeskApp {
             f64::from(f32::from(p.x - b.origin.x) / w),
             f64::from(f32::from(p.y - b.origin.y) / h),
         ];
-        let frame = self.player.as_ref().map(|(_, p)| p.at);
-        let video = item.kind() == Some(MediaKind::Video);
+        let frame = self
+            .clip_of(&item.media.id)
+            .map(|(_, frame)| frame as usize);
         let shown: Vec<Mark> = self
             .marks()
             .into_iter()
-            .filter(|m| marks::shows_on(m, &item.media.id, if video { frame } else { None }))
+            .filter(|m| marks::shows_on(m, &item.media.id, frame))
             .collect();
         marks::under(
             &shown,
@@ -823,11 +940,10 @@ impl DeskApp {
         self.rooms.borrow_mut().truncate(slots.len());
         self.drawn_at.borrow_mut().resize(slots.len(), None);
         self.drawn_at.borrow_mut().truncate(slots.len());
-        let numbered = self.numbered();
-        let frame = self.player.as_ref().map(|(_, p)| p.at);
-        let lens = self.lens_picture(ask, desk, &items[at], cx);
+        let sf = window.scale_factor();
         let over = over_at.and_then(|p| match self.shown(ask, desk, &items[p], false, cx) {
             Shown::Picture(image, natural) => Some(Over {
+                ink: Ink::default(),
                 image,
                 natural,
                 mode,
@@ -841,6 +957,7 @@ impl DeskApp {
             .map(|(p, o)| self.over_controls(t, o, &items[at], &items[p], window, cx))
             .unwrap_or_default();
         let mut over_controls = Some(over_controls);
+        let fading = over.is_some() && mode == Compare::Fade;
         let mut panels = Vec::new();
         let mut natural = None;
         for (slot, &i) in slots.iter().enumerate() {
@@ -852,31 +969,36 @@ impl DeskApp {
                 natural = Some(*n);
                 self.last_shape.set(n.0 / n.1.max(1.));
             }
-            let video = item.kind() == Some(MediaKind::Video);
-            let ink = Ink {
-                marks: numbered
-                    .iter()
-                    .filter(|(_, m)| {
-                        marks::shows_on(m, &item.media.id, if video { frame } else { None })
-                    })
-                    .map(|(n, m)| (*n, m.clone(), self.selected.as_deref() == Some(&m.id)))
-                    .collect(),
-                drawing: self
-                    .drawing
-                    .clone()
-                    .filter(|d| slot == 0 && d.media == item.media.id),
-                replies: self
-                    .replies_on(&item.media.id)
-                    .iter()
-                    .map(|(n, r)| (*n, r.was.points[0], r.done))
-                    .collect(),
-                lens: lens.clone().filter(|_| slot == 0),
+            let staged = |index: usize, natural, over| Staged {
+                item: items[index].clone(),
+                index,
+                slot,
+                natural,
+                over,
+                sf,
             };
-            let (over, controls) = if slot == 0 {
+            if let Shown::Picture(_, n) = &shown {
+                self.staged.push(staged(i, *n, false));
+            }
+            let mut ink = self.ink(ask, desk, item, cx);
+            let (mut over, controls) = if slot == 0 {
                 (over.clone(), over_controls.take().unwrap_or_default())
             } else {
                 (None, vec![])
             };
+            if let Some((o, p)) = over.as_mut().zip(over_at)
+                && matches!(shown, Shown::Picture(..))
+            {
+                self.staged.push(staged(p, o.natural, true));
+                o.ink = self.ink(ask, desk, &items[p], cx);
+                if fading {
+                    // Two pictures' marks at once would not say whose each
+                    // is: those of the one that shows more.
+                    let hidden = if o.fade > 0.5 { &mut ink } else { &mut o.ink };
+                    hidden.marks.retain(|(_, _, selected)| *selected);
+                    hidden.replies.clear();
+                }
+            }
             panels.push((
                 i,
                 self.panel(
@@ -922,20 +1044,16 @@ impl DeskApp {
         let drawing = self.tool != Tool::Look && shown_natural.is_some();
         // The selected mark's note, written in place beside it: on the
         // surface, following the mark as the picture moves.
-        let card = match (shown_natural, items.get(at), self.stage_at.get()) {
-            (Some(n), Some(item), Some(room)) => self
-                .selected_badge(n, window)
-                .zip(self.note_card(t, item, cx))
-                .map(|(spot, card)| {
-                    let at = beside_in(room, spot, (tokens::NOTE_CARD, tokens::NOTE_CARD_H));
-                    div().absolute().left(at.x).top(at.y).child(card)
-                }),
-            _ => None,
-        };
-        // The agent's replies at his pins, while looking at one picture.
-        let replies = match (shown_natural, items.get(at), self.stage_at.get()) {
-            (Some(n), Some(item), Some(room)) if slots.len() == 1 && self.tool == Tool::Look => {
-                self.reply_cards(t, ask, item, n, room, window)
+        let card =
+            (self.selected_badge().zip(self.stage_at.get())).and_then(|((item, spot), room)| {
+                let card = self.note_card(t, &item, cx)?;
+                let at = beside_in(room, spot, (tokens::NOTE_CARD, tokens::NOTE_CARD_H));
+                Some(div().absolute().left(at.x).top(at.y).child(card))
+            });
+        // The agent's replies at his pins, while looking in one panel.
+        let replies = match self.stage_at.get() {
+            Some(room) if slots.len() == 1 && self.tool == Tool::Look => {
+                self.reply_cards(t, ask, room)
             }
             _ => vec![],
         };
@@ -996,8 +1114,8 @@ impl DeskApp {
                         return;
                     }
                     if drawing {
-                        if let Some(n) = app.on_picture(e.position, false) {
-                            app.draw_start(n, cx);
+                        if let Some((item, n)) = app.on_picture(e.position) {
+                            app.draw_start(&item.media.id, n, cx);
                         }
                         return;
                     }
@@ -1032,7 +1150,8 @@ impl DeskApp {
                     window.focus(&app.focus, cx);
                     app.drawing = None;
                     let target = Target::Surface {
-                        at: app.on_picture(e.position, false),
+                        item: app.facing_item(Some(e.position)),
+                        at: app.on_picture(e.position).map(|(_, at)| at),
                         mark: app.mark_under(e.position, true),
                     };
                     app.context_menu(target, Spot::point(e.position), cx);
@@ -1054,7 +1173,7 @@ impl DeskApp {
                     if e.pressed_button != Some(MouseButton::Left) {
                         return app.draw_end(cx);
                     }
-                    if let Some(n) = app.on_picture(e.position, true) {
+                    if let Some(n) = app.drawing_at(e.position) {
                         app.draw_move(n, cx);
                     }
                     return;
@@ -1107,6 +1226,30 @@ impl DeskApp {
         (stage.into_any_element(), zoom, slots)
     }
 
+    /// The marks and replies drawn on `item`, and what is drawn on it now.
+    fn ink(&mut self, ask: &Ask, desk: usize, item: &Item, cx: &mut Context<Self>) -> Ink {
+        let media = &item.media.id;
+        let frame = self.clip_of(media).map(|(_, frame)| frame as usize);
+        Ink {
+            marks: self
+                .numbered()
+                .into_iter()
+                .filter(|(_, m)| marks::shows_on(m, media, frame))
+                .map(|(n, m)| {
+                    let selected = self.selected.as_deref() == Some(&m.id);
+                    (n, m, selected)
+                })
+                .collect(),
+            drawing: self.drawing.clone().filter(|d| &d.media == media),
+            replies: self
+                .replies_on(media)
+                .iter()
+                .map(|(n, r)| (*n, r.was.points[0], r.done))
+                .collect(),
+            lens: self.lens_picture(ask, desk, item, cx),
+        }
+    }
+
     /// The round before's picture under the held reply pin on `item`, its
     /// round, and the spot: what the lens shows.
     fn lens_picture(
@@ -1134,12 +1277,12 @@ impl DeskApp {
         }
     }
 
-    /// The reply pin on the picture in front under `p` in the window.
+    /// The reply pin under `p` in the window, on the picture seen there.
     fn reply_under(&self, p: Point<Pixels>) -> Option<String> {
-        let b = (*self.drawn_at.borrow().first()?)?;
-        let item = self.shown_item()?;
+        let on = self.facing(Some(p))?;
+        let b = self.drawn(on)?;
         let reach = tokens::BADGE / 2. + tokens::MARK_REACH / 2.;
-        self.replies_on(&item.media.id)
+        self.replies_on(&on.item.media.id)
             .into_iter()
             .find(|(_, r)| {
                 let q = r.was.points[0];
@@ -1150,31 +1293,25 @@ impl DeskApp {
             .map(|(_, r)| r.mark)
     }
 
-    /// The agent's replies on the picture in front, each in a card beside
-    /// his pin: what he said in the round before, what the agent did.
-    fn reply_cards(
-        &self,
-        t: &Theme,
-        ask: &Ask,
-        item: &Item,
-        natural: (f32, f32),
-        stage: Bounds<Pixels>,
-        window: &Window,
-    ) -> Vec<AnyElement> {
-        let Some(room) = self.rooms.borrow().first().copied() else {
-            return vec![];
-        };
-        let to = placed(room, natural, self.view, window.scale_factor());
+    /// The agent's replies on the picture in front, and on the one compared
+    /// with it, each in a card beside his pin: what he said in the round
+    /// before, what the agent did. A pin the other picture hides has none.
+    fn reply_cards(&self, t: &Theme, ask: &Ask, stage: Bounds<Pixels>) -> Vec<AnyElement> {
         let round = ask.round();
         let mut taken: Vec<Bounds<Pixels>> = Vec::new();
-        self.replies_on(&item.media.id)
-            .into_iter()
-            .map(|(n, reply)| {
+        let compared = self.staged.len() > 1;
+        let mut cards = Vec::new();
+        for on in &self.staged {
+            let Some(to) = self.drawn(on) else { continue };
+            for (n, reply) in self.replies_on(&on.item.media.id) {
                 let q = reply.was.points[0];
                 let c = point(
                     to.origin.x + to.size.width * q[0] as f32,
                     to.origin.y + to.size.height * q[1] as f32,
                 );
+                if compared && self.facing(Some(c)).is_none_or(|f| f.index != on.index) {
+                    continue;
+                }
                 let r = px(tokens::BADGE / 2.);
                 let spot = Bounds::new(point(c.x - r, c.y - r), gpui::size(r * 2., r * 2.));
                 let card = (tokens::REPLY_CARD, reply_card_height(&reply));
@@ -1185,14 +1322,17 @@ impl DeskApp {
                 ));
                 // Every pin stays in sight: no card is laid over one.
                 taken.push(spot);
-                div()
-                    .absolute()
-                    .left(at.x)
-                    .top(at.y)
-                    .child(reply_card(t, n, &reply, round, &ask.asked_by))
-                    .into_any_element()
-            })
-            .collect()
+                cards.push(
+                    div()
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .child(reply_card(t, n, &reply, round, &ask.asked_by))
+                        .into_any_element(),
+                );
+            }
+        }
+        cards
     }
 
     /// Swiping, the line's grip and the other picture's name at the top
@@ -1277,6 +1417,11 @@ impl DeskApp {
                         });
                     },
                 );
+                let name = |item: &Item, takes_marks: bool| {
+                    div()
+                        .when(!takes_marks, |d| d.text_color(t.dim))
+                        .child(label(item))
+                };
                 let strip = |c: Hsla| div().w_full().h(px(4.)).rounded_full().bg(c);
                 let track = div()
                     .relative()
@@ -1313,12 +1458,13 @@ impl DeskApp {
                                 .items_center()
                                 .gap(px(GAP))
                                 .tooltip(kit::tip(
-                                    "How far the other shows · Space shows one, then the other",
+                                    "How far the other shows · the bright name takes your marks · Space shows one, then the other",
                                 ))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(label(front))
+                                // The one named brightly takes the marks.
+                                .child(name(front, over.fade <= 0.5))
                                 .child(track)
-                                .child(label(other)),
+                                .child(name(other, over.fade > 0.5)),
                         )
                         .into_any_element(),
                 ]
@@ -1341,16 +1487,20 @@ impl DeskApp {
         (tokens::kept(want.0, w, rw), tokens::kept(want.1, h, rh))
     }
 
-    /// Where `p` falls on the first panel's picture, 0 to 1 across it;
-    /// off it, nothing (or, `clamp`ed, its nearest edge).
-    fn on_picture(&self, p: Point<Pixels>, clamp: bool) -> Option<[f64; 2]> {
-        let b = (*self.drawn_at.borrow().first()?)?;
-        let x = f64::from(f32::from(p.x - b.origin.x) / f32::from(b.size.width).max(1.));
-        let y = f64::from(f32::from(p.y - b.origin.y) / f32::from(b.size.height).max(1.));
-        if clamp {
-            return Some([x.clamp(0., 1.), y.clamp(0., 1.)]);
-        }
-        ((0. ..=1.).contains(&x) && (0. ..=1.).contains(&y)).then_some([x, y])
+    /// The picture seen at `p` and where on it that is, 0 to 1 across it;
+    /// off it, nothing.
+    fn on_picture(&self, p: Point<Pixels>) -> Option<(Item, [f64; 2])> {
+        let on = self.facing(Some(p))?;
+        let at = across(self.drawn(on)?, p);
+        (at.iter().all(|v| (0. ..=1.).contains(v))).then(|| (on.item.clone(), at))
+    }
+
+    /// Where `p` falls on the picture the mark being drawn began on,
+    /// whichever is seen there; off it, its nearest edge.
+    fn drawing_at(&self, p: Point<Pixels>) -> Option<[f64; 2]> {
+        let media = &self.drawing.as_ref()?.media;
+        let on = self.staged.iter().find(|s| &s.item.media.id == media)?;
+        Some(across(self.drawn(on)?, p).map(|v| v.clamp(0., 1.)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1362,8 +1512,8 @@ impl DeskApp {
         shown: Shown,
         rec: Option<usize>,
         two: bool,
-        ink: Ink,
-        over: Option<Over>,
+        mut ink: Ink,
+        mut over: Option<Over>,
         controls: Vec<AnyElement>,
         me: gpui::WeakEntity<Self>,
     ) -> AnyElement {
@@ -1452,8 +1602,20 @@ impl DeskApp {
                     .as_ref()
                     .filter(|o| o.mode == Compare::Swipe)
                     .map(|o| o.split);
+                // A mark being drawn is seen whole, past the line too.
+                let drawn = Ink {
+                    drawing: ink.drawing.take(),
+                    ..Ink::default()
+                };
+                let mut other = over
+                    .as_mut()
+                    .map(|o| (std::mem::take(&mut o.ink), o.natural));
+                let other_drawn = other.as_mut().map(|(ink, _)| Ink {
+                    drawing: ink.drawing.take(),
+                    ..Ink::default()
+                });
                 // His marks, the swipe's line and the round before over
-                // everything.
+                // everything: each picture's where that picture is seen.
                 let top = canvas(
                     move |b, _, _| b,
                     move |_, b: Bounds<Pixels>, window, cx| {
@@ -1468,8 +1630,21 @@ impl DeskApp {
                                     window,
                                 );
                             }
-                            paint_lens(&ink, to, edge, window, cx);
-                            paint_ink(&ink, to, edge, badge_text, window, cx);
+                            let sf = window.scale_factor();
+                            let other = (other.as_ref())
+                                .map(|(ink, natural)| (ink, placed(b, *natural, view, sf), true));
+                            for (ink, to, over) in [(&ink, to, false)].into_iter().chain(other) {
+                                let bounds = seen(b, split, over);
+                                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                    paint_lens(ink, to, edge, window, cx);
+                                    let whole = whole_room(bounds, over);
+                                    paint_ink(ink, to, whole, edge, badge_text, window, cx);
+                                });
+                            }
+                            paint_ink(&drawn, to, b, edge, badge_text, window, cx);
+                            if let Some((ink, (_, to, _))) = other_drawn.as_ref().zip(other) {
+                                paint_ink(ink, to, b, edge, badge_text, window, cx);
+                            }
                         });
                     },
                 )
@@ -2068,6 +2243,35 @@ fn beside_in(room: Bounds<Pixels>, spot: Bounds<Pixels>, card: (f32, f32)) -> Po
     point(x - room.left(), y - room.top())
 }
 
+/// The part of a panel's `room` a picture is seen in: all of it, or its
+/// side of the line that `split`s it.
+fn seen(room: Bounds<Pixels>, split: Option<f32>, over: bool) -> Bounds<Pixels> {
+    let Some(split) = split else { return room };
+    let line = room.origin.x + room.size.width * split;
+    if over {
+        Bounds::from_corners(point(line, room.origin.y), room.bottom_right())
+    } else {
+        Bounds::from_corners(room.origin, point(line, room.bottom()))
+    }
+}
+
+/// Where in `seen` the number of a note on the whole may stand: under the
+/// other picture's name, which has the top right corner.
+fn whole_room(seen: Bounds<Pixels>, over: bool) -> Bounds<Pixels> {
+    let named = px(if over { GAP + tokens::BADGE } else { 0. });
+    Bounds::from_corners(
+        point(seen.origin.x, seen.origin.y + named),
+        seen.bottom_right(),
+    )
+}
+
+/// `p` as shares of `b`'s width and height, from its top left.
+fn across(b: Bounds<Pixels>, p: Point<Pixels>) -> [f64; 2] {
+    let x = f32::from(p.x - b.origin.x) / f32::from(b.size.width).max(1.);
+    let y = f32::from(p.y - b.origin.y) / f32::from(b.size.height).max(1.);
+    [f64::from(x), f64::from(y)]
+}
+
 /// Where a picture `natural` pixels big is drawn in `room` as `view`
 /// shows it: fitted, or at its scale and moved by its pan.
 fn placed(room: Bounds<Pixels>, natural: (f32, f32), view: View, sf: f32) -> Bounds<Pixels> {
@@ -2101,10 +2305,11 @@ type Shape = (String, Vec<Point<Pixels>>, Hsla, bool, Option<usize>);
 
 /// The marks over a picture drawn at `to`: each in its ink over a dark
 /// edge so it reads on any picture, the selected one heavier, each with
-/// its number.
+/// its number. A note on the whole stands in the part of `room` it covers.
 fn paint_ink(
     ink: &Ink,
     to: Bounds<Pixels>,
+    room: Bounds<Pixels>,
     edge: Hsla,
     badge_text: Hsla,
     window: &mut Window,
@@ -2173,9 +2378,10 @@ fn paint_ink(
             }
             if let Some(n) = n {
                 // Top right: a caption may stand over the top left.
+                let part = to.intersect(&room);
                 let inside = point(
-                    to.origin.x + to.size.width - px(GAP + tokens::BADGE + tokens::PIN),
-                    to.origin.y + px(tokens::BADGE + tokens::PIN / 2. + GAP),
+                    part.right() - px(GAP + tokens::BADGE + tokens::PIN),
+                    part.origin.y + px(tokens::BADGE + tokens::PIN / 2. + GAP),
                 );
                 badge(n, inside, color, badge_text, edge, window, cx);
             }

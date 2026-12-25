@@ -4,7 +4,7 @@
 //! say something about a spot without picking a tool first: "Note here"
 //! pins it and opens the note there.
 
-use crate::app::{Aim, DeskApp, Key};
+use crate::app::{Aim, DeskApp, Item, Key};
 use crate::marks::{self, Tool};
 use crate::model::{Compare, Form, MediaKind, Stamp};
 use crate::paper;
@@ -18,9 +18,11 @@ const CONTEXT: &str = "desk-context";
 /// The thing a right click was on.
 #[derive(Clone)]
 pub enum Target {
-    /// The picture or clip in front: the spot on it (0 to 1 across), if
-    /// the click was on it, and the mark there.
+    /// The picture or clip under the pointer, or in front when none is: the
+    /// spot on it (0 to 1 across), if the click was on it, and the mark
+    /// there.
     Surface {
+        item: Option<Item>,
         at: Option<[f64; 2]>,
         mark: Option<String>,
     },
@@ -74,10 +76,10 @@ impl DeskApp {
         // conversation, come first.
         let mut rows = self.prose_rows(spot.pressed(), &target);
         rows.extend(match target {
-            Target::Surface { at: spot, mark } => self.surface_rows(spot, mark, cx),
+            Target::Surface { item, at, mark } => self.surface_rows(item, at, mark, cx),
             Target::Paper(at) => self.paper_rows(at, cx),
             Target::Page => self.page_rows(cx),
-            Target::Written => self.written_rows(spot.pressed(), cx),
+            Target::Written => self.written_rows(spot.pressed()),
             Target::Mark(id) => self.mark_rows_menu(&id, cx),
             Target::Choice { question, option } => self.choice_rows(question, option, cx),
             Target::Item(i) => self.item_rows(i, cx),
@@ -124,10 +126,11 @@ impl DeskApp {
         })
     }
 
-    /// The picture or clip in front: the mark under the pointer, a note
+    /// The picture or clip `item`: the mark under the pointer, a note
     /// pinned where it was, the tools, and how it is shown.
     fn surface_rows(
         &mut self,
+        item: Option<Item>,
         spot: Option<[f64; 2]>,
         mark: Option<String>,
         cx: &mut Context<Self>,
@@ -142,7 +145,6 @@ impl DeskApp {
             rows.extend(self.one_mark_rows(n, &m.id, fixed, &act));
             rows.push(MenuRow::rule());
         }
-        let item = self.shown_item();
         let markable = item
             .as_ref()
             .is_some_and(|i| matches!(i.kind(), Some(MediaKind::Image | MediaKind::Video)));
@@ -165,9 +167,15 @@ impl DeskApp {
                     act.run(move |app, cx| app.note_at(&media, p, cx)),
                 ));
             }
-            rows.push(
-                MenuRow::new("Note on the whole of it", act.run(|app, cx| app.note(cx))).chord("N"),
-            );
+            if let Some(item) = item.clone() {
+                rows.push(
+                    MenuRow::new(
+                        "Note on the whole of it",
+                        act.run(move |app, cx| app.note_on(&item, cx)),
+                    )
+                    .chord("N"),
+                );
+            }
             rows.push(MenuRow::rule());
             for tool in [Tool::Look].into_iter().chain(Tool::DRAW) {
                 rows.push(
@@ -218,7 +226,7 @@ impl DeskApp {
                 .chord("F11"),
             );
         }
-        rows.extend(self.media_rows(item.as_ref(), cx));
+        rows.extend(self.media_rows(item.as_ref()));
         rows
     }
 
@@ -245,15 +253,15 @@ impl DeskApp {
         rows
     }
 
-    /// Open in the browser and copy the address, for the shown media.
-    fn media_rows(&self, item: Option<&crate::app::Item>, cx: &mut Context<Self>) -> Vec<MenuRow> {
+    /// Open in the browser and copy the address, for `item`'s media.
+    fn media_rows(&self, item: Option<&Item>) -> Vec<MenuRow> {
         let Some(url) = item.and_then(|i| self.page_url(i)) else {
             return vec![];
         };
-        let act = Act(cx.weak_entity());
+        let to = url.clone();
         let mut rows = vec![
             MenuRow::rule(),
-            MenuRow::new("Open in the browser", act.run(|app, cx| app.open_media(cx))),
+            MenuRow::new("Open in the browser", move |_, cx| cx.open_url(&to)),
             copy_row("Copy its address", url),
         ];
         // The caption lies over the picture, where a press marks it.
@@ -269,7 +277,7 @@ impl DeskApp {
     /// An attached text: the web address under the pointer (as plain text
     /// writes them), the words selected,
     /// and the file.
-    fn written_rows(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> Vec<MenuRow> {
+    fn written_rows(&self, at: Point<Pixels>) -> Vec<MenuRow> {
         let mut rows = vec![];
         let written = self.written.borrow();
         if let Some(url) = written.link_at(at) {
@@ -280,7 +288,7 @@ impl DeskApp {
         if let Some(words) = written.copied() {
             rows.push(copy_row("Copy", words).chord("Ctrl C"));
         }
-        rows.extend(self.media_rows(self.shown_item().as_ref(), cx));
+        rows.extend(self.media_rows(self.shown_item().as_ref()));
         rows
     }
 
@@ -353,7 +361,7 @@ impl DeskApp {
                 MenuRow::new("Note on the whole page", act.run(|app, cx| app.note(cx))).chord("N"),
             );
         }
-        rows.extend(self.media_rows(item.as_ref(), cx));
+        rows.extend(self.media_rows(item.as_ref()));
         rows
     }
 
@@ -469,7 +477,7 @@ impl DeskApp {
                 .chord("C"),
             );
         }
-        rows.extend(self.media_rows(Some(&item), cx));
+        rows.extend(self.media_rows(Some(&item)));
         rows
     }
 
@@ -562,19 +570,19 @@ impl DeskApp {
         {
             player.pause();
         }
-        let at = self.clip_at();
+        let at = self.clip_of(media);
         if let Some(mark) = marks::drawn(String::new(), Tool::Pin, media, &[p], at) {
             self.add_mark(mark, cx);
         }
     }
 
-    /// His stamp at `p` on the media in front: put down at once, words
+    /// His stamp at `p` on `media`: put down at once, words
     /// left for later (Write on mark).
     pub fn stamp_at(&mut self, media: &str, p: [f64; 2], stamp: Stamp, cx: &mut Context<Self>) {
         if self.read_only() {
             return;
         }
-        let at = self.clip_at();
+        let at = self.clip_of(media);
         let id = marks::next_id(&self.marks());
         let mark = marks::stamped(id, stamp, media, p, at);
         self.edit_marks(|m| m.push(mark));

@@ -420,6 +420,8 @@ pub struct DeskApp {
     /// what a mark's card is placed inside.
     pub stage_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub drawn_at: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
+    /// The pictures on the surface, the one in front first.
+    pub(crate) staged: Vec<crate::stage::Staged>,
     /// The shape (width over height) of the picture in front, as last
     /// shown: how the pictures compared at once are laid out.
     pub last_shape: Rc<Cell<f32>>,
@@ -727,6 +729,7 @@ impl DeskApp {
             rooms: Rc::new(RefCell::new(vec![])),
             stage_at: Rc::new(Cell::new(None)),
             drawn_at: Rc::new(RefCell::new(vec![])),
+            staged: vec![],
             last_shape: Rc::new(Cell::new(16. / 9.)),
             track: Rc::new(RefCell::new(None)),
             held: None,
@@ -1233,7 +1236,8 @@ impl DeskApp {
             && let Some(media) = &m.media
             && let Some(i) = self.items().iter().position(|it| &it.media.id == media)
         {
-            if i != self.view.item {
+            // One of the pictures compared stays where it is, uncovered.
+            if !self.uncover(i, m) && i != self.view.item {
                 self.show_item(i, cx);
             }
             if let (Some(f), Some((_, p))) = (m.frame, self.player.as_mut()) {
@@ -1287,11 +1291,20 @@ impl DeskApp {
         Some((p.seconds(p.at), p.at as u64))
     }
 
-    /// Starts a mark at `n` (0 to 1 across the shown media).
-    pub fn draw_start(&mut self, n: [f64; 2], cx: &mut Context<Self>) {
-        let Some(item) = self.shown_item().filter(|_| !self.read_only()) else {
+    /// Where the clip is when `media` is that clip: a picture compared with
+    /// one has no moment.
+    pub fn clip_of(&self, media: &str) -> Option<(f64, u64)> {
+        let front = self.shown_item()?;
+        (front.media.id == media && front.kind() == Some(MediaKind::Video))
+            .then(|| self.clip_at())
+            .flatten()
+    }
+
+    /// Starts a mark on `media` at `n` (0 to 1 across it).
+    pub fn draw_start(&mut self, media: &str, n: [f64; 2], cx: &mut Context<Self>) {
+        if self.read_only() {
             return;
-        };
+        }
         if let Some((_, p)) = self.player.as_mut()
             && p.playing
         {
@@ -1299,9 +1312,9 @@ impl DeskApp {
         }
         self.drawing = Some(Drawing {
             tool: self.tool,
-            media: item.media.id.clone(),
+            media: media.to_string(),
             points: vec![n],
-            at: self.clip_at(),
+            at: self.clip_of(media),
         });
         cx.notify();
     }
@@ -1334,16 +1347,21 @@ impl DeskApp {
         }
     }
 
-    /// A note on the whole of what is shown, its words taking the
-    /// keyboard: one to a picture or page, one to a clip's frame; asked
-    /// again, the one there opens.
+    /// A note on the whole of what is shown (`note_on`): fading, of the
+    /// picture that shows more.
     pub fn note(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.facing_item(None) {
+            self.note_on(&item, cx);
+        }
+    }
+
+    /// A note on the whole of `item`, its words taking the keyboard: one to
+    /// a picture or page, one to a clip's frame; asked again, the one there
+    /// opens.
+    pub fn note_on(&mut self, item: &Item, cx: &mut Context<Self>) {
         if self.read_only() {
             return;
         }
-        let Some(item) = self.shown_item() else {
-            return;
-        };
         if item.doc || item.kind() == Some(MediaKind::Text) {
             // The document is marked by its words, an attached text not at
             // all; a word on all of it is his answer.
@@ -1354,9 +1372,7 @@ impl DeskApp {
         {
             p.pause();
         }
-        let at = (item.kind() == Some(MediaKind::Video))
-            .then(|| self.clip_at())
-            .flatten();
+        let at = self.clip_of(&item.media.id);
         let there = self.marks().into_iter().find(|m| {
             marks::is_whole(m)
                 && m.media.as_deref() == Some(item.media.id.as_str())
