@@ -472,6 +472,7 @@ dependencies = [
 name = "ahjo-desk-server"
 version = "0.1.0"
 dependencies = [
+ "ahjo-brain-engine",
  "ahjo-core",
  "ahjo-desk-contract",
  "ahjo-desk-engine",
