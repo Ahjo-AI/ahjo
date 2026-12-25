@@ -24,17 +24,19 @@ case "$*" in *rev-parse*) echo 0123456789abcdef0123456789abcdef01234567 ;; esac
 
 /// A build that leaves a server running, as cargo may leave sccache's, has a
 /// compiler at work below it, waits for the trial's word and then fails; the
-/// node's can be told to end well before that.
+/// node's can be told to end well before that. The server is no child of the
+/// build, as sccache's is none of cargo's. The node's build fails first, so the
+/// try stops the apps' while it still runs.
 const HEAVY: &str = r#"#!/bin/sh
 sh -c 'sleep 60 & echo $! >> "$TRIAL/compilers"; wait' > /dev/null 2>&1 &
-sleep 60 > /dev/null 2>&1 &
 echo $$ >> "$TRIAL/builds"
-echo $! >> "$TRIAL/servers"
 case "$*" in *"try-windows node"*) echo $$ > "$TRIAL/node-build"; node=1 ;; esac
+(sleep 60 > /dev/null 2>&1 & echo $! >> "$TRIAL/servers")
 while [ ! -e "$TRIAL/go" ]; do
   [ -z "$node" ] || [ ! -e "$TRIAL/node-ends" ] || exit 0
   sleep 0.05
 done
+[ -n "$node" ] || sleep 1
 exit 1
 "#;
 
