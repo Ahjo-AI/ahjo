@@ -48,6 +48,13 @@ fn render_for(request: &StepExecution, seat: &Seat, final_output: bool) -> Strin
         request.cwd.display(),
         request.artifact_dir.display()
     );
+    // A harness that prints only part of a long file leaves out its middle,
+    // where the routed input is. This stands at the start, which it keeps
+    // (ahjo-hspu).
+    let _ = writeln!(
+        brief,
+        "Read this whole file before you start: where a tool shortens what it prints, read the part it left out.\n"
+    );
     let _ = writeln!(
         brief,
         "Work in the working directory and write what you make there, unless the goal names another place. The attempt directory is Ahjo's record of this attempt, not where results go.\n"
@@ -343,5 +350,15 @@ mod tests {
             text.contains("project: /srv/x\nchange: see the goal above\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_long_brief_says_at_its_start_to_read_the_part_a_tool_left_out() {
+        let mut request = execution("", "");
+        request.input_text = "x".repeat(20_000);
+        let brief = render(&request, &Seat::default());
+        // The least a judge's tool was seen to keep of a brief's start.
+        let kept = &brief[..4000];
+        assert!(kept.contains("read the part it left out"), "{kept}");
     }
 }

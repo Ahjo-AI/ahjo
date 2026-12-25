@@ -848,11 +848,13 @@ async fn a_public_units_log_names_no_private_session() {
     let (config, _) = fake_machine(&dir);
     let areas = [ahjo_testkit::sessions::LISTING, ahjo_host::LISTING];
     let node = Node::start(&areas, &config).await.unwrap();
-    let said = async || {
-        let log = node
-            .call("service_read", json!({"id": "user/web.service"}))
+    let read = async || {
+        node.call("service_read", json!({"id": "user/web.service"}))
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let said = async || {
+        let log = read().await;
         [0, 1].map(|line| log["lines"][line]["text"].as_str().unwrap().to_owned())
     };
     let open = "session [private] working on [private]";
@@ -862,6 +864,10 @@ async fn a_public_units_log_names_no_private_session() {
     assert_eq!(said().await, ["[private]", open]);
     node.fake_sessions().set_private(None);
     assert_eq!(said().await, ["[private]", "[private]"]);
+    // And says why (ahjo-hl8f).
+    let errors = read().await["errors"].clone();
+    let why = errors[0].as_str().unwrap_or_default();
+    assert!(why.contains("were not listed in time"), "{errors}");
     node.stop().await;
 }
 

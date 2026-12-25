@@ -2,45 +2,47 @@
 //! flight, as CHROTE's `sessionSelection.ts` and `deleteSessions` (#184).
 //!
 //! The pick lives on this device only and is never kept. Its keys are
-//! `Key::text()`, so two Unix users' sessions of one name are two rows. The
+//! `Key::text()`, so two Unix users' sessions of one name are two rows, each
+//! with what tells the session picked from a later one of its name. The
 //! anchor is the last row clicked, where the next Shift+click range starts.
 //! The pick may hold rows the rail does not show now (searched away, in a
 //! collapsed group): they stay picked, but only rows shown are ever killed.
 
-use std::collections::{HashMap, HashSet};
+use super::sessions::{HeldBy, Key};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pick {
-    pub keys: HashSet<String>,
+    pub keys: HashMap<String, HeldBy>,
     pub anchor: Option<String>,
 }
 
 impl Pick {
     pub fn has(&self, key: &str) -> bool {
-        self.keys.contains(key)
+        self.keys.contains_key(key)
     }
 
     /// Ctrl+click: the row flips in or out.
-    pub fn toggle(&mut self, key: &str) {
-        if !self.keys.remove(key) {
-            self.keys.insert(key.to_string());
+    pub fn toggle(&mut self, key: &str, held: &HeldBy) {
+        if self.keys.remove(key).is_none() {
+            self.keys.insert(key.to_string(), held.clone());
         }
         self.anchor = Some(key.to_string());
     }
 
     /// Shift+click: every shown row from the last clicked one to this one
     /// joins. Without an anchor that is shown, only this row joins.
-    pub fn range(&mut self, key: &str, shown: &[String]) {
-        let to = shown.iter().position(|k| k == key);
-        let from = (self.anchor.as_ref()).and_then(|a| shown.iter().position(|k| k == a));
+    pub fn range(&mut self, key: &str, shown: &[(String, HeldBy)]) {
+        let at = |key: &str| shown.iter().position(|(k, _)| k == key);
+        let to = at(key);
+        let from = self.anchor.as_deref().and_then(at);
         match (from, to) {
             (Some(from), Some(to)) => {
                 let (a, b) = if from <= to { (from, to) } else { (to, from) };
                 self.keys.extend(shown[a..=b].iter().cloned());
             }
-            _ => {
-                self.keys.insert(key.to_string());
-            }
+            (None, Some(to)) => self.keys.extend([shown[to].clone()]),
+            _ => {}
         }
         self.anchor = Some(key.to_string());
     }
@@ -55,19 +57,27 @@ impl Pick {
         self.keys.clear();
     }
 
-    /// Sessions that are gone leave the pick, so a later session that takes
-    /// the name is not killed for its predecessor.
-    pub fn retain_existing(&mut self, exists: impl Fn(&str) -> bool) {
-        self.keys.retain(|k| exists(k));
+    /// The pick goes with its sessions: `now` gives each one's key as it is
+    /// listed. One that is gone leaves the pick, so a later session that
+    /// takes the name is not killed for its predecessor.
+    pub fn follow(&mut self, now: impl Fn(&str, &HeldBy) -> Option<String>) {
+        let anchor = self.anchor.take();
+        for (key, held) in std::mem::take(&mut self.keys) {
+            let Some(listed) = now(&key, &held) else {
+                continue;
+            };
+            if self.anchor.is_none() && anchor.as_ref() == Some(&key) {
+                self.anchor = Some(listed.clone());
+            }
+            self.keys.insert(listed, held);
+        }
+        self.anchor = self.anchor.take().or(anchor);
     }
 
     /// The picked rows that are shown, in the order shown.
-    pub fn targets(&self, shown: &[String]) -> Vec<String> {
-        shown
-            .iter()
-            .filter(|k| self.keys.contains(*k))
-            .cloned()
-            .collect()
+    pub fn targets(&self, shown: &[Key]) -> Vec<(Key, HeldBy)> {
+        let picked = |k: &Key| Some((k.clone(), self.keys.get(&k.text())?.clone()));
+        shown.iter().filter_map(picked).collect()
     }
 
     /// Killed rows leave; rows that failed, and rows not shown, stay.
@@ -215,12 +225,25 @@ impl Kills {
 mod tests {
     use super::*;
 
-    fn shown() -> Vec<String> {
-        ["a", "b", "c", "d", "e"].map(String::from).to_vec()
+    fn held(name: &str) -> HeldBy {
+        HeldBy::started(format!("${name}"), name.into())
+    }
+
+    fn shown() -> Vec<(String, HeldBy)> {
+        ["a", "b", "c", "d", "e"]
+            .map(|k| (k.to_string(), held(k)))
+            .to_vec()
+    }
+
+    fn picked(keys: &[&str], anchor: &str) -> Pick {
+        Pick {
+            keys: keys.iter().map(|k| (k.to_string(), held(k))).collect(),
+            anchor: Some(anchor.into()),
+        }
     }
 
     fn keys(p: &Pick) -> Vec<&str> {
-        let mut k: Vec<&str> = p.keys.iter().map(String::as_str).collect();
+        let mut k: Vec<&str> = p.keys.keys().map(String::as_str).collect();
         k.sort();
         k
     }
@@ -230,21 +253,21 @@ mod tests {
     #[test]
     fn toggles_one_row_in_and_out_with_ctrl() {
         let mut p = Pick::default();
-        p.toggle("b");
-        p.toggle("d");
+        p.toggle("b", &held("b"));
+        p.toggle("d", &held("d"));
         assert_eq!(keys(&p), ["b", "d"]);
-        p.toggle("b");
+        p.toggle("b", &held("b"));
         assert_eq!(keys(&p), ["d"]);
     }
 
     #[test]
     fn adds_the_shown_rows_between_the_last_clicked_and_the_shift_clicked_either_way() {
         let mut p = Pick::default();
-        p.toggle("b");
+        p.toggle("b", &held("b"));
         p.range("d", &shown());
         assert_eq!(keys(&p), ["b", "c", "d"]);
         let mut p = Pick::default();
-        p.toggle("e");
+        p.toggle("e", &held("e"));
         p.range("c", &shown());
         assert_eq!(keys(&p), ["c", "d", "e"]);
         // A range starts where the last click landed, plain or not.
@@ -257,7 +280,7 @@ mod tests {
     #[test]
     fn picks_only_the_clicked_row_when_the_anchor_is_not_shown() {
         let mut p = Pick::default();
-        p.toggle("z");
+        p.toggle("z", &held("z"));
         p.range("c", &shown());
         assert_eq!(keys(&p), ["c", "z"]);
     }
@@ -265,7 +288,7 @@ mod tests {
     #[test]
     fn a_plain_click_empties_the_pick() {
         let mut p = Pick::default();
-        p.toggle("a");
+        p.toggle("a", &held("a"));
         p.plain("d");
         assert!(p.keys.is_empty());
         assert_eq!(p.anchor.as_deref(), Some("d"));
@@ -273,30 +296,40 @@ mod tests {
 
     #[test]
     fn kills_only_the_picked_rows_shown_in_the_order_shown() {
-        let p = Pick {
-            keys: ["d", "hidden", "b"].map(String::from).into(),
-            anchor: Some("b".into()),
+        let key = |name: &str| Key {
+            name: name.into(),
+            ..Key::default()
         };
-        assert_eq!(p.targets(&shown()), ["b", "d"]);
-        assert!(Pick::default().targets(&shown()).is_empty());
+        let shown = ["a", "b", "c", "d", "e"].map(key);
+        let mut p = Pick::default();
+        for name in ["d", "hidden", "b"] {
+            p.toggle(&key(name).text(), &held(name));
+        }
+        let targets = [(key("b"), held("b")), (key("d"), held("d"))];
+        assert_eq!(p.targets(&shown), targets);
+        assert!(Pick::default().targets(&shown).is_empty());
     }
 
     #[test]
     fn drops_a_session_that_is_gone_so_a_new_one_under_its_name_is_not_picked() {
-        let mut p = Pick {
-            keys: ["a", "gone"].map(String::from).into(),
-            anchor: Some("a".into()),
-        };
-        p.retain_existing(|k| k == "a" || k == "b");
+        let mut p = picked(&["a", "gone"], "a");
+        p.follow(|k, _| (k == "a" || k == "b").then(|| k.to_string()));
         assert_eq!(keys(&p), ["a"]);
     }
 
     #[test]
+    fn the_pick_goes_with_a_session_that_is_renamed() {
+        let mut p = picked(&["a", "b"], "a");
+        // a is now called moved, and b has its old name.
+        p.follow(|_, held| Some(if held.id == "$a" { "moved" } else { "a" }.to_string()));
+        assert_eq!(keys(&p), ["a", "moved"]);
+        assert_eq!(p.keys["a"].id, "$b");
+        assert_eq!(p.anchor.as_deref(), Some("moved"));
+    }
+
+    #[test]
     fn keeps_failed_and_hidden_rows_picked_after_a_kill() {
-        let mut p = Pick {
-            keys: ["a", "b", "hidden"].map(String::from).into(),
-            anchor: Some("a".into()),
-        };
+        let mut p = picked(&["a", "b", "hidden"], "a");
         p.without(&["a".into()]);
         assert_eq!(keys(&p), ["b", "hidden"]);
     }

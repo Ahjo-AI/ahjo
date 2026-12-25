@@ -11,7 +11,7 @@
 //! offered again until something new joins it.
 
 use super::selection::Pick;
-use super::sessions::{Key, waiting};
+use super::sessions::{HeldBy, Key, waiting};
 use super::workspace::Workspace;
 use ahjo_terminals_contract::Session;
 use ahjo_terminals_contract::session_copy::harness_index;
@@ -69,6 +69,8 @@ impl Keep {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: Key,
+    /// What tells it from a later session of its name.
+    pub held: HeldBy,
     /// How long it has been quiet, in ms.
     pub quiet: u64,
     /// Why it is kept; none when it can end.
@@ -191,18 +193,23 @@ impl Tidy {
     pub fn opening(&self) -> Selection {
         Selection {
             pick: Pick {
-                keys: self.can_end().map(|r| r.key.text()).collect(),
+                keys: (self.can_end())
+                    .map(|r| (r.key.text(), r.held.clone()))
+                    .collect(),
                 anchor: None,
             },
             anyway: HashSet::new(),
         }
     }
 
-    /// Whether `row` is selected: picked, and if kept, put in by the user
+    /// Whether `row` is selected: the session picked, and if kept, put in by the user
     /// while it was.
     pub fn selected(&self, row: &Row, sel: &Selection) -> bool {
         let key = row.key.text();
-        row.may_end() && sel.pick.has(&key) && (row.keep.is_none() || sel.anyway.contains(&key))
+        let picked = sel.pick.keys.get(&key);
+        row.may_end()
+            && picked.is_some_and(|held| held.may_be(&row.held))
+            && (row.keep.is_none() || sel.anyway.contains(&key))
     }
 
     /// Changes `sel` for a click on row `key`: a plain or Ctrl+click flips
@@ -214,19 +221,23 @@ impl Tidy {
         if !shown.iter().any(|k| k == key) {
             return;
         }
+        let rows: Vec<(String, HeldBy)> = (self.rows.iter().filter(|r| r.may_end()))
+            .map(|r| (r.key.text(), r.held.clone()))
+            .collect();
         let kept: HashSet<String> = self.kept().map(|r| r.key.text()).collect();
         let row = self.rows.iter().find(|r| r.key.text() == key);
         if range {
             let before = sel.pick.keys.clone();
-            sel.pick.range(key, &shown);
-            let joined = sel.pick.keys.difference(&before).cloned();
-            sel.anyway.extend(joined.filter(|k| kept.contains(k)));
+            sel.pick.range(key, &rows);
+            let joined = (sel.pick.keys.keys()).filter(|k| !before.contains_key(*k));
+            sel.anyway
+                .extend(joined.filter(|k| kept.contains(*k)).cloned());
         } else if row.is_some_and(|r| self.selected(r, sel)) {
             sel.pick.keys.remove(key);
             sel.anyway.remove(key);
             sel.pick.anchor = Some(key.to_string());
-        } else {
-            sel.pick.keys.insert(key.to_string());
+        } else if let Some(row) = row {
+            sel.pick.keys.insert(key.to_string(), row.held.clone());
             if kept.contains(key) {
                 sel.anyway.insert(key.to_string());
             }
@@ -235,10 +246,10 @@ impl Tidy {
     }
 
     /// The selected rows, in the order drawn.
-    pub fn to_end(&self, sel: &Selection) -> Vec<Key> {
+    pub fn to_end(&self, sel: &Selection) -> Vec<(Key, HeldBy)> {
         (self.rows.iter())
             .filter(|r| self.selected(r, sel))
-            .map(|r| r.key.clone())
+            .map(|r| (r.key.clone(), r.held.clone()))
             .collect()
     }
 
@@ -322,7 +333,12 @@ pub fn find(
         } else {
             senders.and_then(|senders| senders.keep(s, &key))
         };
-        out.rows.push(Row { key, quiet, keep });
+        out.rows.push(Row {
+            key,
+            held: HeldBy::of(s),
+            quiet,
+            keep,
+        });
     }
     out.rows
         .sort_by_key(|r| (r.keep.is_some(), std::cmp::Reverse(r.quiet)));
@@ -418,6 +434,10 @@ mod tests {
 
     fn names(keys: Vec<Key>) -> Vec<String> {
         keys.into_iter().map(|k| k.name).collect()
+    }
+
+    fn ending(t: &Tidy, sel: &Selection) -> Vec<String> {
+        names(t.to_end(sel).into_iter().map(|(key, _)| key).collect())
     }
 
     #[test]
@@ -583,7 +603,7 @@ mod tests {
         };
         t.click(&mut sel, &far.text(), false);
         assert_eq!(
-            names(t.to_end(&sel)),
+            ending(&t, &sel),
             ["near"],
             "an unread row cannot be selected"
         );
@@ -610,19 +630,37 @@ mod tests {
             Some(&senders),
         );
         let mut sel = t.opening();
-        assert_eq!(names(t.to_end(&sel)), ["a", "b", "c"]);
+        assert_eq!(ending(&t, &sel), ["a", "b", "c"]);
         // A click takes one out, and puts it back.
         t.click(&mut sel, &key("b").text(), false);
-        assert_eq!(names(t.to_end(&sel)), ["a", "c"]);
+        assert_eq!(ending(&t, &sel), ["a", "c"]);
         // A kept session can be added; a working one cannot.
         t.click(&mut sel, &key("nightly").text(), false);
         t.click(&mut sel, &key("working").text(), false);
-        assert_eq!(names(t.to_end(&sel)), ["a", "c", "nightly"]);
+        assert_eq!(ending(&t, &sel), ["a", "c", "nightly"]);
         // Shift+click runs from the last clicked row over the rows that may end.
         let mut sel = Selection::default();
         t.click(&mut sel, &key("a").text(), false);
         t.click(&mut sel, &key("nightly").text(), true);
-        assert_eq!(names(t.to_end(&sel)), ["a", "b", "c", "nightly"]);
+        assert_eq!(ending(&t, &sel), ["a", "b", "c", "nightly"]);
+    }
+
+    /// Another session under a selected one's name is not selected by it.
+    #[test]
+    fn a_session_that_takes_a_selected_ones_name_is_not_selected() {
+        let listed = |sessions: &[Session]| {
+            let ws = Workspace::default();
+            find(&ws, |_| false, sessions, NOW, shells, None)
+        };
+        let a = session("a", 3 * IDLE_LONG_MS);
+        let sel = listed(std::slice::from_ref(&a)).opening();
+        let mut moved = a.clone();
+        moved.name = "moved".into();
+        let mut b = session("b", 2 * IDLE_LONG_MS);
+        b.name = "a".into();
+        let now = listed(&[moved, b]);
+        let selected = now.rows.iter().filter(|r| now.selected(r, &sel));
+        assert_eq!(selected.count(), 0);
     }
 
     #[test]
@@ -640,7 +678,7 @@ mod tests {
             None,
         );
         let sel = t.opening();
-        assert_eq!(names(t.to_end(&sel)), ["a", "b"]);
+        assert_eq!(ending(&t, &sel), ["a", "b"]);
         // While the list is open, b's agent asks something.
         let mut asking = sessions[1].clone();
         asking.event = serde_json::from_value(
@@ -655,12 +693,12 @@ mod tests {
             shells,
             None,
         );
-        assert_eq!(names(now.to_end(&sel)), ["a"]);
+        assert_eq!(ending(&now, &sel), ["a"]);
         // The user may still put it back on purpose.
         let mut sel = sel;
         now.click(&mut sel, &key("b").text(), false);
         assert_eq!(
-            names(now.to_end(&sel)),
+            ending(&now, &sel),
             ["a", "b"],
             "selected anyway, by the user"
         );

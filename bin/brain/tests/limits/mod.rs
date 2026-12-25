@@ -2,8 +2,10 @@
 //! each time below holds the start of the command too. Every run of the
 //! tests measures 30,000 pages against limits that a busy machine and an
 //! unoptimized build keep, and that a step which reads the whole brain
-//! again does not. Before a release the promise itself is measured, at a
-//! hundred times the size of the first real brain:
+//! again does not. A search and the server's start are measured in steps of
+//! the machine, each timed beside them ([`step`]). Before a release the
+//! promise itself is measured, at a hundred times the size of the first
+//! real brain:
 //!
 //! ```sh
 //! BRAIN_LIMITS=300000 heavy run --memory 8 -- \
@@ -19,18 +21,26 @@ use std::time::{Duration, Instant};
 use super::{Home, Serving, holds};
 use made::{Dice, path, word};
 
+enum Limit {
+    /// All but the slowest one in twenty take at most this.
+    Time(Duration),
+    /// The median takes at most as long as this many of the machine's steps,
+    /// measured beside it ([`step`]).
+    Steps(u32),
+}
+
 struct Limits {
     pages: usize,
     /// How long a page is, on average.
     bytes: usize,
-    word_search: Duration,
-    commit: Duration,
-    start: Duration,
+    word_search: Limit,
+    commit: Limit,
+    start: Limit,
     map: Duration,
     /// All words indexed, from nothing.
     indexed: Duration,
     /// Somebody's edit of a file is found.
-    edit_found: Duration,
+    edit_found: Limit,
     /// The server's memory at its most, in MB.
     memory: u64,
 }
@@ -38,13 +48,16 @@ struct Limits {
 const EVERY_RUN: Limits = Limits {
     pages: 30_000,
     bytes: 900,
-    word_search: Duration::from_millis(300),
+    // About 1 to 2 were seen, and 3 to 8 with the search made ten times
+    // slower.
+    word_search: Limit::Steps(3),
     // It waits for the disk, which a busy machine shares: 3.5 s was seen.
-    commit: Duration::from_secs(10),
-    start: Duration::from_millis(5000),
+    commit: Limit::Time(Duration::from_secs(10)),
+    // Some 25 to 45 were seen. To index all words takes some 700.
+    start: Limit::Steps(150),
     map: Duration::from_secs(2),
     indexed: Duration::from_secs(180),
-    edit_found: Duration::from_secs(5),
+    edit_found: Limit::Time(Duration::from_secs(5)),
     // Some 210 were seen.
     memory: 300,
 };
@@ -52,12 +65,12 @@ const EVERY_RUN: Limits = Limits {
 const PROMISED: Limits = Limits {
     pages: 300_000,
     bytes: 3600,
-    word_search: Duration::from_millis(100),
-    commit: Duration::from_millis(1000),
-    start: Duration::from_millis(2000),
+    word_search: Limit::Time(Duration::from_millis(100)),
+    commit: Limit::Time(Duration::from_millis(1000)),
+    start: Limit::Time(Duration::from_millis(2000)),
     map: Duration::from_secs(1),
     indexed: Duration::from_secs(300),
-    edit_found: Duration::from_secs(2),
+    edit_found: Limit::Time(Duration::from_secs(2)),
     memory: 1000,
 };
 
@@ -76,18 +89,50 @@ impl Measured {
         }
     }
 
-    /// All but the slowest one in twenty are within `limit`.
-    fn are(&mut self, what: &str, mut times: Vec<Duration>, limit: Duration) {
+    /// `steps` are the machine's ([`step`]), taken beside `times`.
+    fn are(
+        &mut self,
+        what: &str,
+        mut times: Vec<Duration>,
+        limit: &Limit,
+        mut steps: Vec<Duration>,
+    ) {
         times.sort_unstable();
+        steps.sort_unstable();
         let (median, most) = (times[times.len() / 2], times[times.len() - 1]);
+        let step = steps[steps.len() / 2];
         let p95 = times[(times.len() * 95).div_ceil(100) - 1];
         let what = format!(
-            "{what} (n {}, median {median:.1?}, max {most:.1?}), p95",
+            "{what} (n {}, median {median:.1?}, p95 {p95:.1?}, max {most:.1?}; a step {step:.1?})",
             times.len()
         );
-        self.is(&what, p95, limit);
+        match limit {
+            Limit::Time(limit) => self.is(&format!("{what}, p95"), p95, *limit),
+            Limit::Steps(most) => self.is(&format!("{what}, median"), median, step * *most),
+        }
     }
 }
+
+/// How fast the machine is now: the command's start and end, asking the
+/// server nothing, and a fixed piece of work, as a search is some of both.
+/// GitHub's machines start a command twice as fast as the one this was
+/// written on, and work no faster.
+fn step(home: &Home) -> Duration {
+    let (work, words) = timed(|| {
+        let mut dice = Dice::new();
+        let mut counted = std::collections::BTreeMap::new();
+        for _ in 0..WORK {
+            *counted.entry(word(dice.below(9000))).or_insert(0) += 1;
+        }
+        counted.len()
+    });
+    assert!(words > 1);
+    let (start, _) = timed(|| home.brain(&["--version"]));
+    work + start
+}
+
+/// How many words [`step`] counts.
+const WORK: usize = 35_000;
 
 fn timed<T>(does: impl FnOnce() -> T) -> (Duration, T) {
     let started = Instant::now();
@@ -164,16 +209,18 @@ fn a_large_brain_answers_within_its_limits() {
     std::thread::sleep(Duration::from_secs(2));
     stop(serving);
 
+    let steps = (0..20).map(|_| step(&home)).collect();
     let (took, serving) = timed(|| {
         // A search, as the map of a large brain takes long to send.
         let serving = home.serve_until(home.command(&["serve"]), &["search", &word(100)]);
         assert!(found(&home, &word(100)), "a page that it holds");
         serving
     });
-    measured.is(
+    measured.are(
         "start with most of that index in the system's memory, to a page found",
-        took,
-        limits.start,
+        vec![took],
+        &limits.start,
+        steps,
     );
     assert!(!is_partial(&home), "a whole index was made again");
     let (took, _) = timed(|| home.brain(&["map"]));
@@ -212,18 +259,23 @@ fn a_large_brain_answers_within_its_limits() {
                 words.collect::<Vec<_>>().join(" ")
             })
             .collect();
+        let mut steps = Vec::new();
         let times = asked.iter().map(|words| {
+            steps.push(step(&home));
             let (took, is_found) = timed(|| found(&home, words));
             assert!(is_found, "{words}");
             took
         });
-        measured.are(what, times.collect(), limits.word_search);
+        let times = times.collect();
+        measured.are(what, times, &limits.word_search, steps);
     }
 
     let mut commits = Vec::new();
     let mut edits = Vec::new();
+    let mut steps = Vec::new();
     for at in 0..40 {
         let (page, new) = (path(at * limits.pages / 40), format!("quokka{at}x"));
+        steps.push(step(&home));
         let file = home.pages().join(&page);
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, format!("{text}\n{new}\n")).unwrap();
@@ -241,8 +293,8 @@ fn a_large_brain_answers_within_its_limits() {
             edits.push(took);
         }
     }
-    measured.are("commit of one page", commits, limits.commit);
-    measured.are("an edit found", edits, limits.edit_found);
+    measured.are("commit of one page", commits, &limits.commit, steps.clone());
+    measured.are("an edit found", edits, &limits.edit_found, steps);
 
     println!("read from the disk in all: {} MB", from_disk(&serving));
     let memory = memory(&serving);
