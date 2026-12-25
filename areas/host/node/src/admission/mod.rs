@@ -90,7 +90,7 @@ pub use sccache::Sccache;
 pub use scope::{Scope, Scopes, SystemdRun, gate};
 pub use signals::Signals;
 pub use starter::{CLAIM_VARIABLE, Exit, Job, JobEnd, Peak, STATE_VARIABLE, Starter, own_group};
-pub use wait::{Outcome, Reads};
+pub use wait::{AskWindows, Asks, Outcome, Reads};
 
 /// Milliseconds on the clock the ledger's times and the readings' are on:
 /// `CLOCK_MONOTONIC`, the same for every process until the machine starts
@@ -740,6 +740,7 @@ impl Admission {
     ) -> Answered {
         let now = here.now;
         let is_of_now = readings.is_of_now(ledger, &self.ages, now);
+        let is_windows_unasked = readings.is_windows_unasked;
         let (readings, told) = readings.at(now, &self.ages, ledger);
         let request = ledger.waiting[at].for_decision();
         let mut answer = engine::decide(
@@ -766,6 +767,12 @@ impl Admission {
                     || self.passes_one_at_the_front(ledger, &request, is_of_now, now)
             }
             Answer::Refuse(_, Refused::AboveMachine) => false,
+            // What it waited for is there now, so Windows is to be asked.
+            Answer::Wait { short, .. }
+                if short.limit == Limit::WindowsFloor && is_windows_unasked =>
+            {
+                true
+            }
             Answer::Wait { .. } | Answer::Refuse(..) => !is_of_now.covers(&asks),
         };
         if is_to_look_again {

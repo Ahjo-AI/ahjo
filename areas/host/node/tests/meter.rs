@@ -382,6 +382,7 @@ fn ask(
                     free: 16 * GIB,
                 },
             }),
+            is_windows_unasked: false,
             card_fails: None,
             pool: Some(Taken {
                 at: clock_ms(),

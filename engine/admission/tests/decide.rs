@@ -445,6 +445,16 @@ fn a_reading_that_does_not_answer_never_grants_and_never_refuses() {
 }
 
 #[test]
+fn a_card_that_is_taken_is_told_of_before_windows_that_was_not_read() {
+    let running = [runs("a", on_card(CardNeed::Whole))];
+    let now = ledger(&running, &[]);
+    let mut read = all_held(&running);
+    read.windows_available = None;
+    let next = asks("next", 0, on_card(CardNeed::Whole));
+    waits(&now, &read, &next, Limit::Card, false);
+}
+
+#[test]
 fn a_running_job_that_does_not_answer_grants_nothing_and_refuses_nothing() {
     let running = [runs("a", memory(2))];
     let now = ledger(&running, &[]);

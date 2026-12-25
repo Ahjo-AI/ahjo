@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use ahjo_admission::{CardNeed, Class, Limit, Needs, Settings};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, Card, Grant, Group, Ledger, Outcome, Process, Program, Programs,
-    Reader, Readings, Reads, Windows,
+    Admission, Ages, Ask, AskWindows, Asker, Asks, Card, Grant, Group, Ledger, Outcome, Process,
+    Program, Programs, Reader, Readings, Reads, Windows,
 };
 use ahjo_host_contract::claims::{self, ClaimEvent, ClaimLine, Refusal, WaitReason};
 use ahjo_host_contract::record::{Measured, UserRef};
@@ -47,6 +47,7 @@ impl Machine {
                 windows: Some(program("windows")),
                 card: Some(program("card")),
                 fails_after: Duration::ZERO,
+                windows_recent_for: Duration::ZERO,
                 hand_back: vec![dir.join("hand-back").into()],
             },
             host: Admission {
@@ -127,7 +128,7 @@ impl Machine {
     }
 
     fn read(&self) -> Readings {
-        self.reader().read(&self.ledger(), true)
+        self.reader().read(&self.ledger(), ALL)
     }
 
     /// Asks and waits until there is an answer.
@@ -171,6 +172,11 @@ impl Drop for Machine {
         }
     }
 }
+
+const ALL: Asks = Asks {
+    windows: AskWindows::Anew,
+    card: true,
+};
 
 fn memory(gib: u64) -> Needs {
     Needs {
@@ -248,7 +254,7 @@ fn grant(claim: &str) -> Grant {
 fn everything_is_read_anew_with_wsl_last() {
     let machine = Machine::new("all");
     let mut reader = machine.reader();
-    let read = reader.read(&machine.ledger(), true);
+    let read = reader.read(&machine.ledger(), ALL);
     let windows = read.windows.unwrap();
     let memory = Windows::Memory {
         total: 32 * GIB,
@@ -266,7 +272,7 @@ fn everything_is_read_anew_with_wsl_last() {
     assert!(windows.at <= card.at && card.at <= pool.at && pool.at <= wsl.at);
 
     machine.script("card", "echo '16384, 1024'");
-    let card = reader.read(&machine.ledger(), true).card.unwrap();
+    let card = reader.read(&machine.ledger(), ALL).card.unwrap();
     assert_eq!(card.value.free, GIB);
 }
 
@@ -290,7 +296,7 @@ fn a_group_that_does_not_answer_is_told_and_what_no_grant_holds_counts() {
     let pool = |ledger: &Ledger| {
         machine
             .reader()
-            .read(ledger, true)
+            .read(ledger, ALL)
             .pool
             .map(|pool| pool.value)
     };
@@ -360,7 +366,7 @@ fn each_reading_may_be_silent_by_itself() {
     within(&mut machine.programs.card, late);
     let mut reader = machine.reader();
     for _ in 0..6 {
-        let read = reader.read(&machine.ledger(), true);
+        let read = reader.read(&machine.ledger(), ALL);
         assert_eq!((read.card, read.card_fails), (None, None));
         assert!(read.windows.is_some() && read.wsl_available.is_some());
     }
@@ -386,7 +392,7 @@ fn being_told_to_stop_ends_a_reading() {
     let (stop, other) = std::os::unix::net::UnixStream::pair().unwrap();
     drop(other);
     let mut reader = Reader::new(&machine.host, machine.programs.clone(), Some(stop.as_fd()));
-    assert_eq!(reader.read(&machine.ledger(), true).windows, None);
+    assert_eq!(reader.read(&machine.ledger(), ALL).windows, None);
 }
 
 #[test]
@@ -421,7 +427,7 @@ fn windows_that_fails_keeps_its_floor_until_it_failed_again_and_again() {
 
     // An answer between begins anew; one that does not come does not.
     let read = |reader: &mut Reader| {
-        let read = reader.read(&machine.ledger(), true).windows;
+        let read = reader.read(&machine.ledger(), ALL).windows;
         read.map(|read| read.value)
     };
     let mut reader = machine.reader();
@@ -435,7 +441,7 @@ fn windows_that_fails_keeps_its_floor_until_it_failed_again_and_again() {
     assert_eq!(read(&mut reader), Some(Windows::Absent));
     machine.programs.fails_after = HOUR;
     let mut reader = machine.reader();
-    assert!((0..9).all(|_| reader.read(&machine.ledger(), true).windows.is_none()));
+    assert!((0..9).all(|_| reader.read(&machine.ledger(), ALL).windows.is_none()));
 }
 
 #[test]
@@ -528,6 +534,70 @@ fn the_card_is_asked_only_where_somebody_needs_it() {
     assert_eq!(machine.text("asked").lines().count(), 2, "render has it");
 }
 
+/// Each time starts a Windows program, and many may wait at once.
+#[test]
+fn windows_is_asked_again_only_once_nothing_else_keeps_a_request_waiting() {
+    let one_core = Needs {
+        all_cores: true,
+        ..memory(1)
+    };
+    let shapes = [
+        ("cores", one_core),
+        ("pool", memory(16)),
+        ("card", on_card()),
+    ];
+    for (label, needs) in shapes {
+        let mut machine = Machine::new(&format!("asked-{label}"));
+        machine.host.limits.all_core_jobs = 1;
+        let (total, free) = ((32 * GIB) >> 10, (12 * GIB) >> 10);
+        let script = format!("echo asked >> asked; printf '{total} {free}\\r\\n'");
+        machine.script("windows", &script);
+        assert_eq!(machine.asks("first", needs.clone()), Outcome::Granted);
+        assert_eq!(machine.text("asked").lines().count(), 1);
+
+        let looks = std::cell::Cell::new(0);
+        let mut reader = machine.reader();
+        let read = Looks(|ledger: &Ledger, asks| {
+            looks.set(looks.get() + 1);
+            if looks.get() == 20 {
+                let asked = machine.text("asked").lines().count();
+                assert_eq!(asked, 2, "{label}: only as it came");
+                machine.host.give_up("first").unwrap();
+            }
+            reader.read(ledger, asks)
+        });
+        let told = machine.host.wait(ask("next", needs), read, None).unwrap();
+        assert_eq!(told, Outcome::Granted, "{label}");
+        let asked = machine.text("asked").lines().count();
+        assert_eq!(asked, 3, "{label}: and before it got room");
+    }
+}
+
+#[test]
+fn a_recent_answer_from_windows_does_unless_it_is_to_be_asked_anew() {
+    let mut machine = Machine::new("recent");
+    machine.programs.windows_recent_for = HOUR;
+    machine.script("windows", "echo asked >> asked; echo 100 50");
+    let mut reader = machine.reader();
+    let mut asked_after = |windows| {
+        let read = reader.read(&machine.ledger(), Asks { windows, ..ALL });
+        assert_eq!(read.windows.is_none(), windows == AskWindows::No);
+        machine.text("asked").lines().count()
+    };
+    assert_eq!(asked_after(AskWindows::UnlessRecent), 1);
+    assert_eq!(asked_after(AskWindows::UnlessRecent), 1);
+    assert_eq!(asked_after(AskWindows::No), 1);
+    assert_eq!(asked_after(AskWindows::Anew), 2);
+}
+
+struct Looks<F>(F);
+
+impl<F: FnMut(&Ledger, Asks) -> Readings> Reads for Looks<F> {
+    fn read(&mut self, ledger: &Ledger, asks: Asks) -> Readings {
+        (self.0)(ledger, asks)
+    }
+}
+
 /// It hangs twice, then other programs still have its memory, then it is free.
 #[test]
 fn a_card_that_is_late_or_full_at_first_is_waited_for() {
@@ -595,7 +665,7 @@ fn a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words() {
     // The others are to answer in it on a busy machine too.
     machine.programs.card.as_mut().unwrap().within = Duration::from_secs(5);
     let mut reader = machine.reader();
-    let mut fails = || reader.read(&machine.ledger(), true).card_fails.is_some();
+    let mut fails = || reader.read(&machine.ledger(), ALL).card_fails.is_some();
     assert!(!(0..4).any(|_| fails()));
     machine.script("card", "echo '16384, 14336'");
     assert!(!fails());
@@ -609,5 +679,5 @@ fn a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words() {
     assert!(fails(), "two cards are not one");
     machine.programs.fails_after = HOUR;
     let mut reader = machine.reader();
-    assert!((0..9).all(|_| reader.read(&machine.ledger(), true).card_fails.is_none()));
+    assert!((0..9).all(|_| reader.read(&machine.ledger(), ALL).card_fails.is_none()));
 }
