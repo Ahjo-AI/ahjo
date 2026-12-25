@@ -15,6 +15,7 @@ use crate::tokens;
 use crate::video::Clip;
 use crate::world::World;
 use ahjo_app_kit::Error;
+use ahjo_app_kit::connections::Connected;
 use ahjo_app_kit::frame::{self, AppFrame, Cover, FrameEvent, Layer, Status};
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::Spot;
@@ -438,12 +439,9 @@ pub struct DeskApp {
     /// node said; none until it has answered, empty when it could not.
     statuses: Option<Vec<(String, String)>>,
     /// What each desk server is connected to, by its address.
-    pub connections: std::collections::BTreeMap<String, crate::connections::Server>,
+    pub connections: ahjo_app_kit::connections::Connections,
     /// Ahjo Swarm's node has answered.
     pub(crate) swarm_found: bool,
-    /// The connection the status line tells him of now: when it was said,
-    /// and what names it in `desk.json`.
-    pub(crate) telling: Option<(SystemTime, String)>,
     /// The list on the left.
     pub list: List,
     /// The document as a paper to grade, read once per ask and round.
@@ -740,7 +738,6 @@ impl DeskApp {
             statuses: None,
             connections: Default::default(),
             swarm_found: false,
-            telling: None,
             list: List::Waiting,
             paper: None,
             grading: Default::default(),
@@ -2294,7 +2291,7 @@ impl DeskApp {
                         app.desks[d].asks = asks;
                         if !matches!(app.desks[d].reach, Reach::Ok) {
                             app.ask_media_again();
-                            app.read_connections_of(d, cx);
+                            app.read_connections_at(d, cx);
                         }
                         app.desks[d].reach = Reach::Ok;
                         app.keep_read(d, cx);

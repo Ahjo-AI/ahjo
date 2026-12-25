@@ -12,7 +12,7 @@ use crate::connections::Connections;
 use crate::kept::{self, APP, Owner};
 use crate::shortcuts;
 use ahjo_app_kit::ask::{Answers, Ask};
-use ahjo_app_kit::connection::{self, ConnectionEdit};
+use ahjo_app_kit::connections::{self, Connected};
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::page::Meta;
@@ -429,44 +429,29 @@ impl SettingsPage {
         };
         let mut lines = vec![];
         for (i, row) in rows.into_iter().enumerate() {
-            let name = connection::title(&row.product, row.instance.as_deref());
-            if !matches("connections") && !matches(&name) {
+            let (connections, node) = (self.connections.clone(), node.clone());
+            let id = format!("connection-{i}");
+            let row = connections::shown(t, id, &row, move |change, _, cx| {
+                connections.update(cx, |c, cx| {
+                    c.switch_connection(node.as_str(), change.clone(), cx)
+                });
+            });
+            if !matches("connections") && !matches(&row.name) {
                 continue;
             }
-            let (state, words, colour) = match (&row.instance, row.on, row.working, &row.why) {
-                (None, ..) => ("none", "None connected yet.".to_owned(), t.dim),
-                (_, false, ..) => ("off", "Off.".to_owned(), t.dim),
-                (_, true, true, _) => ("working", "Working.".to_owned(), t.dim),
-                (_, true, false, None) => ("reaching", "Reaching it…".to_owned(), t.dim),
-                (_, true, false, Some(why)) => ("failing", format!("Not working: {why}"), t.error),
-            };
-            let node = node.clone();
-            let switch = row.instance.map(|instance| {
-                let change = ConnectionEdit {
-                    product: row.product,
-                    instance,
-                    on: !row.on,
-                };
-                kit::toggle(t, ("connection", i), row.on)
-                    .debug_selector(move || format!("connection-{i}"))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        let (node, change) = (node.clone(), change.clone());
-                        page.connections.update(cx, |c, cx| c.set(node, change, cx));
-                    }))
-            });
-            let selector = format!("connection-{i}-{state}");
+            let selector = format!("connection-{i}-{}", row.state);
             let value = div()
                 .flex()
                 .flex_col()
                 .items_start()
                 .gap(px(size::RADIUS))
-                .children(switch)
+                .children(row.switch)
                 .child(div().debug_selector(move || selector).child(kit::note(
                     t,
-                    words,
-                    Some(colour),
+                    row.words,
+                    Some(row.tone),
                 )));
-            lines.push(pane::line(t, name, value).items_start());
+            lines.push(pane::line(t, row.name, value).items_start());
         }
         (!lines.is_empty()).then(|| part.children(lines).into_any_element())
     }
