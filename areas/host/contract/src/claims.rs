@@ -362,7 +362,8 @@ pub enum Readings {
     },
     Host {
         /// What the granted jobs hold together that cannot be dropped, and
-        /// what else in the pool does.
+        /// what programs hold in the pool beside them: 0 for so little that
+        /// it may be how the readings differ.
         pool_held: Measured<u64>,
         pool_other: Measured<u64>,
         wsl_available: Measured<u64>,

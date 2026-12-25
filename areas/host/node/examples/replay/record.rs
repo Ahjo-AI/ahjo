@@ -475,6 +475,9 @@ fn machine(
                 t: line.t,
                 wsl_without_jobs: ((wsl.available + hard).min(wsl.total)) as f64,
                 windows_available: line.windows.value().map(|w| w.available),
+                // With what the kernel keeps of ended jobs, which Host leaves
+                // out: the record does not tell it apart. So a job that needs
+                // exactly what is left may wait here, and not on Host.
                 pool_other: in_pool.saturating_sub(hard) as f64,
                 card_free_without_jobs: card_free,
             });
