@@ -457,7 +457,8 @@ pub struct Citation {
     pub name: Option<String>,
 }
 
-/// Whose words are quoted, as the brain records it.
+/// Whose words are quoted, as the brain records it. A program on this machine
+/// can forge a desk record; this is no proof.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Whose {

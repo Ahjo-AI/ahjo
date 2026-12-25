@@ -70,7 +70,8 @@ impl Brain {
             // have put its words elsewhere.
             brought.map_or_else(Vec::new, |(at, text)| {
                 let signed = signer(&versions[at].message, is_chat);
-                let messages = versions[at..].iter().map(|it| it.message.as_str());
+                let messages = (versions[at..].iter().map(|it| it.message.as_str()))
+                    .filter(|message| signer(message, is_chat).is_none());
                 match signed {
                     None => of_desk(front::split(&text).body, messages),
                     Some(_) => Vec::new(),
