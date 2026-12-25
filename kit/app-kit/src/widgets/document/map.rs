@@ -31,6 +31,17 @@ pub struct Reading<'a> {
     /// The links the page lays over a piece's words: where, and what they
     /// lead to. The words keep their bytes.
     pub lays: Option<Lays<'a>>,
+    /// Where the caret stands in a text being typed in. A blank line there
+    /// is a paragraph with nothing in it yet, and in the words around it
+    /// each space is drawn, one beside another and one at the end too.
+    pub caret: Option<usize>,
+}
+
+impl Reading<'_> {
+    /// Whether the caret stands in the text's `bytes`, their end included.
+    pub(super) fn holds_caret(&self, bytes: Range<usize>) -> bool {
+        (self.caret).is_some_and(|at| bytes.start <= at && at <= bytes.end)
+    }
 }
 
 pub type Names<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -360,7 +371,7 @@ fn lines_of(text: &str, hidden: &[Range<usize>]) -> Vec<Line> {
 }
 
 /// The bytes of the space a line begins with, and how wide it is.
-fn indent(line: &str) -> (usize, usize) {
+pub(super) fn indent(line: &str) -> (usize, usize) {
     let mut wide = 0;
     for (n, c) in line.bytes().enumerate() {
         match c {
@@ -396,8 +407,9 @@ fn fence(line: &str) -> Option<Fence<'_>> {
     (len >= 3 && !(mark == b'`' && info.contains('`'))).then_some(Fence { mark, len, info })
 }
 
-/// A heading's level and where its words are, without closing `#`s.
-fn heading(line: &str) -> Option<(u8, Range<usize>)> {
+/// A heading's level and where its words are, without closing `#`s;
+/// `every` space after them is theirs too.
+fn heading(line: &str, every: bool) -> Option<(u8, Range<usize>)> {
     let (at, _) = indent(line);
     let marks = line[at..].bytes().take_while(|b| *b == b'#').count();
     let rest = &line[at + marks..];
@@ -408,9 +420,12 @@ fn heading(line: &str) -> Option<(u8, Range<usize>)> {
     let words = line[from..].trim_end();
     let open = words.trim_end_matches('#');
     // `C#` keeps its mark; ` ##` after the words closes them.
-    let words = match open.is_empty() || open.ends_with([' ', '\t']) {
-        true => open.trim_end(),
-        false => words,
+    let closed = open.len() < words.len() && (open.is_empty() || open.ends_with([' ', '\t']));
+    let words = match (closed, every) {
+        (true, true) => &open[..open.len().saturating_sub(1)],
+        (true, false) => open.trim_end(),
+        (false, true) => &line[from..],
+        (false, false) => words,
     };
     Some((marks as u8, from..from + words.len()))
 }
@@ -428,7 +443,7 @@ fn is_rule(line: &str) -> bool {
 }
 
 /// `===` or `---` under a paragraph makes it a heading.
-fn underline(line: &str) -> Option<u8> {
+pub(super) fn underline(line: &str) -> Option<u8> {
     let line = line.trim();
     let first = *line.as_bytes().first()?;
     let level = match first {
@@ -513,7 +528,7 @@ pub(super) fn begins(line: &str, within: bool) -> bool {
         let number = m.number.as_deref().map(|n| &n[..n.len() - 1]);
         number.is_none_or(|n| n.parse() == Ok(1))
     };
-    heading(line).is_some()
+    heading(line, false).is_some()
         || fence(line).is_some()
         || quote_mark(line).is_some()
         || is_rule(line)
@@ -593,7 +608,8 @@ impl<'a> Reader<'a> {
         while i < lines.len() {
             let l = lines[i];
             let line = self.line(&l);
-            if is_blank(line) {
+            let here = !l.hidden && self.how.holds_caret(l.from..l.end);
+            if is_blank(line) && !here {
                 i += 1;
                 continue;
             }
@@ -608,9 +624,12 @@ impl<'a> Reader<'a> {
                 depth: depth + items.len(),
                 pieces: vec![],
             };
-            if let Some(open) = fence(line) {
+            if is_blank(line) {
+                block.pieces = vec![Piece::empty(l.end)];
+                i += 1;
+            } else if let Some(open) = fence(line) {
                 i = self.code(lines, i, &open, &mut block);
-            } else if let Some((level, words)) = heading(line) {
+            } else if let Some((level, words)) = heading(line, here) {
                 block.kind = Kind::Heading(level);
                 block.pieces = vec![self.words(&[l.at + words.start..l.at + words.end])];
                 i += 1;
@@ -677,6 +696,18 @@ impl<'a> Reader<'a> {
                             .last()
                             .is_some_and(|l| self.text[l.clone()].trim_end().ends_with("-->"));
                     if is_blank(line) || begins(line, within) {
+                        // The line after a break, with nothing in it yet.
+                        if is_blank(line)
+                            && !l.hidden
+                            && self.how.holds_caret(l.from..l.end)
+                            && let Some(last) = words.last()
+                            && !last.is_empty()
+                            && (self.how.keeps_breaks || self.text[last.clone()].ends_with("  "))
+                        {
+                            words.push(l.end..l.end);
+                            block.bytes.end = l.end;
+                            i += 1;
+                        }
                         break;
                     }
                     words.push(l.at + indent(line).0..l.end);
