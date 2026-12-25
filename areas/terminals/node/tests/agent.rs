@@ -1502,6 +1502,16 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     )
     .unwrap();
     start("hidden-copy", &copy);
+    // A relay step's copies of a private folder and of a project's.
+    for (step, original) in [
+        ("secret-step", secret.clone()),
+        ("korpi-step", h.projects.join("games/korpi")),
+    ] {
+        let holder = root.join("folder-attempts").join(step);
+        std::fs::create_dir_all(holder.join("work")).unwrap();
+        ahjo_term::copied::mark(&holder, &original).unwrap();
+        start(step, &holder.join("work"));
+    }
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
     let early = loop {
         let found = listed(&h, "hidden-copy").await;
@@ -1531,12 +1541,16 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
     while listed(&h, "inside").await["project"]["folder"] != h.project("games/korpi")
         || listed(&h, "beside").await["project"]["folder"] != h.project("games/korpi")
+        || listed(&h, "korpi-step").await["project"]["folder"] != h.project("games/korpi")
+        || listed(&h, "secret-step").await.is_null()
     {
         assert!(
             Instant::now() < deadline,
-            "{} {}",
+            "{} {} {} {}",
             listed(&h, "inside").await,
-            listed(&h, "beside").await
+            listed(&h, "beside").await,
+            listed(&h, "korpi-step").await,
+            listed(&h, "secret-step").await
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1550,7 +1564,7 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let nowhere = listed(&h, "nowhere").await;
     assert_eq!(nowhere["launch_folder"], root.display().to_string());
     assert!(nowhere.get("project").is_none(), "{nowhere}");
-    for name in ["hidden", "hidden-copy"] {
+    for name in ["hidden", "hidden-copy", "secret-step"] {
         let hidden = listed(&h, name).await;
         assert!(
             hidden.get("project").is_none() && hidden.get("launch_folder").is_none(),
@@ -1599,10 +1613,13 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
         names.sort();
         Ok::<_, String>(names)
     };
-    assert_eq!(of("korpi").await.unwrap(), ["beside", "inside"]);
+    assert_eq!(
+        of("korpi").await.unwrap(),
+        ["beside", "inside", "korpi-step"]
+    );
     assert_eq!(
         of(&h.project("games/korpi")).await.unwrap(),
-        ["beside", "inside"]
+        ["beside", "inside", "korpi-step"]
     );
     assert_eq!(of("secret").await.unwrap(), Vec::<String>::new());
     let none = of(&root.display().to_string()).await.unwrap_err();

@@ -2,8 +2,9 @@
 //! started in (`#{session_path}`), wherever its panes have gone since. The
 //! deepest project holding the folder has it, and a Git worktree's folder
 //! counts as the same folder in its main checkout, so work beside a project
-//! (`/srv/ahjo-worktrees/x`) is the project's. A folder that is gone is in
-//! no project.
+//! (`/srv/ahjo-worktrees/x`) is the project's. So does the copy of a folder
+//! that a relay run's step works in ([`ahjo_term::copied`]). A folder that is
+//! gone is in no project.
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -180,9 +181,9 @@ fn holding(ways: &[PathBuf], projects: &[ProjectSummary]) -> Option<SessionProje
     })
 }
 
-/// The paths `folder` goes by, the one that decides first: in its
-/// worktree's main checkout, with links resolved, and as given. None when
-/// the folder is gone.
+/// The paths `folder` goes by, the one that decides first: those of the
+/// folder it is a copy of, in its worktree's main checkout, with links
+/// resolved, and as given. None when the folder is gone.
 fn ways(folder: &Path) -> Vec<PathBuf> {
     let real = match folder.canonicalize() {
         Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
@@ -192,7 +193,12 @@ fn ways(folder: &Path) -> Vec<PathBuf> {
         // where it is.
         _ => folder.to_path_buf(),
     };
-    let mut ways: Vec<PathBuf> = checkout::in_main(&real).into_iter().collect();
+    let mut ways = Vec::new();
+    if let Some(original) = ahjo_term::copied::original(&real) {
+        ways.extend(checkout::in_main(&original));
+        ways.push(original);
+    }
+    ways.extend(checkout::in_main(&real));
     ways.push(real);
     ways.push(folder.to_path_buf());
     ways.dedup();
@@ -317,6 +323,20 @@ mod tests {
         let lib = make("lib");
         std::fs::write(lib.join(".git"), "gitdir: ../app/.git/modules/lib\n").unwrap();
         assert_eq!(of(&lib), named("Shared"));
+
+        // A relay run's copy of a folder, or of a worktree, is that folder's,
+        // wherever in the copy.
+        std::fs::create_dir_all(root.join("wt/fix/x")).unwrap();
+        for (n, original) in ["app", "wt/fix"].into_iter().enumerate() {
+            let holder = make(&format!("copies/{n}/step"));
+            ahjo_term::copied::mark(&holder, &root.join(original)).unwrap();
+            for copy in ["work", "work/x", "work/parts/deep"] {
+                let copy = make(&format!("copies/{n}/step/{copy}"));
+                let deep = copy.ends_with("deep");
+                let project = if deep { "Deep" } else { "App" };
+                assert_eq!(of(&copy), named(project), "{}", copy.display());
+            }
+        }
 
         assert_eq!(
             of(&root.join("app/gone")),

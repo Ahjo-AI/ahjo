@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod control;
+pub mod copied;
 pub mod engine;
 mod owned;
 mod rendition;
