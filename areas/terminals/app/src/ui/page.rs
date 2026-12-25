@@ -1536,7 +1536,7 @@ impl Terminals {
         // Peek is a terminal: Escape is its program's. A rename is an
         // edit in its own field, which Enter and Escape settle.
         match s {
-            Surface::Peek => layer = layer.keeps_escape(),
+            Surface::Peek => layer = layer.keeps_escape().see_through(),
             Surface::RenameTab(_) | Surface::RenameSession(..) => layer = layer.in_place(),
             Surface::Tidy | Surface::Start => layer = layer.card().middle().closes_outside(),
             Surface::Overview => {}

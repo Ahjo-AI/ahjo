@@ -1398,6 +1398,7 @@ fn a_command_that_opens_a_session_changes_no_size(cx: &mut TestAppContext) {
         assert!(!screen("alpha").contains(&format!("{word}-in")));
         // Another session does not take the Peek the user types in.
         cx.simulate_input("echo stays-$((4");
+        let peek = cx.debug_bounds("peek");
         open(cx, "gamma");
         until(cx, "gamma offered", |cx| {
             shell.read_with(cx, |s, cx| {
@@ -1406,6 +1407,7 @@ fn a_command_that_opens_a_session_changes_no_size(cx: &mut TestAppContext) {
             })
         });
         assert_eq!(peeked(cx).as_deref(), Some("beta"));
+        assert_eq!(cx.debug_bounds("peek"), peek, "what is said moves no row");
         cx.simulate_input(&format!("0+2))-{word}"));
         cx.simulate_keystrokes("enter");
         until(cx, "the whole line in beta", |_| {

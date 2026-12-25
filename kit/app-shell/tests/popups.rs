@@ -752,6 +752,40 @@ fn a_failure_is_in_sight_while_a_layer_covers_the_window(cx: &mut TestAppContext
     }
 }
 
+/// A layer the page shows through (Peek) keeps its size and place, and so
+/// do its terminal's rows and those behind it: what is said stands over the
+/// corner only, and the rest of the foot is still the layer's (ahjo-a7e3).
+#[gpui::test]
+fn what_is_said_moves_no_layer_the_page_shows_through(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let page = drawn(cx, "term").expect("the page");
+    let pressed = Rc::new(Cell::new(0));
+    let view = cx.new(|_| Covering {
+        pressed: pressed.clone(),
+    });
+    let layer = Layer::new("covering", view).see_through();
+    pad.update(cx, |p, cx| p.host.layer(layer, cx));
+    frame.update(cx, |f, cx| {
+        f.status = None;
+        cx.notify();
+    });
+    let whole = drawn(cx, "covering").expect("the layer");
+
+    frame.update(cx, |f, cx| f.report(Status::new("A command asks"), cx));
+    let status = drawn(cx, "status").expect("what is said");
+    assert_eq!(drawn(cx, "covering"), Some(whole), "it keeps its room");
+    assert_eq!(drawn(cx, "term"), Some(page), "and the page its own");
+    assert!(status.bottom() <= page.bottom() && status.right() <= page.right());
+    // Beside the notice nothing lies over the foot.
+    press(cx, point(status.left() - px(20.), status.center().y));
+    assert_eq!(pressed.get(), 1, "the layer hears a press beside it");
+    // On top of the layer, it takes its own.
+    click(cx, "status-close");
+    assert!(drawn(cx, "status").is_none(), "closed");
+    assert_eq!(pressed.get(), 1);
+}
+
 /// A layer that is one button to its foot, where notices stand.
 struct Covering {
     pressed: Rc<Cell<usize>>,
