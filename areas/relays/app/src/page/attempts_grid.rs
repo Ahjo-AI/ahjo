@@ -1352,6 +1352,7 @@ impl RelaysPage {
         if !a.verdicts.is_empty() || a.stop_reason.is_some() {
             let label = match (wide, evidence) {
                 (true, 0) => "Full verdict".to_string(),
+                (true, 1) => "Full verdict · 1 line of evidence".to_string(),
                 (true, e) => format!("Full verdict · {e} lines of evidence"),
                 (false, _) => "Verdict".to_string(),
             };

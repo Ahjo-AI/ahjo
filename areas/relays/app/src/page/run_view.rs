@@ -848,6 +848,11 @@ impl RelaysPage {
                 ));
                 // Under the step's own name the reason need not name it again.
                 let reason = without_name(&reason, relay.card_name(&step.id));
+                // Once the step or gate went on, it is an earlier attempt's.
+                let reason = match state.earlier_problem(&run.events, &step.id, problem.seq) {
+                    Some(attempt) => format!("{attempt}: {reason}"),
+                    None => reason,
+                };
                 let selector = format!("run-problem-{}-{}", problem.seq, problem.reason.text);
                 let colour = if status == Some(run_state::CardState::Failed) {
                     t.error
