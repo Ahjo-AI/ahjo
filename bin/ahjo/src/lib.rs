@@ -5,7 +5,7 @@ pub mod install;
 
 use ahjo_node_kit::Listing;
 use ahjo_node_kit::config::NodeSection;
-use ahjo_node_kit::mcp::{Client, Reads, Renamed, ToolSet, Vocabulary, chat_name};
+use ahjo_node_kit::mcp::{Client, Forward, Reads, Renamed, ToolSet, Vocabulary, chat_name};
 
 /// The node's areas, in the order they are built. Adding an area adds one
 /// line here and one in Cargo.toml.
@@ -16,6 +16,7 @@ pub const AREAS: &[Listing] = &[
     ahjo_host::LISTING,
     ahjo_issue::LISTING,
     ahjo_brain::LISTING,
+    ahjo_desk::LISTING,
     ahjo_files::LISTING,
     ahjo_relays::LISTING,
     ahjo_attention::LISTING,
@@ -73,6 +74,20 @@ const CONNECTOR_UNLISTED: &[&str] = &[
 
 /// The brain's tools a connector lists, by the names its bridge gives them.
 const BRAIN_TOOLS: &[&str] = &["search", "show", "ask_context"];
+
+/// The areas whose own servers a connector forwards. The Desk's tools are
+/// all found by search, as the brain's others are, so that the list stays as
+/// short as it is (ahjo-ljqb.2).
+const FORWARDED: &[Forward] = &[
+    Forward {
+        area: "brain",
+        lists: Some(BRAIN_TOOLS),
+    },
+    Forward {
+        area: "desk",
+        lists: Some(&[]),
+    },
+];
 
 /// What connector tools were called before. ChatGPT went on calling
 /// `overview_show` for a week after it was renamed, and every call failed
@@ -261,10 +276,9 @@ macro_rules! assistant {
         ToolSet {
             name: $name,
             vocabulary: WORDS,
-            forward: Some("brain"),
+            forward: FORWARDED,
             tools: CONNECTOR_TOOLS,
             unlisted: CONNECTOR_UNLISTED,
-            forwarded: Some(BRAIN_TOOLS),
             changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
@@ -281,7 +295,8 @@ macro_rules! assistant {
                     + &connector_rules(node)
                     + "\n\nThe company brain's own tools come as it serves them to every client: \
                 the few used most are listed, and command_search finds the rest, such as those \
-                that write and edit its pages."
+                that write and edit its pages. So it does the Desk's, \
+                where agents ask the user to decide."
             },
         }
     };
@@ -311,6 +326,13 @@ pub const WORDS: Vocabulary = &[
     ("backlog", "issue"),
     ("epic", "issue"),
     ("work item", "issue"),
+    // Not a question alone: agents ask those in their sessions too.
+    ("open question", "desk"),
+    ("open questions", "desk"),
+    ("decision", "desk"),
+    ("completion notice", "desk"),
+    ("waiting for me", "desk"),
+    ("waiting on me", "desk"),
     ("extension", "plugin"),
     ("addon", "plugin"),
     ("terminal", "session"),

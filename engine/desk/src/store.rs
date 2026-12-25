@@ -19,7 +19,7 @@ use ahjo_desk_model::{
 
 use crate::deliveries::queue;
 use crate::draft::{Around, TEXT, bad, check_session, text};
-use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over};
+use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over, check_is_open};
 use crate::old::Came;
 
 /// The file in the data folder that holds the records.
@@ -219,6 +219,21 @@ impl Store {
         draft: DraftAnswer,
     ) -> Result<Ask, Error> {
         self.add(desk, id, seen, "answered", |ask| {
+            content(&draft.checked(ask)?)
+        })
+    }
+
+    /// Records the user's answer that somebody else sends for the user: to
+    /// an ask that is open, and never in place of an answer there is.
+    pub fn answer_for_user(
+        &self,
+        desk: &str,
+        id: &str,
+        seen: Seen,
+        draft: DraftAnswer,
+    ) -> Result<Ask, Error> {
+        self.add(desk, id, seen, "answered", |ask| {
+            check_is_open(ask)?;
             content(&draft.checked(ask)?)
         })
     }

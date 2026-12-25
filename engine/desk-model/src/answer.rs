@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::option::own_label;
 use crate::{Choice, Copied, Mark, MarkKind, Question, Round, Status, one_line};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -68,6 +69,18 @@ pub enum Verdict {
 }
 
 impl Answer {
+    /// Whose it is, and what it was given in when that said so: `Robin (on
+    /// ChatGPT)`.
+    pub fn signed(&self) -> String {
+        format!("{}{}", self.by, self.given_on())
+    }
+
+    /// What it was given in, to follow the user's name: ` (on ChatGPT)`.
+    /// Nothing where the user pressed it on the desk itself.
+    pub fn given_on(&self) -> String {
+        given_on(self.via.as_deref())
+    }
+
     /// What it makes of the ask.
     pub fn status(&self) -> Status {
         match self.verdict {
@@ -77,12 +90,33 @@ impl Answer {
     }
 }
 
+/// How every reader is told that an answer was not pressed on the desk
+/// itself: ` (on ChatGPT)`, or nothing where it was.
+pub fn given_on(via: Option<&str>) -> String {
+    via.map_or_else(String::new, |via| format!(" (on {})", one_line(via)))
+}
+
 impl Round {
     /// What its line in a list says: its answer, else its title.
     pub fn says(&self) -> String {
-        one_line(&match self.answer_words() {
-            Some(words) => words,
-            None => self.posted.title.clone(),
+        one_line(&match (self.answer_words(), &self.answer) {
+            (Some(words), Some(answer)) => words + &answer.given_on(),
+            _ => self.posted.title.clone(),
+        })
+    }
+
+    /// Of an answer without a verdict: what is the answer, and what is not.
+    pub fn without_verdict(&self) -> Option<String> {
+        let answer = self.answer.as_ref()?;
+        (answer.verdict == Verdict::Marks).then(|| {
+            let others = match self.comments.iter().all(|said| said.is_user) {
+                true => "",
+                false => "; what others said is no part of it",
+            };
+            let by = one_line(&answer.by);
+            format!(
+                "No verdict: the marks and {by}'s own words and comments are the answer{others}."
+            )
         })
     }
 
@@ -165,22 +199,12 @@ impl Round {
 /// own letter or number: never both.
 pub fn option_text(options: &[Choice], at: usize) -> String {
     let name = &options[at].name;
-    if has_own_label(name) {
+    if own_label(name).is_some() {
         return name.clone();
     }
     let letter = u8::try_from(at).ok().filter(|at| *at < 26);
     let label = letter.map_or('?', |at| char::from(b'A' + at));
     format!("{label}. {name}")
-}
-
-/// Whether a name starts as `B.`, `B:`, `B)` or `12.` do.
-fn has_own_label(name: &str) -> bool {
-    let digits = name.bytes().take_while(u8::is_ascii_digit).count();
-    let label = match name.starts_with(|c: char| c.is_ascii_uppercase()) {
-        true => 1,
-        false => digits,
-    };
-    (1..=2).contains(&label) && name[label..].starts_with([':', '.', ')'])
 }
 
 /// `5 pins`, or `3 marks` when not all are pins, given for each mark whether

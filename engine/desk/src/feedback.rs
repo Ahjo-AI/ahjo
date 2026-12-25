@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ahjo_core::Error;
 use ahjo_desk_model::{
-    Answer, Ask, Comment, Copied, GrillAnswer, Mark, MarkKind, Round, Status, Verdict,
+    Answer, Ask, Comment, Copied, GrillAnswer, Mark, MarkKind, Posted, Round, Status, Verdict,
 };
 
 use crate::copies::is_hash;
@@ -76,6 +76,18 @@ pub(crate) fn check_is_not_over(ask: &Ask) -> Result<(), Error> {
     }
 }
 
+/// Refuses an ask that no longer waits for an answer.
+pub fn check_is_open(ask: &Ask) -> Result<(), Error> {
+    let why = match ask.now.status {
+        Status::Open => return Ok(()),
+        Status::Answered => {
+            "is answered: only the user changes an answer, on the Desk itself".into()
+        }
+        status => format!("is {}: it takes no answer", status.word()),
+    };
+    Err(Error::new("not_open", format!("{} {why}", ask.id)))
+}
+
 impl DraftAnswer {
     /// The answer, if the round `ask` is at takes it.
     pub(crate) fn checked(self, ask: &Ask) -> Result<Answer, Error> {
@@ -101,6 +113,7 @@ impl DraftAnswer {
             Verdict::SendBack if !has_reason => "Send back needs a reason",
             Verdict::Marks if has_pick => "Marks alone carry no option; pick instead",
             Verdict::Elsewhere if has_pick => "An answer given elsewhere carries no option",
+            verdict if has_pick && verdict != Verdict::Pick => "Only pick carries an option",
             Verdict::Marks
                 if !has_words
                     && !has_marks
@@ -142,7 +155,7 @@ impl DraftAnswer {
         }
     }
 
-    /// Refuses a verdict that another kind of ask takes.
+    /// Refuses a verdict that another kind of ask takes ([`verdicts`]).
     fn check_kind(&self, ask: &Ask) -> Result<(), Error> {
         let posted = &ask.now.posted;
         let is_closing = self.verdict == Verdict::CloseWork;
@@ -218,6 +231,33 @@ impl DraftAnswer {
             }
         }
         Ok(answers)
+    }
+}
+
+/// The verdicts that an ask like `posted` takes, as [`DraftAnswer`] checks
+/// them, without the one of a job whose check passed.
+pub fn verdicts(posted: &Posted) -> &'static [Verdict] {
+    use Verdict::{
+        Accept, Acknowledge, CloseWork, Elsewhere, Grill, Marks, Pick, Reject, SendBack,
+    };
+    if posted.is_notice() {
+        &[CloseWork, SendBack]
+    } else if !posted.questions.is_empty() {
+        &[Grill, Elsewhere]
+    } else if posted.folder.is_some() {
+        &[SendBack, Elsewhere]
+    } else if posted.options.is_empty() {
+        &[Accept, SendBack, Reject, Acknowledge, Marks, Elsewhere]
+    } else {
+        &[
+            Pick,
+            Accept,
+            SendBack,
+            Reject,
+            Acknowledge,
+            Marks,
+            Elsewhere,
+        ]
     }
 }
 

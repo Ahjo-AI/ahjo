@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ahjo_desk_engine::{Desk, DraftAnswer, DraftComment, End, Seen, Store};
-use ahjo_desk_model::{Ask, Draft, DraftChoice, Status, Target, Verdict};
+use ahjo_desk_engine::{About, Desk, DraftAnswer, DraftComment, End, Seen, Store, page};
+use ahjo_desk_model::{
+    Ask, Draft, DraftChoice, DraftQuestion, GrillAnswer, ReadBy, Status, Target, Verdict,
+};
 
 fn desk(key: &str, prefix: &str) -> Desk {
     Desk {
@@ -442,4 +444,133 @@ fn a_page_asked_for_again_while_one_is_written_is_still_to_be_written() {
             .unwrap()
             .is_none()
     );
+}
+
+/// Only `pick` carries options: with another verdict they would be kept and
+/// told nobody.
+#[test]
+fn options_go_with_pick_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let ask = store.post("lamps", draft("Which wood?"), None).unwrap();
+    for verdict in [
+        Verdict::Accept,
+        Verdict::SendBack,
+        Verdict::Reject,
+        Verdict::Acknowledge,
+        Verdict::Marks,
+        Verdict::Elsewhere,
+    ] {
+        let mut answer = pick("Oak");
+        (answer.verdict, answer.comment) = (verdict, "Because".into());
+        let refused = store.answer("lamps", "L1", saw(&ask), answer);
+        assert!(
+            refused.unwrap_err().message.contains("option"),
+            "{verdict:?}"
+        );
+    }
+    let mut grill = draft("Woods");
+    grill.options = Vec::new();
+    grill.questions = vec![question("Which?")];
+    let ask = store.post("lamps", grill, None).unwrap();
+    let mut answer = pick("Oak");
+    (answer.verdict, answer.comment) = (Verdict::Grill, "Neither".into());
+    let refused = store.answer("lamps", "L2", saw(&ask), answer);
+    refused.unwrap_err();
+}
+
+fn question(title: &str) -> DraftQuestion {
+    DraftQuestion {
+        title: Some(title.into()),
+        options: draft("").options,
+        ..DraftQuestion::default()
+    }
+}
+
+fn about() -> About {
+    About {
+        project: "Lamps".into(),
+        user: "Robin".into(),
+        facets: Vec::new(),
+        fields: BTreeMap::new(),
+    }
+}
+
+/// Wherever an answer given in a chat is told, the chat is named with it:
+/// in a list, by each question, and in the round that follows it up.
+#[test]
+fn what_was_said_in_a_chat_is_never_told_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let grill = || Draft {
+        bead: Some("lamps-1".into()),
+        title: Some("Woods".into()),
+        questions: vec![question("Which?")],
+        ..Draft::default()
+    };
+    let ask = store.post("lamps", grill(), None).unwrap();
+    let id = ask.now.posted.questions[0].id.clone();
+    let given = GrillAnswer {
+        pick: Some("Oak".into()),
+        ..GrillAnswer::default()
+    };
+    let answer = DraftAnswer {
+        via: Some("ChatGPT".into()),
+        verdict: Verdict::Grill,
+        options: Vec::new(),
+        answers: BTreeMap::from([(id, given)]),
+        ..pick("")
+    };
+    let answered = store.answer("lamps", "L1", saw(&ask), answer).unwrap();
+    let line = answered.line().says;
+    assert!(line.ends_with("(on ChatGPT)"), "{line}");
+    let next = Draft {
+        bead: None,
+        ..grill()
+    };
+    let next = store.post("lamps", next, Some("L1")).unwrap();
+    let told = [
+        answered.text(&answered.now, ReadBy::CommandLine),
+        next.text(&next.now, ReadBy::Chat),
+        page(&answered, &about()).unwrap(),
+    ];
+    for text in told {
+        let lines = text
+            .lines()
+            .filter(|line| line.contains("picked B. Oak") || line.contains("picked A. Oak"));
+        let lines: Vec<&str> = lines.collect();
+        assert!(!lines.is_empty(), "{text}");
+        for line in lines {
+            assert!(line.contains("(on ChatGPT)"), "{line}");
+        }
+    }
+}
+
+/// An answer without a verdict is what the user said: a chat's or an
+/// agent's comment under it is told as no part of it.
+#[test]
+fn others_comments_are_no_part_of_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let first = store.post("lamps", draft("Which wood?"), None).unwrap();
+    let mut words = pick("Oak");
+    (words.verdict, words.options) = (Verdict::Marks, Vec::new());
+    words.comment = "Neither".into();
+    let answered = store.answer("lamps", "L1", saw(&first), words).unwrap();
+    let after = "Robin's own words and comments are the answer";
+    let others = "what others said is no part of it";
+    let told = |ask: &Ask| {
+        [
+            ask.text(&ask.now, ReadBy::CommandLine),
+            page(ask, &about()).unwrap(),
+        ]
+    };
+    for text in told(&answered) {
+        assert!(text.contains(after) && !text.contains(others), "{text}");
+    }
+    let said = says("Grok", false, "Oak, surely");
+    let commented = store.comment("lamps", "L1", ANY, said).unwrap();
+    for text in told(&commented) {
+        assert!(text.contains(after) && text.contains(others), "{text}");
+    }
 }

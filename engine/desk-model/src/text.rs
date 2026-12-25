@@ -18,6 +18,13 @@ impl fmt::Display for AskLine {
     }
 }
 
+/// Who reads an ask in words, which settles what its words name to see more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadBy {
+    CommandLine,
+    Chat,
+}
+
 impl Ask {
     /// Its round `number`, when it had one.
     pub fn round(&self, number: i64) -> Option<&Round> {
@@ -30,7 +37,7 @@ impl Ask {
     }
 
     /// One of its rounds, in full.
-    pub fn text(&self, round: &Round) -> String {
+    pub fn text(&self, round: &Round, reader: ReadBy) -> String {
         let posted = &round.posted;
         let (id, number, kind, bead) = (&self.id, round.round, &posted.kind, &self.bead);
         let (status, title) = (round.status.word(), one_line(&posted.title));
@@ -62,7 +69,7 @@ impl Ask {
             self.question(round, at, question, &marked, &mut lines);
         }
         answered(round, &mut lines);
-        document(round, &mut lines);
+        document(round, reader, &mut lines);
         media(round, &marked, &mut lines);
         for reply in &posted.replies {
             let was = &reply.was;
@@ -84,9 +91,12 @@ impl Ask {
             lines.push(format!("Compared by {}", compare.word()));
         }
         if number == self.now.round && !self.history.is_empty() {
-            lines.push(format!(
-                "Older rounds: desk show {id} --all-rounds (or --round N)"
-            ));
+            lines.push(match reader {
+                ReadBy::CommandLine => {
+                    format!("Older rounds: desk show {id} --all-rounds (or --round N)")
+                }
+                ReadBy::Chat => format!("Older rounds: ask_read with round, 1 to {}", number - 1),
+            });
         }
         lines.join("\n")
     }
@@ -133,7 +143,9 @@ impl Ask {
         if let Some((before, old)) = self.followed_up(round, question) {
             let (number, title) = (before.round, one_line(&old.title));
             let said = match &before.answer {
-                Some(answer) => format!("{} {}", answer.by, one_line(&before.grill_words(old))),
+                Some(answer) => {
+                    format!("{} {}", answer.signed(), one_line(&before.grill_words(old)))
+                }
                 None if before.question_marks(old).is_empty() => "not answered".into(),
                 None => before.grill_words(old),
             };
@@ -141,7 +153,7 @@ impl Ask {
         }
         if let Some(answer) = &round.answer {
             let said = one_line(&round.grill_words(question));
-            lines.push(format!("  {}: {said}", answer.by));
+            lines.push(format!("  {}: {said}", answer.signed()));
         }
         // The marks on its pictures belong with its answer, where they are
         // read.
@@ -173,18 +185,16 @@ fn is_on(mark: &Mark, question: &Question) -> bool {
 /// The answer, and what was said under the round.
 fn answered(round: &Round, lines: &mut Vec<String>) {
     if let (Some(answer), Some(words)) = (&round.answer, round.answer_words()) {
-        let via = match &answer.via {
-            Some(via) => format!(" (on {})", one_line(via)),
-            None => String::new(),
-        };
         let comment = match answer.comment.is_empty() {
             true => String::new(),
             false => format!(" — \"{}\"", one_line(&answer.comment)),
         };
-        lines.push(format!("{}{via}: {}{comment}", answer.by, one_line(&words)));
-        if answer.verdict == crate::Verdict::Marks {
-            lines.push("No verdict: the marks, words and comments below are the answer.".into());
-        }
+        lines.push(format!(
+            "{}: {}{comment}",
+            answer.signed(),
+            one_line(&words)
+        ));
+        lines.extend(round.without_verdict());
         let files = answer.attachments.iter();
         lines.extend(files.map(|file| format!("Attached: {}", file.name)));
     }
@@ -205,13 +215,17 @@ fn answered(round: &Round, lines: &mut Vec<String>) {
 }
 
 /// The document, and the marks on its words.
-fn document(round: &Round, lines: &mut Vec<String>) {
+fn document(round: &Round, reader: ReadBy, lines: &mut Vec<String>) {
     let Some(doc) = &round.posted.doc else {
         return;
     };
     let from = doc.path.as_ref().map(|path| format!(" ({path})"));
+    let more = match reader {
+        ReadBy::CommandLine => "--json",
+        ReadBy::Chat => "full",
+    };
     lines.push(format!(
-        "Document: {}{}, {} lines as posted this round; --json has the text.",
+        "Document: {}{}, {} lines as posted this round; {more} has the text.",
         doc.name,
         from.unwrap_or_default(),
         doc.text.lines().count()
