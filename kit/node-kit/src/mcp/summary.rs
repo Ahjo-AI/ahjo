@@ -36,74 +36,93 @@ pub fn cut_markdown(text: &str, most: usize) -> String {
         return text.to_owned();
     };
     let head = text[..at].trim_end();
-    let last = head.rsplit('\n').next().unwrap_or(head);
-    let gap = if fence(last).is_some() { "\n" } else { "" };
-    match open_block(head) {
-        Some(block) => format!("{head}{gap}…\n{}", block.close),
-        None => format!("{head}{gap}…"),
+    let last_line = head.rfind('\n').map_or(0, |at| at + 1);
+    match last_block(head) {
+        Some((block, true)) => {
+            // Within the list or quote that the block is in, as its close is.
+            // A line with nothing but a quote's mark is short of the list's.
+            let has_code = block.start < last_line
+                && !head[last_line..]
+                    .trim_start_matches([' ', '\t', '>'])
+                    .is_empty();
+            let gap = match has_code {
+                true => String::new(),
+                false => format!("\n{}", block.within),
+            };
+            format!("{head}{gap}…\n{}", block.close)
+        }
+        Some((_, false)) => format!("{head}\n…"),
+        None => format!("{head}…"),
     }
 }
 
-/// A code block that a text ends inside of.
+/// A code block that a text ends with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OpenBlock {
     /// Where its first line starts, in bytes.
     pub start: usize,
     /// The line that closes it.
     pub close: String,
+    /// What a line within it starts with, for the lists and quotes it is in.
+    within: String,
 }
 
 /// The fenced code block that `text`, Markdown, leaves open.
 pub fn open_block(text: &str) -> Option<OpenBlock> {
-    let mut open: Option<(OpenBlock, Fence)> = None;
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let found = fence(line);
-        open = match open {
-            None => found.map(|fence| {
-                let close = format!("{}{}", fence.before, fence.marks);
-                (OpenBlock { start, close }, fence)
-            }),
-            // A quoted block ends with its quote.
-            Some((_, by)) if by.before.contains('>') && !line.trim_start().starts_with('>') => None,
-            Some((_, by)) if found.as_ref().is_some_and(|fence| fence.closes(&by)) => None,
-            open => open,
-        };
-        start += line.len();
+    last_block(text).and_then(|(block, is_open)| is_open.then_some(block))
+}
+
+/// The fenced code block that `text` ends with, and whether it is open still.
+fn last_block(text: &str) -> Option<(OpenBlock, bool)> {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+    // The last fenced block, and where the code in it ends.
+    let (mut last, mut code_end, mut is_in) = (None, 0, false);
+    for (event, at) in Parser::new_ext(text, Options::empty()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => {
+                code_end = at.start;
+                last = Some(at);
+                is_in = true;
+            }
+            Event::Text(_) if is_in => code_end = at.end,
+            Event::End(TagEnd::CodeBlock) => is_in = false,
+            _ => {}
+        }
     }
-    open.map(|(block, _)| block)
-}
-
-/// A line of three or more backticks or tildes, which opens a code block or
-/// closes one.
-struct Fence<'a> {
-    /// What stands before the marks: spaces and the marks of a quote.
-    before: &'a str,
-    marks: &'a str,
-    /// Whether words follow, as the language does where a block opens.
-    has_words: bool,
-}
-
-impl Fence<'_> {
-    fn closes(&self, open: &Fence) -> bool {
-        !self.has_words && self.marks.starts_with(open.marks)
+    let at = last?;
+    let start = text[..at.start].rfind('\n').map_or(0, |line| line + 1);
+    let before = &text[start..at.start];
+    // A quote ends with its first line that is not marked as one.
+    let after = &text[at.end..];
+    let after = after.strip_prefix('\n').unwrap_or(after);
+    if !after.trim().is_empty() || (before.contains('>') && !after.is_empty()) {
+        return None;
     }
-}
-
-fn fence(line: &str) -> Option<Fence<'_>> {
-    let line = line.trim_end();
-    let marked = line.trim_start_matches([' ', '\t', '>']);
-    let mark = marked.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let words = marked.trim_start_matches(mark);
-    let (before, _) = line.split_at(line.len() - marked.len());
-    let (marks, _) = marked.split_at(marked.len() - words.len());
-    // Backticks with another after them are code in a line of text.
-    let is_fence = marks.len() >= 3 && !(mark == '`' && words.contains('`'));
-    is_fence.then_some(Fence {
-        before,
-        marks,
-        has_words: !words.trim().is_empty(),
-    })
+    let mark = text[at.start..].chars().next()?;
+    let fence = &text[at.start..];
+    let marks = &fence[..fence.len() - fence.trim_start_matches(mark).len()];
+    // The line that closes it is in the block and not in its code.
+    let is_closed = text[at.start..at.end]
+        .trim_end()
+        .rfind('\n')
+        .is_some_and(|line| {
+            let line = at.start + line + 1;
+            let told = text[line..at.end].trim_start_matches([' ', '\t', '>']);
+            code_end <= line && told.starts_with(marks)
+        });
+    // A list's own mark is on its first line alone.
+    let within: String = (before.chars())
+        .map(|c| if matches!(c, '>' | '\t') { c } else { ' ' })
+        .collect();
+    let close = format!("{within}{marks}");
+    Some((
+        OpenBlock {
+            start,
+            close,
+            within,
+        },
+        !is_closed,
+    ))
 }
 
 /// The bytes `value` takes in an answer.
@@ -168,9 +187,16 @@ mod tests {
         ] {
             assert_eq!(cut_markdown(text, most), cut, "{most}");
         }
-        for most in 0..text.len() {
-            let cut = cut_markdown(text, most);
-            assert_eq!(open_block(&cut), None, "{most}: {cut}");
+        let list = "1. ```sh\n   ls -l\n   ```\n2. Then\n\n> - ~~~\n>   ls\n>   ~~~\n\nThen go on.";
+        assert_eq!(cut_markdown(list, 8), "1. ```sh\n   …\n   ```");
+        for text in [text, list] {
+            for most in 0..text.len() {
+                let cut = cut_markdown(text, most);
+                assert_eq!(open_block(&cut), None, "{most}: {cut}");
+                // What follows is no code.
+                let more = format!("{cut}\n\n```\n");
+                assert!(open_block(&more).is_some(), "{most}: {cut}");
+            }
         }
     }
 
@@ -185,6 +211,17 @@ mod tests {
             ("> ```\n> code\n\nNo quote.", None),
             ("```\ncode\n`````\n", None),
             ("```code``` in a line", None),
+            // On the line of a list, whose mark is not said again.
+            ("- ```sh\n  ls\n", Some("  ```")),
+            ("- ```sh\n  ls\n  ```\n", None),
+            ("1. ```sh\n   ls\n   ```\n\nThen.", None),
+            ("1. one\n2. ```sh\n   ls", Some("   ```")),
+            ("> - ```sh\n>   ls", Some(">   ```")),
+            ("- ```sh\n  ls\n\nNo list.", None),
+            // Four spaces in, it is code of another kind, or text.
+            ("One:\n\n    ```\n    ls\n", None),
+            ("One\n    ```\n", None),
+            ("```\ncode\n    ```\n", Some("```")),
         ] {
             let open = open_block(text).map(|block| block.close);
             assert_eq!(open.as_deref(), close, "{text}");

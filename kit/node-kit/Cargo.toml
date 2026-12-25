@@ -18,6 +18,7 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
 getrandom = { version = "0.3", features = ["std"] }
 jiff = { version = "0.2", features = ["serde"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 schemars.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
