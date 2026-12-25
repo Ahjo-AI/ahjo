@@ -35,6 +35,12 @@ fn content(node: &str, path: &str) -> String {
     format!("file/{node}/{path}")
 }
 
+/// The file whose [`content`] is called `name`.
+fn file_of(name: &str) -> Option<Key> {
+    let (node, path) = name.strip_prefix("file/")?.split_once('/')?;
+    Some((node.to_owned(), path.to_owned()))
+}
+
 /// What a file's tab asks of the list it goes with.
 pub(crate) type InList = Box<dyn FnOnce(&mut FilesPage, &mut Window, &mut Context<FilesPage>)>;
 
@@ -248,14 +254,10 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = content
-            .name
-            .strip_prefix("file/")
-            .and_then(|f| f.split_once('/'));
-        if let Some((node, path)) = file {
+        if let Some((node, path)) = file_of(&content.name) {
             let to = ToOpen {
-                node: node.to_owned(),
-                path: path.to_owned(),
+                node,
+                path,
                 unasked: true,
                 ..Default::default()
             };
@@ -284,19 +286,23 @@ impl FilesPage {
         tab.unwrap_or_else(|| super::PANEL.to_owned())
     }
 
-    /// Open files of one name say what tells them apart.
+    /// Open files of one name say what tells them apart, also from those
+    /// that wait to be shown since a restart.
     pub(super) fn tell_panel_tabs_apart(&self, cx: &mut Context<Self>) {
         let open = self.panel_tabs();
         let keys: Vec<Option<Key>> = open
             .iter()
             .map(|t| t.read(cx).opened.as_ref().map(|o| o.key()))
             .collect();
+        let waiting = self.host.waiting_panels(cx);
+        let waiting: Vec<Key> = waiting.iter().filter_map(|name| file_of(name)).collect();
         for (at, view) in open.iter().enumerate() {
             let Some(key) = &keys[at] else {
                 continue;
             };
             let others = keys.iter().enumerate().filter(|(n, _)| *n != at);
-            let others: Vec<&Key> = others.filter_map(|(_, k)| k.as_ref()).collect();
+            let others = others.filter_map(|(_, k)| k.as_ref());
+            let others: Vec<&Key> = others.chain(waiting.iter().filter(|k| *k != key)).collect();
             let beside = told_apart(key, &others, |node| device(&self.host, node, cx));
             view.update(cx, |p, cx| {
                 if let Some(tab) = &mut p.panel_tab

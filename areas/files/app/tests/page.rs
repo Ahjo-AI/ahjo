@@ -6836,3 +6836,33 @@ fn a_file_renamed_during_its_save_does_not_conflict_with_it(cx: &mut TestAppCont
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// After a restart the tab shown says what tells its file from one of the
+/// same name whose tab still waits to be shown (ahjo-xbgn).
+#[gpui::test]
+fn a_file_brought_back_is_told_from_one_still_waiting(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-twins-back");
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("same.txt"), folder).unwrap();
+    }
+    let running = start(root.clone());
+    let settings = ahjo_testkit::fresh_dir("files-twins-back-settings");
+    let file = |name: &str| {
+        let name = format!("file/{}/{}", running.id, root.join(name).display());
+        serde_json::json!({ "page": "files", "name": name, "node": *running.id })
+    };
+    let tabs = vec![file("a/same.txt"), file("b/same.txt")];
+    let path = ahjo_testkit::app::left_open(&settings, tabs, 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), Some(path), w, cx)
+    });
+    shows(cx, "file-view-same.txt");
+    let waiting = ahjo_testkit::app::LEFT_TAB;
+    assert_eq!(panel_labels(&shell, cx), ["a/same.txt", waiting]);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
