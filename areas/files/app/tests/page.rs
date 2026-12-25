@@ -6647,25 +6647,31 @@ fn what_git_says_stays_with_its_node(cx: &mut TestAppContext) {
         &[("note.txt", "before\n")],
         &[("note.txt", "after\n")],
     );
-    let running = start(root.clone());
+    // The repository is in a folder closed in the list, which asks nothing.
+    let outer = ahjo_testkit::fresh_dir("files-status-node-outer");
+    let inner = outer.join("repo");
+    std::fs::rename(&root, &inner).unwrap();
+    let running = start(outer.clone());
     let (page, cx) = with_edits(cx, &running, &[]);
-    tree(cx, "file-row-note.txt");
+    tree(cx, "file-row-repo");
+    let here = key_of(&running, &inner, "note.txt");
     let marked = |cx: &mut VisualTestContext| {
         until(cx, "marked as changed", |cx| {
-            page.read_with(cx, |p, _| !p.states.is_empty())
+            page.read_with(cx, |p, _| p.states.contains_key(&here.1))
         });
     };
+    page.update_in(cx, |p, w, cx| p.open(here.1.clone(), w, cx));
+    until(cx, "read", |cx| text_of(cx, &page) == "after\n");
     marked(cx);
-    let here = key_of(&running, &root, "note.txt");
     let there = ("elsewhere".to_owned(), here.1.clone());
     page.update_in(cx, |p, w, cx| {
         p.show_tab(there.clone(), w, cx);
         assert!(p.states.is_empty(), "another node's file");
-        p.show_tab(here, w, cx);
+        p.show_tab(here.clone(), w, cx);
     });
     marked(cx);
     drop(running);
-    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(outer).unwrap();
 }
 
 /// A file named from `~`, where home is no root but a folder in it is, has

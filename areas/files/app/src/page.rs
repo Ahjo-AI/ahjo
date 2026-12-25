@@ -1216,11 +1216,11 @@ impl FilesPage {
         }
     }
     pub fn refresh_recent(&mut self, cx: &mut Context<Self>) {
-        if self.recent_asked || self.tree.node.is_empty() {
-            return;
-        }
         if self.side == Side::Changes && !self.is_panel {
             self.ask_session_status(cx);
+        }
+        if self.recent_asked || self.tree.node.is_empty() {
+            return;
         }
         self.recent_asked = true;
         self.recent_at = Some(std::time::Instant::now());
@@ -1856,6 +1856,8 @@ impl FilesPage {
                 window.focus(&self.media_focus, cx);
             }
         }
+        // Also for a tab that comes back: another node may have been shown.
+        self.ask_status(&paths::parent(&path), cx);
         let key = (self.tree.node.clone(), path.clone());
         let same = self.opened.as_ref().is_some_and(|o| o.key() == key);
         if !same {
@@ -1901,7 +1903,6 @@ impl FilesPage {
         self.symbols.clear();
         self.opened = Some(Opened::reading(node.clone(), path.clone()));
         self.follow_open(&path);
-        self.ask_status(&paths::parent(&path), cx);
         self.keep(cx);
         let kind = store::kinds::kind(&name);
         if matches!(
