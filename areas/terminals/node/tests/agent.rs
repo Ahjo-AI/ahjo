@@ -1562,6 +1562,12 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
         ahjo_term::copied::mark(&holder, &original).unwrap();
         start(step, &holder.join("work"));
     }
+    // A step of a run started in the private folder's copy.
+    let holder = root.join("folder-attempts/secret-again");
+    std::fs::create_dir_all(holder.join("work")).unwrap();
+    let first = root.join("folder-attempts/secret-step/work");
+    ahjo_term::copied::mark(&holder, &first).unwrap();
+    start("secret-again", &holder.join("work"));
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
     let early = loop {
         let found = listed(&h, "hidden-copy").await;
@@ -1593,14 +1599,16 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
         || listed(&h, "beside").await["project"]["folder"] != h.project("games/korpi")
         || listed(&h, "korpi-step").await["project"]["folder"] != h.project("games/korpi")
         || listed(&h, "secret-step").await.is_null()
+        || listed(&h, "secret-again").await.is_null()
     {
         assert!(
             Instant::now() < deadline,
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             listed(&h, "inside").await,
             listed(&h, "beside").await,
             listed(&h, "korpi-step").await,
-            listed(&h, "secret-step").await
+            listed(&h, "secret-step").await,
+            listed(&h, "secret-again").await
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1614,7 +1622,7 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let nowhere = listed(&h, "nowhere").await;
     assert_eq!(nowhere["launch_folder"], root.display().to_string());
     assert!(nowhere.get("project").is_none(), "{nowhere}");
-    for name in ["hidden", "hidden-copy", "secret-step"] {
+    for name in ["hidden", "hidden-copy", "secret-step", "secret-again"] {
         let hidden = listed(&h, name).await;
         assert!(
             hidden.get("project").is_none() && hidden.get("launch_folder").is_none(),
