@@ -14,6 +14,7 @@ use crate::popup::{self, Content, Open, Popup, PopupId, Spot, draw::CLOSE_INSET}
 use crate::theme::{Theme, alpha, motion, size, theme};
 use crate::widgets::kit;
 use crate::widgets::select::{self, Selectable};
+use crate::zoom::{self, Zoom};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Div, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Image, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -722,6 +723,29 @@ pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: 
         None => false,
     };
     closes && dismiss_top(frame, window, cx)
+}
+
+/// The note of a zoom says the reset key puts it back: while it shows, the
+/// key does, wherever the keyboard and the pointer are. One press resets one
+/// thing: held, it does not go on to what else has a zoom. True when the key
+/// was the note's.
+pub fn reset_key(
+    frame: &Entity<AppFrame>,
+    e: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if zoom::from_key(&e.keystroke, window, cx) != Some(Zoom::Reset) {
+        return false;
+    }
+    if e.is_held {
+        return true;
+    }
+    let Some(reset) = frame.read(cx).zoom_reset() else {
+        return false;
+    };
+    window.defer(cx, move |window, cx| reset(window, cx));
+    true
 }
 
 /// Ctrl+C while words on the notices or on a label (`select::label`) are

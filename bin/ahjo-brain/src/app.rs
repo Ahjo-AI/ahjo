@@ -25,6 +25,7 @@ use crate::sky::{self, Rect, Role, Sky};
 use crate::source;
 use crate::tokens::{self, chrome, lift, motion, search, sky as k, veil};
 use ahjo_app_kit::Error;
+use ahjo_app_kit::chords::Run;
 use ahjo_app_kit::frame::{self, AppFrame, Cover, FrameEvent, Layer, Status};
 use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::menu::MenuRow;
@@ -1105,12 +1106,21 @@ impl BrainApp {
         let Some(to) = to else { return };
         self.reader_text = to;
         self.reader.update(cx, |r, cx| r.set_text(to, cx));
-        let reset = if to == tokens::reader::BODY {
-            ""
+        let is_usual = to == tokens::reader::BODY;
+        let words = if is_usual {
+            String::new()
         } else {
-            " · Ctrl+0 resets"
+            zoom::resets(cx)
         };
-        self.say(format!("Text {to} px{reset}"), cx);
+        let me = cx.entity().downgrade();
+        let reset = (!is_usual).then(|| -> Run {
+            Rc::new(move |_, cx| {
+                let _ = me.update(cx, |me, cx| me.zoom_reader(Zoom::Reset, 1, cx));
+            })
+        });
+        self.frame.update(cx, |f, cx| {
+            f.zoomed(&format!("Text {to} px{words}"), reset, cx)
+        });
         // The orbit gives the wider sheet its room.
         self.replanned = true;
         self.settings.reader_text = (to != tokens::reader::BODY).then_some(to);
@@ -1126,7 +1136,14 @@ impl BrainApp {
         };
         self.app_size = to;
         window.set_ui_scale(zoom::app::scale(to), cx);
-        self.say(zoom::app::words(to, cx), cx);
+        let me = cx.entity().downgrade();
+        let reset = (to != zoom::app::DEFAULT).then(|| -> Run {
+            Rc::new(move |window, cx| {
+                let _ = me.update(cx, |me, cx| me.zoom_app(Zoom::Reset, 1, window, cx));
+            })
+        });
+        self.frame
+            .update(cx, |f, cx| f.zoomed(&zoom::app::words(to, cx), reset, cx));
         self.replanned = true;
         self.settings.app_size = Some(to);
         settings_file::save(self, cx);
@@ -2930,6 +2947,11 @@ impl Render for BrainApp {
             .id("brain")
             .key_context("Brain")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|me, e, window, cx| {
+                if frame::reset_key(&me.frame, e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .size_full()
             .relative()
