@@ -5508,6 +5508,46 @@ fn typing_while_reading_history_reaches_the_program_and_keeps_the_history(cx: &m
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// The link goes while a window waits for its history, which then never
+/// comes: once the link is back the window opens one again (ahjo-krtm).
+#[gpui::test]
+fn a_history_lost_with_the_link_can_be_opened_again(cx: &mut TestAppContext) {
+    let Some(running) = start("history-lost") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "history-lost", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.simulate_input("seq 1 300");
+    cx.simulate_keystrokes("enter");
+    until(cx, "output reached the terminal", |cx| {
+        shown(cx).lines().any(|line| line == "300")
+    });
+    let node = ahjo_core::NodeId(running.node.clone());
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.open_history(0, cx);
+            assert_eq!(p.history_wanted.len(), 1, "one is awaited");
+            p.link_changed(&node, Some(LinkState::Connecting), window, cx);
+            assert!(p.history_wanted.is_empty(), "none can come any more");
+            p.link_changed(&node, Some(LinkState::Open), window, cx);
+            p.sync(cx);
+        })
+    });
+    // The node lists its sessions on a new link; this one is the old.
+    tmux(&running, &["new-session", "-d", "-s", "gamma"]);
+    until(cx, "the sessions listed again", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "gamma"))
+    });
+    until(cx, "alpha's screen again", |cx| {
+        shown(cx).lines().any(|line| line == "300")
+    });
+    cx.simulate_keystrokes("shift-pageup");
+    until(cx, "the history open", |cx| {
+        page.read_with(cx, |p, _| p.histories.contains_key(&0))
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// A history opened while the window's program prints holds every line once,
 /// also those printed between tmux's reading of it and its arrival, and the
 /// lines being read stay where they are (ahjo-nsmw).

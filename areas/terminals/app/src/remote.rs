@@ -76,6 +76,10 @@ pub enum Notice {
         pane: u32,
         text: Option<String>,
     },
+    /// The link went before the history came: it will not.
+    HistoryLost {
+        id: u32,
+    },
     ClaimRefused(String),
 }
 
@@ -252,13 +256,15 @@ impl Remote {
     /// The link went. Pending requests will not be answered on a new
     /// socket; a send may have gone in before it went: unknown.
     pub fn closed(&mut self) -> Vec<Notice> {
-        let unknown: Vec<Notice> = self
+        let unanswered: Vec<Notice> = self
             .pending
             .drain()
-            .filter(|(_, r)| matches!(r, Request::Send))
-            .map(|(id, _)| Notice::Delivered {
-                id,
-                outcome: Outcome::Unknown,
+            .map(|(id, r)| match r {
+                Request::Send => Notice::Delivered {
+                    id,
+                    outcome: Outcome::Unknown,
+                },
+                Request::History => Notice::HistoryLost { id },
             })
             .collect();
         if let Some(s) = &mut self.search
@@ -269,7 +275,7 @@ impl Remote {
         self.out.clear();
         self.subscribed.clear();
         self.claimed.clear();
-        unknown
+        unanswered
     }
 
     pub fn frame(&mut self, down: Down) -> Vec<Notice> {

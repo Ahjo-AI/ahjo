@@ -1034,6 +1034,9 @@ impl Terminals {
                 };
                 self.history_arrived(id, at, text, cx)
             }
+            Notice::HistoryLost { id } => {
+                self.history_wanted.remove(&id);
+            }
             Notice::ClaimRefused(why) => {
                 self.report(&format!("tmux kept its size: {why}"), true, None)
             }
