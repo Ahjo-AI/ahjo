@@ -218,6 +218,14 @@ pub fn edits(named: &str) -> bool {
     harness(named).is_some_and(|h| h.edits)
 }
 
+/// `text` with every path in it that is under the home folder as `~/…`.
+pub fn at_home(text: &str, home: &str) -> String {
+    match home {
+        "" | "/" => text.to_owned(),
+        home => text.replace(&format!("{home}/"), "~/"),
+    }
+}
+
 /// A path as the user reads it: under the project as `./…`, under
 /// the home folder as `~/…`.
 pub fn short(path: &str, root: Option<&str>, home: &str) -> String {
@@ -394,6 +402,15 @@ pub fn harness_of(command: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_names_files_as_the_user_reads_them() {
+        let why = "url in /home/u/.pi/agent/mcp.json is not an address";
+        let shown = "url in ~/.pi/agent/mcp.json is not an address";
+        assert_eq!(at_home(why, "/home/u"), shown);
+        assert_eq!(at_home(why, ""), why);
+        assert_eq!(at_home("in /home/ulla/x", "/home/u"), "in /home/ulla/x");
+    }
 
     #[test]
     fn paths_read_from_the_project_or_home() {

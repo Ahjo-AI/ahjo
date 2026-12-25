@@ -2232,9 +2232,70 @@ fn misfit(v: &Value) -> Option<String> {
     Some(format!("its {wrong} is not one Pi takes"))
 }
 
+/// Whether Pi takes this address for one on this machine.
+fn is_here(address: &url::Url) -> bool {
+    let here = ["localhost", "127.0.0.1", "[::1]"];
+    address.host_str().is_some_and(|host| here.contains(&host))
+}
+
+/// The key in a server's `oauth` that Pi refuses it for (pi-mcp's
+/// `validateOAuth`; core/mcp-servers.js for where `cimd` may lead back to).
+fn oauth_misfit(oauth: &Value) -> Option<&'static str> {
+    let said = |key: &str| oauth.get(key);
+    let address = |v: &Value| url::Url::parse(v.as_str()?).ok();
+    for key in ["clientId", "clientSecret", "scope"] {
+        if said(key).is_some_and(|v| !v.is_string()) {
+            return Some(key);
+        }
+    }
+    let port = said("callbackPort").map(|v| v.as_f64().unwrap_or(0.0));
+    if port.is_some_and(|port| port.fract() != 0.0 || !(1.0..=65535.0).contains(&port)) {
+        return Some("callbackPort");
+    }
+    let back = said("callbackUrl").map(address);
+    if let Some(back) = &back {
+        let fits = |to: &url::Url| {
+            to.scheme() == "http"
+                && is_here(to)
+                && to.query().unwrap_or_default().is_empty()
+                && to.fragment().unwrap_or_default().is_empty()
+                && (to
+                    .port()
+                    .is_none_or(|own| port.is_none_or(|port| port == f64::from(own))))
+        };
+        if !back.as_ref().is_some_and(fits) {
+            return Some("callbackUrl");
+        }
+    }
+    let named = |v: &Value| v.as_str().is_some_and(|name| !name.trim().is_empty());
+    if said("clientName").is_some_and(|v| !named(v)) {
+        return Some("clientName");
+    }
+    let registers = said("clientRegistration").map(|v| v.as_str().unwrap_or_default());
+    let documented = || {
+        said("clientId").is_none()
+            && said("clientName").is_none()
+            && back
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_none_or(|to| to.host_str() != Some("[::1]") && to.path() == "/callback")
+    };
+    match registers {
+        None | Some("auto" | "dcr") => {}
+        Some("cimd") if documented() => {}
+        Some(_) => return Some("clientRegistration"),
+    }
+    let safe = |to: url::Url| to.scheme() == "https" || to.scheme() == "http" && is_here(&to);
+    let wrong = |v: &Value| !address(v).is_some_and(safe);
+    said("authServerMetadataUrl")
+        .is_some_and(wrong)
+        .then_some("authServerMetadataUrl")
+}
+
 /// Why Pi leaves out the server `name` of `file`, which a file of the user's
 /// and one of the project's have to pass alike (extensions/mcp/config.js,
-/// pi-mcp's `validateMcpServerConfig`).
+/// pi-mcp's `validateMcpServerConfig`, and for `auth` and the exposures Pi's
+/// own in core/mcp-servers.js).
 fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
     let file = shown(file);
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
@@ -2273,18 +2334,19 @@ fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
         if !words("headers") {
             return not("headers", "a table of texts");
         }
-        if v.get("oauth").is_some_and(|oauth| !oauth.is_object()) {
-            return not("oauth", "a table");
+        if let Some(oauth) = v.get("oauth") {
+            if !oauth.is_object() {
+                return not("oauth", "a table");
+            }
+            if let Some(key) = oauth_misfit(oauth) {
+                return Some(format!("oauth.{key} in {file} is not one Pi takes"));
+            }
         }
         let provider = |auth: &Value| auth["provider"].as_str().is_some_and(|p| !p.is_empty());
         if v.get("auth").is_some_and(|auth| !provider(auth)) {
             return Some(format!("auth in {file} names no provider"));
         }
-        let here = ["localhost", "127.0.0.1", "[::1]"];
-        if v.get("auth").is_some()
-            && address.scheme() != "https"
-            && !address.host_str().is_some_and(|host| here.contains(&host))
-        {
+        if v.get("auth").is_some() && address.scheme() != "https" && !is_here(&address) {
             return Some(format!(
                 "auth in {file} needs an https address, or one on this machine"
             ));

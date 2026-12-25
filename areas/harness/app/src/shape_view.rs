@@ -1159,26 +1159,33 @@ impl HarnessPage {
             let mut servers = pane::section(t, "Servers");
             for s in &shape.servers {
                 let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
-                    .unwrap_or_else(|| s.origin.word().to_owned());
+                    .map(|why| kit::note(t, sh::at_home(&why, &shape.home_dir), None));
+                let origin = pane::meta(t, s.origin.word(), None);
                 let on = s.on && sh::certain(s.basis);
                 let dot = kit::state_dot(if on { t.running } else { t.dim });
                 let run = fit.cell(s.run.clone()).text_color(t.text2);
                 let row = div()
                     .flex()
-                    .gap(px(size::HEAD_GAP))
+                    .py(px(tokens::P4))
                     .when(!s.on, |d| d.opacity(tokens::DIMMED));
                 servers = servers.child(match fit {
+                    // Why it is off goes below it, whole: in line with it the
+                    // end was cut off, which says what is wrong.
                     Fit::Wide => row
-                        .items_center()
-                        .min_h(px(size::ROW))
-                        .child(dot)
-                        .child(div().flex_none().child(s.name.clone()))
-                        .child(run)
-                        .child(pane::meta(t, why, None)),
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(size::HEAD_GAP))
+                                .child(dot)
+                                .child(div().flex_none().child(s.name.clone()))
+                                .child(run)
+                                .child(origin),
+                        )
+                        .children(why),
                     Fit::Narrow => row
                         .flex_col()
-                        .gap_0()
-                        .py(px(tokens::P4))
                         .child(
                             div()
                                 .flex()
@@ -1188,7 +1195,7 @@ impl HarnessPage {
                                 .child(div().min_w_0().child(s.name.clone())),
                         )
                         .child(run)
-                        .child(kit::note(t, why, Some(t.dim))),
+                        .child(why.unwrap_or(origin)),
                 });
             }
             out = out.child(servers);
