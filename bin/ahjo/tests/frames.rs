@@ -44,6 +44,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         node: String::new(),
         id: "$3".into(),
         name: "work \"a\"".into(),
+        created: Some(1_755_600_000),
         user: Some("alice".into()),
         panes: vec![terminals::Pane {
             id: 7,

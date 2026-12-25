@@ -5346,7 +5346,7 @@ fn a_match_of_an_ended_pane_says_so_and_opens_nothing(cx: &mut TestAppContext) {
             let (matches, _) = p.fleet.found()?;
             let i = matches
                 .iter()
-                .position(|m| m.of.as_ref().is_some_and(|(_, name)| name == session))?;
+                .position(|m| m.of.as_ref().is_some_and(|of| of.name == session))?;
             Some((i, matches[i].ended))
         })
     };

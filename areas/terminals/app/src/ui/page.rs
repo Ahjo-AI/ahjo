@@ -2237,25 +2237,27 @@ impl Terminals {
         else {
             return;
         };
-        let of = m.of.as_ref().map(|(id, _)| id);
-        let live = self
-            .fleet
-            .get(&m.node)
-            .and_then(|c| (c.sessions.iter()).find(|s| Some(&s.id) == of && !m.ended));
+        let live = m.of.as_ref().filter(|_| !m.ended).and_then(|of| {
+            let sessions = &self.fleet.get(&m.node)?.sessions;
+            sessions.iter().find(|s| of.is(s) == Some(true))
+        });
         let Some(k) = live.map(Key::of) else {
             // Enter goes on from here to the next, as from one that opened.
             self.find_cursor = i;
             self.find_shown = Some(i);
             self.find_scroll.scroll_to_item(i);
-            let what = match &m.of {
-                Some((_, name)) => format!("the pane of {name} it was in has ended"),
-                None => "the pane it was in has ended".to_string(),
+            let why = match &m.of {
+                Some(of) if !m.ended => format!(
+                    "whether {} is still the session it was in is not known yet. Try again.",
+                    of.name
+                ),
+                Some(of) => format!(
+                    "the pane of {} it was in has ended, and its output with it.",
+                    of.name
+                ),
+                None => "the pane it was in has ended, and its output with it.".to_string(),
             };
-            self.report(
-                &format!("Cannot open this match: {what}, and its output with it."),
-                true,
-                None,
-            );
+            self.report(&format!("Cannot open this match: {why}"), true, None);
             self.flush(cx);
             cx.notify();
             return;
