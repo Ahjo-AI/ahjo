@@ -936,6 +936,7 @@ impl Code {
             text: self.text.clone(),
             selected: self.selected.clone(),
             reversed: self.reversed,
+            upper: false,
         }
     }
 

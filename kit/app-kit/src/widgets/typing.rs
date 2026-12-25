@@ -7,8 +7,10 @@
 //! Places are bytes of the text; an input method counts in UTF-16, and the
 //! functions that take or give such a range say so. The moves by letter,
 //! word and line answer where a move leads and move nothing. An owner whose
-//! letters are not the text's own (marks it does not draw) works out the
-//! bytes itself and edits with [`Typing::replace_range`].
+//! letters are not the text's own (marks it does not draw) moves over the
+//! words it draws with [`previous`], [`next`], [`word_left`] and
+//! [`word_right`], works out the bytes itself, and edits with
+//! [`Typing::replace_ranges`].
 
 use super::undo::{TextEdit, TextHistory, TextState, starts_word};
 use std::ops::Range;
@@ -21,6 +23,10 @@ pub struct Typing {
     pub(super) selected: Range<usize>,
     /// The selection's start is the end that moves, and holds the caret.
     pub(super) reversed: bool,
+    /// The caret stands at the end of a row, not at the start of the next,
+    /// where the text wraps between the two. For an owner that tells them
+    /// apart; every move and edit puts it back to the next row's start.
+    pub(super) upper: bool,
     /// The stretch being composed.
     pub(super) marked: Option<Range<usize>>,
     history: TextHistory,
@@ -54,11 +60,13 @@ impl Typing {
     pub(super) fn move_to(&mut self, at: usize) {
         self.selected = at..at;
         self.reversed = false;
+        self.upper = false;
     }
 
     /// Moves the caret's end of the selection to `at`, past the other end
     /// too.
     pub(super) fn select_to(&mut self, at: usize) {
+        self.upper = false;
         if self.reversed {
             self.selected.start = at;
         } else {
@@ -73,49 +81,23 @@ impl Typing {
     pub(super) fn select_all(&mut self) {
         self.selected = 0..self.text.len();
         self.reversed = false;
+        self.upper = false;
     }
 
-    /// The start of the letter before `at`: a letter is what a reader takes
-    /// for one, however many characters it is written with.
     pub(super) fn previous(&self, at: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(i, _)| (i < at).then_some(i))
-            .unwrap_or(0)
+        previous(&self.text, at)
     }
 
-    /// The start of the letter after the one at `at`.
     pub(super) fn next(&self, at: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .find_map(|(i, _)| (i > at).then_some(i))
-            .unwrap_or(self.text.len())
+        next(&self.text, at)
     }
 
-    /// The start of the word before `at`, or of the one `at` is inside.
     pub(super) fn word_left(&self, at: usize) -> usize {
-        let mut last = 0;
-        for (i, w) in self.text.split_word_bound_indices() {
-            if i >= at {
-                break;
-            }
-            if !w.trim().is_empty() {
-                last = i;
-            }
-        }
-        last
+        word_left(&self.text, at)
     }
 
-    /// The end of the word after `at`, or of the one `at` is inside.
     pub(super) fn word_right(&self, at: usize) -> usize {
-        for (i, w) in self.text.split_word_bound_indices() {
-            let end = i + w.len();
-            if end > at && !w.trim().is_empty() {
-                return end;
-            }
-        }
-        self.text.len()
+        word_right(&self.text, at)
     }
 
     /// The word a double click at `at` selects.
@@ -156,6 +138,7 @@ impl Typing {
             text: self.text.clone(),
             selected: self.selected.clone(),
             reversed: self.reversed,
+            upper: self.upper,
         }
     }
 
@@ -196,6 +179,33 @@ impl Typing {
         self.put(r, with, selected);
     }
 
+    /// Puts texts in place of several stretches at once, as the one step
+    /// `edit` to undo, and selects `selected` of the text that makes. Ends
+    /// composing.
+    ///
+    /// The stretches are of the text as it is, in order and apart, each on
+    /// characters' edges; `selected` is as in [`Typing::replace_range`].
+    pub(super) fn replace_ranges(
+        &mut self,
+        changes: &[(Range<usize>, String)],
+        selected: Range<usize>,
+        edit: TextEdit,
+    ) {
+        debug_assert!(
+            changes.windows(2).all(|c| c[0].0.end <= c[1].0.start),
+            "{changes:?} are not in order and apart"
+        );
+        self.note(edit);
+        for (r, with) in changes.iter().rev() {
+            self.text.replace_range(r.clone(), with);
+        }
+        debug_assert!(
+            self.text.get(selected.clone()).is_some(),
+            "{selected:?} is no selection of the text made"
+        );
+        self.put(0..0, "", selected);
+    }
+
     /// Whether `at` is a character's edge once `with` stands in place of `r`.
     fn is_edge_after(&self, r: &Range<usize>, with: &str, at: usize) -> bool {
         let end = r.start + with.len();
@@ -212,6 +222,7 @@ impl Typing {
         self.text.replace_range(r, with);
         self.selected = selected;
         self.reversed = false;
+        self.upper = false;
         self.marked = None;
     }
 
@@ -291,6 +302,7 @@ impl Typing {
         self.text = state.text;
         self.selected = state.selected;
         self.reversed = state.reversed;
+        self.upper = state.upper;
         self.marked = None;
         true
     }
@@ -352,6 +364,47 @@ impl Typing {
                 self.range_from16(&(start16 + s.start.min(len16)..start16 + s.end.min(len16)));
         }
     }
+}
+
+/// The start of the letter before `at` in `text`: a letter is what a reader
+/// takes for one, however many characters it is written with.
+pub(super) fn previous(text: &str, at: usize) -> usize {
+    text.grapheme_indices(true)
+        .rev()
+        .find_map(|(i, _)| (i < at).then_some(i))
+        .unwrap_or(0)
+}
+
+/// The start of the letter after the one at `at`.
+pub(super) fn next(text: &str, at: usize) -> usize {
+    text.grapheme_indices(true)
+        .find_map(|(i, _)| (i > at).then_some(i))
+        .unwrap_or(text.len())
+}
+
+/// The start of the word before `at`, or of the one `at` is inside.
+pub(super) fn word_left(text: &str, at: usize) -> usize {
+    let mut last = 0;
+    for (i, w) in text.split_word_bound_indices() {
+        if i >= at {
+            break;
+        }
+        if !w.trim().is_empty() {
+            last = i;
+        }
+    }
+    last
+}
+
+/// The end of the word after `at`, or of the one `at` is inside.
+pub(super) fn word_right(text: &str, at: usize) -> usize {
+    for (i, w) in text.split_word_bound_indices() {
+        let end = i + w.len();
+        if end > at && !w.trim().is_empty() {
+            return end;
+        }
+    }
+    text.len()
 }
 
 /// The byte of `text` where its UTF-16 unit `at` is; inside a character,
@@ -505,5 +558,35 @@ mod tests {
         assert!(!t.undo(), "text and selection were one step");
         assert!(t.redo());
         assert_eq!((t.text.as_str(), t.selected.clone()), ("see here", 0..3));
+    }
+
+    /// A closing mark written, and the numbers after it: several stretches
+    /// are one step, which may go on with the composing before it.
+    #[test]
+    fn several_ranges_are_one_step() {
+        let mut t = typing("1. ä\n2. b\n3. c");
+        t.move_to(5);
+        t.upper = true;
+        let numbers = [
+            (5..5, "\n2. ".to_string()),
+            (6..7, "3".to_string()),
+            (11..12, "4".to_string()),
+        ];
+        t.replace_ranges(&numbers, 9..9, TextEdit::Whole);
+        assert_eq!(t.text, "1. ä\n2. \n3. b\n4. c");
+        assert_eq!((t.cursor(), t.upper), (9, false));
+        assert!(t.undo());
+        assert_eq!(t.text, "1. ä\n2. b\n3. c");
+        assert_eq!((t.cursor(), t.upper), (5, true), "the caret on its row");
+        assert!(!t.undo(), "one step");
+
+        let mut t = typing("**");
+        t.replace_and_mark_text_in_range(None, "日", None);
+        t.replace_ranges(&[(2..5, "日本".into())], 8..8, TextEdit::Join);
+        t.replace_ranges(&[(8..8, "**".into())], 10..10, TextEdit::Join);
+        assert_eq!(t.text, "**日本**");
+        assert!(t.undo());
+        assert_eq!(t.text, "**");
+        assert!(!t.undo(), "all of it was one step");
     }
 }

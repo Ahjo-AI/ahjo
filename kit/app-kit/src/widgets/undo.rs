@@ -3,7 +3,12 @@
 //! typed in a run make one step until a pause, a move of the caret, or a
 //! new word; anything larger (a paste, a cut, a word deleted, a block
 //! indented) is a step of its own.
+//!
+//! Only the newest step holds its whole text. An older one keeps what
+//! differs from the step after it, so a long page's ring is not hundreds of
+//! copies of the page.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -18,6 +23,9 @@ pub struct TextState {
     pub text: String,
     pub selected: Range<usize>,
     pub reversed: bool,
+    /// The caret stood at the end of a row, not at the start of the next,
+    /// where the text wraps between the two.
+    pub upper: bool,
 }
 
 /// What an edit is, for whether it joins the step before it.
@@ -30,12 +38,99 @@ pub enum TextEdit {
     Erase { caret: usize },
     /// Anything else: always a step of its own.
     Whole,
+    /// Goes on with the step before it, whatever that was: composing, which
+    /// changes the text many times and is undone once.
+    Join,
+}
+
+/// Texts as they stood, the newest whole.
+#[derive(Default)]
+struct Stack {
+    top: Option<TextState>,
+    /// The older ones, the oldest first.
+    below: VecDeque<Older>,
+}
+
+/// A text by how it differs from the one after it.
+struct Older {
+    /// Where the text after it holds something else, and what stood there.
+    at: Range<usize>,
+    was: String,
+    selected: Range<usize>,
+    reversed: bool,
+    upper: bool,
+}
+
+impl Older {
+    fn new(state: TextState, after: &str) -> Older {
+        let (old, new) = (state.text.as_bytes(), after.as_bytes());
+        let mut head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        while !state.text.is_char_boundary(head) || !after.is_char_boundary(head) {
+            head -= 1;
+        }
+        let mut tail = (old[head..].iter().rev())
+            .zip(new[head..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !state.text.is_char_boundary(old.len() - tail)
+            || !after.is_char_boundary(new.len() - tail)
+        {
+            tail -= 1;
+        }
+        Older {
+            at: head..new.len() - tail,
+            was: state.text[head..old.len() - tail].to_string(),
+            selected: state.selected,
+            reversed: state.reversed,
+            upper: state.upper,
+        }
+    }
+}
+
+impl Stack {
+    fn push(&mut self, state: TextState) {
+        if let Some(top) = self.top.take() {
+            self.below.push_back(Older::new(top, &state.text));
+            if self.below.len() == UNDO_DEPTH {
+                self.below.pop_front();
+            }
+        }
+        self.top = Some(state);
+    }
+
+    fn pop(&mut self) -> Option<TextState> {
+        let state = self.top.take()?;
+        self.top = self.below.pop_back().map(|older| {
+            let mut text = state.text.clone();
+            text.replace_range(older.at, &older.was);
+            TextState {
+                text,
+                selected: older.selected,
+                reversed: older.reversed,
+                upper: older.upper,
+            }
+        });
+        Some(state)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.top.is_none()
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.below.len() + usize::from(self.top.is_some())
+    }
 }
 
 #[derive(Default)]
 pub struct TextHistory {
-    undo: Vec<TextState>,
-    redo: Vec<TextState>,
+    undo: Stack,
+    redo: Stack,
     /// When the last key edit was made and where it left the caret, while
     /// another key edit there would join its step.
     open: Option<(Instant, usize)>,
@@ -48,17 +143,15 @@ impl TextHistory {
         let (caret, starts_word) = match edit {
             TextEdit::Type { caret, starts_word } => (Some(caret), starts_word),
             TextEdit::Erase { caret } => (Some(caret), false),
-            TextEdit::Whole => (None, true),
+            TextEdit::Whole | TextEdit::Join => (None, true),
         };
-        let joins = !starts_word
+        let goes_on = !starts_word
             && self.open.is_some_and(|(at, left)| {
                 now.saturating_duration_since(at) <= UNDO_PAUSE && before.selected == (left..left)
             });
-        if !joins {
+        let joins = edit == TextEdit::Join && self.can_undo() && !self.can_redo();
+        if !(goes_on || joins) {
             self.undo.push(before);
-            if self.undo.len() > UNDO_DEPTH {
-                self.undo.remove(0);
-            }
             self.redo.clear();
         }
         self.open = caret.map(|c| (now, c));
@@ -95,8 +188,8 @@ impl TextHistory {
     }
 
     fn step(
-        from: &mut Vec<TextState>,
-        to: &mut Vec<TextState>,
+        from: &mut Stack,
+        to: &mut Stack,
         now: TextState,
         open: &mut Option<(Instant, usize)>,
     ) -> Option<TextState> {
@@ -126,6 +219,7 @@ mod tests {
                 text: text.clone(),
                 selected: at..at,
                 reversed: false,
+                upper: false,
             };
             let s = c.to_string();
             let edit = TextEdit::Type {
@@ -142,6 +236,7 @@ mod tests {
             text: text.into(),
             selected: text.len()..text.len(),
             reversed: false,
+            upper: false,
         }
     }
 
@@ -193,6 +288,7 @@ mod tests {
             text: "a".into(),
             selected: 0..0,
             reversed: false,
+            upper: false,
         };
         h.record(
             moved,
@@ -233,11 +329,69 @@ mod tests {
             h.record(state(&n.to_string()), TextEdit::Whole, start);
         }
         assert_eq!(h.undo.len(), UNDO_DEPTH);
-        assert_eq!(h.undo[0].text, "5", "the oldest fell off");
+        let mut oldest = state("now");
+        while let Some(back) = h.undo(oldest.clone()) {
+            oldest = back;
+        }
+        assert_eq!(oldest.text, "5", "the oldest fell off");
+        while h.redo(state("now")).is_some() {}
         let back = h.undo(state("now")).unwrap();
         assert!(h.redo(back.clone()).is_some());
         let back = h.undo(state("now")).unwrap();
         h.record(back, TextEdit::Whole, start);
         assert_eq!(h.redo(state("x")), None);
+    }
+
+    /// Whatever two texts have in common, down to halves of a letter, each
+    /// comes back as it was, forwards and back.
+    #[test]
+    fn every_step_comes_back_as_it_stood() {
+        let texts = [
+            "", "a", "aa", "aaa", "ä", "ö", "aäa", "aöa", "日本", "日木", "aa", "", "ää", "ä",
+        ];
+        let start = Instant::now();
+        let mut h = TextHistory::default();
+        for t in &texts[..texts.len() - 1] {
+            h.record(state(t), TextEdit::Whole, start);
+        }
+        let mut now = state(texts[texts.len() - 1]);
+        for _ in 0..2 {
+            for t in texts.iter().rev().skip(1) {
+                now = h.undo(now).unwrap();
+                assert_eq!(now, state(t));
+            }
+            for t in &texts[1..] {
+                now = h.redo(now).unwrap();
+                assert_eq!(now, state(t));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_texts_steps_keep_only_what_changed() {
+        let mut h = TextHistory::default();
+        let mut text = "Words of a page. ".repeat(12_000);
+        for _ in 0..UNDO_DEPTH {
+            h.record(state(&text), TextEdit::Whole, Instant::now());
+            text.insert_str(100_000, "more ");
+        }
+        let kept: usize = h.undo.below.iter().map(|o| o.was.len()).sum();
+        assert_eq!(h.undo.len(), UNDO_DEPTH);
+        assert!(kept < 10_000, "{kept} bytes kept beside the text itself");
+    }
+
+    #[test]
+    fn what_joins_goes_on_with_the_step_before_it() {
+        let start = Instant::now();
+        let mut h = TextHistory::default();
+        h.record(state("a"), TextEdit::Join, start);
+        assert_eq!(h.undo.len(), 1, "with none before it, it is a step");
+        h.record(state("ab"), TextEdit::Join, start);
+        assert_eq!(h.undo.len(), 1);
+        // After an undo the step before it is not its own.
+        h.record(state("abc"), TextEdit::Whole, start);
+        assert_eq!(h.undo(state("abcd")), Some(state("abc")));
+        h.record(state("abc"), TextEdit::Join, start);
+        assert_eq!((h.undo.len(), h.can_redo()), (2, false));
     }
 }
