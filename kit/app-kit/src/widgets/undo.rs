@@ -351,6 +351,7 @@ mod tests {
     fn every_step_comes_back_as_it_stood() {
         let texts = [
             "", "a", "aa", "aaa", "ä", "ö", "aäa", "aöa", "日本", "日木", "aa", "", "ää", "ä",
+            "aéa", "a©a",
         ];
         let start = Instant::now();
         let mut h = TextHistory::default();

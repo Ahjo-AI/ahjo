@@ -719,9 +719,7 @@ impl On<'_> {
                             && selects()
                     }
                 };
-                // A blank line is as deep as what is around it.
-                let is_as_deep = part.depth == b.depth || part.is_blank();
-                let stands = part.quotes == b.quotes && is_as_deep;
+                let stands = part.quotes == b.quotes && part.depth == b.depth;
                 alike(&part.kind, &b.kind) && stands && shows
             })
             && others(draft.blocks.end..self.blocks.len(), &mut new)

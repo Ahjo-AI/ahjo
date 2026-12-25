@@ -605,6 +605,11 @@ fn a_style_over_part_of_another_keeps_both() {
         &[Em],
         "the **big** ***‹red** dog›* ran",
     );
+    check(
+        "the ‹big x**red› dog** ran",
+        &[Em],
+        "the *‹big x**red›*** **dog** ran",
+    );
     check("a‹b**c›d**", &[Em], "a‹b**c›d**");
     check("‹**é**n›", &[Bold], "**‹én›**");
 }
@@ -614,6 +619,8 @@ fn a_style_over_part_of_another_keeps_both() {
 fn a_mark_at_a_styles_edge_leaves_the_style() {
     check("**重要|**的", &[Type("。")], "**重要**。|的");
     check("**bold|**x", &[Type("…")], "**bold**…|x");
+    check("|**\"q\" b**", &[Bold, Type("x")], "x|\"**q\" b**");
+    check("*>|m*", &[Em, Type("你")], "\\>你|*m*");
     check("**b**|*c*", &[Type("*")], "**b**\\*|*c*");
     check("**é|**n", &[Break, Type("=")], "**é**  \n=|n");
 }
@@ -632,6 +639,7 @@ fn a_line_whose_letters_go_is_gone() {
     check("One\n‹I›", &[Back], "One |");
     check("One\n‹two\n\nx›", &[Back], "One |");
     check("One\nI|", &[Back, Type("x")], "One x|");
+    check("- a\n\nu|  ", &[Back], "- a\n\n|");
     check("One\\\nI|", &[Back, Type("x")], "One  \nx|");
     check("a  \n|b c", &[Delete], "a  \n|c");
     check("|r\n==\n\nb", &[Delete, Type("x")], "# x|\n\nb");
@@ -1064,6 +1072,7 @@ fn pasted_text_is_read_as_markdown() {
         "> ab\n>\n> ```\n> x\n> ```\n>\n> |",
     );
     check("a|", &[Paste(" b ")], "a b |");
+    check(">|m", &[Paste("- x\n  - y")], "> - x\n>   - y|m");
     check("|", &[Paste("a\r\nb")], "a\nb|");
     check("‹One› two", &[Paste("x")], "x| two");
 }
@@ -1134,6 +1143,14 @@ fn made_up(seeded: &mut Seeded) -> String {
         text += seeded.of(&["\n\n", "\n\n", "\n", " ", "\n\n\n"]);
     }
     text
+}
+
+/// Rather than moving what stands beside it into an item, or out of one,
+/// an edit is not made.
+#[test]
+fn what_is_beside_an_edit_stays_where_it_stands() {
+    nothing("|\n  a", Paste("- x\n- y"));
+    nothing("- > ‹q\n\np›\n\n  r", Type("x"));
 }
 
 /// Lines of `was` outside the ones between the first and last change are
@@ -1483,6 +1500,21 @@ fn no_key_changes_other_letters_or_their_styles() {
         let is_table = |b: &Block| {
             matches!(b.kind, Kind::Table(_)) && b.bytes.start <= at.start && at.end <= b.bytes.end
         };
+        let is_blank = |b: &Block| b.kind == Kind::Para && b.pieces[0].text.is_empty();
+        let is_none = |b: &Block| b.kind == Kind::Rule || is_blank(b);
+        let is_beside = |b: &Block| b.bytes.start <= at.start && at.start <= b.bytes.end;
+        if matches!(key, Type(_) | Bold | Em)
+            && at.is_empty()
+            && !blocks.iter().any(|b| is_none(b) && is_beside(b))
+        {
+            let stand = |blocks: &[Block]| {
+                let kind = |b: &Block| (std::mem::discriminant(&b.kind), b.quotes, b.depth);
+                let shown = blocks.iter().filter(|b| !is_blank(b));
+                shown.map(kind).collect::<Vec<_>>()
+            };
+            let (now, was) = (stand(&sheet.blocks), stand(&blocks));
+            assert_eq!(now, was, "{before:?}\n became {:?}", sheet.shown());
+        }
         let own = |l: &(char, Vec<u8>, usize)| (l.0, l.1.clone());
         let mut want: Vec<(char, Vec<u8>)> = was.iter().map(own).collect();
         let mut now: Vec<(char, Vec<u8>)> = styled(&sheet.blocks).iter().map(own).collect();
