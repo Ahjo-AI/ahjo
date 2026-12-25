@@ -13,11 +13,17 @@ use super::tree;
 /// How long one `bd` call may take before it counts as failed.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long an answer waits for the stores that changed to be read again
+/// before it tells them as last read. bd prints a whole store in 1 to 2 s,
+/// and in many more while others use it (ahjo-k1dq.18).
+pub(super) const PATIENCE: Duration = Duration::from_millis(500);
+
 /// The bd program: `bd` on the path, or another for tests.
 #[derive(Debug, Clone)]
 pub struct Bd {
     program: String,
     timeout: Duration,
+    patience: Duration,
 }
 
 /// What a read given up on asks for.
@@ -78,7 +84,18 @@ impl Bd {
         Bd {
             program: program.into(),
             timeout: TIMEOUT,
+            patience: PATIENCE,
         }
+    }
+
+    /// Answers wait this long for a store that changed, for a test that
+    /// lists what it just changed, however slow the machine.
+    pub fn waited_for(self, patience: Duration) -> Bd {
+        Bd { patience, ..self }
+    }
+
+    pub(super) fn patience(&self) -> Duration {
+        self.patience
     }
 
     /// Gives up on a call after `timeout`, for a test that waits for it.

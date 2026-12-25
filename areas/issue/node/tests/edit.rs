@@ -15,7 +15,7 @@ static BD: OnceLock<String> = OnceLock::new();
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_issue::build_with(
         setup,
-        ahjo_issue::Bd::new(BD.get().unwrap()),
+        ahjo_issue::Bd::new(BD.get().unwrap()).waited_for(Duration::from_secs(30)),
         ahjo_issue::Gh::new("/nonexistent/gh-must-not-run"),
     )
 }
