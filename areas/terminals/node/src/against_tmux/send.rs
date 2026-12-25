@@ -807,6 +807,49 @@ async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
     engine.stop().await;
 }
 
+/// ahjo-5hx9: a harness that is a shell's script, reading the terminal itself,
+/// is not taken for the shell it was started from.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_run_as_a_shells_script_gets_its_text() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let script = server.dir().join("wrapper.sh");
+    write_script(
+        &script,
+        "printf '\\033[?2004h'\n: > \"$1\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1\"\nread -r _\n",
+    );
+    launched_shell(&server, &engine, "PS1='$ '\n").await;
+    let file = server.dir().join("read-by-script");
+    let config = crate::launch::Config::parse("harness script bash").unwrap();
+    let request = crate::launch::Launch {
+        harness: "script".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "script".into(),
+        flags: format!("'{}' '{}'", script.display(), file.display()),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    eventually("the script at work", || file.exists().then_some(())).await;
+    let sessions = engine.snapshot().sessions;
+    let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+    let wait = Duration::from_secs(20);
+    let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the brief", || {
+        read(&file).contains("a brief").then_some(())
+    })
+    .await;
+    engine.stop().await;
+}
+
 /// ahjo-z6xf: a session marked as a harness's before the engine has listed
 /// it, as a launch that did not attach marks it, is one all the same. Which
 /// shell it was started from is not known then; a shell inside the pane's
