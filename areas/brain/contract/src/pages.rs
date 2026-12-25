@@ -952,6 +952,10 @@ pub struct BrainStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpushed: Option<Unpushed>,
     pub kept: KeptFiles,
+    /// A lock that Git left and that stands in the way of pulls: which file,
+    /// and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_fault: Option<String>,
     /// Why questions are answered by their words alone, when something is
     /// wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]

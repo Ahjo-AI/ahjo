@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -180,7 +180,10 @@ struct Shared {
     lookers: AtomicUsize,
     /// Asks the supervisor to list the server now.
     wake: Notify,
-    /// Bumped as each listing of the server finishes.
+    /// How many times [`Engine::fresh`] has asked for a listing.
+    asks: AtomicU64,
+    /// As each listing of the server finishes, how many had asked for one
+    /// when it started.
     listings: watch::Sender<u64>,
 }
 
@@ -502,6 +505,7 @@ impl Engine {
             renamed: broadcast::channel(16).0,
             lookers: AtomicUsize::new(0),
             wake: Notify::new(),
+            asks: AtomicU64::new(0),
             listings: watch::channel(0).0,
         });
         let (stop, stopped) = oneshot::channel();
@@ -810,12 +814,13 @@ impl Engine {
     }
 
     /// Returns once the server has been listed since this was called, for
-    /// an answer that must not be older than the question.
+    /// an answer that must not be older than the question. A listing under
+    /// way does not count: it can have read the server before.
     pub async fn fresh(&self) {
         let mut listed = self.shared.listings.subscribe();
-        listed.borrow_and_update();
+        let ask = self.shared.asks.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.wake.notify_one();
-        let _ = listed.changed().await;
+        let _ = listed.wait_for(|answered| *answered >= ask).await;
     }
 
     /// Why the last listing of the server failed, if it did.
@@ -1192,6 +1197,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
     loop {
+        let asked = shared.asks.load(Ordering::SeqCst);
         let unlisted = match list_sessions(shared.backend.as_ref()).await {
             Ok(found) => {
                 // Three server-wide reads, independent of the number of
@@ -1277,7 +1283,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         if first {
             shared.bump();
         }
-        shared.listings.send_modify(|n| *n += 1);
+        shared.listings.send_replace(asked);
 
         // Wait for something to change. A follower hears of sessions from
         // tmux. With none, or for sessions nobody follows, look again after

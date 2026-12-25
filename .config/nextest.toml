@@ -25,6 +25,9 @@ test-group = "install-machines"
 # the same test makes, commits and indexes 300,000.
 [[profile.default.overrides]]
 filter = "package(brain) and test(a_large_brain)"
+# What it measured is told each time, so that it shows how near its limits
+# a machine comes.
+success-output = "immediate"
 slow-timeout = { period = "120s", terminate-after = 10 }
 
 # Twenty processes, a server that is killed over and over, and an index made

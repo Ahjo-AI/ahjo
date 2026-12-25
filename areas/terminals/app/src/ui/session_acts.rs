@@ -7,7 +7,7 @@ use super::launcher::notify_offered;
 use super::page::{Act, Lands, Terminals};
 use crate::store::selection::{Receipt, Sent};
 use crate::store::session_copy;
-use crate::store::sessions::Key;
+use crate::store::sessions::{HeldBy, Key};
 use ahjo_app_kit::ask::LaunchIssue;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_terminals_contract::session_name;
@@ -55,6 +55,13 @@ impl Terminals {
             Some(why) => row.refused(why),
             None => row,
         }
+    }
+
+    /// The row that kills the session `key` is now.
+    pub(super) fn kill_row(&self, key: &Key) -> Option<MenuRow> {
+        let held = HeldBy::of(self.fleet.session(key)?);
+        let kill = Act::Kill(key.clone(), held);
+        Some(self.acts().row("Kill session", kill).danger())
     }
 
     /// Launches what the session runs again, in its folder, on its node and
@@ -274,20 +281,40 @@ impl Terminals {
         }
     }
 
-    /// Kills exactly these sessions, each by its id, and reports once they
-    /// have all answered. `picked`: the rail's pick, counted in the receipt.
-    pub fn kill_sessions(&mut self, keys: &[Key], picked: bool) {
-        let (mut sent, mut refused) = (vec![], vec![]);
-        for k in keys {
-            let Some(s) = self.fleet.session(k).cloned() else {
-                refused.push((k.name.clone(), "it is gone".to_string()));
-                continue;
+    /// Kills exactly these sessions, whatever they are called now, and
+    /// reports once they have all answered. `left` (name, why) are left alone
+    /// and named with them, as is one not known to be the session meant.
+    /// `picked`: rows picked together, counted in the receipt.
+    pub fn kill_sessions(
+        &mut self,
+        meant: &[(Key, HeldBy)],
+        left: Vec<(String, String)>,
+        picked: bool,
+    ) {
+        let (mut sent, mut refused) = (vec![], left);
+        for (k, held) in meant {
+            let s = match self.fleet.surely(&k.node, held) {
+                Ok(s) if held.is_older_than_its_time(s) => {
+                    let again = match picked {
+                        true => {
+                            "it was picked before its device said when it started, pick it again"
+                        }
+                        false => "its device has only now said when it started, try again",
+                    };
+                    refused.push((k.name.clone(), again.to_string()));
+                    continue;
+                }
+                Ok(s) => s.clone(),
+                Err(lost) => {
+                    refused.push((k.name.clone(), lost.words().to_string()));
+                    continue;
+                }
             };
             match self.fleet.delete(&k.node, &s.id) {
                 Some(id) => sent.push(Sent {
                     node: k.node.clone(),
                     id,
-                    key: k.text(),
+                    key: Key::of(&s).text(),
                     name: s.name.clone(),
                 }),
                 None => refused.push((s.name.clone(), "its device is away".to_string())),
@@ -335,25 +362,24 @@ impl Terminals {
     }
 
     /// The pick's rows the rail shows, in its order: what Kill N kills.
-    pub fn pick_targets(&self) -> Vec<Key> {
-        let shown: Vec<String> = self.rail_shown.iter().map(Key::text).collect();
-        let targets = self.pick.targets(&shown);
-        (self.rail_shown.iter())
-            .filter(|k| targets.contains(&k.text()))
-            .cloned()
-            .collect()
+    pub fn pick_targets(&self) -> Vec<(Key, HeldBy)> {
+        self.pick.targets(&self.rail_shown)
     }
 
     /// The pick's menu: Kill N sessions, armed in place by the first click.
     pub fn pick_menu(&self) -> Vec<MenuRow> {
         let acts = self.acts();
-        let n = self.pick_targets().len();
+        let targets = self.pick_targets();
+        let n = targets.len();
         let what = if n == 1 {
             "1 session".to_string()
         } else {
             format!("{n} sessions")
         };
-        vec![acts.row(format!("Kill {what}"), Act::KillPicked).danger()]
+        vec![
+            acts.row(format!("Kill {what}"), Act::KillPicked(targets))
+                .danger(),
+        ]
     }
 
     /// A click on a rail row, on any page: the pick changes, and a plain
@@ -381,9 +407,14 @@ impl Terminals {
                     self.open_peek(k.clone(), window, cx);
                 }
             }
-            Gesture::Toggle => self.pick.toggle(&key),
+            Gesture::Toggle => {
+                if let Some(s) = self.fleet.session(k) {
+                    self.pick.toggle(&key, &HeldBy::of(s));
+                }
+            }
             Gesture::Range => {
-                let shown: Vec<String> = self.rail_shown.iter().map(Key::text).collect();
+                let held = |k: &Key| Some((k.text(), HeldBy::of(self.fleet.session(k)?)));
+                let shown: Vec<_> = self.rail_shown.iter().filter_map(held).collect();
                 self.pick.range(&key, &shown);
             }
         }

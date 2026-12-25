@@ -5,6 +5,83 @@ use ahjo_app_kit::text::fuzzy;
 use ahjo_terminals_contract::{AgentEvent, EventKind, Session};
 use serde::{Deserialize, Serialize};
 
+/// A session as it was listed, to know it by when its name is another's:
+/// the one a match's pane was seen in, or one an offer or a kill is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldBy {
+    /// tmux's id.
+    pub id: String,
+    /// Its name as last listed.
+    pub name: String,
+    created: Option<i64>,
+}
+
+impl HeldBy {
+    pub fn of(s: &Session) -> Self {
+        Self {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            created: s.created,
+        }
+    }
+
+    /// One a launch started, before the node lists it.
+    pub fn started(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            created: None,
+        }
+    }
+
+    /// Whether `other`, held at another time, is that session too, as far as
+    /// is known.
+    pub fn may_be(&self, other: &HeldBy) -> bool {
+        self.told(&other.id, other.created) != Some(false)
+    }
+
+    /// Whether `s` is that session, and not one with its number from a tmux
+    /// started again. `None` while the node has not said when `s` was made.
+    pub fn is(&self, s: &Session) -> Option<bool> {
+        self.told(&s.id, s.created)
+    }
+
+    /// Whether it was held before the node said when it was made, and `s` has
+    /// a time: `s` may then be another, from a tmux started again since.
+    pub fn is_older_than_its_time(&self, s: &Session) -> bool {
+        self.created.is_none() && s.created.is_some()
+    }
+
+    fn told(&self, id: &str, created: Option<i64>) -> Option<bool> {
+        if self.id != id {
+            return Some(false);
+        }
+        match (self.created, created) {
+            (Some(_), None) => None,
+            (Some(then), Some(now)) => Some(then == now),
+            (None, _) => Some(true),
+        }
+    }
+}
+
+/// Why a session held earlier is not acted on now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    Gone,
+    /// One has its number, and its node has not said when it was made: after
+    /// a restart of tmux it may be another.
+    Unsure,
+}
+
+impl Lost {
+    pub fn words(self) -> &'static str {
+        match self {
+            Lost::Gone => "it is gone",
+            Lost::Unsure => "its device has not said yet that it is the same session",
+        }
+    }
+}
+
 /// Which node and session, across tmux restarts: tmux's ids start over when
 /// its server does, names don't. `user` is whose server, "" for the service
 /// user's own.
@@ -461,6 +538,22 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// One offered before its time was known is still that session for Edit
+    /// name, and Kill can tell that it was (ahjo-lcbo).
+    #[test]
+    fn a_session_held_before_its_time_is_known_by_its_id() {
+        let mut s = Session {
+            id: "$1".into(),
+            ..Session::default()
+        };
+        let held = HeldBy::of(&s);
+        assert!(!held.is_older_than_its_time(&s));
+        s.created = Some(7);
+        assert_eq!(held.is(&s), Some(true));
+        assert!(held.is_older_than_its_time(&s));
+        assert!(!HeldBy::of(&s).is_older_than_its_time(&s));
     }
 
     #[test]

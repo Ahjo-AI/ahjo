@@ -184,6 +184,21 @@ impl Repo {
         git
     }
 
+    /// Where Git puts its lock on the branch that HEAD's own follows, as a
+    /// fetch does; none when it follows none.
+    pub fn lock_on_upstream(&self) -> Result<Option<PathBuf>, Error> {
+        let Ok(own) = line(self.git().args(["symbolic-ref", "--quiet", "HEAD"])) else {
+            return Ok(None);
+        };
+        let upstream = line((self.git()).args(["for-each-ref", "--format=%(upstream)", &own]))?;
+        if upstream.is_empty() {
+            return Ok(None);
+        }
+        let mut git = self.git();
+        git.args(["rev-parse", "--path-format=absolute", "--git-path"]);
+        line(git.arg(format!("{upstream}.lock"))).map(|lock| Some(lock.into()))
+    }
+
     /// The same with another index.
     pub fn with_index(&self, index: &Path) -> Command {
         let mut git = self.git();

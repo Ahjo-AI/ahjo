@@ -319,6 +319,9 @@ impl Journal {
                     Err(e) => not_read.push(format!("{}: {e}", scope.word())),
                 }
             }
+            if !events.is_empty() {
+                not_read.extend(hidden.sessions_unread());
+            }
             reads.push(Read {
                 events,
                 source: EventSourceRead {

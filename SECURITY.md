@@ -105,6 +105,15 @@ says who wrote and allows nothing.
   server's MCP tools list those instead, and `command_read` and
   `command_change` run those too, by that server's own word on what only
   reads. What they may do is decided by the server that serves the brain.
+- **A chat reads the whole Desk and can record the user's answer.** Through
+  the connectors a chat reads every ask, with its rounds, marks and captions,
+  may comment under its own name, and may submit an answer the user gave in
+  that chat. The node cannot check that the user said it: a misled chat could
+  submit one. The answer is marked with the chat's name wherever it is shown.
+  A chat cannot answer an ask with pictures or marks on them, nor close work
+  or send it back. The Desk server's own address asks for no token, so a
+  program that reaches it can give any chat's name; the name says where an
+  answer came from and allows nothing.
 - **The machine's processes.** Through `command_change` a connector
   reaches the `process_*` and `service_*` commands as an agent here does
   (AH135): it can start, stop and restart the user's own units and run a

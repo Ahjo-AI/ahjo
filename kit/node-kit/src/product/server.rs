@@ -223,6 +223,7 @@ impl Server {
     /// another server on what it writes. This waits a moment for that, and
     /// leaves it under way past it; the process ending ends it all.
     pub async fn stop(self) -> Result<()> {
+        self.shared.areas_stopping();
         if let Some(door) = self.connectors_serving {
             door.stop().await?;
         }

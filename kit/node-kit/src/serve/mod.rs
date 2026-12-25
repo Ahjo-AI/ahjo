@@ -115,6 +115,13 @@ impl Shared {
         routes
     }
 
+    /// Tells each area that it is to stop soon.
+    pub(crate) fn areas_stopping(&self) {
+        for (_, area) in &self.areas {
+            area.stopping();
+        }
+    }
+
     /// Stops each area.
     pub(crate) async fn stop_areas(&self) {
         for (_, area) in &self.areas {
@@ -362,6 +369,7 @@ impl Running {
         let here = format!("{} · {}", self.node.device, self.node.environment.name());
         self.events
             .record(events::NODE, false, format!("Ahjo stopping on {here}"));
+        self.shared.areas_stopping();
         let door = async {
             if let Some(serving) = self.connectors_serving {
                 let _ = serving.stop().await;

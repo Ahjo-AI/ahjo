@@ -150,7 +150,9 @@ cause.
 relied on, and the help and skill text that describe it, as one coherent,
 reviewed change that says why. `DESIGN.md`, `ARCHITECTURE.md`, `SECURITY.md`
 or an ADR changes only when the intent, boundary or trade-off it states
-changes, and that change is reviewed as one.**
+changes, and that change is reviewed as one. A promise in `SECURITY.md` has
+a test on each path by which it can be reached, or the review names the path
+that has none.**
 
 Why: a document that restates what the code does is left saying the old
 thing when the code moves. `DESIGN.md` said nothing beside a terminal resizes

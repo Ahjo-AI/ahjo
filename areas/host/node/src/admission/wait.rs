@@ -31,16 +31,43 @@ pub enum Outcome {
 /// [`super::Reader`] is the one that asks the machine.
 pub trait Reads {
     /// Called before each look, with no lock held; for the claims in the
-    /// ledger that have room. The card is to be asked only where it
-    /// `needs_card`: one that hangs is to hold up nobody else.
-    fn read(&mut self, ledger: &Ledger, needs_card: bool) -> Readings;
+    /// ledger that have room. Only what `asks` names is to be asked.
+    fn read(&mut self, ledger: &Ledger, asks: Asks) -> Readings;
 
     /// The request is to wait for Windows' memory. Told once.
     fn windows_is_short(&mut self) {}
 }
 
+/// Each time starts a Windows program, and many may wait at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AskWindows {
+    /// Something else keeps the request waiting, whatever Windows has.
+    No,
+    /// What it answered a little before will do to go on waiting, but not to
+    /// be given room.
+    UnlessRecent,
+    #[default]
+    Anew,
+}
+
+/// Which programs a look asks, beside what it reads itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asks {
+    pub windows: AskWindows,
+    /// Only where somebody needs it: one that hangs is to hold up nobody
+    /// else.
+    pub card: bool,
+}
+
+impl Asks {
+    fn of(ledger: &Ledger, needs_card: bool, windows: AskWindows) -> Asks {
+        let card = needs_card || uses_card(ledger);
+        Asks { windows, card }
+    }
+}
+
 impl<F: FnMut(&Ledger) -> Readings> Reads for F {
-    fn read(&mut self, ledger: &Ledger, _: bool) -> Readings {
+    fn read(&mut self, ledger: &Ledger, _: Asks) -> Readings {
         self(ledger)
     }
 }
@@ -50,6 +77,8 @@ struct Waits<'a> {
     claim: &'a str,
     program: &'a str,
     needs_card: bool,
+    /// Windows' answer can refuse it, whatever else it waits for.
+    always_asks_windows: bool,
     is_change: bool,
 }
 
@@ -88,8 +117,9 @@ impl Admission {
         let claim = ask.claim.clone();
         let program = ask.asker.program_name().to_owned();
         let needs_card = ask.needs.card.is_some();
+        let always_asks_windows = ask.needs.windows > 0;
         let ledger = files::read(&self.folder)?;
-        let readings = read.read(&ledger, needs_card || uses_card(&ledger));
+        let readings = read.read(&ledger, Asks::of(&ledger, needs_card, AskWindows::Anew));
         let outcome = match self.ask(ask, &readings) {
             // Nothing was asked: a claim of this id is another request's.
             Err(error @ Error::Claim(_)) => return Err(error),
@@ -98,6 +128,7 @@ impl Admission {
                     claim: &claim,
                     program: &program,
                     needs_card,
+                    always_asks_windows,
                     is_change: false,
                 };
                 self.answered(waits, told, read, stop, changes)
@@ -160,7 +191,7 @@ impl Admission {
             // What gives room back is not to wait for Windows or the card.
             let readings = match is_no_more {
                 true => Readings::default(),
-                false => read.read(&ledger, needs_card || uses_card(&ledger)),
+                false => read.read(&ledger, Asks::of(&ledger, needs_card, AskWindows::Anew)),
             };
             let told = self.ask_change(change, waits, &readings)?;
             if waits {
@@ -168,6 +199,7 @@ impl Admission {
                     claim: &change.claim,
                     program: words::THE_CHANGE,
                     needs_card,
+                    always_asks_windows: true,
                     is_change: true,
                 };
                 return self.answered(waits, told, read, stop, changes);
@@ -207,6 +239,7 @@ impl Admission {
             claim,
             program,
             needs_card,
+            always_asks_windows,
             is_change,
         } = waits;
         let most = self.look_every.min(self.repeat_every);
@@ -214,7 +247,7 @@ impl Admission {
         let mut has_told = false;
         let mut why_told = words::Told::default();
         loop {
-            match told.told.answer {
+            let asks_windows = match told.told.answer {
                 Answer::Grant { .. } => return Ok(Outcome::Granted),
                 Answer::Refuse(short, why) => return Ok(Outcome::Refused(short, why)),
                 Answer::Wait {
@@ -233,8 +266,17 @@ impl Admission {
                         let why = words::why_it_waits(reason, &short, behind_another, is_change);
                         (self.tell)(&format!("{program} waits: {why}"));
                     }
+                    let may_matter = always_asks_windows
+                        || behind_another
+                        || short.limit == Limit::WindowsFloor
+                        || short.available.is_none();
+                    match told.told.is_to_look_again {
+                        _ if !may_matter => AskWindows::No,
+                        true => AskWindows::Anew,
+                        false => AskWindows::UnlessRecent,
+                    }
                 }
-            }
+            };
             let woken = if told.told.is_to_look_again {
                 let this = pause.min(most);
                 pause = (this * 2).max(FIRST_PAUSE);
@@ -251,7 +293,7 @@ impl Admission {
                 return Ok(Outcome::Stopped);
             }
             let ledger = files::read(&self.folder)?;
-            let readings = read.read(&ledger, needs_card || uses_card(&ledger));
+            let readings = read.read(&ledger, Asks::of(&ledger, needs_card, asks_windows));
             // While the user keeps all of the card, nobody waits for its
             // answer.
             let waits_for_it = needs_card && ledger.card_reserved != Some(CardNeed::Whole);

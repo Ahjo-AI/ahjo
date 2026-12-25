@@ -408,12 +408,13 @@ type Responses = HashMap<&'static str, BTreeMap<i64, String>>;
 
 /// The lab's events with scripted text: each node's nth call answers
 /// `responses[node][n]`; a call with no script answers the lab's own text. A
-/// node in `stall` keeps working until its Limit card is spent.
+/// attempt in `out_of_time` has its Limit card's time run out as it works,
+/// however fast the machine is.
 #[derive(Clone, Default)]
 struct Scripted {
     calls: Arc<Mutex<Vec<Call>>>,
     responses: Arc<Mutex<Responses>>,
-    stall: Option<(&'static str, i64)>,
+    out_of_time: Option<(&'static str, i64)>,
 }
 impl Executor for Scripted {
     fn execute_step(
@@ -431,13 +432,8 @@ impl Executor for Scripted {
                 picks: request.pick_attempts.clone(),
                 judge: request.judge,
             });
-            if self
-                .stall
-                .is_some_and(|(stall, at)| stall == node && at == attempt)
-            {
-                while !request.limits.is_spent() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+            if self.out_of_time == Some((node.as_str(), attempt)) {
+                request.limits.time_out();
                 return Err("stopped at the limit".into());
             }
             let text = (self.responses.lock().unwrap().get(node.as_str()))
@@ -1156,14 +1152,14 @@ fn an_attempt_the_limit_cut_is_never_a_candidate() {
         .unwrap()
         .insert(3, pick_block(2, "covers retry", &[]));
     let lab = Scripted {
-        stall: Some(("fmn_work", 3)),
+        out_of_time: Some(("fmn_work", 3)),
         ..Scripted::new(responses)
     };
     let run = Run::start(
         &pick_relay(
             "[\"judge\"]",
             "Draft.",
-            &work_card("seconds = 2\nwhen_spent = \"best\""),
+            &work_card("seconds = 3600\nwhen_spent = \"best\""),
         ),
         lab.clone(),
     );
