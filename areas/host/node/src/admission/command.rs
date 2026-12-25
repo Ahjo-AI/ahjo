@@ -16,6 +16,7 @@ use ahjo_admission as engine;
 use ahjo_admission::{CardNeed, Class};
 use ahjo_host_contract::claims::{self, AskingSession, GpuNeed};
 use ahjo_host_contract::record::{Measured, UserRef};
+use ahjo_node_kit::private::PrivateList;
 use serde::Deserialize;
 
 use super::open::SETTINGS;
@@ -27,7 +28,7 @@ use super::{
     Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, is_of_windows,
     own_group, program, words,
 };
-use crate::host::processes::private::{self, PrivateList};
+use crate::host::processes::private;
 use crate::meter::machine;
 
 /// A starter starts itself again as this, in the job's scope.
