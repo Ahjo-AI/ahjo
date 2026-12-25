@@ -182,7 +182,7 @@ check_optional() {
 	if [ "$product" = brain ]; then
 		# Without them the server names the account.
 		if ! git config --get user.name >/dev/null 2>&1 || ! git config --get user.email >/dev/null 2>&1; then
-			warn "Git has no name and address set for you. Ahjo Brain works without them, and the history of its pages then goes by what this machine calls you, such as $user; to set them: git config --global user.name 'Your Name'; git config --global user.email you@example.com"
+			warn "Git has no name and address set for you. Ahjo Brain works without them, and the history of its pages then goes, for what is missing, by what this machine calls you, such as $user; to set them: git config --global user.name 'Your Name'; git config --global user.email you@example.com"
 		fi
 		have claude || have codex || warn "neither claude nor codex is on PATH; Ahjo Brain works without them, but brain ask needs one to answer (then run this again so the server's PATH has it)"
 		return
