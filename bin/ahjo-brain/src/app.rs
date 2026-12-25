@@ -17,7 +17,6 @@ use crate::camera::{Camera, Flight, ease_in_out, ease_out};
 use crate::corpus::{self, Corpus};
 use crate::editor::{self, Editor, EditorEvent, Mode};
 use crate::front;
-use crate::history::History;
 use crate::inbox;
 use crate::paint::{self, Align, Dot, Face, Label, Light, Line, Picture, Ring, Shape};
 use crate::reader::{self, Reader};
@@ -50,7 +49,10 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 mod scene;
+mod slider;
 mod views;
+
+use slider::Timeline;
 
 /// The brain as one launch holds it.
 #[derive(Clone)]
@@ -91,94 +93,6 @@ impl Data {
 struct Found {
     page: usize,
     snippet: String,
-}
-
-/// The brain's history played over the sky: each day it was worked on, the
-/// pages touched flare and stay warm for a while, so the sky shows where the
-/// attention went and how it moved.
-struct Replay {
-    /// Oldest first: a day worked on (Julian) and the pages touched.
-    days: Vec<(i32, Vec<usize>)>,
-    /// Per page, the days (indices into `days`) it was touched, in order.
-    touched: Vec<Vec<u32>>,
-    reshuffles: usize,
-    /// Where it stands, in days worked on from the first.
-    at: f32,
-    /// Playing since then, from there.
-    playing: Option<(Instant, f32)>,
-}
-
-impl Replay {
-    fn new(history: History, corpus: &Corpus) -> Replay {
-        let mut touched = vec![vec![]; corpus.pages.len()];
-        let mut days = vec![];
-        for d in history.days {
-            let pages: Vec<usize> = d.paths.iter().filter_map(|p| corpus.by_path(p)).collect();
-            if pages.is_empty() {
-                continue;
-            }
-            for &p in &pages {
-                touched[p].push(days.len() as u32);
-            }
-            days.push((d.day, pages));
-        }
-        Replay {
-            days,
-            touched,
-            reshuffles: history.reshuffles,
-            at: 0.,
-            playing: Some((Instant::now(), 0.)),
-        }
-    }
-
-    fn last(&self) -> f32 {
-        self.days.len().saturating_sub(1) as f32
-    }
-
-    /// Days worked on since a page was last touched, as the replay stands;
-    /// none if it has not been yet.
-    fn since(&self, page: usize) -> Option<f32> {
-        let list = &self.touched[page];
-        let upto = list.partition_point(|&d| d as f32 <= self.at);
-        upto.checked_sub(1).map(|i| self.at - list[i] as f32)
-    }
-
-    /// Played on to now; whether it still plays.
-    fn advance(&mut self) -> bool {
-        let Some((since, from)) = self.playing else {
-            return false;
-        };
-        self.at =
-            (from + since.elapsed().as_secs_f32() * 1000. / motion::REPLAY_DAY).min(self.last());
-        if self.at >= self.last() {
-            self.playing = None;
-        }
-        self.playing.is_some()
-    }
-
-    fn play_pause(&mut self) {
-        self.playing = match self.playing {
-            Some(_) => None,
-            None => {
-                let from = if self.at >= self.last() { 0. } else { self.at };
-                self.at = from;
-                Some((Instant::now(), from))
-            }
-        };
-    }
-
-    fn seek(&mut self, day: usize) {
-        self.at = day as f32;
-        if self.playing.is_some() {
-            self.playing = Some((Instant::now(), self.at));
-        }
-    }
-}
-
-enum Replaying {
-    Reading,
-    Failed(Error),
-    Ready(Replay),
 }
 
 struct Drag {
@@ -374,7 +288,12 @@ pub struct BrainApp {
     typing: bool,
     /// Evidence left out of a page's orbit, counted at its edge.
     fold_evidence: bool,
-    replay: Option<Replaying>,
+    /// The brain's days along the sky's foot, and what changed on some.
+    timeline: Option<Timeline>,
+    /// Counts the times the days were read, and what was asked of them, so
+    /// that an answer to what no longer stands is left.
+    days_read: u64,
+    days_asked: u64,
     /// The app's own settings, kept in their file and read again when it
     /// is edited.
     settings: SettingsFile<source::Settings>,
@@ -571,7 +490,9 @@ impl BrainApp {
             reader_wheel: Rc::default(),
             results_scroll: ScrollHandle::new(),
             fold_evidence: true,
-            replay: None,
+            timeline: None,
+            days_read: 0,
+            days_asked: 0,
             settings,
             frame,
             _keys: keys,
@@ -802,7 +723,7 @@ impl BrainApp {
         self.query.clear();
         self.results.clear();
         self.pick = None;
-        self.replay = None;
+        self.timeline = None;
         self.hover = None;
         self.hover_system = None;
         self.flight = None;
@@ -986,9 +907,6 @@ impl BrainApp {
             self.moving = vec![None; n];
             self.first_light = Some(now);
         }
-        if matches!(self.replay, Some(Replaying::Ready(_))) {
-            self.replay = None;
-        }
         self.system_light = vec![0.; data.sky.systems.len()];
         self.bridge_light = vec![0.; data.sky.bridges.len()];
         self.anchor = vec![None; n];
@@ -996,6 +914,7 @@ impl BrainApp {
         self.pages = Some(pages);
         self.status = None;
         self.data = Some(data.clone());
+        self.timeline_again(&data, cx);
         self.taken_out.clear();
         // Its page was taken out, and it has nowhere to be drawn; or it has
         // not been read yet, and comes back.
@@ -1152,7 +1071,7 @@ impl BrainApp {
 
     /// The pointer is over the page read, where zooming sizes its text.
     fn over_sheet(&self, window: &Window) -> bool {
-        self.reading.is_some()
+        self.has_sheet()
             && f32::from(window.mouse_position().x)
                 >= self.size.0 - reader::sheet_width(self.size.0, self.reader_k())
     }
@@ -2179,47 +2098,6 @@ impl BrainApp {
         }
     }
 
-    /// Starts the replay, reading the brain's history first; or ends it.
-    fn toggle_replay(&mut self, cx: &mut Context<Self>) {
-        if self.replay.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.data.is_none() {
-            return;
-        }
-        self.replay = Some(Replaying::Reading);
-        self.frame_everything();
-        let brain = self.brain.clone();
-        cx.spawn(async move |me, cx| {
-            let asked = brain.clone();
-            let read = off(async move { asked.days().await }).await;
-            let _ = me.update(cx, |me, cx| {
-                // Ended while it was read, or the brain changed under it.
-                if me.brain != brain || !matches!(me.replay, Some(Replaying::Reading)) {
-                    return;
-                }
-                let Some(data) = me.data.clone() else { return };
-                me.replay = Some(match read {
-                    Ok(h) => Replaying::Ready(Replay::new(History::from(h), &data.corpus)),
-                    Err(e) => Replaying::Failed(e),
-                });
-                // The whole sky again, above the bar now there.
-                me.frame_everything();
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn replay_mut(&mut self) -> Option<&mut Replay> {
-        match &mut self.replay {
-            Some(Replaying::Ready(r)) => Some(r),
-            _ => None,
-        }
-    }
-
     fn toggle_evidence(&mut self, cx: &mut Context<Self>) {
         self.fold_evidence = !self.fold_evidence;
         self.replanned = true;
@@ -2228,9 +2106,15 @@ impl BrainApp {
 
     // ---- The camera.
 
-    /// The sky's width beside the page read, or the window's.
+    /// A sheet stands beside the sky: a page read, or what changed on the
+    /// days chosen.
+    fn has_sheet(&self) -> bool {
+        self.reading.is_some() || self.slider().is_some()
+    }
+
+    /// The sky's width beside the sheet, or the window's.
     fn sky_width(&self) -> f32 {
-        if self.reading.is_some() {
+        if self.has_sheet() && !(self.reading.is_none() && self.sheet_covers()) {
             self.size.0 - reader::sheet_width(self.size.0, self.reader_k())
         } else {
             self.size.0
@@ -2323,7 +2207,7 @@ impl BrainApp {
         self.typing
             && self.query.is_empty()
             && self.reading.is_none()
-            && self.replay.is_none()
+            && self.timeline.is_none()
             && self.data.as_ref().is_some_and(|d| !d.recent.is_empty())
     }
 
@@ -2344,10 +2228,9 @@ impl BrainApp {
     /// the results beside it or the search.
     fn free(&self) -> Rect {
         let (w, h) = self.size;
-        let right = if self.reading.is_some() {
-            w - reader::sheet_width(w, self.reader_k())
-        } else {
-            w
+        let right = match self.has_sheet() {
+            true => w - reader::sheet_width(w, self.reader_k()),
+            false => w,
         };
         // The list under the search covers the sky's left; beside an
         // orbit only when it stays there. So does what changed lately.
@@ -2360,9 +2243,9 @@ impl BrainApp {
             0.
         };
         let top = search::FIELD_HEIGHT + chrome::INSET * 2.;
-        // The replay's bar lies over the sky's foot.
-        let foot = match &self.replay {
-            Some(Replaying::Ready(_)) => tokens::replay::ROOM,
+        // The timeline lies over the sky's foot.
+        let foot = match self.slider() {
+            Some(_) if self.on_days() => tokens::days::ROOM,
             _ => 0.,
         };
         Rect {
@@ -2583,7 +2466,6 @@ impl BrainApp {
             let moved = match ks.key.as_str() {
                 "pagedown" => Some(Scroll::Pages(1.)),
                 "pageup" => Some(Scroll::Pages(-1.)),
-                "space" if self.replay.is_some() => None,
                 "space" if m.shift => Some(Scroll::Pages(-1.)),
                 "space" => Some(Scroll::Pages(1.)),
                 "down" => Some(Scroll::By(step)),
@@ -2608,7 +2490,7 @@ impl BrainApp {
                 cx.stop_propagation();
             }
             if ks.key == "r" {
-                self.toggle_replay(cx);
+                self.toggle_timeline(cx);
                 cx.stop_propagation();
             }
             if ks.key == "k" || ks.key == "f" {
@@ -2626,26 +2508,29 @@ impl BrainApp {
             cx.stop_propagation();
             return;
         }
+        if !typing && self.reading.is_none() && self.timeline_key(e, cx) {
+            cx.stop_propagation();
+            return;
+        }
         match ks.key.as_str() {
             "escape" => {
-                if self.replay.is_some() {
-                    self.replay = None;
-                } else if self.reading.is_some() {
-                    // Back where he came from: the search, its keys his.
+                if self.reading.is_some() {
                     self.close(cx);
-                    field::focus(&self.field, window, cx);
+                    // Back where he came from: the days, or the search, its
+                    // keys his.
+                    match self.timeline {
+                        Some(_) => window.focus(&self.focus, cx),
+                        None => field::focus(&self.field, window, cx),
+                    }
+                } else if self.timeline.is_some() && !typing {
+                    self.timeline_escape(cx);
                 } else if !self.field.read(cx).text.is_empty() {
                     self.field.update(cx, |f, cx| f.set("", false, cx));
                     self.typed(cx);
+                } else if self.timeline.is_some() {
+                    self.timeline_escape(cx);
                 } else {
                     self.frame_everything();
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "space" if !typing && self.replay_mut().is_some() => {
-                if let Some(r) = self.replay_mut() {
-                    r.play_pause();
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -2745,8 +2630,8 @@ fn reader_size(s: &source::Settings) -> f32 {
 /// How wide the ranked results stand beside the orbit of a page read in a
 /// window `w` wide, or none when the orbit would not keep its room. The
 /// orbit grows with the window first; the list widens only past that.
-/// Replay's words, and the fewer it says when the foot is narrow.
-const REPLAY: [&str; 2] = ["Replay the brain's history", "Replay"];
+/// The words that open the timeline, and the fewer when the foot is narrow.
+const DAYS: [&str; 2] = ["What changed, day by day", "What changed"];
 
 /// How wide the chrome's words are: its type is monospaced.
 fn words_width(words: &str) -> f32 {
@@ -2757,16 +2642,17 @@ fn words_width(words: &str) -> f32 {
 #[derive(Debug, PartialEq)]
 struct Foot {
     counts: bool,
-    replay: Option<&'static str>,
+    days: Option<&'static str>,
 }
 
-/// The foot, `room` wide from the window's left inset to where Replay ends:
-/// the counts, then the pills that act (whose brain, Update) at the left,
-/// Replay at the right when it is `offered`. When they do not all fit the
-/// counts go first, then Replay says less, then Replay goes; the pills stay.
+/// The foot, `room` wide from the window's left inset to where the days'
+/// button ends: the counts, then the pills that act (whose brain, Update) at
+/// the left, the days' button at the right when it is `offered`. When they do
+/// not all fit the counts go first, then that button says less, then it goes;
+/// the pills stay.
 fn foot(room: f32, counts: Option<&str>, pills: &[f32], offered: bool) -> Foot {
     let pill = |words: &str| words_width(words) + chrome::SWITCH_PAD_X * 2.;
-    let fits = |show_counts: bool, replay: Option<&str>| {
+    let fits = |show_counts: bool, days: Option<&str>| {
         let widths: Vec<f32> = counts
             .filter(|_| show_counts)
             .map(words_width)
@@ -2775,19 +2661,19 @@ fn foot(room: f32, counts: Option<&str>, pills: &[f32], offered: bool) -> Foot {
             .collect();
         let left =
             widths.iter().sum::<f32>() + chrome::FOOT_GAP * widths.len().saturating_sub(1) as f32;
-        left + replay.map_or(0., |r| chrome::INSET + pill(r)) <= room
+        left + days.map_or(0., |r| chrome::INSET + pill(r)) <= room
     };
-    let replay = offered.then_some(REPLAY[0]);
+    let days = offered.then_some(DAYS[0]);
     let choices = [
-        (true, replay),
-        (false, replay),
-        (false, offered.then_some(REPLAY[1])),
+        (true, days),
+        (false, days),
+        (false, offered.then_some(DAYS[1])),
     ];
-    let (counts, replay) = choices
+    let (counts, days) = choices
         .into_iter()
         .find(|&(c, r)| fits(c, r))
         .unwrap_or((false, None));
-    Foot { counts, replay }
+    Foot { counts, days }
 }
 
 fn rail_beside_orbit(w: f32, k: f32) -> Option<f32> {
@@ -2814,14 +2700,6 @@ fn no_pages(served: &str) -> String {
         "No pages in the brain at {served} yet. A page is a Markdown file in its folder; \
          the sky lights as soon as one is there."
     )
-}
-
-/// A Julian day as a person writes it: `21 October 2026`.
-fn date(day: i32) -> String {
-    match time::Date::from_julian_day(day) {
-        Ok(d) => format!("{} {} {}", d.day(), d.month(), d.year()),
-        Err(_) => String::new(),
-    }
 }
 
 /// `1 page`, `3 pages`.
@@ -2998,7 +2876,7 @@ impl Render for BrainApp {
         let switch = is_chosen || self.away_from.is_some();
         let pushes = self.push_pill(&t);
         let update = self.update_pill(&t, cx);
-        let replay = self.status.is_none() && self.data.is_some() && self.away_from.is_none();
+        let days = self.status.is_none() && self.data.is_some() && self.away_from.is_none();
         let pill = |words: &str| words_width(words) + chrome::SWITCH_PAD_X * 2.;
         let mut pills = vec![];
         if switch {
@@ -3013,13 +2891,15 @@ impl Render for BrainApp {
             pills.push(pill(b.words));
         }
         let fitted = foot(
-            self.size.0 - chrome::INSET - self.replay_right(),
+            self.size.0 - chrome::INSET - self.timeline_right(),
             counts.as_deref(),
             &pills,
-            replay && self.replay.is_none(),
+            days && !self.on_days(),
         );
-        let counts = counts.filter(|_| fitted.counts);
-        if counts.is_some() || switch || pushes.is_some() || update.is_some() {
+        // The timeline takes the counts' place; what acts stays under it.
+        let counts = counts.filter(|_| fitted.counts && !self.on_days());
+        let acts = switch || pushes.is_some() || update.is_some();
+        if counts.is_some() || acts {
             root = root.child(
                 div()
                     .absolute()
@@ -3039,8 +2919,12 @@ impl Render for BrainApp {
                     .children(update),
             );
         }
-        if replay && let Some(bar) = self.replay_bar(&t, fitted.replay, cx) {
-            root = root.child(bar);
+        if let Some(words) = fitted.days {
+            root = root.child(self.timeline_button(&t, words, cx));
+        }
+        if self.on_days() {
+            let under = if acts { tokens::days::OVER_FOOT } else { 0. };
+            root = root.child(self.timeline_bar(&t, under, cx));
         }
 
         if let Some(chip) = self.evidence_chip(&t, cx) {
@@ -3051,6 +2935,8 @@ impl Render for BrainApp {
             if let Some(ed) = &self.editing {
                 root = root.child(self.source_pane(ed));
             }
+        } else if let Some(sheet) = self.timeline_sheet(&t, cx) {
+            root = root.child(sheet);
         }
         if self.note.is_some() {
             root = root.child(self.note_veil(&t));
@@ -3229,7 +3115,7 @@ mod journey;
 #[cfg(test)]
 mod tests {
     use super::scene::name_lines;
-    use super::{Foot, REPLAY, foot, lists_as_written, rail_beside_orbit, words_width};
+    use super::{DAYS, Foot, foot, lists_as_written, rail_beside_orbit, words_width};
     use crate::arrange;
     use crate::corpus::Corpus;
     use crate::corpus::made::{of_kind, page};
@@ -3324,7 +3210,7 @@ mod tests {
     }
 
     /// The foot's room at window width `w`: between the window's inset and
-    /// Replay's right, which stands beside the sheet while a page is read.
+    /// that button's right, which stands beside the sheet while a page is read.
     fn foot_room(w: f32, reading: bool) -> f32 {
         let right = if reading {
             crate::reader::sheet_width(w, 1.) + chrome::INSET
@@ -3335,13 +3221,13 @@ mod tests {
     }
 
     #[test]
-    fn the_foot_never_overlaps_replay() {
+    fn the_foot_never_overlaps_what_opens_the_days() {
         let counts = "1234 pages · 345 subjects · 6789 links";
         let switch = words_width("This machine's brain") + chrome::SWITCH_PAD_X * 2.;
         let update = words_width("Update") + chrome::SWITCH_PAD_X * 2.;
         let all = Foot {
             counts: true,
-            replay: Some(REPLAY[0]),
+            days: Some(DAYS[0]),
         };
         // A wide window has room for everything, reading or not.
         assert_eq!(
@@ -3353,13 +3239,13 @@ mod tests {
             all
         );
         // A page read in a narrower window: the counts go first, then
-        // Replay says less, and the pills that act stay.
+        // the days' button says less, and the pills that act stay.
         let no_counts = foot(foot_room(1280., true), Some(counts), &[switch], true);
         assert_eq!(
             no_counts,
             Foot {
                 counts: false,
-                replay: Some(REPLAY[0])
+                days: Some(DAYS[0])
             }
         );
         let short = foot(
@@ -3372,15 +3258,15 @@ mod tests {
             short,
             Foot {
                 counts: false,
-                replay: Some(REPLAY[1])
+                days: Some(DAYS[1])
             }
         );
-        // No room even for that (the sheet takes the window): no Replay.
+        // No room even for that (the sheet takes the window): no button.
         assert_eq!(
             foot(foot_room(800., true), Some(counts), &[switch], true),
             Foot {
                 counts: false,
-                replay: None
+                days: None
             }
         );
         // Whatever is chosen fits, at every width from 1024 up.
@@ -3392,7 +3278,7 @@ mod tests {
                     + switch
                     + 8.
                     + update
-                    + f.replay.map_or(0., |r| {
+                    + f.days.map_or(0., |r| {
                         chrome::INSET + words_width(r) + chrome::SWITCH_PAD_X * 2.
                     });
                 assert!(need <= room, "{need} in {room} at {w}, reading {reading}");

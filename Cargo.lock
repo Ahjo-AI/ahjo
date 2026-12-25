@@ -192,6 +192,7 @@ dependencies = [
  "futures-util",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
  "log",
  "serde",
  "serde_json",

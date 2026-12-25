@@ -68,16 +68,9 @@ impl BrainApp {
                 busy = true;
             }
         }
-        // The replay: how long since each page was touched, as it stands.
-        let replay: Option<Vec<Option<f32>>> = match &mut self.replay {
-            Some(Replaying::Ready(r)) => {
-                if r.advance() {
-                    busy = true;
-                }
-                Some((0..data.corpus.pages.len()).map(|p| r.since(p)).collect())
-            }
-            _ => None,
-        };
+        // The days chosen light what changed on them, or play one by one.
+        let (days, is_playing) = self.timeline_lit(&data);
+        busy |= is_playing;
         let cam = self.camera;
         let fade = 1. - (-dt / motion::FADE).exp();
         let follow = |v: &mut f32, target: f32, busy: &mut bool| {
@@ -203,9 +196,12 @@ impl BrainApp {
         // read or a link in it dims firmly.
         let glance = hot.is_some() && hot == self.hover && self.link.is_none();
         for (s, sys) in sky.systems.iter().enumerate() {
+            let is_changed = days.as_ref().is_some_and(|it| it.systems[s]);
             let target = if orbit.is_some() {
                 0.
-            } else if lit_search || replay.is_some() || (hot.is_some() && !glance) {
+            } else if is_changed && !lit_search && hot.is_none() {
+                1.
+            } else if lit_search || days.is_some() || (hot.is_some() && !glance) {
                 k::SYSTEMS_DIMMED
             } else if glance {
                 k::SYSTEMS_HOVER
@@ -253,7 +249,10 @@ impl BrainApp {
         for (i, b) in sky.bridges.iter().enumerate() {
             let involved = Some(b.a) == focus || Some(b.b) == focus;
             let strength = (b.weight as f32).ln_1p() / (data.strongest as f32).ln_1p();
-            let target = if orbit.is_some() || first.is_some() || replay.is_some() {
+            // Between two subjects that both changed, a bridge stays.
+            let is_apart = (days.as_ref())
+                .is_some_and(|it| it.is_playing || !(it.systems[b.a] && it.systems[b.b]));
+            let target = if orbit.is_some() || first.is_some() || is_apart {
                 0.
             } else if hot.is_some() || lit_search {
                 if involved { 0.22 } else { 0. }
@@ -293,9 +292,8 @@ impl BrainApp {
             if orbit.is_some() {
                 target = if anchored.is_some() { 1. } else { 0. };
             } else {
-                if let Some(r) = &replay {
-                    let warm = r[i].map_or(0., |d| motion::REPLAY_COOL.powf(d));
-                    target *= k::REPLAY_BASE + (1. - k::REPLAY_BASE) * warm;
+                if let Some(days) = &days {
+                    target *= k::REPLAY_BASE + (1. - k::REPLAY_BASE) * days.warmth[i];
                 }
                 if lit_search && !matches.is_empty() && !matches.contains(&i) {
                     target *= k::UNMATCHED;
@@ -437,7 +435,9 @@ impl BrainApp {
                     dashed: false,
                 });
             }
-            if is_hot || picked == Some(i) {
+            let is_ringed =
+                (days.as_ref()).is_some_and(|it| it.ringed.contains(&i) || it.pointed == Some(i));
+            if is_hot || picked == Some(i) || is_ringed && orbit.is_none() {
                 layer.rings.push(Ring {
                     x,
                     y,
@@ -447,9 +447,8 @@ impl BrainApp {
                     dashed: false,
                 });
             }
-            // A page touched on the replay's day flares.
-            if let Some(d) = replay.as_ref().and_then(|r| r[i])
-                && d < 1.
+            // A page worked on the day being played flares.
+            if let Some(d) = days.as_ref().and_then(|it| it.flares[i])
                 && orbit.is_none()
             {
                 layer.rings.push(Ring {
@@ -537,17 +536,20 @@ impl BrainApp {
         if let Some(o) = &orbit {
             self.orbit_names(&data, o, hot, &mut pic, &mut taken, window, t);
         } else {
-            self.system_names(&data, focus, &mut pic, &mut taken, window, t);
-            // Without a page pointed at, the replay names the day's work.
-            let today: HashSet<usize> = match (&replay, hot) {
-                (Some(r), None) => (0..r.len())
-                    .filter(|&p| r[p].is_some_and(|d| d < 1.))
+            let changed = days.as_ref().map(|it| &*it.systems);
+            self.system_names(&data, focus, changed, &mut pic, &mut taken, window, t);
+            // Without a page pointed at, a day being played names its work,
+            // and a row pointed at in the list names its page.
+            let today: HashSet<usize> = match (&days, hot) {
+                (Some(days), None) => (0..days.flares.len())
+                    .filter(|&p| days.flares[p].is_some() || days.pointed == Some(p))
                     .collect(),
                 _ => HashSet::new(),
             };
+            let ringed = days.as_ref().map(|it| &it.ringed);
             let named = if hot.is_some() { &related } else { &today };
             self.page_names(
-                &data, &on_screen, hot, named, &matches, &mut pic, &mut taken, window, t,
+                &data, &on_screen, hot, named, &matches, ringed, &mut pic, &mut taken, window, t,
             );
         }
         (pic, busy)
@@ -556,10 +558,12 @@ impl BrainApp {
     /// Each system's name, in the theme's display face. Far out, the sky
     /// is an overview: names sized by how much a subject holds, each with
     /// its count and how much of it moved this week.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn system_names(
         &self,
         data: &Data,
         focus: Option<usize>,
+        changed: Option<&[bool]>,
         pic: &mut Picture,
         taken: &mut Boxes,
         window: &Window,
@@ -568,7 +572,8 @@ impl BrainApp {
         let cam = self.camera;
         let mut order: Vec<usize> = (0..data.sky.systems.len()).collect();
         order.sort_by(|&a, &b| {
-            (Some(b) == focus).cmp(&(Some(a) == focus)).then(
+            let is_first = |s: usize| (Some(s) == focus, changed.is_some_and(|it| it[s]));
+            is_first(b).cmp(&is_first(a)).then(
                 data.sky.systems[b]
                     .radius
                     .total_cmp(&data.sky.systems[a].radius),
@@ -617,12 +622,16 @@ impl BrainApp {
             }
             let hue = data.hues[sys.subject];
             let lit = Some(s) == focus;
+            let is_changed = changed.is_some_and(|it| it[s]);
             pic.labels.push(Label {
                 text: name.into(),
                 x,
                 y,
                 size,
-                color: alpha(lift(t, hue, 0.25), if lit { 1. } else { 0.82 } * a),
+                color: alpha(
+                    lift(t, hue, 0.25),
+                    if lit || is_changed { 1. } else { 0.82 } * a,
+                ),
                 face: display.clone(),
                 align: Align::Centre,
             });
@@ -673,6 +682,7 @@ impl BrainApp {
         hot: Option<usize>,
         related: &HashSet<usize>,
         matches: &HashSet<usize>,
+        ringed: Option<&HashSet<usize>>,
         pic: &mut Picture,
         taken: &mut Boxes,
         window: &Window,
@@ -702,7 +712,7 @@ impl BrainApp {
             _ => vec![],
         };
         // Named near the page pointed at, nearest first; or, with none, the
-        // pages the replay names.
+        // pages of the day being played.
         let named_related: HashSet<usize> = match hot {
             None => related.iter().copied().take(k::REPLAY_NAMES).collect(),
             Some(h) => {
@@ -752,10 +762,14 @@ impl BrainApp {
             let text = shorten(&data.corpus.pages[i].title, k::PAGE_NAME_MAX);
             let tw = paint::measure(&text, k::PAGE_NAME, &Face::mono(level == 0), window);
             // A name runs right of its star, or left where the window ends.
-            let lx = if x + 9. + tw > self.size.0 - 8. {
-                x - 9. - tw
+            let off = match ringed.is_some_and(|it| it.contains(&i)) {
+                true => 9. + k::HOT_RING,
+                false => 9.,
+            };
+            let lx = if x + off + tw > self.size.0 - 8. {
+                x - off - tw
             } else {
-                x + 9.
+                x + off
             };
             let size = k::PAGE_NAME;
             if !taken.take(lx, y - size * 0.75, tw, size * 1.5, k::NAME_GAP) {
