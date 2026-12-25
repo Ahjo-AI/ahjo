@@ -67,7 +67,7 @@ so it needs no loop of yours. Run it as a background job, since the wait and
 
 A journey is walked with `--step`s, run in Swarm in order after the
 pages: `open` (as `--page`), `click <x> <y>` at the pixels of the last
-screenshot, `type <text>`, `key enter|escape|tab|...` and `shot <name>`
+screenshot, `dblclick <x> <y>`, `type <text>`, `key enter|escape|tab|...` and `shot <name>`
 (`swarm-<name>.png`). Clicks and keys are posted to the scratch window
 alone, never through their keyboard or mouse. They carry no Alt or Ctrl, so
 a chord runs from the Keys panel: click Keys at the tab bar's right,

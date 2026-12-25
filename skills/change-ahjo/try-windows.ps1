@@ -7,6 +7,7 @@
 #                                its window placed off every screen
 #   shot <app> <png>             capture the app's window, wherever it is
 #   click <app> <x> <y>          a left click at the screenshot's pixel x, y
+#   dblclick <app> <x> <y>       a double click there, as click's
 #   rclick <app> <x> <y>         a right click there, as click's
 #   select <app> <x> <y> <x2> <y2>  the left button held from x, y to x2, y2
 #                                and let go there, as selecting words
@@ -124,6 +125,7 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr h, POINT p, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint GetClassLong(IntPtr h, int index);
   [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int max);
   [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] public static extern int RmStartSession(out uint session, int flags, System.Text.StringBuilder key);
@@ -259,7 +261,7 @@ public static class Win {
             if (-not $ok) { throw "PrintWindow refused $app's window" }
             $b.Save($png, [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
         }
-        "click" {
+        { $_ -in "click", "dblclick" } {
             $app, $x, $y = $words[1], [int]$words[2], [int]$words[3]
             $h = Window-Of ([int]((Get-Content -LiteralPath (Join-Path $Run "$app.pid"))[0]))
             # A screenshot is the whole window: its pixel is the window's
@@ -274,6 +276,17 @@ public static class Win {
             [Win]::PostMessage($h, 0x0201, [IntPtr]1, $at) | Out-Null       # WM_LBUTTONDOWN
             Start-Sleep -Milliseconds 80
             [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $at) | Out-Null  # WM_LBUTTONUP
+            if ($words[0] -eq "dblclick") {
+                # The second press as Windows itself sends it: a message of
+                # its own to a window whose class asks for one (CS_DBLCLKS, a
+                # web view's), a plain press to the others, which count.
+                $asks = [Win]::GetClassLong($h, -26) -band 0x0008           # GCL_STYLE
+                $press = if ($asks) { 0x0203 } else { 0x0201 }              # WM_LBUTTONDBLCLK
+                Start-Sleep -Milliseconds 40
+                [Win]::PostMessage($h, $press, [IntPtr]1, $at) | Out-Null
+                Start-Sleep -Milliseconds 40
+                [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $at) | Out-Null
+            }
             Start-Sleep -Milliseconds 700
         }
         { $_ -in "rclick", "select" } {

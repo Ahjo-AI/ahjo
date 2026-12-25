@@ -23,6 +23,7 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
               click <x> <y>      a left click at the last screenshot's pixels,
                                  in the deepest window there: a web view's
                                  page too
+              dblclick <x> <y>   a double click there, as click's
               rclick <x> <y>     a right click there, as click's
               select <x> <y> <x2> <y2>
                                  the left button held from x, y to x2, y2
@@ -687,7 +688,7 @@ for walked in "${walk[@]}"; do
       done
       "$AHJO" view open "${words[@]}" --node $node >/dev/null || die "step '$walked' refused"
       sleep 1 ;;
-    click|rclick|select)
+    click|dblclick|rclick|select)
       step "$verb" "$app" $rest
       say "$app $verb $rest landed in $(tr -d '\r' < "$RUN/result.txt")" ;;
     hover)
