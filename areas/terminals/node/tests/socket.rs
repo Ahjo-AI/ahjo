@@ -577,7 +577,10 @@ async fn a_client_launches_and_deletes_a_session() {
         return;
     };
     tmux.run(&["new-session", "-d", "-s", "keep"]);
-    let node = node(&tmux, "folder /tmp").await;
+    // Its own folder: the node looks for projects three levels under it, and
+    // a shared one such as /tmp may hold tens of thousands (ahjo-zhbn).
+    let folder = tmux.dir().display().to_string();
+    let node = node(&tmux, &format!("folder {folder}")).await;
     let addr = node.address();
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
         .await
@@ -586,14 +589,14 @@ async fn a_client_launches_and_deletes_a_session() {
     assert!(
         std::str::from_utf8(&config[1..])
             .unwrap()
-            .contains("\"folders\":[\"/tmp\"]")
+            .contains(&format!("\"folders\":[\"{folder}\"]"))
     );
 
     // The grid of the window it is launched into (#161).
     let launched = node
         .call(
             "session_launch",
-            json!({"harness": "shell", "folder": "/tmp", "name": "fresh",
+            json!({"harness": "shell", "folder": folder, "name": "fresh",
                 "cols": 90, "rows": 28}),
         )
         .await
@@ -889,7 +892,7 @@ async fn a_client_sees_and_uses_another_users_server() {
     other.run(&["new-session", "-d", "-s", "theirs", "env PS1='$ ' sh"]);
     let user = ahjo_testkit::tmux::whoami();
     let launch = own.dir().join("launch.conf");
-    std::fs::write(&launch, "folder /tmp").unwrap();
+    std::fs::write(&launch, format!("folder {}", own.dir().display())).unwrap();
     let config = format!(
         "[terminals]\nsocket = {:?}\nlaunch = {:?}\nusers = {{ {user} = {:?} }}\n",
         own.socket_path(),
@@ -992,7 +995,7 @@ async fn a_client_sees_and_uses_another_users_server() {
     let launched = node
         .call(
             "session_launch",
-            json!({"harness": "shell", "folder": "/tmp", "name": "fresh", "user": user}),
+            json!({"harness": "shell", "folder": own.dir(), "name": "fresh", "user": user}),
         )
         .await
         .unwrap();

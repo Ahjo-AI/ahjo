@@ -1096,7 +1096,8 @@ async fn cli_launches_on_the_offered_users_scratch_server() {
     other.new_session("other-keep", 80, 24);
     let user = ahjo_testkit::tmux::whoami();
     let launch = own.dir().join("launch.conf");
-    std::fs::write(&launch, "folder /tmp").unwrap();
+    let folder = own.dir().display().to_string();
+    std::fs::write(&launch, format!("folder {folder}")).unwrap();
     let config = format!(
         "[terminals]\nsocket = {:?}\nlaunch = {:?}\nusers = {{ {user} = {:?} }}\n",
         own.socket_path(),
@@ -1109,7 +1110,7 @@ async fn cli_launches_on_the_offered_users_scratch_server() {
     let url = node.url();
     let args = [
         "launch",
-        "/tmp",
+        &folder,
         "--harness",
         "shell",
         "--name",
