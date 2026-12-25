@@ -293,7 +293,7 @@ impl BrainApp {
                 target = if anchored.is_some() { 1. } else { 0. };
             } else {
                 if let Some(days) = &days {
-                    target *= k::REPLAY_BASE + (1. - k::REPLAY_BASE) * days.warmth[i];
+                    target *= k::UNCHANGED_LIGHT + (1. - k::UNCHANGED_LIGHT) * days.warmth[i];
                 }
                 if lit_search && !matches.is_empty() && !matches.contains(&i) {
                     target *= k::UNMATCHED;
@@ -714,7 +714,7 @@ impl BrainApp {
         // Named near the page pointed at, nearest first; or, with none, the
         // pages of the day being played.
         let named_related: HashSet<usize> = match hot {
-            None => related.iter().copied().take(k::REPLAY_NAMES).collect(),
+            None => related.iter().copied().take(k::NAMED_MOST).collect(),
             Some(h) => {
                 let o = self.shown[h];
                 let mut list: Vec<usize> = related.iter().copied().collect();

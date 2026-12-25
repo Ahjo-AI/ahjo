@@ -103,11 +103,6 @@ fn date(day: Day) -> time::Date {
     time::Date::from_julian_day(julian).unwrap_or(time::Date::MAX)
 }
 
-/// The calendar's `date` as a day.
-pub fn day(date: time::Date) -> Day {
-    i64::from(date.to_julian_day()) - EPOCH
-}
-
 /// A day as the server reads it: `2031-02-03`.
 pub fn iso(day: Day) -> String {
     let d = date(day);

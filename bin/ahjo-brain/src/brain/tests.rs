@@ -361,3 +361,51 @@ fn a_refusal_says_what_the_check_found() {
         "x has an uncommitted change"
     );
 }
+
+/// Only a server that does not know of spans is asked for UTC's days: any
+/// other refusal is told, so that bars and list are of the same days.
+#[test]
+fn days_are_utcs_only_where_spans_are_not_known() {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use serde_json::{Value, json};
+    let days = |code: &'static str, message: &'static str| {
+        let answer = move |Json(asked): Json<Value>| async move {
+            match asked.get("span") {
+                Some(span) if !span.is_null() => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": {"code": code, "message": message}})),
+                ),
+                _ => (
+                    StatusCode::OK,
+                    Json(
+                        json!({"days": [{"day": "2031-02-03", "pages": ["a.md"]}], "reordered": 0}),
+                    ),
+                ),
+            }
+        };
+        now(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let app = Router::new().route("/api/call/day_list", post(answer));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let said = ahjo_app_kit::release::Greeting {
+                product: "brain".into(),
+                instance: "test".into(),
+                version: "0.1.0".into(),
+                serves: "0.1.0".into(),
+            };
+            ahjo::At(&url, &said).days("Asia/Tokyo").await
+        })
+    };
+    let old = days(
+        "invalid_argument",
+        "unknown arguments: span; accepted fields: none",
+    );
+    assert_eq!(old.unwrap().days.len(), 1);
+    for (code, message) in [
+        ("invalid_argument", "Asia/Tokyo is no time zone"),
+        ("git_failed", "the history is broken"),
+    ] {
+        assert_eq!(days(code, message).unwrap_err().message, message);
+    }
+}

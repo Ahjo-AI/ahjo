@@ -271,8 +271,8 @@ pub mod sky {
     pub const FIT_PAD: f32 = 48.;
     /// With days chosen, a page that did not change on them keeps this much
     /// of its light; and the most pages ringed, or named as a day plays.
-    pub const REPLAY_BASE: f32 = 0.16;
-    pub const REPLAY_NAMES: usize = 12;
+    pub const UNCHANGED_LIGHT: f32 = 0.16;
+    pub const NAMED_MOST: usize = 12;
 }
 
 /// Motion, in milliseconds.
@@ -300,8 +300,8 @@ pub mod motion {
     pub const SEARCH_WAIT: u64 = 110;
     /// Playing the days: how long a day worked on lasts, and how much of its
     /// warmth a page keeps a day later.
-    pub const REPLAY_DAY: f32 = 700.;
-    pub const REPLAY_COOL: f32 = 0.72;
+    pub const PLAYED_DAY: f32 = 700.;
+    pub const PLAYED_COOL: f32 = 0.72;
     /// Wheel lines to zoom: each line zooms by this factor.
     pub const WHEEL_ZOOM: f32 = 1.12;
     /// Pixels a key press pans.
@@ -393,6 +393,9 @@ pub mod orbit {
 pub mod days {
     /// How many days, up to today, it opens on.
     pub const OPENING: i64 = 7;
+    /// The days the strip shows at once, and how far a turn of it goes.
+    pub const SHOWN: i64 = 56;
+    pub const TURN: i64 = 28;
     /// The bars' room, and over them the chosen days' wash; the least a day
     /// something was done stands, and one nothing was.
     pub const BARS: f32 = 50.;
@@ -415,15 +418,12 @@ pub mod days {
     /// the whole takes from the sky's foot.
     pub const PAD: f32 = 8.;
     pub const PLAY: f32 = 64.;
+    /// The room beside the strip for the words that turn it.
+    pub const TURN_WIDE: f32 = 64.;
     pub const ROOM: f32 = 120.;
     /// How much higher it stands over what the foot still offers.
     pub const OVER_FOOT: f32 = super::chrome::SWITCH_HEIGHT;
-    /// How many pages the list shows at first, and more at a time.
-    pub const ROWS: usize = 11;
-    pub const MORE: usize = 100;
-    /// What stands over the rows in the list: the title, the heading, and
-    /// why the changes are not counted.
-    pub const OVER_ROWS: usize = 3;
+    /// A row of the list: its text, its line and the room around it.
     pub const ROW: f32 = 15.;
     pub const ROW_LINE: f32 = 24.;
     pub const ROW_PAD: f32 = 7.;

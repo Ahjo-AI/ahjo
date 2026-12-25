@@ -30,7 +30,7 @@ use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::pointer;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
 use ahjo_app_kit::settings_file::{self, KeepsSettings, SettingsFile};
-use ahjo_app_kit::theme::{Direction, FAMILY, Theme, alpha, art, size, theme, ty};
+use ahjo_app_kit::theme::{Direction, FAMILY, Theme, alpha, art, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::theme_picker::{self, Picker};
 use ahjo_app_kit::widgets::{kit, pane};
@@ -38,8 +38,9 @@ use ahjo_app_kit::zoom::{self, Zoom};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, StyleRefinement,
-    Subscription, WeakEntity, Window, canvas, div, img, point, prelude::*, px,
+    PathBuilder, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, SharedString,
+    StyleRefinement, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div,
+    img, point, prelude::*, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -293,6 +294,8 @@ pub struct BrainApp {
     /// that an answer to what no longer stands is left.
     days_read: u64,
     days_asked: u64,
+    /// The time zone and the day the timeline's days were read for.
+    days_as_of: Option<(String, i64)>,
     /// The app's own settings, kept in their file and read again when it
     /// is edited.
     settings: SettingsFile<source::Settings>,
@@ -492,6 +495,7 @@ impl BrainApp {
             timeline: None,
             days_read: 0,
             days_asked: 0,
+            days_as_of: None,
             settings,
             frame,
             _keys: keys,
@@ -602,6 +606,7 @@ impl BrainApp {
     /// Asks the brain what changed, and shows it: the window came forward, a
     /// page was written here, or the brain answers again.
     pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.mind_the_day(cx);
         if self.refreshing {
             self.again = true;
             return;
