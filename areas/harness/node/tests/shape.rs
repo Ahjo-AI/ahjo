@@ -1687,6 +1687,151 @@ async fn an_edited_file_stays_as_private_as_it_was() {
     ended(node, &w).await;
 }
 
+/// What is taken out of a Codex file goes with the comments that touch it
+/// and no others: not a heading above an empty line, nor what was commented
+/// out there. So it is with a table saved with an entry less, a list of
+/// tables, and a hook's switch.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_taken_out_takes_only_its_own_comments() {
+    let w = world();
+    let codex = w.home.join(".codex/config.toml");
+    let hooks = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let edit = |key: &str, value: Value| {
+        let mut edit = json!({"harness": "codex", "file": codex, "key": key});
+        match value {
+            Value::Null => edit["unset"] = json!(true),
+            value => edit["value"] = json!(value.to_string()),
+        }
+        node.call("harness_edit_setting", edit)
+    };
+    let servers = "\
+# Mine.
+model = \"x\"
+
+# Servers
+
+# [mcp_servers.old]
+# command = \"old\"
+
+# Reads the docs.
+[mcp_servers.docs]
+command = \"docs\"
+
+# Not now.
+# args = []
+
+[mcp_servers.docs.env]
+A = \"b\"
+# The end.
+
+[mcp_servers.mail]
+command = \"mail\"
+";
+    let without_docs = "\
+# Mine.
+model = \"x\"
+
+# Servers
+
+# [mcp_servers.old]
+# command = \"old\"
+
+# The end.
+
+[mcp_servers.mail]
+command = \"mail\"
+";
+    let mail = json!({"command": "mail"});
+    for (key, value) in [
+        ("mcp_servers.docs", Value::Null),
+        ("mcp_servers", json!({"mail": mail})),
+    ] {
+        put(&codex, servers);
+        edit(key, value).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&codex).unwrap(), without_docs);
+    }
+    // The last line of a text is no comment, whatever it begins with.
+    let text = "about = \"\"\"\n# One\n# Two\"\"\"\nmodel = \"x\"\nfast = true\n";
+    put(&codex, text);
+    edit("model", Value::Null).await.unwrap();
+    let now = std::fs::read_to_string(&codex).unwrap();
+    assert_eq!(now, text.replace("model = \"x\"\n", ""));
+    // A table on one line, in one of its own.
+    put(&codex, "# Mine.\n\n[a]\nb = { c = 1, d = 2 } # why\n");
+    edit("a.b.d", Value::Null).await.unwrap();
+    let saved = std::fs::read_to_string(&codex).unwrap();
+    assert!(saved.starts_with("# Mine.\n\n[a]\nb = {"), "{saved}");
+    assert_eq!(settings_in(&codex), json!({"a": {"b": {"c": 1}}}));
+
+    // Each table of a list stays as it is written unless it changes.
+    let list = "\
+# Skills
+
+# The first.
+[[skills.config]]
+name = \"a\" # mine
+enabled = false
+
+# The second.
+[[skills.config]]
+name = \"b\"
+
+# The third.
+[[skills.config]]
+# Its name.
+name = \"c\"
+";
+    let (a, b, c) = (
+        json!({"name": "a", "enabled": false}),
+        json!({"name": "b"}),
+        json!({"name": "c"}),
+    );
+    for (value, want) in [
+        (json!([a, b, {"name": "d"}]), list.replace("\"c\"", "\"d\"")),
+        (
+            json!([a, c]),
+            list.replace("# The second.\n[[skills.config]]\nname = \"b\"\n\n", ""),
+        ),
+        (
+            json!([{"name": "a"}, b, c]),
+            list.replace("enabled = false\n", ""),
+        ),
+        (
+            json!([a, b, c, {"name": "d"}]),
+            format!("{list}\n[[skills.config]]\nname = \"d\"\n"),
+        ),
+    ] {
+        put(&codex, list);
+        edit("skills.config", value.clone()).await.unwrap();
+        let now = std::fs::read_to_string(&codex).unwrap();
+        assert_eq!(now, want, "{value}");
+    }
+    put(&codex, list);
+    edit("skills.config", json!([])).await.unwrap();
+    assert_eq!(settings_in(&codex), json!({"skills": {"config": []}}));
+
+    put(
+        &hooks,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#,
+    );
+    let state = format!("[hooks.state.\"{}:stop:0:0\"]", hooks.display());
+    let kept = "# What I trust\n\n";
+    let after = "[tui]\ntheme = \"dark\"\n";
+    put(
+        &codex,
+        &format!("model = \"x\"\n\n{kept}# This one.\n{state}\nenabled = false\n\n{after}"),
+    );
+    let gone = json!({"harness": "codex", "file": hooks, "event": "Stop", "group": 0,
+                      "index": 0, "was": "x"});
+    node.call("harness_delete_hook", gone).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&codex).unwrap(),
+        format!("model = \"x\"\n\n{kept}{after}")
+    );
+    ended(node, &w).await;
+}
+
 /// Entries that stay in a JSON file stay in their order.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_taken_out_leaves_the_order_of_the_rest() {
@@ -1740,5 +1885,253 @@ async fn what_is_taken_out_leaves_the_order_of_the_rest() {
         std::fs::read_to_string(&claude).unwrap(),
         pretty(&json!({"model": "x", "a": 1, "b": 2}))
     );
+    ended(node, &w).await;
+}
+
+/// TOML's single quotes hold a name as double ones do, a backslash in them as
+/// it is; and a path that is not written right is told how to be.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_in_single_quotes_is_taken_whole() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    let node = started(&w).await;
+    for (harness, file, text) in [
+        (
+            "claude",
+            &claude,
+            r#"{"profiles": {"gpt-5.6": {"model": "x"}}}"#,
+        ),
+        ("codex", &codex, "[profiles.\"gpt-5.6\"]\nmodel = \"x\"\n"),
+    ] {
+        put(file, text);
+        let set = |key: &str| {
+            let edit = json!({"harness": harness, "file": file, "key": key, "value": "new"});
+            node.call("harness_edit_setting", edit)
+        };
+        for key in [
+            "profiles.'gpt-5.6'.model",
+            "profiles.'gpt-5.7'.model",
+            r"projects.'C:\a.b'.trust_level",
+            r#"projects."C:\\a.c".trust_level"#,
+        ] {
+            set(key).await.unwrap();
+        }
+        let model = json!({"model": "new"});
+        let trust = json!({"trust_level": "new"});
+        assert_eq!(
+            settings_in(file),
+            json!({
+                "profiles": {"gpt-5.6": model, "gpt-5.7": model},
+                "projects": {r"C:\a.b": trust, r"C:\a.c": trust},
+            }),
+            "{harness}"
+        );
+        let before = std::fs::read_to_string(file).unwrap();
+        for key in [
+            r#"projects."C:\Users\a.b".trust_level"#,
+            "profiles.'gpt-5.8.model",
+        ] {
+            let refused = set(key).await.unwrap_err();
+            assert_eq!(refused.code, "harness_invalid", "{refused:?}");
+            assert!(refused.message.contains(key), "{refused:?}");
+            assert!(
+                refused.message.contains("a backslash is written twice"),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+    }
+    ended(node, &w).await;
+}
+
+/// A file Ahjo could not read is named, that of the switched-off hooks too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_could_not_be_read_is_named() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    let hooks = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let off = node.dir().join("agents/hooks-off.json");
+    for (harness, file) in [
+        ("claude", &claude),
+        ("claude", &off),
+        ("codex", &codex),
+        ("codex", &hooks),
+    ] {
+        for (bytes, why) in [
+            (b"\xe9".as_slice(), "does not read as text"),
+            (b"[{", "line 1"),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+            let asked = json!({"dir": w.dir, "harness": harness});
+            let shape = node.call("harness_show_shape", asked).await.unwrap();
+            let named = file.display().to_string();
+            let notes = shape["notes"].as_array().unwrap();
+            let told = |n: &&Value| {
+                let n = n.as_str().unwrap();
+                n.contains(&named) && n.contains(why)
+            };
+            assert_eq!(notes.iter().filter(told).count(), 1, "{named}: {notes:?}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+    ended(node, &w).await;
+}
+
+/// An edit leaves the way a file is written: its line ends, and a link to a
+/// file that is not there yet, which is made where the link leads.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_keeps_line_ends_and_links() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    let hooks = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let set = |harness: &str, file: &Path, key: &str, value: Value| {
+        let edit =
+            json!({"harness": harness, "file": file, "key": key, "value": value.to_string()});
+        node.call("harness_edit_setting", edit)
+    };
+    let toml = "# Mine.\r\n\r\n# a\r\nmodel = \"x\"\r\nabout = \"\"\"\r\none\r\n\"\"\"\r\n";
+    put(&codex, toml);
+    set("codex", &codex, "model", json!("y")).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&codex).unwrap(),
+        toml.replace("\"x\"", "\"y\"")
+    );
+    set("codex", &codex, "model", json!("a\nb")).await.unwrap();
+    assert_eq!(
+        settings_in(&codex),
+        json!({"model": "a\nb", "about": "one\r\n"})
+    );
+    set("codex", &codex, "about", json!("two\r\n"))
+        .await
+        .unwrap();
+    assert_eq!(settings_in(&codex)["about"], "two\r\n");
+    let new = json!({"harness": "codex", "file": hooks, "event": "Stop", "command": "x"});
+    put(&hooks, "{\r\n}\r\n");
+    node.call("harness_create_hook", new).await.unwrap();
+    put(&claude, "{\r\n  \"model\": \"x\"\r\n}\r\n");
+    set("claude", &claude, "model", json!("a\nb"))
+        .await
+        .unwrap();
+    assert_eq!(settings_in(&claude), json!({"model": "a\nb"}));
+    for file in [&codex, &hooks, &claude] {
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
+    }
+
+    #[cfg(unix)]
+    for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+        std::fs::remove_file(file).unwrap();
+        let name = file.file_name().unwrap();
+        // By way of another link, and from the folder the link is in.
+        std::os::unix::fs::symlink("next", file).unwrap();
+        let next = file.with_file_name("next");
+        std::os::unix::fs::symlink(Path::new("../dotfiles").join(name), &next).unwrap();
+        set(harness, file, "model", json!("z")).await.unwrap();
+        assert!(file.symlink_metadata().unwrap().is_symlink(), "{harness}");
+        assert_eq!(
+            settings_in(&w.home.join("dotfiles").join(name)),
+            json!({"model": "z"})
+        );
+        std::fs::remove_file(next).unwrap();
+    }
+    ended(node, &w).await;
+}
+
+/// Codex's own forms are shown as the user knows them, and kept: a date as its
+/// text, a timeout by its other name, a project's trust whatever its path.
+/// What Codex cuts of a file is known.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_codex_writes_its_own_way_is_shown_and_kept() {
+    let w = world();
+    let dir = w.srv.join("a.env/proj");
+    put(&dir.join(".git/HEAD"), "ref: refs/heads/main\n");
+    put(&dir.join("AGENTS.md"), &"x".repeat(40 * 1024));
+    let project = dir.to_string_lossy().into_owned();
+    let codex = w.home.join(".codex/config.toml");
+    let hooks = w.home.join(".codex/hooks.json");
+    let text = format!(
+        "since = 2026-01-02\ndays = [2026-01-02, 2026-01-03]\n\n[tui]\nmade = 07:32:00\n\n\
+         [projects.{project:?}]\ntrust_level = \"trusted\"\n"
+    );
+    put(&codex, &text);
+    let hook = json!({"type": "command", "command": "x", "timeoutSec": 9});
+    let in_file = |hook: &Value| json!({"hooks": {"Stop": [{"hooks": [hook]}]}});
+    put(&hooks, &in_file(&hook).to_string());
+    let node = started(&w).await;
+    let asked = json!({"dir": dir, "harness": "codex"});
+    let shape = node.call("harness_show_shape", asked).await.unwrap();
+    let setting = |key: &str| {
+        let all = shape["settings"].as_array().unwrap();
+        let found = all.iter().find(|s| s["key"] == key);
+        found.unwrap_or_else(|| panic!("{key} in {shape:#}"))["value"].clone()
+    };
+    let trust = format!("projects.{project}.trust_level");
+    assert_eq!(setting(&trust), "trusted");
+    assert_eq!(setting("since"), "2026-01-02");
+    assert_eq!(setting("days"), json!(["2026-01-02", "2026-01-03"]));
+    assert_eq!(setting("tui.made"), "07:32:00");
+    let files = shape["instructions"].as_array().unwrap();
+    let cut = files.iter().find(|i| i["bytes"] == 40 * 1024).unwrap();
+    assert_eq!(cut["reads"], 32 * 1024);
+    assert_eq!(shape["hooks"][0]["timeout"], 9);
+
+    let set = |key: &str, value: Value| {
+        let edit =
+            json!({"harness": "codex", "file": codex, "key": key, "value": value.to_string()});
+        node.call("harness_edit_setting", edit)
+    };
+    // Given back as they were, nothing changes; another date is a date.
+    for key in ["since", "days", "tui.made", &trust] {
+        set(key, setting(key)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&codex).unwrap(), text, "{key}");
+    }
+    for (key, value, from, to) in [
+        (
+            "since",
+            json!("2026-02-03"),
+            "since = 2026-01-02",
+            "since = 2026-02-03",
+        ),
+        ("tui", json!({"made": "08:00:00"}), "07:32:00", "08:00:00"),
+        (
+            "days",
+            json!(["2026-01-02", "2026-01-03", "2026-01-04"]),
+            "[2026-01-02, 2026-01-03]",
+            "[2026-01-02, 2026-01-03, 2026-01-04]",
+        ),
+        (
+            "since",
+            json!("spring"),
+            "since = 2026-01-02",
+            "since = \"spring\"",
+        ),
+    ] {
+        put(&codex, &text);
+        set(key, value.clone()).await.unwrap();
+        let now = std::fs::read_to_string(&codex).unwrap();
+        assert_eq!(now, text.replace(from, to), "{key} = {value}");
+    }
+
+    let edit = |timeout: u64| {
+        let edit = json!({"harness": "codex", "file": hooks, "event": "Stop", "group": 0,
+                          "index": 0, "was": "x", "new_timeout": timeout});
+        node.call("harness_edit_hook", edit)
+    };
+    let mut want = json!({"type": "command", "command": "x"});
+    for (timeout, now) in [(5, json!(5)), (0, Value::Null)] {
+        put(&hooks, &in_file(&hook).to_string());
+        edit(timeout).await.unwrap();
+        want.as_object_mut().unwrap().shift_remove("timeout");
+        if !now.is_null() {
+            want["timeout"] = now;
+        }
+        assert_eq!(settings_in(&hooks), in_file(&want));
+    }
     ended(node, &w).await;
 }

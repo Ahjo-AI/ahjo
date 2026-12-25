@@ -32,6 +32,8 @@ use std::path::{Path, PathBuf};
 const DOC_BUDGET: u64 = 32 * 1024;
 const SCAN_DEPTH: usize = 6;
 const DEFAULT_TIMEOUT: u64 = 600;
+/// What it reads of its memories, about 2,500 tokens.
+const MEMORY_BYTES: u64 = 10_000;
 const DEFAULT_CONTEXT_LIMIT: u64 = 2500;
 
 fn codex_home(roots: &Roots) -> PathBuf {
@@ -300,6 +302,7 @@ fn instructions(
             ));
         } else {
             if used + i.bytes > budget {
+                i.reads = Some(budget - used);
                 i.why = Some(format!(
                     "cut after {} bytes: the project's files share {} KiB{set_in}",
                     budget - used,
@@ -331,6 +334,7 @@ fn instructions(
         Origin::Memory,
         Load::Start,
     ) {
+        i.reads = (i.bytes > MEMORY_BYTES).then_some(MEMORY_BYTES);
         i.why = Some(match (memories_on, unused) {
             (true, None) => "about 2,500 tokens of it".into(),
             (true, Some((_, file))) => format!("memories.use_memories is off in {file}"),
@@ -566,6 +570,7 @@ fn hooks(roots: &Roots, layers: &[Layer], user: &Value, notes: &mut Vec<String>)
                     h.on = false;
                 }
                 let handler = &v["hooks"][&h.event][h.at.group]["hooks"][h.at.index];
+                h.timeout = h.timeout.or_else(|| handler["timeoutSec"].as_u64());
                 let managed = layer.file.origin == Origin::Managed;
                 if !managed && h.on && layer.on {
                     let current = trust_hash(&h.event, h.matcher.as_deref(), handler);
@@ -601,7 +606,7 @@ fn settings(layers: &[Layer], trust: Option<(String, String)>) -> Vec<Setting> {
         let mut add = |key: String, value: &Value| {
             out.push(Setting {
                 key,
-                value: value.clone(),
+                value: dates_as_text(value),
                 file: layer.file.path.clone(),
                 origin: layer.file.origin,
                 overridden: !layer.on,
@@ -693,8 +698,15 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
     }
     let config = switches(roots);
     let v = edit::json_value(&file)?;
-    let mut doc = read_doc(&config)?;
     let key_file = shown(&file);
+    let mut settings = edit::text_in(&config)?;
+    if let (HookChange::Remove { at, .. }, Some(text)) = (&e.change, &mut settings) {
+        // What is kept of a hook goes with it, and nothing beside that.
+        let key = state_key(&key_file, &at.event, at.group, at.index);
+        let way = ["hooks", "state", &key].map(|name| (name.to_owned(), None));
+        *text = cut(&config, text, &[way.to_vec()])?;
+    }
+    let mut doc = settings.map(|text| parsed(&config, &text)).transpose()?;
     // Each handler of the events touched, with its state, by place.
     let mut events: Vec<String> = match &e.change {
         HookChange::Add { hook } => vec![hook.event.clone()],
@@ -789,27 +801,24 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
     let mut text =
         serde_json::to_string_pretty(&v).map_err(|e| Error::new(INVALID, e.to_string()))?;
     text.push('\n');
-    edit::replace_file(&file, text.as_bytes())?;
+    edit::save_text(&file, &text)?;
     if let Some(d) = doc {
-        edit::replace_file(&config, d.to_string().as_bytes())?;
+        edit::save_text(&config, &d.to_string())?;
     }
     Ok(HookEdited {
         file: e.file.clone(),
     })
 }
 
-/// A TOML file that is about to be changed, none when it is not there.
-fn read_doc(p: &Path) -> Result<Option<toml_edit::DocumentMut>, Error> {
-    edit::text_in(p)?.map(|text| parsed(p, &text)).transpose()
-}
-
 /// The TOML `text` of the file `p`.
 fn parsed(p: &Path, text: &str) -> Result<toml_edit::DocumentMut, Error> {
-    text.parse().map_err(|e: toml_edit::TomlError| {
-        // Its own words quote the line, which may hold a secret.
-        let what = format!("TOML{}", super::line_of(text, e.span()));
-        Error::new(INVALID, super::unread(p, &what))
-    })
+    text.parse().map_err(|e| unparsed(p, text, &e))
+}
+
+fn unparsed(p: &Path, text: &str, e: &toml_edit::TomlError) -> Error {
+    // Its own words quote the line, which may hold a secret.
+    let what = format!("TOML{}", super::line_of(text, e.span()));
+    Error::new(INVALID, super::unread(p, &what))
 }
 
 fn take_state(doc: &mut Option<toml_edit::DocumentMut>, key: &str) -> Option<toml_edit::Item> {
@@ -838,18 +847,23 @@ fn put_state(doc: &mut Option<toml_edit::DocumentMut>, key: &str, item: toml_edi
 }
 
 /// Sets the setting the `names` lead to in a Codex `config.toml`, keeping the
-/// rest of the file as written, with its comments; `null` takes it out. `now`
-/// is what the file has there.
-pub fn setting_edit(
-    file: &Path,
-    names: &[&str],
-    value: &Value,
-    now: Option<&Value>,
-) -> Result<(), Error> {
-    let was = read_doc(file)?.unwrap_or_default().to_string();
-    // To `toml_edit` the comments a file starts with are its first entry's:
-    // they would go with it, or below a new one.
-    let (top, rest) = was.split_at(top_comments(&was, value.is_null()));
+/// rest of the file as written, with its comments; `null` takes it out.
+pub fn setting_edit(file: &Path, names: &[&str], value: &Value) -> Result<(), Error> {
+    let text = edit::text_in(file)?.unwrap_or_default();
+    let now = value_at(file, &text, names)?;
+    let way: Way = names.iter().map(|k| ((*k).to_owned(), None)).collect();
+    let go = match value {
+        Value::Null => vec![way],
+        value => dropped(file, &text, way, value, &now)?,
+    };
+    let text = cut(file, &text, &go)?;
+    let now = value_at(file, &text, names)?;
+    if value.is_null() && now.is_null() {
+        return edit::save_text(file, &text);
+    }
+    // To `toml_edit` the comments a file starts with are its first entry's: a
+    // new one would go above them.
+    let (top, rest) = text.split_at(top_comments(&text));
     let mut doc = parsed(file, rest)?;
     let (last, path) = names
         .split_last()
@@ -865,41 +879,253 @@ pub fn setting_edit(
             .expect("a table");
     }
     if value.is_null() {
+        // In a table on one line, where there was nothing to cut.
         table.remove(last);
     } else {
-        put_value(table, last, value, now)?;
+        put_value(table, last, value, &now, edit::ends_with_cr(&text))?;
     }
     let line_ends = top.is_empty() || top.ends_with('\n');
     let text = format!("{top}{}{doc}", if line_ends { "" } else { "\n" });
-    edit::replace_file(file, text.as_bytes())
+    edit::save_text(file, &text)
 }
 
-/// Puts `value` at `name` in `table`, where the file has `now`. A table is
-/// changed entry by entry, so that what stays in it stays as written.
+/// What the TOML `text` of `file` has where `names` lead, `null` for nothing.
+fn value_at(file: &Path, text: &str, names: &[&str]) -> Result<Value, Error> {
+    let all = super::toml_value(file, text).map_err(|e| Error::new(INVALID, e))?;
+    let at = names.iter().try_fold(&all, |v, name| v.get(name));
+    Ok(at.cloned().unwrap_or_default())
+}
+
+/// The way to an entry of a TOML file: a name in each table, and which item
+/// where that is a list of tables.
+type Way = Vec<(String, Option<usize>)>;
+
+/// What `way` leads to in `table`, with its key; none when it is not there or
+/// in a table written as a value, which has no lines of its own.
+fn entry<'a>(
+    mut table: &'a toml_edit::Table,
+    way: &[(String, Option<usize>)],
+) -> Option<(&'a toml_edit::Key, &'a toml_edit::Item)> {
+    let ((last, _), above) = way.split_last()?;
+    for (name, item) in above {
+        table = match item {
+            None => table.get(name)?.as_table()?,
+            Some(n) => table.get(name)?.as_array_of_tables()?.get(*n)?,
+        };
+    }
+    table.get_key_value(last)
+}
+
+/// A header or an entry of a TOML file, by the bytes it takes.
+struct Piece {
+    at: std::ops::Range<usize>,
+    header: bool,
+}
+
+/// Adds the pieces that make up `item` under `key`.
+fn pieces(key: &toml_edit::Key, item: &toml_edit::Item, out: &mut Vec<Piece>) {
+    match item {
+        toml_edit::Item::None => {}
+        toml_edit::Item::Value(value) => {
+            if let (Some(key), Some(value)) = (key.span(), value.span()) {
+                let at = key.start..value.end;
+                out.push(Piece { at, header: false });
+            }
+        }
+        toml_edit::Item::Table(table) => pieces_of(table, out),
+        toml_edit::Item::ArrayOfTables(list) => {
+            list.iter().for_each(|table| pieces_of(table, out));
+        }
+    }
+}
+
+fn pieces_of(table: &toml_edit::Table, out: &mut Vec<Piece>) {
+    if !table.is_implicit()
+        && !table.is_dotted()
+        && let Some(at) = table.span()
+    {
+        out.push(Piece { at, header: true });
+    }
+    for (name, _) in table.iter() {
+        if let Some((key, item)) = table.get_key_value(name) {
+            pieces(key, item, out);
+        }
+    }
+}
+
+/// `text` without what each way in `go` leads to: its lines, those between a
+/// table's header and its last entry, and the comments that touch it from
+/// above. What stands above an empty line stays, and so do the comments
+/// before the first entry, which may be about the whole file.
+fn cut(file: &Path, text: &str, go: &[Way]) -> Result<String, Error> {
+    let doc = toml_edit::Document::parse(text).map_err(|e| unparsed(file, text, &e))?;
+    // Where each piece that goes starts, and which way led to it.
+    let mut goes = std::collections::HashMap::new();
+    for (n, way) in go.iter().enumerate() {
+        let mut found = vec![];
+        match (entry(doc.as_table(), way), way.last()) {
+            (Some((_, list)), Some((_, Some(item)))) => {
+                let table = list.as_array_of_tables().and_then(|list| list.get(*item));
+                table.into_iter().for_each(|t| pieces_of(t, &mut found));
+            }
+            (Some((key, item)), _) => pieces(key, item, &mut found),
+            (None, _) => {}
+        }
+        goes.extend(found.into_iter().map(|piece| (piece.at.start, n)));
+    }
+    let mut all = vec![];
+    for (name, _) in doc.as_table().iter() {
+        if let Some((key, item)) = doc.as_table().get_key_value(name) {
+            pieces(key, item, &mut all);
+        }
+    }
+    all.sort_by_key(|piece| piece.at.start);
+
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
+    let above = |at: usize| line_start(at.saturating_sub(1));
+    let blank = |line: &str| line.trim().is_empty();
+    let mut out = String::new();
+    // Up to where the text is dealt with, where the piece before ends, and
+    // which way led to the table it is in, if that goes.
+    let (mut done, mut before, mut inside) = (0, None, None);
+    for Piece { at, header } in all {
+        let end = line_end(at.end);
+        let goes = goes.get(&at.start);
+        if goes.is_some() {
+            let mut from = line_start(at.start);
+            if goes == inside {
+                from = done;
+            } else {
+                let least = before.unwrap_or(0);
+                while before.is_some()
+                    && from > least
+                    && text[above(from)..from].trim_start().starts_with('#')
+                {
+                    from = above(from);
+                }
+            }
+            out.push_str(&text[done..from.max(done)]);
+            done = end;
+            // Of the empty lines around it one is enough, and none at the end.
+            let last = out.split_inclusive('\n').next_back();
+            if let Some(last) = last.filter(|line| blank(line)).map(str::len) {
+                if end == text.len() {
+                    out.truncate(out.len() - last);
+                } else if blank(&text[end..line_end(end)]) {
+                    done = line_end(end);
+                }
+            }
+        }
+        inside = if header { goes } else { inside };
+        before = Some(end);
+    }
+    out.push_str(&text[done..]);
+    Ok(out)
+}
+
+/// The entries that are in `file` and not in `value`, which is to go where
+/// `way` leads and `now` is.
+fn dropped(
+    file: &Path,
+    text: &str,
+    way: Way,
+    value: &Value,
+    now: &Value,
+) -> Result<Vec<Way>, Error> {
+    let doc = toml_edit::Document::parse(text).map_err(|e| unparsed(file, text, &e))?;
+    let mut out = vec![];
+    if let Some((_, item)) = entry(doc.as_table(), &way) {
+        drops(item, &way, value, now, &mut out);
+    }
+    Ok(out)
+}
+
+fn drops(item: &toml_edit::Item, way: &Way, value: &Value, now: &Value, out: &mut Vec<Way>) {
+    if let Some(table) = item.as_table() {
+        drops_of(table, way, value, now, out);
+    }
+    if let (Some(list), Some(new), Some(now)) =
+        (item.as_array_of_tables(), tables(value), now.as_array())
+    {
+        // Those that are the same from the start on and from the end back
+        // stay; of the ones between, as many as are too many go.
+        let same = |(a, b): &(&Value, &Value)| a == b;
+        let first = now.iter().zip(new).take_while(same).count();
+        let (now_left, new_left) = (&now[first..], &new[first..]);
+        let last = now_left.iter().rev().zip(new_left.iter().rev());
+        let last = last.take_while(same).count();
+        let changed = new_left.len() - last;
+        for n in first..now.len() - last {
+            let mut way = way.clone();
+            if let Some(end) = way.last_mut() {
+                end.1 = Some(n);
+            }
+            match list.get(n) {
+                Some(table) if n < first + changed => {
+                    drops_of(table, &way, &new[n], &now[n], out);
+                }
+                _ => out.push(way),
+            }
+        }
+    }
+}
+
+fn drops_of(table: &toml_edit::Table, way: &Way, value: &Value, now: &Value, out: &mut Vec<Way>) {
+    let Some(entries) = value.as_object().filter(|_| date(value).is_none()) else {
+        return;
+    };
+    for (name, item) in table.iter() {
+        let way = [way.as_slice(), &[(name.to_owned(), None)]].concat();
+        match entries.get(name) {
+            Some(value) => drops(item, &way, value, &now[name], out),
+            None => out.push(way),
+        }
+    }
+}
+
+/// The items of a value that can be a list of tables.
+fn tables(value: &Value) -> Option<&Vec<Value>> {
+    let table = |v: &Value| v.is_object() && date(v).is_none();
+    let list = value.as_array()?;
+    (!list.is_empty() && list.iter().all(table)).then_some(list)
+}
+
+/// Puts `value` at `name` in `table`, where the file has `now`. A table, and
+/// each in a list of them, is changed entry by entry, so that what stays in it
+/// stays as written. `one_line`: a text's line ends are escaped, as the file's
+/// own are not the ones it has.
 fn put_value(
     table: &mut dyn toml_edit::TableLike,
     name: &str,
     value: &Value,
-    now: Option<&Value>,
+    now: &Value,
+    one_line: bool,
 ) -> Result<(), Error> {
-    if now == Some(value) {
+    if now == value {
         return Ok(());
     }
-    let entries = value.as_object().filter(|_| date(value).is_none());
-    let old = table.get_mut(name);
-    if let Some(entries) = entries
-        && let Some(old) = old.and_then(|i| i.as_table_like_mut())
+    if value.is_object()
+        && date(value).is_none()
+        && let Some(old) = table.get_mut(name).and_then(|i| i.as_table_like_mut())
     {
-        let had: Vec<String> = old.iter().map(|(k, _)| k.to_owned()).collect();
-        for k in had.iter().filter(|k| !entries.contains_key(*k)) {
-            old.remove(k);
-        }
-        for (k, x) in entries {
-            put_value(old, k, x, now.and_then(|now| now.get(k)))?;
+        return put_entries(old, value, now, one_line);
+    }
+    if let Some(new) = tables(value)
+        && let Some(list) = table.get_mut(name).and_then(|i| i.as_array_of_tables_mut())
+    {
+        for (n, value) in new.iter().enumerate() {
+            if let Some(old) = list.get_mut(n) {
+                put_entries(old, value, &now[n], one_line)?;
+            } else {
+                let mut added = toml_edit::Table::new();
+                put_entries(&mut added, value, &Value::Null, one_line)?;
+                list.push(added);
+            }
         }
         return Ok(());
     }
-    let mut new = toml_value(value)?;
+    let mut new = toml_value(value, one_line)?;
     match table.get_mut(name).and_then(|i| i.as_value_mut()) {
         Some(old) => {
             *new.decor_mut() = old.decor().clone();
@@ -912,10 +1138,28 @@ fn put_value(
     Ok(())
 }
 
+/// Makes the entries of `table`, which are `now`, those of the object `value`.
+fn put_entries(
+    table: &mut dyn toml_edit::TableLike,
+    value: &Value,
+    now: &Value,
+    one_line: bool,
+) -> Result<(), Error> {
+    // Only in a table on one line: the others' were cut.
+    let had: Vec<String> = table.iter().map(|(k, _)| k.to_owned()).collect();
+    for k in had.iter().filter(|k| value.get(k.as_str()).is_none()) {
+        table.remove(k);
+    }
+    for (k, x) in value.as_object().into_iter().flatten() {
+        put_value(table, k, x, &now[k.as_str()], one_line)?;
+    }
+    Ok(())
+}
+
 /// How much of a TOML file is its comments at the top. Those right above the
 /// first entry, with no empty line between, are about that entry; they count
-/// only if there is none, or if one is taken out (`goes`), to lose nothing.
-fn top_comments(text: &str, goes: bool) -> usize {
+/// only if there is none.
+fn top_comments(text: &str) -> usize {
     let (mut top, mut at) = (0, 0);
     for line in text.split_inclusive('\n') {
         let words = line.trim();
@@ -923,21 +1167,69 @@ fn top_comments(text: &str, goes: bool) -> usize {
             return top;
         }
         at += line.len();
-        if goes || words.is_empty() {
+        if words.is_empty() {
             top = at;
         }
     }
     at
 }
 
-/// A date in a TOML file, which reads as an object with this one key.
-pub fn date(v: &Value) -> Option<&str> {
-    const KEY: &str = "$__toml_private_datetime";
-    let map = v.as_object().filter(|map| map.len() == 1)?;
-    map.get(KEY)?.as_str()
+/// `v` with each date in it as the text the file has.
+pub fn dates_as_text(v: &Value) -> Value {
+    if let Some(date) = date(v) {
+        return date.into();
+    }
+    match v {
+        Value::Array(list) => list.iter().map(dates_as_text).collect(),
+        Value::Object(map) => {
+            let texts = map.iter().map(|(k, x)| (k.clone(), dates_as_text(x)));
+            texts.collect::<serde_json::Map<_, _>>().into()
+        }
+        other => other.clone(),
+    }
 }
 
-fn toml_value(v: &Value) -> Result<toml_edit::Value, Error> {
+/// `given` with a text that reads as a date made one, where `now`, what the
+/// file has there, is a date.
+pub fn text_as_dates(given: Value, now: Option<&Value>) -> Value {
+    let Some(now) = now else {
+        return given;
+    };
+    match given {
+        Value::String(text) if date(now).is_some() => match text.parse::<toml_edit::Datetime>() {
+            Ok(_) => json!({ DATE: text }),
+            Err(_) => text.into(),
+        },
+        Value::Array(list) => {
+            // In a list of dates a new one is a date too.
+            let dates = now
+                .as_array()
+                .filter(|now| now.iter().all(|v| date(v).is_some()));
+            let like = |n: usize| dates.map_or_else(|| now.get(n), |dates| dates.first());
+            let items = list.into_iter().enumerate();
+            items.map(|(n, x)| text_as_dates(x, like(n))).collect()
+        }
+        Value::Object(map) => {
+            let entries = map.into_iter().map(|(k, x)| {
+                let x = text_as_dates(x, now.get(&k));
+                (k, x)
+            });
+            entries.collect::<serde_json::Map<_, _>>().into()
+        }
+        other => other,
+    }
+}
+
+/// The one key of the object a date in a TOML file reads as.
+const DATE: &str = "$__toml_private_datetime";
+
+/// A date in a TOML file, which reads as an object with this one key.
+pub fn date(v: &Value) -> Option<&str> {
+    let map = v.as_object().filter(|map| map.len() == 1)?;
+    map.get(DATE)?.as_str()
+}
+
+fn toml_value(v: &Value, one_line: bool) -> Result<toml_edit::Value, Error> {
     if let Some(date) = date(v) {
         let date = date.parse::<toml_edit::Datetime>();
         return date
@@ -948,18 +1240,24 @@ fn toml_value(v: &Value) -> Result<toml_edit::Value, Error> {
         Value::Bool(b) => (*b).into(),
         Value::Number(n) if n.is_i64() => n.as_i64().unwrap_or_default().into(),
         Value::Number(n) => n.as_f64().unwrap_or_default().into(),
+        // JSON's escapes are TOML's too.
+        Value::String(s) if s.contains('\r') || one_line && s.contains('\n') => {
+            let text = v.to_string().replace('\u{7f}', "\\u007f");
+            text.parse()
+                .map_err(|_| Error::new(INVALID, "not a text TOML can hold"))?
+        }
         Value::String(s) => s.as_str().into(),
         Value::Array(a) => {
             let mut arr = toml_edit::Array::new();
             for x in a {
-                arr.push(toml_value(x)?);
+                arr.push(toml_value(x, one_line)?);
             }
             toml_edit::Value::Array(arr)
         }
         Value::Object(o) => {
             let mut t = toml_edit::InlineTable::new();
             for (k, x) in o {
-                t.insert(k, toml_value(x)?);
+                t.insert(k, toml_value(x, one_line)?);
             }
             toml_edit::Value::InlineTable(t)
         }

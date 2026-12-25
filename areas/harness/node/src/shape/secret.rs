@@ -129,6 +129,10 @@ impl Under {
                 ..Under::default()
             };
         }
+        // A project's path says nothing of the trust in it.
+        if key.starts_with("projects.") && key.ends_with(".trust_level") {
+            return Under::default();
+        }
         key.split('.').fold(Under::default(), Under::key)
     }
 

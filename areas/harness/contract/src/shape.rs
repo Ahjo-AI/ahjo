@@ -343,6 +343,9 @@ pub struct Instruction {
     pub origin: Origin,
     pub load: Load,
     pub bytes: u64,
+    /// How many of its bytes the harness reads, when not all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reads: Option<u64>,
     pub lines: u32,
     /// Why it loads later or not at all, or what it is part of.
     pub why: Option<String>,
