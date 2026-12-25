@@ -847,3 +847,20 @@ fn two_steps_added_during_a_save_are_two(cx: &mut TestAppContext) {
         text.matches("[[step]]").count() == 3
     });
 }
+
+/// Undo pressed during a save says why nothing is undone (ahjo-9i72).
+#[gpui::test]
+fn undo_during_a_save_says_it_is_still_saving(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    assert!(cx.debug_bounds("toast").is_none());
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(cx.debug_bounds("toast").is_some(), "it says why");
+    slow.is_held.store(false, Ordering::SeqCst);
+}
