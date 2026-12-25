@@ -50,7 +50,7 @@ target=${CARGO_TARGET_DIR:-$root/target}/release
 
 # The allowed strings as one expression. Only they are taken out of a
 # string, so a name beside one in the same string still counts.
-allow=$(grep -v '^#' "$allowed" | grep . | paste -sd '|')
+allow=$(sed -E '/^(#|$)/d' "$allowed" | paste -sd '|')
 sep=$'\x01'
 
 # Names found in a file, less the allowed ones.

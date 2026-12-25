@@ -196,6 +196,7 @@ mod tests {
         };
         Snapshot {
             refreshed: 3,
+            waits_on_user: None,
             projects: vec![
                 ProjectView::Beads(StoreView {
                     folder: "/srv/q".into(),

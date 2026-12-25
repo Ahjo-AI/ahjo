@@ -519,6 +519,10 @@ impl Card {
                             })
                             .collect();
                         projects.extend(unread);
+                        let waits_on_user = card.page.upgrade().and_then(|page| {
+                            let page = page.read(cx).snapshots.get(node.as_str())?;
+                            page.waits_on_user.clone()
+                        });
                         card.work.update(cx, |w, cx| {
                             w.board = Rc::new(Board::from_item(item, &projects));
                             // All rows in this board came from the answering node.
@@ -526,6 +530,7 @@ impl Card {
                                 node.to_string(),
                                 std::sync::Arc::new(Snapshot {
                                     refreshed: 0,
+                                    waits_on_user,
                                     projects: vec![
                                         ProjectView::Beads(StoreView::default());
                                         w.board.projects.len()

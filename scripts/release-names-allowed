@@ -1,10 +1,4 @@
 # Strings scripts/release-build lets through in a shipped binary, one
 # extended regular expression a line, each with why it may stay. Only the
 # text an expression matches is let through: the rest of its string is
-# still checked.
-
-# The Beads label the desk sets on work that waits on the user, read by the
-# issue area's standing. It names no machine, but it is the user's alias:
-# making the label a setting is ahjo-sp0j. The compiler may store it in
-# pieces, so its tail at the start of a string counts too.
-needs-wisqi|^ds-wisqi
+# still checked. None is let through now.

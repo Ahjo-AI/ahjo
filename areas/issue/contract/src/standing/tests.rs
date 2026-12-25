@@ -79,7 +79,7 @@ fn live(sessions: Vec<Worker>, runs: Vec<OpenRun>) -> Live {
 
 /// How the first of `items` stands, as its words and its why.
 fn stands(items: &[Item], live: &Live) -> (&'static str, String) {
-    let standing = Board::of(items, live, at(NOW)).standing(&items[0]);
+    let standing = Board::of(items, "needs-anna", live, at(NOW)).standing(&items[0]);
     (standing.words(), standing.why)
 }
 
@@ -156,8 +156,11 @@ fn a_blocked_issue_says_what_it_waits_for_whoever_works_on_it() {
         "names no condition",
         "",
     );
-    let by_hand = labelled(bare, "needs-wisqi");
+    let by_hand = labelled(bare, "needs-anna");
     check(std::slice::from_ref(&by_hand), &helper, "no open ask", "");
+    // Another label than the node's own says nothing of it.
+    let other = labelled(bead("a", "blocked"), crate::WAITS_ON_USER);
+    check(&[other], &helper, "names no condition", "");
     let asked = labelled(by_hand, "ask-AH9");
     check(&[asked], &helper, "waits", "on you: AH9");
 }
@@ -297,7 +300,7 @@ fn what_could_not_be_read_flags_nothing_that_rests_on_it() {
     };
     let unread = "sessions could not be read";
     check(&[a()], &runs_only, "not known", unread);
-    let by_hand = labelled(a(), "needs-wisqi");
+    let by_hand = labelled(a(), "needs-anna");
     check(
         std::slice::from_ref(&by_hand),
         &runs_only,

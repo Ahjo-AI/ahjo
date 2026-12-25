@@ -9,6 +9,8 @@
 //! [issue]
 //! projects = ["beads /srv/games/korpi", "beads ~/notes"]
 //! repositories = ["github owner/name /srv/name"]
+//! waits_on_user = "needs-user"  # the label of work that waits on the user;
+//!                               # this one when not named
 //! ```
 mod end;
 mod issues;
@@ -41,6 +43,9 @@ struct Section {
     projects: Vec<String>,
     /// GitHub repositories: `github <owner>/<name> [checkout folder]` lines.
     repositories: Vec<String>,
+    /// The label of a Bead that waits on the user, where it is not
+    /// [`ahjo_issue_contract::WAITS_ON_USER`].
+    waits_on_user: Option<String>,
 }
 
 pub fn build(setup: &Setup) -> Result<Built> {
@@ -50,7 +55,8 @@ pub fn build(setup: &Setup) -> Result<Built> {
 /// Build with tracker programs supplied by a test or embedding node.
 pub fn build_with(setup: &Setup, bd: Bd, gh: Gh) -> Result<Built> {
     let section: Section = setup.config.section("issue")?;
-    let config = Config::parse(&section.projects, &section.repositories)?;
+    let config = Config::parse(&section.projects, &section.repositories)?
+        .with_waits_on_user(section.waits_on_user)?;
     let reads = migrate_reads(&setup.dir)?;
     let work = Issues::keeping(config, setup.node.id.as_str(), gh, bd, Some(reads));
     setup

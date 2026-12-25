@@ -101,6 +101,7 @@ impl Issues {
     ) -> Issues {
         let snapshot = Snapshot {
             refreshed: 0,
+            waits_on_user: config.waits_on_user.clone(),
             projects: config
                 .projects
                 .iter()
@@ -613,7 +614,10 @@ pub(super) mod tests {
 
         pub fn work(&self, projects: Vec<Project>) -> Issues {
             Issues::new(
-                Config { projects },
+                Config {
+                    projects,
+                    ..Config::default()
+                },
                 "n1",
                 Gh::new(self.dir.join("gh").display().to_string()),
                 Bd::new(self.dir.join("bd").display().to_string()),
@@ -800,6 +804,7 @@ pub(super) mod tests {
             Issues::keeping(
                 Config {
                     projects: projects.clone(),
+                    ..Config::default()
                 },
                 "n1",
                 Gh::new(fake.dir.join("gh").display().to_string()),

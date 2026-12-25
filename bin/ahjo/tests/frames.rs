@@ -491,6 +491,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                     }),
                 ],
                 refreshed: 2,
+                waits_on_user: Some("needs-anna".into()),
             })
         }),
         ("issue watch", channel(ahjo_issue_contract::WATCH, true)),

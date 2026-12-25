@@ -283,6 +283,7 @@ mod tests {
     fn board(items: Vec<Item>) -> (Board, Vec<Dated>, Vec<usize>) {
         let b = Board::from_snapshot(&Snapshot {
             refreshed: 0,
+            waits_on_user: None,
             projects: vec![ProjectView::Beads(StoreView {
                 folder: "/x".into(),
                 items: Some(items),

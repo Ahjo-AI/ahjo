@@ -14,6 +14,8 @@ pub const ADDING: &str = "add it to the node's config file, which ahjo config sh
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub projects: Vec<Project>,
+    /// The label of work that waits on the user; none, the contract's own.
+    pub waits_on_user: Option<String>,
 }
 
 /// One project and its tracker.
@@ -90,7 +92,22 @@ impl Config {
             let repo = repo(rest.trim()).with_context(|| at.clone())?;
             add(&mut read, Project::GitHub(repo), &at)?;
         }
-        Ok(Config { projects: read })
+        Ok(Config {
+            projects: read,
+            waits_on_user: None,
+        })
+    }
+
+    /// The same, with `[issue] waits_on_user` as the label of work that
+    /// waits on the user.
+    pub fn with_waits_on_user(mut self, label: Option<String>) -> Result<Config> {
+        if let Some(label) = &label
+            && (label.is_empty() || label.contains(char::is_whitespace))
+        {
+            bail!("waits_on_user: {label:?} is no label: name one word, such as needs-user");
+        }
+        self.waits_on_user = label;
+        Ok(self)
     }
 }
 
