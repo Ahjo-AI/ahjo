@@ -177,12 +177,12 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     }
     // Where hooks and settings can go: the user's files, and the folder's
     // own project files.
-    shape.files = vec![
+    shape.files = super::once(vec![
         source(&user_file, Origin::User, false),
         source(&home.join("hooks.json"), Origin::User, true),
         source(&dir.join(".codex/config.toml"), Origin::Project, false),
         source(&dir.join(".codex/hooks.json"), Origin::Project, true),
-    ];
+    ]);
     let effective = |key: &[&str]| decided(&layers, key).map(|(value, _)| value);
 
     shape.instructions = instructions(roots, dir, &project_dirs, &trust, &layers, &mut notes);
