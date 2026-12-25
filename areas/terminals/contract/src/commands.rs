@@ -10,19 +10,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionList {
-    /// Only the sessions of this project: its folder, or a fragment of its name as project search takes it.
+    /// Only this project's: its folder, or a part of its name as project search takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Only the sessions in this state.
+    /// Only those in this state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SessionState>,
-    /// At most this many sessions. A chat's connector gives 20 when none is named; elsewhere all come.
+    /// At most this many: all, for a chat 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
     /// The next_cursor of the page before, with the same project and state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// Each session whole. A chat gets a line of each when not given.
+    /// In full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<bool>,
 }

@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionShow {
-    /// Only lines that changed after this time (RFC 3339, such as an earlier answer's at). Counts stay whole, and a line with no time of its own, such as a held prompt, stays.
+    /// Only what changed after this RFC 3339 time, such as an earlier at, or has no time. Counts stay whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
-    /// More lines, each with the command that shows it. A chat gets a summary when not given.
+    /// In full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<bool>,
-    /// At most this many lines in each list, 1 to 100.
+    /// Lines per list, to 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }

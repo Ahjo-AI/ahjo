@@ -54,14 +54,13 @@ pub struct IssuesListed {
 #[serde(deny_unknown_fields)]
 pub struct SearchIssues {
     pub query: String,
-    /// At most this many items, 1 to 500; 100, for a chat 20, when not given.
+    /// At most this many, 1 to 500: 100, for a chat 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// The next_cursor of the page before, given back as it came, with the
-    /// same query.
+    /// The next_cursor of the page before, with the same query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// Each line whole. A chat gets short ones when not given.
+    /// In full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<bool>,
 }
@@ -92,10 +91,10 @@ pub struct IssuesFound {
 pub struct ShowIssue {
     #[serde(rename = "ref")]
     pub reference: String,
-    /// All its text, family and comments. A chat gets a summary when not given.
+    /// In full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<bool>,
-    /// At most this many of its family, and of its comments, in a summary.
+    /// Family and comments, each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }

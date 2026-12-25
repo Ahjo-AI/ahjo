@@ -543,6 +543,69 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, "other.tail1.ts.net", ""), 403);
 }
 
+/// A chat reads the start of a long page and short results, is told what gives
+/// the rest, and cannot write a part back over the page (ahjo-k1dq.14).
+#[test]
+fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
+    let home = in_git(GOOD);
+    let long = format!("{NOTE}\n{}", "höyläys ".repeat(2_000));
+    home.write(CARE, &long);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let at = listens(&home);
+    let asks = |tool: &str, arguments: Value| {
+        let call = json!({"name": tool, "arguments": arguments, "_meta": {"ahjo/chat": "Muse"}});
+        let (_, answer) = posts(&at, &at, "", "tools/call", call);
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+        answer["result"]["structuredContent"].clone()
+    };
+    let part = asks("brain_show", json!({"slug": "boat-care"}));
+    assert_eq!(part["content"].as_str().unwrap().chars().count(), 4_000);
+    assert!(part.get("version").is_none(), "{part}");
+    let length = long.chars().count().to_string();
+    let said = part["shortened"].as_str().unwrap();
+    holds(said, &[&length, "offset", "limit", "full"]);
+    let next = json!({"slug": "boat-care", "offset": part["next_offset"], "limit": 100_000});
+    let rest = asks("brain_show", next);
+    let read = [&part, &rest].map(|part| part["content"].as_str().unwrap());
+    assert!(read.concat() == long, "the parts are not the page");
+    let mut whole = asks("brain_show", json!({"slug": "boat-care", "full": true}));
+    assert_eq!(
+        whole,
+        agent.calls("brain_show", json!({"slug": "boat-care"}))
+    );
+    whole = asks("brain_show", json!({"slug": "hull"}));
+    assert!(
+        whole["version"].is_string(),
+        "a short page is whole: {whole}"
+    );
+    assert!(whole.get("shortened").is_none(), "{whole}");
+
+    let query = json!({"query": "boats"});
+    let every = agent.calls("brain_search", query.clone());
+    assert_eq!(
+        asks("brain_search", json!({"query": "boats", "full": true})),
+        every
+    );
+    let slugs = |found: &Value| -> Vec<String> {
+        let results = found["results"].as_array().unwrap().iter();
+        results
+            .map(|found| found["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let short = asks("brain_search", json!({"query": "boats", "limit": 1}));
+    assert!(short["results"][0].get("path").is_none(), "{short}");
+    holds(
+        short["shortened"].as_str().unwrap(),
+        &["cursor", "limit", "full"],
+    );
+    let next = json!({"query": "boats", "limit": 49, "cursor": short["next_cursor"]});
+    let rest = asks("brain_search", next);
+    assert!(rest.get("next_cursor").is_none(), "{rest}");
+    let paged = [slugs(&short), slugs(&rest)].concat();
+    assert_eq!(paged[..slugs(&every).len()], slugs(&every));
+}
+
 /// SECURITY.md: Swarm says which chat a call is for, and a write has its name.
 #[test]
 fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {
