@@ -505,6 +505,8 @@ struct Slow {
     is_held: AtomicBool,
     refuses_places: AtomicBool,
     waiting: AtomicUsize,
+    /// The relay's own file, once the node has it.
+    file: std::sync::OnceLock<std::path::PathBuf>,
 }
 struct SlowArea(Arc<dyn Area>, Arc<Slow>);
 impl Area for SlowArea {
@@ -544,6 +546,7 @@ impl Area for SlowArea {
 fn start_slow(slow: &Arc<Slow>) -> Served<()> {
     let slow = slow.clone();
     serve(move || async move {
+        let told = slow.clone();
         let build = move |setup: &Setup| {
             let slow = slow.clone();
             Ok(match (ahjo_relays::LISTING.build)(setup)? {
@@ -563,6 +566,7 @@ fn start_slow(slow: &Arc<Slow>) -> Served<()> {
         std::fs::create_dir_all(&folder).unwrap();
         let relay = include_str!("fixtures/solo-lab.relay.toml");
         std::fs::write(folder.join("hello.relay.toml"), relay).unwrap();
+        told.file.set(folder.join("hello.relay.toml")).unwrap();
         Started::new(node, ())
     })
 }
@@ -768,4 +772,78 @@ fn what_waited_for_a_save_and_was_refused_is_named(cx: &mut TestAppContext) {
     let said = (cx.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
     assert!(said.contains("The move of “Work” was not saved"), "{said}");
     assert!(said.contains("The move of “Done” was not saved"), "{said}");
+}
+
+/// Starts a move whose save is held, and takes the wire to the end off
+/// while it is.
+fn move_then_take_wire_off(slow: &Arc<Slow>, cx: &mut VisualTestContext) {
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    let port = middle(cx, "relay-port-end_done:in");
+    drag(cx, port, (0., -200.));
+    cx.run_until_parked();
+}
+
+/// What was refused because the relay's file was edited meanwhile stays said
+/// when the relay is read again for that edit (ahjo-ekm4, from its review).
+#[gpui::test]
+fn a_refusal_stays_said_when_the_edited_file_is_read_again(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    move_then_take_wire_off(&slow, cx);
+    // Its version stays as it was.
+    let file = slow.file.get().unwrap();
+    let mut text = std::fs::read_to_string(file).unwrap();
+    text.push_str("\n[[end]]\nid = \"end_more\"\ntitle = \"More\"\noutcome = \"done\"\n");
+    std::fs::write(file, text).unwrap();
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the file's new end", |cx| {
+        cx.debug_bounds("relay-card-end_more").is_some()
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("relays-error").is_some(),
+        "the refusal is said"
+    );
+}
+
+/// Closing the window asks first while a change waits for a save
+/// (ahjo-ekm4, from its review).
+#[gpui::test]
+fn closing_asks_while_a_change_waits_for_a_save(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    move_then_take_wire_off(&slow, cx);
+    assert!(!cx.simulate_close());
+    until(cx, "asked", |cx| cx.debug_bounds("close-guard").is_some());
+    ahjo_testkit::app::click(cx, "close-stay");
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "all is saved", |cx| cx.simulate_close());
+}
+
+/// Two presses of Add step during a save add two steps (ahjo-ekm4, from its
+/// review).
+#[gpui::test]
+fn two_steps_added_during_a_save_are_two(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    ahjo_testkit::app::click(cx, "new-step");
+    ahjo_testkit::app::click(cx, "new-step");
+    slow.is_held.store(false, Ordering::SeqCst);
+    let file = slow.file.get().unwrap();
+    until(cx, "both steps", |_| {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.matches("[[step]]").count() == 3
+    });
 }

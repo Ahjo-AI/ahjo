@@ -696,6 +696,11 @@ impl RelaysPage {
             self.save_editor_merged(cx);
         }
     }
+    /// What closing the window would lose: a draft, or what waits for a save
+    /// under way.
+    fn lost_on_close(&self, cx: &gpui::App) -> Option<String> {
+        self.unsaved(cx).or_else(|| self.not_written_yet())
+    }
     fn unsaved(&self, cx: &gpui::App) -> Option<String> {
         if let Some(reason) = self.manage_unsaved(cx) {
             return Some(reason);
@@ -986,7 +991,7 @@ impl RelaysPage {
                 // A file put back from Git can carry a lower version.
                 let is_edited = shown.as_ref() != Some(&read.etag);
                 if is_current && is_edited && page.can_refresh(cx) {
-                    page.open(node, slug, cx);
+                    page.open_again(node, slug, cx);
                 }
             });
         })
@@ -1015,9 +1020,18 @@ impl RelaysPage {
             && ((!listing.id.is_empty() && listing.id != relay.id)
                 || listing.rev.is_some_and(|rev| rev > relay.rev))
         {
-            self.open(node, slug, cx);
+            self.open_again(node, slug, cx);
         } else {
             self.refresh_if_edited(cx);
+        }
+    }
+    /// Opens the open relay as it is now. The user did not ask for it, so
+    /// what was not saved stays said.
+    fn open_again(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
+        let said = self.state.error.take();
+        self.open(node, slug, cx);
+        if self.state.error.is_none() {
+            self.state.error = said;
         }
     }
     fn edit_step(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1377,12 +1391,7 @@ impl RelaysPage {
                     }
                 }
                 page.staff_picked_meanwhile(cx);
-                // Read again, the relay still says what was not saved.
-                let said = page.state.error.clone();
                 page.refresh_selected_if_newer(cx);
-                if page.state.error.is_none() {
-                    page.state.error = said;
-                }
                 cx.notify();
             });
         })
@@ -2738,7 +2747,11 @@ impl RelaysPage {
     }
 }
 fn host_guard(host: &Host, cx: &mut Context<RelaysPage>) {
-    host.guard_close(&cx.entity(), |page: &RelaysPage, cx| page.unsaved(cx), cx);
+    host.guard_close(
+        &cx.entity(),
+        |page: &RelaysPage, cx| page.lost_on_close(cx),
+        cx,
+    );
 }
 fn read_definition(
     host: &Host,

@@ -20,14 +20,12 @@ pub(super) enum Waiting {
     Arrange,
 }
 impl Waiting {
-    /// The same press again, while the first is still waiting.
+    /// The same press again, while the first is still waiting. A card added
+    /// is never one: two presses ask for two.
     fn repeats(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Board { patch: a, .. }, Self::Board { patch: b, .. }) => a == b,
+            (Self::Board { patch: a, .. }, Self::Board { patch: b, .. }) => a == b && !adds_card(a),
             (Self::Move { id: a, to: x }, Self::Move { id: b, to: y }) => a == b && x == y,
-            (Self::Place { kind: a, after: x }, Self::Place { kind: b, after: y }) => {
-                a == b && x == y
-            }
             (Self::Arrange, Self::Arrange) => true,
             _ => false,
         }
@@ -84,6 +82,12 @@ impl RelaysPage {
             }
         }
     }
+    /// The first of what waits to be written, by name.
+    pub(super) fn not_written_yet(&self) -> Option<String> {
+        let is_staffing = !self.staff_pending.is_empty();
+        (is_staffing.then(|| "The staffing".to_owned()))
+            .or_else(|| self.waiting.front().map(|(what, _)| what.clone()))
+    }
     /// Where cards were let go whose places are still to be saved, in turn.
     pub(super) fn places_unsaved(&self) -> impl Iterator<Item = (&str, (f32, f32))> {
         (self.in_flight.iter())
@@ -123,6 +127,16 @@ impl RelaysPage {
         let relay = self.state.relay.as_ref();
         relay.map_or(id, |relay| relay.card_name(id)).to_owned()
     }
+}
+
+fn adds_card(patch: &RelayChange) -> bool {
+    matches!(
+        patch,
+        RelayChange::CreateStep { .. }
+            | RelayChange::CreateInputCard { .. }
+            | RelayChange::CreateGate { .. }
+            | RelayChange::CreateEnd { .. }
+    )
 }
 
 /// The card `patch` takes off the board.
