@@ -10,9 +10,11 @@
 //! ```
 //!
 //! Everything outside a block is a notification starting with `%`. tmux never
-//! writes a notification inside a block, and it keeps blocks and pane output
-//! in order, so one ordered stream of [`Event`]s is enough to know what a
-//! command saw.
+//! writes a notification inside a block. It writes a reply only after all the
+//! output from before it, but while another pane's output holds the reply up,
+//! output from after it can come first (`control_write_pending` in tmux's
+//! `control.c`): what a command saw of a pane that is writing is certain only
+//! where the pane was paused for it.
 //!
 //! `flags` is 1 for a command this client wrote on stdin and 0 for anything
 //! else, such as the `attach-session` on the client's own command line. Only

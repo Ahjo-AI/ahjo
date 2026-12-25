@@ -37,6 +37,9 @@ impl Executor for Cycle {
         let result = (|| -> Result<StepResult, String> {
             let text = match request.step.id.as_str() {
                 "fmn_a" => {
+                    if ahjo_term::copied::original(&request.cwd).is_none() {
+                        return Err("the copy does not say what it is a copy of".into());
+                    }
                     self.a_paths.lock().unwrap().push(request.cwd.clone());
                     if request.attempt == 1 {
                         std::fs::write(request.cwd.join("value"), "A")
@@ -242,6 +245,7 @@ fn returning_to_a_step_keeps_later_steps_changes() {
             expected_rev: 1,
             cwd: workspace.to_string_lossy().into_owned(),
             inputs: BTreeMap::from([("brief".into(), "Work".into())]),
+            keep_sessions: true,
             ..Default::default()
         })
         .unwrap();
@@ -263,6 +267,12 @@ fn returning_to_a_step_keeps_later_steps_changes() {
     let paths = executor.a_paths.lock().unwrap();
     assert_eq!(paths.len(), 2);
     assert_eq!(paths[0], paths[1]);
+    // A kept session's folder is still known for the run's, also once the
+    // run's end has cleared the rest around it.
+    assert_eq!(
+        ahjo_term::copied::original(&paths[0].join("docs")),
+        Some(workspace.canonicalize().unwrap().join("docs"))
+    );
     assert_eq!(
         std::fs::read_to_string(workspace.join("value")).unwrap(),
         "B again"

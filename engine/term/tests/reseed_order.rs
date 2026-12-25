@@ -1,6 +1,6 @@
 //! Force the orders tmux can give replies and notifications in against a
 //! real scratch tmux: output between a pause reseed's capture and cursor
-//! replies, and a claim's resize between a follower's first listing and
+//! replies, or from after the capture but before its reply, and a claim's resize between a follower's first listing and
 //! its capture. The proxies gate or hold lines; they do not fake screens.
 #![cfg(unix)]
 
@@ -26,9 +26,21 @@ enum Step {
     LateOutput,
 }
 
+/// What a [`Gated`] reseed waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// The cursor's command, until the test lets it go.
+    Cursor,
+    /// The capture's reply and those after it, until the output that came
+    /// since has gone on: tmux's order while another pane's output holds the
+    /// replies up (`control_write_pending` in its `control.c`).
+    Replies,
+}
+
 #[derive(Clone)]
 struct Gated {
     socket: Socket,
+    hold: Hold,
     armed: Arc<AtomicBool>,
     steps: mpsc::UnboundedSender<Step>,
     release: Arc<Notify>,
@@ -66,6 +78,7 @@ impl Backend for Gated {
             let armed = self.armed.clone();
             let steps = self.steps.clone();
             let release = self.release.clone();
+            let hold = self.hold;
             tokio::spawn(async move {
                 let mut input = BufReader::new(proxy_read);
                 let mut line = String::new();
@@ -77,6 +90,7 @@ impl Backend for Gated {
                         break;
                     }
                     if armed.load(Ordering::SeqCst)
+                        && hold == Hold::Cursor
                         && !gated
                         && line.starts_with("capture-pane -p -e -J ")
                     {
@@ -102,6 +116,8 @@ impl Backend for Gated {
             tokio::spawn(async move {
                 let mut parser = Parser::new();
                 let mut line = Vec::new();
+                let mut block = Vec::new();
+                let mut held = Vec::new();
                 let mut captured = false;
                 let mut late = Vec::new();
                 loop {
@@ -110,8 +126,21 @@ impl Backend for Gated {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {}
                     }
-                    let event = parser.line(line.strip_suffix(b"\n").unwrap_or(&line));
-                    if proxy_write.write_all(&line).await.is_err() {
+                    block.extend_from_slice(&line);
+                    let Some(event) = parser.line(line.strip_suffix(b"\n").unwrap_or(&line)) else {
+                        continue;
+                    };
+                    let mut raw = std::mem::take(&mut block);
+                    let is_capture = armed.load(Ordering::SeqCst)
+                        && matches!(&event, Event::Reply { from_us: true, lines, .. }
+                            if lines.iter().any(|s| s.contains("BEFORE")));
+                    if hold == Hold::Replies
+                        && (is_capture || !held.is_empty())
+                        && matches!(event, Event::Reply { .. })
+                    {
+                        held.append(&mut raw);
+                    }
+                    if proxy_write.write_all(&raw).await.is_err() {
                         break;
                     }
                     if proxy_write.flush().await.is_err() {
@@ -121,19 +150,20 @@ impl Backend for Gated {
                         continue;
                     }
                     match event {
-                        Some(Event::Reply {
-                            from_us: true,
-                            lines,
-                            ..
-                        }) if !captured && lines.iter().any(|s| s.contains("BEFORE")) => {
+                        Event::Reply { .. } if is_capture && !captured => {
                             captured = true;
                             let _ = steps.send(Step::Capture);
                         }
-                        Some(Event::Notification(Notification::Output { data, .. }))
-                            if captured =>
-                        {
+                        Event::Notification(Notification::Output { data, .. }) if captured => {
                             late.extend_from_slice(&data);
                             if late.windows(5).any(|w| w == b"FINAL") {
+                                if proxy_write
+                                    .write_all(&std::mem::take(&mut held))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
                                 let _ = steps.send(Step::LateOutput);
                                 captured = false;
                             }
@@ -161,6 +191,17 @@ async fn next(steps: &mut mpsc::UnboundedReceiver<Step>) -> Step {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn late_output_after_pause_capture_is_not_lost() -> Result<()> {
+    late_output_is_kept(Hold::Cursor).await
+}
+
+/// What a pane writes after the capture can come before its reply; the seed
+/// does not take it for older than the capture (ahjo-30yq).
+#[tokio::test(flavor = "multi_thread")]
+async fn output_after_the_capture_that_comes_before_its_reply_is_not_lost() -> Result<()> {
+    late_output_is_kept(Hold::Replies).await
+}
+
+async fn late_output_is_kept(hold: Hold) -> Result<()> {
     let Some(server) = Server::start_in("ahjo-reseed-order") else {
         return Ok(());
     };
@@ -185,6 +226,7 @@ async fn late_output_after_pause_capture_is_not_lost() -> Result<()> {
     let release = Arc::new(Notify::new());
     let engine = Engine::start(Gated {
         socket: server.socket(),
+        hold,
         armed: armed.clone(),
         steps: tx,
         release: release.clone(),
@@ -218,7 +260,7 @@ async fn late_output_after_pause_capture_is_not_lost() -> Result<()> {
         "-A",
         &format!("%{pane}:pause"),
     ]);
-    let (mut held, mut captured) = (false, false);
+    let (mut held, mut captured) = (hold == Hold::Replies, false);
     while !held || !captured {
         match next(&mut rx).await {
             Step::CursorHeld => held = true,

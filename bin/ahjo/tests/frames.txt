@@ -15,7 +15,7 @@ send above	\x15\x07\x00\x00\x00\x0b\x00\x00\x00\x05\x00@\x00\x00go
 overview	\x16\x01
 search	\x19\x05\x00\x00\x00error
 history of	\x1a\x07\x00\x00\x00\x06\x00\x00\x00
-sessions	\x01[{"id":"$3","name":"work \\"a\\"","user":"alice","panes":[{"id":7,"cols":80,"rows":24,"command":"claude","waiting":"Proceed?"}],"seat":"mine","windows":2,"foreign":1,"pinned":false,"mouse":true,"command":"claude","cwd":"/srv/a","launch_folder":"/srv/a","project":{"folder":"/srv/a","name":"A"},"issue":"bead:n:/srv/a#a-1","dedicated":true,"private":false,"active":true,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}}]
+sessions	\x01[{"id":"$3","name":"work \\"a\\"","user":"alice","panes":[{"id":7,"cols":80,"rows":24,"command":"claude","waiting":"Proceed?"}],"seat":"mine","windows":2,"foreign":1,"pinned":false,"mouse":true,"command":"claude","cwd":"/srv/a","launch_folder":"/srv/a","project":{"folder":"/srv/a","name":"A"},"issue":"bead:n:/srv/a#a-1","dedicated":true,"created":1755600000,"private":false,"active":true,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}}]
 launcher	\x02{"harnesses":[{"id":"claude","command":"claude","flags":"--model x"}],"folders":["~"],"cols":200,"rows":50,"home":"/home/u","users":["alice"],"notify_off":"no hooks"}
 screen	 \x07\x00\x00\x00P\x00\x18\x00\x1b[Hhi
 output	!\x07\x00\x00\x00hi

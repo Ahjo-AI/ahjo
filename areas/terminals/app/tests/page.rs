@@ -5369,7 +5369,7 @@ fn a_match_of_an_ended_pane_says_so_and_opens_nothing(cx: &mut TestAppContext) {
             let (matches, _) = p.fleet.found()?;
             let i = matches
                 .iter()
-                .position(|m| m.of.as_ref().is_some_and(|(_, name)| name == session))?;
+                .position(|m| m.of.as_ref().is_some_and(|of| of.name == session))?;
             Some((i, matches[i].ended))
         })
     };
@@ -5527,6 +5527,46 @@ fn typing_while_reading_history_reaches_the_program_and_keeps_the_history(cx: &m
     cx.simulate_keystrokes("shift-end");
     until(cx, "back at the live screen", |cx| {
         page.read_with(cx, |p, _| p.histories.is_empty()) && shown(cx).contains("docked-42")
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// The link goes while a window waits for its history, which then never
+/// comes: once the link is back the window opens one again (ahjo-krtm).
+#[gpui::test]
+fn a_history_lost_with_the_link_can_be_opened_again(cx: &mut TestAppContext) {
+    let Some(running) = start("history-lost") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "history-lost", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.simulate_input("seq 1 300");
+    cx.simulate_keystrokes("enter");
+    until(cx, "output reached the terminal", |cx| {
+        shown(cx).lines().any(|line| line == "300")
+    });
+    let node = ahjo_core::NodeId(running.node.clone());
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.open_history(0, cx);
+            assert_eq!(p.history_wanted.len(), 1, "one is awaited");
+            p.link_changed(&node, Some(LinkState::Connecting), window, cx);
+            assert!(p.history_wanted.is_empty(), "none can come any more");
+            p.link_changed(&node, Some(LinkState::Open), window, cx);
+            p.sync(cx);
+        })
+    });
+    // The node lists its sessions on a new link; this one is the old.
+    tmux(&running, &["new-session", "-d", "-s", "gamma"]);
+    until(cx, "the sessions listed again", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "gamma"))
+    });
+    until(cx, "alpha's screen again", |cx| {
+        shown(cx).lines().any(|line| line == "300")
+    });
+    cx.simulate_keystrokes("shift-pageup");
+    until(cx, "the history open", |cx| {
+        page.read_with(cx, |p, _| p.histories.contains_key(&0))
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
@@ -6657,6 +6697,74 @@ fn a_session_is_renamed_where_its_name_is_shown(cx: &mut TestAppContext) {
     };
     until(cx, "kept renamed omega", |cx| {
         page.read_with(cx, |p, _| p.fleet.session(&renamed).is_some())
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A name the node refuses is still in its field, with why: the app had not
+/// heard of the session that has it (ahjo-77hp).
+#[gpui::test]
+fn a_name_the_node_refuses_stays_in_its_field(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-rename-refused") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "rename-refused", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let key = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    let rename = page.read_with(cx, |p, _| {
+        let items = p.row_menu(&key).into_iter();
+        let mut renames = items.filter(|r| r.label.starts_with("Rename"));
+        renames
+            .next()
+            .and_then(|r| r.run)
+            .expect("the menu renames")
+    });
+    cx.update(|window, cx| rename(window, cx));
+    until(cx, "the name's field", |cx| {
+        cx.debug_bounds("session-name-field").is_some()
+    });
+    cx.simulate_input("beta");
+    page.update(cx, |p, cx| {
+        let node = p.fleet.get_mut(&running.node).unwrap();
+        node.sessions.retain(|s| s.name != "beta");
+        p.fleet.all.retain(|s| s.name != "beta");
+        p.name_edit.update(cx, |e, cx| e.commit(cx));
+    });
+    let said = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let status = s.hub().read(cx).frame.read(cx).status.clone();
+            status.map(|s| s.text).unwrap_or_default()
+        })
+    };
+    // Its answer is taken only as the app next runs.
+    let is_asked = page.read_with(cx, |p, _| !p.renames.is_empty());
+    assert!(is_asked, "the node was not asked: {}", said(cx));
+    until(cx, "the node's answer", |cx| {
+        page.read_with(cx, |p, _| p.renames.is_empty())
+    });
+    let said = said(cx);
+    assert!(said.contains("Could not rename alpha to beta"), "{said}");
+    assert!(cx.debug_bounds("session-name-field").is_some(), "{said}");
+    let typed = page.read_with(cx, |p, cx| p.name_edit.read(cx).text(cx));
+    assert_eq!(typed, "beta");
+    // The keyboard is still in it.
+    cx.simulate_input("2");
+    cx.simulate_keystrokes("enter");
+    let renamed = Key {
+        name: "beta2".into(),
+        ..key
+    };
+    until(cx, "alpha renamed beta2, its field closed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.session(&renamed).is_some())
+            && cx.debug_bounds("session-name-field").is_none()
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }

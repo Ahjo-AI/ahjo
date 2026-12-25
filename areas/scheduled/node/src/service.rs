@@ -230,9 +230,9 @@ pub trait Runner: Send + Sync {
     fn validate<'a>(&'a self, target: &'a Target) -> BoxFuture<'a, Result<String, String>>;
     /// Pastes the prompt and presses Enter; the pane it went to. Only into
     /// the session tied as `session` where one is given: one that is
-    /// [`Tie::Other`] is refused. A send whose turn does
-    /// not come within `deadline` is withdrawn unsent; one under way is not
-    /// given up as failed while it may still paste.
+    /// [`Tie::Other`] is refused. A send whose text has not
+    /// begun to go in within `deadline` is withdrawn unsent; one under way is
+    /// not given up as failed while it may still paste.
     fn send<'a>(
         &'a self,
         target: &'a Target,

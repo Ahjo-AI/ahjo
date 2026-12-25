@@ -50,6 +50,11 @@ impl Holder {
 }
 
 impl Backend for Holder {
+    /// Its one queue to a client holds both in order.
+    fn replies_in_step(&self) -> bool {
+        true
+    }
+
     fn create_session<'a>(&'a self, spec: &'a crate::SessionSpec) -> Reply<'a, crate::SessionRef> {
         Box::pin(async move {
             spec.validate()?;

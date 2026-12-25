@@ -389,7 +389,8 @@ pub struct Terminals {
     /// Mouse changes asked of nodes, by node and request: the device's name.
     pub mice: HashMap<(String, u32), String>,
     /// Renames asked of a node, by node and request: the session's key as
-    /// it was, and its new name.
+    /// it was, and its new name. One asked with the keyboard in the field
+    /// keeps the field open until the node answers.
     pub renames: HashMap<(String, u32), (Key, String)>,
     /// Each window of the shown tab as last laid out.
     pub tile_bounds: Rc<RefCell<[Option<Bounds<Pixels>>; MAX_WINDOWS]>>,
@@ -703,21 +704,26 @@ impl Terminals {
                     }
                     (Some(Naming::Session(k, at)), InlineEditEvent::Committed(name)) => {
                         let name = name.trim();
-                        let refused = s.refuses_name(&k, name);
-                        if let Some(why) = &refused {
-                            s.report(why, true, None);
-                        }
-                        // Left by the keyboard, a field still open would take the
-                        // next Escape from what has the keyboard now.
-                        if refused.is_some() && edit.focus_handle(cx).is_focused(window) {
+                        // One name at a time: the node still has the last one.
+                        let is_asked = s.renames.values().any(|(asked, _)| *asked == k);
+                        let is_settled = !is_asked
+                            && match s.refuses_name(&k, name) {
+                                Some(why) => {
+                                    s.report(&why, true, None);
+                                    false
+                                }
+                                None => !s.rename_session(&k, name),
+                            };
+                        // Refused, by the app or later by the node, the name is
+                        // still there to change. Left by the keyboard, a field
+                        // still open would take the next Escape from what has
+                        // the keyboard now.
+                        if !is_settled && edit.focus_handle(cx).is_focused(window) {
                             s.naming = Some(Naming::Session(k, at));
                             edit.update(cx, |e, cx| e.resume(cx));
                             return cx.notify();
                         }
                         s.close(surface::RENAME_SESSION, cx);
-                        if refused.is_none() {
-                            s.rename_session(k, name);
-                        }
                     }
                     (Some(Naming::Tab(_)), InlineEditEvent::Reverted) => {
                         s.close(surface::RENAME_TAB, cx);
@@ -993,6 +999,10 @@ impl Terminals {
                     return;
                 };
                 if ok {
+                    // Its field stayed open for the answer.
+                    if matches!(&self.naming, Some(Naming::Session(k, _)) if *k == old) {
+                        self.close(surface::RENAME_SESSION, cx);
+                    }
                     self.settings.workspace.rename_session(&old, &name);
                     let new = Key {
                         name: name.clone(),
@@ -1016,7 +1026,7 @@ impl Terminals {
                     self.report(&format!("Renamed {} to {name}", old.name), false, None);
                 } else {
                     self.report(
-                        &format!("Could not rename {}: {text}", old.name),
+                        &format!("Could not rename {} to {name}: {text}", old.name),
                         true,
                         None,
                     );
@@ -1033,6 +1043,9 @@ impl Terminals {
                     pane,
                 };
                 self.history_arrived(id, at, text, cx)
+            }
+            Notice::HistoryLost { id } => {
+                self.history_wanted.remove(&id);
             }
             Notice::ClaimRefused(why) => {
                 self.report(&format!("tmux kept its size: {why}"), true, None)
@@ -2002,31 +2015,33 @@ impl Terminals {
     }
 
     /// Asks the session's node to rename it; its windows follow once the
-    /// node answers. An empty or unchanged name changes nothing.
-    fn rename_session(&mut self, k: Key, name: &str) {
+    /// node answers. An empty or unchanged name changes nothing. True when
+    /// the name is not settled yet: the node is asked, or could not be.
+    fn rename_session(&mut self, k: &Key, name: &str) -> bool {
         if name.is_empty() || name == k.name {
-            return;
+            return false;
         }
-        let Some(s) = self.fleet.session(&k).cloned() else {
+        let Some(s) = self.fleet.session(k).cloned() else {
             self.report(
                 &format!("Could not rename {}: it is gone", k.name),
                 true,
                 None,
             );
-            return;
+            return false;
         };
         match self.fleet.rename(&k.node, &s.id, name) {
             Some(id) => {
                 self.report(&format!("Renaming {}…", k.name), false, None);
                 self.renames
-                    .insert((k.node.clone(), id), (k, name.to_string()));
+                    .insert((k.node.clone(), id), (k.clone(), name.to_string()));
             }
             None => self.report(
-                &format!("Could not rename {}: its device is away", k.name),
+                &format!("Could not rename {} to {name}: its device is away", k.name),
                 true,
                 None,
             ),
         }
+        true
     }
 
     pub fn attach(&mut self, k: Key, w: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2234,25 +2249,27 @@ impl Terminals {
         else {
             return;
         };
-        let of = m.of.as_ref().map(|(id, _)| id);
-        let live = self
-            .fleet
-            .get(&m.node)
-            .and_then(|c| (c.sessions.iter()).find(|s| Some(&s.id) == of && !m.ended));
+        let live = m.of.as_ref().filter(|_| !m.ended).and_then(|of| {
+            let sessions = &self.fleet.get(&m.node)?.sessions;
+            sessions.iter().find(|s| of.is(s) == Some(true))
+        });
         let Some(k) = live.map(Key::of) else {
             // Enter goes on from here to the next, as from one that opened.
             self.find_cursor = i;
             self.find_shown = Some(i);
             self.find_scroll.scroll_to_item(i);
-            let what = match &m.of {
-                Some((_, name)) => format!("the pane of {name} it was in has ended"),
-                None => "the pane it was in has ended".to_string(),
+            let why = match &m.of {
+                Some(of) if !m.ended => format!(
+                    "whether {} is still the session it was in is not known yet. Try again.",
+                    of.name
+                ),
+                Some(of) => format!(
+                    "the pane of {} it was in has ended, and its output with it.",
+                    of.name
+                ),
+                None => "the pane it was in has ended, and its output with it.".to_string(),
             };
-            self.report(
-                &format!("Cannot open this match: {what}, and its output with it."),
-                true,
-                None,
-            );
+            self.report(&format!("Cannot open this match: {why}"), true, None);
             self.flush(cx);
             cx.notify();
             return;
@@ -2627,7 +2644,7 @@ fn select_line(s: &mut Screen, line: usize, query: &str) {
     let Some((start, end)) = s.history_rows(line) else {
         return;
     };
-    let history = s.term.grid().history_size();
+    let history = s.above();
     let cols = s.term.grid().columns();
     // A joined tmux line can span several rows. Bring the row containing the
     // query into view while selecting the whole logical line.

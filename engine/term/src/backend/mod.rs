@@ -43,6 +43,12 @@ pub trait Backend: Send + Sync + 'static {
         false
     }
 
+    /// Whether a reply always comes before the output from after it. tmux's
+    /// can come after some ([`crate::control`]).
+    fn replies_in_step(&self) -> bool {
+        false
+    }
+
     /// Start an owned session at a fixed size.
     fn create_session<'a>(&'a self, spec: &'a crate::SessionSpec) -> Reply<'a, crate::SessionRef>;
 
