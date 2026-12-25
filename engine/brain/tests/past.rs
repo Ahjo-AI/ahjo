@@ -398,6 +398,89 @@ fn a_day_is_the_users_own_also_when_summer_time_begins_or_ends() {
     );
 }
 
+/// Every one of `days` has as many pages, by the same paths, as the list of
+/// that day alone.
+#[track_caller]
+fn each_day_lists_its_pages(brain: &Brain, days_of: &[Day]) {
+    for day in days_of {
+        let mut told: Vec<&String> = day.pages.iter().chain(&day.gone).collect();
+        told.sort_unstable();
+        let span = brain.span(days(&day.day, &day.day), None).unwrap();
+        let listed: Vec<&String> = span.pages.iter().map(|page| &page.path).collect();
+        assert_eq!(told, listed, "{}", day.day);
+    }
+}
+
+#[test]
+fn two_pages_that_had_one_path_are_two_on_their_days_and_in_the_list() {
+    let home = Home::new();
+    home.write("old.md", "# Old\n\nThe first to stand here, long ago.\n");
+    home.write("new.md", "# New\n\nIt was written somewhere else.\n");
+    home.commit(1);
+    home.write("old.md", "# Old\n\nThe first to stand here, and mended.\n");
+    home.write("new.md", "# New\n\nIt was written elsewhere, and mended.\n");
+    home.commit(2);
+    home.remove("old.md");
+    home.commit(3);
+    home.rename("new.md", "old.md");
+    home.commit(4);
+    let brain = home.open();
+    let asked = days("2031-02-01", "2031-02-04");
+    let (_, worked) = brain.worked_in(asked).unwrap();
+    assert_eq!(worked.days[1].pages, ["old.md", "old.md"]);
+    assert_eq!(brain.span(asked, None).unwrap().pages.len(), 2);
+    each_day_lists_its_pages(&brain, &worked.days);
+}
+
+#[test]
+fn what_is_done_beside_the_brain_or_thrown_away_is_no_part_of_a_span() {
+    let home = Home::new();
+    let beside = home.0.path().join("repo/beside.txt");
+    fs::write(&beside, "one\n").unwrap();
+    home.commit(1);
+    home.write("keel.md", "# Keel\n\nIt is laid.\n");
+    home.commit(2);
+    home.git(&["switch", "-q", "-c", "other"], 2);
+    home.write("keel.md", "# Keel\n\nIt is thrown away.\n");
+    home.commit(3);
+    home.git(&["switch", "-q", "main"], 3);
+    fs::write(&beside, "two\n").unwrap();
+    home.commit(4);
+    let merge = ["merge", "-q", "-s", "ours", "-m", "Keep ours", "other"];
+    home.git(&merge, 5);
+    let asked = Days {
+        from: None,
+        to: Some("2031-02-05"),
+        zone: "UTC",
+    };
+    let brain = home.open();
+    let span = brain.span(asked, None).unwrap();
+    assert_eq!((span.from.as_str(), span.commits.len()), ("2031-02-02", 1));
+    let after = span.pages[0].after.as_ref().unwrap();
+    assert!(after.text.ends_with("It is laid.\n"));
+    let (_, worked) = brain.worked_in(asked).unwrap();
+    let told: Vec<usize> = worked.days.iter().map(|day| day.pages.len()).collect();
+    assert_eq!(told, [1, 0, 0, 0]);
+}
+
+/// More commits than one Git is asked for.
+#[test]
+fn a_long_history_is_told_whole_and_in_its_order() {
+    let home = Home::new();
+    for at in 0..230 {
+        home.write("log.md", &format!("# Log\n\nEntry {at}.\n"));
+        home.commit_at("2031-02-02T12:00:00Z", &format!("entry {at}"));
+    }
+    let asked = days("2031-02-02", "2031-02-02");
+    let span = home.open().span(asked, None).unwrap();
+    let told: Vec<&str> = span.commits.iter().map(|it| it.message.as_str()).collect();
+    let made: Vec<String> = (0..230).rev().map(|at| format!("entry {at}")).collect();
+    assert_eq!(told, made);
+    let page = &span.pages[0];
+    assert!(page.before.is_none() && page.commits.len() == 230);
+    assert!(page.after.as_ref().unwrap().text.ends_with("Entry 229.\n"));
+}
+
 #[test]
 fn the_days_of_a_span_have_the_pages_that_it_lists() {
     let home = Home::new();
@@ -429,18 +512,12 @@ fn the_days_of_a_span_have_the_pages_that_it_lists() {
     let span = brain.span(asked, None).unwrap();
     assert_eq!((worked.reordered, span.reordered), (2, 2));
     let mut listed: Vec<&str> = span.pages.iter().map(|page| page.path.as_str()).collect();
-    listed.dedup();
-    let days_of = worked.days.iter();
-    let mut told: Vec<&str> = days_of
-        .flat_map(|day| day.pages.iter().chain(&day.gone).map(String::as_str))
-        .collect();
-    told.sort_unstable();
-    told.dedup();
-    assert_eq!(listed, told);
+    listed.sort_unstable();
     assert_eq!(listed, ["new/7.md", "new/8.md", "new/9.md", "new/other.md"]);
     let gone: Vec<&[String]> = worked.days.iter().map(|day| &day.gone[..]).collect();
     assert_eq!(gone[3], ["new/8.md", "new/9.md"]);
     assert_eq!(worked.days[1].pages, ["new/8.md", "new/other.md"]);
+    each_day_lists_its_pages(&brain, &worked.days);
     // The days without a span leave out the same commits.
     assert_eq!(brain.worked().unwrap().reordered, 2);
 

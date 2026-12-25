@@ -801,7 +801,8 @@ pub struct DaysListed {
 pub struct DayWorked {
     /// Such as 2031-02-03.
     pub day: String,
-    /// The paths the pages have now. Some may be gone since.
+    /// The paths the pages have now. Some may be gone since, and of a span
+    /// one may be there twice: a page was deleted and another came there.
     pub pages: Vec<String>,
     /// The pages that were deleted that day, by the paths they had last.
     /// Told only of a span.

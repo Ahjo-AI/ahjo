@@ -5,7 +5,9 @@
 //! to it before the move is its own.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::resume_unwind;
 use std::sync::Arc;
+use std::thread;
 
 use ahjo_core::Error;
 use jiff::civil::Date;
@@ -24,6 +26,10 @@ use crate::{Brain, expiry, no_page};
 const REORDERED: usize = 300;
 /// How many commits that took pages out of the inbox are looked through.
 const LOOKED_BACK: usize = 200;
+/// How many Gits read the history at the same time, and the fewest commits
+/// that one is started for.
+const AT_ONCE: usize = 4;
+const FEW: usize = 100;
 /// The most days a span has.
 const LONGEST: i32 = 40_000;
 
@@ -41,7 +47,8 @@ pub struct Worked {
 pub struct Day {
     /// Such as 2031-02-03: in UTC, or in the time zone that was asked for.
     pub day: String,
-    /// The pages, by the paths they have now, each once.
+    /// The pages, by the paths they have now, each once. Of a span, two
+    /// pages may have one path: one was deleted, and another came there.
     pub pages: Vec<String>,
     /// The pages whose last change that day deleted them. Told only of a
     /// span.
@@ -139,10 +146,20 @@ pub struct Recent {
 }
 
 /// A file that a commit touched.
-enum Touched {
-    Moved { from: String, to: String },
-    Written(String),
-    Gone(String),
+struct Touched {
+    /// Where it was; where it was made when it was not there before.
+    from: String,
+    /// Where it is; none when it was deleted.
+    to: Option<String>,
+    /// Git's hash of its text before and after: zeros where it is not there.
+    old: String,
+    new: String,
+}
+
+impl Touched {
+    fn is_moved(&self) -> bool {
+        self.to.as_ref().is_some_and(|to| *to != self.from)
+    }
 }
 
 /// A commit, and the files in the brain that it touched.
@@ -162,7 +179,7 @@ impl Brain {
             return Ok(Worked::default());
         };
         // Every file, so that a page is found where it was before.
-        Ok(by_day(&log(&repo, &["HEAD"])?))
+        Ok(by_day(&log(&repo, &[])?))
     }
 
     /// Every day of `asked`, with the pages worked on and those deleted. The
@@ -181,18 +198,18 @@ impl Brain {
         let followed = follow(&changes, &|change| asked.has(change.seconds));
         // The last thing that was done to a page on a day says what came of
         // it that day, and is met first.
-        let mut days: BTreeMap<Date, BTreeMap<&str, bool>> = BTreeMap::new();
-        for page in &followed.pages {
+        let mut days: BTreeMap<Date, BTreeMap<(&str, usize), bool>> = BTreeMap::new();
+        for (at, page) in followed.pages.iter().enumerate() {
             for touch in page.touches.iter().filter(|touch| !touch.is_reordering) {
                 let day = days.entry(asked.day(changes[touch.change].seconds));
-                (day.or_default().entry(page.path)).or_insert(touch.after.is_none());
+                (day.or_default().entry((page.path, at))).or_insert(touch.after.is_none());
             }
         }
         let oldest = changes.last().map(|change| asked.day(change.seconds));
         let mut all = asked.empty(oldest);
         for day in &mut all {
             let touched = (day.day.parse().ok()).and_then(|day: Date| days.remove(&day));
-            for (path, is_gone) in touched.unwrap_or_default() {
+            for ((path, _), is_gone) in touched.unwrap_or_default() {
                 match is_gone {
                     true => day.gone.push(path.to_owned()),
                     false => day.pages.push(path.to_owned()),
@@ -235,24 +252,18 @@ impl Brain {
         // The two ends of each: before its oldest touch, and after its newest.
         let ends = followed.pages.iter().flat_map(|page| {
             let (first, last) = (&page.touches[page.touches.len() - 1], &page.touches[0]);
-            let commit = |touch: &Touch| changes[touch.change].commit.as_str();
             [
-                Some((format!("{}^", commit(first)), first.before)),
-                last.after.map(|path| (commit(last).to_owned(), path)),
+                (first.old, first.before),
+                (last.new, last.after.unwrap_or(last.before)),
             ]
         });
-        let ends: Vec<Option<(String, &str)>> = ends.collect();
+        let ends: Vec<(&str, &str)> = ends.collect();
         let texts = match &repo {
-            Some(repo) => {
-                let asked: Vec<(String, &str)> = ends.iter().flatten().cloned().collect();
-                texts(repo, &asked)?
-            }
+            Some(repo) => blobs(repo, ends.iter().map(|(hash, _)| *hash))?,
             None => Vec::new(),
         };
-        let mut texts = texts.into_iter();
-        let mut then = ends.iter().map(|end| {
-            let (_, path) = end.as_ref()?;
-            let text = texts.next().flatten()?;
+        let mut then = ends.iter().zip(texts).map(|((_, path), text)| {
+            let text = text?;
             let page = Page::read(path, &text, &now.policy);
             Some(Then {
                 path: (*path).to_owned(),
@@ -304,15 +315,13 @@ impl Brain {
         let Some(repo) = history_of(self)? else {
             return Ok(Vec::new());
         };
-        let changes = log(&repo, &[&format!("-n{most}")])?;
+        let changes = touched_by(&repo, commits(&repo, &[&format!("-n{most}")])?)?;
         Ok((changes.into_iter())
             .map(|change| {
                 let pages: BTreeMap<&str, &Arc<Page>> = (change.touched.iter())
-                    .filter_map(|touched| match touched {
-                        Touched::Moved { to, .. } | Touched::Written(to) => {
-                            Some((to.as_str(), now.pages.at(to)?))
-                        }
-                        Touched::Gone(_) => None,
+                    .filter_map(|touched| {
+                        let to = touched.to.as_deref()?;
+                        Some((to, now.pages.at(to)?))
                     })
                     .collect();
                 Recent {
@@ -343,14 +352,12 @@ impl Brain {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let asked = [&["--no-walk=unsorted"], commits.as_slice()].concat();
-        let changes = log(&repo, &asked)?;
+        let changes = touched_by(&repo, commits.join("\n").into_bytes())?;
         let left: Vec<(&Change, &str)> = (changes.iter())
             .flat_map(|change| {
-                (change.touched.iter()).filter_map(move |touched| match touched {
-                    Touched::Moved { from, .. } | Touched::Gone(from) => Some((change, &**from)),
-                    Touched::Written(_) => None,
-                })
+                (change.touched.iter())
+                    .filter(|touched| touched.is_moved() || touched.to.is_none())
+                    .map(move |touched| (change, touched.from.as_str()))
             })
             .filter(|(_, path)| now.policy.is_inbox(path) && is_page(path, &now.policy))
             .filter(|(_, path)| !path.contains('\n'))
@@ -469,8 +476,8 @@ impl Asked {
             ))
         });
         match &since {
-            Some(since) => log(repo, &[since, "HEAD"]),
-            None => log(repo, &["HEAD"]),
+            Some(since) => log(repo, &[since]),
+            None => log(repo, &[]),
         }
     }
 }
@@ -487,19 +494,50 @@ fn history_of(brain: &Brain) -> Result<Option<Repo>, Error> {
 const FORMAT: &str = "--format=%x01%H%x00%ct%x00%an%x00\
     %(trailers:key=Co-Authored-By,valueonly,separator=%x02)%x00%s%x00";
 
-/// The commits that `asked` names, the newest first, with what each touched
-/// in the brain. A merge names no file of its own.
+/// The commits that `asked` names, the newest first, each on a line.
+fn commits(repo: &Repo, asked: &[&str]) -> Result<Vec<u8>, Error> {
+    let mut git = repo.git();
+    git.arg("rev-list").args(asked).args(["HEAD", "--"]);
+    out(git.arg(place(repo)))
+}
+
+/// The commits of `asked` that touched the brain, the newest first, with
+/// what each did there.
 fn log(repo: &Repo, asked: &[&str]) -> Result<Vec<Change>, Error> {
-    let said = out(repo
-        .git()
-        .args(["-c", "diff.renameLimit=20000", "log", "-z", "-M"])
-        .args(["--name-status", FORMAT])
-        .args(asked)
-        .arg("--")
-        .arg(match repo.prefix.is_empty() {
-            true => ".",
-            false => &repo.prefix,
-        }))?;
+    // Sparse, Git does not look into each commit twice: here for whether it
+    // touched the brain, and below for what.
+    let commits = commits(repo, &[&["--sparse"], asked].concat())?;
+    let commits: Vec<&[u8]> = commits.split_inclusive(|byte| *byte == b'\n').collect();
+    // One commit that moved many files may take Git as long as all the
+    // others.
+    let share = commits.len().div_ceil(AT_ONCE).max(FEW);
+    let changes = thread::scope(|scope| {
+        let shares: Vec<_> = (commits.chunks(share))
+            .map(|share| scope.spawn(|| touched_by(repo, share.concat())))
+            .collect();
+        (shares.into_iter())
+            .map(|share| share.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect::<Result<Vec<_>, Error>>()
+    })?;
+    Ok(changes.into_iter().flatten().collect())
+}
+
+/// Where in the repository the brain is.
+fn place(repo: &Repo) -> &str {
+    match repo.prefix.is_empty() {
+        true => ".",
+        false => &repo.prefix,
+    }
+}
+
+/// `commits`, each on a line, with what each touched in the brain. A merge
+/// names no file of its own.
+fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
+    let mut git = repo.git();
+    git.args(["-c", "diff.renameLimit=20000", "log", "-z", "-M"])
+        .args(["--raw", "--no-abbrev", FORMAT])
+        .args(["--no-walk=unsorted", "--stdin", "--"]);
+    let said = fed(git.arg(place(repo)), commits)?;
     let mut changes = Vec::new();
     for change in said.split(|byte| *byte == 1).skip(1) {
         let mut parts = (change.split(|byte| *byte == 0)).map(|part| {
@@ -523,15 +561,30 @@ fn log(repo: &Repo, asked: &[&str]) -> Result<Vec<Change>, Error> {
         while let Some(how) = Some(next()).filter(|how| !how.is_empty()) {
             let inside = |path: String| path.strip_prefix(&repo.prefix).map(str::to_owned);
             let first = inside(next());
-            touched.extend(match how.as_bytes()[0] {
-                b'R' => match (first, inside(next())) {
-                    (Some(from), Some(to)) => Some(Touched::Moved { from, to }),
-                    (from, to) => from.map(Touched::Gone).or(to.map(Touched::Written)),
+            // `:<mode> <mode> <hash> <hash> <what was done>`.
+            let words: Vec<&str> = how.split(' ').collect();
+            let [_, _, old, new, how] = words[..] else {
+                return Err(failed(format!("git said {how:?} of a file in {commit}")));
+            };
+            let made = |to: String| (to.clone(), Some(to), repo.zero.as_str());
+            let file = match how.as_bytes().first() {
+                Some(b'R') => match (first, inside(next())) {
+                    (Some(from), to) => Some((from, to, old)),
+                    (None, to) => to.map(made),
                 },
-                b'C' => inside(next()).map(Touched::Written),
-                b'D' => first.map(Touched::Gone),
-                _ => first.map(Touched::Written),
-            });
+                Some(b'C') => inside(next()).map(made),
+                Some(b'D') => first.map(|from| (from, None, old)),
+                _ => first.map(|path| (path.clone(), Some(path), old)),
+            };
+            touched.extend(file.map(|(from, to, old)| Touched {
+                new: match to {
+                    Some(_) => new.to_owned(),
+                    None => repo.zero.clone(),
+                },
+                old: old.to_owned(),
+                from,
+                to,
+            }));
         }
         changes.push(Change {
             commit,
@@ -560,6 +613,9 @@ struct Touch<'a> {
     before: &'a str,
     /// Where it is after it; none when it is deleted.
     after: Option<&'a str>,
+    /// Its text before and after it, by Git's hash.
+    old: &'a str,
+    new: &'a str,
     /// The change put the brain in another order.
     is_reordering: bool,
 }
@@ -588,16 +644,12 @@ fn follow<'a>(changes: &'a [Change], is_asked: &dyn Fn(&Change) -> bool) -> Trai
         // All are found where they are after it, before any is put where it
         // was.
         for touched in &change.touched {
-            let (before, after) = match touched {
-                Touched::Moved { from, to } => (from.as_str(), Some(to.as_str())),
-                Touched::Written(path) => (path.as_str(), Some(path.as_str())),
-                Touched::Gone(path) => (path.as_str(), None),
-            };
+            let (before, after) = (touched.from.as_str(), touched.to.as_deref());
             let path = after.unwrap_or(before);
-            let known = match touched {
+            let known = match touched.is_moved() {
                 // Another page may have been there before it came.
-                Touched::Moved { .. } => at.remove(path),
-                _ => at.get(path).copied(),
+                true => at.remove(path),
+                false => at.get(path).copied(),
             };
             let page = known.unwrap_or_else(|| {
                 pages.push(Followed {
@@ -610,6 +662,8 @@ fn follow<'a>(changes: &'a [Change], is_asked: &dyn Fn(&Change) -> bool) -> Trai
                 change: change_at,
                 before,
                 after,
+                old: &touched.old,
+                new: &touched.new,
                 is_reordering: false,
             };
             touches.push((page, touch));
@@ -663,17 +717,11 @@ fn by_day(changes: &[Change]) -> Worked {
 
 /// Where the page at `path` went in `change`, and whether it was moved there.
 fn went(change: &Change, path: &str, policy: &Policy) -> (Vec<String>, bool) {
-    let moved = (change.touched.iter()).find_map(|touched| match touched {
-        Touched::Moved { from, to } if from == path => Some(to.clone()),
-        _ => None,
-    });
-    if let Some(to) = moved {
+    let moved = (change.touched.iter()).find(|it| it.is_moved() && it.from == path);
+    if let Some(to) = moved.and_then(|moved| moved.to.clone()) {
         return (vec![to], true);
     }
-    let pages = (change.touched.iter()).filter_map(|touched| match touched {
-        Touched::Moved { to, .. } | Touched::Written(to) => Some(to),
-        Touched::Gone(_) => None,
-    });
+    let pages = (change.touched.iter()).filter_map(|touched| touched.to.as_ref());
     let pages = pages.filter(|to| is_page(to, policy) && !policy.is_inbox(to));
     (pages.cloned().collect(), false)
 }
@@ -681,19 +729,28 @@ fn went(change: &Change, path: &str, policy: &Policy) -> (Vec<String>, bool) {
 /// The texts of files, each a commit and a path in the brain; none for one
 /// that Git does not hold.
 fn texts(repo: &Repo, files: &[(String, &str)]) -> Result<Vec<Option<String>>, Error> {
-    let mut asked = String::new();
-    for (commit, path) in files {
-        // Git is asked for each on a line of its own.
-        asked.push_str(&match path.contains('\n') {
-            true => format!("{}\n", repo.zero),
-            false => format!("{commit}:{}{path}\n", repo.prefix),
-        });
-    }
+    let names: Vec<String> = (files.iter())
+        .map(|(commit, path)| match path.contains('\n') {
+            // Git is asked for each on a line of its own.
+            true => repo.zero.clone(),
+            false => format!("{commit}:{}{path}", repo.prefix),
+        })
+        .collect();
+    blobs(repo, names.iter().map(String::as_str))
+}
+
+/// The texts that Git has by `names`, each a hash or a commit and a path;
+/// none for one that it does not hold.
+fn blobs<'a>(
+    repo: &Repo,
+    names: impl Iterator<Item = &'a str> + Clone,
+) -> Result<Vec<Option<String>>, Error> {
+    let asked: String = names.clone().flat_map(|name| [name, "\n"]).collect();
     let mut git = repo.git();
     let said = fed(git.args(["cat-file", "--batch"]), asked.into_bytes())?;
     let mut rest = said.as_slice();
     let mut texts = Vec::new();
-    for _ in files {
+    for _ in names {
         let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
             return Err(failed("git cat-file ended before its last answer"));
         };
