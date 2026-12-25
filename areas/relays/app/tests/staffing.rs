@@ -311,6 +311,8 @@ fn catalog_pickers_offer_sorted_agents_and_model_efforts_and_save_the_choice(
         now == before + 1
             && seat.model == ahjo_relays_contract::HARNESS_DEFAULT_MODEL
             && cx.debug_bounds("relays-error").is_none()
+            // The page has the answer too, not the node alone.
+            && shell.read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx).is_empty())
     });
     rt.block_on(common::call(
         &client,

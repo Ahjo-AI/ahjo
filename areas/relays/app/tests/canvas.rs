@@ -698,6 +698,13 @@ fn open_held_in<'a>(
     (shell, cx)
 }
 
+/// Whether the page has the answer to every write. Asking the window to
+/// close would say so too, but where it is not yet so the window's question
+/// comes up and takes the next click.
+fn all_saved(shell: &Entity<ahjo_app_shell::Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx).is_empty())
+}
+
 /// A move and a wire taken off while an earlier move is still being saved
 /// are written after it, and the cards stay where they were let go meanwhile
 /// (ahjo-ekm4).
@@ -938,13 +945,13 @@ fn a_refusal_stays_said_when_a_queued_step_is_wired(cx: &mut TestAppContext) {
     let slow = Arc::new(Slow::default());
     let running = start_slow(&slow);
     slow.refuses_places.store(true, Ordering::SeqCst);
-    let cx = open_held(&slow, &running, cx);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
     // With its wire off, Work offers the step that comes next.
     slow.is_held.store(false, Ordering::SeqCst);
     let port = middle(cx, "relay-port-end_done:in");
     drag(cx, port, (0., -200.));
     until(cx, "the wire is off", |cx| {
-        cx.debug_bounds("canvas-next-fmn_work").is_some() && cx.simulate_close()
+        cx.debug_bounds("canvas-next-fmn_work").is_some() && all_saved(&shell, cx)
     });
     slow.is_held.store(true, Ordering::SeqCst);
     let work = middle(cx, "relay-card-fmn_work");
@@ -993,7 +1000,7 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
     let slow = Arc::new(Slow::default());
     let running = start_slow(&slow);
     slow.refuses_places.store(true, Ordering::SeqCst);
-    let cx = open_held(&slow, &running, cx);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
     for down in [60., 30., 30.] {
         let work = middle(cx, "relay-card-fmn_work");
         drag(cx, work, (0., down));
@@ -1003,7 +1010,7 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
     }
     slow.is_held.store(false, Ordering::SeqCst);
     until(cx, "all three refused", |cx| {
-        slow.waiting.load(Ordering::SeqCst) == 3 && cx.simulate_close()
+        slow.waiting.load(Ordering::SeqCst) == 3 && all_saved(&shell, cx)
     });
     let said = first_words(cx);
     assert_eq!(said.matches("was not saved").count(), 1, "{said}");
@@ -1086,10 +1093,10 @@ fn a_refused_move_made_again_and_saved_is_no_longer_said(cx: &mut TestAppContext
 fn a_refusal_goes_with_the_relay_it_was_on(cx: &mut TestAppContext) {
     let slow = Arc::new(Slow::default());
     let running = start_slow(&slow);
-    let cx = open_held(&slow, &running, cx);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
     refuse_move_before_wire(&slow, cx);
     slow.holds_edits.store(false, Ordering::SeqCst);
-    until(cx, "all is saved", |cx| cx.simulate_close());
+    until(cx, "all is saved", |cx| all_saved(&shell, cx));
     assert!(cx.debug_bounds("relays-error").is_some());
     ahjo_testkit::app::click(cx, "relay-overview");
     until(cx, "the overview", |cx| {
