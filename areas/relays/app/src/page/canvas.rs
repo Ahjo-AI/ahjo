@@ -620,9 +620,8 @@ impl RelaysPage {
                     .child(self.empty_relay(t, "canvas-empty", cx)),
             );
         }
-        for reply in self.canvas_comments(t, relay, &board, &view, cx) {
-            layer = layer.child(reply);
-        }
+        let (marks, opened_comments) = self.canvas_comments(t, relay, &board, &view, cx);
+        layer = layer.children(marks);
         if !running {
             for port in &ports {
                 layer = layer.child(self.canvas_port(t, relay, port, &view, cx));
@@ -690,6 +689,7 @@ impl RelaysPage {
                     .tooltip(kit::tip(message)),
             );
         }
+        layer = layer.children(opened_comments);
         let fit = board.clone();
         // The board's own controls, in one quiet row in its corner: out,
         // the zoom, in, and Fit.

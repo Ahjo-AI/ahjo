@@ -359,6 +359,9 @@ impl RelaysPage {
         }
         cx.notify();
     }
+    /// The cards' comment marks, and the comments opened from one, which go
+    /// over everything else on the board, ports and other cards' marks
+    /// included.
     pub(super) fn canvas_comments(
         &self,
         t: &Theme,
@@ -366,7 +369,7 @@ impl RelaysPage {
         board: &board::Board,
         view: &View,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let Some(comments) = self.comments.as_ref() else {
             let notice = if let Some(error) = &self.comments_ui.error {
                 div()
@@ -393,18 +396,15 @@ impl RelaysPage {
             } else {
                 div().text_color(t.dim).child("Reading comments…")
             };
-            return vec![
-                div()
-                    .absolute()
-                    .left(px(PAD))
-                    .bottom(px(PAD))
-                    .child(notice)
-                    .into_any_element(),
-            ];
+            let notice = div()
+                .absolute()
+                .left(px(PAD))
+                .bottom(px(PAD))
+                .child(notice)
+                .into_any_element();
+            return (vec![notice], vec![]);
         };
         let mut out = Vec::new();
-        // Comments opened lie over everything else on the board, other
-        // cards' marks included, so it goes last.
         let mut opened = Vec::new();
         for card in &board.cards {
             let replies = card_replies(comments, &card.id);
@@ -451,8 +451,7 @@ impl RelaysPage {
                 ));
             }
         }
-        out.extend(opened);
-        out
+        (out, opened)
     }
     /// A card's comment mark astride its top-right corner: how many replies
     /// its comments hold, or, under the pointer, a plus to begin one.
@@ -546,6 +545,9 @@ impl RelaysPage {
             .text_color(look.text)
             .shadow_sm()
             .text_size(px(CARD_TEXT * z))
+            // Nothing under it hears the pointer; the wheel still moves the
+            // board.
+            .block_mouse_except_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut list = pane::scroll(SharedString::from(format!("canvas-comments-list-{target}")))
             .gap(px(GAP * z))
