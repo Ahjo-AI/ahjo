@@ -18,7 +18,7 @@
 //! and all; a page without anything chosen fills the detail with [`empty`].
 
 use crate::ask::Ask;
-use crate::frame::Status;
+use crate::frame::{self, Status};
 use crate::host::Host;
 use crate::theme::{Theme, art, size, theme, ty};
 use crate::widgets::field;
@@ -779,17 +779,16 @@ pub fn detail_frame(head: Div, body: impl IntoElement) -> Div {
 /// The header line: as high as the tab bar, a rule under it. A list's
 /// head comes from [`list_head`]; a detail's holds the thing's [`title`],
 /// then [`send`] and its actions. Tab goes from a field in it to its
-/// buttons.
+/// buttons, by the rule of [`frame::tab_key`].
 pub fn head(t: &Theme) -> Div {
+    let tab = |back: bool, window: &mut Window, cx: &mut App| {
+        if frame::tab_on(frame::of(window, cx).as_ref(), back, window, cx) {
+            cx.stop_propagation();
+        }
+    };
     div()
-        .capture_action(|_: &field::Tab, window, cx| {
-            window.focus_next(cx);
-            cx.stop_propagation();
-        })
-        .capture_action(|_: &field::TabBack, window, cx| {
-            window.focus_prev(cx);
-            cx.stop_propagation();
-        })
+        .capture_action(move |_: &field::Tab, window, cx| tab(false, window, cx))
+        .capture_action(move |_: &field::TabBack, window, cx| tab(true, window, cx))
         .flex_none()
         .h(px(size::TAB_BAR))
         .px(px(size::HEAD_PAD))
@@ -1922,8 +1921,13 @@ mod keeps_place {
     }
 
     impl gpui::Render for Headed {
-        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
             let t = theme(cx).clone();
+            let over = frame::over_window(&self.frame, window, cx);
             let act = |name: &'static str| {
                 act(&t, name, name)
                     .debug_selector(move || name.into())
@@ -1944,11 +1948,13 @@ mod keeps_place {
                         .child(folding(&self.fold, acts.into()))
                         .child(more),
                 )
+                .children(over)
         }
     }
 
     #[gpui::test]
     fn tab_reaches_every_button_a_head_shows_and_none_it_folds(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
         cx.update(|cx| {
             cx.set_global(Theme::default());
             field::bind_keys(cx);
@@ -2003,6 +2009,27 @@ mod keeps_place {
         let at = cx.debug_bounds("more").unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::none());
         assert_eq!(pressed(cx), ["more"]);
+        assert!(page.update_in(cx, |p, window, _| p.focus.is_focused(window)));
+
+        // With something open over the page, Tab leaves neither the page
+        // nor a field in its head.
+        page.update_in(cx, |page, window, cx| {
+            let search = page.search.read(cx).focus_handle(cx);
+            window.focus(&search, cx);
+            let menu = crate::menu::Menu::new(vec![crate::menu::MenuRow::new("Row", |_, _| {})]);
+            let popup = crate::popup::Popup::menu(crate::popup::Spot::default(), menu);
+            page.frame
+                .update(cx, |f, cx| f.open_popup("page", popup, cx));
+        });
+        cx.run_until_parked();
+        for key in ["tab", "shift-tab"] {
+            press(cx, key);
+            assert!(page.update_in(cx, |p, window, cx| {
+                p.search.read(cx).focus_handle(cx).is_focused(window)
+            }));
+        }
+        start(cx);
+        press(cx, "tab");
         assert!(page.update_in(cx, |p, window, _| p.focus.is_focused(window)));
     }
 }

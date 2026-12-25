@@ -736,18 +736,27 @@ pub fn tab_key(
     cx: &mut App,
 ) -> bool {
     let held = e.keystroke.modifiers;
-    if e.keystroke.key != "tab"
-        || held.control
-        || held.alt
-        || held.platform
-        || !frame.read(cx).stack.is_empty()
-    {
+    if e.keystroke.key != "tab" || held.control || held.alt || held.platform {
         return false;
     }
-    if held.shift {
-        window.focus_prev(cx);
-    } else {
-        window.focus_next(cx);
+    tab_on(Some(frame), held.shift, window, cx)
+}
+
+/// The keyboard goes to the window's next control, or `back` to the one
+/// before, unless something is open over the page of `frame`. True when it
+/// went.
+pub(crate) fn tab_on(
+    frame: Option<&Entity<AppFrame>>,
+    back: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if frame.is_some_and(|f| !f.read(cx).stack.is_empty()) {
+        return false;
+    }
+    match back {
+        true => window.focus_prev(cx),
+        false => window.focus_next(cx),
     }
     true
 }

@@ -3,8 +3,8 @@
 
 use crate::theme::{Theme, art, size, ty};
 use gpui::{
-    AnimationExt, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, img,
-    prelude::*, px,
+    AnimationExt, App, BoxShadow, Div, ElementId, FontWeight, Hsla, SharedString, Stateful,
+    StyleRefinement, Window, div, img, point, prelude::*, px,
 };
 
 /// A field's or a section's label: the theme's group label, quieter.
@@ -125,6 +125,21 @@ pub fn page_bar(t: &Theme) -> Div {
         .border_color(t.divider)
 }
 
+/// The focus ring of a control filled with the accent, on which the line the
+/// others take would hardly show: the accent again, a line of ground between.
+fn ring(t: &Theme) -> impl Fn(StyleRefinement) -> StyleRefinement + 'static {
+    let (ground, accent) = (t.bg, t.accent);
+    move |s| {
+        s.border_color(ground).shadow(vec![BoxShadow {
+            color: accent,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: false,
+        }])
+    }
+}
+
 /// A small switch, reachable with Tab and flipped with Space or Enter.
 pub fn toggle(t: &Theme, id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     let accent = t.accent;
@@ -141,7 +156,10 @@ pub fn toggle(t: &Theme, id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .bg(if on { t.accent } else { t.raised })
         .border_1()
         .border_color(if on { t.accent } else { t.divider })
-        .focus(move |s| s.border_color(accent))
+        .map(|d| match on {
+            true => d.focus(ring(t)),
+            false => d.focus(move |s| s.border_color(accent)),
+        })
         .cursor_pointer()
         .child(
             div()
@@ -345,7 +363,7 @@ pub fn button(
             .text_color(t.on_accent())
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.opacity(crate::theme::fade::HOVER))
-            .focus(move |s| s.border_color(text)),
+            .focus(ring(t)),
         Kind::Plain => b
             .border_color(t.divider)
             .text_color(t.text)
