@@ -2103,6 +2103,15 @@ async fn a_follower_starts_from_output_in_another_window() {
 struct Counting {
     inner: ahjo_term::backend::tmux::Socket,
     commands: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    hold: std::sync::Arc<Hold>,
+}
+
+/// Holds the reply of one session listing back, once armed.
+#[derive(Default)]
+struct Hold {
+    armed: std::sync::atomic::AtomicBool,
+    held: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 impl ahjo_term::backend::Backend for Counting {
@@ -2124,7 +2133,16 @@ impl ahjo_term::backend::Backend for Counting {
     fn command<'a>(&'a self, args: &'a [&'a str]) -> ahjo_term::backend::Reply<'a, String> {
         self.commands
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.command(args)
+        Box::pin(async move {
+            let reply = self.inner.command(args).await;
+            let armed = &self.hold.armed;
+            if args[0] == "list-sessions" && armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                self.hold.held.notify_one();
+                self.hold.release.notified().await;
+            }
+            reply
+        })
     }
     fn size<'a>(
         &'a self,
@@ -2159,6 +2177,7 @@ async fn nobody_looking_runs_nothing() {
     let engine = Engine::start_lazy(Counting {
         inner: server.socket(),
         commands: commands.clone(),
+        hold: Default::default(),
     });
     engine.ready().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -2177,5 +2196,32 @@ async fn nobody_looking_runs_nothing() {
     })
     .await;
     drop(looking);
+    engine.stop().await;
+}
+
+/// A listing that read the server before the question does not answer it,
+/// though it finishes after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_under_way_is_not_fresh() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    engine.ready().await;
+    hold.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(engine.look());
+    hold.held.notified().await;
+    server.new_session("beta", 100, 30);
+    // Polled in this order: the question is asked, then the listing ends.
+    tokio::join!(engine.fresh(), async { hold.release.notify_one() });
+    let sessions = engine.sessions();
+    let names: Vec<_> = sessions.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "beta"]);
     engine.stop().await;
 }
