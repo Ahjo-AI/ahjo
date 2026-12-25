@@ -221,11 +221,17 @@ fn what_days_added_up_to_is_asked_for_once(cx: &mut TestAppContext) {
     assert_eq!(titles(&list(&app, cx).pages), ["Tides", "Kelp", "Knots"]);
     choose(&app, (3, 0), cx);
     assert!(bounds(cx, "summed").is_none());
+    // The answer kept is of other days than these.
+    click(cx, "sum-up");
+    shown(cx, "summed");
+    assert_eq!(agent.asked(), 2);
+    let from = agent.says().asked[1]["span"]["from"].clone();
+    assert_eq!(from, json!(on(3)));
     choose(&app, (6, 0), cx);
     assert!(bounds(cx, "summed").is_none(), "it comes when asked for");
     click(cx, "sum-up");
     shown(cx, "summed");
-    assert_eq!(agent.asked(), 1);
+    assert_eq!(agent.asked(), 2);
 
     // The keys walk it, and step back out of it.
     cx.simulate_keystrokes("down down enter");
