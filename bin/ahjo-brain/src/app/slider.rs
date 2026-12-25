@@ -44,8 +44,11 @@ pub(super) struct Slider {
     asking: Option<Task<()>>,
     told: Option<Result<SpanShown, Error>>,
     is_desk_open: bool,
-    /// The row pointed at or stood on, by its page's path.
-    lit: Highlight<String>,
+    /// The row pointed at or stood on.
+    lit: Highlight<Key>,
+    /// The hand is in the list, whose rows stay where they are until it has
+    /// left.
+    is_held: bool,
     scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     playing: Option<Playing>,
@@ -61,9 +64,40 @@ pub(super) struct List {
     pub desk: Vec<Row>,
 }
 
+/// Which page a row is of. One that was deleted and one that was moved to
+/// its path since share the path, and are told apart by their order in the
+/// brain's answer: the one there last is first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Key {
+    pub path: String,
+    pub nth: usize,
+}
+
+impl Key {
+    /// Those of `paths`, in their order.
+    fn all<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<Key> {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        paths
+            .map(|path| {
+                let next = seen.entry(path).or_default();
+                let nth = std::mem::replace(next, *next + 1);
+                Key {
+                    path: path.to_owned(),
+                    nth,
+                }
+            })
+            .collect()
+    }
+
+    /// Its page in the sky; one whose path another has now is not there.
+    fn page(&self, corpus: &Corpus) -> Option<usize> {
+        corpus.by_path(&self.path).filter(|_| self.nth == 0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Row {
-    pub path: String,
+    pub key: Key,
     pub title: String,
     /// It in the sky; none when it is gone.
     pub page: Option<usize>,
@@ -74,7 +108,7 @@ pub(super) struct Row {
 
 /// A page of the list, opened on what changed in it.
 struct Opened {
-    path: String,
+    key: Key,
     title: String,
     asked: u64,
     asking: Option<Task<()>>,
@@ -174,14 +208,15 @@ impl List {
         let mut of_desk = OfDesk::new(corpus);
         let mut rows: Vec<(usize, bool, Row)> = match told {
             Some(told) => (told.pages.iter())
-                .map(|it| {
+                .zip(Key::all(told.pages.iter().map(|it| it.path.as_str())))
+                .map(|(it, key)| {
                     let row = Row {
-                        path: it.path.clone(),
                         title: match it.title.as_str() {
                             "" => stem(&it.path),
                             title => title.to_owned(),
                         },
-                        page: corpus.by_path(&it.path),
+                        page: key.page(corpus),
+                        key,
                         changes: Some(it.commits.len()),
                         is_deleted: it.became == Became::Deleted,
                     };
@@ -197,7 +232,10 @@ impl List {
                     let page = corpus.by_path(path);
                     let known = page.map(|p| &corpus.pages[p]);
                     let row = Row {
-                        path: path.to_owned(),
+                        key: Key {
+                            path: path.to_owned(),
+                            nth: 0,
+                        },
                         title: known.map_or_else(|| stem(path), |it| it.title.clone()),
                         page,
                         changes: None,
@@ -213,7 +251,7 @@ impl List {
         };
         rows.sort_by(|(n, _, a), (m, _, b)| {
             m.cmp(n)
-                .then_with(|| (&a.title, &a.path).cmp(&(&b.title, &b.path)))
+                .then_with(|| (&a.title, &a.key).cmp(&(&b.title, &b.key)))
         });
         let mut list = List::default();
         for (_, is_desk, row) in rows {
@@ -229,10 +267,10 @@ impl List {
     /// and the others after them.
     fn placed_as(mut self, old: &List) -> List {
         for (rows, old) in [(&mut self.pages, &old.pages), (&mut self.desk, &old.desk)] {
-            let places: HashMap<&str, usize> = (old.iter().enumerate())
-                .map(|(at, row)| (row.path.as_str(), at))
+            let places: HashMap<&Key, usize> = (old.iter().enumerate())
+                .map(|(at, row)| (&row.key, at))
                 .collect();
-            rows.sort_by_key(|row| *places.get(row.path.as_str()).unwrap_or(&usize::MAX));
+            rows.sort_by_key(|row| *places.get(&row.key).unwrap_or(&usize::MAX));
         }
         self
     }
@@ -315,8 +353,12 @@ impl<'a> OfDesk<'a> {
 
 impl Change {
     /// What `told` says of the page it was asked for.
-    fn new(told: SpanShown, today: Day) -> Change {
-        let Some(page) = told.pages.first() else {
+    fn new(told: SpanShown, key: &Key, today: Day) -> Change {
+        let keys = Key::all(told.pages.iter().map(|it| it.path.as_str()));
+        let at = keys.iter().position(|it| it == key);
+        // One that went by this path then has another now.
+        let at = at.or((key.nth == 0).then_some(0));
+        let Some(page) = at.and_then(|at| told.pages.get(at)) else {
             return Change {
                 says: vec!["It did not change on these days.".into()],
                 words: None,
@@ -446,6 +488,7 @@ impl Slider {
             told: None,
             is_desk_open: false,
             lit: Highlight::new(),
+            is_held: false,
             scroll: UniformListScrollHandle::new(),
             opened: None,
             playing: None,
@@ -521,9 +564,9 @@ impl Slider {
         let told = self.told.as_ref().and_then(|told| told.as_ref().ok());
         let list = List::new(&self.history, self.range, told, &data.corpus);
         // Under a hand no row moves.
-        self.list = Rc::new(match self.lit.lit() {
-            Some(_) => list.placed_as(&self.list),
-            None => list,
+        self.list = Rc::new(match self.is_held {
+            true => list.placed_as(&self.list),
+            false => list,
         });
     }
 
@@ -548,8 +591,8 @@ impl Slider {
         self.list.pages.iter().chain(desk)
     }
 
-    fn row(&self, path: &str) -> Option<&Row> {
-        self.rows().find(|row| row.path == path)
+    fn row(&self, key: &Key) -> Option<&Row> {
+        self.rows().find(|row| row.key == *key)
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -560,7 +603,7 @@ impl Slider {
 
     /// Brings the row lit by a key into view.
     fn reveal(&self) {
-        let is_lit = |row: &Row| self.lit.lit() == Some(&row.path);
+        let is_lit = |row: &Row| self.lit.lit() == Some(&row.key);
         let at = self.lines().iter().position(|line| match *line {
             Line::Page(at) => is_lit(&self.list.pages[at]),
             Line::Record(at) => is_lit(&self.list.desk[at]),
@@ -608,8 +651,8 @@ impl Slider {
             let ringed = self.list.pages.iter().filter_map(|row| row.page);
             lit.ringed = ringed.take(k::NAMED_MOST).collect();
             lit.pointed = match &self.opened {
-                Some(opened) => data.corpus.by_path(&opened.path),
-                None => (self.lit.lit()).and_then(|path| data.corpus.by_path(path)),
+                Some(opened) => opened.key.page(&data.corpus),
+                None => (self.lit.lit()).and_then(|key| key.page(&data.corpus)),
             };
         }
         for (page, warmth) in lit.warmth.iter().enumerate() {
@@ -768,6 +811,7 @@ impl BrainApp {
         slider.playing = None;
         slider.left();
         slider.lit.set(None);
+        slider.is_held = false;
         slider.scroll.scroll_to_item(0, ScrollStrategy::Top);
         slider.relist(&data);
         self.ask_of_days(cx);
@@ -797,7 +841,7 @@ impl BrainApp {
         let opened = self.slider_mut().and_then(|it| it.opened.as_mut());
         let Some(opened) = opened else { return };
         opened.asked = asked;
-        let page = opened.path.clone();
+        let page = opened.key.clone();
         let asking = self.ask_span(asked, Some(page), cx);
         if let Some(opened) = self.slider_mut().and_then(|it| it.opened.as_mut()) {
             opened.asking = asking;
@@ -807,12 +851,7 @@ impl BrainApp {
     /// Asks once the days have rested, for as long as the task is kept: other
     /// days chosen meanwhile take its place, and it is never sent. The wait is
     /// off the thread that draws, so that a slow frame does not hold it up.
-    fn ask_span(
-        &self,
-        asked: u64,
-        page: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Option<Task<()>> {
+    fn ask_span(&self, asked: u64, page: Option<Key>, cx: &mut Context<Self>) -> Option<Task<()>> {
         let slider = self.slider()?;
         let (range, today, brain) = (slider.range, slider.today, self.brain.clone());
         let zone = slider.zone.clone();
@@ -821,18 +860,19 @@ impl BrainApp {
             .timer(std::time::Duration::from_millis(motion::SEARCH_WAIT));
         let told = cx.background_spawn(async move {
             rest.await;
-            let is_page = page.is_some();
             off(async move {
                 let span = DaySpan {
                     from: Some(history::iso(range.from)),
                     to: Some(history::iso(range.to)),
                     zone,
                 };
-                let told = brain.span(span, page).await?;
+                let told = brain
+                    .span(span, page.as_ref().map(|it| it.path.clone()))
+                    .await?;
                 // Two long texts take a while to compare.
-                Ok(match is_page {
-                    true => Told::Page(Change::new(told, today)),
-                    false => Told::Days(told),
+                Ok(match page {
+                    Some(page) => Told::Page(Change::new(told, &page, today)),
+                    None => Told::Days(told),
                 })
             })
             .await
@@ -878,21 +918,21 @@ impl BrainApp {
 
     /// Opens a row on what changed in its page; as it is now, where the
     /// brain cannot tell its changes.
-    fn open_row(&mut self, path: &str, cx: &mut Context<Self>) {
+    fn open_row(&mut self, key: &Key, cx: &mut Context<Self>) {
         let Some(slider) = self.slider_mut() else {
             return;
         };
-        let Some(row) = slider.row(path).cloned() else {
+        let Some(row) = slider.row(key).cloned() else {
             return;
         };
-        slider.lit.point(row.path.clone());
+        slider.lit.point(row.key.clone());
         let is_older = matches!(&slider.told, Some(Err(error)) if error.code == OLDER);
         if let (true, Some(page)) = (is_older, row.page) {
             return self.open(page, cx);
         }
         slider.playing = None;
         slider.opened = Some(Opened {
-            path: row.path,
+            key: row.key,
             title: row.title,
             asked: 0,
             asking: None,
@@ -901,6 +941,28 @@ impl BrainApp {
         });
         self.ask_of_page(cx);
         cx.notify();
+    }
+
+    /// The pointer moved over a row.
+    fn point_at(&mut self, row: &Key, cx: &mut Context<Self>) {
+        if let Some(slider) = self.slider_mut() {
+            slider.is_held = true;
+            if slider.lit.point(row.clone()) {
+                cx.notify();
+            }
+        }
+    }
+
+    /// The pointer is elsewhere than in the list: its rows take their order.
+    fn left_list(&mut self, cx: &mut Context<Self>) {
+        let data = self.data.clone();
+        let (Some(slider), Some(data)) = (self.slider_mut(), data) else {
+            return;
+        };
+        if std::mem::take(&mut slider.is_held) {
+            slider.relist(&data);
+            cx.notify();
+        }
     }
 
     fn close_row(&mut self, cx: &mut Context<Self>) {
@@ -1017,15 +1079,16 @@ impl BrainApp {
             cx.notify();
             return true;
         }
-        let order: Vec<String> = slider.rows().map(|row| row.path.clone()).collect();
+        let order: Vec<Key> = slider.rows().map(|row| row.key.clone()).collect();
         match slider.lit.key(&order, key) {
             Some(Keyed::Lit) => {
+                slider.is_held = true;
                 slider.reveal();
                 cx.notify();
                 return true;
             }
-            Some(Keyed::Took(path)) => {
-                self.open_row(&path, cx);
+            Some(Keyed::Took(row)) => {
+                self.open_row(&row, cx);
                 return true;
             }
             None => {}

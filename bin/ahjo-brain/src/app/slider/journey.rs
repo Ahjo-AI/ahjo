@@ -514,6 +514,75 @@ fn rows_do_not_move_under_the_hand(cx: &mut TestAppContext) {
     assert!(opened(cx).is_none_or(|title| title == "Tides"));
 }
 
+/// Pointed at before the changes are counted, the list keeps its order until
+/// the pointer has left it, to elsewhere or out of the window.
+#[gpui::test]
+fn the_list_takes_its_order_once_the_pointer_has_left(cx: &mut TestAppContext) {
+    let made = counted_otherwise();
+    let server = made.serve();
+    let (app, cx) = open((&made, &server.url), 1600., None, cx);
+    open_days(&app, cx);
+    counted(&app, cx);
+    for (key, is_out) in [("shift-left", false), ("shift-right", true)] {
+        cx.simulate_keystrokes(key);
+        let first = |cx: &mut VisualTestContext| list(&app, cx).pages[0].title.clone();
+        let rows = [
+            shown(cx, "changed-0").center(),
+            shown(cx, "changed-1").center(),
+        ];
+        cx.simulate_mouse_move(rows[0], None, Modifiers::none());
+        counted(&app, cx);
+        cx.simulate_mouse_move(rows[1], None, Modifiers::none());
+        assert_eq!(first(cx), "Tides", "under the hand");
+        let sky = point(px(400.), px(300.));
+        match is_out {
+            true => cx.simulate_event(gpui::MouseExitEvent {
+                position: rows[1],
+                pressed_button: None,
+                modifiers: Modifiers::none(),
+            }),
+            false => cx.simulate_mouse_move(sky, None, Modifiers::none()),
+        }
+        assert_eq!(first(cx), "Birch", "out of the window: {is_out}");
+    }
+}
+
+/// A page deleted and another moved to its path since are two rows, each
+/// with its own changes, and each opens on them.
+#[gpui::test]
+fn a_page_moved_to_a_deleted_ones_path_is_another(cx: &mut TestAppContext) {
+    let made = worked_on();
+    made.take_on(&on(2), "sea/tides.md");
+    let pages = made.pages();
+    std::fs::rename(pages.join("wood/birch.md"), pages.join("sea/tides.md")).unwrap();
+    let birch = "# Birch\n\nBends well.\n";
+    made.put_on(&on(1), "sea/tides.md", birch, "Move birch");
+    let server = made.serve();
+    let (app, cx) = open((&made, &server.url), 1600., None, cx);
+    open_days(&app, cx);
+    counted(&app, cx);
+    for (title, changes, says) in [("Tides", 3, "Deleted on"), ("Birch", 1, "Moved here from")] {
+        let rows = list(&app, cx).pages.clone();
+        let at = rows.iter().position(|row| row.title == title).expect(title);
+        assert_eq!(rows[at].changes, Some(changes), "{title}");
+        assert_eq!(rows[at].page.is_some(), title == "Birch");
+        click(cx, ["changed-0", "changed-1", "changed-2", "changed-3"][at]);
+        until(cx, title, |cx| {
+            rest(cx);
+            with(&app, cx, |s| {
+                s.opened.as_ref().is_some_and(|it| it.change.is_some())
+            })
+        });
+        with(&app, cx, |s| {
+            let opened = s.opened.as_ref().unwrap();
+            let change = opened.change.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(opened.title, title);
+            assert!(change.says[0].starts_with(says), "{:?}", change.says);
+        });
+        click(cx, "back-to-days");
+    }
+}
+
 /// Someone changes another page, and the app has read of it.
 fn another_page(made: &Made, app: &Entity<BrainApp>, cx: &mut VisualTestContext) {
     made.put_on(&on(0), "wood/ash.md", "# Ash\n", "Ash");
