@@ -505,14 +505,20 @@ fn marker(line: &str) -> Option<Marker> {
     })
 }
 
-/// Whether a line ends the paragraph above it and begins a block.
-fn begins(line: &str) -> bool {
+/// Whether a line ends the paragraph above it and begins a block. A line
+/// `within` the paragraph's own list item, or in none, begins a numbered
+/// list only with a 1: `1986. A good year` is a wrapped line's words.
+pub(super) fn begins(line: &str, within: bool) -> bool {
+    let first = |m: &Marker| {
+        let number = m.number.as_deref().map(|n| &n[..n.len() - 1]);
+        number.is_none_or(|n| n.parse() == Ok(1))
+    };
     heading(line).is_some()
         || fence(line).is_some()
         || quote_mark(line).is_some()
         || is_rule(line)
         || is_row(line)
-        || marker(line).is_some()
+        || marker(line).is_some_and(|m| !within || first(&m))
 }
 
 /// The lines of front matter the text begins with, its marks included.
@@ -649,6 +655,11 @@ impl<'a> Reader<'a> {
                     None => vec![l.at + indent(line).0..l.end],
                 };
                 i += 1;
+                // Where the words of the item around the paragraph begin.
+                let own = match &item {
+                    Some(_) => wide + 2,
+                    None => items.last().map_or(0, |item| item + 2),
+                };
                 let mut under = None;
                 while let Some(l) = lines.get(i) {
                     let line = self.line(l);
@@ -660,7 +671,12 @@ impl<'a> Reader<'a> {
                         i += 1;
                         break;
                     }
-                    if is_blank(line) || begins(line) {
+                    // A comment's own line is no paragraph to break.
+                    let within = indent(line).1 >= own
+                        && !words
+                            .last()
+                            .is_some_and(|l| self.text[l.clone()].trim_end().ends_with("-->"));
+                    if is_blank(line) || begins(line, within) {
                         break;
                     }
                     words.push(l.at + indent(line).0..l.end);

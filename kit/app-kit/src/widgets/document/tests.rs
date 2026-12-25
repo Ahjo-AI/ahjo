@@ -322,6 +322,35 @@ fn headings_of_both_kinds() {
     assert_eq!(empty.bytes.start, blocks[3].bytes.end);
 }
 
+/// A number wrapped to a line's start is a word of its paragraph; the next
+/// item of a list is an item whatever its number.
+#[test]
+fn a_paragraph_is_broken_by_a_list_that_starts_at_1() {
+    let kinds = |text: &str| -> Vec<&str> {
+        let kind = |b: &Block| match b.kind {
+            Kind::Item(_) => "item",
+            _ => "para",
+        };
+        plain(text).iter().map(kind).collect()
+    };
+    assert_eq!(kinds("It was\n1986. A good year"), ["para"]);
+    assert_eq!(
+        words("It was\n1986. A good year"),
+        ["It was 1986. A good year"]
+    );
+    assert_eq!(kinds("Do\n1. this\n2. that"), ["para", "item", "item"]);
+    assert_eq!(kinds("> It was\n> 2) of them"), ["para"]);
+    assert_eq!(kinds("- It was\n  1986. A good year"), ["item"]);
+    assert_eq!(
+        kinds("- a\n\n  It was\n  1986. A good year"),
+        ["item", "para"]
+    );
+    assert_eq!(kinds("- a\n\n  b\n2. c"), ["item", "para", "item"]);
+    assert_eq!(kinds("4. a\n5. b\n   - c\n6. d"), ["item"; 4]);
+    assert_eq!(kinds("Then\n\n7. a"), ["para", "item"]);
+    assert_eq!(kinds("<!-- so -->\n5. a"), ["para", "item"]);
+}
+
 #[test]
 fn items_know_their_mark_their_box_and_their_depth() {
     let text =
