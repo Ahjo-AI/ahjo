@@ -756,7 +756,8 @@ async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
         "#!/bin/sh\nprintf '\\033[?2004h'\nexec cat > \"$1\"\n",
     );
     let rc = server.dir().join("bashrc");
-    let known = "PS1='$ '\nset +m\n".to_owned();
+    // At the prompt: bash takes it back after its startup file.
+    let known = "PS1='$ '\nPROMPT_COMMAND='set +m'\n".to_owned();
     let unknown = format!(
         "{known}if [ -z \"$IN\" ]; then export IN=1; exec '{}' --noprofile --rcfile '{}' -i; fi\n",
         other.display(),
@@ -801,7 +802,9 @@ async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
 }
 
 /// ahjo-z6xf: a session marked as a harness's before the engine has listed
-/// it, as a launch that did not attach marks it, is one all the same.
+/// it, as a launch that did not attach marks it, is one all the same. Which
+/// shell it was started from is not known then; a shell inside the pane's
+/// first one is told by its name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
     let Some(server) = Server::start() else {
@@ -809,28 +812,38 @@ async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
     };
     let engine = Engine::start(server.socket());
     engine.ready().await;
-    let shell = "exec /bin/bash --noprofile --norc -i";
-    let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", shell]);
-    let id = id.trim();
-    let listed = |engine: &Engine| engine.snapshot().sessions.iter().any(|s| s.id == id);
-    assert!(!listed(&engine), "nobody looks, so it is not listed yet");
-    engine.runs_harness(id);
-    engine.fresh().await;
-    let pane = eventually("its pane", || {
-        let sessions = engine.snapshot().sessions;
-        Some(sessions.iter().find(|s| s.id == id)?.panes.first()?.id)
-    })
-    .await;
-    let marker = server.dir().join("ran");
-    let line = format!("touch '{}'", marker.display());
-    let error = engine
-        .deliver_when_ready(pane, line, true, Duration::from_secs(20))
-        .await
-        .unwrap()
-        .await
-        .unwrap_err();
-    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
-    assert!(!marker.exists());
+    let shell = "/bin/bash --noprofile --norc -i";
+    for (name, shell) in [
+        ("first", format!("exec {shell}")),
+        #[cfg(target_os = "linux")]
+        ("inside", format!("/bin/bash -c '{shell}; true'")),
+    ] {
+        let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", &shell]);
+        let id = id.trim();
+        engine.runs_harness(id);
+        engine.fresh().await;
+        let pane = eventually("its pane", || {
+            let sessions = engine.snapshot().sessions;
+            let pane = sessions.iter().find(|s| s.id == id)?.panes.first()?.id;
+            engine.text(pane).map(|_| pane)
+        })
+        .await;
+        // Its prompt again, now that it is followed: it could take a paste.
+        server.run(&["send-keys", "-t", id, "Enter"]);
+        let marker = server.dir().join(name);
+        let line = format!("touch '{}'", marker.display());
+        let error = engine
+            .deliver_when_ready(pane, line, true, Duration::from_secs(20))
+            .await
+            .unwrap()
+            .await
+            .expect_err(name);
+        assert!(
+            error.is::<ahjo_term::engine::HarnessGone>(),
+            "{name}: {error:#}"
+        );
+        assert!(!marker.exists(), "{name}");
+    }
     engine.stop().await;
 }
 

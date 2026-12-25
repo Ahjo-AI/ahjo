@@ -1830,19 +1830,22 @@ fn is_child_wait(wchan: &str) -> bool {
     wchan.split('.').next() == Some("do_wait")
 }
 
-/// Whether the pane's first process `pid` is a shell that has the terminal
-/// itself: nothing it started is in front. False where it cannot be read,
-/// and for a harness that took the shell's place (`exec`).
+/// Whether what has the terminal of the pane whose first process is `pid` is
+/// a shell at rest: that process itself, or a shell started inside it. False
+/// where it cannot be read, for a shell that runs a harness, and for a
+/// harness that took a shell's place (`exec`).
 fn shell_reads(pid: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
         const SHELLS: [&str; 9] = [
             "sh", "bash", "csh", "dash", "fish", "ksh", "nu", "tcsh", "zsh",
         ];
-        let name = std::fs::read_to_string(format!("/proc/{pid}/comm"));
-        groups(pid).is_some_and(|(own, front)| own == front)
-            && name.is_ok_and(|name| SHELLS.contains(&name.trim()))
-            && !waits_for_child(pid)
+        let Some((_, front)) = groups(pid) else {
+            return false;
+        };
+        let front = front.to_string();
+        let name = std::fs::read_to_string(format!("/proc/{front}/comm"));
+        name.is_ok_and(|name| SHELLS.contains(&name.trim())) && !waits_for_child(&front)
     }
     #[cfg(not(target_os = "linux"))]
     {
