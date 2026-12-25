@@ -79,7 +79,12 @@ impl On<'_> {
         let lines: Vec<&str> = (markdown.lines().map(str::trim))
             .filter(|l| !l.is_empty())
             .collect();
-        let mut words = self.inline(&lines.join(" "));
+        // Spaces around a few words copied are theirs.
+        let line = match markdown.contains('\n') {
+            true => lines.join(" "),
+            false => markdown.to_string(),
+        };
+        let mut words = self.inline(&line);
         if draft.from.letter == 0 {
             words.trim_start();
         }
