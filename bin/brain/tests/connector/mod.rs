@@ -531,6 +531,7 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
         json!({"slug": name, "message": "Mend", "edits": edits})
     };
     let links = format!("[a]({shared}/here.md) [b]({shared}/lost.md) [c]({shared}/../lost.md)");
+    let expired = "\n<!-- expires: 2020-01-01 -->\nOak is cheap";
     // The change, what is still said of it to the writer, and what only the
     // one who reads is told.
     for (tool, asked, both, only) in [
@@ -580,6 +581,12 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
             "brain_edit_page",
             edit("Building boats", "no such words", "x"),
             "0 times",
+            "knowledge/boats/boats.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "Oak is cheap", expired),
+            "it now: Building boats",
             "knowledge/boats/boats.md",
         ),
         (

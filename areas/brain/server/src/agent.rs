@@ -546,7 +546,8 @@ pub fn tools(server: &Server) -> AgentTools {
                     message: signed(&asked.message, by().as_deref()),
                     local: false,
                 };
-                let done = crate::edit(brain, request).and_then(|done| written(done, "Updated"));
+                let done =
+                    crate::edit(brain, request).and_then(|done| written(done, &name, "Updated"));
                 done.map_err(|error| unplaced(brain, error, &name))
             }),
             server.runs(writes, |brain, asked: WritePage| {
@@ -578,7 +579,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 };
                 let did = if request.new { "Created" } else { "Updated" };
                 let done = crate::write(brain, request);
-                written(done.map_err(|error| unnamed(error, &path))?, did)
+                written(done.map_err(|error| unnamed(error, &path))?, &path, did)
             }),
             server.reads(|brain, asked: PageHistory| {
                 let limit = limit(asked.limit, RESULTS)?;
@@ -1339,14 +1340,22 @@ fn about(mut found: Vec<Finding>, path: &str) -> Vec<Finding> {
     found
 }
 
-/// What a write's answer says to whoever wrote: a problem is its refusal.
+/// What a write's answer says to whoever wrote: a problem is its refusal. One
+/// who may not read hears the page called what they `named` it.
 fn receipt(
     done: PageWritten,
+    named: Option<&str>,
     sha256: Option<String>,
     told: impl FnOnce(&str, Option<&str>) -> String,
 ) -> Result<Receipt, Error> {
+    let path = match named.filter(|_| !mcp::may_read()) {
+        Some(name) => name.to_owned(),
+        None => done.path.clone(),
+    };
     let lines = |found: Vec<Finding>| -> Vec<String> {
-        found.into_iter().map(|finding| finding.text).collect()
+        (found.into_iter())
+            .map(|finding| finding.text.replace(&done.path, &path))
+            .collect()
     };
     if !done.problems.is_empty() {
         let mut problems = lines(heard(done.problems, &done.path)).join("\n");
@@ -1358,7 +1367,7 @@ fn receipt(
     }
     let is_told = done.commit.is_some() || mcp::may_read();
     let mut receipt = match is_told {
-        true => told(&done.path, done.commit.as_deref()),
+        true => told(&path, done.commit.as_deref()),
         // The page may be one that others wrote, met by its title or its text.
         false => "No change: the brain has it already.".into(),
     };
@@ -1379,7 +1388,7 @@ fn receipt(
         warnings.extend(done.unpushed.map(|unpushed| unpushed.text));
     }
     Ok(Receipt {
-        path: if is_told { done.path } else { String::new() },
+        path: if is_told { path } else { String::new() },
         committed: done.commit.is_some(),
         revision: done.commit,
         version: done.version.filter(|_| is_told),
@@ -1389,8 +1398,8 @@ fn receipt(
     })
 }
 
-fn written(done: PageWritten, did: &str) -> Result<Receipt, Error> {
-    receipt(done, None, |path, commit| match commit {
+fn written(done: PageWritten, named: &str, did: &str) -> Result<Receipt, Error> {
+    receipt(done, Some(named), None, |path, commit| match commit {
         None => format!("No change: {path} already reads that way."),
         Some(commit) => format!(
             "{did} {path} as {}; page_history lists it and write_page can restore any earlier \
@@ -1401,7 +1410,7 @@ fn written(done: PageWritten, did: &str) -> Result<Receipt, Error> {
 }
 
 fn filed(done: PageWritten, sha256: Option<String>) -> Result<Receipt, Error> {
-    receipt(done, sha256, |path, commit| match commit {
+    receipt(done, None, sha256, |path, commit| match commit {
         None => format!("No change: the brain has it already, at {path}."),
         Some(_) => format!("Filed at {path}; whoever tends the brain puts it in its place."),
     })

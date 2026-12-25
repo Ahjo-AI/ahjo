@@ -645,7 +645,9 @@ pub(crate) fn gone(target: &str) -> Result<Option<String>, String> {
     // `file:12` names a line of the file.
     let file = LINE.replace(target, "").into_owned();
     for path in [target, &file] {
-        match std::fs::metadata(path) {
+        // The path [`host_links`] let through: the system would follow a
+        // linked folder before a `..` after it, and look elsewhere.
+        match std::fs::metadata(without_dots(Path::new(path))) {
             Ok(_) => return Ok(None),
             Err(error) if is_gone(&error) => {}
             Err(error) => return Err(format!("{file}, which could not be looked at: {error}")),
@@ -723,5 +725,29 @@ impl Scope {
     fn holds(&self, paths: &[String], names: &[String]) -> bool {
         paths.iter().any(|path| self.paths.contains(path))
             || (names.iter()).any(|name| self.names.contains(&name.to_lowercase()))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A linked folder and a `..` after it lead to where the link's words
+    /// say, not on from the folder it stands for (ahjo-nfg8).
+    #[test]
+    fn a_link_is_looked_up_where_its_words_lead() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |name: &str| home.path().join(name);
+        for folder in ["shared", "own/deep"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        for file in ["shared/here.md", "own/secret.md"] {
+            std::fs::write(at(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink(at("own/deep"), at("shared/out")).unwrap();
+        let shared = at("shared").display().to_string();
+        let text = format!("[a]({shared}/out/../here.md) [b]({shared}/out/../secret.md)");
+        let told = format!("{shared}/out/../secret.md, which does not exist");
+        assert_eq!(missing(&text, &[shared]), [told]);
     }
 }
