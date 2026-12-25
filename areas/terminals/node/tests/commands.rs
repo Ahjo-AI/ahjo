@@ -1397,7 +1397,7 @@ async fn a_menu_takes_only_the_numbers_it_was_told_by() {
     reply("ten", "9").await.unwrap();
     shown(&node, "ten", "took 9").await;
 
-    // At 100 columns the second row may be an option or the first's end.
+    // The third row may be an option or the second's end.
     run_script(
         &node,
         "unclear",

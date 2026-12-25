@@ -80,8 +80,6 @@ struct Look {
     report: Option<Event>,
     /// The screen's text, trailing blank lines dropped.
     screen: Option<String>,
-    /// How wide the pane is.
-    cols: u16,
     last_output: Option<u64>,
 }
 
@@ -130,7 +128,6 @@ fn look(ctx: &Ctx, session: &str, pane: PaneId, kind: Option<Harness>) -> Look {
             question: None,
             report: None,
             screen: None,
-            cols: 0,
             last_output: None,
         };
     };
@@ -148,7 +145,6 @@ fn look(ctx: &Ctx, session: &str, pane: PaneId, kind: Option<Harness>) -> Look {
         question,
         report,
         screen,
-        cols: (info.panes.iter().find(|p| p.id == pane)).map_or(0, |p| p.cols),
         last_output: last_output(info),
     }
 }
@@ -276,7 +272,7 @@ pub(crate) fn report_summary(event: &Event) -> AgentReport {
 
 /// The menu on the agent's screen, as its options are told and chosen.
 fn menu(look: &Look) -> Option<Choices> {
-    choices(look.screen.as_deref()?.lines(), look.cols.into())
+    choices(look.screen.as_deref()?.lines())
 }
 
 /// The options a number chooses, and what to do about any other.
@@ -290,11 +286,19 @@ fn offered(menu: Option<&Choices>, session: &str) -> String {
     }
     said.extend(menu.and_then(|menu| menu.left_out).map(str::to_owned));
     if told.is_empty() || said.len() > 1 {
+        let which = if told.is_empty() { "one" } else { "another" };
+        let keys = json!({ "session": session, "keys": ["Down"] });
+        // A chat reaches it only through the command that changes things.
+        let call = match ahjo_node_kit::mcp::summary(None) {
+            true => format!(
+                "command_change {}",
+                json!({ "command": "session_send_keys", "arguments": keys })
+            ),
+            false => format!("session_send_keys {keys}"),
+        };
         said.push(format!(
-            "Choose {} by hand: move the mark with session_send_keys {}, look with session_show, \
-             then send Enter.",
-            if told.is_empty() { "one" } else { "another" },
-            json!({ "session": session, "keys": ["Down"] })
+            "Choose {which} by hand: move the mark with {call}, look with session_show, then \
+             send Enter."
         ));
     }
     said.join(" ")

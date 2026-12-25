@@ -6,10 +6,6 @@ use super::{
     MARK_WITHIN, clip, is_below_numbered, marked_option, option_text, unframe, unnumbered_menu,
 };
 
-/// How many columns a program may leave free at a row's end and still have
-/// wrapped there: its own padding and a box's.
-const PADDING: usize = 4;
-
 /// One option of a menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -41,62 +37,38 @@ impl Choices {
     }
 }
 
-/// The options of the menu at the bottom of `rows`, the screen of a pane
-/// `cols` wide; `None` when it shows no menu.
-pub fn choices<'a>(rows: impl IntoIterator<Item = &'a str>, cols: usize) -> Option<Choices> {
+/// The options of the menu at the bottom of `rows`; `None` when it shows no
+/// menu.
+pub fn choices<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<Choices> {
     let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
     match unnumbered_menu(&rows).filter(|menu| is_below_numbered(&rows, menu)) {
         Some(menu) => {
             let options = &rows[menu.first..menu.first + menu.count];
             let above = menu.first.checked_sub(1).map(|i| rows[i]);
-            Some(unnumbered(options, menu.marked, above, cols).unwrap_or_else(Choices::unsure))
+            Some(unnumbered(options, menu.marked, above).unwrap_or_else(Choices::unsure))
         }
         None => numbered(&rows),
     }
 }
 
 /// The options of a menu without numbers, drawn in `rows` with the row
-/// `marked` chosen; `None` if a row may as well go on with the option above
-/// it, or options may be out of sight above.
-fn unnumbered(rows: &[&str], marked: usize, above: Option<&str>, cols: usize) -> Option<Choices> {
+/// `marked` chosen; `None` if options may be out of sight above, or there are
+/// more than two rows: one of them may go on with the option above it, which
+/// nothing on the screen tells from an option of its own.
+fn unnumbered(rows: &[&str], marked: usize, above: Option<&str>) -> Option<Choices> {
     // A list that scrolls says so in the row above, and at the screen's top
     // nothing says that it does not.
-    if above?.contains(['↑', '⋮', '…']) {
+    if rows.len() != 2 || above?.contains(['↑', '⋮', '…']) {
         return None;
     }
-    let text = |row: &str| -> String {
+    let told = rows.iter().enumerate().map(|(i, row)| {
         let row = row.trim_start();
-        words(row.strip_prefix(['>', '❯', '›']).unwrap_or(row))
-    };
-    let is_lower = |text: &str| text.starts_with(char::is_lowercase);
-    let first = text(rows[0]);
-    let lower = is_lower(&first);
-    let mut options = vec![first];
-    let mut chosen = 0;
-    for (i, pair) in rows.windows(2).enumerate() {
-        let next = text(pair[1]);
-        let word = next.split(' ').next().unwrap_or_default();
-        // The program would have put the word on the row above, had it gone on.
-        let fits = width(pair[0]) % cols.max(1) + 1 + width(word) + PADDING <= cols;
-        if i + 1 == marked {
-            chosen = options.len();
-            options.push(next);
-        } else if fits && is_lower(&next) == lower {
-            options.push(next);
-        } else if !fits && is_lower(&next) && !lower {
-            let on = options.last_mut()?;
-            *on = format!("{on} {next}");
-        } else {
-            return None;
-        }
-    }
-    let told = options.into_iter().enumerate().map(|(i, text)| {
-        let arrow: &[u8] = if i > chosen { b"\x1b[B" } else { b"\x1b[A" };
-        let mut keys = arrow.repeat(i.abs_diff(chosen));
+        let arrow: &[u8] = if i > marked { b"\x1b[B" } else { b"\x1b[A" };
+        let mut keys = arrow.repeat(i.abs_diff(marked));
         keys.push(b'\r');
         Choice {
             number: i + 1,
-            text: clip(text),
+            text: clip(words(row.strip_prefix(['>', '❯', '›']).unwrap_or(row))),
             keys,
         }
     });
@@ -212,30 +184,17 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The columns `text` takes, counting a wide character's two.
-fn width(text: &str) -> usize {
-    text.chars()
-        .map(|c| {
-            if c >= '\u{1100}' && !('\u{2000}'..='\u{2e7f}').contains(&c) {
-                2
-            } else {
-                1
-            }
-        })
-        .sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn told(name: &str, cols: usize) -> Choices {
+    fn told(name: &str) -> Choices {
         let path = format!(
             "{}/tests/fixtures/waiting/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        choices(text.lines(), cols).unwrap_or_else(|| panic!("{name} shows no menu"))
+        choices(text.lines()).unwrap_or_else(|| panic!("{name} shows no menu"))
     }
 
     fn texts(choices: &Choices) -> Vec<(usize, &str)> {
@@ -251,64 +210,57 @@ mod tests {
     #[test]
     fn a_menus_options_are_told_with_the_keys_that_choose_each() {
         let (yes, no) = ("Yes, I trust this folder", "No, exit");
-        let numbered = told("claude-trust.txt", 120);
+        let numbered = told("claude-trust.txt");
         assert_eq!(texts(&numbered), [(1, yes), (2, no)]);
         assert_eq!(keys(&numbered), [b"1", b"2"]);
-        let unnumbered = told("claude-trust-unnumbered.txt", 120);
+        let unnumbered = told("claude-trust-unnumbered.txt");
         assert_eq!(texts(&unnumbered), [(1, no), (2, yes)]);
         assert_eq!(keys(&unnumbered), [&b"\r"[..], b"\x1b[B\r"]);
         // The first is drawn over two rows.
-        let update = told("codex-update.txt", 100);
+        let update = told("codex-update.txt");
         assert!(
             update.told[0].text.ends_with("eval \"$s\"'`)"),
             "{update:?}"
         );
         let rest = [(2, "Skip"), (3, "Skip until next version")];
         assert_eq!(texts(&update)[1..], rest);
-        assert_eq!(choices(["$ ls", "a  b"], 100), None);
+        assert_eq!(choices(["$ ls", "a  b"]), None);
     }
 
-    /// The second option goes on in a row that stands where an option would:
-    /// it is no third option, and the one below it is no fourth.
+    /// A row of an option that goes on stands where an option would, so with
+    /// three rows nobody can tell, and no number is given.
     #[test]
-    fn a_wrapped_option_without_a_number_is_one_option() {
-        let menu = told("unnumbered-wrapped.txt", 56);
-        let options = [
-            (1, "No, exit"),
-            (2, "Yes, and trust every folder below this one from now on"),
-            (3, "Yes, I trust this folder"),
+    fn a_menu_without_numbers_is_numbered_only_with_two_rows() {
+        let footer = " Enter to confirm · Esc to cancel";
+        let wrapped = [
+            "Trust this folder?",
+            "",
+            " ❯ Yes, and trust",
+            "   Documents and below",
+            "   No, exit",
+            "",
+            footer,
         ];
-        assert_eq!(texts(&menu), options);
-        assert_eq!(keys(&menu), [&b"\r"[..], b"\x1b[B\r", b"\x1b[B\x1b[B\r"]);
-        // Where the word had room, or begins as an option does, nobody can
-        // tell, so no number is given.
-        assert_eq!(told("unnumbered-wrapped.txt", 100), Choices::unsure());
-        let unclear = [
-            "Trust?",
-            " ❯ No, exit",
-            "   Yes, and trust every folder below",
-            "   Documents",
-            " Enter to confirm · Esc to cancel",
-        ];
-        assert_eq!(choices(unclear, 40), Some(Choices::unsure()));
+        assert_eq!(choices(wrapped), Some(Choices::unsure()));
+        assert_eq!(told("unnumbered-wrapped.txt"), Choices::unsure());
     }
 
     #[test]
     fn options_out_of_sight_are_said_to_be_missing() {
-        let menu = told("numbered-scrolled.txt", 60);
+        let menu = told("numbered-scrolled.txt");
         assert_eq!(texts(&menu), [(3, "Sonnet"), (4, "Haiku"), (5, "Other")]);
         assert!(menu.left_out.unwrap().contains("out of sight"));
         // Without numbers, no place from the top can be told.
         let footer = " Enter to confirm · Esc to cancel";
         let rows = ["   Sonnet", " ❯ Haiku", "", footer];
-        assert_eq!(choices(rows, 60), Some(Choices::unsure()));
+        assert_eq!(choices(rows), Some(Choices::unsure()));
         let rows = [" ↑ 2 more", "   Sonnet", " ❯ Haiku", "", footer];
-        assert_eq!(choices(rows, 60), Some(Choices::unsure()));
+        assert_eq!(choices(rows), Some(Choices::unsure()));
     }
 
     #[test]
     fn a_number_inside_an_options_text_is_no_option() {
-        let menu = told("numbered-nested.txt", 60);
+        let menu = told("numbered-nested.txt");
         let first = "Run both steps: 1. build the app 2. delete the old one";
         assert_eq!(texts(&menu), [(1, first), (2, "Only build"), (3, "No")]);
         assert_eq!(menu.left_out, None);
@@ -317,7 +269,7 @@ mod tests {
     /// The menu takes `1` of a `10` as its first option.
     #[test]
     fn an_option_from_ten_on_is_not_offered_by_number() {
-        let menu = told("numbered-ten.txt", 60);
+        let menu = told("numbered-ten.txt");
         let numbers: Vec<usize> = menu.told.iter().map(|choice| choice.number).collect();
         assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert!(menu.left_out.unwrap().contains("from 10 on"));
@@ -332,7 +284,7 @@ mod tests {
             "│   2. No                  │",
             "╰──────────────────────────╯",
         ];
-        let menu = choices(rows, 60).unwrap();
+        let menu = choices(rows).unwrap();
         assert_eq!(texts(&menu), [(1, "Yes"), (2, "No")]);
     }
 }

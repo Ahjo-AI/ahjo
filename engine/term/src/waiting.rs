@@ -273,7 +273,7 @@ mod tests {
 
     /// The keys of option `n` of a menu whose options carry no numbers.
     fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
-        let told = choices(rows, 120)?.told;
+        let told = choices(rows)?.told;
         let chosen = told.into_iter().find(|choice| choice.number == n)?;
         chosen.keys.ends_with(b"\r").then_some(chosen.keys)
     }

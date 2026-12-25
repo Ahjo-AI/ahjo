@@ -2798,6 +2798,37 @@ async fn a_chat_reads_a_long_answer_whole_in_parts() {
     assert!(gone.contains("start again without cursor"), "{gone}");
 }
 
+/// Where a menu's options cannot be told apart, the call a chat is given to
+/// choose by hand is one it can make.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_can_choose_by_hand_as_it_is_told() {
+    let Some((tmux, node)) = fresh_node_with("ahjo-by-hand", DOOR) else {
+        return;
+    };
+    let menu = "stty -echo; printf 'Trust?\\n\\n > Yes, and trust\\n   Documents\\n   No, exit\\n\\n \
+                ↑/↓ Navigate · enter Confirm'; read -rsn3 keys; clear; printf 'took %q' \"$keys\"; \
+                sleep 600";
+    tmux.run(&["new-session", "-d", "-s", "asks", "bash", "-c", menu]);
+    let door = node.door();
+    let show = async |text: &str| {
+        ahjo_testkit::tmux::eventually_async(text, async || {
+            let show = json!({ "session": "asks" });
+            let shown = call(door, "/mcp/assistant", "session_show", show).await;
+            let shown = shown["structuredContent"].clone();
+            shown["screen"].as_str()?.contains(text).then_some(shown)
+        })
+        .await
+    };
+    let shown = show("enter Confirm").await;
+    let say = shown["say"].as_str().unwrap();
+    let (_, given) = say.split_once("command_change ").expect(say);
+    let mut given = serde_json::Deserializer::from_str(given).into_iter::<Value>();
+    let given = given.next().unwrap().unwrap();
+    let sent = call(door, "/mcp/assistant", "command_change", given).await;
+    assert_eq!(sent["isError"], false, "{sent}");
+    show("took").await;
+}
+
 /// A chat reads in the connectors' instructions that it can make a picture
 /// and with which commands, where the node names a program that makes them,
 /// and nothing of it where there is none (ahjo-gpx3).

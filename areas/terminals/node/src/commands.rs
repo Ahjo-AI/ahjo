@@ -575,10 +575,6 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
 /// (ahjo-8zt8.10).
 const CHAT_PART: usize = 10_000;
 
-/// How many lines above a cursor's place it holds the hash of. One alone is
-/// often blank, or the same as another.
-const HASHED: usize = 8;
-
 /// A place in a pane's lines, between two parts of them: so many whole lines
 /// are above it, and so many bytes of the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -589,10 +585,10 @@ struct Place {
 
 impl Place {
     /// The cursor of this place: the pane, the place, and a hash of the
-    /// session and the lines right above, by which [`Place::read`] knows
+    /// session and every line above, by which [`Place::read`] knows
     /// whether they still stand there.
     fn cursor(self, session: &str, pane: PaneId, lines: &[&str]) -> String {
-        let above = &lines[self.line.saturating_sub(HASHED)..self.line];
+        let above = &lines[..self.line];
         let within = lines.get(self.line).map_or("", |line| &line[..self.byte]);
         let mut hasher = DefaultHasher::new();
         (session, above, within).hash(&mut hasher);
@@ -994,6 +990,10 @@ mod tests {
         // The oldest lines went, or new ones stand there.
         assert_eq!(Place::read(&cursor, "$1", 7, &lines[4..]), None);
         assert_eq!(Place::read(&cursor, "$1", 7, &lines[..10]), None);
+        // One far above was drawn anew, those right above were not.
+        let mut redrawn = lines.clone();
+        redrawn[2] = "another";
+        assert_eq!(Place::read(&cursor, "$1", 7, &redrawn), None);
         // Lines written below change nothing above it.
         assert_eq!(Place::read(&cursor, "$1", 7, &lines[..30]), Some(place));
         for bad in ["", "20", "7.20", "7.20.3", "7.99.0.00000000", "x.y.z.w"] {
