@@ -832,6 +832,25 @@ async fn text_sent_to_bash_after_escape_arrives_whole() {
     engine.stop().await;
 }
 
+/// ahjo-61vi: the paste a person makes in the app, which goes in as keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_own_paste_after_escape_arrives_whole_in_bash() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    // The draft is kept, and the Enter typed at once comes after the paste.
+    for keys in ["echo a", "\x1b", "\x1b[200~b-$((40+2))\x1b[201~", "\r"] {
+        engine.send_input(pane, keys.into()).await.unwrap();
+    }
+    read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
 /// Enter alone after a lone Escape was taken as part of the key too.
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_alone_after_escape_runs_the_line_in_bash() {
@@ -884,6 +903,10 @@ async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
         let sent = engine.deliver(pane, "text".into(), false).await;
         sent.unwrap().await.expect("tmux took the text");
         read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+        for keys in ["\x1b", "\x1b[200~own\x1b[201~", "x"] {
+            engine.send_input(pane, keys.into()).await.unwrap();
+        }
+        read_text(&engine, pane, "text^[[201~^[^[[200~own^[[201~x").await;
     }
     engine.stop().await;
 }

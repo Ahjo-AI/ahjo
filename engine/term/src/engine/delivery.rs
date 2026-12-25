@@ -254,8 +254,10 @@ fn guarded_input(pane: PaneId, pid: Option<&str>, command: &str) -> String {
     )
 }
 
-/// `text` with nothing in it that a program would take as a key or as the end
-/// of the paste. A carriage return ends a line, as a line feed does. Other
+/// `text` with nothing in it that a program would take as the end of the
+/// paste, or in a bracketed paste as a key; a program that did not ask for
+/// one still gets each line break as Enter. A carriage return ends a line, as
+/// a line feed does. Other
 /// control characters but tab are shown as `cat -v` shows them (`^[`), not
 /// left out, so that a reader sees what was there; tmux 3.8 does the same
 /// with most of them, 3.6 with none.
@@ -530,6 +532,8 @@ enum Phase {
 struct Current {
     pane: PaneId,
     text: String,
+    /// A paste a person made, sent as it is in place of a text and Enter.
+    keys: Option<Vec<u8>>,
     enter: bool,
     /// It waits, or waited, for its pane to get ready, from then on.
     waited: Option<Instant>,
@@ -565,8 +569,8 @@ impl Current {
         }
     }
 
-    /// Sends the text, or the Enter of an empty one. After a lone Escape it
-    /// first asks what reads the pane.
+    /// Sends the keys, the text, or the Enter of an empty one. After a lone
+    /// Escape it first asks what reads the pane.
     fn begin(
         &mut self,
         session: &str,
@@ -607,7 +611,9 @@ impl Current {
             send(out, pending, end_escape(pane), step);
         }
         let enter = format!("send-keys -t %{pane} Enter");
-        let (command, step) = if has_pane_modes {
+        let (command, step) = if let Some(keys) = &self.keys {
+            (control::send_keys_hex(pane, keys), Step::Submit)
+        } else if has_pane_modes {
             (guarded_input(pane, None, &enter), Step::Guard)
         } else {
             (enter, Step::Submit)
@@ -766,6 +772,11 @@ impl Deliveries {
             return;
         }
         if self.current.is_none() && self.queue.is_empty() {
+            if self.pastes_after_escape(pane, &input.data) {
+                self.queue.push_back(Queued::Input(input));
+                self.start_next(session, out, pending);
+                return;
+            }
             self.send_keys(pane, &input.data, out, pending);
             return;
         }
@@ -790,6 +801,13 @@ impl Deliveries {
             let _ = current.done.send(Heard::NotReady);
             self.start_next(session, out, pending);
         }
+    }
+
+    /// Whether these keys are a paste that a lone Escape would garble in
+    /// bash. It takes a turn as a delivery does, since what reads the pane
+    /// is asked first.
+    fn pastes_after_escape(&self, pane: PaneId, data: &[u8]) -> bool {
+        self.has_pane_modes && self.escaped.contains(&pane) && data.starts_with(b"\x1b[200~")
     }
 
     fn send_keys(
@@ -1098,6 +1116,22 @@ impl Deliveries {
 
     fn start_next(&mut self, session: &str, out: &mut String, pending: &mut VecDeque<Pending>) {
         while let Some(next) = self.queue.pop_front() {
+            // Nobody waits for keys, but a waiter dropped here withdraws them.
+            let mut _waiter = None;
+            let (delivery, keys) = match next {
+                Queued::Delivery(delivery) => (delivery, None),
+                Queued::Input(Input { pane, data, .. })
+                    if self.pastes_after_escape(pane, &data) =>
+                {
+                    let (delivery, waiter) = Delivery::new(pane, String::new(), true, None);
+                    _waiter = Some(waiter);
+                    (delivery, Some(data))
+                }
+                Queued::Input(Input { pane, data, .. }) => {
+                    self.send_keys(pane, &data, out, pending);
+                    continue;
+                }
+            };
             let Delivery {
                 pane,
                 text,
@@ -1107,13 +1141,7 @@ impl Deliveries {
                 pace,
                 done,
                 turn,
-            } = match next {
-                Queued::Delivery(d) => d,
-                Queued::Input(Input { pane, data, .. }) => {
-                    self.send_keys(pane, &data, out, pending);
-                    continue;
-                }
-            };
+            } = delivery;
             // One that waits for its pane can be withdrawn until then.
             let waits = ready.filter(|_| !text.is_empty());
             let is_withdrawn = match waits {
@@ -1127,6 +1155,7 @@ impl Deliveries {
             let mut current = Current {
                 pane,
                 text,
+                keys,
                 enter,
                 waited: None,
                 shell,
