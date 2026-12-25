@@ -112,10 +112,18 @@ if (Test-Path -LiteralPath $brainOld) {
   Remove-Item -LiteralPath (Split-Path $brainOld) -ErrorAction SilentlyContinue
 }
 
-# Ahjo Desk's first desk, unless it already has its own.
+# Ahjo Desk's first desk, unless it already has its own. The app opened
+# before there was one leaves its settings with an empty list.
 $deskJson = Join-Path $config 'desk.json'
-if ($desk -and -not (Test-Path -LiteralPath $deskJson)) {
-  Write-Text $deskJson (ConvertTo-Json -Depth 4 @{ desks = @(@{ name = ''; url = $desk }) })
+if ($desk) {
+  if (Test-Path -LiteralPath $deskJson) {
+    try { $deskApp = [IO.File]::ReadAllText($deskJson) | ConvertFrom-Json }
+    catch { throw "The apps are installed, but $deskJson does not read as JSON; fix or remove it and run the line again." }
+  } else { $deskApp = New-Object PSObject }
+  if (@($deskApp.desks | Where-Object { $_ }).Count -eq 0) {
+    $deskApp | Add-Member -Force -NotePropertyName desks -NotePropertyValue @(@{ name = ''; url = $desk })
+    Write-Text $deskJson ($deskApp | ConvertTo-Json -Depth 32)
+  }
 }
 
 $shell = New-Object -ComObject WScript.Shell

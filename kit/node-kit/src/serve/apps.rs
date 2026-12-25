@@ -13,7 +13,8 @@
 //!   node, ends the wait at once.
 //! - `GET /apps/<platform>/<file>`: a file the manifest names.
 //! - `GET /install.ps1`: the Windows install script, pointed at this node
-//!   as the request reached it, and at `[node] desk`.
+//!   as the request reached it, and at `[node] desk`, or on this same
+//!   machine at the desk installed here ([`desk_for`]).
 //! - `GET /install.sh`: the Linux one, pointed at this node the same way and
 //!   carrying `ahjo`'s SHA-256 from the Linux manifest. When the node hands
 //!   out no Linux build it answers a script that says why and exits 6, so
@@ -25,12 +26,14 @@
 //! ([`in_data_home`]). `ahjo install` and `ahjo upgrade` put the builds in
 //! the same folder.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ahjo_core::Error;
 use axum::Router;
 use axum::extract::{Path as Route, Query, State};
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -38,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::Failure;
+use crate::product::{DESK, Instance};
 
 /// What `<apps>/<platform>/<version>/manifest.json` holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -248,8 +252,30 @@ async fn script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("127.0.0.1");
-    let text = install_script(&format!("http://{host}"), apps.desk.as_deref());
+    let desk = desk_for(host, apps.desk.as_deref(), || {
+        Instance::find(DESK, None).ok()?.reached_at()
+    });
+    let text = install_script(&format!("http://{host}"), desk.as_deref());
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
+}
+
+/// The desk the apps open on: the one `set` in the node's config, else the
+/// one installed here, when whoever asked reached the node as `host` on this
+/// very machine, as Windows does with a node in WSL. Another machine cannot
+/// use that address, so it is told none.
+fn desk_for(
+    host: &str,
+    set: Option<&str>,
+    here: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if let Some(set) = set {
+        return Some(set.to_owned());
+    }
+    let name = host.parse::<Authority>().ok()?;
+    let name = name.host().trim_matches(['[', ']']);
+    let same = name.eq_ignore_ascii_case("localhost")
+        || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    same.then(here)?.map(|at| format!("http://{at}"))
 }
 
 const SCRIPT: &str = include_str!("install.ps1");
@@ -330,6 +356,26 @@ mod tests {
         let odd = install_script("http://it's", None);
         assert!(odd.contains("$node = 'http://it''s'"));
         assert!(odd.contains("$desk = ''"));
+    }
+
+    #[test]
+    fn the_desk_here_is_named_only_to_this_machine() {
+        let here = || Some("127.0.0.1:7320".to_string());
+        let found = Some("http://127.0.0.1:7320".to_string());
+        for host in [
+            "127.0.0.1:7300",
+            "localhost:7300",
+            "[::1]:7300",
+            "localhost",
+        ] {
+            assert_eq!(desk_for(host, None, here), found, "{host}");
+            assert_eq!(desk_for(host, None, || None), None, "{host}");
+        }
+        for host in ["rig:7300", "100.64.0.7:7300", "rig.tail1.ts.net"] {
+            assert_eq!(desk_for(host, None, here), None, "{host}");
+        }
+        let set = Some("http://rig:18782");
+        assert_eq!(desk_for("127.0.0.1:7300", set, here).as_deref(), set);
     }
 
     #[test]

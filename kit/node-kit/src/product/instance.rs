@@ -205,7 +205,7 @@ impl Instance {
 
     /// `host:port` this machine reaches its server at: none for a free port
     /// no running server has recorded.
-    pub(super) fn reached_at(&self) -> Option<String> {
+    pub(crate) fn reached_at(&self) -> Option<String> {
         let here = match &self.place {
             Place::Home(home) => return Some(home.to_string()),
             Place::Here(here) => here,

@@ -64,6 +64,15 @@ builds themselves; you put them there once per build:
    app's top bar, brings everything to the node's build; running the line
    again repairs an install.
 
+   On the PC whose WSL holds the node, the Desk app opens on your desk. On
+   another machine it needs an address that reaches the desk's server, which
+   listens on `127.0.0.1:7320`. Forward that port as you did the node's, give
+   the name the other machine uses as `hosts = ["<your-node>"]` under
+   `[server]` in `~/.config/ahjo/desk/main.toml`, and put
+   `desk = "http://<your-node>:<port>"` under `[node]` in
+   `~/.config/ahjo/config.toml`. Restart both services (`systemctl --user
+   restart ahjo-desk-main ahjo`) before you run the line.
+
 ## Linux
 
 Another Linux machine can follow your node: it runs a node of its own, with

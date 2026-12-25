@@ -317,7 +317,7 @@ install_product() {
 		"install.sh: Windows stops this Linux about 15 seconds after its last terminal closes, and $stops with it. To keep it running, put these two lines in the file .wslconfig in your Windows user folder:" \
 		"  [general]" \
 		"  instanceIdleTimeout=-1" \
-		"  then run wsl --shutdown in PowerShell, which ends everything running in WSL, and open your WSL terminal again. Do that once after each restart of Windows too."
+		"  then run wsl --shutdown in PowerShell, which ends everything running in WSL, and open your WSL terminal again. After a restart of Windows, open a WSL terminal once: that starts Linux and Ahjo with it."
 	# Codex's workspace-write sandbox (--full-auto) refuses every connection,
 	# those to 127.0.0.1 too, unless network_access is on (ahjo-ssz1.2.6).
 	case $product in
