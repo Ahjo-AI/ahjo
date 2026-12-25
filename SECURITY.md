@@ -215,6 +215,8 @@ tests are in `kit/node-kit/tests/areas.rs`.
   as the chat sent them, append-only, in `connector-calls.jsonl` in the
   node's folder. A text longer than 65,536 characters is cut, and the line says so.
   The line also holds the size of the answer in bytes; a read's answer itself is not kept.
+  A chat that leaves before its answer stops neither the call nor its line.
+  A call that a stopping node cuts off leaves no line.
   Only a set the node's own config names is left out, since its calls can
   hold a private workspace's words.
 - **A new client is told.** The door tells apart clients by their set, the

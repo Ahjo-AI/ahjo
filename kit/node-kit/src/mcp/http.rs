@@ -70,13 +70,23 @@ async fn some(
     }
 }
 
+/// A message through the connectors' door is answered on a task of its own:
+/// a chat that leaves before the answer stops neither its call nor the
+/// call's line in the record, which is written when the answer is ready.
 async fn connector(
     State(mcp): State<Arc<Mcp>>,
     Path(set): Path<String>,
     request: Request,
 ) -> Response {
     match mcp.reach_at(&set, true) {
-        Ok(reach @ Reach::Set(_)) => message(&mcp, &reach, true, request).await,
+        Ok(reach @ Reach::Set(_)) => {
+            tokio::spawn(async move { message(&mcp, &reach, true, request).await })
+                .await
+                .unwrap_or_else(|error| {
+                    eprintln!("ahjo: a connector's call stopped: {error}");
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                })
+        }
         // Nothing but a tool set answers here, and nothing says what does.
         _ => StatusCode::NOT_FOUND.into_response(),
     }

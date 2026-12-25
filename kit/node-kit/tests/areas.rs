@@ -2335,6 +2335,111 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// A call through the connectors' door whose chat leaves before the answer
+/// goes on to its end and is recorded once, like one whose chat stays: a
+/// change with a key, one without, and a read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_chat_left_is_finished_and_recorded_once() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::Semaphore;
+
+    /// Calls that have begun, and leave for them to end.
+    static BEGUN: Semaphore = Semaphore::const_new(0);
+    static END: Semaphore = Semaphore::const_new(0);
+
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Pull {}
+    async fn pull(_: Pull) -> Result<&'static str, ahjo_core::Error> {
+        BEGUN.add_permits(1);
+        END.acquire().await.unwrap().forget();
+        Ok("pulled")
+    }
+    struct Rope;
+    impl Area for Rope {
+        fn commands(&self) -> Vec<Command> {
+            vec![
+                Command::named("rope_pull", Effect::Writes, pull),
+                Command::named("rope_watch", Effect::Reads, pull),
+            ]
+        }
+    }
+    fn rope(_: &Setup) -> anyhow::Result<Built> {
+        Built::now(Rope)
+    }
+    const ROPE: ToolSet = ToolSet {
+        name: "chat",
+        tools: &["rope_pull", "rope_watch"],
+        mark: None,
+        ..DOOR
+    };
+
+    let scratch = tempfile::tempdir().unwrap();
+    let node = start_in(
+        scratch.path().to_owned(),
+        &[listed("rope", &[], &["rope_pull", "rope_watch"], &rope)],
+        &[ROPE],
+        "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n",
+    )
+    .await
+    .unwrap();
+    let door = node.connectors.expect("the door is open");
+    let calls = || -> Vec<Value> {
+        std::fs::read_to_string(scratch.path().join("connector-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let wait = std::time::Duration::from_secs(20);
+    for (at, (tool, arguments)) in [
+        ("rope_pull", json!({ "idempotency_key": "k1" })),
+        ("rope_pull", json!({})),
+        ("rope_watch", json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": { "name": tool, "arguments": arguments } })
+        .to_string();
+        let mut chat = tokio::net::TcpStream::connect(door).await.unwrap();
+        let request = format!(
+            "POST /mcp/chat HTTP/1.1\r\nHost: {door}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        chat.write_all(request.as_bytes()).await.unwrap();
+        let begun = tokio::time::timeout(wait, BEGUN.acquire()).await;
+        begun.expect("the call begins").unwrap().forget();
+        drop(chat);
+        // Long enough for the node to see that the chat has gone.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(calls().len(), at, "nothing is recorded before the end");
+        END.add_permits(1);
+        let recorded = async {
+            while calls().len() <= at {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let recorded = tokio::time::timeout(wait, recorded).await;
+        recorded.unwrap_or_else(|_| panic!("{tool} {arguments} is not recorded"));
+        let last = calls().pop().unwrap();
+        assert_eq!(
+            (last["tool"].as_str(), last["outcome"].as_str()),
+            (Some(tool), Some("done")),
+            "{last}"
+        );
+    }
+    // Asked again with its key, the change is not made again, and the
+    // chat's second call is a line of its own.
+    let again = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "rope_pull", "arguments": { "idempotency_key": "k1" } } });
+    let (_, body) = post_at(door, "/mcp/chat", again).await;
+    assert!(body.contains("pulled"), "{body}");
+    assert_eq!(calls().len(), 4);
+    node.stop().await.unwrap();
+}
+
 /// One JSON-RPC message posted to `path` at `address`.
 async fn post_at(address: std::net::SocketAddr, path: &str, message: Value) -> (u16, String) {
     post_as(address, path, None, message).await
