@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_brain_contract::pages::{
     AGENT_FAILED, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
@@ -96,8 +96,15 @@ impl Asker {
         }
         let data = self.data.clone();
         let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
-        let answer: Answer =
-            (self.says(&prompt, &schema(), Some(&self.tools), "brain search")).await?;
+        let answer: Answer = (self
+            .says(&prompt, &schema(), Some(&self.tools), "brain search")
+            .await)
+            .map_err(|mut error| {
+                if error.code == AGENT_FAILED {
+                    error.message.push_str(", nor does the tool brain_search");
+                }
+                error
+            })?;
         blocking(move || checked(&brain, answer, &chat_names(&data)?)).await
     }
 
@@ -117,8 +124,41 @@ impl Asker {
             let message = format!("{}, or use {instead}", error.message);
             Error::new(&error.code, message)
         })?;
-        let said = agent.ask(prompt, schema, tools).await;
+        let said = self.asked(agent, prompt, schema, tools).await;
         said.map_err(|why| Error::new(AGENT_FAILED, format!("{why}. {instead} needs no agent")))
+    }
+
+    /// What `agent` says, or Codex in the time that is left when Claude
+    /// Code met its limit and the file names neither.
+    async fn asked<T: DeserializeOwned>(
+        &self,
+        agent: Agent,
+        prompt: &str,
+        schema: &Value,
+        tools: Option<&Tools>,
+    ) -> Result<T, String> {
+        let started = Instant::now();
+        let failed = match agent.ask(prompt, schema, tools).await {
+            Ok(said) => return Ok(said),
+            Err(failed) => failed,
+        };
+        eprintln!("brain: no answer: {}", failed.logged);
+        let has_other =
+            self.settings.agent.is_none() && agent.kind == Kind::Claude && is_here(Kind::Codex);
+        if !failed.at_limit || !has_other {
+            return Err(failed.why);
+        }
+        // The model and the effort in the file are those of the first.
+        let other = Agent {
+            kind: Kind::Codex,
+            model: None,
+            effort: None,
+            within: agent.within.saturating_sub(started.elapsed()),
+        };
+        other.ask(prompt, schema, tools).await.map_err(|other| {
+            eprintln!("brain: nor from the other agent: {}", other.logged);
+            format!("{}; and {}", failed.why, other.why)
+        })
     }
 }
 

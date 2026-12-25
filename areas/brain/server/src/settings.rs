@@ -62,7 +62,9 @@ impl Tending {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ask {
-    /// The one that is installed when left out, Claude Code before Codex.
+    /// The one that is installed when left out, Claude Code before Codex. With
+    /// both, Codex also answers while Claude Code's limit is used up, with its
+    /// own model and effort.
     pub agent: Option<Kind>,
     pub model: Option<String>,
     pub effort: Option<String>,
