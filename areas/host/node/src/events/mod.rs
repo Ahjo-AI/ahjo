@@ -34,9 +34,15 @@ use ahjo_host_contract::{
     },
     parse_process_id,
 };
+use ahjo_node_kit::mcp;
 
 use crate::host::processes::Processes;
 use crate::meter::hours::PrivateList;
+
+/// What a chat gets when it names no limit: this many events at most, in
+/// about this many bytes. The usual 200 took 85 KB (ahjo-90yz).
+const CHAT_EVENTS: usize = 20;
+const CHAT_BYTES: usize = 6_000;
 
 /// What the events are read from.
 pub struct Events {
@@ -103,7 +109,12 @@ impl Events {
                 format!("--from {from} is not before --until {until}"),
             ));
         }
-        let limit = args.limit.unwrap_or(EVENTS_LIMIT);
+        // A chat that named no limit gets no more than it can well read.
+        let is_summary = args.limit.is_none() && mcp::summary(None);
+        let limit = match is_summary {
+            true => CHAT_EVENTS,
+            false => args.limit.unwrap_or(EVENTS_LIMIT),
+        };
         if limit > EVENTS_MOST {
             return Err(Error::new(
                 BAD_REQUEST,
@@ -184,8 +195,15 @@ impl Events {
             .filter(|u| !u.is_empty());
         events.retain(|e| wants(e.kind) && window.holds(e.at) && unit.is_none_or(|u| is_of(e, u)));
         events.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
-        let left_out = events.len().saturating_sub(limit);
+        let every = events.len();
         events.truncate(limit);
+        if is_summary {
+            mcp::fit(&mut events, CHAT_BYTES);
+        }
+        let left_out = every - events.len();
+        let more = (is_summary && left_out > 0).then(|| {
+            format!("{left_out} older events: limit, or until one past the last one's at")
+        });
         Ok(EventsListed {
             node,
             from,
@@ -193,6 +211,7 @@ impl Events {
             events,
             left_out,
             sources,
+            shortened: mcp::shortened(more),
         })
     }
 }

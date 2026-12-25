@@ -1,6 +1,7 @@
 //! The Brain panel while the brain's own server has not read every page: it
 //! says so, and shows what the search finds once the page is read, with
-//! nothing typed again (ahjo-80jk); and while it answers no search.
+//! nothing typed again (ahjo-80jk). The same while it checks a word's spelling
+//! (ahjo-olvo), and while it answers no search.
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_brain_contract::pages::{FoundPage, PageLine, PageSearch, PagesFound, PartialIndex};
 use ahjo_core::Error;
@@ -19,16 +20,23 @@ static HAS_READ: AtomicBool = AtomicBool::new(false);
 /// Whether it refuses every search.
 static IS_REFUSING: AtomicBool = AtomicBool::new(false);
 
+/// Whether the brain has checked the spelling of [`MISSPELT`].
+static HAS_CHECKED: AtomicBool = AtomicBool::new(false);
+
+const MISSPELT: &str = "lagoonn";
+
 /// A stand-in for the brain's server, which reads when the test says.
 struct Reading;
 
 impl Area for Reading {
     fn commands(&self) -> Vec<Command> {
-        let search = |_: PageSearch| async {
+        let search = |asked: PageSearch| async move {
             if IS_REFUSING.load(Ordering::Relaxed) {
                 return Err(Error::new("unavailable", "The brain is starting."));
             }
+            let is_misspelt = asked.words == MISSPELT;
             let has_read = HAS_READ.load(Ordering::Relaxed);
+            let has_checked = !is_misspelt || HAS_CHECKED.load(Ordering::Relaxed);
             let page = PageLine {
                 path: "notes/lagoon.md".into(),
                 title: "Lagoon".into(),
@@ -39,12 +47,19 @@ impl Area for Reading {
                 ..FoundPage::default()
             };
             Ok(PagesFound {
-                found: has_read.then_some(found).into_iter().collect(),
+                found: (has_read && has_checked)
+                    .then_some(found)
+                    .into_iter()
+                    .collect(),
                 partial: (!has_read).then_some(PartialIndex {
                     done: 1,
                     of: 2,
                     was_damaged: false,
                 }),
+                unmended: (!has_checked)
+                    .then(|| MISSPELT.into())
+                    .into_iter()
+                    .collect(),
                 ..PagesFound::default()
             })
         };
@@ -109,6 +124,18 @@ fn what_the_brain_reads_later_is_found_with_nothing_typed_again(cx: &mut TestApp
 
     HAS_READ.store(true, Ordering::Relaxed);
     until(cx, "the page, read now", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.debug_bounds("brain-result-0").is_some()
+    });
+
+    // Every page is read now, and one more letter is a word it does not know.
+    cx.simulate_input("n");
+    cx.executor().advance_clock(Duration::from_millis(250));
+    until(cx, "nothing found yet for the misspelt word", |cx| {
+        cx.debug_bounds("brain-nothing-yet").is_some()
+    });
+    HAS_CHECKED.store(true, Ordering::Relaxed);
+    until(cx, "the page, by the word as it is spelt", |cx| {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.debug_bounds("brain-result-0").is_some()
     });

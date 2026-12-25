@@ -22,6 +22,27 @@ pub struct RunList {
     /// it is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// At most this many, the newest first. Without it all, the oldest
+    /// first; for a chat the 20 newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The next_cursor of the page before, with the same relay and window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
+}
+
+impl RunList {
+    /// Every run whole, for an area that asks as part of another call: a
+    /// chat's call would otherwise get a chat's page.
+    pub fn every() -> RunList {
+        RunList {
+            full: Some(true),
+            ..RunList::default()
+        }
+    }
 }
 
 /// Read why a run is waiting or stopped, the next command, its state and outputs.
@@ -172,6 +193,15 @@ pub struct RunDelete {
 pub struct RunsListed {
     pub node: String,
     pub runs: Vec<RunSummary>,
+    /// How many there are on every page together.
+    #[serde(default)]
+    pub total: usize,
+    /// There are more: pass this as cursor for the next ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortened: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

@@ -180,7 +180,7 @@ async fn command_patch_uses_the_same_schema_and_stages_a_batch() {
     assert!(
         error
             .message
-            .contains("change at index 1: unknown field `bogus`"),
+            .contains("unknown arguments: changes.1.create_end.bogus"),
         "{error}"
     );
     let after = edit(&node, "batch", json!({"rev":1,"updated_by":"user","changes":[{"create_step":{"title":"Work"}},{"title":"Changed"}]}), tag).await;

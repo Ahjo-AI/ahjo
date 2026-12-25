@@ -48,7 +48,8 @@ ahjo-terminals-contract = { path = "../../areas/terminals/contract" }
 ahjo-node-kit = { path = "../../kit/node-kit", features = ["named-commands"] }
 # The brain whose tools a connector lists, for tests/mcp_quality.rs.
 ahjo-brain-server = { path = "../../areas/brain/server" }
-# The Desk whose tools a connector finds, for tests/desk.rs.
+# The Desk whose tools a connector finds, for tests/desk.rs and
+# tests/mcp_quality.rs.
 ahjo-desk-server = { path = "../../areas/desk/server" }
 ahjo-desk-contract = { path = "../../areas/desk/contract" }
 schemars.workspace = true

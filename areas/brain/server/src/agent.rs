@@ -36,6 +36,12 @@ const MOST_LETTERS: usize = 200_000;
 /// rest the start says whether to go on; of each line, enough to choose by.
 const CHAT_RESULTS: usize = 8;
 const CHAT_LETTERS: usize = 6_000;
+/// The most bytes that such an answer of a page takes, but for its own words
+/// on what it left out: quotes, new lines and letters outside ASCII take more
+/// than one each, and what is said of the page goes with its text.
+const CHAT_BYTES: usize = 9_600;
+/// The least of a page's text that is given, whatever else there is.
+const LEAST_LETTERS: usize = 1_000;
 const CHAT_RELATED: usize = 8;
 const CHAT_LINE: usize = 120;
 /// How many topics the map names at most.
@@ -200,7 +206,7 @@ struct WritePage {
     message: String,
     /// Create the page; refused if it exists.
     new: Option<bool>,
-    /// The page as you read it whole: brain_show's version, not a part's part_of, or brain_page_history's first revision. The write is refused if the page has changed since.
+    /// The page as you read it whole: brain_show's version, not a part's part_of. The write is refused if the page has changed since.
     base: Option<String>,
     /// Overwrite the page whatever it holds now.
     replace: Option<bool>,
@@ -742,6 +748,67 @@ fn window(text: &str, offset: usize, most: usize) -> (String, Option<usize>) {
     (part, next)
 }
 
+/// What a chat gets of `text` from its letter `offset`, as [`window`], but
+/// the part ends before a code block that it would cut, and only a block that
+/// it starts in, or with, is cut. Says of the part how it stands to one.
+fn chat_window(text: &str, offset: usize, most: usize) -> (String, Option<usize>, CutBlock) {
+    let from = letter(text, offset);
+    let mut cut = CutBlock {
+        is_at_start: mcp::open_block(&text[..from]).is_some(),
+        is_at_end: false,
+    };
+    let (mut part, mut next) = window(text, offset, most);
+    if next.is_some()
+        && let Some(open) = mcp::open_block(&text[..from + part.len()])
+    {
+        if open.start > from {
+            part.truncate(open.start - from);
+            next = Some(offset + part.chars().count());
+        } else {
+            cut.is_at_end = true;
+        }
+    }
+    (part, next, cut)
+}
+
+/// Whether a part of a page starts and ends inside a code block.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct CutBlock {
+    is_at_start: bool,
+    is_at_end: bool,
+}
+
+impl CutBlock {
+    fn told(self) -> Option<String> {
+        let place = match (self.is_at_start, self.is_at_end) {
+            (false, false) => return None,
+            (true, false) => "starts",
+            (false, true) => "ends",
+            (true, true) => "starts and ends",
+        };
+        Some(format!("this part {place} inside a code block"))
+    }
+}
+
+/// Where the letter `offset` of `text` starts, in bytes.
+fn letter(text: &str, offset: usize) -> usize {
+    (text.char_indices().nth(offset)).map_or(text.len(), |(at, _)| at)
+}
+
+/// How many letters `text` starts with that take at most `bytes` in JSON.
+fn letters_in(text: &str, bytes: usize) -> usize {
+    let mut taken = 0;
+    let fit = text.chars().take_while(|letter| {
+        taken += match letter {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            letter if letter.is_control() => 6,
+            letter => letter.len_utf8(),
+        };
+        taken <= bytes
+    });
+    fit.count()
+}
+
 /// Its first `most`, and whether there were more.
 fn first<T>(mut items: Vec<T>, most: usize) -> (Vec<T>, bool) {
     let is_cut = items.len() > most;
@@ -778,15 +845,79 @@ fn related(page: &Page, relation: Option<&str>) -> Related {
     }
 }
 
+/// Where a search goes on: after how many results, of which search, and
+/// which pages those were.
+struct Cursor {
+    start: usize,
+    search: u64,
+    before: u64,
+}
+
+impl Cursor {
+    /// `found` is what the search finds now, from its first result on.
+    fn new(start: usize, search: u64, found: &[ahjo_brain_engine::Found]) -> Self {
+        let before = &found[..start.min(found.len())];
+        let mut before: Vec<&str> = before.iter().map(|one| &*one.page.slug).collect();
+        // Another order among them moves nothing after them.
+        before.sort_unstable();
+        Cursor {
+            start,
+            search,
+            before: hashed(&before),
+        }
+    }
+
+    fn read(told: &str) -> Option<Self> {
+        let mut parts = told.split('.');
+        let start = parts.next()?.parse().ok()?;
+        let mut hash = || u64::from_str_radix(parts.next()?, 16).ok();
+        let (search, before) = (hash()?, hash()?);
+        (parts.next().is_none() && start <= MOST_FOUND).then_some(Cursor {
+            start,
+            search,
+            before,
+        })
+    }
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{:x}.{:x}", self.start, self.search, self.before)
+    }
+}
+
+fn hashed(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     let is_summary = mcp::summary(asked.full);
     let limit = limit(asked.limit, if is_summary { CHAT_RESULTS } else { RESULTS })?;
-    let start = match &asked.cursor {
-        None => 0,
-        Some(cursor) => (cursor.parse::<usize>().ok())
-            .filter(|start| *start <= MOST_FOUND)
-            .ok_or_else(|| bad(format!("{cursor:?} is not a cursor this search gave")))?,
+    // What agents were told to say for every collection.
+    let collection = asked.collection.filter(|name| name != "all");
+    let search = hashed(&(&asked.query, &asked.kind, &asked.facet, &collection));
+    let cursor = match &asked.cursor {
+        None => None,
+        Some(told) => {
+            let cursor = Cursor::read(told).ok_or_else(|| {
+                bad(format!(
+                    "{told:?} is not a cursor a search gave: search again without a cursor"
+                ))
+            })?;
+            if cursor.search != search {
+                return Err(bad(
+                    "this cursor is of another search: give it with the query, kind, facet and \
+                     collection that search had, or search again without a cursor"
+                        .into(),
+                ));
+            }
+            Some(cursor)
+        }
     };
+    let start = cursor.as_ref().map_or(0, |cursor| cursor.start);
     let Results {
         found,
         renamed,
@@ -797,16 +928,25 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         words: asked.query,
         kind: asked.kind,
         facet: asked.facet,
-        // What agents were told to say for every collection.
-        collection: asked.collection.filter(|name| name != "all"),
+        collection,
         is_archive: false,
         limit: Some(start + limit + 1),
     })?;
     let has_match = found.iter().any(|found| !found.is_weak);
+    let has_changed =
+        (cursor.as_ref()).is_some_and(|c| c.before != Cursor::new(start, search, &found).before);
+    let next = Cursor::new(start + limit, search, &found);
     let (found, truncated) = first(found.into_iter().skip(start).collect(), limit);
     let mut told: Vec<String> = (renamed.iter())
         .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
         .collect();
+    if has_changed {
+        told.push(
+            "What this search finds has changed since the answer before, so a result may be \
+             missing here or come twice. Search without cursor for all of it as it is now."
+                .into(),
+        );
+    }
     if !unmended.is_empty() {
         told.push(format!(
             "The spelling of {} could not be checked yet. Search again in a moment.",
@@ -861,7 +1001,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     Ok(SearchResults {
         results: found.into_iter().map(result).collect(),
         truncated,
-        next_cursor: truncated.then(|| (start + limit).to_string()),
+        next_cursor: truncated.then(|| next.to_string()),
         has_match,
         message: (!told.is_empty()).then(|| told.join(" ")),
         shortened: mcp::shortened(left_out.into_iter().flatten().map(str::to_owned)),
@@ -878,7 +1018,7 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
         Some(most @ 1..=MOST_LETTERS) => most,
         Some(_) => return Err(bad(format!("limit is from 1 to {MOST_LETTERS}"))),
     };
-    let read = |now, revision, version, text: &str| {
+    let read = |now: Option<PageNow>, revision, version, text: &str| {
         let length = text.chars().count();
         if offset > 0 && offset >= length {
             return Err(bad(format!(
@@ -886,26 +1026,43 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
                  at or past its end"
             )));
         }
-        let (content, next_offset) = window(text, offset, most);
         let mut read = PageRead {
             now,
             revision,
             version,
             part_of: None,
-            content,
-            truncated: next_offset.is_some(),
-            next_offset,
+            content: String::new(),
+            truncated: false,
+            next_offset: None,
             shortened: None,
         };
+        let mut less_said = Vec::new();
+        if is_summary && let Some(now) = &mut read.now {
+            shorten(now, offset, &mut less_said);
+        }
+        let mut most = most;
+        if is_summary && asked.limit.is_none() {
+            let bytes = CHAT_BYTES.saturating_sub(mcp::size(&read));
+            let fits = letters_in(&text[letter(text, offset)..], bytes);
+            most = most.min(fits.max(LEAST_LETTERS));
+        }
+        let cut;
+        (read.content, read.next_offset, cut) = match is_chats {
+            true => chat_window(text, offset, most),
+            false => {
+                let (part, next) = window(text, offset, most);
+                (part, next, CutBlock::default())
+            }
+        };
+        read.truncated = read.next_offset.is_some();
         let mut left_out = Vec::new();
         if is_chats && (read.truncated || offset > 0) {
             read.version = None;
             read.part_of = Some(part_of(text));
             left_out.push(rest(&read, offset, length));
+            left_out.extend(cut.told());
         }
-        if is_summary && let Some(now) = &mut read.now {
-            shorten(now, offset, &mut left_out);
-        }
+        left_out.extend(less_said);
         read.shortened = mcp::shortened(left_out);
         Ok(read)
     };
@@ -944,19 +1101,24 @@ fn rest(read: &PageRead, offset: usize, length: usize) -> String {
         Some(_) => "next_offset as offset, or ",
         None => "",
     };
+    // A revision stays as it was, and is no base to write on.
+    let (version, changed) = match read.revision {
+        Some(_) => ("", ""),
+        None => (
+            ", which also gives the version",
+            "; if part_of differs on the next part, the page has changed",
+        ),
+    };
     let whole = if length <= LETTERS {
-        format!("{next}full without offset, which also gives the version")
+        format!("{next}full without offset{version}")
     } else if length <= MOST_LETTERS {
-        format!("{next}limit {length} without offset, which also gives the version")
+        format!("{next}limit {length} without offset{version}")
     } else if next.is_empty() {
         "the parts before".to_owned()
     } else {
         "next_offset as offset; it is too long to give whole".to_owned()
     };
-    format!(
-        "characters {offset} to {end} of {length}: {whole}; if part_of differs on the next part, \
-         the page has changed"
-    )
+    format!("characters {offset} to {end} of {length}: {whole}{changed}")
 }
 
 /// Leaves of `now` what a chat gets. A later part has only what says which
@@ -1242,6 +1404,47 @@ mod tests {
         assert_eq!(window(text, 0, 3), ("höy".into(), Some(3)));
         assert_eq!(window(text, 3, 9), ("läys".into(), None));
         assert_eq!(window(text, 9, 9), (String::new(), None));
+    }
+
+    #[test]
+    fn a_chats_parts_keep_code_blocks_whole_and_join_up() {
+        let text = "Näin:\n\n```sh\nls -l\n```\n\nand\n\n~~~\na long block of code\n~~~\nEnd.";
+        let cut = |is_at_start, is_at_end| CutBlock {
+            is_at_start,
+            is_at_end,
+        };
+        // It ends before the block, though more would fit.
+        let (part, next, how) = chat_window(text, 0, 15);
+        assert_eq!((part.as_str(), next), ("Näin:\n\n", Some(7)));
+        assert_eq!(how, cut(false, false));
+        // One longer than a part is cut, and each part says so.
+        let long = text.find("~~~").map(|at| text[..at].chars().count());
+        let (part, next, how) = chat_window(text, long.unwrap(), 10);
+        assert_eq!((part.as_str(), how), ("~~~\na long", cut(false, true)));
+        let (part, _, how) = chat_window(text, next.unwrap(), 5);
+        assert_eq!((part.as_str(), how), (" bloc", cut(true, true)));
+        for most in 1..80 {
+            let (mut whole, mut at) = (String::new(), Some(0));
+            while let Some(offset) = at {
+                let (part, next, how) = chat_window(text, offset, most);
+                let is_open = mcp::open_block(&format!("{whole}{part}")).is_some();
+                assert_eq!(is_open, how.is_at_end, "{most}: {part}");
+                whole.push_str(&part);
+                at = next;
+            }
+            assert_eq!(whole, text, "{most}");
+        }
+    }
+
+    #[test]
+    fn letters_are_counted_by_what_json_makes_of_them() {
+        let text = "a\"\n\\ä–\u{1}\u{8}b";
+        for bytes in 0..40 {
+            let fit = letters_in(text, bytes);
+            let part: String = text.chars().take(fit).collect();
+            assert!(mcp::size(&part) - 2 <= bytes, "{bytes}: {part:?}");
+        }
+        assert_eq!(letters_in(text, 40), text.chars().count());
     }
 
     #[test]

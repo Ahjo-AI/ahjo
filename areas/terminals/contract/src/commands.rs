@@ -252,9 +252,36 @@ pub struct SessionsListed {
     /// Where the next page starts; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The tmux servers that could not be listed now: their sessions are told
+    /// as an earlier listing found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedServer>,
     /// What this summary leaves out, and what gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortened: Option<String>,
+}
+
+/// A tmux server that could not be listed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct UnlistedServer {
+    /// Whose it is; absent for the node's own user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    pub why: String,
+    /// When it last was, in seconds since the Unix epoch; absent when never,
+    /// and none of its sessions are then told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_listed: Option<u64>,
+}
+
+impl std::fmt::Display for UnlistedServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.user {
+            Some(user) => write!(f, "the sessions of {user} could not be listed")?,
+            None => write!(f, "the node's own sessions could not be listed")?,
+        }
+        write!(f, " ({})", self.why)
+    }
 }
 
 impl SessionsListed {
@@ -405,6 +432,10 @@ pub struct SessionsSearched {
     pub matches: Vec<SessionMatch>,
     pub panes: u32,
     pub truncated: bool,
+    /// The tmux servers that could not be listed now: their sessions are told
+    /// as an earlier listing found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedServer>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -617,6 +648,10 @@ pub struct SessionsWaited {
     pub cursor: String,
     /// Something differs from `since`; false when the wait ended first.
     pub changed: bool,
+    /// The tmux servers that could not be listed now: their sessions are told
+    /// as an earlier listing found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedServer>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

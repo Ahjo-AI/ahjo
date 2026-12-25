@@ -1010,6 +1010,7 @@ mod tests {
                     events,
                     left_out: 0,
                     sources: vec![],
+                    shortened: None,
                 }),
                 ..NodeEvents::default()
             },

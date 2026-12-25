@@ -37,8 +37,11 @@ pub async fn end(
     let beads: Vec<&Item> = stores.iter().flat_map(|items| items.iter()).collect();
     let family = family(&issue, &beads);
     let listed = ask(commands, SessionList::every(), WAIT).await;
+    let listed = listed.map_err(|error| unread("the sessions", error.message))?;
+    if let Some(server) = listed.unlisted.first() {
+        return Err(unread("the sessions", server.to_string()));
+    }
     let started: Vec<(SessionSummary, String)> = listed
-        .map_err(|error| unread("the sessions", error.message))?
         .whole()
         .filter(|session| session.dedicated)
         .filter_map(|session| {
@@ -182,7 +185,7 @@ async fn prompts(commands: &Commands) -> Result<Vec<(String, String)>, Error> {
 /// The sessions on this node that this node's running relays have seats
 /// in, each by its id, with the run as a person calls it.
 async fn seats(commands: &Commands, node: &str) -> Result<Vec<(String, String)>, Error> {
-    let listed = match ask(commands, RunList::default(), WAIT).await {
+    let listed = match ask(commands, RunList::every(), WAIT).await {
         Ok(listed) => listed,
         Err(error) if error.code == "area_off" => return Ok(Vec::new()),
         Err(error) => return Err(unread("the relay runs", error.message)),

@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::watch;
@@ -25,6 +25,7 @@ use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail};
+use ahjo_terminals_contract::commands::UnlistedServer;
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
 const PANE_BITS: u32 = 24;
@@ -457,9 +458,26 @@ impl Hub {
     /// then not known to be those it holds now ([`Engine::unlisted`]).
     pub fn all_listed(&self) -> Result<()> {
         match self.servers.iter().find_map(|s| s.engine.unlisted()) {
-            Some(why) => bail!("the sessions could not be listed: {why}"),
+            Some(failed) => bail!("the sessions could not be listed: {}", failed.why),
             None => Ok(()),
         }
+    }
+
+    /// The servers whose last listing failed: what is said of their sessions
+    /// is from an earlier one.
+    pub fn unlisted(&self) -> Vec<UnlistedServer> {
+        (self.servers.iter())
+            .filter_map(|server| {
+                let failed = server.engine.unlisted()?;
+                let listed = failed.listed_at;
+                let listed = listed.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+                Some(UnlistedServer {
+                    user: server.user.clone(),
+                    why: failed.why,
+                    last_listed: listed.map(|since| since.as_secs()),
+                })
+            })
+            .collect()
     }
 
     /// Every server's sessions, with hub ids.

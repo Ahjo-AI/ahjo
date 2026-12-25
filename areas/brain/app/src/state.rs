@@ -40,6 +40,8 @@ pub struct Brain {
     may_answer_later: bool,
     /// The brain had not read every page yet when it gave these results.
     pub partial: Option<PartialIndex>,
+    /// Words whose spelling it could not check yet.
+    pub unmended: Vec<String>,
     /// The way back: (path, title) of every page reached by a link since a
     /// page was opened from the list, the reader's last.
     pub trail: Vec<(String, String)>,
@@ -67,6 +69,7 @@ impl Brain {
         self.search_error = None;
         self.may_answer_later = false;
         self.partial = None;
+        self.unmended.clear();
         if self.query.is_empty() {
             self.results.clear();
             self.selected = 0;
@@ -88,10 +91,12 @@ impl Brain {
         self.partial = None;
         self.search_error = None;
         self.may_answer_later = false;
+        self.unmended.clear();
         match result {
             Ok(r) => {
                 self.results = r.results;
                 self.partial = r.partial;
+                self.unmended = r.unmended;
                 self.selected = marked
                     .and_then(|path| self.results.iter().position(|hit| hit.path == path))
                     .unwrap_or(0);
@@ -109,7 +114,7 @@ impl Brain {
 
     /// Whether the same words are to be searched again after a while.
     pub fn is_unsettled(&self) -> bool {
-        self.partial.is_some() || self.may_answer_later
+        self.may_find_more() || self.may_answer_later
     }
 
     /// The number of a new search for the words the brain could not answer.
@@ -222,17 +227,18 @@ impl Brain {
         self.reading += 1;
     }
 
+    /// The brain could not search all it holds yet, so it is asked again.
+    pub fn may_find_more(&self) -> bool {
+        self.partial.is_some() || !self.unmended.is_empty()
+    }
+
     /// How many pages the search found, beside it. With none it says
     /// nothing: the list says so, once.
     pub fn count(&self) -> Option<String> {
         if self.searching {
             return Some("Searching…".into());
         }
-        let so_far = if self.partial.is_some() {
-            " so far"
-        } else {
-            ""
-        };
+        let so_far = if self.may_find_more() { " so far" } else { "" };
         match self.results.len() {
             0 => None,
             1 => Some(format!("1 page{so_far}")),
@@ -247,6 +253,11 @@ impl Brain {
             Some(partial) => format!(
                 "Nothing found for “{}” yet. The brain is still reading its pages, {} of {} so far.",
                 self.query, partial.done, partial.of
+            ),
+            None if !self.unmended.is_empty() => format!(
+                "Nothing found for “{}” yet. The brain is still checking the spelling of {}.",
+                self.query,
+                self.unmended.join(", ")
             ),
             None => format!("Nothing found for “{}”.", self.query),
         }
@@ -417,6 +428,7 @@ mod tests {
                 .collect(),
             truncated: false,
             partial: None,
+            unmended: Vec::new(),
         }
     }
 
@@ -517,6 +529,22 @@ mod tests {
         let n = b.typed("ash").unwrap();
         b.found(n, Ok(results(&[])));
         assert_eq!(b.nothing(), "Nothing found for “ash”.");
+        let n = b.typed("keell").unwrap();
+        let unmended = vec!["keell".into()];
+        b.found(
+            n,
+            Ok(BrainSearchResults {
+                unmended,
+                ..results(&[])
+            }),
+        );
+        assert!(b.may_find_more());
+        assert_eq!(
+            b.nothing(),
+            "Nothing found for “keell” yet. The brain is still checking the spelling of keell."
+        );
+        b.found(n, Ok(results(&["keel"])));
+        assert!(!b.may_find_more());
     }
 
     #[test]

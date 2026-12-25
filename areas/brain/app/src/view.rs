@@ -197,9 +197,9 @@ impl Panel {
                 out.push(error.into_any_element());
             } else if b.results.is_empty() && !b.searching {
                 let nothing = pane::empty(t, b.nothing(), None);
-                let nothing_id = match b.partial {
-                    Some(_) => "brain-nothing-yet",
-                    None => "brain-nothing",
+                let nothing_id = match b.may_find_more() {
+                    true => "brain-nothing-yet",
+                    false => "brain-nothing",
                 };
                 out.push(
                     nothing

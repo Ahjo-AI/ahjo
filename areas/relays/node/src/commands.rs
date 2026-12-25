@@ -571,10 +571,12 @@ pub(super) fn required<'a>(value: &'a str, field: &str) -> Result<&'a str, Error
     }
 }
 
+/// Runs `operation` on a blocking thread as part of the call: it is told
+/// there whether a chat asks.
 pub(crate) async fn blocking<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    tokio::task::spawn_blocking(operation)
+    ahjo_node_kit::mcp::blocking(operation)
         .await
         .map_err(|e| Error::new("internal", e.to_string()))?
 }
