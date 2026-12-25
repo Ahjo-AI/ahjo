@@ -83,8 +83,11 @@ pub(crate) struct Story {
     home: Option<String>,
     /// The last row's time, for a row without one.
     last_ms: u64,
-    /// Open actions by their call id: where they are and when they began.
-    open: HashMap<String, (usize, usize, u64)>,
+    /// Open actions by their call id: where they are, when they began and
+    /// whether they ask for room.
+    open: HashMap<String, (usize, usize, u64, bool)>,
+    /// Whether the last action asks for room.
+    last_asks: bool,
 }
 
 impl Story {
@@ -140,6 +143,8 @@ impl Story {
 
     /// The agent took an action; `call` names it for its result.
     fn act(&mut self, at_ms: u64, call: &str, did: Did) {
+        // Of the whole command: what is told of it is one line, cut.
+        let asks = asks_for_room(&did.target);
         let target = self.told(&did.target);
         let diff = cap(&did.diff, DIFF_MAX);
         if !self.room(did.tool.len() + target.len() + did.path.len() + diff.len()) {
@@ -185,24 +190,38 @@ impl Story {
                 actions.len() - 1
             }
         };
+        self.last_asks = asks;
         if !call.is_empty() {
-            self.open.insert(call.to_owned(), (i, j, at_ms));
+            self.open.insert(call.to_owned(), (i, j, at_ms, asks));
         }
     }
 
     /// An action's result came: how long it took, whether it failed, and
     /// what it printed.
     fn ended(&mut self, call: &str, at_ms: u64, failed: bool, output: &str) {
-        let Some((i, j, began)) = self.open.remove(call) else {
+        let Some((i, j, began, asks)) = self.open.remove(call) else {
             return;
         };
+        let output = (output, asks);
         self.finish(i, j, at_ms.saturating_sub(began), failed, output);
     }
 
-    fn finish(&mut self, i: usize, j: usize, took_ms: u64, failed: bool, output: &str) {
+    /// `output` is with whether its command asks for room: one that prints
+    /// an old log of a wait did not wait.
+    fn finish(
+        &mut self,
+        i: usize,
+        j: usize,
+        took_ms: u64,
+        failed: bool,
+        (output, asks): (&str, bool),
+    ) {
         if let Some(action) = self.said.get_mut(i).and_then(|s| s.actions.get_mut(j)) {
             action.took_ms += took_ms;
-            action.queued_ms += queue_ms(output);
+            if asks {
+                // Jobs that waited side by side add up to more than it took.
+                action.queued_ms += queue_ms(output).min(took_ms);
+            }
             action.failed |= failed;
         }
     }
@@ -213,7 +232,7 @@ impl Story {
         if let Some(i) = self.said.len().checked_sub(1)
             && let Some(j) = self.said[i].actions.len().checked_sub(1)
         {
-            self.finish(i, j, took_ms, failed, output);
+            self.finish(i, j, took_ms, failed, (output, self.last_asks));
         }
     }
 
@@ -252,6 +271,22 @@ impl Story {
         }
         told
     }
+}
+
+/// Whether a command runs something through what gives out room: heavy,
+/// Ahjo Host or the graphics card's wrapper.
+fn asks_for_room(command: &str) -> bool {
+    let mut before = "";
+    command
+        .split(|c: char| c.is_whitespace() || "\"'`();&|".contains(c))
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let name = word.rsplit('/').next().unwrap_or(word);
+            let asks =
+                name == "run_gpu_job.sh" || (name == "run" && matches!(before, "heavy" | "host"));
+            before = name;
+            asks
+        })
 }
 
 /// How long heavy or Ahjo Host held a command before it began, from the line
@@ -857,8 +892,43 @@ mod tests {
 }
 
 #[cfg(test)]
-mod heavy_queue {
-    use super::queue_ms;
+mod waits_for_room {
+    use super::{Did, Story, asks_for_room, queue_ms};
+
+    #[test]
+    fn a_command_that_asks_for_room_is_known_wherever_it_does() {
+        for asks in [
+            "heavy run --memory 4 -- cargo test",
+            "cd /srv/x\nexport A=1\n/srv/tools/heavy/heavy run -- make",
+            "bash -lc 'ahjo host run --memory 4 -- make'",
+            "cd x && /srv/gpu-lock/run_gpu_job.sh note train",
+        ] {
+            assert!(asks_for_room(asks), "{asks}");
+        }
+        for not in [
+            "cat checks.log",
+            "heavy status",
+            "gh run watch 1",
+            "ahjo host list",
+        ] {
+            assert!(!asks_for_room(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_wait_is_told_of_a_command_that_asks_and_no_longer_than_it_took() {
+        let mut story = Story::default();
+        let line = "ahjo host: it waited 300 s for room\n";
+        let script = "cd /srv/x\nahjo host run -- a & ahjo host run -- b; wait";
+        story.act(0, "asks", Did::of("Bash", script));
+        story.ended("asks", 400_000, false, &line.repeat(2));
+        story.act(500_000, "prints", Did::of("Bash", "cat old.log"));
+        story.ended("prints", 900_000, false, line);
+        let waited: Vec<_> = (story.said.iter().flat_map(|said| &said.actions))
+            .map(|action| action.queued_ms)
+            .collect();
+        assert_eq!(waited, [400_000, 0]);
+    }
 
     /// Heavy's admission line says how long a command queued; several add up,
     /// and a job admitted at once says nothing.

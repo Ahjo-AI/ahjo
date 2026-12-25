@@ -68,7 +68,7 @@ pub struct TurnWait {
     pub until_ms: u64,
     /// `until_ms - from_ms`.
     pub ms: u64,
-    /// The wait in plain words, such as `Waited 4 min for a heavy slot`.
+    /// The wait in plain words, such as `Waited for room`.
     pub said: String,
     /// The command that waited, as the conversation names it.
     pub command: String,
@@ -78,7 +78,7 @@ pub struct TurnWait {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnWaitKind {
-    /// Its build or test queued for a heavy slot.
+    /// Its build, test or graphics job waited for room.
     Heavy,
     /// It watched a CI run (`gh run watch`, `gh pr checks --watch`).
     Ci,
