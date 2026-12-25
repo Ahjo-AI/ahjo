@@ -101,7 +101,8 @@ async fn cli_updates_step_environment_and_home_clears_it() {
         .await
         .unwrap_err();
     assert_eq!(error.code, "invalid_argument");
-    assert!(error.message.contains("unknown field `device`"), "{error}");
+    let place = "unknown arguments: changes.0.update_step.device;";
+    assert!(error.message.starts_with(place), "{error}");
     node.stop().await;
 }
 
@@ -508,7 +509,7 @@ async fn relay_edit_rejects_an_unknown_agent_and_uses_work_in_both_brief_operati
     assert_eq!(error.code, "invalid_argument");
     assert_eq!(
         error.message,
-        "change at index 0: unknown field `role`, expected one of `step_id`, `seat_id`, `agent`, `harness`, `model`, `effort`; accepted fields: relay, rev, changes, updated_by, etag",
+        "unknown arguments: changes.0.staff_seat.role; accepted fields in changes.0.staff_seat: step_id, seat_id, agent, harness, model, effort",
     );
     let args = vec![
         "edit".into(),
@@ -1566,12 +1567,12 @@ async fn relay_edit_batches_commit_once_or_leave_the_relay_and_layout_untouched(
         (
             json!({"create_end":{"outcome":"invalid"}}),
             "invalid_argument",
-            "unknown variant `invalid`, expected one of ``, `done`, `desk`, `rejected`",
+            "change at index 1: unknown variant `invalid`, expected one of ``, `done`, `desk`, `rejected`; accepted fields: relay, rev, changes, updated_by, etag",
         ),
         (
             json!({"create_end":{"unexpected":null}}),
             "invalid_argument",
-            "unknown field `unexpected`, expected one of `title`, `outcome`, `x`, `y`",
+            "unknown arguments: changes.1.create_end.unexpected; accepted fields in changes.1.create_end: title, outcome, x, y",
         ),
     ] {
         let error = node
@@ -1579,15 +1580,7 @@ async fn relay_edit_batches_commit_once_or_leave_the_relay_and_layout_untouched(
             .await
             .unwrap_err();
         assert_eq!(error.code, code);
-        let message = format!("change at index 1: {message}");
-        if code == "invalid_argument" {
-            assert_eq!(
-                error.message,
-                format!("{message}; accepted fields: relay, rev, changes, updated_by, etag")
-            );
-        } else {
-            assert_eq!(error.message, message);
-        }
+        assert_eq!(error.message, message);
         assert_eq!(inspect().await.unwrap(), before);
         assert_eq!(layout().await.unwrap(), before_layout);
     }

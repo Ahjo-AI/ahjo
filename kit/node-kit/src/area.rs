@@ -14,6 +14,7 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::arguments::{typed_arguments, understood};
 use crate::{Provided, Setup};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -233,11 +234,7 @@ impl Command {
             .and_then(|doc| doc.split("\n\n").next())
             .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let fields: Vec<String> = input["properties"]
-            .as_object()
-            .into_iter()
-            .flat_map(|properties| properties.keys().cloned())
-            .collect();
+        let taken = Arc::new(input.clone());
         let output_schema: Arc<Value> = Arc::new(output.into());
         #[cfg(feature = "check-outputs")]
         let published = output_schema.clone();
@@ -249,7 +246,7 @@ impl Command {
             schema: Arc::new(move || input.clone()),
             output_schema,
             call: Arc::new(move |args| {
-                let pending = typed_arguments(args, &fields).map(&handler);
+                let pending = typed_arguments(args, &taken).map(&handler);
                 #[cfg(feature = "check-outputs")]
                 let published = published.clone();
                 Box::pin(async move {
@@ -365,72 +362,4 @@ fn check_output(name: &str, published: &Value, answer: &Value) {
         );
         std::process::abort();
     }
-}
-
-/// `args` as an `Input`, and the fields left over, at any depth. (serde
-/// buffers a flattened or untagged type, and hides what is left over inside
-/// one.)
-fn read_whole<Input: DeserializeOwned>(
-    args: &Value,
-) -> (Result<Input, serde_json::Error>, Vec<String>) {
-    let mut unknown = Vec::new();
-    let read = serde_ignored::deserialize(args, |path| {
-        // It writes the step into an `Option` as `?`.
-        unknown.push(path.to_string().replace("?.", ""));
-    });
-    (read, unknown)
-}
-
-/// Whether `args` read as an `Input` with no field left over, at any depth.
-fn understood<Input: DeserializeOwned>(args: &Value) -> Result<(), Error> {
-    let (read, unknown) = read_whole::<Input>(args);
-    let why = match read {
-        Err(error) => error.to_string(),
-        Ok(_) if unknown.is_empty() => return Ok(()),
-        Ok(_) => format!("unknown arguments: {}", unknown.join(", ")),
-    };
-    Err(Error::new("invalid_argument", why))
-}
-
-/// Check the keys before deserializing so an unknown key is always named,
-/// even when a required argument is missing too. One left over further in,
-/// as in a list of edits, is refused as well.
-fn typed_arguments<Input: DeserializeOwned>(
-    args: Value,
-    fields: &[String],
-) -> Result<Input, Error> {
-    let invalid = |why: String| {
-        let accepted = if fields.is_empty() {
-            "none".to_owned()
-        } else {
-            fields.join(", ")
-        };
-        Error::new(
-            "invalid_argument",
-            format!("{why}; accepted fields: {accepted}"),
-        )
-    };
-    let object = args
-        .as_object()
-        .ok_or_else(|| invalid("arguments must be an object".into()))?;
-    let unknown: Vec<_> = object
-        .keys()
-        .filter(|key| !fields.contains(key))
-        .cloned()
-        .collect();
-    if !unknown.is_empty() {
-        return Err(invalid(format!(
-            "unknown arguments: {}",
-            unknown.join(", ")
-        )));
-    }
-    let (read, unknown) = read_whole(&args);
-    let read = read.map_err(|error| invalid(error.to_string()))?;
-    if !unknown.is_empty() {
-        return Err(invalid(format!(
-            "unknown arguments: {}",
-            unknown.join(", ")
-        )));
-    }
-    Ok(read)
 }

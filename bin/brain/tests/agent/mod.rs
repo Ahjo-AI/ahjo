@@ -785,7 +785,8 @@ fn an_unknown_field_within_an_argument_is_refused() {
         "edits": [{"old_text": word, "new_text": "Tar", "all": true}]});
     let (code, said) = agent.refused("brain_edit_page", edit);
     assert_eq!(code, "invalid_argument", "{said}");
-    assert!(said.contains("unknown field `all`"), "{said}");
+    let place = "unknown arguments: edits.0.all; accepted fields in edits.0: old_text, new_text";
+    assert_eq!(said, place);
     assert_eq!(agent.calls("brain_show", json!({"slug": slug})), page);
 }
 
