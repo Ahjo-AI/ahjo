@@ -1814,6 +1814,22 @@ fn groups(pid: &str) -> Option<(u32, u32)> {
     Some((own, fields.nth(2)?.parse().ok()?))
 }
 
+/// Whether the process waits for one it started to end. A shell without job
+/// control (`set +m`) shares its group with what it runs, so only this tells
+/// that it is not the one reading. False where that is not certain, as for a
+/// shell that waits in another way: text is then withheld, not run.
+#[cfg(target_os = "linux")]
+fn waits_for_child(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/wchan")).is_ok_and(|at| is_child_wait(&at))
+}
+
+/// A name with an ending of the compiler's (`do_wait.part.0`) is the same;
+/// `futex_do_wait`, where a shell of several threads rests, is not.
+#[cfg(target_os = "linux")]
+fn is_child_wait(wchan: &str) -> bool {
+    wchan.split('.').next() == Some("do_wait")
+}
+
 /// Whether the pane's first process `pid` is a shell that has the terminal
 /// itself: nothing it started is in front. False where it cannot be read,
 /// and for a harness that took the shell's place (`exec`).
@@ -1826,6 +1842,7 @@ fn shell_reads(pid: &str) -> bool {
         let name = std::fs::read_to_string(format!("/proc/{pid}/comm"));
         groups(pid).is_some_and(|(own, front)| own == front)
             && name.is_ok_and(|name| SHELLS.contains(&name.trim()))
+            && !waits_for_child(pid)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1873,6 +1890,10 @@ impl LineReader {
 
     /// Whether it has the terminal of the pane with that first process now.
     fn reads(&self, pane: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if waits_for_child(&self.front.to_string()) {
+            return false;
+        }
         LineReader::now(pane).as_ref() == Some(self)
     }
 }
@@ -3149,6 +3170,17 @@ fn seed(capture: &[String], x: u16, y: u16, alternate: bool, visible: bool) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ahjo-z6xf: only a wait for a child clears a shell; whatever else it
+    /// rests in may be its prompt.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shell_at_rest_is_not_taken_to_wait_for_a_child() {
+        assert!(is_child_wait("do_wait") && is_child_wait("do_wait.part.0"));
+        for at in ["futex_do_wait", "wait_woken", "do_sigsuspend", "0", ""] {
+            assert!(!is_child_wait(at), "{at}");
+        }
+    }
 
     #[test]
     fn a_follower_starts_from_the_output_the_last_one_kept() {

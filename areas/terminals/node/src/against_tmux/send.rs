@@ -739,6 +739,67 @@ async fn a_harness_that_quit_is_told_from_any_shell_it_was_started_in() {
     engine.stop().await;
 }
 
+/// ahjo-z6xf: a shell without job control keeps what it runs in its own
+/// process group. A harness at work there is not taken for one that quit.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let other = server.dir().join("elvish");
+    std::fs::copy("/bin/bash", &other).unwrap();
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\nprintf '\\033[?2004h'\nexec cat > \"$1\"\n",
+    );
+    let rc = server.dir().join("bashrc");
+    let known = "PS1='$ '\nset +m\n".to_owned();
+    let unknown = format!(
+        "{known}if [ -z \"$IN\" ]; then export IN=1; exec '{}' --noprofile --rcfile '{}' -i; fi\n",
+        other.display(),
+        rc.display()
+    );
+    for (name, startup) in [("known", known), ("unknown", unknown)] {
+        if name == "known" {
+            launched_shell(&server, &engine, &startup).await;
+        } else {
+            std::fs::write(&rc, &startup).unwrap();
+        }
+        let file = server.dir().join(format!("read-{name}"));
+        let line = format!("harness works {}", harness.display());
+        let config = crate::launch::Config::parse(&line).unwrap();
+        let request = crate::launch::Launch {
+            harness: "works".into(),
+            folder: server.dir().to_string_lossy().into_owned(),
+            name: name.into(),
+            flags: format!("'{}'", file.display()),
+            user: String::new(),
+            install_completion_hooks: false,
+            size: None,
+            issue: None,
+        };
+        let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+            .await
+            .unwrap();
+        assert_eq!(result.warning, None, "{name}");
+        eventually("the harness at work", || file.exists().then_some(())).await;
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+        let wait = Duration::from_secs(20);
+        let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+        let sent = sent.await.unwrap().await;
+        sent.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        eventually("the brief", || {
+            read(&file).contains("a brief").then_some(())
+        })
+        .await;
+    }
+    engine.stop().await;
+}
+
 /// ahjo-z6xf: a session marked as a harness's before the engine has listed
 /// it, as a launch that did not attach marks it, is one all the same.
 #[tokio::test(flavor = "multi_thread")]
@@ -781,16 +842,17 @@ async fn the_mark_of_a_harness_lasts_as_long_as_its_session() {
     let Some(server) = Server::start() else {
         return;
     };
-    let engine = Engine::start(server.socket());
     let shell = "exec /bin/bash --noprofile --norc -i";
     let new = || {
         let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", shell]);
         id.trim().to_owned()
     };
     let first = new();
-    let follower = || {
-        let args = ["list-clients", "-t", &first, "-F", "#{client_pid}"];
-        Some(server.run(&args)).filter(|pids| !pids.trim().is_empty())
+    let engine = Engine::start(server.socket());
+    // The engine's own process attaches each time: only when tells them apart.
+    let followed_since = || {
+        let args = ["list-clients", "-t", &first, "-F", "#{client_created}"];
+        server.run(&args).trim().parse::<u64>().ok()
     };
     let pane_of = |id: String| {
         let engine = &engine;
@@ -805,10 +867,15 @@ async fn the_mark_of_a_harness_lasts_as_long_as_its_session() {
     };
     pane_of(first.clone()).await;
     engine.runs_harness(&first);
-    let before = eventually("a follower", follower).await;
+    let before = eventually("a follower", followed_since).await;
+    eventually("the next second", || {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        (now > before).then_some(())
+    })
+    .await;
     server.run(&["detach-client", "-s", &first]);
     eventually("another follower", || {
-        follower().filter(|now| *now != before)
+        followed_since().filter(|since| *since > before)
     })
     .await;
     let pane = pane_of(first.clone()).await;
@@ -821,12 +888,12 @@ async fn the_mark_of_a_harness_lasts_as_long_as_its_session() {
     let number: u32 = first.trim_start_matches('$').parse().unwrap();
     let next = format!("${}", number + 1);
     engine.runs_harness(&next);
-    // The first may end with a listing begun before the mark.
-    engine.fresh().await;
     engine.fresh().await;
     assert_eq!(new(), next);
     engine.fresh().await;
-    let pane = pane_of(next).await;
+    let pane = pane_of(next.clone()).await;
+    // Its prompt again, now that it is followed: it turns bracketed paste on.
+    server.run(&["send-keys", "-t", &next, "Enter"]);
     let marker = server.dir().join("ran");
     let line = format!("touch '{}'", marker.display());
     let sent = engine.deliver_when_ready(pane, line, true, wait);

@@ -1055,6 +1055,65 @@ async fn a_client_sees_and_uses_another_users_server() {
     node.stop().await;
 }
 
+/// Two people type behind a text that waits for its agent. One gives it up
+/// with Ctrl+C: the other is told that its typing went too, the one who
+/// pressed it is not (ahjo-z6xf).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_is_told_that_another_gave_up_its_typing() {
+    let Some(tmux) = Tmux::start() else { return };
+    tmux.new_session("keep", 80, 24);
+    let node = node(&tmux, "harness slow sleep 600").await;
+    node.call(
+        "session_launch",
+        json!({"harness": "slow", "folder": tmux.dir(), "name": "slow"}),
+    )
+    .await
+    .unwrap();
+    let sessions = listed(&node).await;
+    let slow = sessions.iter().find(|s| s["name"] == "slow").unwrap();
+    let pane = u32::try_from(slow["panes"][0]["id"].as_u64().unwrap()).unwrap();
+    let (mut one, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let (mut two, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let frame = |up: Up| Message::Binary(protocol::encode_up(&up).into());
+    let is_history = |f: &[u8]| f[0] == protocol::HISTORY;
+    let is_untaken = |f: &[u8]| f[0] == protocol::INPUT_UNTAKEN;
+    // A client's frames are taken in order, so once its history is answered
+    // what it sent before is in.
+    let text = Up::Send {
+        pane,
+        id: 7,
+        enter: true,
+        ready: true,
+        above: None,
+        text: "touch held".into(),
+    };
+    one.send(frame(text)).await.unwrap();
+    one.send(frame(Up::Input(pane, b"mine".to_vec())))
+        .await
+        .unwrap();
+    one.send(frame(Up::History { pane, id: 1 })).await.unwrap();
+    until(&mut one, "the text to be in", is_history).await;
+    let typed = Up::Input(pane, b"touch typed\r".to_vec());
+    two.send(frame(typed)).await.unwrap();
+    two.send(frame(Up::History { pane, id: 1 })).await.unwrap();
+    until(&mut two, "the typing to be in", is_history).await;
+
+    one.send(frame(Up::Input(pane, b"\x03".to_vec())))
+        .await
+        .unwrap();
+    let told = until(&mut two, "told that its typing went", is_untaken).await;
+    let given_up = protocol::input_untaken(pane, protocol::Untaken::GivenUp);
+    assert_eq!(told, given_up);
+    one.send(frame(Up::History { pane, id: 2 })).await.unwrap();
+    until(&mut one, "its own history", |f| {
+        assert!(!is_untaken(f), "who pressed it knows");
+        is_history(f)
+    })
+    .await;
+    assert!(!tmux.dir().join("typed").exists());
+    node.stop().await;
+}
+
 /// Keys a client types for an agent that turns out to have quit go nowhere,
 /// and the client is told (ahjo-z6xf). A command's keys, answered as sent,
 /// still arrive.
