@@ -723,18 +723,28 @@ impl Paper {
     }
 
     /// What a drag between two characters covers, without the space at its
-    /// ends. A picture or an escape at its end is covered whole.
+    /// ends. A picture or an escape at its end is covered whole; a break at
+    /// either end is left out, with the backslash that asked for it.
     pub fn dragged(&self, from: usize, to: usize) -> Range<usize> {
         let mut r = from.min(to)..from.max(to) + 1;
-        let last = self.bytes(&(r.end - 1..r.end));
-        let own = piece_of(&self.plain, last.start).and_then(|p| {
-            let i = p.drawn(&last)?.start;
-            (!p.text[i..].starts_with(char::is_whitespace)).then(|| p.own(i))?
-        });
-        if let Some(own) = own {
-            r.end = r.end.max(self.chars(&own).end);
+        // The letter the character is of, and whether it is a space.
+        let letter = |at: usize| {
+            let byte = self.bytes(&(at..at + 1));
+            let p = piece_of(&self.plain, byte.start)?;
+            let i = p.drawn(&byte)?.start;
+            let is_space = p.text[i..].starts_with(char::is_whitespace);
+            Some((self.chars(&p.own(i)?), is_space))
+        };
+        let (first, last) = (letter(r.start), letter(r.end - 1));
+        match last {
+            Some((own, true)) => r.end = own.start,
+            Some((own, false)) => r.end = r.end.max(own.end),
+            None => {}
         }
-        trimmed(&self.text, r)
+        if let Some((own, true)) = first {
+            r.start = own.end;
+        }
+        trimmed(&self.text, r.start..r.end.max(r.start))
     }
 
     /// The chosen passage as the document's source has it: its Markdown,
@@ -1049,6 +1059,17 @@ mod tests {
         );
         // Let go on the space before it, the space is not taken.
         assert_eq!(paper.dragged(0, to - 1).end, to - 1);
+    }
+
+    /// A break the writer asked for is no word, and nor is its backslash.
+    #[test]
+    fn a_drag_to_a_break_leaves_it_out() {
+        let src = "One\\\ntwo";
+        let paper = Paper::new(src, None);
+        let at = src.find('\\').unwrap();
+        assert_eq!(taken(&paper, Some(paper.dragged(0, at))), "One");
+        assert_eq!(taken(&paper, Some(paper.dragged(at, src.len() - 1))), "two");
+        assert!(paper.dragged(at, at).is_empty());
     }
 
     #[test]
