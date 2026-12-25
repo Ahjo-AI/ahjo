@@ -93,8 +93,9 @@ pub struct Started {
     pub warning: Option<String>,
 }
 
-/// A session a match's pane was seen in.
-#[derive(Clone, Debug, PartialEq)]
+/// A session as it was listed, to know it by when its name is another's:
+/// the one a match's pane was seen in, or one an offer is about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeldBy {
     /// tmux's id.
     pub id: String,
@@ -104,11 +105,20 @@ pub struct HeldBy {
 }
 
 impl HeldBy {
-    fn of(s: &Session) -> Self {
+    pub fn of(s: &Session) -> Self {
         Self {
             id: s.id.clone(),
             name: s.name.clone(),
             created: s.created,
+        }
+    }
+
+    /// One a launch started, before the node lists it.
+    pub fn started(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            created: None,
         }
     }
 

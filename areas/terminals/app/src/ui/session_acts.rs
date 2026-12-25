@@ -5,6 +5,7 @@
 
 use super::launcher::notify_offered;
 use super::page::{Act, Lands, Terminals};
+use crate::remote::HeldBy;
 use crate::store::selection::{Receipt, Sent};
 use crate::store::session_copy;
 use crate::store::sessions::Key;
@@ -55,6 +56,13 @@ impl Terminals {
             Some(why) => row.refused(why),
             None => row,
         }
+    }
+
+    /// The row that kills the session `key` is now.
+    pub(super) fn kill_row(&self, key: &Key) -> Option<MenuRow> {
+        let held = HeldBy::of(self.fleet.session(key)?);
+        let kill = Act::Kill(key.clone(), held);
+        Some(self.acts().row("Kill session", kill).danger())
     }
 
     /// Launches what the session runs again, in its folder, on its node and

@@ -218,14 +218,14 @@ pub(super) fn tab_menu(acts: &Acts, ws: &Workspace, i: usize) -> Vec<MenuRow> {
 impl Terminals {
     /// Whether session `key`'s name is being edited `at` this place.
     pub(super) fn renaming_at(&self, key: &Key, at: NameAt) -> bool {
-        let Some(Naming::Session(k, place, id)) = &self.naming else {
+        let Some(Naming::Session(k, place, held)) = &self.naming else {
             return false;
         };
         // The list has the new name before or after the page hears that the
         // rename was done.
         let is_it = || {
             let listed = self.fleet.session(key);
-            key.node == k.node && listed.is_some_and(|s| s.id == *id)
+            key.node == k.node && listed.is_some_and(|s| s.id == held.id)
         };
         *place == at && (k == key || is_it())
     }

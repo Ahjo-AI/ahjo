@@ -1325,7 +1325,7 @@ impl Terminals {
         items.push(acts.row("Remove from window", Act::Remove(i, key.clone())));
         if live {
             items.push(MenuRow::rule());
-            items.push(acts.row("Kill session", Act::Kill(key.clone())).danger());
+            items.extend(self.kill_row(key));
         }
         items
     }
@@ -1374,7 +1374,7 @@ impl Terminals {
         ));
         items.push(acts.row("Remove from window", Act::Remove(i, key.clone())));
         items.push(MenuRow::rule());
-        items.push(acts.row("Kill session", Act::Kill(key.clone())).danger());
+        items.extend(self.kill_row(key));
         items
     }
 

@@ -6,6 +6,7 @@
 //! same view.
 
 use super::page::Terminals;
+use crate::remote::HeldBy;
 use crate::store::sessions::Key;
 use ahjo_app_kit::popup::PopupId;
 use gpui::{
@@ -55,9 +56,9 @@ impl Surface {
 pub enum Naming {
     /// A tab, in the tab itself.
     Tab(usize),
-    /// A session, where its name was right-clicked, and its id on its node,
-    /// by which its row is known while a rename is on its way.
-    Session(Key, NameAt, String),
+    /// A session, where its name was right-clicked, and what tells it from
+    /// others while a rename is on its way.
+    Session(Key, NameAt, HeldBy),
     /// The view kept on a number key, in a popup beside its menu: keeping
     /// the arrangement on screen there, or only renaming it.
     View {

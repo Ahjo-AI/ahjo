@@ -706,7 +706,7 @@ impl Terminals {
             items.push(acts.row("Unassign", Act::Unassign(key.clone())));
         }
         items.push(MenuRow::rule());
-        items.push(acts.row("Kill session", Act::Kill(key.clone())).danger());
+        items.extend(self.kill_row(key));
         items
     }
 

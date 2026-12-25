@@ -5,7 +5,7 @@
 
 use super::launcher::Launcher;
 use super::surface::{self, NameAt, Naming, Surface};
-use crate::remote::Notice;
+use crate::remote::{HeldBy, Notice};
 use crate::remotes::{PaneAt, Remotes};
 use crate::store::launch;
 use crate::store::layout::Side;
@@ -57,6 +57,9 @@ pub enum Act {
     Arrange(Arrange),
     EvenOut,
     Peek(Key),
+    /// Peek offered on the status line, where the session may be renamed
+    /// and its name taken by another before it is clicked.
+    PeekHeld(Key, HeldBy),
     /// A terminal's own text size goes: a window's, or Peek's.
     ResetZoom(usize),
     /// A new empty window beside window `n`, on a side.
@@ -85,10 +88,11 @@ pub enum Act {
     Rename(Key, NameAt),
     /// Takes up a name that was refused after its field closed: the field
     /// opens on what was typed, where the session's name still shows.
-    RenameAgain(Key, NameAt, String),
+    RenameAgain(Key, HeldBy, NameAt, String),
     /// The same harness again, in the session's folder (CHROTE's Copy).
     Copy(Key),
-    Kill(Key),
+    /// The session as its menu was opened on it, whoever has the name now.
+    Kill(Key, HeldBy),
     /// What shapes the agent started in the session's folder, on the
     /// Harness page.
     Sees(Key),
@@ -201,21 +205,24 @@ pub struct Geo {
 }
 
 /// What the status line offers for a refused name whose field has closed.
-fn edit_name(key: Key, at: NameAt, name: String) -> (String, Act) {
-    ("Edit name".into(), Act::RenameAgain(key, at, name))
+fn edit_name(key: Key, held: HeldBy, at: NameAt, name: String) -> (String, Act) {
+    ("Edit name".into(), Act::RenameAgain(key, held, at, name))
 }
 
 /// A session's rename its node has yet to answer.
 pub struct Renaming {
     /// The session's key as it was.
     pub key: Key,
-    /// Its id on its node, the same under each name.
-    session: String,
+    /// What it is known by, the same under each name.
+    held: HeldBy,
     name: String,
     /// Where the name was typed.
     at: NameAt,
     /// A name typed since, asked for once this one is answered.
     next: Option<String>,
+    /// A name typed since that was refused, and why: offered again once this
+    /// one is answered, which takes the status line.
+    refused: Option<(String, String)>,
 }
 
 /// A launch awaiting its node's answer, including the status it started with.
@@ -725,15 +732,15 @@ impl Terminals {
                         s.close(surface::RENAME_TAB, cx);
                         s.save(cx);
                     }
-                    (Some(Naming::Session(k, at, id)), InlineEditEvent::Committed(name)) => {
+                    (Some(Naming::Session(k, at, held)), InlineEditEvent::Committed(name)) => {
                         let is_left = !edit.focus_handle(cx).is_focused(window);
-                        let is_settled = !s.rename_session(&k, &id, at, name.trim(), is_left);
+                        let is_settled = !s.rename_session(&k, &held, at, name.trim(), is_left);
                         // Refused, by the app or later by the node, the name is
                         // still there to change. Left by the keyboard, a field
                         // still open would take the next Escape from what has
                         // the keyboard now: the status line offers it again.
                         if !is_settled && !is_left {
-                            s.naming = Some(Naming::Session(k, at, id));
+                            s.naming = Some(Naming::Session(k, at, held));
                             edit.update(cx, |e, cx| e.resume(cx));
                             return cx.notify();
                         }
@@ -965,8 +972,10 @@ impl Terminals {
                         // The user it launched as: the launcher's may have
                         // changed while it waited.
                         let peeked = self.land_started(lands, over, key.clone(), window, cx);
-                        let peek = (!peeked && matches!(lands, Lands::Peek { .. }))
-                            .then(|| ("Peek".to_string(), Act::Peek(key)));
+                        let peek = (!peeked && matches!(lands, Lands::Peek { .. })).then(|| {
+                            let held = HeldBy::started(started.session, name.clone());
+                            ("Peek".to_string(), Act::PeekHeld(key, held))
+                        });
                         match started.warning {
                             Some(warning) => {
                                 self.report(&format!("Launched {name}, but {warning}"), true, peek)
@@ -1013,15 +1022,21 @@ impl Terminals {
                     return;
                 };
                 let (old, name) = (asked.key, asked.name);
-                let is_open = matches!(&self.naming, Some(Naming::Session(k, ..)) if *k == old);
-                if ok {
+                let is_open = matches!(&self.naming, Some(Naming::Session(k, _, held))
+                    if k.node == node && held.id == asked.held.id);
+                // Refused, it still has its old name: nothing to ask for.
+                let next = asked.next.filter(|next| ok || *next != old.name);
+                let refused = asked.refused;
+                let (key, said) = if ok {
                     let new = Key {
                         name: name.clone(),
                         ..old.clone()
                     };
                     // Its field stayed open for the answer, and stays for a
                     // name typed since.
-                    if is_open && self.name_edit.read(cx).text(cx).trim() == name {
+                    let is_at_old =
+                        matches!(&self.naming, Some(Naming::Session(k, ..)) if *k == old);
+                    if is_at_old && self.name_edit.read(cx).text(cx).trim() == name {
                         self.close(surface::RENAME_SESSION, cx);
                     } else if is_open && let Some(Naming::Session(k, ..)) = &mut self.naming {
                         *k = new.clone();
@@ -1042,16 +1057,28 @@ impl Terminals {
                         }
                     }
                     self.save(cx);
-                    self.report(&format!("Renamed {} to {name}", old.name), false, None);
-                    if let Some(next) = asked.next {
-                        self.ask_rename(new, asked.session, asked.at, next, !is_open);
-                    }
-                } else if let Some(next) = asked.next.filter(|next| *next != old.name) {
-                    self.ask_rename(old, asked.session, asked.at, next, !is_open);
+                    (new, format!("Renamed {} to {name}", old.name))
                 } else {
-                    let why = format!("Could not rename {} to {name}: {text}", old.name);
-                    let again = (!is_open).then(|| edit_name(old, asked.at, name));
-                    self.report(&why, true, again);
+                    let said = format!("Could not rename {} to {name}: {text}", old.name);
+                    (old, said)
+                };
+                if let Some(next) = next {
+                    if ok {
+                        self.report(&said, false, None);
+                    }
+                    self.ask_rename(key, asked.held, asked.at, next, refused, !is_open);
+                } else if let Some((typed, why)) = refused.filter(|_| !is_open) {
+                    let but = if ok { "but could not rename it" } else { "nor" };
+                    let again = edit_name(key, asked.held, asked.at, typed.clone());
+                    self.report(
+                        &format!("{said}, {but} to {typed}: {why}"),
+                        true,
+                        Some(again),
+                    );
+                } else {
+                    let again =
+                        (!ok && !is_open).then(|| edit_name(key, asked.held, asked.at, name));
+                    self.report(&said, !ok, again);
                 }
             }
             Notice::Delivered { id, outcome } => {
@@ -1462,8 +1489,8 @@ impl Terminals {
                 self.name_edit.focus_handle(cx)
             }
             Surface::RenameSession(key, at) => {
-                let id = self.fleet.session(key).map(|s| s.id.clone());
-                let naming = Naming::Session(key.clone(), *at, id.unwrap_or_default());
+                let held = self.fleet.session(key).map(HeldBy::of);
+                let naming = Naming::Session(key.clone(), *at, held.unwrap_or_default());
                 self.name_in_field(naming, cx);
                 self.name_edit.focus_handle(cx)
             }
@@ -1808,6 +1835,19 @@ impl Terminals {
                 self.open_peek(k, window, cx);
                 return;
             }
+            Act::PeekHeld(k, held) => {
+                match self.key_now(&k, &held) {
+                    Some(k) => self.open_peek(k, window, cx),
+                    // Just started and not listed yet, or ended.
+                    None if self.fleet.session(&k).is_none() => self.open_peek(k, window, cx),
+                    None => {
+                        let why = format!("Could not peek at {}: it is gone", k.name);
+                        self.report(&why, true, None);
+                        self.flush(cx);
+                    }
+                }
+                return;
+            }
             Act::Send(k) => {
                 self.open_send(k, window, cx);
                 return;
@@ -1864,28 +1904,26 @@ impl Terminals {
                     .update(cx, |e, cx| e.start(&name, window, cx));
                 return;
             }
-            Act::RenameAgain(k, at, name) => {
-                if self.fleet.session(&k).is_none() {
-                    let why = format!("Could not rename {} to {name}: it is gone", k.name);
-                    self.report(&why, true, None);
-                    return self.flush(cx);
+            Act::RenameAgain(k, held, at, name) => {
+                // A name being typed is kept first, as when its field is
+                // left, and what comes of it is said before this one opens.
+                if self.name_edit.read(cx).is_editing() {
+                    window.blur(cx);
+                    self.name_edit.update(cx, |e, cx| e.commit(cx));
                 }
-                // Its window may be out of sight or have let the session go;
-                // the rail lists every session, on every page.
-                let at = if self.names_in_window(at, &k, cx) {
-                    at
-                } else {
-                    self.show_row(&k, cx);
-                    self.reveal_name.set(true);
-                    NameAt::Rail
-                };
-                self.open(Surface::RenameSession(k, at), window, cx);
-                self.name_edit
-                    .update(cx, |e, cx| e.start(&name, window, cx));
+                cx.defer_in(window, move |p, window, cx| {
+                    p.rename_again(&k, &held, at, &name, window, cx);
+                });
                 return;
             }
             Act::Copy(k) => self.copy_session(&k, cx),
-            Act::Kill(k) => self.kill_sessions(&[k], false),
+            Act::Kill(k, held) => match self.key_now(&k, &held) {
+                Some(k) => self.kill_sessions(&[k], false),
+                None => {
+                    let why = format!("Could not kill {}: it is gone", k.name);
+                    self.report(&why, true, None);
+                }
+            },
             Act::KillPicked => {
                 let targets = self.pick_targets();
                 self.kill_sessions(&targets, true);
@@ -2047,86 +2085,164 @@ impl Terminals {
             && window.is_some_and(|w| w.sessions.iter().any(|b| b.key == *key))
     }
 
-    /// Why `k`, whose id is `id`, can't be called `name`, where it shows
+    /// What the session that was `held` as `k` is called now; `None` once it
+    /// is gone, whoever has its name.
+    fn key_now(&self, k: &Key, held: &HeldBy) -> Option<Key> {
+        self.fleet.held(&k.node, held).map(Key::of)
+    }
+
+    /// The status line's offer to peek at session `key`.
+    pub(super) fn peek_offer(&self, key: Key) -> (String, Act) {
+        let held = self.fleet.session(&key).map(HeldBy::of);
+        let act = match held {
+            Some(held) => Act::PeekHeld(key, held),
+            None => Act::Peek(key),
+        };
+        ("Peek".into(), act)
+    }
+
+    /// Opens the field of the session that was `held` as `k` on the refused
+    /// `name`.
+    fn rename_again(
+        &mut self,
+        k: &Key,
+        held: &HeldBy,
+        at: NameAt,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(now) = self.key_now(k, held) else {
+            let why = format!("Could not rename {} to {name}: it is gone", k.name);
+            self.report(&why, true, None);
+            return self.flush(cx);
+        };
+        // Taken up here, it is not offered again.
+        for asked in self.renames.values_mut() {
+            if asked.key.node == k.node && asked.held.id == held.id {
+                asked.refused = None;
+            }
+        }
+        // Its window may be out of sight or have let the session go; the
+        // rail lists every session, on every page.
+        let at = if self.names_in_window(at, &now, cx) {
+            at
+        } else {
+            self.show_row(&now, cx);
+            self.reveal_name.set(true);
+            NameAt::Rail
+        };
+        self.open(Surface::RenameSession(now, at), window, cx);
+        self.name_edit.update(cx, |e, cx| e.start(name, window, cx));
+    }
+
+    /// Why `k`, known by `held`, can't be called `name`, where it shows
     /// before its node is asked; an empty or unchanged name changes nothing,
     /// so it can.
-    fn refuses_name(&self, k: &Key, id: &str, name: &str) -> Option<String> {
+    fn refuses_name(&self, k: &Key, held: &HeldBy, name: &str) -> Option<String> {
         if name.is_empty() || name == k.name {
             return None;
         }
         if let Some(rule) = ahjo_terminals_contract::session_name::refused(name) {
-            return Some(format!("Could not rename {}: {rule}", k.name));
+            return Some(rule.to_string());
         }
         let taken = Key {
             name: name.to_string(),
             ..k.clone()
         };
-        let taken = self.fleet.session(&taken).filter(|s| s.id != id);
-        taken.map(|_| {
-            format!(
-                "Could not rename {}: another session is named {name}",
-                k.name
-            )
-        })
+        let taken = self.fleet.session(&taken).filter(|s| s.id != held.id);
+        taken.map(|_| format!("another session is named {name}"))
     }
 
-    /// Asks the node of session `k`, whose id is `id`, to rename it; its
-    /// windows follow once the node answers. An empty or unchanged name
-    /// changes nothing. True when the name is not settled yet: it is refused,
-    /// the node is asked, or could not be. With the field `is_left`, a
-    /// refusal offers the name again.
-    fn rename_session(&mut self, k: &Key, id: &str, at: NameAt, name: &str, is_left: bool) -> bool {
-        let asked = self.renames.iter().find(|(_, asked)| asked.key == *k);
-        let asked = asked.map(|(request, asked)| (request.clone(), asked.name.clone()));
+    /// Asks the node to rename the session that was `held` as `k` when its
+    /// field opened; its windows follow once the node answers. An empty or
+    /// unchanged name changes nothing. True when the name is not settled yet:
+    /// it is refused, the node is asked, or could not be. With the field
+    /// `is_left`, a refusal offers the name again.
+    fn rename_session(
+        &mut self,
+        k: &Key,
+        held: &HeldBy,
+        at: NameAt,
+        name: &str,
+        is_left: bool,
+    ) -> bool {
+        let mut asked = self.renames.iter();
+        let asked = asked.find(|(_, asked)| asked.key.node == k.node && asked.held.id == held.id);
+        let asked =
+            asked.map(|(request, asked)| (request.clone(), asked.key.clone(), asked.name.clone()));
         if name.is_empty() || (asked.is_none() && name == k.name) {
             return false;
         }
+        // Another client may have renamed it while its name was typed.
+        let now = match &asked {
+            Some((_, key, _)) => Some(key.clone()),
+            None => self.key_now(k, held),
+        };
+        let Some(k) = now else {
+            let why = format!("Could not rename {}: it is gone", k.name);
+            self.report(&why, true, None);
+            return false;
+        };
         // The list may have the name being asked for already.
-        let is_on_its_way = asked.as_ref().is_some_and(|(_, first)| first == name);
-        if !is_on_its_way && let Some(why) = self.refuses_name(k, id, name) {
-            let again = is_left.then(|| edit_name(k.clone(), at, name.into()));
-            self.report(&why, true, again);
+        let is_on_its_way = asked.as_ref().is_some_and(|(.., first)| first == name);
+        let refused = (!is_on_its_way).then(|| self.refuses_name(&k, held, name));
+        if let Some(why) = refused.flatten() {
+            let said = format!("Could not rename {}: {why}", k.name);
+            if let Some((request, ..)) = asked
+                && let Some(asked) = self.renames.get_mut(&request)
+            {
+                asked.refused = is_left.then(|| (name.into(), why));
+            }
+            let again = is_left.then(|| edit_name(k, held.clone(), at, name.into()));
+            self.report(&said, true, again);
             return true;
         }
         // One name at a time: a later one waits for the node's answer.
-        if let Some((request, first)) = asked {
+        if let Some((request, _, first)) = asked {
             if !is_on_its_way {
                 let said = format!("Renaming {} to {first}, then to {name}…", k.name);
                 self.report(&said, false, None);
             }
             if let Some(asked) = self.renames.get_mut(&request) {
                 asked.next = (!is_on_its_way).then(|| name.into());
+                asked.refused = None;
                 asked.at = at;
             }
             return true;
         }
-        if self.fleet.session(k).is_none() {
-            let why = format!("Could not rename {}: it is gone", k.name);
-            self.report(&why, true, None);
-            return false;
-        }
-        self.ask_rename(k.clone(), id.into(), at, name.into(), is_left);
+        self.ask_rename(k, held.clone(), at, name.into(), None, is_left);
         true
     }
 
     /// Asks the node for a name while it has no other to answer for.
-    fn ask_rename(&mut self, key: Key, session: String, at: NameAt, name: String, is_left: bool) {
-        let Some(id) = self.fleet.rename(&key.node, &session, &name) else {
+    /// `refused` is one typed since, to offer once this is answered.
+    fn ask_rename(
+        &mut self,
+        key: Key,
+        held: HeldBy,
+        at: NameAt,
+        name: String,
+        refused: Option<(String, String)>,
+        is_left: bool,
+    ) {
+        let Some(id) = self.fleet.rename(&key.node, &held.id, &name) else {
             let why = format!(
                 "Could not rename {} to {name}: its device is away",
                 key.name
             );
-            let again = is_left.then(|| edit_name(key, at, name));
+            let again = is_left.then(|| edit_name(key, held, at, name));
             return self.report(&why, true, again);
         };
         self.report(&format!("Renaming {}…", key.name), false, None);
         let request = (key.node.clone(), id);
         let asked = Renaming {
             key,
-            session,
+            held,
             name,
             at,
             next: None,
+            refused,
         };
         self.renames.insert(request, asked);
     }

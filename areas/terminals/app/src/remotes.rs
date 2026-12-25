@@ -8,7 +8,7 @@
 //! never waits on the UI; the tap wakes the page once per paint. A history
 //! goes on to the page, and the tap marks its place in the pane's output.
 
-use crate::remote::{Match, Notice, Remote, Screens, SharedScreen, feed};
+use crate::remote::{HeldBy, Match, Notice, Remote, Screens, SharedScreen, feed};
 use crate::store::sessions::{self, Key};
 use crate::store::workspace::{Binding, LinkState, TileState, tile_state};
 use ahjo_app_kit::link::socket::Tap;
@@ -173,6 +173,12 @@ impl Remotes {
 
     pub fn session(&self, key: &Key) -> Option<&Session> {
         sessions::find(&self.all, key)
+    }
+
+    /// The session of `node` that was `held`, whatever its name is now.
+    pub fn held(&self, node: &str, held: &HeldBy) -> Option<&Session> {
+        let mut all = self.all.iter();
+        all.find(|s| s.node == node && held.is(s) != Some(false))
     }
 
     /// What a window bound to this session shows.
