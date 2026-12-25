@@ -297,16 +297,17 @@ impl HarnessPage {
         if v.dir.is_empty() {
             return;
         }
-        let asked = (v.dir.clone(), v.harness.clone());
-        v.asking = Some(asked.clone());
+        let read = v.next_read();
+        v.asking = Some(read);
         let input = ShowShape {
-            dir: asked.0.clone(),
-            harness: Some(asked.1.clone()),
+            dir: v.dir.clone(),
+            harness: Some(v.harness.clone()),
         };
         let node = v.node.clone();
         self.harness_call(&node, input, cx, move |page, answer, cx| {
             let v = &mut page.shape;
-            if v.asking.as_ref() != Some(&asked) {
+            // Another was asked for since, which sees what changed meanwhile.
+            if v.asking != Some(read) {
                 return;
             }
             v.asking = None;
@@ -438,8 +439,14 @@ impl HarnessPage {
     pub(crate) fn file_read(&mut self, path: String, cx: &mut Context<Self>) {
         self.shape.file = None;
         self.shape.editing = false;
+        let read = self.shape.next_read();
+        self.shape.reading_file = Some(read);
         let node = self.shape.node.clone();
         self.harness_call(&node, ReadFile { path }, cx, move |page, answer, cx| {
+            if page.shape.reading_file != Some(read) {
+                return;
+            }
+            page.shape.reading_file = None;
             match answer {
                 Ok(answer) => {
                     let text = answer.result;
@@ -531,7 +538,7 @@ impl HarnessPage {
         // The switch is on the hook's row, so what is open stays, unless it
         // is that hook. Every other change comes from the open form.
         let from_form = !matches!(change, sh::HookChange::Switch { .. });
-        if from_form && std::mem::replace(&mut self.shape.saving, true) {
+        if from_form && std::mem::replace(&mut self.shape.sending, true) {
             return;
         }
         let closes = match &change {
@@ -544,7 +551,7 @@ impl HarnessPage {
                          answer: Result<AtNode<HookEdited>, ahjo_core::Error>,
                          cx: &mut Context<Self>| {
             if from_form {
-                page.shape.saving = false;
+                page.shape.sending = false;
             }
             match answer {
                 Ok(_) => {
@@ -695,13 +702,13 @@ impl HarnessPage {
             value,
             unset: Some(unset),
         };
-        if std::mem::replace(&mut self.shape.saving, true) {
+        if std::mem::replace(&mut self.shape.sending, true) {
             return;
         }
         let closes = self.shape.pick.clone();
         let node = self.shape.node.clone();
         self.harness_call(&node, edit, cx, move |page, answer, cx| {
-            page.shape.saving = false;
+            page.shape.sending = false;
             match answer {
                 Ok(_) => {
                     page.shape.close(&closes);

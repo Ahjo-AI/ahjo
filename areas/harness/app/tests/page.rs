@@ -5,6 +5,8 @@ use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 struct Fixture {
@@ -601,6 +603,139 @@ fn a_narrow_head_keeps_every_harness_in_reach(cx: &mut TestAppContext) {
     // Antigravity is only shown, so its page offers no hook to add.
     until(cx, "Antigravity's page", |cx| {
         cx.debug_bounds("shape-fact-0").is_some()
+    });
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// Stands between the app and its node, and holds back what the node answers
+/// to requests that have `asks` in them.
+struct Late {
+    url: String,
+    /// How many more to hold.
+    hold: Arc<AtomicUsize>,
+    /// How many were answered, and wait or waited here.
+    held: Arc<AtomicUsize>,
+    /// How many of those go on, the first held first.
+    release: Arc<AtomicUsize>,
+}
+
+impl Late {
+    fn before(node: &str, asks: &'static str) -> Self {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        let node = node.trim_start_matches("http://").to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let late = Late {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            hold: Arc::default(),
+            held: Arc::default(),
+            release: Arc::default(),
+        };
+        let (hold, held, release) = (late.hold.clone(), late.held.clone(), late.release.clone());
+        let taken = Arc::new(AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for app in listener.incoming() {
+                let (Ok(mut app), Ok(mut to)) = (app, TcpStream::connect(&node)) else {
+                    return;
+                };
+                let (mut from, mut back) = (to.try_clone().unwrap(), app.try_clone().unwrap());
+                // Which of those held this connection waits for, from 1.
+                let turn = Arc::new(AtomicUsize::new(0));
+                let (hold, taken, turns) = (hold.clone(), taken.clone(), turn.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 16384];
+                    while let Ok(n @ 1..) = app.read(&mut buf) {
+                        if String::from_utf8_lossy(&buf[..n]).contains(asks)
+                            && hold
+                                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                                .is_ok()
+                        {
+                            turns.store(taken.fetch_add(1, SeqCst) + 1, SeqCst);
+                        }
+                        if to.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = to.shutdown(Shutdown::Both);
+                });
+                let (held, release) = (held.clone(), release.clone());
+                std::thread::spawn(move || {
+                    let mut buf = [0; 16384];
+                    while let Ok(n @ 1..) = from.read(&mut buf) {
+                        while turn.load(SeqCst) > release.load(SeqCst) {
+                            held.fetch_max(turn.load(SeqCst), SeqCst);
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if back.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = back.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        late
+    }
+}
+
+/// Of two reads of a folder on their way at once the later one is shown.
+#[gpui::test]
+fn an_older_read_of_the_folder_does_not_stand_for_a_later_one(cx: &mut TestAppContext) {
+    let mut running = start();
+    let late = Late::before(&running.url, "harness_show_shape");
+    running.url = late.url.clone();
+    let settings = fresh_dir("ahjo-harness-page-late");
+    let cx = on_the_project(&running, &settings, cx);
+    until(cx, "the folder", |cx| {
+        cx.debug_bounds("shape-tokens-~8").is_some()
+    });
+    late.hold.store(2, SeqCst);
+    click(cx, "shape-refresh");
+    until(cx, "the older answer", |_| late.held.load(SeqCst) == 1);
+    std::fs::write(running.home.join("proj/AGENTS.md"), "x".repeat(68)).unwrap();
+    click(cx, "shape-refresh");
+    until(cx, "the later answer", |_| late.held.load(SeqCst) == 2);
+    late.release.store(1, SeqCst);
+    // Time for the page to take the older one, if it would.
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    late.release.store(2, SeqCst);
+    until(cx, "what the later one saw", |cx| {
+        cx.debug_bounds("shape-tokens-~22").is_some()
+    });
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+/// A file is saved while a hook's change is still on its way.
+#[gpui::test]
+fn a_file_is_saved_while_a_hook_is_being_saved(cx: &mut TestAppContext) {
+    let mut running = start();
+    let late = Late::before(&running.url, "harness_create_hook");
+    running.url = late.url.clone();
+    let settings = fresh_dir("ahjo-harness-page-both");
+    let mine = running.home.join(".claude/CLAUDE.md");
+    let cx = on_the_project(&running, &settings, cx);
+    click(cx, "shape-hook-add");
+    cx.run_until_parked();
+    cx.simulate_input("echo started");
+    late.hold.store(1, SeqCst);
+    click(cx, "shape-hook-save");
+    until(cx, "the hook's answer held", |_| {
+        late.held.load(SeqCst) == 1
+    });
+    click(cx, "shape-instruction-0");
+    click(cx, "shape-edit");
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("Say why.");
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "the words on disk", |_| {
+        std::fs::read_to_string(&mine).is_ok_and(|s| s.contains("Say why."))
+    });
+    late.release.store(1, SeqCst);
+    until(cx, "the hook on the page", |cx| {
+        cx.debug_bounds("shape-hook-SessionStart-0-0").is_some()
     });
     std::fs::remove_dir_all(settings).unwrap();
 }

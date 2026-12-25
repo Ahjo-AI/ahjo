@@ -41,13 +41,20 @@ pub struct ShapeView {
     pub harness: String,
     pub shape: Option<Shape>,
     pub error: Option<String>,
-    /// A read of `dir` on its way.
-    pub asking: Option<(String, String)>,
+    /// The read of `dir` on its way: the last one asked for.
+    pub asking: Option<u64>,
+    /// The read of a file on its way, likewise.
+    pub reading_file: Option<u64>,
+    /// How many reads were asked for.
+    pub asked: u64,
     pub pick: Pick,
     /// The opened file's text, as read.
     pub file: Option<Text>,
     pub editing: bool,
+    /// The file being edited is on its way to the node.
     pub saving: bool,
+    /// A hook's or a setting's form is.
+    pub sending: bool,
     /// The editor leaves editing at the next draw, after a save.
     pub close_editor: bool,
     /// The skills list shows only those the agent does not see.
@@ -58,6 +65,12 @@ pub struct ShapeView {
 }
 
 impl ShapeView {
+    /// A number for a read, by which its answer is told from an earlier one's.
+    pub fn next_read(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
     /// The harness shown: Claude Code until another is chosen.
     pub fn harness_id(&self) -> &str {
         match self.harness.as_str() {
