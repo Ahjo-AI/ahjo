@@ -222,12 +222,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let settings = Arc::new(settings);
     let deliveries = Deliveries::new(store.clone(), settings.clone(), setup.dir.clone());
     let deliveries = Arc::new(deliveries);
-    let look = deliveries.clone();
-    tasks.spawn(async move {
-        if let Err(error) = look.see_parked().await {
-            eprintln!("desk: deliveries: {}", error.message);
-        }
-    });
+    tasks.spawn(deliveries.clone().keep_seeing_parked());
     tasks.spawn(deliveries.clone().keep_delivering(Target::Bead));
     tasks.spawn(deliveries.clone().keep_delivering(Target::Brain));
     tasks.spawn(deliveries.clone().keep_saying_answered());

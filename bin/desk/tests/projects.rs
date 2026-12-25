@@ -625,6 +625,15 @@ fn a_clip_is_drawn_once_for_each_moment_marked() {
     let tall = (360 + 3 * 26 + 20) + (600 + 2 * 26 + 20);
     assert_eq!(pictures[0].1.dimensions(), (1000, tall));
 
+    // One that failed is tried at the next call, and once had, kept.
+    home.program("ffmpeg", "cat \"${0%/*}/frame.png\"");
+    let again = drawn(&home.desk(&["show", "Q1"]));
+    let whole = (360 + 3 * 26 + 20) + (360 + 2 * 26 + 20);
+    assert_eq!(again[0].1.height(), whole);
+    home.program("ffmpeg", "exit 1");
+    let kept = drawn(&home.desk(&["show", "Q1"]));
+    assert_eq!(kept[0].1.height(), whole);
+
     // No more than twelve of them, which it says.
     let marks: Vec<_> = (0..30)
         .map(|at| pin(&format!("n{at}"), f64::from(at)))
