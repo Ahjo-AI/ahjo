@@ -108,8 +108,7 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
         option(row).filter(|option| option.from == chosen.from || option.to == chosen.to)
     };
     // Rows of an option after its first stand further in than its number.
-    // A divider may set the last option apart.
-    let goes_on = |row: &str| indent(row) > chosen.from || row.trim_matches([' ', '─']).is_empty();
+    let goes_on = |row: &str| row.is_empty() || indent(row) > chosen.from;
     // Claude Code's question that takes several answers: a number ticks its
     // option, and a row right below the last, with no number, goes on.
     let is_ticked = ["[ ]", "[✔]"]
@@ -150,7 +149,7 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
     let told = starts.iter().copied().zip(ends).filter_map(|(from, to)| {
         let begun = option(&rows[from])?;
         let more = (rows[from + 1..to].iter())
-            .take_while(|row| !row.trim_matches([' ', '─']).is_empty())
+            .take_while(|row| !row.is_empty())
             .take_while(|row| !is_ticked || indent(row) > label);
         let text = more.fold(begun.text, |text, row| format!("{text} {}", words(row)));
         Some(Choice {
@@ -163,6 +162,10 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
         // The menu takes the first digit it gets.
         told: told.filter(|choice| choice.number < 10).collect(),
         left_out: match (top > 1, last > 9) {
+            (true, _) if is_ticked => Some(
+                "The options before these are out of sight. A number only ticks its option or \
+                 takes the tick away; the row that goes on, below them, has no number.",
+            ),
             _ if is_ticked => Some(
                 "A number only ticks its option or takes the tick away; the row that goes on, \
                  below them, has no number.",
@@ -284,30 +287,18 @@ mod tests {
         assert_eq!(texts(&menu).last(), Some(&last));
         assert_eq!(menu.told[0].text, "[✔] Seal A seal that lives near water");
         assert!(menu.left_out.unwrap().contains("has no number"));
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/waiting/claude-ask-several.txt"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        // The top scrolled away, with the mark on the second.
+        let below = text.split_once("2. [ ] Swan").unwrap().1;
+        let rows = format!("  ❯ 2. [ ] Swan{below}");
+        let left_out = choices(rows.lines()).unwrap().left_out.unwrap();
+        assert!(left_out.contains("out of sight") && left_out.contains("has no number"));
         // With the mark on that row, the option above it is not number 1.
         assert_eq!(told("claude-ask-several-next.txt"), Choices::unsure());
-    }
-
-    #[test]
-    fn an_option_below_a_divider_is_told() {
-        let rows = |marked: usize| {
-            let mark = |n: usize| if n == marked { "❯" } else { " " };
-            [
-                "Which one?".to_owned(),
-                format!("{} 1. Cabin", mark(1)),
-                format!("{} 2. Tent", mark(2)),
-                "─────────────".to_owned(),
-                format!("{} 3. Chat about this", mark(3)),
-                String::new(),
-                "Enter to select · Esc to cancel".to_owned(),
-            ]
-        };
-        for marked in 1..=3 {
-            let rows = rows(marked);
-            let menu = choices(rows.iter().map(String::as_str)).unwrap();
-            let options = [(1, "Cabin"), (2, "Tent"), (3, "Chat about this")];
-            assert_eq!(texts(&menu), options, "{marked}");
-        }
     }
 
     #[test]
