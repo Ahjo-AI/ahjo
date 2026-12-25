@@ -1,7 +1,8 @@
 //! `heavy_show`: how heavy's and Host's jobs have fared, from Host's
 //! records. Their claims (`claims.jsonl`) give when each job asked for room
 //! and when it was given it; the meter's groups (`groups.jsonl`) give each
-//! job's scope starting and ending, and how it ended.
+//! job's scope starting and ending, and how it ended. systemd tells no
+//! command's exit from a scope, so that of a job of Host's is from its claim.
 //!
 //! The files only grow, so each is read once: an answer reads on from
 //! where the last one stopped, and the first starts a little over a week
@@ -23,12 +24,12 @@ use std::sync::Mutex;
 use ahjo_core::Error;
 use ahjo_host_contract::{
     UNAVAILABLE,
-    claims::{AskedOf, ClaimEvent, ClaimLine},
+    claims::{AskedOf, ClaimEvent, ClaimLine, EndedBy},
     heavy::{HEAVY_BACK, HeavyEnd, HeavyHour, HeavyShown, HeavyTally},
     record::{GroupEnding, GroupEvent},
 };
 
-use crate::meter::is_job;
+use crate::meter::{host_unit, is_job};
 
 /// How much further back than the week the first read starts: a claim
 /// asked before the week and given room in it, a job started before it
@@ -289,14 +290,17 @@ struct Kept {
     asking: HashMap<String, Asking>,
     /// When each job was given room and how long it had waited.
     given: Vec<(u64, u64)>,
-    /// Each heavy job running, by its group.
-    running: std::collections::HashSet<String>,
+    /// Each heavy job running, by its group, with its unit.
+    running: HashMap<String, String>,
     /// Jobs that ended while the meter was down, by the start that found
     /// them gone, whose end the meter writes once it has asked the
     /// journal: counted when it comes, not running meanwhile.
-    gone: HashMap<String, u64>,
-    /// When each job ended, and how.
-    ended: Vec<(u64, HeavyEnd)>,
+    gone: HashMap<String, (u64, String)>,
+    /// When each job ended, how, and its unit.
+    ended: Vec<(u64, HeavyEnd, String)>,
+    /// The jobs of Host's whose command exited with other than 0, by unit,
+    /// and when: a job's claim and its group end in either order.
+    exited_badly: HashMap<String, u64>,
     /// The claims' lines that could not be read, each by its time, or by
     /// that of the line before it when it has none.
     unread: Vec<u64>,
@@ -304,15 +308,17 @@ struct Kept {
 
 impl Kept {
     fn read_claims(&mut self, file: &Path, from: u64) -> std::io::Result<()> {
-        // Waits, changes and ends tell nothing here, so they are not parsed unless
-        // they are cut short.
+        // Waits, changes and ends but Host's tell nothing here, so they are
+        // not parsed unless they are cut short.
         let (fresh, lines) = self.claims.read(file, from, |line| {
             let is_passed_over = ["waited", "changed", "released"]
                 .iter()
                 .any(|event| line.contains(&format!("\"event\":\"{event}\"")));
-            !line.is_empty() && !(is_passed_over && line.ends_with('}'))
+            let is_hosts_end = line.contains("\"ended_by\":\"self\"");
+            !line.is_empty() && !(is_passed_over && !is_hosts_end && line.ends_with('}'))
         })?;
         if fresh {
+            self.exited_badly.clear();
             self.asking.clear();
             self.given.clear();
             self.unread.clear();
@@ -343,6 +349,13 @@ impl Kept {
                 ClaimEvent::Refused { .. } => {
                     self.asking.remove(&claim.claim);
                 }
+                ClaimEvent::Released {
+                    exit: Some(exit),
+                    ended_by: Some(EndedBy::Itself),
+                    ..
+                } if exit != 0 => {
+                    self.exited_badly.insert(host_unit(&claim.claim), claim.at);
+                }
                 _ => {}
             }
         }
@@ -366,7 +379,7 @@ impl Kept {
             }
             line.contains("\"ended\"")
                 && text_of(line, "group").is_some_and(|g| {
-                    running.contains(g) || gone.contains_key(g) || started.contains(g)
+                    running.contains_key(g) || gone.contains_key(g) || started.contains(g)
                 })
         })?;
         if fresh {
@@ -377,26 +390,26 @@ impl Kept {
         for line in lines {
             match serde_json::from_str::<GroupEvent>(&line) {
                 Ok(GroupEvent::Appeared(a)) if is_job(&a.path) => {
-                    self.running.insert(a.group);
+                    self.running.insert(a.group, a.unit);
                 }
                 // The meter started again: what it does not go on with
                 // ended in the gap, so an end it never wrote cannot leave a
                 // job running for good.
                 Ok(GroupEvent::Started(s)) => {
-                    let (on, gone): (Vec<String>, Vec<String>) = self
+                    let (on, gone): (HashMap<_, _>, HashMap<_, _>) = self
                         .running
                         .drain()
-                        .partition(|g| s.continuing.iter().any(|open| open.group == *g));
-                    self.running = on.into_iter().collect();
-                    self.gone.extend(gone.into_iter().map(|g| (g, s.at)));
+                        .partition(|(g, _)| s.continuing.iter().any(|open| open.group == *g));
+                    self.running = on;
+                    self.gone
+                        .extend(gone.into_iter().map(|(g, unit)| (g, (s.at, unit))));
                 }
-                Ok(GroupEvent::Ended(e))
-                    if self.running.remove(&e.group) || self.gone.remove(&e.group).is_some() =>
-                {
-                    self.ended.push((
-                        e.at.unwrap_or(e.noticed_at),
-                        e.ending.value().map_or(HeavyEnd::NotRead, end_of),
-                    ));
+                Ok(GroupEvent::Ended(e)) => {
+                    let gone = self.gone.remove(&e.group).map(|(_, unit)| unit);
+                    if let Some(unit) = self.running.remove(&e.group).or(gone) {
+                        let end = e.ending.value().map_or(HeavyEnd::NotRead, end_of);
+                        self.ended.push((e.at.unwrap_or(e.noticed_at), end, unit));
+                    }
                 }
                 _ => {}
             }
@@ -409,9 +422,10 @@ impl Kept {
     fn forget_before(&mut self, from: u64) {
         self.asking.retain(|_, a| a.at >= from);
         self.unread.retain(|at| *at >= from);
-        self.gone.retain(|_, at| *at >= from);
+        self.gone.retain(|_, (at, _)| *at >= from);
+        self.exited_badly.retain(|_, at| *at >= from);
         self.given.retain(|(at, _)| *at >= from);
-        self.ended.retain(|(at, _)| *at >= from);
+        self.ended.retain(|(at, ..)| *at >= from);
     }
 
     fn answer(
@@ -434,12 +448,15 @@ impl Kept {
         // it.
         let tally = |from: u64, until: u64| {
             let mut t = HeavyTally::default();
-            for (_, end) in self
+            for (_, end, unit) in self
                 .ended
                 .iter()
-                .filter(|(at, _)| from <= *at && *at < until)
+                .filter(|(at, ..)| from <= *at && *at < until)
             {
                 match end {
+                    HeavyEnd::Done | HeavyEnd::NotRead if self.exited_badly.contains_key(unit) => {
+                        t.failed += 1
+                    }
                     HeavyEnd::Done => t.done += 1,
                     HeavyEnd::Failed => t.failed += 1,
                     HeavyEnd::StoppedForMemory => t.stopped_for_memory += 1,
@@ -459,7 +476,7 @@ impl Kept {
         let mut starts: Vec<u64> = self
             .ended
             .iter()
-            .map(|(at, _)| *at)
+            .map(|(at, ..)| *at)
             .chain(self.given.iter().map(|(at, _)| *at))
             .filter(|at| week <= *at && *at < until)
             .map(|at| at / HOUR * HOUR)

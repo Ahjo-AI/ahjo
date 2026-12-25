@@ -836,6 +836,30 @@ fn a_running_job_is_asked_what_its_starter_is_asked() {
     run.ends_with(42);
 }
 
+/// A shell that waits for its program would end without it.
+#[test]
+fn all_of_a_job_with_the_card_is_asked_at_once() {
+    let machine = Machine::new("passes-all");
+    let script = r#"
+        export D; sh -c '
+            echo $$ >> "$D/cgroup/$AHJO_STARTER_GROUP/cgroup.procs"
+            trap "echo > \"$D/told\"; exit" TERM
+            echo > "$D/stays"
+            while [ -d "$D/state" ] && [ ! -e "$D/over" ]; do sleep 0.01; done' &
+        wait_for stays; begin; wait_for never"#;
+    let asks = Asks {
+        card: Some(CardNeed::Memory(GIB)),
+        ..asks("job", 4)
+    };
+    let mut run = machine.start(&asks, script);
+    machine.until_has("began");
+    send(run.pid(), libc::SIGTERM);
+    until("the program below the shell to be told", || {
+        machine.has("told")
+    });
+    assert!(run.child.wait().unwrap().code() != Some(0));
+}
+
 #[test]
 fn a_starter_begun_with_hangups_ignored_waits_on_after_one() {
     let machine = Machine::new("nohup");

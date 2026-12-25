@@ -345,7 +345,7 @@ fn card(need: GpuNeed) -> CardNeed {
 }
 
 fn unit_of(claim: &str) -> String {
-    format!("host-{claim}.scope")
+    crate::meter::host_unit(claim)
 }
 
 fn claim_of(unit: &str) -> Option<&str> {

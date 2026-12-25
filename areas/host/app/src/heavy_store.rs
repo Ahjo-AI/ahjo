@@ -1,4 +1,4 @@
-//! How heavy's jobs have fared, as the Machine page's column tells it:
+//! How heavy jobs have fared, as the Machine page's column tells it:
 //! from `heavy_show`'s answer, a few lines, and each of the week's days
 //! for the card the entry opens. Counts and durations only.
 

@@ -539,18 +539,46 @@ fn jobs_of_both_slices_are_counted_together() {
     r.runs(203);
     // And one of Host's whose process is gone.
     host("gone", NOW - 180_000, 204);
+    // systemd says nothing of a command's exit: Host's claim does, whether
+    // it is written before the group's end or after.
+    let exited = |claim: &str, exit: i32| {
+        r.add(
+            "claims.jsonl",
+            json!({"event": "released", "v": 1, "boot_id": BOOT, "claim": claim,
+                   "at": NOW - HOUR, "lost": 0, "exit": exit, "ended_by": "self"}),
+        )
+    };
+    for (claim, exit) in [("red", 101), ("green", 0)] {
+        let unit = format!("host-{claim}.scope");
+        host(claim, at, 205);
+        r.granted(claim, at, &unit);
+        r.appeared(claim, at, &unit);
+        exited(claim, exit);
+        r.ended(claim, NOW - HOUR, "success", 0);
+    }
+    exited("killed", 137);
 
     let shown = r.heavy().show("n".into(), NOW).unwrap();
     assert_eq!((shown.running, shown.waiting), (2, 2));
     assert_eq!(shown.waiting_longest_ms, Some(120_000));
     let day = HeavyTally {
-        done: 1,
-        failed: 0,
+        done: 2,
+        failed: 1,
         stopped_for_memory: 1,
         end_not_read: 0,
         longest_wait_ms: Some(90_000),
     };
     assert_eq!(shown.day, day);
+
+    let heavy = r.heavy();
+    host("late", at, 206);
+    r.granted("late", at, "host-late.scope");
+    r.appeared("late", at, "host-late.scope");
+    r.ended("late", NOW - HOUR, "success", 0);
+    assert_eq!(heavy.show("n".into(), NOW).unwrap().day.done, 3);
+    exited("late", 2);
+    let day = heavy.show("n".into(), NOW).unwrap().day;
+    assert_eq!((day.done, day.failed), (2, 2));
 }
 
 /// A request Host refused no longer waits, and a claims line that cannot be

@@ -57,6 +57,7 @@ that job's room. Host does not give out this machine's room yet: without
                     where this is not given, and 8 with none of them. Give it
                     for a script that starts one
   --card            whole, or GiB: what it needs of the graphics card
+                    A signal sent to ahjo then goes to all of the job
   --all-cores       it uses every core for minutes
   --class           user, agent or can-wait: whose work it is, first served
                     first (default agent); an agent's job is never user

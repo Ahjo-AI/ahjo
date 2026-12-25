@@ -161,7 +161,7 @@ impl<S: Scopes> Starter<S> {
         let from = job.ask.from.as_ref().map(|from| from.wsl_memory.clone());
         let from = from.unwrap_or(FigureFrom::Declared);
         let claim = job.ask.claim.clone();
-        let unit = format!("host-{claim}.scope");
+        let unit = crate::meter::host_unit(&claim);
         let ceiling = needs.ceiling;
         let kind = needs::kind_of(&job.ask.asker.project_folder, &job.ask.asker.program);
         job.ask.unit = Some(unit.clone());
@@ -212,7 +212,7 @@ impl<S: Scopes> Starter<S> {
             Ok(first) => {
                 let began = Instant::now();
                 self.admission.make_estimates_beside();
-                let end = self.follow(first, &path, signals);
+                let end = self.follow(first, &path, needs.card.is_some(), signals);
                 let lasted_ms = began.elapsed().as_millis() as u64;
                 // How the job ended is known, whatever becomes of the ledger.
                 let measured = end.peak.measured();
@@ -363,7 +363,7 @@ impl<S: Scopes> Starter<S> {
     }
 
     /// Stays with the job until nothing of it is left.
-    fn follow(&self, mut first: First, path: &Path, signals: &Signals) -> JobEnd {
+    fn follow(&self, mut first: First, path: &Path, has_card: bool, signals: &Signals) -> JobEnd {
         let group = self.admission.cgroups.join(path);
         let mut peak = Peak::default();
         let mut ended: Option<(ExitStatus, Instant)> = None;
@@ -378,7 +378,8 @@ impl<S: Scopes> Starter<S> {
                 pause = SOON;
             }
             while let Some(heard) = signals.next() {
-                pass_on(heard, ended.is_none().then_some(&first), &group);
+                let first = ended.is_none().then_some(&first);
+                pass_on(heard, first, has_card, &group);
             }
             let Some((status, at)) = ended else {
                 sleep(&[signals.as_fd(), first.process.as_fd()], pause);
@@ -468,19 +469,21 @@ impl First {
 
 /// Hands on what this process was asked. While the job's `first` process
 /// runs it is asked, as it was when the job was started without a starter;
-/// after that, all that is left in the `group` is.
-fn pass_on(heard: Heard, first: Option<&First>, group: &Path) {
+/// after that, all that is left in the `group` is. Of a job that has the
+/// graphics card all is asked at once, as gpu-lock did: a shell that ends
+/// alone would leave its program holding the card.
+fn pass_on(heard: Heard, first: Option<&First>, has_card: bool, group: &Path) {
     // Each fails only for a process that has just ended.
     match first {
         // The terminal has sent it to the job as well.
         Some(_) if is_the_jobs_too(heard) => {}
         // SAFETY: the pidfd is open.
-        Some(first) => unsafe {
+        Some(first) if !has_card => unsafe {
             let fd = first.process.as_raw_fd();
             let info = std::ptr::null::<libc::siginfo_t>();
             libc::syscall(libc::SYS_pidfd_send_signal, fd, heard.number, info, 0);
         },
-        None => send_all(group, heard.number),
+        _ => send_all(group, heard.number),
     }
     // Ctrl-Z stopped all of the job, and a stopped process acts on no signal.
     send_all(group, libc::SIGCONT);

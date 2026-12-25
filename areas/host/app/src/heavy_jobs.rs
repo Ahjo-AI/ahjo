@@ -1,4 +1,4 @@
-//! heavy's jobs in the Machine page's column: its entry, up to five lines
+//! Heavy jobs in the Machine page's column: its entry, up to five lines
 //! from `heavy_show` ([`crate::heavy_store::lines`]: running and waiting
 //! now, the day's and week's ends, the longest wait, what was not read), and
 //! the week day by day in a card beside it. Counts and durations only:

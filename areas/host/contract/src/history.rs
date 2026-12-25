@@ -1,4 +1,4 @@
-//! Past jobs, one by one: what asked heavy or gpu-lock for room, how long
+//! Past jobs, one by one: what asked heavy, gpu-lock or Host for room, how long
 //! it waited and why, what it held and how it ended. One read command,
 //! `heavy_list`, answers it from Host's records: the claims
 //! ([`crate::claims`]) joined to the meter's groups, their attribution and

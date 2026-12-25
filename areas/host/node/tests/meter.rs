@@ -443,6 +443,8 @@ async fn a_job_of_hosts_is_told_with_its_claim_and_card_as_one_of_heavys_is() {
         "populated 0\n",
     )
     .unwrap();
+    // The root's own file, by which a folder gone below it is a job's end.
+    std::fs::write(machine.root().join("cgroup.procs"), "").unwrap();
     host.create().unwrap();
     let meter = machine.start();
 
@@ -478,7 +480,17 @@ async fn a_job_of_hosts_is_told_with_its_claim_and_card_as_one_of_heavys_is() {
     assert_eq!(told.pid, Measured::Value(job.id()));
     let reserved = told.heavy.as_ref().expect("Host's reservation");
     assert_eq!((reserved.memory, reserved.windows_memory), (3 * GIB, 0));
-    assert!(told.at.abs_diff(reserved.since) < 600_000, "{reserved:?}");
+    let granted = std::fs::read_to_string(machine.settings.records.join("claims.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<ClaimLine>(line).unwrap())
+        .find(|line| matches!(line.event, ClaimEvent::Granted { .. }))
+        .unwrap()
+        .at;
+    assert!(
+        granted.abs_diff(reserved.since) < 50,
+        "{granted} {reserved:?}"
+    );
     let on_card = told.gpu.value().cloned().flatten().expect("its card use");
     assert_eq!(on_card.budget, 2 * GIB);
 

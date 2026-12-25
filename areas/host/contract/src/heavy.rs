@@ -93,7 +93,8 @@ pub struct HeavyHour {
 pub enum HeavyEnd {
     /// Its work ended, or it was asked to stop.
     Done,
-    /// systemd read its end as a failure.
+    /// systemd read its end as a failure, or its command, which Host started,
+    /// exited with other than 0.
     Failed,
     /// The kernel's OOM killer or systemd-oomd killed a process in it.
     StoppedForMemory,

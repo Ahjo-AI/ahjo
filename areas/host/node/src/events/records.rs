@@ -2,8 +2,10 @@
 //! records ([`ahjo_host_contract::record`], [`ahjo_host_contract::claims`]):
 //! a heavy job is a group in one of [`crate::meter::JOB_SLICES`] whose end
 //! systemd read as anything but success, or in which a process was killed
-//! for memory; a GPU job is a gpu-lock claim released with a nonzero exit. A job under
-//! a private workspace is told as one, never by its folder or program.
+//! for memory; a GPU job is a claim of gpu-lock's, or of Host's with the graphics card,
+//! released with a nonzero exit. A job of Host's without the card that only
+//! exits so is not told: a build with a red test is no event of the machine's.
+//! A job under a private workspace is told as one, never by its folder or program.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -11,7 +13,7 @@ use std::path::Path;
 
 use ahjo_host_contract::{
     ProcessManager,
-    claims::{AskedOf, ClaimEvent, ClaimLine},
+    claims::{ClaimEvent, ClaimLine, EndedBy},
     events::{EventSourceRead, MachineEvent, MachineEventKind, MachineEventSource},
     record::{GroupAppeared, GroupAttribution, GroupEnded, GroupEnding, GroupEvent},
 };
@@ -19,7 +21,7 @@ use ahjo_host_contract::{
 use super::{Read, Window};
 use crate::heavy::unread_claims;
 use crate::meter::hours::{HEAVY_JOB, PRIVATE_JOB, PrivateList};
-use crate::meter::is_job;
+use crate::meter::{host_unit, is_job};
 
 /// What a job is told by, and whether that hides it.
 struct Named {
@@ -56,15 +58,19 @@ pub(super) fn read(dir: Option<&Path>, list: &PrivateList, window: Window) -> Re
     let mut events = Vec::new();
     let mut starts = Vec::new();
     let groups = dir.join("groups.jsonl");
+    let mut told = HashSet::new();
     match heavy(dir, &privacy, window) {
         Ok(found) => {
-            events.extend(found);
+            for (unit, event) in found {
+                told.insert(unit);
+                events.push(event);
+            }
             starts.push(first_at(&groups));
         }
         Err(e) => not_read.push(format!("groups.jsonl: {e}")),
     }
     let claims = dir.join("claims.jsonl");
-    match gpu(&claims, &privacy, window) {
+    match gpu(&claims, &privacy, window, &told) {
         Ok((found, unread)) => {
             events.extend(found);
             not_read.extend(unread_claims(unread));
@@ -149,12 +155,12 @@ fn for_memory(end: &GroupEnding) -> bool {
         || end.result.as_deref() == Some("oom-kill")
 }
 
-/// The heavy jobs that failed or were stopped for memory.
+/// The heavy jobs that failed or were stopped for memory, each with its unit.
 fn heavy(
     dir: &Path,
     privacy: &crate::meter::hours::Privacy,
     window: Window,
-) -> std::io::Result<Vec<MachineEvent>> {
+) -> std::io::Result<Vec<(String, MachineEvent)>> {
     let mut jobs: HashMap<String, GroupAppeared> = HashMap::new();
     let mut ended: Vec<GroupEnded> = Vec::new();
     // Only a heavy job's appearing and a bad ending in the window are
@@ -260,7 +266,7 @@ fn heavy(
             // A private job's scope is not named either: it is the only
             // tie between its event and the job's other records.
             let shown = !job.is_private;
-            MachineEvent {
+            let event = MachineEvent {
                 id: format!("group:{}", e.group),
                 source: MachineEventSource::JobRecords,
                 at,
@@ -272,28 +278,33 @@ fn heavy(
                 text,
                 detail,
                 is_private: job.is_private,
-            }
+            };
+            (unit.clone(), event)
         })
         .collect())
 }
 
-/// The GPU jobs gpu-lock released with a nonzero exit, from `claims`.
+/// The GPU jobs released with a nonzero exit, from `claims`, but those of
+/// Host's in a unit already `told`.
 fn gpu(
     claims: &Path,
     privacy: &crate::meter::hours::Privacy,
     window: Window,
+    told: &HashSet<String>,
 ) -> std::io::Result<(Vec<MachineEvent>, usize)> {
-    // Each gpu-lock claim's asked line, kept whole and parsed only when
+    // Each gpu-lock or Host claim's asked line, kept whole and parsed only when
     // its release is one to tell.
     let mut asked: HashMap<String, String> = HashMap::new();
-    let mut released: Vec<(String, u64, i32)> = Vec::new();
+    let mut released: Vec<(String, u64, i32, bool)> = Vec::new();
     let mut unread = 0;
     let mut last = 0;
     each_line(claims, |line| {
         last = at_of(line).unwrap_or(last);
         if !line.is_empty() && !line.ends_with('}') {
             unread += usize::from(window.holds(last));
-        } else if line.contains("\"asked\"") && line.contains("\"gpu_lock\"") {
+        } else if line.contains("\"asked\"")
+            && (line.contains("\"gpu_lock\"") || line.contains("\"host\""))
+        {
             if let Some(claim) = text_of(line, "claim") {
                 asked.insert(claim.to_owned(), line.to_owned());
             }
@@ -303,44 +314,45 @@ fn gpu(
             && window.holds(last)
         {
             match serde_json::from_str::<ClaimLine>(line) {
-                // Host says how its own ended, and its jobs are told from
-                // their groups.
+                // Only Host says how a claim ended.
                 Ok(ClaimLine {
                     event:
                         ClaimEvent::Released {
                             exit: Some(exit),
-                            ended_by: None,
+                            ended_by: ended_by @ (None | Some(EndedBy::Itself)),
                             ..
                         },
                     claim,
                     at,
                     ..
-                }) if exit != 0 => released.push((claim, at, exit)),
+                }) if exit != 0 => {
+                    released.push((claim, at, exit, ended_by.is_some()));
+                }
                 Ok(_) => {}
                 Err(_) => unread += 1,
             }
         }
     })?;
-    let asked_of = |claim: &str| -> (Option<String>, Option<String>) {
-        let Some(Ok(line)) = asked
-            .get(claim)
-            .map(|l| serde_json::from_str::<ClaimLine>(l))
-        else {
-            return (None, None);
-        };
-        match line.event {
-            ClaimEvent::Asked(a) if a.by == AskedOf::GpuLock => (
-                a.project_folder.value().cloned(),
-                a.program.value().cloned(),
-            ),
-            _ => (None, None),
-        }
+    let asked_of = |claim: &str| match serde_json::from_str::<ClaimLine>(asked.get(claim)?) {
+        Ok(ClaimLine {
+            event: ClaimEvent::Asked(asked),
+            ..
+        }) => Some(asked),
+        _ => None,
     };
     let events = released
         .into_iter()
-        .map(|(claim, at, exit)| {
-            let (folder, program) = asked_of(&claim);
-            let job = named(privacy, folder.as_deref(), program.as_deref());
+        .filter_map(|(claim, at, exit, is_hosts)| {
+            let asked = asked_of(&claim);
+            let has_card = asked.as_ref().is_some_and(|a| a.declared.gpu.is_some());
+            if is_hosts && (!has_card || told.contains(&host_unit(&claim))) {
+                return None;
+            }
+            let job = named(
+                privacy,
+                asked.as_ref().and_then(|a| a.project_folder.value()).map(String::as_str),
+                asked.as_ref().and_then(|a| a.program.value()).map(String::as_str),
+            );
             let signal = if exit > 128 {
                 format!(" (signal {})", exit - 128)
             } else {
@@ -351,12 +363,13 @@ fn gpu(
                     "A GPU job in a private workspace (or one that could not be told) ended with exit {exit}{signal}."
                 ),
                 false => format!(
-                    "{}{} ended with exit {exit}{signal}, as gpu-lock recorded it.",
+                    "{}{} ended with exit {exit}{signal}, as {} recorded it.",
                     called("GPU", &job.name),
-                    job.program.as_deref().map(|p| format!(" running {p}")).unwrap_or_default()
+                    job.program.as_deref().map(|p| format!(" running {p}")).unwrap_or_default(),
+                    if is_hosts { "Host" } else { "gpu-lock" }
                 ),
             };
-            MachineEvent {
+            Some(MachineEvent {
                 id: format!("claim:{claim}"),
                 source: MachineEventSource::JobRecords,
                 at,
@@ -373,7 +386,7 @@ fn gpu(
                 },
                 detail,
                 is_private: job.is_private,
-            }
+            })
         })
         .collect();
     Ok((events, unread))
@@ -539,9 +552,11 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A job Host admitted is told from its group, never as gpu-lock's.
+    /// A job of Host's with the card that failed is told once: from its
+    /// claim, or from its group when that told a stop for memory. One
+    /// without the card that only exits badly is not told.
     #[test]
-    fn hosts_ends_are_no_gpu_jobs_and_unread_claims_are_counted() {
+    fn hosts_failed_gpu_jobs_are_told_once_and_unread_claims_are_counted() {
         let (dir, private, _) = records("host");
         let window = Window {
             from: 0,
@@ -551,11 +566,34 @@ mod tests {
         let before = read(Some(&dir), &private, window).events.len();
         let claims = dir.join("claims.jsonl");
         let mut text = std::fs::read_to_string(&claims).unwrap();
-        text += r#"{"v":1,"boot_id":"b","claim":"h","at":1797200009000,"lost":0,"event":"released","exit":3,"ended_by":"self"}"#;
-        text += "\n\n{\"event\":\"released\",\"v\":1,\"bo\n";
+        let sample = include_str!("../../../contract/tests/claims-sample.jsonl");
+        let like = sample
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|line| line["event"] == "asked" && line["by"] == "gpu_lock")
+            .unwrap();
+        // `e` is the hidden job whose group told a stop for memory.
+        for (claim, has_card) in [("card", true), ("plain", false), ("e", true)] {
+            let mut asked = like.clone();
+            asked["claim"] = claim.into();
+            asked["by"] = "host".into();
+            if !has_card {
+                asked["declared"]["gpu"] = serde_json::Value::Null;
+            }
+            let released = json!({"v": 1, "boot_id": "b", "claim": claim, "at": 1797200009000_u64,
+                "lost": 0, "event": "released", "exit": 3, "ended_by": "self"});
+            text += &format!("{asked}\n{released}\n");
+        }
+        text += "\n{\"event\":\"released\",\"v\":1,\"bo\n";
         std::fs::write(&claims, text).unwrap();
         let read = read(Some(&dir), &private, window);
-        assert_eq!(read.events.len(), before);
+        assert_eq!(read.events.len(), before + 1);
+        let event = read.events.last().unwrap();
+        assert_eq!(
+            (event.id.as_str(), event.text.as_str()),
+            ("claim:card", "GPU job ahjo failed")
+        );
+        assert!(event.detail.contains("as Host recorded it"), "{event:?}");
         assert_eq!(
             read.source.not_read.as_deref(),
             Some("claims.jsonl: 1 line could not be read")

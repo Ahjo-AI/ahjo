@@ -80,6 +80,11 @@ pub const HEAVY_SLICE: &str = "heavyjobs.slice";
 /// The slice Host starts its jobs in, each as `host-<claim>.scope`.
 pub const HOST_SLICE: &str = "hostjobs.slice";
 
+/// The unit the job of `claim` of Host's runs in.
+pub(crate) fn host_unit(claim: &str) -> String {
+    format!("host-{claim}.scope")
+}
+
 /// The slices whose groups are jobs, whichever tool gave them room: nothing
 /// that reads the records tells one tool's from the other's by its slice.
 pub const JOB_SLICES: [&str; 2] = [HEAVY_SLICE, HOST_SLICE];

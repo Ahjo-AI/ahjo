@@ -135,7 +135,7 @@ says who wrote and allows nothing.
   a private workspace's timer, or one starting its service, by name, state,
   description and run times only, never its command or a path, and while
   the list cannot be read it shows every timer that way. `heavy_show` gives
-  heavy's jobs as counts and durations only, so a private workspace's
+  heavy jobs as counts and durations only, so a private workspace's
   jobs show as numbers among the rest. `heavy_list` lists heavy and GPU
   jobs one by one with their project, program and session. A job in a
   private workspace, in a folder above one or in a folder that is not known
