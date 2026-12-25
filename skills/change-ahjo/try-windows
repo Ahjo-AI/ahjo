@@ -226,14 +226,23 @@ tree() {
   for child in $(ps -o pid= --ppid "$1"); do tree "$child"; done
 }
 
+# Those of the ids given that are this shell's and still run: the id of one
+# that ended may be another program's by now.
+running() {
+  local id own
+  own=" $(jobs -pr | tr '\n' ' ') "
+  for id in "$@"; do
+    [[ $own != *" $id "* ]] || echo "$id"
+  done
+}
+
 # Ends the builds that still run or queue, with their compilers: those outlive
 # a cargo that is told to stop, and the next try builds in the same folders.
 # A Windows one is out of reach of its cargo.exe's id here, and is known by the
 # apps' build folder, which is this try's alone while it holds the lock.
 stop_builds() {
   local build all=() windows=
-  for build in "${builds[@]}"; do
-    kill -0 "$build" 2>/dev/null || continue
+  for build in $(running "${builds[@]}"); do
     mapfile -t -O ${#all[@]} all < <(tree "$build")
     [ "$build" != "${apps_build:-}" ] || windows=1
   done
@@ -261,6 +270,7 @@ cleanup() {
     [ -e "$f" ] && cp "$f" "$out/"
   done
   stop_builds
+  mapfile -t pids < <(running "${pids[@]}")
   [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null && wait "${pids[@]}" 2>/dev/null
   "$TMUX_BIN" -S "$S/tmux.sock" kill-server 2>/dev/null
   rm -rf "$S" 2>/dev/null
