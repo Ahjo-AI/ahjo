@@ -251,10 +251,13 @@ impl FilesPage {
                     if let Some(o) = p.file_mut(&key) {
                         after = o.saving.take().unwrap_or(after);
                         let saved = o.whole().then(|| o.saved.clone());
-                        // Back at the text the file still has.
-                        if p.drafts
-                            .get(&key)
-                            .is_some_and(|d| Some(&d.text) == saved.as_ref())
+                        // Back at the text the file still has, unless the
+                        // file is gone: then no file has it.
+                        let is_gone = mode == open::Write::Restore && status != 409;
+                        if !is_gone
+                            && p.drafts
+                                .get(&key)
+                                .is_some_and(|d| Some(&d.text) == saved.as_ref())
                         {
                             p.drafts.remove(&key);
                             p.drop_answered();
