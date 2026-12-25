@@ -124,7 +124,11 @@ impl Made {
 
     /// Serves it as Ahjo Brain does, at the address it had before.
     pub fn serve(&self) -> Server {
-        let at = std::fs::read_to_string(self.dir.join("at")).unwrap_or("127.0.0.1:0".into());
+        // On a loopback address of this process: while it is not served, no
+        // other test is given its port.
+        let [_, a, b, c] = std::process::id().to_be_bytes();
+        let new = format!("127.{}.{b}.{c}:0", 1 + a % 127);
+        let at = std::fs::read_to_string(self.dir.join("at")).unwrap_or(new);
         let file = self.dir.join("main.toml");
         let text = format!(
             "[server]\ndata = \"data\"\nlisten = \"{at}\"\n[brain]\npages = {:?}\n",

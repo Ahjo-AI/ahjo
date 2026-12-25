@@ -559,13 +559,28 @@ impl Editor {
     }
 
     /// The page as it was read again. It takes the place of a text nothing
-    /// was typed in; over one that something was, the save finds out.
-    pub fn reread(&mut self, shown: &Shown, is_kept: bool, page: Page, cx: &mut Context<Self>) {
+    /// was typed in; over one that something was, the save finds out. One
+    /// that is a record now is typed in no more.
+    pub fn reread(
+        &mut self,
+        shown: &Shown,
+        is_kept: bool,
+        is_record: bool,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) {
         self.page = page;
         let was_away = !is_kept && self.lock == Some(Lock::Away);
-        if was_away {
-            self.lock = None;
+        if is_record && self.lock != Some(Lock::Record) {
+            self.show_both(false, cx);
+            self.close_code(cx);
+            self.picking = None;
         }
+        self.lock = match self.lock {
+            _ if is_record => Some(Lock::Record),
+            Some(Lock::Away) if is_kept => Some(Lock::Away),
+            _ => None,
+        };
         let page = self.typed_page();
         let document = self.paper.document.clone();
         document.update(cx, |d, cx| d.set_page(page, cx));
@@ -918,6 +933,9 @@ impl Editor {
     /// saves the two together, once every place is picked. A page taken out
     /// is a new one by this only.
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.lock == Some(Lock::Record) {
+            return;
+        }
         match &self.stand {
             Stand::Saving => return,
             Stand::Both { is_shown: true, .. } => return self.save_both(cx),
@@ -1155,8 +1173,9 @@ impl Editor {
         }
     }
 
+    /// Whether the two are on show to be put together. A record's never are.
     fn is_both_shown(&self) -> bool {
-        matches!(self.stand, Stand::Both { is_shown: true, .. })
+        self.lock != Some(Lock::Record) && matches!(self.stand, Stand::Both { is_shown: true, .. })
     }
 
     /// Shows both texts, if there are two, or goes back to the user's own.
@@ -1394,6 +1413,9 @@ impl Editor {
 
     /// Why it is not saved, and what can be done, over the words.
     fn trouble(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.lock == Some(Lock::Record) {
+            return None;
+        }
         let (words, act): (String, Option<AnyElement>) = match &self.stand {
             Stand::Refused(why) => (format!("Not saved: {why}"), None),
             Stand::Gone => {
@@ -1427,6 +1449,9 @@ impl Editor {
 
     /// Both texts, theirs beside what was typed.
     fn both(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.is_both_shown() {
+            return None;
+        }
         let Stand::Both {
             merge,
             is_shown: true,

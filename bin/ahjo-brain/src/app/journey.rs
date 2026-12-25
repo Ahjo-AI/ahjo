@@ -1245,7 +1245,7 @@ fn what_was_typed_in_a_page_that_is_a_record_now_is_kept(cx: &mut TestAppContext
     let left = Draft {
         path: path.into(),
         text: text.replace("six.", "six. Mine."),
-        base: text.into(),
+        base: text.replace("six.", "seven."),
         version: Some("an older one".into()),
         goes_by_itself: true,
     };
@@ -1262,9 +1262,44 @@ fn what_was_typed_in_a_page_that_is_a_record_now_is_kept(cx: &mut TestAppContext
         assert!(ed.text(cx).contains("Mine."));
         assert!(ed.status(cx).contains("kept"), "{}", ed.status(cx));
     });
+    // Nor by putting the two together: it is not offered.
+    assert!(cx.debug_bounds("show-both").is_none());
+    assert!(cx.debug_bounds("both").is_none());
     turns_to(&app, "sea/kelp.md", cx);
     until_saved(&app, cx);
     assert_eq!(made.committed(path), text);
+    let kept = draft::read_draft(&made.cache(), path);
+    assert!(kept.unwrap().text.contains("Mine."));
+}
+
+/// A page becomes a record while it is typed in, or it was opened as this
+/// computer had it before: from then on it is typed in no more, and what was
+/// typed is kept.
+#[gpui::test]
+fn a_page_that_becomes_a_record_while_it_is_typed_in_is_not_written(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let kinds = "[kinds.log]\nrecord = true\n";
+    made.put("brain.toml", &format!("inbox = \"{INBOX}\"\n{kinds}"));
+    let path = "sea/log.md";
+    let text = "---\nkind: topic\nsummary: As it came\n---\n# Log\n\nHigh at six.\n";
+    made.put(path, text);
+    let (app, cx) = open((&made, &server.url), 1440., Some(path), cx);
+    let ed = writing(&app, cx);
+    cx.simulate_input(" Mine.");
+    let record = text.replace("topic", "log");
+    made.put(path, &record);
+    until(cx, "that it is a record now", |cx| {
+        app.update(cx, |a, cx| a.look_again(cx));
+        ed.read_with(cx, |ed, _| ed.lock() == Some(editor::Lock::Record))
+    });
+    cx.simulate_input("More.");
+    ed.read_with(cx, |ed, cx| {
+        assert!(ed.text(cx).ends_with("six. Mine.\n"), "{}", ed.text(cx));
+        assert!(ed.status(cx).contains("kept"), "{}", ed.status(cx));
+    });
+    turns_to(&app, "sea/kelp.md", cx);
+    until_saved(&app, cx);
+    assert_eq!(made.committed(path), record);
     let kept = draft::read_draft(&made.cache(), path);
     assert!(kept.unwrap().text.contains("Mine."));
 }

@@ -1399,9 +1399,11 @@ impl BrainApp {
             draft,
             page,
         } = arrived;
-        let path = data.corpus.pages[p].path.clone();
+        let it = &data.corpus.pages[p];
+        let path = it.path.clone();
+        let is_record = it.is_record && !it.is_waiting;
         if let Some(ed) = &self.editing {
-            ed.update(cx, |ed, cx| ed.reread(&shown, is_kept, page, cx));
+            ed.update(cx, |ed, cx| ed.reread(&shown, is_kept, is_record, page, cx));
             return;
         }
         // Typed in as a note, it is read here until that is closed.
@@ -1410,9 +1412,8 @@ impl BrainApp {
         if notes.any(|ed| is_note(&ed)) {
             return;
         }
-        let it = &data.corpus.pages[p];
         let lock = match is_kept {
-            _ if it.is_record && !it.is_waiting => Some(Lock::Record),
+            _ if is_record => Some(Lock::Record),
             true => Some(Lock::Away),
             false => None,
         };
