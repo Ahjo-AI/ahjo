@@ -60,8 +60,10 @@ impl JsonSchema for Changes {
         schemars::json_schema!({
             "type": "array",
             "minItems": 1,
-            "description": format!(
-                "The operations, in order, each an object naming one, such as {{\"title\":\"New\"}}. On the command line, give --changes once for each, or once with a JSON list. Operations and fields: {}.",
+            "description": "The operations, in order, each an object naming one, such as {\"title\":\"New\"}.",
+            // The items say all this to whoever reads the schema.
+            "x-ahjo-cli-help": format!(
+                "Give --changes once for each, or once with a JSON list. Operations and fields: {}.",
                 operation_help()
             ),
             "items": operation,

@@ -488,6 +488,55 @@ async fn comments_are_added_and_read_back_newest_last() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// After a change a chat gets the item in short, with what the change was in
+/// it, and is told that issue_show gives the rest: the same call again would
+/// make the change again (ahjo-v6a1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_answers_in_short_with_what_it_changed() {
+    let (node, dir) = start("issue-short", "sh", 14).await;
+    for n in 2..=13 {
+        let link = json!({"ref": format!("sh-{n}"), "to": "sh-1", "type": "parent"});
+        node.call("issue_link", link).await.unwrap();
+    }
+    let edit = json!({"ref": "sh-1", "priority": 0, "notes": "n".repeat(4_000), "full": false});
+    let edited = node.call("issue_edit", edit).await.unwrap();
+    assert_eq!(edited["edited"], json!(["notes", "priority"]), "{edited}");
+    assert_eq!(edited["item"]["priority"], 0);
+    let body = edited["item"]["body"].as_str().unwrap();
+    assert!(body.contains("[500 of 4000 characters]"), "{body}");
+    assert_eq!(edited["family"].as_array().unwrap().len(), 10);
+    let said = edited["shortened"].as_str().unwrap();
+    assert!(said.starts_with("by issue_show: "), "{said}");
+    assert_eq!(stored(&dir, "sh-1", "notes").len(), 4_000);
+
+    // The other end of a new link comes first, though the family is cut.
+    let link = json!({"ref": "sh-1", "to": "sh-14", "type": "related", "full": false});
+    let linked = node.call("issue_link", link).await.unwrap();
+    assert_eq!(linked["family"][0]["id"], "sh-14", "{linked}");
+    for text in ["one", "two"] {
+        let comment = json!({"ref": "sh-1", "text": text, "full": false});
+        let commented = node.call("issue_comment", comment).await.unwrap();
+        assert_eq!(commented["comments"][0]["text"], text, "{commented}");
+    }
+    calls(&dir);
+    let claim = json!({"ref": "sh-1", "assignee": "me", "full": false});
+    let claimed = node.call("issue_claim", claim).await.unwrap();
+    assert_eq!(claimed["item"]["assignees"], json!(["me"]), "{claimed}");
+    assert_eq!(claimed["earlier_comments"], 2, "{claimed}");
+    let runs = calls(&dir);
+    assert!(!runs.iter().any(|c| c.starts_with("comments")), "{runs:?}");
+    let release = json!({"ref": "sh-1", "full": false});
+    let released = node.call("issue_release", release).await.unwrap();
+    assert_eq!(released["item"]["status"], "open", "{released}");
+    // Everybody else gets all of it.
+    let whole = node.call("issue_release", json!({"ref": "sh-1"})).await;
+    let whole = whole.unwrap();
+    assert_eq!(whole["family"].as_array().unwrap().len(), 13, "{whole}");
+    assert_eq!(whole["comments"].as_array().unwrap().len(), 2);
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A store without a readable Dolt manifest is read once per watch, so a
 /// comment's own command has to have it read again (ahjo-l1rq).
 #[tokio::test(flavor = "multi_thread")]

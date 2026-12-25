@@ -628,6 +628,16 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     home.write(CARE, &format!("{long}More.\n"));
     let next = json!({"slug": "boat-care", "offset": part["next_offset"]});
     assert_ne!(asks("brain_show", next)["part_of"], part["part_of"]);
+    // A revision neither gives a version nor changes, so its parts say neither.
+    let first = home.git(&["log", "--format=%H", "-1", "--", CARE]);
+    let old = json!({"slug": "boat-care", "revision": first.trim()});
+    let old = asks("brain_show", old);
+    let said = old["shortened"].as_str().unwrap();
+    holds(said, &["next_offset", "full without offset"]);
+    assert!(
+        !said.contains("version") && !said.contains("changed"),
+        "{said}"
+    );
     // Full stops at 100,000 characters, a limit at 200,000, and what is said
     // to give the rest does.
     let said = |length: usize, asked: Value| {
@@ -645,6 +655,35 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert!(asks("brain_show", whole_by)["version"].is_string());
     let told = said(250_000, full);
     holds(&told, &["next_offset as offset", "too long to give whole"]);
+
+    // A code block is given whole in the next part, and one longer than a part
+    // is said to be cut; the parts are the page.
+    let code = |lines: usize| format!("```sh\n{}```\n", "echo oak\n".repeat(lines));
+    let coded = format!(
+        "{NOTE}\n{}\n{}\n{}",
+        "Tar. ".repeat(1_150),
+        code(100),
+        code(1_000)
+    );
+    home.write(CARE, &coded);
+    let (mut read, mut cut, mut next) = (String::new(), Vec::new(), json!(0));
+    while !next.is_null() {
+        let part = asks("brain_show", json!({"slug": "boat-care", "offset": next}));
+        read.push_str(part["content"].as_str().unwrap());
+        cut.push(
+            part["shortened"]
+                .to_string()
+                .contains("inside a code block"),
+        );
+        let is_open = read.lines().filter(|line| line.starts_with("```")).count() % 2 == 1;
+        let ends = part["shortened"]
+            .to_string()
+            .contains("ends inside a code block");
+        assert_eq!(is_open, ends, "{}", part["shortened"]);
+        next = part["next_offset"].clone();
+    }
+    assert!(read == coded, "the parts are not the page");
+    assert_eq!(cut, [false, false, true, true]);
 
     let query = json!({"query": "boats"});
     let every = agent.calls("brain_search", query.clone());
@@ -669,6 +708,61 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert!(rest.get("next_cursor").is_none(), "{rest}");
     let paged = [slugs(&short), slugs(&rest)].concat();
     assert_eq!(paged[..slugs(&every).len()], slugs(&every));
+}
+
+/// A cursor goes on in its own search alone, and what changed before it since
+/// is said: a page more or less there moves all that follows (ahjo-rq6w).
+#[test]
+fn a_cursor_holds_to_its_search_and_says_when_the_results_changed() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let first = json!({"query": "oak", "limit": 1, "collection": "all"});
+    let first = agent.calls("brain_search", first);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let next = |more: Value| {
+        let mut asked = json!({"query": "oak", "limit": 1, "cursor": cursor});
+        for (key, value) in more.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        asked
+    };
+    for other in [json!({"query": "tar"}), json!({"kind": "source"})] {
+        let (code, said) = agent.refused("brain_search", next(other));
+        assert_eq!(code, "bad_request");
+        assert!(said.contains("is of another search"), "{said}");
+        assert!(said.contains("search again without a cursor"), "{said}");
+    }
+    for made_up in ["1", "1.2", "x.1.1", "1.1.1.1"] {
+        let (code, said) = agent.refused("brain_search", next(json!({"cursor": made_up})));
+        assert_eq!(code, "bad_request");
+        assert!(said.contains("is not a cursor"), "{said}");
+        assert!(said.contains("search again without a cursor"), "{said}");
+    }
+    let changed = |answer: &Value| {
+        let said = answer["message"].as_str().unwrap_or_default();
+        said.contains("has changed since")
+    };
+    // `collection: all` is no other search than one that names none.
+    let second = agent.calls("brain_search", next(json!({})));
+    assert_ne!(second["results"][0]["id"], first["results"][0]["id"]);
+    assert!(!changed(&second), "{second}");
+
+    // One that comes first now moves the first result to the second page.
+    let text = format!(
+        "{}\n\nOak oak oak.\n",
+        NOTE.replacen("title: ", "title: Oak, ", 1)
+    );
+    let made = json!({"path": "knowledge/boats/oak.md", "content": text, "message": "Oak.",
+        "new": true});
+    agent.calls("brain_write_page", made);
+    let now = agent.calls("brain_search", json!({"query": "oak", "limit": 1}));
+    assert_ne!(now["results"][0]["id"], first["results"][0]["id"], "{now}");
+    let second = agent.calls("brain_search", next(json!({})));
+    assert!(changed(&second), "{second}");
+    let fresh = json!({"query": "oak", "limit": 1, "cursor": now["next_cursor"]});
+    let second = agent.calls("brain_search", fresh);
+    assert!(!changed(&second), "{second}");
 }
 
 /// SECURITY.md: Swarm says which chat a call is for, and a write has its name.
@@ -746,7 +840,8 @@ fn an_unknown_field_within_an_argument_is_refused() {
         "edits": [{"old_text": word, "new_text": "Tar", "all": true}]});
     let (code, said) = agent.refused("brain_edit_page", edit);
     assert_eq!(code, "invalid_argument", "{said}");
-    assert!(said.contains("unknown field `all`"), "{said}");
+    let place = "unknown arguments: edits.0.all; accepted fields in edits.0: old_text, new_text";
+    assert_eq!(said, place);
     assert_eq!(agent.calls("brain_show", json!({"slug": slug})), page);
 }
 

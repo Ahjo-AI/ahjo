@@ -91,11 +91,13 @@ impl Stamp {
     }
 
     /// Whether a later write must show in the stamp: one within the same
-    /// tick of the file system's clock does not.
+    /// tick of the file system's clock does not. A file dated in the future
+    /// has a time no write gives it now.
     fn is_settled(&self, now: SystemTime) -> bool {
-        (self.modified)
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > Duration::from_secs(2))
+        self.modified.is_some_and(|modified| {
+            let apart = now.duration_since(modified);
+            apart.unwrap_or_else(|ahead| ahead.duration()) > Duration::from_secs(2)
+        })
     }
 }
 
@@ -1127,6 +1129,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A clock that was wrong, or a file from another machine, may date a page
+    /// in the future: it is read once while it stays as it is (ahjo-olvo).
+    #[test]
+    fn a_page_dated_in_the_future_is_read_once_until_it_changes() {
+        use std::time::{Duration, SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("page.md");
+        let policy = Policy::read("").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(86_400);
+        let dated = |text: &str, at| {
+            std::fs::write(&page, text).unwrap();
+            let file = std::fs::File::options().write(true).open(&page).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        dated("# Oak\n", later);
+        let look = |before: &super::Files| before.look(dir.path(), &policy, None).unwrap();
+        let first = look(&super::Files::default());
+        let again = look(&first);
+        // The same reading, not one that is alike.
+        assert!(again.read["page.md"] == first.read["page.md"], "read anew");
+        dated("# Elm\n", later + Duration::from_secs(1));
+        assert_eq!(look(&again).read["page.md"].page.title, "Elm");
     }
 
     #[cfg(unix)]

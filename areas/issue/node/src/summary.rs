@@ -4,10 +4,11 @@
 //! first few (ahjo-k1dq.14).
 
 use ahjo_issue_contract::commands::{
-    IssueComment, IssueMatch, IssueStands, IssueSummary, ItemSummary, Relative, SHOWN_COMMENTS,
+    IssueComment, IssueMatch, IssueShown, IssueStands, IssueSummary, ItemSummary, Relative,
+    SHOWN_COMMENTS,
 };
-use ahjo_issue_contract::{Item, Relation, TextPart, list::short};
-use ahjo_node_kit::mcp::{cut, shortened};
+use ahjo_issue_contract::{Item, Relation, TextPart, list::short as short_reference};
+use ahjo_node_kit::mcp::{cut, cut_markdown, shortened};
 
 /// Matches a chat gets at a time when it names no limit, as it gets sessions.
 pub const MATCHES: u32 = 20;
@@ -47,6 +48,41 @@ pub fn matches(items: &mut [IssueMatch], is_more: bool) -> Option<String> {
 /// `stands` in short, with at most `limit` relatives and as many comments.
 pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
     let IssueStands { shown, standing } = stands;
+    let mut short = short(shown, limit, limit, None);
+    short.standing = standing;
+    short
+}
+
+/// What a change to an issue did that its summary shows.
+#[derive(Default)]
+pub struct Change {
+    /// The fields an edit gave.
+    pub edited: Vec<String>,
+    /// The other end of a link just made, as the call named it.
+    pub linked: Option<String>,
+    /// Whether it added a comment, which is then shown.
+    pub is_comment: bool,
+}
+
+/// `shown`, just changed, in short. The rest is `issue_show`'s to give: the
+/// same call again would make the change again.
+pub fn changed(shown: IssueShown, change: Change) -> IssueSummary {
+    let comments = change.is_comment.then_some(1);
+    let mut short = short(shown, None, comments, change.linked.as_deref());
+    short.edited = change.edited;
+    short.shortened = (short.shortened).map(|left_out| format!("by issue_show: {left_out}"));
+    short
+}
+
+/// `shown` with at most `relatives` of its family, `linked` before the rest,
+/// and its latest `comments`.
+fn short(
+    shown: IssueShown,
+    relatives: Option<usize>,
+    comments: Option<usize>,
+    linked: Option<&str>,
+) -> IssueSummary {
+    let (limit, given) = (relatives, comments);
     let (item, mut comments) = (shown.item, shown.comments);
     let mut left_out = Vec::new();
 
@@ -58,7 +94,7 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
         ));
     }
 
-    let mut family = relatives(&item, &shown.family);
+    let mut family = family(&item, &shown.family, linked);
     let (all, most) = (family.len(), limit.unwrap_or(FAMILY));
     family.truncate(most);
     if all > most {
@@ -68,10 +104,10 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
         ));
     }
 
-    let older = (comments.len()).saturating_sub(limit.unwrap_or(0));
+    let older = (comments.len()).saturating_sub(given.unwrap_or(0));
     comments.drain(..older);
     let earlier_comments = shown.earlier_comments + older;
-    if item.is_uncounted && limit.is_none() {
+    if item.is_uncounted && given.is_none() {
         left_out
             .push("its comments, which bd did not count: limit, or issue_list_comments".to_owned());
     } else if earlier_comments > 0 {
@@ -90,12 +126,13 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
         left_out.push("the ends of long comments: full".to_owned());
     }
     for comment in &mut comments {
-        comment.text = cut(&comment.text, COMMENT);
+        comment.text = cut_markdown(&comment.text, COMMENT);
     }
     left_out.push("author, dates and the relatives' details: full".to_owned());
 
     IssueSummary {
         node: shown.node,
+        edited: Vec::new(),
         item: ItemSummary {
             reference: item.reference,
             id: item.id,
@@ -112,7 +149,7 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
         family,
         comments,
         earlier_comments,
-        standing,
+        standing: None,
         shortened: shortened(left_out),
     }
 }
@@ -124,7 +161,12 @@ fn body(item: &Item, length: usize) -> String {
         return item.body.clone();
     }
     let part = |text: &str, most: usize| match text.chars().count() {
-        length if length > most => format!("{} [{most} of {length} characters]", cut(text, most)),
+        length if length > most => {
+            let start = cut_markdown(text, most);
+            // A line that closes a code block holds nothing else.
+            let gap = if start.ends_with('…') { " " } else { "\n\n" };
+            format!("{start}{gap}[{most} of {length} characters]")
+        }
         _ => text.to_owned(),
     };
     if item.parts.is_empty() {
@@ -141,9 +183,10 @@ fn body(item: &Item, length: usize) -> String {
     parts.collect::<Vec<_>>().join("\n\n")
 }
 
-/// Everyone in the family of `item`, its parent first and what is over last,
-/// with what `read`, the relatives this node reads, says of each.
-fn relatives(item: &Item, read: &[Item]) -> Vec<Relative> {
+/// Everyone in the family of `item`, `linked` and its parent first and what is
+/// over last, with what `read`, the relatives this node reads, says of each.
+fn family(item: &Item, read: &[Item], linked: Option<&str>) -> Vec<Relative> {
+    let linked = linked.map(short_reference);
     let named = item.family.relations().into_iter();
     let mut family: Vec<Relative> = named
         .map(|(relation, reference)| {
@@ -151,7 +194,7 @@ fn relatives(item: &Item, read: &[Item]) -> Vec<Relative> {
                 .iter()
                 .find(|r| r.reference == reference || r.id == reference);
             Relative {
-                id: short(reference),
+                id: short_reference(reference),
                 relation,
                 title: read.map(|r| cut(&r.title, TITLE)),
                 status: read.map(|r| r.status.clone()),
@@ -160,7 +203,11 @@ fn relatives(item: &Item, read: &[Item]) -> Vec<Relative> {
         .collect();
     family.sort_by_key(|relative| {
         let is_over = matches!(relative.status.as_deref(), Some("closed" | "merged"));
-        (relative.relation != Relation::Parent, is_over)
+        (
+            linked.as_ref() != Some(&relative.id),
+            relative.relation != Relation::Parent,
+            is_over,
+        )
     });
     family
 }
@@ -169,7 +216,6 @@ fn relatives(item: &Item, read: &[Item]) -> Vec<Relative> {
 mod tests {
     use super::*;
     use ahjo_issue_contract::Family;
-    use ahjo_issue_contract::commands::IssueShown;
 
     fn item(id: &str, status: &str) -> Item {
         Item {
@@ -178,6 +224,27 @@ mod tests {
             title: format!("{id} title"),
             status: status.into(),
             ..Item::default()
+        }
+    }
+
+    #[test]
+    fn a_text_cut_in_a_code_block_leaves_the_rest_no_code() {
+        let code = |lines| format!("Run:\n\n```sh\n{}```\n\nDone.", "make\n".repeat(lines));
+        let (description, notes) = (code(600), code(150));
+        let start = description.len() + "\n\n## Notes\n\n".len();
+        let item = Item {
+            body: format!("{description}\n\n## Notes\n\n{notes}"),
+            parts: vec![
+                (TextPart::Description, 0..description.len()),
+                (TextPart::Notes, start..start + notes.len()),
+            ],
+            ..item("a-1", "open")
+        };
+        let short = body(&item, item.body.chars().count());
+        for (part, size) in short.split("## Notes").zip(["[1200 of ", "[500 of "]) {
+            let (code, after) = part.split_once("…\n```\n\n").expect(part);
+            assert!(code.contains("```sh\nmake\n"), "{part}");
+            assert!(after.starts_with(size), "{part}");
         }
     }
 

@@ -54,6 +54,7 @@ pub fn commands(
                 results: searched.found,
                 truncated: searched.is_cut,
                 partial: searched.partial,
+                unmended: searched.unmended,
             })
         })
         .with_error_status(|error| {

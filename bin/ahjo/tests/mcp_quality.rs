@@ -513,8 +513,9 @@ async fn every_listed_tool_refuses_an_argument_it_does_not_name() {
         }
     }
 
-    // Every tool of the node and of the brain says so at every depth.
-    for address in [node.address, brain.server.address] {
+    // Every tool of the node, the brain and the Desk says so at every depth.
+    let (desk, _dir) = desk().await;
+    for address in [node.address, brain.server.address, desk.address] {
         let list = request("tools/list", json!({}));
         let (_, listed) = post(address, "/mcp", list).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
@@ -761,18 +762,21 @@ fn open_objects(schema: &Value, at: &str, open: &mut Vec<String>) {
 
 /// The commands whose schema alone takes about 2,000 bytes or more. Asked for
 /// by name they are given whole, as a caller could not run them from a part;
-/// a search in words answers without the schema.
-const LARGE_SCHEMAS: &[&str] = &[
-    "event_list",
-    "issue_edit",
-    "relay_apply",
-    "relay_edit",
-    "relay_run",
-    "session_launch",
+/// a search in words answers without the schema. Each with the most bytes its
+/// answer may take: raise one only on purpose. relay_edit's is what its 33
+/// operations take, a quarter of it the whole card that `restore_card` puts
+/// back, and relay_apply's a whole relay document (ahjo-2hkb).
+const LARGE_SCHEMAS: &[(&str, usize)] = &[
+    ("event_list", 3_000),
+    ("issue_edit", 2_500),
+    ("relay_apply", 8_400),
+    ("relay_edit", 29_000),
+    ("relay_run", 2_250),
+    ("session_launch", 2_200),
 ];
 
 /// What `command_search` answers `query` on the assistant set: at most
-/// 2,000 bytes, a schema and all, but for `LARGE_SCHEMAS` by name.
+/// 2,000 bytes, a schema and all, but for each of `LARGE_SCHEMAS` by name.
 async fn searched(address: SocketAddr, query: &str) -> Value {
     let (_, answer) = post(
         address,
@@ -786,8 +790,9 @@ async fn searched(address: SocketAddr, query: &str) -> Value {
     let found = answer["result"]["structuredContent"].clone();
     assert!(found["commands"].is_array(), "{query}: {answer}");
     let size = found.to_string().len();
-    let large = LARGE_SCHEMAS.iter().any(|name| query.ends_with(name));
-    assert!(size <= 2_000 || large, "{query}: {size} bytes: {found}");
+    let large = (LARGE_SCHEMAS.iter()).find(|(name, _)| query.ends_with(name));
+    let most = large.map_or(2_000, |(_, most)| *most);
+    assert!(size <= most, "{query}: {size} bytes: {found}");
     found
 }
 

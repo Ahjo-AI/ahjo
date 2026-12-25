@@ -1,8 +1,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+// Of this, `Tmux` and `GrillAnswer` only the schema is closed: a command refuses
+// a field left over itself, and what is stored or answered by a newer Ahjo is
+// still read.
 /// One thing the user marked: a spot on a picture, or words of the document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Mark {
     /// Unlike the round's other marks': letters, digits, `_` and `-`.
     pub id: String,

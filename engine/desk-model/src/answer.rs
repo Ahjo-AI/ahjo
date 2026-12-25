@@ -30,6 +30,7 @@ pub struct Answer {
 /// The answer to one question: an option, words, or both.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 pub struct GrillAnswer {
     /// The option's name.
     pub pick: Option<String>,

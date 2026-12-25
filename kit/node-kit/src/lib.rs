@@ -6,6 +6,7 @@
 pub mod address;
 pub mod agent;
 mod area;
+mod arguments;
 pub mod bytes;
 pub mod checkout;
 pub mod cli;

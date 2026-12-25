@@ -51,6 +51,8 @@ pub struct Searched {
     pub is_cut: bool,
     /// The brain's server does not hold every page yet.
     pub partial: Option<PartialIndex>,
+    /// Words whose spelling the brain's server could not check yet.
+    pub unmended: Vec<String>,
 }
 
 /// A write Citadel answered.
@@ -127,6 +129,7 @@ impl Brain {
             found,
             is_cut,
             partial: None,
+            unmended: Vec::new(),
         })
     }
 

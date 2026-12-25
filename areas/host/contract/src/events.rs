@@ -45,8 +45,8 @@ pub struct EventList {
     /// (`user/gallery.service`, only that systemd's; a timer's also gives
     /// its service's) or its unit's name (`gallery.service`, any systemd's).
     pub unit: Option<String>,
-    /// How many events to give, newest first. Defaults to 200; more than
-    /// 5000 is refused.
+    /// How many events to give, newest first. Defaults to 200, for a chat to
+    /// the 20 newest; more than 5000 is refused.
     pub limit: Option<usize>,
 }
 
@@ -63,6 +63,9 @@ pub struct EventsListed {
     /// Each source read for the kinds asked: how far back it reaches, or
     /// why it could not be read.
     pub sources: Vec<EventSourceRead>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortened: Option<String>,
 }
 
 /// One thing that happened on the machine.

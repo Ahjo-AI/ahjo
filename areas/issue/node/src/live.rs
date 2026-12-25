@@ -20,7 +20,7 @@ const CALLER: &str = "issue";
 pub async fn read(commands: &Commands) -> Live {
     let (sessions, runs) = tokio::join!(
         ask(commands, SessionList::every(), WAIT),
-        ask(commands, RunList::default(), WAIT)
+        ask(commands, RunList::every(), WAIT)
     );
     let sessions = sessions.ok().map(|listed| {
         let worker = |s: ahjo_terminals_contract::commands::SessionSummary| Worker {
