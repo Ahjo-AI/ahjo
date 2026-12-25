@@ -4,7 +4,7 @@
 
 use crate::shell::Shell;
 use ahjo_app_kit::frame;
-use ahjo_app_kit::hub::{Edge, Hub, SideOn};
+use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
@@ -14,10 +14,7 @@ use ahjo_app_kit::theme::{self, Theme, size, theme};
 use ahjo_app_kit::widgets::kit::{GripEdge, Phase};
 use ahjo_app_kit::widgets::{boundary, kit};
 use ahjo_app_kit::zoom::Zoom;
-use gpui::{
-    AnyElement, App, Context, Entity, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*,
-    px,
-};
+use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*, px};
 use std::rc::Rc;
 
 /// The padding of the words at the bar's right end (Keys, a link that is
@@ -417,12 +414,6 @@ impl Shell {
             // Put away, the column is a narrow edge: a press anywhere on it
             // opens it, and each section draws its narrow form in it
             // (`Host::side_open` says which to draw).
-            let opens = |hub: Entity<Hub>| {
-                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                    cx.stop_propagation();
-                    hub.update(cx, |h, cx| h.set_side_open(true, cx));
-                }
-            };
             return Some(
                 column
                     .id("side-shut")
@@ -430,13 +421,22 @@ impl Shell {
                     .items_center()
                     .pt(px(8.))
                     .cursor_pointer()
-                    .on_click(opens(self.hub.clone()))
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.hub.update(cx, |h, cx| h.set_side_open(true, cx));
+                    }))
                     .child(
                         // It says that the edge opens, and opens it from
-                        // the keyboard; a click on it goes no further.
+                        // the keyboard; a click on it goes no further. It
+                        // had the keyboard and is gone once the column is
+                        // open: the page shown takes it.
                         kit::button(t, "side-open", "›", kit::Kind::Quiet)
                             .debug_selector(|| "side-open".into())
-                            .on_click(opens(self.hub.clone()))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                cx.stop_propagation();
+                                shell.hub.update(cx, |h, cx| h.set_side_open(true, cx));
+                                window.focus(&shell.page_focus(cx), cx);
+                            }))
                             .tooltip(kit::tip(keys_file::with_hint(
                                 "Show sessions",
                                 "sessions.panel",
