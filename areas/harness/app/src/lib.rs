@@ -24,6 +24,8 @@ mod tokens {
     pub const ANATOMY: f32 = 0.55;
     pub const ANATOMY_MIN: f32 = 340.;
     pub const READER_MIN: f32 = 320.;
+    /// An anatomy narrower than this has its rows' parts one under the other.
+    pub const ROWS_MIN: f32 = 480.;
     /// An instruction's origin, its size bar and its size.
     pub const ORIGIN_W: f32 = 64.;
     pub const BAR_W: f32 = 72.;

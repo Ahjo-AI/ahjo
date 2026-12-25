@@ -179,9 +179,78 @@ pub(crate) fn setting_files(shape: &Shape) -> Vec<String> {
         .collect()
 }
 
+/// How much room a column of the page has for its parts.
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    /// A row's parts stand side by side.
+    Wide,
+    /// They stand one under the other, and words wrap.
+    Narrow,
+}
+
+impl Fit {
+    fn of(width: f32, least: f32) -> Fit {
+        if width < least {
+            Fit::Narrow
+        } else {
+            Fit::Wide
+        }
+    }
+
+    fn narrow(self) -> bool {
+        self == Fit::Narrow
+    }
+
+    /// The room at the column's sides.
+    fn pad(self) -> f32 {
+        match self {
+            Fit::Wide => size::PAD,
+            Fit::Narrow => size::HEAD_PAD,
+        }
+    }
+
+    /// A section's title, or `short` where the whole has no room.
+    fn title(self, whole: &'static str, short: &'static str) -> &'static str {
+        match self {
+            Fit::Wide => whole,
+            Fit::Narrow => short,
+        }
+    }
+
+    /// A named line: the name above its value where it has no room beside it.
+    fn line(self, t: &Theme, name: impl Into<SharedString>, value: impl IntoElement) -> Div {
+        match self {
+            Fit::Wide => pane::line(t, name, value),
+            Fit::Narrow => div()
+                .flex()
+                .flex_col()
+                .child(div().text_color(t.text2).child(name.into()))
+                .child(value),
+        }
+    }
+
+    /// A section's head: its title, and what it offers beside it, or under it.
+    fn head(self, t: &Theme, title: &'static str) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .when(self.narrow(), |d| d.flex_wrap())
+            .child(kit::group_label(t, title))
+    }
+
+    /// A row's one line of words: cut short, or whole on as many as it takes.
+    fn cell(self, text: impl Into<SharedString>) -> Div {
+        match self {
+            Fit::Wide => pane::cell(text),
+            Fit::Narrow => div().w_full().whitespace_normal().child(text.into()),
+        }
+    }
+}
+
 /// What holds for the agent besides its files: each fact, what it rests on
 /// and how it is known.
-fn facts(t: &Theme, shape: &Shape) -> Div {
+fn facts(t: &Theme, shape: &Shape, fit: Fit) -> Div {
     let mut section = pane::section(t, "What it starts with");
     for (n, f) in shape.facts.iter().enumerate() {
         let known = match f.basis {
@@ -195,7 +264,7 @@ fn facts(t: &Theme, shape: &Shape) -> Div {
         rests.extend(sh::held(None, &f.modes));
         rests.extend(f.why.clone());
         section = section.child(
-            pane::line(
+            fit.line(
                 t,
                 f.about.clone(),
                 div()
@@ -927,26 +996,30 @@ impl HarnessPage {
         let side = self.host.side_room(cx);
         let room = f32::from(window.viewport_size().width) - side - size::LIST;
         if room < tokens::ANATOMY_MIN + tokens::READER_MIN {
+            let fit = Fit::of(room, tokens::ROWS_MIN);
             let body = if self.shape.reading {
+                let fit = Fit::of(room, tokens::READER_MIN);
                 div()
                     .size_full()
                     .bg(t.surface)
                     .flex()
                     .flex_col()
-                    .child(self.reader_pane(t, &shape, true, window, cx))
+                    .child(self.reader_pane(t, &shape, Some(fit), window, cx))
             } else {
                 div().size_full().child(
                     pane::scroll("shape-anatomy")
                         .size_full()
-                        .p(px(size::PAD))
+                        .p(px(fit.pad()))
                         .gap(px(size::SECTION_GAP))
-                        .child(self.anatomy(t, &shape, cx)),
+                        .child(self.anatomy(t, &shape, fit, cx)),
                 )
             };
             return pane::detail_frame(head, body);
         }
-        let anatomy = self.anatomy(t, &shape, cx);
-        let reader = self.reader_pane(t, &shape, false, window, cx);
+        let width = (room * tokens::ANATOMY).max(tokens::ANATOMY_MIN);
+        let fit = Fit::of(width, tokens::ROWS_MIN);
+        let anatomy = self.anatomy(t, &shape, fit, cx);
+        let reader = self.reader_pane(t, &shape, None, window, cx);
         let body = div()
             .size_full()
             .flex()
@@ -955,7 +1028,7 @@ impl HarnessPage {
                     .w(relative(tokens::ANATOMY))
                     .min_w(px(tokens::ANATOMY_MIN))
                     .h_full()
-                    .p(px(size::PAD))
+                    .p(px(fit.pad()))
                     .gap(px(size::SECTION_GAP))
                     .child(anatomy),
             )
@@ -975,7 +1048,7 @@ impl HarnessPage {
     }
 
     /// The agent's anatomy: what it costs at the start, then each part.
-    fn anatomy(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
+    fn anatomy(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
         let at_start = sh::about(sh::start_tokens(shape));
         // What cannot be known is in its section, and in no count.
         let seen = shape
@@ -1076,30 +1149,47 @@ impl HarnessPage {
             out = out.child(kit::note(t, self.what_is_shown(shape), None));
         }
         if !shape.facts.is_empty() {
-            out = out.child(facts(t, shape));
+            out = out.child(facts(t, shape, fit));
         }
-        out = out.child(self.instruction_stack(t, shape, cx));
-        out = out.child(self.hook_section(t, shape, cx));
-        out = out.child(self.skill_section(t, shape, cx));
-        out = out.child(self.setting_section(t, shape, cx));
+        out = out.child(self.instruction_stack(t, shape, fit, cx));
+        out = out.child(self.hook_section(t, shape, fit, cx));
+        out = out.child(self.skill_section(t, shape, fit, cx));
+        out = out.child(self.setting_section(t, shape, fit, cx));
         if !shape.servers.is_empty() {
             let mut servers = pane::section(t, "Servers");
             for s in &shape.servers {
                 let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
                     .unwrap_or_else(|| s.origin.word().to_owned());
                 let on = s.on && sh::certain(s.basis);
-                servers = servers.child(
-                    div()
-                        .flex()
+                let dot = kit::state_dot(if on { t.running } else { t.dim });
+                let run = fit.cell(s.run.clone()).text_color(t.text2);
+                let row = div()
+                    .flex()
+                    .gap(px(size::HEAD_GAP))
+                    .when(!s.on, |d| d.opacity(tokens::DIMMED));
+                servers = servers.child(match fit {
+                    Fit::Wide => row
                         .items_center()
-                        .gap(px(size::HEAD_GAP))
                         .min_h(px(size::ROW))
-                        .when(!s.on, |d| d.opacity(tokens::DIMMED))
-                        .child(kit::state_dot(if on { t.running } else { t.dim }))
+                        .child(dot)
                         .child(div().flex_none().child(s.name.clone()))
-                        .child(pane::cell(s.run.clone()).text_color(t.text2))
+                        .child(run)
                         .child(pane::meta(t, why, None)),
-                );
+                    Fit::Narrow => row
+                        .flex_col()
+                        .gap_0()
+                        .py(px(tokens::P4))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(size::HEAD_GAP))
+                                .child(dot)
+                                .child(div().min_w_0().child(s.name.clone())),
+                        )
+                        .child(run)
+                        .child(kit::note(t, why, Some(t.dim))),
+                });
             }
             out = out.child(servers);
         }
@@ -1149,7 +1239,7 @@ impl HarnessPage {
             .on_click(cx.listener(move |s, _, window, cx| s.shape_pick(pick.clone(), window, cx)))
     }
 
-    fn instruction_stack(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
+    fn instruction_stack(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
         let most = shape
             .instructions
             .iter()
@@ -1158,7 +1248,10 @@ impl HarnessPage {
             .unwrap_or(1)
             .max(1);
         let root = shape.root.as_deref();
-        let mut stack = pane::section(t, "Instructions, in the order it reads them");
+        let mut stack = pane::section(
+            t,
+            fit.title("Instructions, in the order it reads them", "Instructions"),
+        );
         let mut shown_later = false;
         // What it reads at the start, in order; then the rest, in order.
         let mut order: Vec<(usize, &sh::Instruction)> =
@@ -1167,11 +1260,10 @@ impl HarnessPage {
         for (n, i) in order {
             if i.load != Load::Start && !shown_later {
                 shown_later = true;
-                stack = stack.child(
-                    div()
-                        .pt(px(size::HEAD_GAP))
-                        .child(kit::label(t, "Later, or not at all")),
-                );
+                stack = stack.child(div().pt(px(size::HEAD_GAP)).child(kit::label(
+                    t,
+                    fit.title("Later, or not at all", "Later or not"),
+                )));
             }
             let share = i.bytes as f32 / most as f32;
             let row = self
@@ -1181,56 +1273,77 @@ impl HarnessPage {
                     Pick::File(i.path.clone()),
                     cx,
                 )
-                .when(i.load != Load::Start, |d| d.opacity(tokens::DIMMED))
+                .when(i.load != Load::Start, |d| d.opacity(tokens::DIMMED));
+            let origin = div()
+                .flex_none()
+                .text_size(px(size::SMALL))
+                .text_color(t.text2)
+                .child(i.origin.word());
+            let name = div()
+                .debug_selector(move || format!("shape-instruction-{n}-name"))
+                .whitespace_normal()
+                .child(sh::short(&i.path, root, &shape.home_dir));
+            let why = sh::why(i.why.as_deref(), i.basis, &i.modes).map(|w| {
+                div()
+                    .text_size(px(size::SMALL))
+                    .text_color(if i.load == Load::Off { t.needs } else { t.dim })
+                    .child(w)
+            });
+            let bar = div()
+                .h(px(tokens::BAR_H))
+                .flex_none()
+                .rounded(px(tokens::BAR_H))
+                .bg(t.raised)
                 .child(
                     div()
-                        .w(px(tokens::ORIGIN_W))
-                        .flex_none()
-                        .text_size(px(size::SMALL))
-                        .text_color(t.text2)
-                        .child(i.origin.word()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(pane::cell(sh::short(&i.path, root, &shape.home_dir)))
-                        .children(sh::why(i.why.as_deref(), i.basis, &i.modes).map(|w| {
-                            div()
-                                .text_size(px(size::SMALL))
-                                .text_color(if i.load == Load::Off { t.needs } else { t.dim })
-                                .child(w)
-                        })),
-                )
-                .child(
-                    div()
-                        .w(px(tokens::BAR_W))
-                        .h(px(tokens::BAR_H))
-                        .flex_none()
+                        .h_full()
                         .rounded(px(tokens::BAR_H))
-                        .bg(t.raised)
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded(px(tokens::BAR_H))
-                                .w(relative(share.max(0.02)))
-                                .bg(t.chart),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(tokens::SIZE_W))
-                        .flex_none()
-                        .flex()
-                        .justify_end()
-                        .child(pane::meta(
-                            t,
-                            format!("{} tok", sh::tokens_words(sh::tokens(i.bytes))),
-                            None,
-                        )),
+                        .w(relative(share.max(0.02)))
+                        .bg(t.chart),
                 );
+            let cost = pane::meta(
+                t,
+                format!("{} tok", sh::tokens_words(sh::tokens(i.bytes))),
+                None,
+            );
+            let row = match fit {
+                Fit::Wide => row
+                    .child(origin.w(px(tokens::ORIGIN_W)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(name)
+                            .children(why),
+                    )
+                    .child(bar.w(px(tokens::BAR_W)))
+                    .child(
+                        div()
+                            .w(px(tokens::SIZE_W))
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .child(cost),
+                    ),
+                Fit::Narrow => row
+                    .flex_col()
+                    .items_stretch()
+                    .gap_0()
+                    .py(px(tokens::P4))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .child(origin)
+                            .child(cost),
+                    )
+                    .child(name)
+                    .children(why)
+                    .child(bar.w_full().mt(px(tokens::P4))),
+            };
             stack = stack.child(row);
         }
         if shape.instructions.is_empty() {
@@ -1243,13 +1356,9 @@ impl HarnessPage {
         stack
     }
 
-    fn hook_section(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
+    fn hook_section(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
         let files = hook_files(shape);
-        let mut head = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(kit::group_label(t, "Hooks: when it happens, what runs"));
+        let mut head = fit.head(t, fit.title("Hooks: when it happens, what runs", "Hooks"));
         if let Some(file) = files.first().cloned() {
             head = head.child(
                 pane::act(t, "shape-hook-add", "Add")
@@ -1268,17 +1377,25 @@ impl HarnessPage {
         }
         for (event, hooks) in sh::by_event(&shape.harness, &shape.hooks) {
             let words = sh::event_words(&event);
+            let selector = format!("shape-event-{event}");
             section = section.child(
                 div()
                     .pt(px(size::HEAD_GAP))
                     .flex()
-                    .gap(px(size::HEAD_GAP))
+                    .when(fit.narrow(), |d| d.flex_wrap())
+                    .gap_x(px(size::HEAD_GAP))
                     .items_baseline()
-                    .child(div().text_color(t.text).child(if words.is_empty() {
-                        event.clone()
-                    } else {
-                        words.to_owned()
-                    }))
+                    .child(
+                        div()
+                            .debug_selector(move || selector)
+                            .max_w_full()
+                            .text_color(t.text)
+                            .child(if words.is_empty() {
+                                event.clone()
+                            } else {
+                                words.to_owned()
+                            }),
+                    )
                     .child(pane::meta(t, event.clone(), None)),
             );
             for h in hooks {
@@ -1335,7 +1452,8 @@ impl HarnessPage {
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(size::HEAD_GAP))
+                                    .when(fit.narrow(), |d| d.flex_wrap())
+                                    .gap_x(px(size::HEAD_GAP))
                                     .items_center()
                                     .children(h.matcher.clone().filter(|m| !m.is_empty()).map(
                                         |m| {
@@ -1352,9 +1470,18 @@ impl HarnessPage {
                                                 m,
                                                 "Its matcher".into(),
                                             )
+                                            .when(
+                                                fit.narrow(),
+                                                |d| {
+                                                    d.block()
+                                                        .max_w_full()
+                                                        .h_auto()
+                                                        .whitespace_normal()
+                                                },
+                                            )
                                         },
                                     ))
-                                    .child(pane::cell(h.run.clone())),
+                                    .child(fit.cell(h.run.clone())),
                             )
                             .child(
                                 div().text_size(px(size::SMALL)).text_color(t.dim).child(
@@ -1375,24 +1502,22 @@ impl HarnessPage {
         section
     }
 
-    fn skill_section(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
+    fn skill_section(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
         let off = shape.skills.iter().filter(|s| s.load == Load::Off).count();
-        let mut head = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pb(px(size::LABEL_BOTTOM))
-            .child(kit::group_label(t, "Skills it sees"));
+        let mut head = fit
+            .head(t, fit.title("Skills it sees", "Skills"))
+            .pb(px(size::LABEL_BOTTOM));
         if off > 0 {
             let showing = self.shape.show_off_skills;
             head = head.child(
                 pane::act(
                     t,
                     "shape-skills-off",
-                    if showing {
-                        "Hide those it does not see".to_string()
-                    } else {
-                        format!("{off} it does not see")
+                    match (showing, fit) {
+                        (true, Fit::Wide) => "Hide those it does not see".to_owned(),
+                        (true, Fit::Narrow) => "Hide unseen".to_owned(),
+                        (false, Fit::Wide) => format!("{off} it does not see"),
+                        (false, Fit::Narrow) => format!("{off} unseen"),
                     },
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
@@ -1413,42 +1538,46 @@ impl HarnessPage {
                     Pick::File(s.path.clone()),
                     cx,
                 )
-                .when(s.load == Load::Off, |d| d.opacity(tokens::DIMMED))
-                // A description that wraps keeps the name on its first line.
-                .items_start()
+                .when(s.load == Load::Off, |d| d.opacity(tokens::DIMMED));
+            // The whole description, wrapped: it is how the agent decides to
+            // use the skill.
+            let about = div()
+                .debug_selector(move || format!("shape-skill-{n}-about"))
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(if s.load == Load::Off {
+                    t.needs
+                } else {
+                    t.text2
+                })
                 .child(
-                    div()
-                        .flex_none()
-                        .w(px(tokens::SKILL_W))
-                        .py(px(size::LABEL_BOTTOM))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(s.name.clone()),
-                )
-                // The whole description, wrapped: it is how the agent
-                // decides to use the skill.
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .py(px(size::LABEL_BOTTOM))
-                        .whitespace_normal()
-                        .text_color(if s.load == Load::Off {
-                            t.needs
-                        } else {
-                            t.text2
-                        })
-                        .child(
-                            sh::why(s.why.as_deref(), s.basis, &s.modes)
-                                .unwrap_or_else(|| s.description.clone()),
-                        ),
-                )
-                .child(div().py(px(size::LABEL_BOTTOM)).child(pane::meta(
-                    t,
-                    s.origin.word(),
-                    None,
-                )));
+                    sh::why(s.why.as_deref(), s.basis, &s.modes)
+                        .unwrap_or_else(|| s.description.clone()),
+                );
+            let origin = pane::meta(t, s.origin.word(), None);
+            let row = match fit {
+                Fit::Wide => row
+                    // A description that wraps keeps the name on its first line.
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(tokens::SKILL_W))
+                            .py(px(size::LABEL_BOTTOM))
+                            .whitespace_normal()
+                            .child(s.name.clone()),
+                    )
+                    .child(about.flex_1().py(px(size::LABEL_BOTTOM)))
+                    .child(div().py(px(size::LABEL_BOTTOM)).child(origin)),
+                Fit::Narrow => row
+                    .flex_col()
+                    .items_stretch()
+                    .gap_0()
+                    .py(px(tokens::P4))
+                    .child(fit.cell(s.name.clone()))
+                    .child(about)
+                    .child(origin),
+            };
             section = section.child(row);
         }
         if shape.skills.is_empty() {
@@ -1457,13 +1586,8 @@ impl HarnessPage {
         section
     }
 
-    fn setting_section(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
-        let mut head = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pb(px(size::LABEL_BOTTOM))
-            .child(kit::group_label(t, "Settings"));
+    fn setting_section(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
+        let mut head = fit.head(t, "Settings").pb(px(size::LABEL_BOTTOM));
         if let Some(file) = setting_files(shape).first().cloned() {
             head = head.child(
                 pane::act(t, "shape-setting-add", "Add")
@@ -1483,24 +1607,33 @@ impl HarnessPage {
                     cx,
                 )
                 .debug_selector(move || format!("shape-setting-{n}"))
-                .when(s.overridden, |d| d.opacity(tokens::DIMMED))
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(tokens::KEY_W))
-                        .text_color(t.text2)
-                        .child(fit::words(s.key.clone(), vec![], t.accent)),
-                )
-                .child(pane::cell(sh::value_words(&s.value)))
-                .child(pane::meta(
-                    t,
-                    match sh::why(s.why.as_deref(), s.basis, &s.modes) {
-                        Some(why) => format!("{}, {why}", s.origin.word()),
-                        None if s.overridden => format!("{}, overridden", s.origin.word()),
-                        None => s.origin.word().to_owned(),
-                    },
-                    None,
-                ));
+                .when(s.overridden, |d| d.opacity(tokens::DIMMED));
+            let value = fit.cell(sh::value_words(&s.value));
+            let why = match sh::why(s.why.as_deref(), s.basis, &s.modes) {
+                Some(why) => format!("{}, {why}", s.origin.word()),
+                None if s.overridden => format!("{}, overridden", s.origin.word()),
+                None => s.origin.word().to_owned(),
+            };
+            let row = match fit {
+                Fit::Wide => row
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(tokens::KEY_W))
+                            .text_color(t.text2)
+                            .child(fit::words(s.key.clone(), vec![], t.accent)),
+                    )
+                    .child(value)
+                    .child(pane::meta(t, why, None)),
+                Fit::Narrow => row
+                    .flex_col()
+                    .items_stretch()
+                    .gap_0()
+                    .py(px(tokens::P4))
+                    .child(fit.cell(s.key.clone()).text_color(t.text2))
+                    .child(value)
+                    .child(kit::note(t, why, Some(t.dim))),
+            };
             section = section.child(row);
         }
         if shape.settings.is_empty() {
@@ -1510,27 +1643,37 @@ impl HarnessPage {
     }
 
     /// The reader beside the anatomy: the part picked, read or edited.
-    /// `alone`: it stands in place of the anatomy, and offers the way back.
+    /// `alone`: it stands in place of the anatomy, with this much room, and
+    /// offers the way back.
     fn reader_pane(
         &mut self,
         t: &Theme,
         shape: &Shape,
-        alone: bool,
+        alone: Option<Fit>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let v = &self.shape;
+        let fit = alone.unwrap_or(Fit::Wide);
+        // Its title is whole, on lines of its own where it needs them.
+        let title = |words: String| match fit {
+            Fit::Wide => pane::title(t, words),
+            Fit::Narrow => pane::title_whole(t, words),
+        };
         let bar = |cx: &mut Context<Self>| {
             div()
                 .flex_none()
-                .h(px(size::TAB_BAR))
-                .px(px(size::PAD))
+                .map(|d| match fit {
+                    Fit::Wide => d.h(px(size::TAB_BAR)),
+                    Fit::Narrow => d.min_h(px(size::TAB_BAR)).flex_wrap().py(px(tokens::P4)),
+                })
+                .px(px(fit.pad()))
                 .flex()
                 .items_center()
                 .gap(px(size::HEAD_GAP))
                 .border_b_1()
                 .border_color(t.divider)
-                .when(alone, |d| {
+                .when(alone.is_some(), |d| {
                     d.child(
                         pane::act(t, "shape-back", "‹ Back")
                             .debug_selector(|| "shape-back".into())
@@ -1554,7 +1697,7 @@ impl HarnessPage {
                 None,
             )),
             Pick::Hook(..) | Pick::Setting(..) if !sh::edits(&shape.harness) => {
-                let (title, lines) = match (v.hook(), v.setting()) {
+                let (shown, lines) = match (v.hook(), v.setting()) {
                     (Some(h), _) => ("Hook", hook_lines(h)),
                     (_, Some(s)) => ("Setting", setting_lines(s)),
                     (None, None) => {
@@ -1566,23 +1709,23 @@ impl HarnessPage {
                     }
                 };
                 let mut body = div()
-                    .p(px(size::PAD))
+                    .p(px(fit.pad()))
                     .flex()
                     .flex_col()
                     .gap(px(size::HEAD_GAP));
                 for (label, words) in lines {
-                    body = body.child(pane::line(t, label, words));
+                    body = body.child(fit.line(t, label, words));
                 }
                 let head = bar(cx)
-                    .debug_selector(move || format!("shape-shown-{title}"))
-                    .child(pane::title(t, title));
+                    .debug_selector(move || format!("shape-shown-{shown}"))
+                    .child(title(shown.into()));
                 div().flex().flex_col().size_full().child(head).child(body)
             }
             Pick::File(path) => {
                 let opened = format!("shape-open-{path}");
                 let mut head = bar(cx)
                     .debug_selector(move || opened)
-                    .child(pane::title(t, short(&path)));
+                    .child(title(short(&path)));
                 let Some(file) = &v.file else {
                     return div()
                         .flex()
@@ -1633,7 +1776,7 @@ impl HarnessPage {
                     };
                     out = out.child(
                         div()
-                            .px(px(size::PAD))
+                            .px(px(fit.pad()))
                             .pt(px(size::HEAD_GAP))
                             .child(kit::note(t, words, None)),
                     );
@@ -1651,7 +1794,7 @@ impl HarnessPage {
                 out.child(
                     pane::scroll("shape-read")
                         .flex_1()
-                        .p(px(size::PAD))
+                        .p(px(fit.pad()))
                         .font_family(t.ty.reading)
                         .text_size(px(t.ty.read))
                         .child(
@@ -1670,7 +1813,7 @@ impl HarnessPage {
                         None,
                     ));
                 }
-                let mut head = bar(cx).child(pane::title(t, if new { "New hook" } else { "Hook" }));
+                let mut head = bar(cx).child(title(if new { "New hook" } else { "Hook" }.into()));
                 if let (Some(h), false) = (&hook, new) {
                     let (file, at, was) = (h.file.clone(), h.at.clone(), h.run.clone());
                     head = head.child(
@@ -1695,15 +1838,14 @@ impl HarnessPage {
                 );
                 let i = &self.inputs;
                 let mut body = div()
-                    .p(px(size::PAD))
+                    .p(px(fit.pad()))
                     .flex()
                     .flex_col()
                     .gap(px(size::HEAD_GAP));
                 if new {
-                    body =
-                        body.child(self.file_choice(t, &hook_files(shape), &file, shape, true, cx));
+                    body = body.child(self.file_choice(t, &file, shape, true, fit, cx));
                 } else {
-                    body = body.child(pane::line(
+                    body = body.child(fit.line(
                         t,
                         "In",
                         div().child(ahjo_app_kit::widgets::select::words(short(&file))),
@@ -1727,17 +1869,19 @@ impl HarnessPage {
                     ("Timeout", &i.timeout, String::new()),
                 ] {
                     let selector = format!("shape-hook-field-{label}");
-                    body = body.child(pane::line(
-                        t,
-                        label,
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(div().debug_selector(move || selector).child(field.clone()))
-                            .when(!hint.is_empty(), |d| {
-                                d.child(kit::note(t, hint, Some(t.dim)))
-                            }),
-                    ));
+                    body = body.child(
+                        fit.line(
+                            t,
+                            label,
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(div().debug_selector(move || selector).child(field.clone()))
+                                .when(!hint.is_empty(), |d| {
+                                    d.child(kit::note(t, hint, Some(t.dim)))
+                                }),
+                        ),
+                    );
                 }
                 if let Some(n) = hook.as_ref().and_then(|h| h.note.clone()) {
                     body = body.child(kit::note(t, n, Some(t.needs)));
@@ -1761,7 +1905,7 @@ impl HarnessPage {
                 let new = matches!(v.pick, Pick::NewSetting(_));
                 let current = v.setting().cloned();
                 let mut head =
-                    bar(cx).child(pane::title(t, if new { "New setting" } else { "Setting" }));
+                    bar(cx).child(title(if new { "New setting" } else { "Setting" }.into()));
                 if let (Some(s), false) = (&current, new) {
                     let (file, key) = (s.file.clone(), s.key.clone());
                     head = head.child(
@@ -1779,21 +1923,14 @@ impl HarnessPage {
                 );
                 let i = &self.inputs;
                 let mut body = div()
-                    .p(px(size::PAD))
+                    .p(px(fit.pad()))
                     .flex()
                     .flex_col()
                     .gap(px(size::HEAD_GAP));
                 if new {
-                    body = body.child(self.file_choice(
-                        t,
-                        &setting_files(shape),
-                        &file,
-                        shape,
-                        false,
-                        cx,
-                    ));
+                    body = body.child(self.file_choice(t, &file, shape, false, fit, cx));
                 } else {
-                    body = body.child(pane::line(
+                    body = body.child(fit.line(
                         t,
                         "In",
                         div().child(ahjo_app_kit::widgets::select::words(short(&file))),
@@ -1801,7 +1938,7 @@ impl HarnessPage {
                 }
                 for (label, field) in [("Key", &i.key), ("Value", &i.value)] {
                     let selector = format!("shape-setting-field-{label}");
-                    body = body.child(pane::line(
+                    body = body.child(fit.line(
                         t,
                         label,
                         div().debug_selector(move || selector).child(field.clone()),
@@ -1825,12 +1962,17 @@ impl HarnessPage {
     fn file_choice(
         &self,
         t: &Theme,
-        files: &[String],
         chosen: &str,
         shape: &Shape,
         hook: bool,
+        fit: Fit,
         cx: &mut Context<Self>,
     ) -> Div {
+        let files = if hook {
+            hook_files(shape)
+        } else {
+            setting_files(shape)
+        };
         let mut choices = div().flex().flex_wrap().gap(px(tokens::P4));
         for (n, f) in files.iter().enumerate() {
             let on = f == chosen;
@@ -1842,6 +1984,10 @@ impl HarnessPage {
                     sh::short(f, shape.root.as_deref(), &shape.home_dir),
                     Kind::Quiet,
                 )
+                .when(fit.narrow(), |b| {
+                    b.block().max_w_full().h_auto().whitespace_normal()
+                })
+                .debug_selector(move || format!("shape-into-{n}"))
                 .when(on, |b| b.text_color(t.accent).border_color(t.divider))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.shape.pick = if hook {
@@ -1853,6 +1999,6 @@ impl HarnessPage {
                 })),
             );
         }
-        pane::line(t, "Into", choices)
+        fit.line(t, "Into", choices)
     }
 }

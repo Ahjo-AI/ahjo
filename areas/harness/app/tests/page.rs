@@ -739,3 +739,98 @@ fn a_file_is_saved_while_a_hook_is_being_saved(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(settings).unwrap();
 }
+
+/// Beside both lists a narrow window leaves the detail a small column: its
+/// rows keep within it, and their words keep a line's width.
+#[gpui::test]
+fn a_narrow_window_keeps_every_row_whole(cx: &mut TestAppContext) {
+    let running = start();
+    let skill = running.home.join(".claude/skills/tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    let about = "Put a folder in order, with its files named for what they hold.";
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: tidy\ndescription: {about}\n---\n"),
+    )
+    .unwrap();
+    let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo stop"}]}]}}"#;
+    std::fs::write(running.home.join(".claude/settings.json"), hooks).unwrap();
+    let settings = fresh_dir("ahjo-harness-page-rows");
+    let cx = on_the_project(&running, &settings, cx);
+    until(cx, "the skill", |cx| {
+        cx.debug_bounds("shape-skill-0").is_some()
+    });
+    // No list of sessions stands beside the page here: these last two leave
+    // the column what 762 and 580, the app's least, do beside it.
+    let narrowest = 400.;
+    for width in [1600., 1280., 500., narrowest] {
+        cx.simulate_resize(size(px(width), px(2400.)));
+        cx.run_until_parked();
+        for part in [
+            "shape-instruction-0-name",
+            "shape-instruction-1-name",
+            "shape-skill-0-about",
+            "shape-event-Stop",
+            "shape-hook-Stop-0-0",
+            "shape-hook-Stop-0-0-switch",
+        ] {
+            let at = cx.debug_bounds(part).expect(part);
+            assert!(at.right() <= px(width), "{part} at {width}: {at:?}");
+            // The switch alone is no words.
+            assert!(
+                part.ends_with("switch") || at.size.width >= px(90.),
+                "{part} at {width}: {at:?}"
+            );
+        }
+    }
+    click(cx, "shape-hook-Stop-0-0");
+    // The form's title is whole, below what stands beside it if need be.
+    for width in [500., 450., narrowest] {
+        cx.simulate_resize(size(px(width), px(2400.)));
+        cx.run_until_parked();
+        let title = "pane-title-Hook";
+        until(cx, title, |cx| cx.debug_bounds(title).is_some());
+        let at = cx.debug_bounds(title).unwrap();
+        assert!(
+            at.right() <= px(width) && at.size.width >= px(30.),
+            "{title} at {width}: {at:?}"
+        );
+    }
+    for part in [
+        "shape-back",
+        "shape-hook-remove",
+        "shape-hook-save",
+        "shape-hook-field-Matching",
+        "shape-hook-field-Timeout",
+    ] {
+        until(cx, part, |cx| cx.debug_bounds(part).is_some());
+        let at = cx.debug_bounds(part).unwrap();
+        assert!(at.right() <= px(narrowest), "{part}: {at:?}");
+    }
+    let field = cx.debug_bounds("shape-hook-field-Matching").unwrap();
+    assert!(field.size.width >= px(90.), "{field:?}");
+    click(cx, "shape-back");
+    click(cx, "shape-hook-add");
+    // The longest name it can go into is the project's own local file.
+    for part in ["shape-into-0", "shape-into-1", "shape-into-2"] {
+        until(cx, part, |cx| cx.debug_bounds(part).is_some());
+        let at = cx.debug_bounds(part).unwrap();
+        assert!(
+            at.right() <= px(narrowest) && at.size.width >= px(90.),
+            "{part}: {at:?}"
+        );
+    }
+    let line = cx.debug_bounds("pane-title-New hook").unwrap().size.height;
+    let at = cx.debug_bounds("shape-into-2").unwrap();
+    assert!(at.size.height > line, "its words are on one line: {at:?}");
+    click(cx, "shape-back");
+    click(cx, "shape-instruction-0");
+    let title = "pane-title-~/.claude/CLAUDE.md";
+    until(cx, title, |cx| cx.debug_bounds(title).is_some());
+    let at = cx.debug_bounds(title).unwrap();
+    assert!(
+        at.right() <= px(narrowest) && at.size.height > line,
+        "{at:?}"
+    );
+    std::fs::remove_dir_all(settings).unwrap();
+}
