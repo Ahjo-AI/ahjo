@@ -553,6 +553,20 @@ struct PauseAfterReply {
     wrote: Arc<Mutex<Option<u32>>>,
     /// The pauses and continues the engine asked for.
     asked: Arc<Mutex<Vec<&'static str>>>,
+    /// Instead, answer in step as Ahjo's holder does, which once armed
+    /// pauses the pane again before its first reply to a continue goes out.
+    is_holder: bool,
+}
+
+impl PauseAfterReply {
+    fn new(socket: Socket, is_holder: bool) -> PauseAfterReply {
+        PauseAfterReply {
+            socket,
+            wrote: Arc::default(),
+            asked: Arc::default(),
+            is_holder,
+        }
+    }
 }
 
 /// `reply` with a `%pause` said within it put after it.
@@ -587,6 +601,9 @@ impl Backend for PauseAfterReply {
     fn stream<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, Stream> {
         self.socket.stream(args)
     }
+    fn replies_in_step(&self) -> bool {
+        self.is_holder
+    }
     fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
         Box::pin(async move {
             let ControlClient {
@@ -598,6 +615,9 @@ impl Backend for PauseAfterReply {
             let (app_read, mut proxy_write) = tokio::io::duplex(64 * 1024);
             let (proxy_read, app_write) = tokio::io::duplex(64 * 1024);
             let asked = self.asked.clone();
+            // The commands sent, in order, for their replies to be told by.
+            let sent: Arc<Mutex<VecDeque<String>>> = Arc::default();
+            let commands = sent.clone();
             tokio::spawn(async move {
                 let mut input = BufReader::new(proxy_read);
                 let mut line = String::new();
@@ -607,6 +627,7 @@ impl Backend for PauseAfterReply {
                             asked.lock().unwrap().push(what);
                         }
                     }
+                    commands.lock().unwrap().push_back(line.clone());
                     if writer.write_all(line.as_bytes()).await.is_err()
                         || writer.flush().await.is_err()
                     {
@@ -617,6 +638,7 @@ impl Backend for PauseAfterReply {
                 let _ = writer.shutdown().await;
             });
             let wrote = self.wrote.clone();
+            let is_holder = self.is_holder;
             tokio::spawn(async move {
                 let mut parser = Parser::new();
                 let (mut line, mut block) = (Vec::new(), Vec::new());
@@ -626,7 +648,15 @@ impl Backend for PauseAfterReply {
                     line.clear();
                     let Some(event) = event else { continue };
                     let mut raw = std::mem::take(&mut block);
-                    if matches!(event, Event::Reply { .. }) {
+                    if is_holder {
+                        if matches!(event, Event::Reply { from_us: true, .. })
+                            && let command = sent.lock().unwrap().pop_front().unwrap_or_default()
+                            && command.contains(":continue'")
+                            && let Some(pane) = wrote.lock().unwrap().take()
+                        {
+                            raw.splice(..0, format!("%pause %{pane}\n").into_bytes());
+                        }
+                    } else if matches!(event, Event::Reply { .. }) {
                         raw = pause_after(&raw);
                         if let Some(pane) = *wrote.lock().unwrap() {
                             let other = pane + 1;
@@ -652,6 +682,31 @@ impl Backend for PauseAfterReply {
     }
 }
 
+/// `alpha`'s one pane, once its prompt is on the engine's screen.
+async fn seeded(engine: &Engine) -> u32 {
+    eventually("alpha's screen", || {
+        let snapshot = engine.snapshot();
+        let pane = snapshot.sessions.first()?.panes.first()?.clone();
+        (pane.synced && pane.text.contains('$')).then_some(pane.id)
+    })
+    .await
+}
+
+/// What the pane writes now still reaches the engine.
+async fn still_flows(server: &Server, engine: &Engine, pane: u32) {
+    server.run(&[
+        "send-keys",
+        "-t",
+        "alpha",
+        "echo still-$((40 + 2))",
+        "Enter",
+    ]);
+    eventually("output after the pause", || {
+        engine.text(pane)?.contains("still-42").then_some(())
+    })
+    .await;
+}
+
 /// tmux 3.8 tells of a pause after the reply to the command that asked for
 /// it. Taken for a pause of tmux's own, it started the pane over while its
 /// history was read, again and again (ahjo-oee8).
@@ -661,19 +716,10 @@ async fn a_pause_told_after_its_reply_is_answered_once() {
         return;
     };
     server.new_session("alpha", 80, 24);
-    let backend = PauseAfterReply {
-        socket: server.socket(),
-        wrote: Arc::default(),
-        asked: Arc::default(),
-    };
+    let backend = PauseAfterReply::new(server.socket(), false);
     let (wrote, asked) = (backend.wrote.clone(), backend.asked.clone());
     let engine = Engine::start(backend);
-    let pane = eventually("alpha's screen", || {
-        let snapshot = engine.snapshot();
-        let pane = snapshot.sessions.first()?.panes.first()?.clone();
-        (pane.synced && pane.text.contains('$')).then_some(pane.id)
-    })
-    .await;
+    let pane = seeded(&engine).await;
     let mut viewer = engine.subscribe(pane).unwrap();
     asked.lock().unwrap().clear();
     *wrote.lock().unwrap() = Some(pane);
@@ -695,5 +741,33 @@ async fn a_pause_told_after_its_reply_is_answered_once() {
             "each pause is continued once"
         );
     }
+    *wrote.lock().unwrap() = None;
+    still_flows(&server, &engine, pane).await;
+    engine.stop().await;
+}
+
+/// A backend that answers in step can pause a pane again after it continued
+/// it and before that reply goes out. That pause is another, and unanswered
+/// it would keep the pane still for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_of_an_in_step_backend_before_its_reply_is_continued_too() {
+    let Some(server) = Server::start_in("ahjo-pause-in-step") else {
+        return;
+    };
+    server.new_session("alpha", 80, 24);
+    let backend = PauseAfterReply::new(server.socket(), true);
+    let (wrote, asked) = (backend.wrote.clone(), backend.asked.clone());
+    let engine = Engine::start(backend);
+    let pane = seeded(&engine).await;
+    let _viewer = engine.subscribe(pane).unwrap();
+    *wrote.lock().unwrap() = Some(pane);
+    let client = server.run(&["list-clients", "-F", "#{client_name}"]);
+    let pause = format!("%{pane}:pause");
+    server.run(&["refresh-client", "-t", client.trim(), "-A", &pause]);
+    eventually("both pauses continued", || {
+        (*asked.lock().unwrap() == ["continue", "continue"]).then_some(())
+    })
+    .await;
+    still_flows(&server, &engine, pane).await;
     engine.stop().await;
 }

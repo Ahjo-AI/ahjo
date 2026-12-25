@@ -2161,7 +2161,9 @@ async fn follow_inner(
                         // for us. Continue it at once, even a pane another
                         // session feeds, which may become ours later. Ours
                         // starts over from a capture, like first sync.
-                        if is_continuing(&pending, id) {
+                        // A backend that answers in step may have paused it
+                        // again since it continued it.
+                        if !shared.backend.replies_in_step() && is_continuing(&pending, id) {
                             continue;
                         }
                         let mut state = shared.state.lock().unwrap();
