@@ -23,13 +23,11 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
 
 use super::new_clients::{New, NewClients};
 use super::rpc::Caller;
@@ -304,31 +302,27 @@ pub(super) fn append(path: &Path, text: &str) -> std::io::Result<()> {
     (&file).write_all(text.as_bytes())
 }
 
-/// Runs `command` with `notice`: an error unless it ended well in
-/// `lasts`, as a notice that never ends would never be tried again.
+/// Runs `command` with `notice`: an error unless it ended well in `lasts`,
+/// as a notice that never ends would never be tried again. Its exit status
+/// alone says whether the notice went, also when it did not read all of it.
 async fn run(command: &Path, notice: &Value, lasts: Duration) -> std::io::Result<()> {
-    let mut child = tokio::process::Command::new(command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(false)
-        .spawn()?;
-    let stdin = child.stdin.take();
-    let ended = tokio::time::timeout(lasts, async {
-        if let Some(mut stdin) = stdin {
-            stdin.write_all(notice.to_string().as_bytes()).await?;
-        }
-        child.wait().await
-    })
-    .await;
-    let Ok(status) = ended else {
-        child.kill().await?;
-        return Err(std::io::Error::other("it did not end in time"));
-    };
-    let status = status?;
-    if status.success() {
+    let ran = crate::program::run(
+        tokio::process::Command::new(command),
+        &command.display().to_string(),
+        notice.to_string().as_bytes(),
+        lasts,
+    )
+    .await
+    .map_err(std::io::Error::other)?;
+    // What it says of itself is for the node's log.
+    eprint!("{}", String::from_utf8_lossy(&ran.complained));
+    if ran.status.success() {
         Ok(())
     } else {
-        Err(std::io::Error::other(format!("it ended with {status}")))
+        Err(std::io::Error::other(format!(
+            "it ended with {}",
+            ran.status
+        )))
     }
 }
 
@@ -365,20 +359,41 @@ fn cut(value: &mut Value, longest: usize) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_notice_went_only_if_its_command_ended_well_and_in_time() {
         use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let ends = async |name: &str, body: &str, lasts: Duration| {
             let command = scratch.path().join(name);
-            std::fs::write(&command, format!("#!/bin/sh\ncat > /dev/null\n{body}\n")).unwrap();
+            std::fs::write(&command, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
-            run(&command, &json!({}), lasts).await.is_ok()
+            // More than a pipe holds, so that one that reads none of it
+            // ends while it is still written.
+            let notice = json!({ "body": "b".repeat(1 << 20) });
+            run(&command, &notice, lasts).await.is_ok()
         };
-        assert!(ends("well", "exit 0", NOTICE_LASTS).await);
-        assert!(!ends("badly", "exit 75", NOTICE_LASTS).await);
-        assert!(!ends("never", "exec sleep 600", Duration::from_millis(200)).await);
+        assert!(ends("well", "cat > /dev/null", NOTICE_LASTS).await);
+        assert!(ends("unread", "exit 0", NOTICE_LASTS).await);
+        assert!(!ends("badly", "cat > /dev/null; exit 75", NOTICE_LASTS).await);
+
+        // What it started ends with it.
+        let started = scratch.path().join("started");
+        let hangs = format!("sleep 600 & echo $! > '{}'; wait", started.display());
+        assert!(!ends("never", &hangs, Duration::from_secs(1)).await);
+        let pid = std::fs::read_to_string(&started).unwrap();
+        let runs = || {
+            // One that has ended may still wait to be collected.
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        for _ in 0..100 {
+            if !runs() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("what the notifier started still runs");
     }
 
     #[test]

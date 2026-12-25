@@ -103,8 +103,10 @@ pub struct Connectors {
     pub listen: String,
     /// Run with `{kind: "connector_write", subject, body}` on stdin, as
     /// `[relays] notify_command` is, for clients never seen before (those
-    /// that come within ten minutes together) and nothing else. Every call through the door, but a configured set's, is
-    /// recorded in the node's dir either way.
+    /// that come within ten minutes together) and nothing else. It exits 0
+    /// once the notice has gone, else it is run again later; what it leaves
+    /// running ends with it. Every call through the door, but a configured
+    /// set's, is recorded in the node's dir either way.
     pub notify_command: Option<PathBuf>,
 }
 
