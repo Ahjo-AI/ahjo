@@ -34,9 +34,15 @@ pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use http::{called, status};
 /// What the connectors' door keeps in the node's dir that no chat may read or
-/// change through a command: the record of their calls, the clients the user
-/// is not told of yet, and the secret a test proves itself with.
-pub const KEPT_FROM_CHATS: &[&str] = &[notice::CALLS, new_clients::UNTOLD, test_proof::PROOF];
+/// change through a command: the record of their calls, the clients seen (a
+/// chat that wrote a name there would keep it untold), those the user is not
+/// told of yet, and the secret a test proves itself with.
+pub const KEPT_FROM_CHATS: &[&str] = &[
+    notice::CALLS,
+    notice::CLIENTS,
+    new_clients::UNTOLD,
+    test_proof::PROOF,
+];
 pub(crate) use notice::{Door, call_id};
 pub use sets::{
     Arrival, CHATS, Client, Forward, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name,

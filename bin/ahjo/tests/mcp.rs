@@ -1210,6 +1210,14 @@ async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
     let times = &stat["structuredContent"]["times"];
     assert_eq!(times, &json!([null, null]), "{stat}");
     assert_eq!(files_named(&copies, "connector-test-proof").len(), 0);
+    // Nor what the door knows of its clients: a name a chat wrote there
+    // would never be told.
+    for name in ["connector-clients", "connector-clients-untold"] {
+        let file = folder.join(name);
+        refused("file_write", json!({ "path": file, "text": "x" })).await;
+        refused("file_read", json!({ "path": file })).await;
+        refused("file_delete", json!({ "path": file })).await;
+    }
     assert_eq!(std::fs::read_to_string(&proof).unwrap(), secret);
     let own = call(
         node.address,

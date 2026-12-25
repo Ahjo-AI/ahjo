@@ -9,7 +9,9 @@
 //!
 //! A client is known from its first message, so one that waits to be told is
 //! kept in [`UNTOLD`] until its notice has gone: a node that stops meanwhile
-//! tells it when it starts again.
+//! tells it when it starts again. A notice that fails is tried again until it
+//! goes, however long that takes: after [`FIRST_WAITS`], then twice as long
+//! each time, up to [`LONGEST_WAIT`].
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -28,6 +30,8 @@ pub const UNTOLD: &str = "connector-clients-untold";
 
 const FIRST_WAITS: Duration = Duration::from_secs(60);
 const TOGETHER: Duration = Duration::from_secs(600);
+/// The longest between two tries of a notice that keeps failing.
+const LONGEST_WAIT: Duration = Duration::from_secs(3600);
 /// The most clients one notice names.
 const MOST_NAMED: usize = 20;
 
@@ -42,6 +46,9 @@ pub(super) struct New {
     /// The notice that names it is on its way.
     #[serde(skip)]
     is_being_told: bool,
+    /// A notice that named it failed.
+    #[serde(skip)]
+    has_failed: bool,
 }
 
 impl New {
@@ -51,6 +58,7 @@ impl New {
             client: client.to_owned(),
             who: who.to_owned(),
             is_being_told: false,
+            has_failed: false,
         }
     }
 }
@@ -71,6 +79,11 @@ struct Waiting {
     /// A client came less than [`TOGETHER`] ago, and what comes now is told
     /// with it or after it.
     is_open: bool,
+    /// How many notices have failed since one last went.
+    failures: u32,
+    /// The next try of those that failed is set. There is never more than
+    /// one, so a failing notifier is not asked ever more often.
+    is_retry_set: bool,
 }
 
 impl NewClients {
@@ -100,7 +113,11 @@ impl NewClients {
             untold,
             calls,
             send: Box::new(send),
-            waiting: Mutex::new(Waiting { clients, is_open }),
+            waiting: Mutex::new(Waiting {
+                clients,
+                is_open,
+                ..Waiting::default()
+            }),
         });
         if is_open {
             this.gather(Duration::ZERO);
@@ -162,10 +179,41 @@ impl NewClients {
         let sent = (self.send)(notice(&told, &self.calls));
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(why) = sent.await {
-                eprintln!("ahjo: the notice of a new connector client failed: {why}");
+            match sent.await {
+                Ok(()) => this.forget(&told),
+                Err(why) => this.failed(&told, &why),
             }
-            this.forget(&told);
+        });
+    }
+
+    /// The notice of `told` did not go: they are told with the next, which is
+    /// tried after a wait that grows with each failure.
+    fn failed(self: &Arc<Self>, told: &[New], why: &std::io::Error) {
+        let told: HashSet<&str> = told.iter().map(|c| c.client.as_str()).collect();
+        let mut waiting = self.waiting();
+        for client in &mut waiting.clients {
+            if told.contains(&*client.client) {
+                client.is_being_told = false;
+                client.has_failed = true;
+            }
+        }
+        let doubled = 1 << waiting.failures.min(16);
+        let wait = (FIRST_WAITS * doubled).min(LONGEST_WAIT);
+        waiting.failures += 1;
+        eprintln!("ahjo: the notice of a new connector client failed, to be tried again: {why}");
+        if std::mem::replace(&mut waiting.is_retry_set, true) {
+            return;
+        }
+        let door = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let Some(this) = door.upgrade() else { return };
+            let mut waiting = this.waiting();
+            waiting.is_retry_set = false;
+            // They may have gone meanwhile, with a notice of later ones.
+            if (waiting.clients.iter()).any(|c| c.has_failed && !c.is_being_told) {
+                this.tell(&mut waiting);
+            }
         });
     }
 
@@ -173,6 +221,7 @@ impl NewClients {
     fn forget(&self, told: &[New]) {
         let told: HashSet<&str> = told.iter().map(|c| c.client.as_str()).collect();
         let mut waiting = self.waiting();
+        waiting.failures = 0;
         waiting.clients.retain(|c| !told.contains(&*c.client));
         let kept = if waiting.clients.is_empty() {
             std::fs::remove_file(&self.untold)
@@ -250,6 +299,7 @@ fn notice(told: &[New], calls: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Each notice sent, with the seconds since the test began.
     type Told = Arc<Mutex<Vec<(u64, Value)>>>;
@@ -260,6 +310,23 @@ mod tests {
             let at = began.elapsed().as_secs();
             told.lock().unwrap().push((at, notice));
             Box::pin(async { Ok(()) })
+        })
+        .unwrap()
+    }
+
+    /// [`door`], but a notice fails while `is_down`.
+    fn failing_door(dir: &Path, told: &Told, is_down: &Arc<AtomicBool>) -> Arc<NewClients> {
+        let (began, told, is_down) = (Instant::now(), told.clone(), is_down.clone());
+        NewClients::open(dir, dir.join("calls"), move |notice| {
+            let at = began.elapsed().as_secs();
+            told.lock().unwrap().push((at, notice));
+            let is_down = is_down.load(Ordering::SeqCst);
+            Box::pin(async move {
+                match is_down {
+                    true => Err(std::io::Error::other("no mail")),
+                    false => Ok(()),
+                }
+            })
         })
         .unwrap()
     }
@@ -332,5 +399,58 @@ mod tests {
         let _last = door(scratch.path(), &told);
         seconds(1).await;
         assert_eq!(named(&told).len(), 1, "once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_notice_that_fails_is_tried_again_until_it_goes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (told, is_down) = (Told::default(), Arc::new(AtomicBool::new(true)));
+        let door = failing_door(scratch.path(), &told, &is_down);
+        come(&door, "a");
+        seconds(90).await;
+        assert_eq!(named(&told), [(60, "a".into())]);
+        assert_eq!(door.untold().len(), 1);
+        // One that comes meanwhile goes with it.
+        come(&door, "b");
+        is_down.store(false, Ordering::SeqCst);
+        seconds(5_000).await;
+        assert_eq!(named(&told)[1..], [(120, "ab".into())], "and once");
+        assert!(!scratch.path().join(UNTOLD).exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_notifier_that_keeps_failing_is_asked_ever_less_but_never_given_up() {
+        const DAY: u64 = 24 * 3600;
+        let scratch = tempfile::tempdir().unwrap();
+        let (told, is_down) = (Told::default(), Arc::new(AtomicBool::new(true)));
+        let door = failing_door(scratch.path(), &told, &is_down);
+        come(&door, "a");
+        seconds(DAY).await;
+        let tries = named(&told).len();
+        assert!((24..=32).contains(&tries), "{tries} tries in a day");
+        is_down.store(false, Ordering::SeqCst);
+        seconds(3_601).await;
+        assert_eq!(named(&told).len(), tries + 1);
+        assert!(door.untold().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_whose_notice_failed_is_told_after_a_restart() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (told, is_down) = (Told::default(), Arc::new(AtomicBool::new(true)));
+        let first = failing_door(scratch.path(), &told, &is_down);
+        come(&first, "a");
+        seconds(61).await;
+        assert_eq!(named(&told).len(), 1);
+        drop(first);
+
+        // It fails at the start too, and is tried again from there.
+        let again = failing_door(scratch.path(), &told, &is_down);
+        assert_eq!(again.untold().len(), 1);
+        seconds(1).await;
+        is_down.store(false, Ordering::SeqCst);
+        seconds(5_000).await;
+        assert_eq!(named(&told)[1..], [(0, "a".into()), (60, "a".into())]);
+        assert!(again.untold().is_empty());
     }
 }

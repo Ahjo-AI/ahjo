@@ -25,6 +25,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
@@ -37,6 +38,9 @@ use super::test_proof;
 /// The longest text of one argument the record keeps: a brief or a page
 /// whole, a large file's content cut.
 const KEPT: usize = 64 << 10;
+
+/// The longest a notice may take to go.
+const NOTICE_LASTS: Duration = Duration::from_secs(120);
 
 /// The shape of a line in the record, raised when a field changes meaning
 /// or goes; a new field leaves it. Fields, version 1 (ahjo-8zt8.6): `v`;
@@ -84,7 +88,7 @@ impl Door {
         let news = match notify {
             Some(command) => Some(NewClients::open(dir, calls.clone(), move |notice| {
                 let command = command.clone();
-                Box::pin(async move { run(&command, &notice).await })
+                Box::pin(async move { run(&command, &notice, NOTICE_LASTS).await })
             })?),
             None => None,
         };
@@ -300,16 +304,27 @@ pub(super) fn append(path: &Path, text: &str) -> std::io::Result<()> {
     (&file).write_all(text.as_bytes())
 }
 
-async fn run(command: &Path, notice: &Value) -> std::io::Result<()> {
+/// Runs `command` with `notice`: an error unless it ended well in
+/// `lasts`, as a notice that never ends would never be tried again.
+async fn run(command: &Path, notice: &Value, lasts: Duration) -> std::io::Result<()> {
     let mut child = tokio::process::Command::new(command)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .kill_on_drop(false)
         .spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(notice.to_string().as_bytes()).await?;
-    }
-    let status = child.wait().await?;
+    let stdin = child.stdin.take();
+    let ended = tokio::time::timeout(lasts, async {
+        if let Some(mut stdin) = stdin {
+            stdin.write_all(notice.to_string().as_bytes()).await?;
+        }
+        child.wait().await
+    })
+    .await;
+    let Ok(status) = ended else {
+        child.kill().await?;
+        return Err(std::io::Error::other("it did not end in time"));
+    };
+    let status = status?;
     if status.success() {
         Ok(())
     } else {
@@ -349,6 +364,22 @@ fn cut(value: &mut Value, longest: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_notice_went_only_if_its_command_ended_well_and_in_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let ends = async |name: &str, body: &str, lasts: Duration| {
+            let command = scratch.path().join(name);
+            std::fs::write(&command, format!("#!/bin/sh\ncat > /dev/null\n{body}\n")).unwrap();
+            std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+            run(&command, &json!({}), lasts).await.is_ok()
+        };
+        assert!(ends("well", "exit 0", NOTICE_LASTS).await);
+        assert!(!ends("badly", "exit 75", NOTICE_LASTS).await);
+        assert!(!ends("never", "exec sleep 600", Duration::from_millis(200)).await);
+    }
 
     #[test]
     fn the_record_keeps_a_brief_whole_and_cuts_only_a_huge_text() {
