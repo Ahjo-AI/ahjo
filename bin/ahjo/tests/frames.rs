@@ -121,6 +121,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         uptime: Some(60),
         load: Some(1.5),
         windows_memory: usage(6),
+        windows_held_for_linux: Some(5),
         heavy: Some(vec![ahjo_host_contract::Heavy {
             name: "rustc".into(),
             cwd: Some("/srv/a".into()),

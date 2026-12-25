@@ -176,7 +176,12 @@ thread_local! {
 /// A gate's verdict as its gate: a small portcullis, down on a fail, up on
 /// a pass, half way while it is decided; a ring while the attempt works.
 fn glyph(o: Outcome, t: &Theme) -> AnyElement {
-    let c = hex(tone(o, t));
+    glyph_in(o, tone(o, t), GLYPH)
+}
+
+/// [`glyph`] in this colour, at this size.
+pub(super) fn glyph_in(o: Outcome, colour: Hsla, size: f32) -> AnyElement {
+    let c = hex(colour);
     let key = format!("{o:?}{c}");
     let image = GLYPHS.with(|g| {
         g.borrow_mut()
@@ -225,7 +230,7 @@ fn glyph(o: Outcome, t: &Theme) -> AnyElement {
             })
             .clone()
     });
-    img(image).size(px(GLYPH)).flex_none().into_any_element()
+    img(image).size(px(size)).flex_none().into_any_element()
 }
 
 /// Where a picture read is kept: made small for the columns, or whole.
@@ -1135,10 +1140,11 @@ impl RelaysPage {
         let page = cx.entity().downgrade();
         let room_cell = self.run.grid.room.clone();
         let measured = gpui::canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 if room_cell.get() != Some(bounds) {
                     room_cell.set(Some(bounds));
-                    window.refresh();
+                    // A refresh while the frame is drawn does nothing.
+                    window.defer(cx, |window, _| window.refresh());
                 }
             },
             |_, _, _, _| {},
@@ -1352,6 +1358,7 @@ impl RelaysPage {
         if !a.verdicts.is_empty() || a.stop_reason.is_some() {
             let label = match (wide, evidence) {
                 (true, 0) => "Full verdict".to_string(),
+                (true, 1) => "Full verdict · 1 line of evidence".to_string(),
                 (true, e) => format!("Full verdict · {e} lines of evidence"),
                 (false, _) => "Verdict".to_string(),
             };

@@ -237,7 +237,12 @@ tests are in `kit/node-kit/tests/areas.rs`.
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, raises a notice: this is
   what tells the user of a stolen connector credential used from another
-  client.
+  client. A test run on this machine is recorded but not told: it proves
+  itself with a secret file in the Ahjo settings folder of the user's account
+  on this machine (`~/.config/ahjo`). No chat is given that file when it asks
+  for it. An agent or a terminal that a chat has started could still read it,
+  but that chat is already in. An address on this machine proves nothing,
+  because every chat's calls arrive from one.
 - **Nothing else is told.** What a chat did is only recorded, whatever it
   was, starting an agent included. A call that could not be recorded is
   said in the node's log.
@@ -259,9 +264,9 @@ tests are in `kit/node-kit/tests/areas.rs`.
 
 - **Ahjo holds no tracker token.** The node reads GitHub through `gh`, which
   holds the token (`areas/issue/node/src/issues/github.rs`).
-- **The repository is public.** `deploy/` holds unit files, profiles and
-  examples without secrets. The secrets, the real hostnames and the user's
-  own tunnel config stay outside the repository.
+- **The repository is public.** `deploy/` holds examples without
+  secrets. The secrets, the real hostnames and the user's own tunnel config
+  stay outside the repository.
 - **A leaked release key is retired, never handed over.** `ahjo upgrade
   --release` trusts only the Minisign key compiled into the build that runs
   it. A key changes through a release signed with the old key whose build

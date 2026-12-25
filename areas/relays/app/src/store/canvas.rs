@@ -1597,6 +1597,14 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_that_fits_a_line_keeps_the_gates_ports_where_they_are() {
+        let fits = "every test passes twice";
+        assert_eq!(fits.len(), 23);
+        assert_eq!(gate_frame(fits), super::super::gate_art::frame(1));
+        assert_ne!(gate_frame("every test passes thrice"), gate_frame(fits));
+    }
+
+    #[test]
     fn a_gate_grows_to_show_its_whole_condition() {
         let width = 7. * CRITERION_SIZE * GLYPH * 1.01; // seven glyphs a line
         assert_eq!(wrapped_lines("", width), 0);

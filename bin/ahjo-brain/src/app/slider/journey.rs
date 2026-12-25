@@ -9,11 +9,11 @@ use ahjo_testkit::app::{bounds, click, until};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 /// The day `ago` days before today.
-fn day(ago: Day) -> Day {
+pub(in crate::app::slider) fn day(ago: Day) -> Day {
     clock().1 - ago
 }
 
-fn on(ago: Day) -> String {
+pub(in crate::app::slider) fn on(ago: Day) -> String {
     iso(day(ago))
 }
 
@@ -21,7 +21,7 @@ const DESK: &str = "---\nkind: note\norigin: desk\n---\n# Which rope\n\nHemp.\n"
 
 /// A brain begun forty days ago. On the last seven Tides was changed twice,
 /// Kelp made, Knots deleted, and Desk wrote a record.
-fn worked_on() -> Made {
+pub(in crate::app::slider) fn worked_on() -> Made {
     let made = Made::of_day(
         &on(40),
         &[
@@ -48,7 +48,7 @@ fn worked_on() -> Made {
 }
 
 /// What the timeline has, once there is one.
-fn with<R>(
+pub(in crate::app::slider) fn with<R>(
     app: &Entity<BrainApp>,
     cx: &mut VisualTestContext,
     read: impl FnOnce(&Slider) -> R,
@@ -61,11 +61,11 @@ fn range(app: &Entity<BrainApp>, cx: &mut VisualTestContext) -> (Day, Day) {
     with(app, cx, |s| (today - s.range.from, today - s.range.to))
 }
 
-fn list(app: &Entity<BrainApp>, cx: &mut VisualTestContext) -> Rc<List> {
+pub(in crate::app::slider) fn list(app: &Entity<BrainApp>, cx: &mut VisualTestContext) -> Rc<List> {
     with(app, cx, |s| s.list.clone())
 }
 
-fn titles(rows: &[Row]) -> Vec<&str> {
+pub(in crate::app::slider) fn titles(rows: &[Row]) -> Vec<&str> {
     rows.iter().map(|row| row.title.as_str()).collect()
 }
 
@@ -84,19 +84,19 @@ fn lit(app: &Entity<BrainApp>, cx: &mut VisualTestContext) -> Vec<String> {
 
 /// The changes of the days chosen have been counted; the wait before they
 /// are asked for is on the test's clock.
-fn counted(app: &Entity<BrainApp>, cx: &mut VisualTestContext) {
+pub(in crate::app::slider) fn counted(app: &Entity<BrainApp>, cx: &mut VisualTestContext) {
     until(cx, "the changes counted", |cx| {
         rest(cx);
         with(app, cx, |s| s.told.is_some())
     });
 }
 
-fn rest(cx: &mut VisualTestContext) {
+pub(in crate::app::slider) fn rest(cx: &mut VisualTestContext) {
     let wait = std::time::Duration::from_millis(motion::SEARCH_WAIT);
     cx.executor().advance_clock(wait);
 }
 
-fn open_days(app: &Entity<BrainApp>, cx: &mut VisualTestContext) {
+pub(in crate::app::slider) fn open_days(app: &Entity<BrainApp>, cx: &mut VisualTestContext) {
     click(cx, "days");
     shown(cx, "timeline-strip");
     until(cx, "the days", |cx| {
@@ -547,16 +547,22 @@ fn the_list_takes_its_order_once_the_pointer_has_left(cx: &mut TestAppContext) {
     }
 }
 
-/// A page deleted and another moved to its path since are two rows, each
-/// with its own changes, and each opens on them.
-#[gpui::test]
-fn a_page_moved_to_a_deleted_ones_path_is_another(cx: &mut TestAppContext) {
+/// [`worked_on`], with Tides deleted since and Birch moved to its path.
+pub(in crate::app::slider) fn birch_in_place_of_tides() -> Made {
     let made = worked_on();
     made.take_on(&on(2), "sea/tides.md");
     let pages = made.pages();
     std::fs::rename(pages.join("wood/birch.md"), pages.join("sea/tides.md")).unwrap();
     let birch = "# Birch\n\nBends well.\n";
     made.put_on(&on(1), "sea/tides.md", birch, "Move birch");
+    made
+}
+
+/// A page deleted and another moved to its path since are two rows, each
+/// with its own changes, and each opens on them.
+#[gpui::test]
+fn a_page_moved_to_a_deleted_ones_path_is_another(cx: &mut TestAppContext) {
+    let made = birch_in_place_of_tides();
     let server = made.serve();
     let (app, cx) = open((&made, &server.url), 1600., None, cx);
     open_days(&app, cx);

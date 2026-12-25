@@ -46,6 +46,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use ahjo_host_contract::commands::HostShown;
+use ahjo_host_contract::record::WindowsMemory;
 use ahjo_node_kit::private::PrivateList;
 use facts::Facts;
 pub use history::History;
@@ -68,7 +69,7 @@ const WINDOWS_STANDS: u64 = 3 * 60_000;
 
 /// Windows' memory as the meter last read it, and when (Unix ms): one
 /// query a minute answers both, so no reading here starts its own.
-pub type WindowsNow = Arc<Mutex<Option<(u64, ahjo_host_contract::Usage)>>>;
+pub type WindowsNow = Arc<Mutex<Option<(u64, WindowsMemory)>>>;
 
 /// The node's host: its facts, its history and the sampler keeping it.
 /// Dropping it stops the sampler.
@@ -257,9 +258,16 @@ impl Shared {
 }
 
 /// Windows' memory at `at`, unless the meter last read it too long ago.
-fn windows_now(windows: &WindowsNow, at: u64) -> Option<ahjo_host_contract::Usage> {
-    let (read, usage) = (*windows.lock().ok()?)?;
-    (at.saturating_sub(read) <= WINDOWS_STANDS).then_some(usage)
+fn windows_now(windows: &WindowsNow, at: u64) -> Option<WindowsMemory> {
+    let (read, memory) = (*windows.lock().ok()?)?;
+    (at.saturating_sub(read) <= WINDOWS_STANDS).then_some(memory)
+}
+
+/// Puts Windows' memory, and the part of it held for Linux, in `reading`.
+fn tell_windows(reading: &mut Reading, windows: &WindowsNow) {
+    let now = windows_now(windows, reading.at);
+    reading.windows_memory = now.map(|w| w.usage());
+    reading.windows_held_for_linux = now.and_then(|w| w.held_for_linux());
 }
 
 /// The sampler: one reading per tick, into history and out to every stream.
@@ -276,7 +284,7 @@ async fn sample(shared: Arc<Shared>, every: Duration, idle: Duration) {
         };
         let watched = shared.watched();
         let mut reading = probe.read(watched).await;
-        reading.windows_memory = windows_now(&shared.windows, reading.at);
+        tell_windows(&mut reading, &shared.windows);
         let now_killed = os::oom_kills();
         if let (Some(before), Some(now)) = (killed, now_killed)
             && now > before
@@ -334,12 +342,30 @@ mod tests {
 
     #[test]
     fn windows_memory_is_told_only_while_it_is_recent() {
-        let usage = ahjo_host_contract::Usage { used: 3, total: 4 };
+        let memory = WindowsMemory {
+            total: 4,
+            available: 1,
+            committed: 0,
+            commit_limit: 0,
+            vm_working_set: 2,
+        };
         let windows = WindowsNow::default();
         assert_eq!(windows_now(&windows, 1_000), None);
-        *windows.lock().unwrap() = Some((1_000, usage));
-        assert_eq!(windows_now(&windows, 1_000 + WINDOWS_STANDS), Some(usage));
+        *windows.lock().unwrap() = Some((1_000, memory));
+        assert_eq!(windows_now(&windows, 1_000 + WINDOWS_STANDS), Some(memory));
         assert_eq!(windows_now(&windows, 1_001 + WINDOWS_STANDS), None);
+
+        let told = |at| {
+            let mut reading = Reading {
+                at,
+                ..Reading::default()
+            };
+            tell_windows(&mut reading, &windows);
+            (reading.windows_memory, reading.windows_held_for_linux)
+        };
+        let used = ahjo_host_contract::Usage { used: 3, total: 4 };
+        assert_eq!(told(1_000), (Some(used), Some(2)));
+        assert_eq!(told(1_001 + WINDOWS_STANDS), (None, None));
     }
 
     fn json(frame: &[u8]) -> serde_json::Value {

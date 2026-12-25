@@ -7,7 +7,7 @@ use ahjo_brain_contract::TypedCommand;
 use ahjo_brain_contract::pages::{
     DayList, DaySpan, DaysListed, FiledList, FiledListed, Finding, PAGE_CHANGED, PAGE_EXISTS,
     PageMark, PageSearch, PageShow, PageSync, PageWrite, PagesSynced, SpanShow, SpanShown,
-    StatusShow, UNKNOWN_PAGE,
+    SpanSumUp, SpanSummed, StatusShow, UNKNOWN_PAGE,
 };
 
 use super::{Hit, NotWritten, Over, Pushes, Shown, Written};
@@ -136,6 +136,10 @@ impl At<'_> {
 
     pub async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
         self.call(&SpanShow { span, page }).await
+    }
+
+    pub async fn sum_up(&self, span: DaySpan) -> Result<SpanSummed, Error> {
+        self.call(&SpanSumUp { span, key: None }).await
     }
 
     pub async fn filed(&self) -> Result<FiledListed, Error> {

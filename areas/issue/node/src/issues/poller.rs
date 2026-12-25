@@ -14,9 +14,11 @@
 //! marker, so a node that starts again shows the stores at once.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use ahjo_node_kit::whole_file;
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
 use tokio::sync::watch;
@@ -361,8 +363,11 @@ impl Inner {
             Some(json) => json,
             None => {
                 let json = self.bd.list(folder).await?;
-                if let Some(marker) = &marker {
-                    self.keep_read(folder, marker, &json)?;
+                if let Some(marker) = &marker
+                    && let Err(e) = self.keep_read(folder, marker, &json)
+                {
+                    // Only a node that starts again misses it: it asks bd.
+                    eprintln!("work: keeping the last read of {folder}: {e}");
                 }
                 json
             }
@@ -394,16 +399,14 @@ impl Inner {
         (kept_marker == hex(marker)).then(|| json.to_owned())
     }
 
-    fn keep_read(&self, folder: &str, marker: &[u8], json: &str) -> Result<()> {
+    /// Keeps a store's read. Its watchers and an answer may do so at once.
+    fn keep_read(&self, folder: &str, marker: &[u8], json: &str) -> std::io::Result<()> {
         let Some(file) = self.kept_file(folder) else {
             return Ok(());
         };
         let dir = file.parent().expect("kept reads have a folder");
         std::fs::create_dir_all(dir)?;
-        let partial = file.with_extension("partial");
-        std::fs::write(&partial, format!("{}\n{json}", hex(marker)))?;
-        std::fs::rename(&partial, &file)?;
-        Ok(())
+        whole_file::replace(&file, None, |out| write!(out, "{}\n{json}", hex(marker)))
     }
 }
 
@@ -427,10 +430,8 @@ impl Inner {
         let json = serde_json::to_string(&*self.prefixes.lock().unwrap())
             .expect("a map of strings is JSON");
         let file = dir.join(PREFIXES);
-        let partial = file.with_extension("partial");
         let kept = std::fs::create_dir_all(dir)
-            .and_then(|_| std::fs::write(&partial, json))
-            .and_then(|_| std::fs::rename(&partial, &file));
+            .and_then(|()| whole_file::replace(&file, None, |out| out.write_all(json.as_bytes())));
         if let Err(e) = kept {
             eprintln!("work: keeping store prefixes in {}: {e}", file.display());
         }
@@ -855,6 +856,45 @@ pub(super) mod tests {
             "changed: read again"
         );
         assert_eq!(fake.runs("bd").len(), 2);
+    }
+
+    /// ahjo-2czp: a comment's answer and the watchers' round read a store at
+    /// once, and the read that could not be kept was lost.
+    #[tokio::test]
+    async fn a_read_that_cannot_be_kept_is_told_and_two_at_once_are_both_kept() {
+        let fake = Fake::new("unkept", "exit 1", &fixture("beads.json"));
+        let keeping = |kept: PathBuf| {
+            Issues::keeping(
+                Config::default(),
+                "n1",
+                Gh::new("/nonexistent/gh-must-not-run"),
+                Bd::new(fake.dir.join("bd").display().to_string()),
+                Some(kept),
+            )
+        };
+        let blocked = fake.dir.join("a-file");
+        std::fs::write(&blocked, "").unwrap();
+        let (items, read) = keeping(blocked).0.store(&fake.store()).await.unwrap();
+        assert!(read && items.len() == 4);
+
+        let work = keeping(fake.dir.join("kept"));
+        let together = std::sync::Barrier::new(4);
+        // Looked at after all of them: one that stops leaves the rest waiting.
+        let failed = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        together.wait();
+                        let kept = work.0.keep_read("a", b"m", "[]");
+                        failed.lock().unwrap().extend(kept.err());
+                    }
+                });
+            }
+        });
+        let failed = failed.into_inner().unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(work.0.kept_read("a", b"m").as_deref(), Some("[]"));
     }
 
     #[tokio::test]

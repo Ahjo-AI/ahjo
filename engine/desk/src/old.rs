@@ -613,7 +613,8 @@ fn state(
     let mut found = tx
         .prepare(
             "SELECT number, bead, change, text, reopen, target FROM delivery \
-             JOIN ask ON ask.id = delivery.ask WHERE desk = ?1 ORDER BY delivery.id",
+             JOIN ask ON ask.id = delivery.ask WHERE desk = ?1 AND target <> 'session' \
+             ORDER BY delivery.id",
         )
         .map_err(failed)?;
     let mut rows = found.query([desk_id]).map_err(failed)?;

@@ -7,8 +7,13 @@ use super::{
 };
 use ahjo_term::waiting::harness::Harness;
 use serde_json::Value;
-use std::{collections::HashMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    path::Path,
+};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+type ByModel = BTreeMap<String, TokenUsage>;
 fn num(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap_or_default()
 }
@@ -33,7 +38,7 @@ fn claude_file(
     path: &Path,
     pointer: Option<&str>,
     since: Option<OffsetDateTime>,
-) -> io::Result<(TokenUsage, Option<OffsetDateTime>)> {
+) -> io::Result<(ByModel, Option<OffsetDateTime>)> {
     let mut messages = HashMap::new();
     let mut counting = pointer.is_none();
     let mut started = None;
@@ -62,15 +67,20 @@ fn claude_file(
         {
             continue;
         }
-        messages.insert(s(msg, "id").to_owned(), usage(&msg["usage"], false));
+        messages.insert(
+            s(msg, "id").to_owned(),
+            (s(msg, "model").to_owned(), usage(&msg["usage"], false)),
+        );
     }
-    let mut total = TokenUsage::default();
-    for value in messages.into_values() {
-        total.add(value);
+    let mut total = ByModel::new();
+    for (model, value) in messages.into_values() {
+        total.entry(model).or_default().add(value);
     }
     Ok((total, started))
 }
-fn claude(path: &Path, pointer: &str) -> io::Result<TokenUsage> {
+/// What each model spent since `pointer`: a Claude agent's subagents may
+/// run on another model than its own.
+fn claude(path: &Path, pointer: &str) -> io::Result<ByModel> {
     let (mut total, since) = claude_file(path, Some(pointer), None)?;
     if let Some(since) = since {
         let dir = path.with_extension("").join("subagents");
@@ -79,7 +89,9 @@ fn claude(path: &Path, pointer: &str) -> io::Result<TokenUsage> {
                 for entry in entries {
                     let path = entry?.path();
                     if path.extension().is_some_and(|s| s == "jsonl") {
-                        total.add(claude_file(&path, None, Some(since))?.0);
+                        for (model, spent) in claude_file(&path, None, Some(since))?.0 {
+                            total.entry(model).or_default().add(spent);
+                        }
                     }
                 }
             }
@@ -221,15 +233,38 @@ fn freehand(path: &Path, pointer: &str) -> io::Result<TokenUsage> {
     }
     Ok(total)
 }
-pub(super) fn read(h: Harness, pointer: &Pointer) -> io::Result<TokenUsage> {
-    let path = pointer.transcript.as_ref().ok_or_else(|| {
+fn transcript(pointer: &Pointer) -> io::Result<&Path> {
+    pointer.transcript.as_deref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "transcript path has not been discovered",
         )
-    })?;
+    })
+}
+/// What each model spent, where more than one did; else empty. Only
+/// Claude's transcripts name a model per message.
+pub(super) fn read_by_model(h: Harness, pointer: &Pointer) -> io::Result<ByModel> {
+    if h != Harness::Claude {
+        return Ok(ByModel::new());
+    }
+    let mut spent = claude(transcript(pointer)?, &pointer.text)?;
+    // A message the harness wrote itself names a model but spent nothing.
+    spent.retain(|_, usage| *usage != TokenUsage::default());
+    if spent.len() < 2 {
+        spent.clear();
+    }
+    Ok(spent)
+}
+pub(super) fn read(h: Harness, pointer: &Pointer) -> io::Result<TokenUsage> {
+    let path = transcript(pointer)?;
     match h {
-        Harness::Claude => claude(path, &pointer.text),
+        Harness::Claude => {
+            let mut total = TokenUsage::default();
+            for spent in claude(path, &pointer.text)?.into_values() {
+                total.add(spent);
+            }
+            Ok(total)
+        }
         Harness::Codex => codex(path, &pointer.text),
         Harness::Pi => pi(path, &pointer.text),
         Harness::Grok if grok_store(path) => grok_store_tokens(path, &pointer.text),

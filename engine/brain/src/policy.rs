@@ -18,9 +18,9 @@
 //! folder = "notes/{subject}"       # where brain new puts one; else its home, or the subject itself
 //! template = "## Open questions"   # what it has there under its title
 //! [kinds.source]
-//! record = true                    # kept as it was received
-//! home = "records"                 # the one collection it belongs in
-//! source = true                    # what a page may cite in place of a quote
+//! record = true                    # kept as it was received, but for parts its writer dated
+//! home = "records"                 # the one collection it belongs in; it stays whole
+//! source = true                    # what a page may cite in place of a quote; it stays whole
 //! weight = 0.7                     # how much a match in one counts; else 1
 //!
 //! [collections.notes]              # else every folder at the top is one
@@ -250,6 +250,19 @@ impl Policy {
             || (self.kinds.as_ref())
                 .and_then(|kinds| kinds.get(kind))
                 .is_some_and(|kind| kind.record)
+    }
+
+    /// Whether no part of a page at `path`, of `kind` and from `origin`,
+    /// ever leaves it, dated or not: it is in a collection of records, or it
+    /// holds what somebody else said, as a source, a conversation or an
+    /// answer on the Desk does. Of any other Record the writer dates parts.
+    pub fn stays_whole(&self, path: &str, kind: &str, origin: &str) -> bool {
+        let kind = self.kinds.as_ref().and_then(|kinds| kinds.get(kind));
+        (self.collection(top(path))).is_some_and(|collection| collection.records)
+            || kind.is_some_and(|kind| kind.source || kind.home.is_some())
+            || (self.origins.get(origin))
+                .and_then(|home| self.collection(home.split('/').next()?))
+                .is_some_and(|home| home.records)
     }
 
     /// How much a match in a page at `path`, of `kind`, counts: as its

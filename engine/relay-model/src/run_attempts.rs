@@ -130,6 +130,14 @@ pub struct AttemptSeat {
     /// Summed over the seat's finished turns; absent until one finished.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<AttemptTokens>,
+    /// The same tokens by the model that spent them, where more than one
+    /// did: an agent's subagents, or a model switched between turns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_model: Vec<ModelTokens>,
+    /// Turns the seat was sent whose tokens are not known, which `tokens`
+    /// leaves out: the turn never finished, or its transcript did not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub uncounted_turns: u64,
     /// From the first turn sent to the last one finished.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub wall_ms: u64,
@@ -239,6 +247,23 @@ pub struct AttemptTokens {
     pub cache_write: i64,
     pub cache_read: i64,
     pub output: i64,
+}
+
+impl AttemptTokens {
+    pub fn add(&mut self, more: Self) {
+        self.input += more.input;
+        self.cache_write += more.cache_write;
+        self.cache_read += more.cache_read;
+        self.output += more.output;
+    }
+}
+
+/// What one model spent of a seat's tokens.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct ModelTokens {
+    pub model: String,
+    pub tokens: AttemptTokens,
 }
 
 /// One output port's accepted payload; `path` is a file or folder output's

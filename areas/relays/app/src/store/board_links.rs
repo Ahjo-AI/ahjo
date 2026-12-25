@@ -184,8 +184,13 @@ pub fn verdict(v: &AttemptVerdict, attempt: i64, word: &str) -> Link {
     } else {
         &v.gate_title
     };
+    // One still deciding has no reason yet.
+    let words = match first_line(&v.reason.text) {
+        why if why.is_empty() => word.to_owned(),
+        why => format!("{word} · {why}"),
+    };
     Link {
-        words: format!("{word} · {}", first_line(&v.reason.text)),
+        words,
         opens: Opens::Text(format!("{title} · attempt {attempt}"), text),
     }
 }
@@ -423,6 +428,11 @@ mod tests {
         // Its judge works on it, unless the gate waits for the user.
         assert_eq!(gate_outcome(&a, "review", &none), Outcome::Judging);
         assert_eq!(gate_outcome(&a, "review", &waiting), Outcome::Waiting);
+        // Deciding still, it has no reason to give after its word.
+        assert_eq!(
+            super::verdict(&a.verdicts[0], 1, "judging").words,
+            "judging"
+        );
         // Another gate's verdict is not this one's.
         a.verdicts[0] = verdict("review", "pass", false);
         assert_eq!(gate_outcome(&a, "review", &none), Outcome::Pass);

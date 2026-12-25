@@ -58,6 +58,30 @@ impl Place {
     }
 }
 
+/// The stage as a clip that moves, made for the shape of its room: a scene
+/// is composed anew for a narrow one, which a clip cannot do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loop {
+    Wide,
+    Narrow,
+}
+
+impl Loop {
+    /// The clip as the desk names it.
+    pub fn from_key(key: &str) -> Option<Loop> {
+        [Loop::Wide, Loop::Narrow]
+            .into_iter()
+            .find(|it| it.key() == key)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Loop::Wide => "loop",
+            Loop::Narrow => "loop-narrow",
+        }
+    }
+}
+
 /// A world's paintings, each once it has come.
 #[derive(Clone, Default)]
 pub struct Paintings {
@@ -115,6 +139,8 @@ pub struct World {
     pub name_style: NameStyle,
     /// The places the desk has a painting for, to be fetched.
     pub places: Vec<Place>,
+    /// The clips the desk has of its stage, fetched once one is to move.
+    pub loops: Vec<Loop>,
     pub paintings: Paintings,
     /// What moves over its painting, if anything.
     pub air: Option<crate::air::Air>,
@@ -181,6 +207,9 @@ impl World {
                 .iter()
                 .filter_map(|p| Place::from_key(p))
                 .collect(),
+            loops: (given.paintings.iter())
+                .filter_map(|p| Loop::from_key(p))
+                .collect(),
             paintings: Paintings::default(),
             air: crate::air::Air::from_key(&given.air),
         })
@@ -217,6 +246,14 @@ impl World {
             w.ty.read = r;
         }
         w
+    }
+
+    /// The clip for a stage at rest of this size: the narrow one where there
+    /// is one and the room is narrow, else the wide one, cut like the still.
+    pub fn loop_for(&self, (w, h): (f32, f32)) -> Option<Loop> {
+        let has = |it: Loop| self.loops.contains(&it).then_some(it);
+        let is_narrow = w < h * crate::tokens::REST_NARROW;
+        has(Loop::Narrow).filter(|_| is_narrow).or(has(Loop::Wide))
     }
 
     /// Its display face, for its name and an ask's title; none installed

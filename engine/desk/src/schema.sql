@@ -53,7 +53,8 @@ CREATE TABLE reader (
 ) STRICT;
 
 -- What is still to be passed on of an ask: to its Bead ('bead'), with what
--- that is told, or to the brain ('brain'). Not a record: it goes once it has
+-- that is told, to the brain ('brain'), or to the session that asked
+-- ('session'), which the first Desk app that takes it tells. Not a record: it goes once it has
 -- arrived. due: when to try it, in milliseconds since 1970; without, it is
 -- parked. asked: how often somebody asked for another try.
 CREATE TABLE delivery (

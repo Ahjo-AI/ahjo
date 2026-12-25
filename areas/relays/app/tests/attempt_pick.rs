@@ -193,6 +193,16 @@ fn comparing_and_picking_attempt_records_the_reason(cx: &mut TestAppContext) {
     let (shell, cx) = window(cx, running.url.clone(), "attempt-pick");
     reveal(&shell, &running.id, &run_id, cx);
     open_attempts(cx);
+    // The attempts share the room as the window changes: it is known only
+    // once drawn, and they draw again for it.
+    for width in [1100., 1440.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+        cx.run_until_parked();
+        let drawn = cx.debug_bounds("attempt-card-2").unwrap();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(Some(drawn), cx.debug_bounds("attempt-card-2"), "{width} px");
+    }
     click(cx, "attempt-pip-1");
     click(cx, "attempt-pick-reason");
     cx.simulate_input("The first reads better");

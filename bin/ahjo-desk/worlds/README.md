@@ -65,7 +65,9 @@ two minutes, and pictures are made side by side.
 7. **Render the loop**: `node render.js loop scenes/<project>.js <dir>` makes
    `stage.mp4`, eight seconds without a seam, at the stage's size in a 1920 x
    1080 window, and its still `stage.jpg`. Width, height, seconds and frames a
-   second can follow; a larger window enlarges it.
+   second can follow; a larger window enlarges it. Then the same with `540 1036`
+   after `<dir>` makes `stage-narrow.mp4`, for a narrow room: the scene is
+   composed anew for it, which a clip cannot do.
 8. **Show it** in the whole Desk with real asks of the project, at 1920 and
    1600 wide. Totem's page is the example to copy into your own folder:
    `/srv/data/ahjo-desk/evidence/ahjo-oncw/worlds/totem/build.py` writes one
@@ -77,8 +79,10 @@ two minutes, and pictures are made side by side.
    `desk-world/` and name them, with the colours and faces, in its
    `[world]` (`/srv/desk/README.md`). Keep the `.png` originals there too.
 
-The app shows `stage.jpg` today, with its own specks over it (`air`). It does
-not play `stage.mp4` yet.
+The app shows `stage.jpg`, and plays the clips over it while someone is there:
+`loop` and `loop-narrow` beside `stage` in the world's `paintings` name them.
+Without a clip it moves its own specks over the still (`air`). Under reduced
+motion the still stands alone.
 
 ## What every painting keeps to
 
@@ -94,7 +98,7 @@ not play `stage.mp4` yet.
 
 | Place | Shown at 1920 × 1080 | File |
 |---|---|---|
-| Stage | 864 × 1036, down to about 540 wide | `back.webp`, `fore.webp`; `stage.mp4`, `stage.jpg` |
+| Stage | 864 × 1036, down to about 540 wide | `back.webp`, `fore.webp`; `stage.mp4`, `stage-narrow.mp4`, `stage.jpg` |
 | Band, at the answer's head | 660 × 92; the world's name over its left third | `band.jpg`, 7.2:1 |
 | Rows, one per ask in the list | 324 × 74 to 110; the title over the left 55 %, where no long bright edge such as a rail or beam may cross it | `row1.jpg` to `row3.jpg`, 3:1 |
 | Tile, in the rail | 40 × 40; a count over the bottom right | `tile-256.png` |

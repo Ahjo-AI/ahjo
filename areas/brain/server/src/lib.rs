@@ -8,7 +8,8 @@
 //! model = "~/brain-model"    # what it searches by meaning with; else $XDG_DATA_HOME/ahjo/brain-model
 //!
 //! [brain.ask]                # who answers questions and sums up days, all of it optional
-//! agent = "claude"           # or "codex"; else the one that is installed
+//! agent = "claude"           # or "codex"; else the one that is installed, and with
+//!                            # both, Codex while Claude Code's limit is used up
 //! model = "sonnet"
 //! effort = "medium"
 //! seconds = 240

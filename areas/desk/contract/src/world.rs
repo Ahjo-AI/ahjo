@@ -46,10 +46,15 @@ pub struct World {
     /// What moves over its painting: mist, embers, dust or gold.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub air: String,
-    /// The places it has a painting for, of [`PLACES`].
+    /// The places it has a painting for, of [`PLACES`], and the clips it has
+    /// of its stage, of [`LOOPS`].
     pub paintings: Vec<String>,
 }
 
 /// Where a painting is shown: the rail's tile, the answer's band, the
 /// list's rows and the stage at rest.
 pub const PLACES: [&str; 6] = ["tile", "band", "row1", "row2", "row3", "stage"];
+
+/// The stage as it moves: a clip without a seam, H.264 in MP4. The second is
+/// drawn for a stage much taller than it is wide.
+pub const LOOPS: [&str; 2] = ["loop", "loop-narrow"];
