@@ -542,6 +542,7 @@ async fn a_change_answers_in_short_with_what_it_changed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_comment_reaches_the_watchers_of_a_store_without_a_manifest() {
     let (node, dir) = start("issue-comment-watched", "cw", 1).await;
+    std::fs::remove_dir_all(dir.join(".beads/embeddeddolt")).unwrap();
     let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
     ws.next().await.unwrap().unwrap();
     let watch = Message::Binary(vec![ahjo_issue_contract::WATCH, 1].into());

@@ -879,16 +879,21 @@ pub(super) mod tests {
 
         let work = keeping(fake.dir.join("kept"));
         let together = std::sync::Barrier::new(4);
+        // Looked at after all of them: one that stops leaves the rest waiting.
+        let failed = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
                     for _ in 0..25 {
                         together.wait();
-                        work.0.keep_read("a", b"m", "[]").unwrap();
+                        let kept = work.0.keep_read("a", b"m", "[]");
+                        failed.lock().unwrap().extend(kept.err());
                     }
                 });
             }
         });
+        let failed = failed.into_inner().unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
         assert_eq!(work.0.kept_read("a", b"m").as_deref(), Some("[]"));
     }
 

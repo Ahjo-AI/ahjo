@@ -318,4 +318,5 @@ case "$asked" in
   'comments add') ;;
   config*|list*|comments*|'dep list') exit 0 ;;
 esac
-printf '%s\n' "$asked" >> ".beads/embeddeddolt/$prefix/.dolt/noms/manifest"
+# A test that takes the manifest away has a store without one.
+[ ! -d .beads/embeddeddolt ] || printf '%s\n' "$asked" >> ".beads/embeddeddolt/$prefix/.dolt/noms/manifest"
