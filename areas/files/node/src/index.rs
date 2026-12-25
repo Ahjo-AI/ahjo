@@ -42,7 +42,8 @@ const RESULTS: usize = 50;
 /// What changed answers this many lines at most.
 pub const RECENT: usize = 40;
 /// How old an index a recent-changes answer accepts, and a name find (a
-/// find answers from an older one and refreshes it behind).
+/// find answers from an older one and refreshes it behind; only one that
+/// comes up empty waits for a walk begun since it was asked).
 const FRESH: Duration = Duration::from_secs(2);
 const USABLE: Duration = Duration::from_secs(60);
 /// Unused this long, the index is let go.
@@ -60,6 +61,8 @@ struct Item {
 }
 
 struct Built {
+    /// When its walk began: it holds every file written before that.
+    began: Instant,
     at: Instant,
     items: Arc<Vec<Item>>,
 }
@@ -83,22 +86,31 @@ impl Index {
     /// Files whose path holds every word of `query`: those under `near`
     /// first, and those whose name holds the words before the rest. It
     /// looks under every root, and under `near` when the roots' walk leaves
-    /// that folder out.
+    /// that folder out. It says that there is none only from a walk begun
+    /// after it was asked, so a file just written is not missed.
     pub fn find(self: &Arc<Self>, roots: &Roots, query: &str, near: Option<&Path>) -> Matches {
         let Some(words) = words(query) else {
             return nothing();
         };
+        let asked = Instant::now();
         let items = self.items(roots, USABLE, true);
         let beside = match near {
             Some(folder) if left_out(roots, folder) => walk_one(folder),
             _ => Vec::new(),
         };
-        find_in(
-            beside.iter().chain(items.iter()),
-            &words,
-            near,
-            linked(roots),
-        )
+        let among = |items: &[Item]| {
+            find_in(
+                beside.iter().chain(items.iter()),
+                &words,
+                near,
+                linked(roots),
+            )
+        };
+        let found = among(&items);
+        if !found.matches.is_empty() {
+            return found;
+        }
+        among(&self.walk(roots, |built| built.began >= asked))
     }
 
     /// The same find over the files under `folder` alone: what
@@ -176,26 +188,29 @@ impl Index {
             // Answer now; the next question gets a fresh walk.
             let me = self.clone();
             let roots = roots.clone();
-            std::thread::spawn(move || me.walk(&roots, FRESH));
+            std::thread::spawn(move || me.walk(&roots, |b| b.at.elapsed() <= FRESH));
             return items;
         }
-        self.walk(roots, age)
+        self.walk(roots, |b| b.at.elapsed() <= age.min(FRESH))
     }
 
-    /// Walks unless a walk that just ended answers for it.
-    fn walk(self: &Arc<Self>, roots: &Roots, age: Duration) -> Arc<Vec<Item>> {
+    /// Walks unless the last walk `will_do`: requests that wait for one
+    /// share it.
+    fn walk(self: &Arc<Self>, roots: &Roots, will_do: impl Fn(&Built) -> bool) -> Arc<Vec<Item>> {
         let _one = self.walking.lock().unwrap();
         if let Some(b) = self.built.lock().unwrap().as_ref()
-            && b.at.elapsed() <= age.min(FRESH)
+            && will_do(b)
         {
             return b.items.clone();
         }
+        let began = Instant::now();
         let items = Arc::new(walk(roots));
         let first = self
             .built
             .lock()
             .unwrap()
             .replace(Built {
+                began,
                 at: Instant::now(),
                 items: items.clone(),
             })
@@ -688,6 +703,25 @@ mod tests {
         assert_eq!(all[0].name, "read.md");
         assert!(beside(&index, "read").is_empty());
         assert_eq!(beside(&index, "realm"), ["realm.txt"]);
+    }
+
+    #[test]
+    fn a_file_written_after_the_walk_is_found_by_the_first_find_nothing_else_answers() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root");
+        std::fs::write(root.join("guide.md"), "x").unwrap();
+        let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
+        let index = Arc::new(Index::default());
+        let found = |query: &str| {
+            let found = index.find(&roots, query, None).matches;
+            found.into_iter().map(|m| m.name).collect::<Vec<_>>()
+        };
+        let walked = || index.built.lock().unwrap().as_ref().unwrap().began;
+        assert_eq!(found("guide"), ["guide.md"]);
+        let first = walked();
+        std::fs::write(root.join("plan.txt"), "x").unwrap();
+        assert_eq!(found("plan"), ["plan.txt"]);
+        assert!(walked() > first);
     }
 
     /// Lowered, this capital is a byte shorter than as written.
