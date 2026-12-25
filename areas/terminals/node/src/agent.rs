@@ -716,16 +716,8 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         }
         now = look(&ctx, &info.id, pane, None);
     }
-    if now.state == State::Gone {
-        // It is let go of too when only the connection to it ended.
-        ctx.hub.ready().await?;
-        now = look(&ctx, &info.id, pane, None);
-    }
     let mut unlisted = ctx.hub.unlisted().into_iter();
     let unlisted = unlisted.find(|server| server.user == info.user);
-    if let (State::Gone, Some(server)) = (now.state, &unlisted) {
-        bail!("it is not known whether {} still runs: {server}", info.name);
-    }
     Ok(SessionShown {
         node: ctx.node.clone(),
         detail: Some(detail(&now, lines)),

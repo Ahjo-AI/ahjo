@@ -9,7 +9,7 @@
 //! Linux and macOS only, as tmux is.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ahjo_term::backend::tmux::Socket;
@@ -924,6 +924,9 @@ struct Interrupted {
     /// own client stays until `lets_go` has a permit, so tmux does press it.
     ends_at_enter: Arc<AtomicBool>,
     lets_go: Arc<Semaphore>,
+    /// The server answers no listing, and `unheard` counts those asked for.
+    is_silent: Arc<AtomicBool>,
+    unheard: Arc<AtomicUsize>,
 }
 
 impl Interrupted {
@@ -933,6 +936,8 @@ impl Interrupted {
             opens: Arc::new(Semaphore::new(1)),
             ends_at_enter: Arc::default(),
             lets_go: Arc::new(Semaphore::new(0)),
+            is_silent: Arc::default(),
+            unheard: Arc::default(),
         }
     }
 }
@@ -954,6 +959,10 @@ impl Backend for Interrupted {
         self.socket.kill_session(session)
     }
     fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        if args[0] == "list-sessions" && self.is_silent.load(Ordering::SeqCst) {
+            self.unheard.fetch_add(1, Ordering::SeqCst);
+            return Box::pin(async { anyhow::bail!("no answer") });
+        }
         self.socket.command(args)
     }
     fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
@@ -1404,4 +1413,54 @@ async fn agent_seats_submit() {
         drop(server);
         let _ = std::fs::remove_dir_all(&folder);
     }
+}
+
+/// ahjo-72ri: a session whose control client ends while its server answers no
+/// listing may well live. It stays listed until a listing lacks it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_stays_listed_until_a_listing_lacks_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("agent", 80, 24);
+    let silent = Interrupted::new(&server);
+    let (is_silent, unheard) = (silent.is_silent.clone(), silent.unheard.clone());
+    let engine = Engine::start(silent);
+    seeded_pane(&engine).await;
+    let names = || -> Vec<String> {
+        let sessions = engine.sessions().into_iter();
+        sessions.map(|session| session.name).collect()
+    };
+
+    is_silent.store(true, Ordering::SeqCst);
+    server.run(&["detach-client", "-s", "agent"]);
+    // Nothing else asks for a listing: the engine has heard that its client
+    // ended, and has asked in vain.
+    eventually("a listing in vain", || {
+        (unheard.load(Ordering::SeqCst) > 0 && engine.unlisted().is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(names(), ["agent"]);
+
+    is_silent.store(false, Ordering::SeqCst);
+    let pane = seeded_pane(&engine).await;
+    assert!(engine.unlisted().is_none());
+    engine.send_input(pane, b"x".to_vec()).await.unwrap();
+
+    let heard = unheard.load(Ordering::SeqCst);
+    is_silent.store(true, Ordering::SeqCst);
+    server.run(&["new-session", "-d", "-s", "other", "sleep 600"]);
+    server.run(&["kill-session", "-t", "agent"]);
+    eventually("a listing in vain", || {
+        (unheard.load(Ordering::SeqCst) > heard && engine.unlisted().is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(names(), ["agent"]);
+    is_silent.store(false, Ordering::SeqCst);
+    engine.fresh().await;
+    eventually("the one that ended off the list", || {
+        (names() == ["other"]).then_some(())
+    })
+    .await;
+    engine.stop().await;
 }

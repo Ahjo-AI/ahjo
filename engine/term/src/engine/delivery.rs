@@ -441,7 +441,7 @@ impl Future for Delivering {
             }
             Ok(Heard::NotReady) => Err(NotReady.into()),
             Ok(Heard::HarnessGone) => Err(HarnessGone.into()),
-            Err(_) => bail!("session is gone"),
+            Err(_) => bail!("the connection to the session has ended"),
         })
     }
 }
