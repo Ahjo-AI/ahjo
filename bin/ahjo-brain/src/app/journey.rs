@@ -859,6 +859,55 @@ fn undone_after_the_markdown_view_theirs_stays(cx: &mut TestAppContext) {
     assert_eq!(made.committed("sea/tides.md"), theirs);
 }
 
+/// Theirs that came in while the Markdown is on show is nothing to save once
+/// it is put away; undone, the page is not as the brain has it, and theirs
+/// stays there.
+#[gpui::test]
+fn theirs_that_came_into_the_markdown_is_known_when_it_is_put_away(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let ed = writing(&app, cx);
+    cx.simulate_keystrokes("ctrl-e");
+    let theirs = retitled(&made);
+    until(cx, "theirs to come in", |cx| {
+        app.update(cx, |a, cx| a.look_again(cx));
+        ed.read_with(cx, |ed, cx| ed.text(cx).contains("Theirs."))
+    });
+    cx.simulate_keystrokes("ctrl-e");
+    ed.read_with(cx, |ed, cx| assert!(!ed.unsaved(cx)));
+    cx.simulate_keystrokes("ctrl-z");
+    ed.read_with(cx, |ed, cx| {
+        assert!(!ed.text(cx).contains("Theirs."));
+        assert!(ed.unsaved(cx));
+    });
+    turns_to(&app, "sea/kelp.md", cx);
+    until_saved(&app, cx);
+    assert_eq!(made.committed("sea/tides.md"), theirs);
+}
+
+/// Of a line that both wrote alike, what is on show is what is saved: a word
+/// undone here goes, and theirs in other lines stays.
+#[gpui::test]
+fn a_line_both_wrote_alike_is_saved_as_it_is_shown(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let path = "sea/tides.md";
+    made.put(path, "# Tides\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n");
+    let (app, cx) = open((&made, &server.url), 1440., Some(path), cx);
+    let ed = writing(&app, cx);
+    caret_after(&ed, "Two", cx);
+    cx.simulate_input(" mine");
+    let theirs = (made.committed(path))
+        .replace("Two.", "Two mine.")
+        .replace("Four.", "Four theirs.");
+    made.put(path, &theirs);
+    saves(&ed, cx);
+    undone_until(&ed, "mine", false, cx);
+    turns_to(&app, "sea/kelp.md", cx);
+    until_saved(&app, cx);
+    let left = theirs.replace("Two mine.", "Two .");
+    assert_eq!(made.committed(path), left);
+}
+
 /// The tides in four lines, two of which somebody else changes while the
 /// second is typed in here: the editor, with the caret after what was typed.
 fn a_clash_in_the_second_line<'a>(

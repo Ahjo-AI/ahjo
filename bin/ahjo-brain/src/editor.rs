@@ -1123,10 +1123,8 @@ impl Editor {
     /// Makes `both` of the text and `theirs`, beside the steps to undo.
     fn bring_in(&mut self, both: &str, theirs: String, version: String, cx: &mut Context<Self>) {
         // What was put together before as a step can only be undone together
-        // with what comes after it; and a line that both wrote stays theirs
-        // as the user's is undone.
-        let is_apart = |was: &str| Merge::of(was, self.text(cx), &theirs).agreed() == was;
-        if self.code.is_some() || self.bases.len() > 1 || !is_apart(&self.bases[0].text) {
+        // with what comes after it.
+        if self.code.is_some() || self.bases.len() > 1 {
             return self.put_together(both, theirs, version, cx);
         }
         self.known = Some(version.clone());
