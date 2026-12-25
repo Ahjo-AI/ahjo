@@ -13,6 +13,7 @@
 //! are left open.
 
 use super::inline;
+use super::words::TAB;
 use std::ops::Range;
 
 /// How a page has its text read.
@@ -107,6 +108,50 @@ pub struct Stretch {
     pub is: Is,
 }
 
+impl Stretch {
+    /// Its words come and go as one: a unit's, and the spaces a tab is
+    /// drawn as.
+    pub(super) fn is_one(&self) -> bool {
+        self.is == Is::Unit || self.is == Is::Letter && self.drawn.len() == TAB.len()
+    }
+}
+
+impl Block {
+    /// The bytes of its lines that the page does not show, with their
+    /// breaks: those hidden among code's.
+    pub(super) fn left_out(&self, text: &str) -> Vec<Range<usize>> {
+        let (Kind::Code(_) | Kind::Front, [piece]) = (&self.kind, &self.pieces[..]) else {
+            return vec![];
+        };
+        // Where the lines that are drawn have their words.
+        let mut drawn = vec![piece.bytes.start];
+        for s in &piece.stretches {
+            let words = &piece.text[s.drawn.clone()];
+            let ends = words.match_indices('\n').map(|(n, _)| match s.is {
+                Is::Letters => s.bytes.start + n + 1,
+                _ => s.bytes.end,
+            });
+            drawn.extend(ends);
+        }
+        let mut drawn = drawn.into_iter().peekable();
+        let mut out = vec![];
+        let mut from = self.bytes.start;
+        let lines: Vec<&str> = text[self.bytes.clone()].split_inclusive('\n').collect();
+        for (n, line) in lines.iter().enumerate() {
+            let to = from + line.len();
+            // The place at the end of a line without a break is its own.
+            let own = |at: &usize| from <= *at && (*at < to || *at == to && !line.ends_with('\n'));
+            let is_drawn = drawn.next_if(own).is_some();
+            let is_mark = n == 0 || n + 1 == lines.len() && !line.trim().is_empty();
+            if !is_drawn && !is_mark {
+                out.push(from..to);
+            }
+            from = to;
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Style {
     Bold,
@@ -182,9 +227,10 @@ impl Piece {
         }
     }
 
-    /// `i`, or if it is inside a unit the end of it that lies on, or back.
+    /// `i`, or if it is inside a unit or a tab the end of it that lies on,
+    /// or back.
     pub(super) fn past_unit(&self, i: usize, on: bool) -> usize {
-        let inside = |s: &&Stretch| s.is == Is::Unit && s.drawn.start < i && i < s.drawn.end;
+        let inside = |s: &&Stretch| s.is_one() && s.drawn.start < i && i < s.drawn.end;
         match self.stretches.iter().find(inside) {
             Some(s) if on => s.drawn.end,
             Some(s) => s.drawn.start,
@@ -397,16 +443,16 @@ fn is_blank(line: &str) -> bool {
     line.trim().is_empty()
 }
 
-struct Fence<'a> {
-    mark: u8,
-    len: usize,
+pub(super) struct Fence<'a> {
+    pub mark: u8,
+    pub len: usize,
     /// What follows the marks.
-    info: &'a str,
+    pub info: &'a str,
 }
 
 /// ``` or ~~~, three or more. Backticks with another after them on the
 /// line are code inside a text.
-fn fence(line: &str) -> Option<Fence<'_>> {
+pub(super) fn fence(line: &str) -> Option<Fence<'_>> {
     let line = line.trim();
     let mark = *line.as_bytes().first()?;
     if !matches!(mark, b'`' | b'~') {
@@ -974,7 +1020,11 @@ impl<'a> Reader<'a> {
                     false => cell.len() - cell.trim_start().len(),
                 };
                 let from = l.at + w[0] + 1 + at;
-                from..from + words.len()
+                let to = from + words.len();
+                // The spaces typed after its words, up to the caret.
+                let typed = (self.how.caret)
+                    .filter(|at| !words.is_empty() && to < *at && *at <= l.at + w[1]);
+                from..typed.unwrap_or(to)
             })
             .collect()
     }

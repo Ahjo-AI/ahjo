@@ -7,6 +7,7 @@
 //! CommonMark pairs them.
 
 use super::map::{Is, Piece, Reading, Span, Style};
+use super::words::TAB;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -43,7 +44,7 @@ pub(super) fn raw(text: &str, lines: &[Range<usize>]) -> Piece {
             }
             if letters.len() < part.len() {
                 let tab = from + letters.len();
-                piece.push("    ", tab..tab + 1, Is::Letter);
+                piece.push(TAB, tab..tab + 1, Is::Letter);
             }
             from += part.len();
         }

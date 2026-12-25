@@ -945,3 +945,22 @@ fn code_after_a_lists_mark_is_in_its_item() {
     let blocks = plain(text);
     assert_eq!(&text[blocks[1].bytes.clone()], "```\n  a");
 }
+
+#[test]
+fn a_copy_leaves_out_what_code_hides_and_takes_a_rule() {
+    let text = "a\n\n```\nb\nhide\nc\n```\n\n---\n\nz";
+    let hide = text.find("hide").expect("a line");
+    let how = Reading {
+        hidden: vec![hide..hide + 4],
+        ..Reading::default()
+    };
+    let blocks = read(text, &how);
+    let copy = |from: &str, to: &str| {
+        let bytes = text.find(from).unwrap()..text.find(to).unwrap() + to.len();
+        copied(text, &blocks, &bytes)
+    };
+    assert_eq!(copy("b", "c").as_deref(), Some("b\nc"));
+    let all = text.replace("hide\n", "");
+    assert_eq!(copy("a", "z").as_deref(), Some(&*all));
+    assert_eq!(copy("---", "---").as_deref(), Some("---"));
+}

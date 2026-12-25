@@ -8,6 +8,9 @@
 use super::map::{Is, Piece, Style, begins, underline};
 use std::ops::Range;
 
+/// What a tab in code is drawn as.
+pub(super) const TAB: &str = "    ";
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shown {
     Letter(char),
@@ -33,6 +36,8 @@ pub(super) struct Letter {
     from: Option<(usize, usize)>,
     /// It is what was typed, not the text's.
     typed: bool,
+    /// Lines the page does not show are among its bytes.
+    hides: bool,
 }
 
 impl Letter {
@@ -43,6 +48,7 @@ impl Letter {
             spans,
             from: None,
             typed: false,
+            hides: false,
         }
     }
 
@@ -56,6 +62,37 @@ impl Letter {
     /// A break the writer asks for, the next line beginning with `lead`.
     pub fn hard_break(eol: &str, lead: &str, spans: Vec<usize>) -> Letter {
         Letter::new('\n', format!("  {eol}{lead}"), spans)
+    }
+
+    /// A line of code broken, the next beginning with `lead`.
+    pub fn line(eol: &str, lead: &str) -> Letter {
+        Letter::new('\n', format!("{eol}{lead}"), vec![])
+    }
+
+    /// A tab in code, drawn as spaces.
+    pub fn tab() -> Letter {
+        Letter {
+            shown: Shown::Unit(TAB.into()),
+            ..Letter::new('\t', "\t".into(), vec![])
+        }
+    }
+
+    pub fn is_tab(&self) -> bool {
+        self.shown == Shown::Unit(TAB.into())
+    }
+
+    /// Space a line of code begins with.
+    pub fn is_inset(&self) -> bool {
+        self.char() == ' ' || self.is_tab()
+    }
+
+    /// The same letter written once more.
+    pub fn again(&self, text: &str) -> Letter {
+        Letter {
+            bytes: Bytes::New(self.bytes(text).to_string()),
+            from: None,
+            ..self.clone()
+        }
     }
 
     pub fn char(&self) -> char {
@@ -133,15 +170,6 @@ pub(super) struct Written {
 }
 
 impl Written {
-    pub fn raw(text: &str) -> Written {
-        Written {
-            text: text.to_string(),
-            first: 0,
-            starts: vec![],
-            ends: (1..=text.len()).collect(),
-        }
-    }
-
     /// Where a selection with `n` letters before it begins.
     pub fn start(&self, n: usize) -> usize {
         (self.starts.get(n).copied()).unwrap_or_else(|| self.place(n))
@@ -207,12 +235,16 @@ impl Words {
                     spans: vec![],
                     from: source(at.len() - 1),
                     typed: false,
+                    hides: false,
                 });
             };
             let drawn = &piece.text[s.drawn.clone()];
             match s.is {
                 Is::Added(_) => {}
-                Is::Unit => add(Shown::Unit(drawn.into()), s.bytes.clone(), s.drawn.start),
+                // A tab too is one letter, however many spaces it is drawn as.
+                _ if s.is_one() => {
+                    add(Shown::Unit(drawn.into()), s.bytes.clone(), s.drawn.start);
+                }
                 _ => {
                     for (n, c) in drawn.char_indices() {
                         let bytes = match s.is {
@@ -244,6 +276,55 @@ impl Words {
         words
     }
 
+    /// Code's letters. A break owns the lines after it that the page does
+    /// not show, so they stay while it does.
+    pub fn of_code(text: &str, piece: &Piece) -> Words {
+        let mut words = Words::of(text, piece);
+        let mut end = piece.bytes.start;
+        for l in &mut words.letters {
+            if let Bytes::Kept(r) = &mut l.bytes {
+                l.hides = r.start > end;
+                r.start = end.min(r.start);
+                end = r.end;
+            }
+        }
+        words
+    }
+
+    /// Whether deleting these of code's letters takes a line the page does
+    /// not show.
+    pub fn hides_lines(&self, letters: Range<usize>) -> bool {
+        (self.letters[letters].iter()).any(|l| l.hides)
+    }
+
+    /// Where the line of code that `at` is on begins.
+    pub fn line_start(&self, at: usize) -> usize {
+        let breaks = self.letters[..at].iter().rposition(|l| l.char() == '\n');
+        breaks.map_or(0, |n| n + 1)
+    }
+
+    /// What the letters show.
+    pub fn drawn(&self) -> String {
+        self.letters.iter().map(|l| l.char_if(true)).collect()
+    }
+
+    pub fn is_drawn_as(&self, drawn: &str) -> bool {
+        self.drawn() == drawn
+    }
+
+    pub fn is_changed(&self) -> bool {
+        !self.changed().is_empty()
+    }
+
+    /// In a cell a bar is written so that it ends none, in code too.
+    pub fn escape_bars(&mut self, text: &str) {
+        for l in &mut self.letters {
+            if l.char() == '|' && l.bytes(text) == "|" {
+                l.write("\\|".into());
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.letters.is_empty()
     }
@@ -255,7 +336,7 @@ impl Words {
             .take_while(|s| s.drawn.start < drawn)
             .map(|s| match s.is {
                 Is::Added(_) => 0,
-                Is::Unit => 1,
+                _ if s.is_one() => 1,
                 _ => piece.text[s.drawn.start..s.drawn.end.min(drawn)]
                     .chars()
                     .count(),

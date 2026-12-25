@@ -163,7 +163,13 @@ impl Document {
         let mut blocks = vec![];
         for edit in edits {
             match edit.changes.is_empty() {
-                true => self.typing.move_to(edit.selected.end),
+                true => {
+                    if !edit.selected.is_empty() {
+                        select::take(select::Holder::Document(cx.weak_entity()), cx);
+                    }
+                    self.typing.move_to(edit.selected.start);
+                    self.typing.select_to(edit.selected.end);
+                }
                 false => {
                     (self.typing).replace_ranges(&edit.changes, edit.selected, edit.step);
                 }
@@ -195,8 +201,15 @@ impl Document {
             return;
         }
         let holds = |b: &&Block| b.bytes.start <= at && at <= b.bytes.end;
-        let same = (self.blocks.iter().find(holds))
-            .is_some_and(|b| b.bytes.start <= self.read_at && self.read_at <= b.bytes.end);
+        // The spaces typed in a cell go with the caret too.
+        let cell = |b: &Block, at: usize| match b.kind {
+            Kind::Table(_) => b.pieces.partition_point(|p| p.bytes.start <= at),
+            _ => 0,
+        };
+        let same = (self.blocks.iter().find(holds)).is_some_and(|b| {
+            let was = self.read_at;
+            b.bytes.start <= was && was <= b.bytes.end && cell(b, was) == cell(b, at)
+        });
         if same {
             self.read_at = at;
             return;
@@ -251,7 +264,8 @@ impl Document {
     }
 
     fn step(&mut self, back: bool, reach: Reach, select: bool, cx: &mut Context<Self>) {
-        let chosen = self.selection().filter(|_| !select);
+        // A chosen rule has no places of its own.
+        let chosen = self.selection().filter(|_| !select && !self.is_at_rule());
         let to = match (chosen, back) {
             (Some(chosen), true) => Some(chosen.start),
             (Some(chosen), false) => Some(chosen.end),
@@ -262,24 +276,39 @@ impl Document {
         }
     }
 
-    fn ends(&mut self, start: bool, select: bool, cx: &mut Context<Self>) {
-        let pieces = |b: &Block| match start {
-            true => b.pieces.first().map(|p| p.place(0)),
-            false => b.pieces.last().map(|p| p.place(p.text.len())),
-        };
+    fn is_at_rule(&self) -> bool {
+        let at = self.drawn_at(self.typing.cursor());
+        at.is_some_and(|(n, ..)| self.blocks[n].kind == Kind::Rule)
+    }
+
+    /// The first place in the document or its last: for a caret one in
+    /// words, if it has any.
+    pub(super) fn edge(&self, start: bool, caret: bool) -> Option<usize> {
+        let may = |b: &&Block| !caret || b.kind != Kind::Rule;
         let b = match start {
-            true => self.blocks.first(),
-            false => self.blocks.last(),
-        };
-        if let Some(at) = b.and_then(pieces) {
+            true => self.blocks.iter().find(may).or(self.blocks.first()),
+            false => self.blocks.iter().rfind(may).or(self.blocks.last()),
+        }?;
+        match (&b.kind, start) {
+            (Kind::Rule, true) => Some(b.bytes.start),
+            (Kind::Rule, false) => Some(b.bytes.end),
+            (_, true) => b.pieces.first().map(|p| p.place(0)),
+            (_, false) => b.pieces.last().map(|p| p.place(p.text.len())),
+        }
+    }
+
+    fn ends(&mut self, start: bool, select: bool, cx: &mut Context<Self>) {
+        if let Some(at) = self.edge(start, !select) {
             self.go(at, select, cx);
         }
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.ends(true, false, cx);
-        self.ends(false, true, cx);
-        self.reveal = 0;
+        if let (Some(from), Some(to)) = (self.edge(true, false), self.edge(false, false)) {
+            self.go(from, false, cx);
+            self.go(to, true, cx);
+            self.reveal = 0;
+        }
     }
 
     // ---- Moves by lines ----
@@ -325,6 +354,14 @@ impl Document {
             .filter(|(_, p)| p.piece == piece && p.row.drawn.start <= i && i <= p.row.drawn.end);
         let here = if upper { here.next() } else { here.next_back() };
         let Some((_, place)) = here else {
+            // A chosen rule: the line over it or under.
+            if matches!(turn.to, To::Above | To::Below) {
+                let (down, x) = (turn.to == To::Below, self.goal.unwrap_or_default());
+                let (at, _) = self.line_beside(n, vec![], px(0.), x, down, window, cx);
+                if let Some(at) = at {
+                    self.go(at, turn.select, cx);
+                }
+            }
             return;
         };
         let piece = &self.blocks[n].pieces[piece];
@@ -345,6 +382,12 @@ impl Document {
         // Past the first line and the last are the text's ends.
         match at {
             Some(at) => self.go(at, turn.select, cx),
+            None if turn.to == To::Below
+                && !turn.select
+                && self.change(cx, |on, at, _| on.left_below(at.end).into_iter().collect()) =>
+            {
+                return;
+            }
             None => self.ends(turn.to == To::Above, turn.select, cx),
         }
         self.typing.upper = upper;
@@ -512,9 +555,10 @@ impl Document {
     }
 
     fn tab(&mut self, back: bool, cx: &mut Context<Self>) {
-        let in_list = (self.drawn_at(self.typing.selected.start))
-            .is_some_and(|(n, ..)| matches!(self.blocks[n].kind, Kind::Item(_)));
-        match in_list {
+        let is_own = |kind: &Kind| matches!(kind, Kind::Item(_) | Kind::Code(_) | Kind::Table(_));
+        let stays = (self.drawn_at(self.typing.selected.start))
+            .is_some_and(|(n, ..)| is_own(&self.blocks[n].kind));
+        match stays {
             true => {
                 self.change(cx, |on, at, _| on.indented(at, back).into_iter().collect());
             }

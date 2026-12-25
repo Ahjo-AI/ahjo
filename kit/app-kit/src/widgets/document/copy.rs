@@ -15,12 +15,17 @@ pub fn copied(text: &str, blocks: &[Block], chosen: &Range<usize>) -> Option<Str
         let drawn = move |p: &'_ Piece| p.drawn(chosen);
         (b.pieces.iter().enumerate()).filter_map(move |(n, p)| Some((b, n, p, drawn(p)?)))
     });
-    let first = shown.next()?;
+    let Some(first) = shown.next() else {
+        // A rule has no letters, and is chosen alone.
+        let is_rule = |b: &&Block| b.kind == Kind::Rule && b.bytes == *chosen;
+        let rule = blocks.iter().find(is_rule)?;
+        return Some(text[rule.bytes.clone()].to_string());
+    };
     let (b, _, p, drawn) = &first;
     let Some(last) = shown.last() else {
         let end = end(text, b, p, drawn);
         let start = start(text, b, p, drawn);
-        let words = unquoted(text, p, start.0..end.0);
+        let words = unquoted(text, b, p, start.0..end.0);
         return Some(format!("{}{words}{}", start.1, end.1));
     };
 
@@ -65,7 +70,20 @@ pub fn copied(text: &str, blocks: &[Block], chosen: &Range<usize>) -> Option<Str
         }
         _ => {}
     }
-    Some(format!("{lead}{}{tail}", &text[from..to.max(from)]))
+    let hidden: Vec<Range<usize>> = blocks.iter().flat_map(|b| b.left_out(text)).collect();
+    let words = without(text, from..to.max(from), &hidden);
+    Some(format!("{lead}{words}{tail}"))
+}
+
+/// The text's `bytes` but for the lines `hidden` from the page.
+fn without(text: &str, bytes: Range<usize>, hidden: &[Range<usize>]) -> String {
+    let mut words = String::new();
+    let mut from = bytes.start;
+    for r in hidden.iter().filter(|r| r.start < bytes.end) {
+        words += &text[from..r.start.max(from)];
+        from = r.end.clamp(from, bytes.end);
+    }
+    words + &text[from..bytes.end]
 }
 
 /// How much of `line` is the marks of the quotes `b` stands in.
@@ -87,7 +105,8 @@ fn fence<'a>(text: &'a str, b: &Block) -> (String, &'a str) {
 
 /// The text's `bytes` in `p`, each line break without what stands before
 /// the next line's words.
-fn unquoted(text: &str, p: &Piece, bytes: Range<usize>) -> String {
+fn unquoted(text: &str, b: &Block, p: &Piece, bytes: Range<usize>) -> String {
+    let hidden = b.left_out(text);
     let mut words = String::new();
     let mut from = bytes.start;
     let within = |s: &&Stretch| {
@@ -95,11 +114,11 @@ fn unquoted(text: &str, p: &Piece, bytes: Range<usize>) -> String {
     };
     for s in p.stretches.iter().filter(within) {
         if let Some(line) = text[s.bytes.clone()].find('\n') {
-            words.push_str(&text[from..=s.bytes.start + line]);
+            words += &without(text, from..s.bytes.start + line + 1, &hidden);
             from = s.bytes.end;
         }
     }
-    words + &text[from..bytes.end]
+    words + &without(text, from..bytes.end, &hidden)
 }
 
 fn line_start(text: &str, at: usize) -> usize {

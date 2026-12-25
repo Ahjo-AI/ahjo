@@ -88,7 +88,7 @@ pub enum DocumentEvent {
     /// The text was typed in. What an input method still composes is told
     /// of once it is done.
     Changed,
-    /// Tab where it moves no list item, or Shift+Tab, `back`: the page
+    /// Tab outside lists, code and tables, or Shift+Tab, `back`: the page
     /// moves the focus on.
     Leaves {
         back: bool,
@@ -214,8 +214,8 @@ impl Document {
         self.typing.set(&text, false);
         self.next = None;
         let blocks = self.page.read(&text, text.len());
-        let first = blocks.first().and_then(|b| b.pieces.first());
-        self.typing.move_to(first.map_or(0, |p| p.place(0)));
+        self.blocks = blocks;
+        self.typing.move_to(self.edge(true, true).unwrap_or(0));
         self.heights.clear();
         self.top = None;
         self.hold = None;
