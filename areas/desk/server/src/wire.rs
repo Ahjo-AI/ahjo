@@ -34,6 +34,8 @@ on_desk!(
     AskComment,
     AskTake,
     AttachmentList,
+    UntoldList,
+    UntoldTake,
     InboxList,
     InboxMarkSeen
 );

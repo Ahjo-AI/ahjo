@@ -398,7 +398,7 @@ pub struct AskAnswer {
     /// Files sent to [`ATTACHED_PATH`] first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Copied>,
-    /// What the user answers in, such as `the command line`. It is shown with the answer.
+    /// What the user answers in, such as `the browser page`. It is shown with the answer, and a Desk app then tells the session that asked. Only the Desk app leaves it out, and tells the session itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
 }
@@ -594,6 +594,35 @@ pub struct AsksTaken {
     pub asks: Vec<AskLine>,
 }
 
+/// List the asks whose session is still to be told of an answer that was given in a chat or on the browser page. A Desk app tells it, once it has taken the telling with untold_take.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UntoldList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UntoldListed {
+    pub ids: Vec<String>,
+}
+
+/// Take it on to tell an ask's session of its answer. Only the first who asks is to tell it: whoever gets false tells nobody.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UntoldTake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The round whose answer it is.
+    pub round: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UntoldTaken {
+    pub taken: bool,
+}
+
 /// List the asks that changed since a reader last marked what it had seen, the latest change last. Marks nothing: do that with inbox_mark_seen once they are read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -677,6 +706,8 @@ ahjo_core::typed_commands! {
     AskComment => "ask_comment", Ask;
     AskTake => "ask_take", AsksTaken;
     AskEnd => "ask_end", Ask;
+    UntoldList => "untold_list", UntoldListed;
+    UntoldTake => "untold_take", UntoldTaken;
     InboxList => "inbox_list", InboxListed;
     InboxMarkSeen => "inbox_mark_seen", InboxSeen;
 }

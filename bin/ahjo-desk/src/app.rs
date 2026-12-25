@@ -83,6 +83,8 @@ pub struct DeskState {
     pub world: Option<World>,
     /// Its world has been asked for: once, when the desk first answers.
     world_asked: bool,
+    /// The sessions of asks answered elsewhere are being told.
+    telling: bool,
     /// How many times its asks were asked for: only the last read counts.
     reads: u64,
     /// What was read of it is about to be kept on disk.
@@ -102,6 +104,7 @@ impl DeskState {
             reach: Reach::Loading,
             world: None,
             world_asked: false,
+            telling: false,
             reads: 0,
             keeping: false,
             status: None,
@@ -2316,6 +2319,7 @@ impl DeskApp {
                         }
                         app.carry_drafts(d, cx);
                         app.checked(d, cx);
+                        app.tell_elsewhere(d, cx);
                     }
                     Err(desk::Unread::Away(e)) => app.desks[d].reach = Reach::Away(e),
                     Err(desk::Unread::Wrong(e)) => {
@@ -2688,6 +2692,67 @@ impl DeskApp {
     }
 
     // ---- Telling the agent ----
+
+    /// Sessions of asks he answered elsewhere are being told, or wait for
+    /// the node.
+    pub fn tells(&self) -> bool {
+        self.desks.iter().any(|desk| desk.telling)
+    }
+
+    /// Tells the sessions of desk `d`'s asks that he answered in a chat or
+    /// on the browser page, as of an answer sent from here. The desk gives
+    /// each telling to one app, once. While the node does not answer, nothing
+    /// is taken, and it is tried again.
+    fn tell_elsewhere(&mut self, d: usize, cx: &mut Context<Self>) {
+        let has_one = |ask: &Ask| {
+            let answer = ask.answer.as_ref().filter(|a| a.via.is_some());
+            answer.is_some() && !ask.is_open() && !ask.session.trim().is_empty()
+        };
+        if !self.config.tell_session
+            || self.desks[d].telling
+            || !self.desks[d].asks.iter().any(has_one)
+        {
+            return;
+        }
+        self.desks[d].telling = true;
+        let (base, node) = (self.desks[d].place.url.clone(), self.config.node());
+        cx.spawn(async move |this, cx| {
+            let looked = {
+                let base = base.clone();
+                desk::off(async move {
+                    let ids = desk::untold(base).await?;
+                    let is_there = ids.is_empty() || desk::sessions(node).await.is_ok();
+                    Ok::<_, Error>((ids, is_there))
+                })
+                .await
+            };
+            // A desk that cannot say is read again soon, and asked then.
+            let (ids, is_there) = looked.unwrap_or((vec![], true));
+            if !is_there {
+                let while_away = Duration::from_millis(tokens::TELL_AGAIN_MS);
+                cx.background_executor().timer(while_away).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.desks[d].telling = false;
+                    app.tell_elsewhere(d, cx);
+                });
+                return;
+            }
+            for id in ids {
+                let Ok(Some(ask)) = this.update(cx, |app, _| {
+                    let asks = &app.desks[d].asks;
+                    asks.iter().find(|a| a.id == id && has_one(a)).cloned()
+                }) else {
+                    continue;
+                };
+                let take = desk::take_telling(base.clone(), id, ask.round());
+                if matches!(desk::off(take).await, Ok(true)) {
+                    let _ = this.update(cx, |app, cx| app.tell(d, &ask, cx));
+                }
+            }
+            let _ = this.update(cx, |app, _| app.desks[d].telling = false);
+        })
+        .detach();
+    }
 
     /// He answered `ask` on desk `d`: its session hears so through Ahjo
     /// Swarm, when he wants that and the ask says where it came from. A

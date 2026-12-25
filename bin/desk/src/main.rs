@@ -16,8 +16,8 @@ use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
     AskSearch, AskShow, AskTake, AskWait, Attachment, AttachmentList, AttachmentsListed,
-    DeliveryDrop, DeliveryRetry, DeskBackup, DeskFind, DraftMedia, DrawnPicture, End, InboxList,
-    InboxMarkSeen, KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, ReadBy, Round, Status,
+    COMMAND_LINE, DeliveryDrop, DeliveryRetry, DeskBackup, DeskFind, DraftMedia, DrawnPicture, End,
+    InboxList, InboxMarkSeen, KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, ReadBy, Round, Status,
     Undelivered, Verdict,
 };
 use ahjo_desk_server::{Backed, LISTING, Records};
@@ -739,7 +739,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             comment: args.value("--comment").unwrap_or_default().to_owned(),
             answers: std::collections::BTreeMap::new(),
             attachments: Vec::new(),
-            via: Some("the command line".into()),
+            via: Some(COMMAND_LINE.into()),
         })
         .await?;
     let words = answered.line().to_string();
@@ -862,7 +862,7 @@ async fn done(args: Args) -> Result<(), Failed> {
         id: id.to_owned(),
         round,
         comment: String::new(),
-        via: Some("the command line".into()),
+        via: Some(COMMAND_LINE.into()),
     };
     server.call(&done).await?;
     let watched = watch(&server, id, None, true).await?;

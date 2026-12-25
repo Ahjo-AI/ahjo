@@ -1011,10 +1011,11 @@ pub async fn node_health(node: String) -> Result<String, Error> {
 /// The note an agent's session gets when he answers its ask.
 pub fn note(config: &Config, ask: &Ask) -> String {
     let mut words = format!(
-        "{} Desk: {} answered {} ({}).",
+        "{} Desk: {} answered {}{} ({}).",
         from_line(config, ask),
         config.who(),
         ask.id,
+        given_in(ask),
         said(ask)
     );
     if let Some(command) = config.command() {
@@ -1028,11 +1029,12 @@ pub fn note(config: &Config, ask: &Ask) -> String {
 /// session `gone` is no more, so this one owns the ask now.
 pub fn handover(config: &Config, ask: &Ask, gone: &str) -> String {
     let mut words = format!(
-        "{}\nDesk: {} answered {} \"{}\" ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
+        "{}\nDesk: {} answered {} \"{}\"{} ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
         from_line(config, ask),
         config.who(),
         ask.id,
         ask.title,
+        given_in(ask),
         said(ask)
     );
     let comment = ask.answer.as_ref().map(|a| a.comment.trim()).unwrap_or("");
@@ -1058,6 +1060,17 @@ pub fn handover_note(config: &Config, ask: &Ask, gone: &str) -> String {
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Where he gave his answer, when that was not here.
+fn given_in(ask: &Ask) -> String {
+    let via = ask.answer.as_ref().and_then(|a| a.via.as_deref());
+    via.map_or_else(String::new, |via| {
+        format!(
+            " on {}",
+            via.split_whitespace().collect::<Vec<_>>().join(" ")
+        )
+    })
 }
 
 /// His answer in a few words, with how many marks he made on the media and
@@ -1219,6 +1232,24 @@ pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Res
     match At::of(&base) {
         Some(at) => at.answer(id, payload).await,
         None => before::answer(base, id, payload).await,
+    }
+}
+
+/// The asks of the desk at `base` whose session is still to be told of an
+/// answer he gave in a chat or on the browser page.
+pub async fn untold(base: String) -> Result<Vec<String>, Error> {
+    match At::of(&base) {
+        Some(at) => at.untold().await,
+        None => Ok(vec![]),
+    }
+}
+
+/// Whether this app is the one to tell the session of his answer to `round`
+/// of the ask: the desk says so to one, once.
+pub async fn take_telling(base: String, id: String, round: u32) -> Result<bool, Error> {
+    match At::of(&base) {
+        Some(at) => at.take_telling(id, round).await,
+        None => Ok(false),
     }
 }
 

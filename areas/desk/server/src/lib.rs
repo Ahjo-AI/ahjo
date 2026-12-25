@@ -98,7 +98,8 @@ use ahjo_desk_contract::{
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
     InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, Verdict, WorkShow,
+    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, UntoldList, UntoldListed,
+    UntoldTake, UntoldTaken, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
@@ -344,6 +345,14 @@ impl Area for Desk {
                 Ok(AsksTaken {
                     asks: asks.iter().map(Ask::line).collect(),
                 })
+            }),
+            self.command(Effect::Reads, |store, desk, _: UntoldList| {
+                let ids = store.untold(desk)?;
+                Ok(UntoldListed { ids })
+            }),
+            self.command(Effect::Writes, |store, desk, asked: UntoldTake| {
+                let taken = store.take_telling(desk, &asked.id, asked.round)?;
+                Ok(UntoldTaken { taken })
             }),
             self.command(Effect::Reads, |store, desk, asked: InboxList| {
                 let (asks, upto) = store.inbox(desk, &asked.reader)?;

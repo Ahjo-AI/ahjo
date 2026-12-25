@@ -217,6 +217,23 @@ impl<'a> At<'a> {
         Ok(self.now(self.call(&asked).await?))
     }
 
+    /// The asks whose session is to be told of an answer given elsewhere;
+    /// none on a server from before it kept them.
+    pub async fn untold(self) -> Result<Vec<String>, Error> {
+        let asked = wire::UntoldList { desk: self.desk() };
+        self.call(&asked).await.map(|listed| listed.ids)
+    }
+
+    /// Whether this app is the one to tell the session of the answer.
+    pub async fn take_telling(self, id: String, round: u32) -> Result<bool, Error> {
+        let asked = wire::UntoldTake {
+            desk: self.desk(),
+            id,
+            round: round.into(),
+        };
+        self.call(&asked).await.map(|it| it.taken)
+    }
+
     /// Waits for a change after what was last read; whether there was one.
     pub async fn changed(self) -> Result<bool, Error> {
         let last = (read().get(&self.url())).map(|desk| (desk.change, desk.started.clone()));

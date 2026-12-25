@@ -18,8 +18,8 @@ use ahjo_app_desk::model::{Mark, Stamp};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::http;
 use ahjo_desk_contract::{
-    AskCreate, AskShow, Copied, Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion,
-    MEDIA_PATH, Status, Tmux, TypedCommand,
+    self as wire, AskAnswer, AskCreate, AskShow, Copied, Draft, DraftChoice, DraftDoc, DraftMedia,
+    DraftQuestion, MEDIA_PATH, Status, Tmux, TypedCommand, UntoldList,
 };
 use ahjo_node_kit::product::{DESK, Instance};
 use gpui::{Entity, VisualTestContext};
@@ -530,5 +530,140 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut gpui
         })
     });
     assert_eq!(status(&app, cx), None, "said once");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// He answers `id` in `via`, not in a Desk app.
+fn answer_in(server: &Server, id: &str, via: &str) {
+    server.call(&AskAnswer {
+        desk: Some("lamps".into()),
+        id: id.into(),
+        round: 1,
+        revision: None,
+        verdict: wire::Verdict::Marks,
+        options: vec![],
+        comment: "Oak".into(),
+        answers: BTreeMap::new(),
+        attachments: vec![],
+        via: Some(via.into()),
+    });
+}
+
+/// Whether the Desk has asked the desk for every telling there is, and is
+/// done with them.
+fn settled(app: &Entity<DeskApp>, cx: &mut VisualTestContext, answered: usize) {
+    until(cx, "the answers read and told", |cx| {
+        app.read_with(cx, |a, _| {
+            let asks = a.desks.iter().flat_map(|d| &d.asks);
+            asks.filter(|ask| ask.answer.is_some()).count() == answered
+                && !a.tells()
+                && !a.outgoing.is_busy()
+        })
+    });
+}
+
+/// The session that asked is told of an answer he gave on the browser page
+/// or in a chat, once, whichever of two open Desks does it and however often
+/// they start; and as before of one he sends from the Desk (ahjo-gno1).
+#[gpui::test]
+fn a_session_is_told_once_of_an_answer_given_elsewhere(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-elsewhere");
+    let other = scratch("server-elsewhere-2");
+    let server = Server::start(&dir, DESKS);
+    for title in ["Page", "Chat", "Here", "Closed app", "Waits"] {
+        let ask = Draft {
+            session: Some("lamp-maker".into()),
+            ..titled(title)
+        };
+        server.post("lamps", None, ask);
+    }
+    // Another session, which asked nothing.
+    let node = FakeNode::start(&["lamp-maker", "bystander"], &[]);
+    {
+        let (one, cx) = open(&server, Some(&node), &dir, cx);
+        let (two, cx) = open(&server, Some(&node), &other, cx);
+        for app in [&one, &two] {
+            until(cx, "the asks", |cx| {
+                app.read_with(cx, |a, _| a.queue().len() == 5)
+            });
+        }
+        answer_in(&server, "L1", "the browser page");
+        until(cx, "the page's answer told", |_| node.sent().len() == 1);
+        answer_in(&server, "L2", "ChatGPT");
+        until(cx, "the chat's answer told", |_| node.sent().len() == 2);
+        show(&one, cx, "L3");
+        one.update(cx, |a, cx| {
+            a.draft_mut().unwrap().words = "Ash".into();
+            a.send(Verdict::Send, cx);
+        });
+        until(cx, "the Desk's own told", |_| node.sent().len() == 3);
+        settled(&one, cx, 3);
+        settled(&two, cx, 3);
+        for app in [one, two] {
+            // As when it is closed: it tells nobody any more.
+            app.update(cx, |a, _| a.config.tell_session = false);
+        }
+    }
+    // Answered while no Desk is open.
+    answer_in(&server, "L4", "ChatGPT");
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    until(cx, "told once opened", |_| node.sent().len() == 4);
+    settled(&app, cx, 4);
+    let sent = node.sent();
+    let told: Vec<(&str, bool)> = [
+        "L1 on the browser page (",
+        "L2 on ChatGPT (",
+        "L3 (",
+        "L4 on ChatGPT (",
+    ]
+    .into_iter()
+    .map(|words| {
+        (
+            words,
+            sent.iter().filter(|(_, text)| text.contains(words)).count() == 1,
+        )
+    })
+    .collect();
+    assert!(
+        sent.len() == 4 && told.iter().all(|(_, once)| *once),
+        "{told:?} {sent:?}"
+    );
+    assert!(sent.iter().all(|(to, _)| to == "lamp-maker"), "{sent:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// While the node is away nothing is taken, so that nothing is lost: it is
+/// told once the node answers.
+#[gpui::test]
+fn an_answer_given_elsewhere_waits_for_the_node(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-node-away");
+    let server = Server::start(&dir, DESKS);
+    let ask = Draft {
+        session: Some("lamp-maker".into()),
+        ..titled("Which wood?")
+    };
+    server.post("lamps", None, ask);
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let away = FakeNode {
+        url: "http://127.0.0.1:1".into(),
+        state: node.state.clone(),
+    };
+    let (app, cx) = open(&server, Some(&away), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    until(cx, "that the node is away", |cx| {
+        app.read_with(cx, |a, _| a.tells())
+    });
+    let untold = UntoldList {
+        desk: Some("lamps".into()),
+    };
+    assert_eq!(server.call(&untold).ids, ["L1"]);
+    app.update(cx, |a, _| a.config.node = node.url.clone());
+    until(cx, "it told", |cx| {
+        let again = Duration::from_millis(ahjo_app_desk::tokens::TELL_AGAIN_MS);
+        cx.executor().advance_clock(again);
+        node.sent().len() == 1
+    });
+    assert!(server.call(&untold).ids.is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
