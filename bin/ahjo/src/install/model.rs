@@ -92,6 +92,30 @@ pub(super) fn beside(program: &Path) -> Result<Vec<File>, Error> {
     Ok(files)
 }
 
+/// The files in place, by name, for the machines that follow this one: all
+/// of them, or none when one is missing or the user's own.
+pub(super) fn in_place() -> Vec<(String, PathBuf)> {
+    let whole = |records: Vec<Record>| {
+        (FILES.iter().zip(records))
+            .map(|(name, record)| {
+                let file = record.file().filter(|file| record.is_ours(file))?;
+                Some(((*name).to_owned(), file))
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    records().ok().and_then(whole).unwrap_or_default()
+}
+
+/// Where each file goes, by name, for a build of the node this machine
+/// follows: none when one there is the user's own, since a model is
+/// replaced whole.
+pub(super) fn wanted() -> Result<Vec<(&'static str, PathBuf)>, Error> {
+    let to = installed()?;
+    let files: Vec<_> = (FILES.iter().map(|name| (*name, to.join(name)))).collect();
+    let is_free = (files.iter().zip(records()?)).all(|((_, to), record)| record.may_replace(to));
+    Ok(if is_free { files } else { Vec::new() })
+}
+
 /// Puts `files` in place, and says so. Whether any changed.
 pub(super) fn put(
     files: &[File],

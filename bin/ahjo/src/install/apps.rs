@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use ahjo_core::Error;
 use ahjo_node_kit::identity::Identity;
+use ahjo_node_kit::product::BRAIN;
 use ahjo_node_kit::serve::apps::{File, MANIFEST, Manifest, folder, in_data_home};
 use ahjo_node_kit::{Config, config};
 use sha2::{Digest, Sha256};
 
-use super::{Unit, io};
+use super::{Unit, io, model};
 
 /// The folder Swarm's node run by `unit` keeps the apps it hands out in, as
 /// the node finds it: `[node] apps` in its config, else [`in_data`].
@@ -140,6 +141,7 @@ pub fn put(from: &Path, apps: &Path, version: &str) -> Result<PathBuf, Error> {
         version: version.to_owned(),
         number,
         files,
+        model: Vec::new(),
     };
     let path = next.join(MANIFEST);
     std::fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap())
@@ -201,7 +203,8 @@ pub enum Handed {
 /// [`Published::keep`]). With `unless_same`, nothing changes when that build
 /// is these files already. One publisher at a time, install or upgrade: each
 /// holds `<apps>/linux.lock` throughout, so neither removes what the other
-/// is putting in place.
+/// is putting in place. A `brain` among them takes along the model it
+/// searches with as it is in place by then ([`model::in_place`]).
 pub fn hand_out(
     files: &[(String, PathBuf)],
     apps: &Path,
@@ -217,17 +220,26 @@ pub fn hand_out(
         .open(&path)
         .map_err(|e| io("opening", &path, e))?;
     lock.lock().map_err(|e| io("locking", &path, e))?;
-    if unless_same && is_handed_out(files, apps, version) {
+    let model = match files.iter().any(|(name, _)| name == BRAIN.name) {
+        true => model::in_place(),
+        false => Vec::new(),
+    };
+    if unless_same && is_handed_out(files, &model, apps, version) {
         return Ok(Handed::Already);
     }
-    let published = stage(files, apps, version)?.publish()?;
+    let published = stage(files, &model, apps, version)?.publish()?;
     Ok(Handed::Now(published.keep().err()))
 }
 
-/// Whether `version`'s Linux build under `apps` is `files`: its manifest
-/// names each of them and nothing else, each with the SHA-256 of the file
-/// in place, and each copy handed out has those bytes.
-fn is_handed_out(files: &[(String, PathBuf)], apps: &Path, version: &str) -> bool {
+/// Whether `version`'s Linux build under `apps` is `files` and `model`: its
+/// manifest names each of them and nothing else, each with the SHA-256 of
+/// the file in place, and each copy handed out has those bytes.
+fn is_handed_out(
+    files: &[(String, PathBuf)],
+    model: &[(String, PathBuf)],
+    apps: &Path,
+    version: &str,
+) -> bool {
     let to = folder(apps, LINUX, version);
     let Some(manifest) = std::fs::read(to.join(MANIFEST))
         .ok()
@@ -236,21 +248,28 @@ fn is_handed_out(files: &[(String, PathBuf)], apps: &Path, version: &str) -> boo
         return false;
     };
     let sum = |path: &Path| super::release::sha256(path).ok();
-    manifest.version == version
-        && manifest.files.len() == files.len()
-        && files.iter().all(|(name, path)| {
-            (manifest.files.iter()).any(|file| {
-                file.name == *name
-                    && sum(path).is_some_and(|s| s == file.sha256)
-                    && sum(&to.join(name)).is_some_and(|s| s == file.sha256)
+    let are = |listed: &[File], files: &[(String, PathBuf)]| {
+        listed.len() == files.len()
+            && files.iter().all(|(name, path)| {
+                listed.iter().any(|file| {
+                    file.name == *name
+                        && sum(path).is_some_and(|s| s == file.sha256)
+                        && sum(&to.join(name)).is_some_and(|s| s == file.sha256)
+                })
             })
-        })
+    };
+    manifest.version == version && are(&manifest.files, files) && are(&manifest.model, model)
 }
 
-/// Puts `files` (name, path) as `version`'s Linux build under `apps`, with
+/// Puts `files` and `model` (name, path) as `version`'s Linux build under `apps`, with
 /// its manifest, not yet handed out: each a hard link to the file named
 /// ([`link_or_copy`]).
-pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<Staged, Error> {
+pub fn stage(
+    files: &[(String, PathBuf)],
+    model: &[(String, PathBuf)],
+    apps: &Path,
+    version: &str,
+) -> Result<Staged, Error> {
     let to = folder(apps, LINUX, version);
     let parent = to.parent().unwrap_or(apps);
     std::fs::create_dir_all(parent).map_err(|e| io("creating", parent, e))?;
@@ -258,22 +277,26 @@ pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<
     let _ = std::fs::remove_dir_all(&next);
     std::fs::create_dir(&next).map_err(|e| io("creating", &next, e))?;
     let filled = (|| {
-        let mut listed = Vec::new();
-        for (name, from) in files {
-            let path = next.join(name);
-            link_or_copy(from, &path)?;
-            let read = std::fs::read(&path).map_err(|e| io("reading", &path, e))?;
-            listed.push(File {
-                name: name.clone(),
-                size: read.len() as u64,
-                sha256: hex(&Sha256::digest(&read)),
-            });
-        }
+        let put = |files: &[(String, PathBuf)]| {
+            let mut listed = Vec::new();
+            for (name, from) in files {
+                let path = next.join(name);
+                link_or_copy(from, &path)?;
+                let read = std::fs::read(&path).map_err(|e| io("reading", &path, e))?;
+                listed.push(File {
+                    name: name.clone(),
+                    size: read.len() as u64,
+                    sha256: hex(&Sha256::digest(&read)),
+                });
+            }
+            Ok::<_, Error>(listed)
+        };
         let number = ahjo_core::versions::of(&ahjo_node_kit::versions(), version).map(|v| v.number);
         let manifest = Manifest {
             version: version.to_owned(),
             number,
-            files: listed,
+            files: put(files)?,
+            model: put(model)?,
         };
         let path = next.join(MANIFEST);
         std::fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap())

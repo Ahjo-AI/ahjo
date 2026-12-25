@@ -366,7 +366,13 @@ pub(super) async fn upgrade(
                             installed.push((found.product.app, app));
                         }
                     }
-                    follow::fetch(follows, &installed, &beside, false).await?
+                    let searches =
+                        (products.iter()).any(|it| searches_here(it.product, &it.instances));
+                    let model = match searches {
+                        true => model::wanted()?,
+                        false => Vec::new(),
+                    };
+                    follow::fetch(follows, &installed, &model, &beside, false).await?
                 }
                 (None, None) => unreachable!("matched above"),
             };
@@ -762,6 +768,11 @@ fn installed(product: Product) -> Result<Option<Installed>, Error> {
     }))
 }
 
+/// Whether a brain is served, and so searched, on this machine.
+fn searches_here(product: Product, instances: &[Instance]) -> bool {
+    product.name == "brain" && instances.iter().any(|it| it.here().is_ok())
+}
+
 /// A product's part: its new program from the release, from `--from`, or
 /// beside the new `ahjo`, and its instances that run here.
 fn product_part(
@@ -877,8 +888,9 @@ fn product_part(
         );
     }
     // What a brain served here searches with goes along too. It is no
-    // program, so a machine that follows this one is not handed it.
-    if product.name == "brain" && instances.iter().any(|it| it.here().is_ok()) {
+    // program: the machines that follow this one are handed it apart
+    // (`apps::hand_out`).
+    if searches_here(product, &instances) {
         for file in model::beside(&from)? {
             let model::File { from, to, record } = file;
             go_along(None, from, to, record, &mut swaps, &mut left);

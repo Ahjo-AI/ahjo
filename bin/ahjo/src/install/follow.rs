@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 
 use super::release::{self, Fetched, Origin, Release};
 use super::upgrade::{self, Hears, Scope};
-use super::{Flags, Identity, Unit, halfway, io, systemctl, unit_dir, write_text};
+use super::{Flags, Identity, Unit, halfway, io, model, systemctl, unit_dir, write_text};
 
 /// The record's name in the config folder.
 pub const RECORD: &str = "follow.json";
@@ -345,10 +345,12 @@ fn checked(node: &str, manifest: &Manifest) -> Result<(), Error> {
 /// The node's build for what is `installed` here (program name, the path it
 /// is at), fetched into a folder in `beside` and checked file by file, or
 /// `Current` when every one of them is the node's already. With `always`,
-/// it is fetched whatever is installed (ahjo install).
+/// it is fetched whatever is installed (ahjo install). `model` is what a
+/// brain served here searches with, file by file, as `installed` is.
 pub async fn fetch(
     record: &Record,
     installed: &[(&str, PathBuf)],
+    model: &[(&str, PathBuf)],
     beside: &Path,
     always: bool,
 ) -> Result<Fetched, Error> {
@@ -362,6 +364,18 @@ pub async fn fetch(
                 .map(|file| (*name, file))
         })
         .collect();
+    // Whole or not at all. A node without one, or whose newer model has
+    // other files, hands out programs all the same, and the one here stays.
+    let model: Vec<(&str, &PathBuf, &ahjo_node_kit::serve::apps::File)> = (model.iter())
+        .map(|(name, path)| {
+            let file = manifest.model.iter().find(|file| file.name == *name)?;
+            Some((*name, path, file))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default();
+    let has = |path: &Path, file: &ahjo_node_kit::serve::apps::File| {
+        Ok::<_, Error>(path.exists() && release::sha256(path)? == file.sha256)
+    };
     if !always {
         let mut current = true;
         for (name, path) in installed {
@@ -373,9 +387,12 @@ pub async fn fetch(
                 }
                 continue;
             };
-            if !path.exists() || release::sha256(path)? != file.sha256 {
+            if !has(path, file)? {
                 current = false;
             }
+        }
+        for (_, path, file) in &model {
+            current &= has(path, file)?;
         }
         if current {
             return Ok(Fetched::Current {
@@ -389,8 +406,7 @@ pub async fn fetch(
         .map_err(|e| io("making a folder in", beside, e))?;
     let client = NodeClient::new(Some(&format!("http://{at}")))
         .map_err(|e| Error::new("node_unreachable", format!("{e:#}")))?;
-    let mut programs = Vec::new();
-    for (name, file) in &wanted {
+    let download = async |name: &str, file: &ahjo_node_kit::serve::apps::File, to: &Path| {
         let bytes = tokio::time::timeout(
             DOWNLOAD_LONGEST,
             client.download(&format!("/apps/linux/{name}")),
@@ -406,9 +422,8 @@ pub async fn fetch(
             )
         })?
         .map_err(|e| from_node(&record.node, e))?;
-        let to = dir.path().join(name);
-        std::fs::write(&to, &bytes).map_err(|e| io("writing", &to, e))?;
-        let sum = release::sha256(&to)?;
+        std::fs::write(to, &bytes).map_err(|e| io("writing", to, e))?;
+        let sum = release::sha256(to)?;
         if bytes.len() as u64 != file.size || sum != file.sha256 {
             return Err(Error::new(
                 "follow_file_bad",
@@ -422,6 +437,12 @@ pub async fn fetch(
                 ),
             ));
         }
+        Ok(())
+    };
+    let mut programs = Vec::new();
+    for (name, file) in &wanted {
+        let to = dir.path().join(name);
+        download(name, file, &to).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -429,6 +450,18 @@ pub async fn fetch(
                 .map_err(|e| io("making executable", &to, e))?;
         }
         programs.push((name.to_string(), to));
+    }
+    if !model.is_empty() {
+        let folder = dir.path().join(model::FOLDER);
+        std::fs::create_dir(&folder).map_err(|e| io("creating", &folder, e))?;
+        for (name, path, file) in &model {
+            let to = folder.join(name);
+            // A model is large and seldom changes: what is here is not sent.
+            match has(path, file)? {
+                true => super::apps::link_or_copy(path, &to)?,
+                false => download(name, file, &to).await?,
+            }
+        }
     }
     let mut take = |name: &str| {
         let at = programs.iter().position(|(named, _)| named == name)?;
@@ -464,7 +497,7 @@ pub async fn enroll(node: &str, binary: &Path) -> Result<(Record, Release), Erro
         ("ahjo", binary.to_owned()),
         ("ahjo-swarm", super::app_path(binary)),
     ];
-    match fetch(&record, &installed, beside, true).await? {
+    match fetch(&record, &installed, &[], beside, true).await? {
         Fetched::Ready(build) => Ok((record, build)),
         Fetched::Current { .. } => unreachable!("fetched always"),
     }

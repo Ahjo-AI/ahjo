@@ -4733,6 +4733,67 @@ async fn a_follower_that_was_off_catches_up_when_it_starts() {
     assert_eq!(current["changed"], false, "{current}");
 }
 
+/// ahjo-g8x0: a follower that serves a brain takes the model its node
+/// searches with, whole, and only where a brain is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_serves_a_brain_takes_its_nodes_model() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-model") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-model") else {
+        return;
+    };
+    let (home, follower) = (Machine::new(&home_tmux), Machine::new(&tmux));
+    let first = home.brain_build("first", 1);
+    home.succeeded(&home.install_brain_build(&first, &["--listen", &another_address()]));
+    home.succeeded(&home.install(&first.ahjo));
+    // An older follower refuses a build whose `files` name one it does not
+    // know, and reads past what else the manifest says.
+    let manifest = std::fs::read(home.handed_out("manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+    let names = |list: &str| -> Vec<&str> {
+        let files = manifest[list].as_array().unwrap();
+        files.iter().map(|f| f["name"].as_str().unwrap()).collect()
+    };
+    assert_eq!(names("model"), MODEL);
+    let known = ahjo_core::apps::LINUX;
+    assert!(names("files").iter().all(|name| known.contains(name)));
+
+    follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    let off = ["--automatic", "off"];
+    follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &off));
+    assert_eq!(follower.model_says(), vec![], "no brain is served there");
+    let old = follower.brain_build("old", 1);
+    let at = another_address();
+    follower.succeeded(&follower.install_brain_build(&old, &["--listen", &at]));
+    assert_eq!(follower.model_says(), model_of("old"));
+
+    // A new model, but for one file that the follower has already.
+    let kept = follower.model().join("tokenizer.json");
+    let second = home.brain_build("second", 2);
+    std::fs::write(
+        second.brain.with_file_name("brain-model/tokenizer.json"),
+        "old",
+    )
+    .unwrap();
+    home.succeeded(&home.ahjo(&second.ahjo, "upgrade", &[]));
+    let upgraded = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(upgraded["changed"], true, "{upgraded}");
+    assert_eq!(follower.model_says(), home.model_says());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"old");
+    let model = follower.model().join("model.onnx");
+    assert_eq!(std::fs::read(&model).unwrap(), b"second");
+    let again = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(again["changed"], false, "{again}");
+
+    // One of the user's own stays, and is no reason to upgrade again.
+    std::fs::write(&model, "theirs").unwrap();
+    let again = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(std::fs::read(&model).unwrap(), b"theirs");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_follower_takes_nothing_its_node_did_not_send() {
     let Some(home_tmux) = Server::start_in("ahjo-home-refuse") else {
