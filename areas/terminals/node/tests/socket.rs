@@ -577,7 +577,10 @@ async fn a_client_launches_and_deletes_a_session() {
         return;
     };
     tmux.run(&["new-session", "-d", "-s", "keep"]);
-    let node = node(&tmux, "folder /tmp").await;
+    // Its own folder: the node looks for projects three levels under it, and
+    // a shared one such as /tmp may hold tens of thousands (ahjo-zhbn).
+    let folder = tmux.dir().display().to_string();
+    let node = node(&tmux, &format!("folder {folder}")).await;
     let addr = node.address();
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
         .await
@@ -586,14 +589,14 @@ async fn a_client_launches_and_deletes_a_session() {
     assert!(
         std::str::from_utf8(&config[1..])
             .unwrap()
-            .contains("\"folders\":[\"/tmp\"]")
+            .contains(&format!("\"folders\":[\"{folder}\"]"))
     );
 
     // The grid of the window it is launched into (#161).
     let launched = node
         .call(
             "session_launch",
-            json!({"harness": "shell", "folder": "/tmp", "name": "fresh",
+            json!({"harness": "shell", "folder": folder, "name": "fresh",
                 "cols": 90, "rows": 28}),
         )
         .await
@@ -889,7 +892,7 @@ async fn a_client_sees_and_uses_another_users_server() {
     other.run(&["new-session", "-d", "-s", "theirs", "env PS1='$ ' sh"]);
     let user = ahjo_testkit::tmux::whoami();
     let launch = own.dir().join("launch.conf");
-    std::fs::write(&launch, "folder /tmp").unwrap();
+    std::fs::write(&launch, format!("folder {}", own.dir().display())).unwrap();
     let config = format!(
         "[terminals]\nsocket = {:?}\nlaunch = {:?}\nusers = {{ {user} = {:?} }}\n",
         own.socket_path(),
@@ -992,7 +995,7 @@ async fn a_client_sees_and_uses_another_users_server() {
     let launched = node
         .call(
             "session_launch",
-            json!({"harness": "shell", "folder": "/tmp", "name": "fresh", "user": user}),
+            json!({"harness": "shell", "folder": own.dir(), "name": "fresh", "user": user}),
         )
         .await
         .unwrap();
@@ -1049,5 +1052,126 @@ async fn a_client_sees_and_uses_another_users_server() {
     assert_eq!(names(&own).trim(), "mine");
 
     drop(ws);
+    node.stop().await;
+}
+
+/// Two people type behind a text that waits for its agent. One gives it up
+/// with Ctrl+C: the other is told that its typing went too, the one who
+/// pressed it is not (ahjo-z6xf).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_is_told_that_another_gave_up_its_typing() {
+    let Some(tmux) = Tmux::start() else { return };
+    tmux.new_session("keep", 80, 24);
+    let node = node(&tmux, "harness slow sleep 600").await;
+    node.call(
+        "session_launch",
+        json!({"harness": "slow", "folder": tmux.dir(), "name": "slow"}),
+    )
+    .await
+    .unwrap();
+    let sessions = listed(&node).await;
+    let slow = sessions.iter().find(|s| s["name"] == "slow").unwrap();
+    let pane = u32::try_from(slow["panes"][0]["id"].as_u64().unwrap()).unwrap();
+    let (mut one, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let (mut two, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let frame = |up: Up| Message::Binary(protocol::encode_up(&up).into());
+    let is_history = |f: &[u8]| f[0] == protocol::HISTORY;
+    let is_untaken = |f: &[u8]| f[0] == protocol::INPUT_UNTAKEN;
+    // A client's frames are taken in order, so once its history is answered
+    // what it sent before is in.
+    let text = Up::Send {
+        pane,
+        id: 7,
+        enter: true,
+        ready: true,
+        above: None,
+        text: "touch held".into(),
+    };
+    one.send(frame(text)).await.unwrap();
+    one.send(frame(Up::Input(pane, b"mine".to_vec())))
+        .await
+        .unwrap();
+    one.send(frame(Up::History { pane, id: 1 })).await.unwrap();
+    until(&mut one, "the text to be in", is_history).await;
+    let typed = Up::Input(pane, b"touch typed\r".to_vec());
+    two.send(frame(typed)).await.unwrap();
+    two.send(frame(Up::History { pane, id: 1 })).await.unwrap();
+    until(&mut two, "the typing to be in", is_history).await;
+
+    one.send(frame(Up::Input(pane, b"\x03".to_vec())))
+        .await
+        .unwrap();
+    let told = until(&mut two, "told that its typing went", is_untaken).await;
+    let given_up = protocol::input_untaken(pane, protocol::Untaken::GivenUp);
+    assert_eq!(told, given_up);
+    one.send(frame(Up::History { pane, id: 2 })).await.unwrap();
+    until(&mut one, "its own history", |f| {
+        assert!(!is_untaken(f), "who pressed it knows");
+        is_history(f)
+    })
+    .await;
+    assert!(!tmux.dir().join("typed").exists());
+    node.stop().await;
+}
+
+/// Keys a client types for an agent that turns out to have quit go nowhere,
+/// and the client is told (ahjo-z6xf). A command's keys, answered as sent,
+/// still arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_is_told_that_its_keys_were_for_an_agent_that_quit() {
+    use ahjo_testkit::tmux::eventually;
+    let Some(tmux) = Tmux::start() else { return };
+    let shell = tmux.dir().join("shell");
+    ahjo_testkit::tmux::write_script(
+        &shell,
+        "#!/bin/sh\n[ \"$1\" = -c ] && exec /bin/bash \"$@\"\nexec /bin/bash --noprofile --norc -i\n",
+    );
+    tmux.new_session("keep", 80, 24);
+    tmux.run(&["set-option", "-g", "default-shell", shell.to_str().unwrap()]);
+    let node = node(&tmux, "harness quits false").await;
+    node.call(
+        "session_launch",
+        json!({"harness": "quits", "folder": tmux.dir(), "name": "left"}),
+    )
+    .await
+    .unwrap();
+    let sessions = listed(&node).await;
+    let left = sessions.iter().find(|s| s["name"] == "left").unwrap();
+    let pane = u32::try_from(left["panes"][0]["id"].as_u64().unwrap()).unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let frame = |up: Up| Message::Binary(protocol::encode_up(&up).into());
+    let text = Up::Send {
+        pane,
+        id: 7,
+        enter: true,
+        ready: true,
+        above: None,
+        text: "touch held".into(),
+    };
+    // Taken in the order one client sends them.
+    ws.send(frame(text)).await.unwrap();
+    let typed = Up::Input(pane, b"touch typed\r".to_vec());
+    ws.send(frame(typed)).await.unwrap();
+    let mut told = vec![
+        protocol::input_untaken(pane, protocol::Untaken::AgentQuit),
+        protocol::delivered(pane, 7, protocol::Outcome::Failed),
+    ];
+    until(&mut ws, "told that neither went in", |f| {
+        told.retain(|expected| expected != f);
+        told.is_empty()
+    })
+    .await;
+    node.call(
+        "session_send_keys",
+        json!({"session": "left", "keys": ["touch sent", "Enter"]}),
+    )
+    .await
+    .unwrap();
+    eventually("the command's keys", || {
+        tmux.dir().join("sent").exists().then_some(())
+    })
+    .await;
+    assert!(!tmux.dir().join("typed").exists());
+    assert!(!tmux.dir().join("held").exists());
     node.stop().await;
 }

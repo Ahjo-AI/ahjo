@@ -331,8 +331,8 @@ fi
 for a in "${apps[@]}"; do win_crates+=(-p "ahjo-app-$a"); done
 # Without the lock (9>&-): cargo may start sccache's server, which lives on
 # after the try and would keep every later one waiting.
-(cd "$LINUX" && exec heavy run --memory 4 --note "try-windows node $short" -- \
-  env PKG_CONFIG=/usr/bin/pkg-config cargo build --release "${linux_crates[@]}") > "$out/build-node.log" 2>&1 9>&- &
+(cd "$LINUX" && PKG_CONFIG=/usr/bin/pkg-config exec heavy run --memory 4 --note "try-windows node $short" -- \
+  cargo build --release "${linux_crates[@]}") > "$out/build-node.log" 2>&1 9>&- &
 node_build=$! builds=($!)
 (cd "$WIN" && exec heavy run --memory 9 --note "try-windows apps $short" -- \
   "$CARGO_EXE" build --release "${win_crates[@]}") > "$out/build-apps.log" 2>&1 9>&- &
