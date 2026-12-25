@@ -73,9 +73,9 @@ pub(super) struct RelaysPanel {
     input_whole: bool,
     /// Frozen relays asked for and not yet answered.
     asking: std::collections::HashSet<(String, String)>,
-    /// The runs on the trail this panel has seen on their node: only such a
-    /// run, gone from it, has left; a run just started may not be heard yet.
-    seen: std::collections::HashSet<(String, String)>,
+    /// The runs started here that their node has not told of yet. Any other
+    /// run that is not among a node's runs, once those are read, is gone.
+    unheard: std::collections::HashSet<(String, String)>,
     /// A resume asked and not yet answered, by run.
     resuming: Option<String>,
     /// The panel's own start form: a start here never touches the page's.
@@ -111,6 +111,7 @@ impl RelaysPanel {
                     // The form is done with, as on the page; the new run opens
                     // here, to follow it.
                     form.update(cx, |form, cx| form.close(cx));
+                    panel.unheard.insert((node.clone(), run.clone()));
                     panel.open(
                         View::Run {
                             node: node.clone(),
@@ -131,7 +132,7 @@ impl RelaysPanel {
             lit: Highlight::new(),
             frozen: Default::default(),
             input_whole: false,
-            seen: Default::default(),
+            unheard: Default::default(),
             asking: Default::default(),
             resuming: None,
             start,
@@ -1099,6 +1100,13 @@ impl Render for RelaysPanel {
         // A run or relay gone from its node leaves the trail.
         if let Some(page) = self.page.upgrade() {
             let store = &page.read(cx).state;
+            let is_here = |node: &str, run: &str| {
+                let feed = store.nodes.get(node);
+                feed.is_some_and(|feed| feed.runs.contains_key(run))
+            };
+            let trail = &self.trail;
+            self.unheard
+                .retain(|(node, run)| trail.holds_run(node, run) && !is_here(node, run));
             self.trail.keep(|v| match v {
                 View::List => true,
                 View::Relay { node, slug } => store
@@ -1107,23 +1115,12 @@ impl Render for RelaysPanel {
                     .and_then(|f| f.relays.as_ref())
                     .is_none_or(|r| r.iter().any(|l| &l.slug == slug)),
                 View::Run { node, run } => {
-                    let here = store
-                        .nodes
-                        .get(node)
-                        .is_none_or(|f| f.runs.contains_key(run));
-                    here || !self.seen.contains(&(node.clone(), run.clone()))
+                    let is_read = store.nodes.get(node).is_some_and(|f| f.runs_read);
+                    !is_read
+                        || is_here(node, run)
+                        || self.unheard.contains(&(node.clone(), run.clone()))
                 }
             });
-            if let View::Run { node, run } = self.trail.now()
-                && store
-                    .nodes
-                    .get(node)
-                    .is_some_and(|f| f.runs.contains_key(run))
-            {
-                self.seen.insert((node.clone(), run.clone()));
-            }
-            let trail = &self.trail;
-            self.seen.retain(|(node, run)| trail.holds_run(node, run));
         }
         let content = match self.trail.now().clone() {
             View::List => self.render_list(&t, cx),
