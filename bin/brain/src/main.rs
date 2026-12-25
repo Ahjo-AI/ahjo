@@ -83,8 +83,9 @@ usage:
   brain settle WRITE --finish|--undo|--keep
                                           end a write that met somebody's edit: do it, have the
                                           files as last committed, or leave them as they are
-  brain status                            what needs you: commits that could not be pushed, writes that
-                                          wait to be settled, and edits that are kept
+  brain status                            what needs you: commits that could not be pushed, a lock Git left
+                                          that stops pulls, writes that wait to be settled, and edits
+                                          that are kept
   brain signs                             signs that a page may be wrong, each with its line, why and
                                           since when: links to what is gone, and to a desk ask that
                                           was answered again after the line was written
