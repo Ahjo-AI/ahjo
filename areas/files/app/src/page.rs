@@ -284,9 +284,10 @@ pub struct FilesPage {
     /// the folders holding any of it.
     pub(crate) repos: HashMap<String, Vec<ahjo_files_contract::FileState>>,
     no_repo: std::collections::HashSet<String>,
-    status_asked: std::collections::HashSet<String>,
-    /// Repositories that changed while they were being read: read again.
-    status_due: std::collections::HashSet<String>,
+    /// The folders, each on its node, whose repository is being read.
+    status_asked: std::collections::HashSet<store::tabs::Key>,
+    /// Those that changed while they were being read: read again.
+    status_due: std::collections::HashSet<store::tabs::Key>,
     pub states: HashMap<String, char>,
     pub(crate) renames: HashMap<String, Rename>,
     pub holding: std::collections::HashSet<String>,
@@ -1150,6 +1151,10 @@ impl FilesPage {
         if self.tree.node != node {
             self.tree.choose_node(node);
             self.recent = None;
+            // What git said is by path, and of the node shown before.
+            self.repos.clear();
+            self.no_repo.clear();
+            self.mark_states();
             self.roots(cx);
             self.refresh_recent(cx);
         }

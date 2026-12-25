@@ -6638,6 +6638,36 @@ fn saving_with_nothing_typed_shows_what_changed_on_disk(cx: &mut TestAppContext)
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// What git says is of one node's files: another with the same paths does
+/// not take its marks, and coming back reads them again (ahjo-143l).
+#[gpui::test]
+fn what_git_says_stays_with_its_node(cx: &mut TestAppContext) {
+    let root = repository(
+        "files-status-node",
+        &[("note.txt", "before\n")],
+        &[("note.txt", "after\n")],
+    );
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-note.txt");
+    let marked = |cx: &mut VisualTestContext| {
+        until(cx, "marked as changed", |cx| {
+            page.read_with(cx, |p, _| !p.states.is_empty())
+        });
+    };
+    marked(cx);
+    let here = key_of(&running, &root, "note.txt");
+    let there = ("elsewhere".to_owned(), here.1.clone());
+    page.update_in(cx, |p, w, cx| {
+        p.show_tab(there.clone(), w, cx);
+        assert!(p.states.is_empty(), "another node's file");
+        p.show_tab(here, w, cx);
+    });
+    marked(cx);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Renames note.txt in the list to new.txt.
 fn rename_note(cx: &mut VisualTestContext) {
     menu_on(cx, "file-row-note.txt");

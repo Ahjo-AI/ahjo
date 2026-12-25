@@ -1089,13 +1089,18 @@ impl FilesPage {
     /// Asks what git says changed in the repository `folder` is in, unless
     /// that is known.
     pub(crate) fn ask_status(&mut self, folder: &str, cx: &mut Context<Self>) {
-        let known = self.repos.keys().any(|r| paths::inside(r, folder))
-            || self.no_repo.contains(folder)
-            || !self.status_asked.insert(folder.to_owned());
+        let known =
+            self.repos.keys().any(|r| paths::inside(r, folder)) || self.no_repo.contains(folder);
         if known || self.tree.node.is_empty() {
             return;
         }
-        self.read_status(folder.to_owned(), cx);
+        if self.status_asked.insert(self.on_shown_node(folder)) {
+            self.read_status(folder.to_owned(), cx);
+        }
+    }
+
+    fn on_shown_node(&self, folder: &str) -> Key {
+        (self.tree.node.clone(), folder.to_owned())
     }
 
     fn read_status(&mut self, folder: String, cx: &mut Context<Self>) {
@@ -1106,15 +1111,14 @@ impl FilesPage {
                 path: folder.clone(),
             },
             move |p, answer, cx| {
-                p.status_asked.remove(&folder);
-                let due = p.status_due.remove(&folder);
-                // Due again is due from the node shown now, which may hold a
-                // repository at the same path.
-                if due && p.status_asked.insert(folder.clone()) {
-                    p.read_status(folder.clone(), cx);
-                }
-                if p.tree.node != node {
+                let asked = (node, folder.clone());
+                p.status_asked.remove(&asked);
+                let due = p.status_due.remove(&asked);
+                if p.tree.node != asked.0 {
                     return;
+                }
+                if due && p.status_asked.insert(asked) {
+                    p.read_status(folder.clone(), cx);
                 }
                 if answer.as_ref().is_err_and(|error| {
                     matches!(
@@ -1172,17 +1176,18 @@ impl FilesPage {
     pub(crate) fn refresh_status(&mut self, cx: &mut Context<Self>) {
         let repos: Vec<String> = self.repos.keys().cloned().collect();
         for repo in repos {
-            if self.status_asked.insert(repo.clone()) {
+            let asked = self.on_shown_node(&repo);
+            if self.status_asked.insert(asked.clone()) {
                 self.read_status(repo, cx);
             } else {
                 // The answer on its way may be from before the change.
-                self.status_due.insert(repo);
+                self.status_due.insert(asked);
             }
         }
     }
 
     /// Each changed file's state, both ends of a rename, and the folders holding changes.
-    fn mark_states(&mut self) {
+    pub(super) fn mark_states(&mut self) {
         self.states.clear();
         self.renames.clear();
         self.holding.clear();
