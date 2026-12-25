@@ -40,6 +40,9 @@ const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 /// pane is sent each look; above it, those waiting longest go first.
 const OVERVIEW_BATCH: usize = 20;
 
+/// The pane that did not get what the client typed, and why.
+type Unheard = (PaneId, Untaken);
+
 pub(crate) struct Terminal {
     me: u64,
     hub: Arc<Hub>,
@@ -51,8 +54,8 @@ pub(crate) struct Terminal {
     outgoing: mpsc::Receiver<Vec<u8>>,
     /// The panes that did not get what the client typed, and why.
     untaken: (
-        mpsc::UnboundedSender<(PaneId, Untaken)>,
-        mpsc::UnboundedReceiver<(PaneId, Untaken)>,
+        mpsc::UnboundedSender<Unheard>,
+        mpsc::UnboundedReceiver<Unheard>,
     ),
     changes: watch::Receiver<u64>,
     launcher_changes: watch::Receiver<Arc<Config>>,
