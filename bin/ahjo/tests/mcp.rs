@@ -555,7 +555,7 @@ async fn fake_bridge() -> (
                         // Like Ahjo Brain's server, it says its old names when asked.
                         let mut listed = json!({ "tools": bridge_tools() });
                         if params["_meta"]["ahjo/renamed"] == true {
-                            listed["_meta"] = json!({ "ahjo/renamed": { "find": "search", "write": "brain_write" } });
+                            listed["_meta"] = json!({ "ahjo/renamed": { "find": "search", "write": "brain_write", "show": "guide" } });
                         }
                         json!({ "result": listed })
                     }
@@ -688,12 +688,14 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     let listed = rpc(address, "/mcp/assistant", "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
     let ahjo = ahjo::ASSISTANT.tools.len();
-    // Those the set names, as the bridge lists them; the others by search.
+    // Those the set names, as the bridge lists them, `guide` by its old name
+    // `show`, as the brain's tools are after their rename; the others by search.
     let listed_of_theirs = || {
         let mut theirs = bridge_tools();
         let named = ahjo::ASSISTANT.forwarded.unwrap();
-        (theirs.as_array_mut().unwrap()).retain(|tool| named.iter().any(|&n| tool["name"] == n));
-        assert_ne!(theirs, json!([]));
+        (theirs.as_array_mut().unwrap())
+            .retain(|tool| tool["name"] == "guide" || named.iter().any(|&n| tool["name"] == n));
+        assert_eq!(theirs.as_array().unwrap().len(), 2);
         theirs
     };
     let mut unasked = listed_of_theirs();

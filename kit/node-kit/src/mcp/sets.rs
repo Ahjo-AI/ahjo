@@ -63,9 +63,10 @@ pub struct ToolSet {
     /// them, and `command_search`, `command_read` and `command_change` find
     /// and run the server's tools in their place.
     pub forward: Option<&'static str>,
-    /// Which of the forwarded server's tools the set lists, by name; `None`
-    /// lists all. `command_search` finds the others, and each still answers
-    /// to its name.
+    /// Which of the forwarded server's tools the set lists, by name or by an
+    /// old name the server says still answers; `None` lists all.
+    /// `command_search` finds the others, and each still answers to its
+    /// name.
     pub forwarded: Option<&'static [&'static str]>,
     /// The changes `command_change` runs, by command name, if the set names
     /// it: `None` runs every change the set reaches, a list only those.

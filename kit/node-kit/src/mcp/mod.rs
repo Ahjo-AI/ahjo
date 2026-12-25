@@ -678,8 +678,14 @@ impl Mcp {
         if let Some(upstream) = self.forward(reach) {
             match upstream.tools().await {
                 Ok(theirs) => {
+                    // A name the set gives may be the tool's old one.
+                    let named: Option<Vec<String>> = named.map(|named| {
+                        let now = named.iter().filter_map(|name| theirs.tool(name));
+                        now.map(|(name, _)| name.to_owned()).collect()
+                    });
                     let listed = |tool: &Value| {
-                        named.is_none_or(|named| named.iter().any(|&name| tool["name"] == name))
+                        (named.as_ref())
+                            .is_none_or(|named| named.iter().any(|name| tool["name"] == **name))
                     };
                     for mut theirs in theirs.tools.into_iter().filter(listed) {
                         if !asked && let Some(tool) = theirs.as_object_mut() {
