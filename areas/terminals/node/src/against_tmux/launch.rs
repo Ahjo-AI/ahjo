@@ -144,11 +144,13 @@ async fn launches_in_the_folder_at_the_size_and_deletes_exactly_one() {
     runs_in(&server, "theirs", &folder).await;
     server.run(&["kill-session", "-t", "theirs"]);
 
-    crate::launch::delete(&server.socket(), &id).await.unwrap();
+    crate::launch::delete(&server.socket(), &id, None)
+        .await
+        .unwrap();
     let left = server.run(&["list-sessions", "-F", "#{session_name}"]);
     assert_eq!(left.trim(), "keep");
     assert!(
-        crate::launch::delete(&server.socket(), "keep")
+        crate::launch::delete(&server.socket(), "keep", None)
             .await
             .is_err()
     );
