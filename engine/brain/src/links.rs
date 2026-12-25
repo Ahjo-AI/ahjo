@@ -186,7 +186,8 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
             .find(|fence| line(at).starts_with(fence) && !never.contains(fence))
             .filter(|_| !is_inline(line(at)));
         let close = fence.and_then(|fence| {
-            let close = (at + 1..count).find(|&next| line(next).starts_with(fence));
+            let close = (at + 1..count)
+                .find(|&next| line(next).starts_with(fence) && !is_inline(line(next)));
             if close.is_none() {
                 never.push(fence);
             }
@@ -326,6 +327,24 @@ mod tests {
         );
         let code = "a `b` c\n```\nd\n```\ne\n~~~\nf";
         assert_eq!(without_code(code), "a  c\n\ne\n~~~\nf");
+    }
+
+    /// A line with its code in itself neither opens a block nor closes one.
+    #[test]
+    fn a_line_with_its_code_in_itself_is_no_fence() {
+        let moved = Move {
+            from: "rig/knots.md",
+            to: "rig/bends.md",
+        };
+        let again = |body: &str| relinked(body, &moved, "rig/rig.md", "rig/rig.md");
+        let before = "```x``` [[knots]]\n[[knots]]\n```\n[[knots]]\n```\n";
+        assert!(without_code(before).contains("[[knots]]\n[[knots]]\n"));
+        let after = "```x``` [[bends]]\n[[bends]]\n```\n[[knots]]\n```\n";
+        assert_eq!(again(before), (after.into(), 2));
+        let inside = "```\n```x```\n[[knots]]\n```\n[[knots]]\n";
+        assert_eq!(without_code(inside), "\n[[knots]]\n");
+        let after = "```\n```x```\n[[knots]]\n```\n[[bends]]\n";
+        assert_eq!(again(inside), (after.into(), 1));
     }
 
     #[test]
