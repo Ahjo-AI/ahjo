@@ -52,6 +52,9 @@ const SHORT: Most = Most {
     projects: 5,
 };
 
+/// The most lines a caller may ask of each list.
+pub const MOST_LINES: usize = 100;
+
 impl Most {
     pub fn new(is_summary: bool, limit: Option<usize>) -> Most {
         match limit {
@@ -333,9 +336,36 @@ pub fn shorten(shown: &mut AttentionShown) {
     }
     let lines: usize = rest.iter().map(|list| list.left_out).sum();
     let lines = lines + attention.left_out + issues.projects_left_out;
+    // Which command lists what no limit reaches.
+    let is_past = |lists: &[&Lines]| {
+        let mut lists = lists.iter();
+        lists.any(|list| list.lines.len() + list.left_out > MOST_LINES)
+    };
+    let is_past_projects = issues.projects.len() + issues.projects_left_out > MOST_LINES;
+    let past: Vec<&str> = [
+        (is_past(&[&sessions.agents_working]), "session_list"),
+        (
+            is_past(&[&runs.running, &runs.waiting, &runs.ended]),
+            "run_list",
+        ),
+        (is_past(&[&scheduled.active]), "scheduled_list"),
+        (
+            is_past(&[&issues.in_progress, &issues.look]) || is_past_projects,
+            "issue_list",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(is_past, command)| is_past.then_some(command))
+    .collect();
     shown.shortened = shortened(
         [
-            (lines > 0).then(|| format!("{lines} more lines: limit, for each list")),
+            (lines > 0).then(|| {
+                let past = match past.is_empty() {
+                    true => String::new(),
+                    false => format!(", to {MOST_LINES}, and all of them {}", past.join(", ")),
+                };
+                format!("{lines} more lines: limit, for each list{past}")
+            }),
             is_short.then(|| "next outside attention: full".to_owned()),
         ]
         .into_iter()

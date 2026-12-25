@@ -4,7 +4,7 @@
 //! first few (ahjo-k1dq.14).
 
 use ahjo_issue_contract::commands::{
-    IssueComment, IssueMatch, IssueStands, IssueSummary, ItemSummary, Relative,
+    IssueComment, IssueMatch, IssueStands, IssueSummary, ItemSummary, Relative, SHOWN_COMMENTS,
 };
 use ahjo_issue_contract::{Item, Relation, TextPart, list::short};
 use ahjo_node_kit::mcp::{cut, shortened};
@@ -71,10 +71,19 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
     let older = (comments.len()).saturating_sub(limit.unwrap_or(0));
     comments.drain(..older);
     let earlier_comments = shown.earlier_comments + older;
-    if earlier_comments > 0 {
-        left_out.push(format!(
-            "{earlier_comments} comments: limit, or issue_list_comments"
-        ));
+    if item.is_uncounted && limit.is_none() {
+        left_out
+            .push("its comments, which bd did not count: limit, or issue_list_comments".to_owned());
+    } else if earlier_comments > 0 {
+        let given = comments.len();
+        let way = if given >= SHOWN_COMMENTS {
+            "issue_list_comments".to_owned()
+        } else if given + earlier_comments > SHOWN_COMMENTS {
+            format!("limit for the latest {SHOWN_COMMENTS}, issue_list_comments for all")
+        } else {
+            "limit, or issue_list_comments".to_owned()
+        };
+        left_out.push(format!("{earlier_comments} comments: {way}"));
     }
     let is_long = |comment: &IssueComment| comment.text.chars().count() > COMMENT;
     if comments.iter().any(is_long) {
@@ -229,6 +238,19 @@ mod tests {
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
+
+        // A limit gives no more than the latest 20, so it is not named for the rest.
+        let mut many = stands();
+        many.shown.comments = (0..SHOWN_COMMENTS).map(comment).collect();
+        let said = issue(many, Some(50)).shortened.unwrap();
+        assert!(said.contains("3 comments: issue_list_comments"), "{said}");
+        let mut many = stands();
+        many.shown.earlier_comments = 40;
+        let said = issue(many, None).shortened.unwrap();
+        assert!(
+            said.contains("45 comments: limit for the latest 20"),
+            "{said}"
+        );
 
         let more = issue(stands(), Some(50));
         assert_eq!((more.family.len(), more.comments.len()), (14, 5));

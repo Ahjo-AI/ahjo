@@ -376,8 +376,11 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
     let is_summary = ahjo_node_kit::mcp::summary(args.full);
     let left_out = [
         (is_summary && more).then(|| "more sessions: next_cursor as cursor, or limit".to_owned()),
-        (is_summary && !sessions.is_empty())
-            .then(|| "panes, folders and reports already seen: full, or session_show".to_owned()),
+        (is_summary && !sessions.is_empty()).then(|| {
+            "panes, folders, created, active, dedicated, reports already seen and the ends of \
+                 long ones: full"
+                .to_owned()
+        }),
     ];
     let listed = |session: SessionSummary| match is_summary {
         true => ListedSession::Line(line(session)),

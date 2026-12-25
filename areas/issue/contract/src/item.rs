@@ -48,6 +48,9 @@ pub struct Item {
     pub parts: Vec<(TextPart, std::ops::Range<usize>)>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub comment_count: u32,
+    // bd did not say how many comments it has: the node's alone, never sent.
+    #[serde(skip)]
+    pub is_uncounted: bool,
     pub family: Family,
 }
 

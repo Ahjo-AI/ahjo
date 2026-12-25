@@ -75,7 +75,7 @@ pub use remote::Unpushed;
 pub use search::{Found, Partial, Results, Search};
 pub use sources::Unread;
 pub use tend::{Left, Moved, Tended, Way};
-pub use writes::{From, New, Version, Written};
+pub use writes::{From, New, Version, Written, version};
 
 /// A brain's folder, open for reading.
 pub struct Brain {

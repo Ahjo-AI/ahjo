@@ -216,6 +216,9 @@ fn a_summary_keeps_what_needs_attention_and_says_what_it_left_out() {
     let whole = shape(busy(), now(), None, &WHOLE);
     let mut short = shape(busy(), now(), None, &Most::new(true, None));
     shorten(&mut short);
+    let size = serde_json::to_string(&short).unwrap().len();
+    println!("a chat's summary of a busy node, its runs too: {size} bytes");
+    assert!(size < 5 * 1024, "{size} bytes");
     assert_eq!(refs(&short.attention), refs(&whole.attention));
     assert!(short.attention.lines.iter().all(|l| !l.next.is_empty()));
     assert_eq!(short.issues.in_progress.lines.len(), 4);
@@ -225,6 +228,11 @@ fn a_summary_keeps_what_needs_attention_and_says_what_it_left_out() {
     let said = short.shortened.unwrap();
     assert!(said.contains("more lines: limit"), "{said}");
     assert!(said.contains("next outside attention: full"), "{said}");
+    // 105 are in progress, and a limit gives 100.
+    assert!(
+        said.contains("to 100, and all of them issue_list"),
+        "{said}"
+    );
 
     let more = shape(busy(), now(), None, &Most::new(true, Some(50)));
     assert_eq!(more.issues.in_progress.lines.len(), 50);

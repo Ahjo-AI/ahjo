@@ -454,7 +454,7 @@ impl Issues {
     /// Every comment on a Bead, the newest last; none for a GitHub issue.
     /// A Bead the store counts none on is not asked about.
     pub async fn all_comments(&self, item: &Item) -> Result<Vec<IssueComment>, Error> {
-        if item.comment_count == 0 {
+        if item.comment_count == 0 && !item.is_uncounted {
             return Ok(Vec::new());
         }
         let Ok(IssueRef::Bead { folder, id, .. }) =

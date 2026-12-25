@@ -543,32 +543,75 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, "other.tail1.ts.net", ""), 403);
 }
 
-/// A chat reads the start of a long page and short results, is told what gives
-/// the rest, and cannot write a part back over the page (ahjo-k1dq.14).
+/// A chat reads the start of a long page and short results, and is told what
+/// gives the rest. Neither a part nor the refusal of a write tells it the
+/// page's version, with which it could write the part back over the whole page
+/// (ahjo-k1dq.14).
 #[test]
 fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     let home = in_git(GOOD);
-    let long = format!("{NOTE}\n{}", "höyläys ".repeat(2_000));
+    let long = format!("{NOTE}\n[[hull]]\n{}", "höyläys ".repeat(2_000));
     home.write(CARE, &long);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "long"]);
     let _serving = home.serve();
     let mut agent = Agent::at(&home);
     let at = listens(&home);
-    let asks = |tool: &str, arguments: Value| {
+    let sends = |tool: &str, arguments: Value| {
         let call = json!({"name": tool, "arguments": arguments, "_meta": {"ahjo/chat": "Muse"}});
-        let (_, answer) = posts(&at, &at, "", "tools/call", call);
-        assert_ne!(answer["result"]["isError"], true, "{answer}");
-        answer["result"]["structuredContent"].clone()
+        posts(&at, &at, "", "tools/call", call).1["result"].clone()
+    };
+    let asks = |tool: &str, arguments: Value| {
+        let answer = sends(tool, arguments);
+        assert_ne!(answer["isError"], true, "{answer}");
+        answer["structuredContent"].clone()
+    };
+    let refused = |tool: &str, arguments: Value| {
+        let answer = sends(tool, arguments);
+        assert_eq!(answer["isError"], true, "{answer}");
+        answer["content"][0]["text"].as_str().unwrap().to_owned()
     };
     let part = asks("brain_show", json!({"slug": "boat-care"}));
-    assert_eq!(part["content"].as_str().unwrap().chars().count(), 4_000);
+    assert_eq!(part["content"].as_str().unwrap().chars().count(), 6_000);
     assert!(part.get("version").is_none(), "{part}");
     let length = long.chars().count().to_string();
     let said = part["shortened"].as_str().unwrap();
-    holds(said, &[&length, "offset", "limit", "full"]);
+    holds(said, &[&length, "next_offset", "full", "part_of"]);
+
+    let version = agent.calls("brain_show", json!({"slug": "boat-care"}))["version"].clone();
+    let version = version.as_str().unwrap();
+    let write = |guard: Value| {
+        let mut asked = json!({"path": CARE, "content": part["content"], "message": "a part"});
+        let guard = guard.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(guard);
+        refused("brain_write_page", asked)
+    };
+    let mark = part["part_of"].as_str().unwrap();
+    assert!(!mark.contains(version), "{mark}");
+    for (guard, code, way) in [
+        (json!({}), "base_required", "full"),
+        (json!({"new": true}), "page_exists", "full"),
+        (json!({"base": "0123456789ab"}), "page_changed", "full"),
+        (json!({"base": mark}), "bad_request", "whole"),
+    ] {
+        let said = write(guard);
+        holds(&said, &[code, way]);
+        assert!(!said.contains(version), "{code}: {said}");
+    }
+    let kept = std::fs::read_to_string(home.pages().join(CARE)).unwrap();
+    assert!(kept == long, "the page was written over");
     let next = json!({"slug": "boat-care", "offset": part["next_offset"], "limit": 100_000});
     let rest = asks("brain_show", next);
     let read = [&part, &rest].map(|part| part["content"].as_str().unwrap());
     assert!(read.concat() == long, "the parts are not the page");
+    assert_eq!(rest["part_of"], part["part_of"]);
+    assert_ne!(part["related"], json!([]), "{part}");
+    assert_eq!(rest["related"], json!([]), "a later part is text: {rest}");
+    let past = refused(
+        "brain_show",
+        json!({"slug": "boat-care", "offset": long.chars().count()}),
+    );
+    holds(&past, &["nothing more", &length]);
     let mut whole = asks("brain_show", json!({"slug": "boat-care", "full": true}));
     assert_eq!(
         whole,
@@ -580,6 +623,28 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
         "a short page is whole: {whole}"
     );
     assert!(whole.get("shortened").is_none(), "{whole}");
+
+    // The next part of a page changed since says so.
+    home.write(CARE, &format!("{long}More.\n"));
+    let next = json!({"slug": "boat-care", "offset": part["next_offset"]});
+    assert_ne!(asks("brain_show", next)["part_of"], part["part_of"]);
+    // Full stops at 100,000 characters, a limit at 200,000, and what is said
+    // to give the rest does.
+    let said = |length: usize, asked: Value| {
+        home.write(CARE, &format!("{NOTE}{}", "y".repeat(length - NOTE.len())));
+        let read = asks("brain_show", asked);
+        assert!(read.get("version").is_none(), "{length}");
+        read["shortened"].as_str().unwrap().to_owned()
+    };
+    let full = json!({"slug": "boat-care", "full": true});
+    holds(
+        &said(150_000, full.clone()),
+        &["limit 150000 without offset"],
+    );
+    let whole_by = json!({"slug": "boat-care", "limit": 150_000});
+    assert!(asks("brain_show", whole_by)["version"].is_string());
+    let told = said(250_000, full);
+    holds(&told, &["next_offset as offset", "too long to give whole"]);
 
     let query = json!({"query": "boats"});
     let every = agent.calls("brain_search", query.clone());
@@ -597,7 +662,7 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert!(short["results"][0].get("path").is_none(), "{short}");
     holds(
         short["shortened"].as_str().unwrap(),
-        &["cursor", "limit", "full"],
+        &["cursor", "limit", "full", "expires"],
     );
     let next = json!({"query": "boats", "limit": 49, "cursor": short["next_cursor"]});
     let rest = asks("brain_search", next);

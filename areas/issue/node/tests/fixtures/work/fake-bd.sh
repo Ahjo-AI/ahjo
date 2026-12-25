@@ -13,6 +13,7 @@
 # update or a comment is made.
 # A test holds back a create, an update or a close with .beads/held, until it takes it away, and
 # has a create, an update or a comment refused with .beads/refuses.
+# With .beads/no-counts it says of no Bead how many comments it has.
 # Where a test made the store a Dolt manifest, a write changes it, as real bd's
 # does, so a node that watches the store reads it again.
 set -eu
@@ -71,7 +72,7 @@ show() {
   [ -n "$(field "$id" parent)" ] && printf ',"parent":"%s"' "$(field "$id" parent)"
   [ -n "$(field "$id" reason)" ] && printf ',"close_reason":"%s"' "$(written "$id" reason)"
   comments=$(ls ".beads/$id/comments" 2>/dev/null | wc -l)
-  [ "$comments" -eq 0 ] || printf ',"comment_count":%d' "$comments"
+  [ -f .beads/no-counts ] || printf ',"comment_count":%d' "$comments"
   printf ',"labels":['
   sep=''
   while IFS= read -r label; do

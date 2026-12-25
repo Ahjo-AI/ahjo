@@ -37,11 +37,11 @@
     }
   },
   "answers": {
-    "attention_show": 1900,
-    "session_list": 2500,
-    "issue_show": 4400,
-    "issue_search": 4300,
-    "brain_search": 3700,
-    "brain_show": 6800
+    "attention_show": 4600,
+    "session_list": 5200,
+    "issue_show": 6300,
+    "issue_search": 4900,
+    "brain_search": 4300,
+    "brain_show": 10200
   }
 }

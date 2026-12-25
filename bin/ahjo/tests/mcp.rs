@@ -2402,7 +2402,15 @@ async fn a_chat_gets_the_session_list_in_pages() {
     assert_eq!(line["state"], whole["state"]);
     assert!(line.get("panes").is_none(), "{line}");
     let said = first["shortened"].as_str().unwrap();
-    for argument in ["cursor", "limit", "full"] {
+    for argument in [
+        "cursor",
+        "limit",
+        "full",
+        "created",
+        "active",
+        "dedicated",
+        "ends of long",
+    ] {
         assert!(said.contains(argument), "{argument}: {said}");
     }
     let full = read(json!({ "full": true }));
