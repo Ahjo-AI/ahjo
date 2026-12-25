@@ -486,6 +486,12 @@ fn tab_moves_an_item_in_and_out() {
     check("- a\n- b|\n  - c", &[Tab], "- a\n  - b|\n    - c");
     check("- a\n  - x\n- b|", &[Tab], "- a\n  - x\n  - b|");
     check("- a\n  - b|\n    - c", &[Out], "- a\n- b|\n  - c");
+    check("- a\n  - b\n  - c|", &[Out], "- a\n  - b\n- c|");
+    check(
+        "- a\n  - x\n  1. y\n- b|",
+        &[Tab],
+        "- a\n  - x\n  1. y\n  2. b|",
+    );
     check(
         "1. a\n   - x\n2. b|\n3. c",
         &[Tab],
