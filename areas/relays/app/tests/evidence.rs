@@ -264,6 +264,25 @@ fn evidence_links_and_attempt_images(cx: &mut TestAppContext) {
         cx.debug_bounds(Box::leak(problem_selector.clone().into_boxed_str()))
             .is_some()
     });
+    // In a narrow window with both lists open the run's name and number
+    // stay in its head, and what had no room is in its "…" menu.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    until(cx, "the narrow head", |cx| {
+        cx.debug_bounds("run-number-1")
+            .is_some_and(|n| n.right() <= px(1000.))
+    });
+    let number = cx.debug_bounds("run-number-1").unwrap();
+    let name = cx.debug_bounds("run-relay-Hello").unwrap();
+    let more = cx.debug_bounds("run-more").unwrap();
+    assert!(name.size.width >= px(200.), "{name:?}");
+    assert!(number.right() <= name.right() && more.right() <= px(1000.));
+    click(cx, "run-more");
+    until(cx, "the folded actions", |cx| {
+        cx.debug_bounds("menu-label-Run again").is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_resize(wide);
     let files = e["files"].as_array().unwrap();
     let (index, file) = files
         .iter()
@@ -435,6 +454,17 @@ fn the_board_links_a_steps_brief_and_outputs_beside_it(cx: &mut TestAppContext) 
             && cx.debug_bounds("board-attempt-fmn_work-1").is_some()
             && cx.debug_bounds("board-link-fmn_work-1-0").is_some()
     });
+    // The gate's ports stand clear of its gatehouse and its card.
+    let at = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector}"))
+    };
+    let content = at(cx, "gate-content-gate_review");
+    let way_in = at(cx, "gate-port-gate_review:in");
+    let pass = at(cx, "gate-port-gate_review:pass");
+    let fail = at(cx, "gate-port-gate_review:fail");
+    assert!(way_in.right() < content.left() && pass.left() > content.right());
+    assert!(fail.top() > content.bottom() && fail.right() < content.left());
     let work = running.attempts["attempts"]["steps"]
         .as_array()
         .unwrap()
