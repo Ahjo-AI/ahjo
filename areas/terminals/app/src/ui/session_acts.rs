@@ -294,6 +294,16 @@ impl Terminals {
         let (mut sent, mut refused) = (vec![], left);
         for (k, held) in meant {
             let s = match self.fleet.surely(&k.node, held) {
+                Ok(s) if held.is_older_than_its_time(s) => {
+                    let again = match picked {
+                        true => {
+                            "it was picked before its device said when it started, pick it again"
+                        }
+                        false => "its device has only now said when it started, try again",
+                    };
+                    refused.push((k.name.clone(), again.to_string()));
+                    continue;
+                }
                 Ok(s) => s.clone(),
                 Err(lost) => {
                     refused.push((k.name.clone(), lost.words().to_string()));
