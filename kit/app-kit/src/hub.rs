@@ -670,6 +670,7 @@ impl Hub {
         let alone = panel.on == SideOn::OwnPage;
         self.change_panel(cx, |h| {
             let page = h.shown.unwrap_or_default();
+            h.panels.has_one_place(&panel.name);
             h.panels.parts_mut().show(panel, alone, page)
         });
     }
@@ -681,6 +682,7 @@ impl Hub {
         (self.panels).change(&panel.name, |c| *c = panel.clone());
         self.change_panel(cx, |h| {
             let page = h.shown.unwrap_or_default();
+            h.panels.has_one_place(&panel.name);
             h.panels.parts_mut().offer(panel, page)
         });
     }

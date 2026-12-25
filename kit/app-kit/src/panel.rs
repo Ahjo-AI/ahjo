@@ -1135,6 +1135,13 @@ impl<T: Named> Parts<T> {
         self.held.retain(|c| c.name() != name);
     }
 
+    /// What is there for one act no longer waits here under `name`.
+    pub(crate) fn forget_held(&mut self, name: &str) {
+        if self.held.iter().any(|c| c.name() == name) {
+            self.forget_news(name);
+        }
+    }
+
     /// Once the panel is open, what waited in it shows.
     pub(crate) fn show_news(&mut self) {
         if self.is_open() {

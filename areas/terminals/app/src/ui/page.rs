@@ -388,6 +388,7 @@ pub struct Terminals {
     /// The drafts of the sessions Send is not open for now, each by the
     /// session it was opened for (`Draft::draft_for`).
     pub send_drafts: HashMap<Option<Key>, super::send::Kept>,
+    pub send_waits: super::send::Waits,
     /// Send's area: a click in it that gives the keyboard to nothing
     /// there goes on with the draft.
     pub send_area: gpui::FocusHandle,
@@ -588,6 +589,7 @@ impl Terminals {
             send_targets: vec![],
             send: Default::default(),
             send_drafts: HashMap::new(),
+            send_waits: Default::default(),
             find_query,
             find_cursor: 0,
             find_shown: None,
@@ -1670,6 +1672,10 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) -> ahjo_app_kit::panel::Panel {
         let view = surface::view(self.me.clone(), name, cx);
+        if name == surface::SEND {
+            cx.observe_release(&view, |page, _, cx| page.send_left(cx))
+                .detach();
+        }
         let panel = ahjo_app_kit::panel::Panel::new(name, view);
         // Send is there for one message, and goes when it is sent.
         if name == surface::SEND {

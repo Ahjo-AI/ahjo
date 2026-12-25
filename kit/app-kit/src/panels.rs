@@ -238,6 +238,16 @@ impl<T: Named + Clone> Panels<T> {
         did
     }
 
+    /// What is there for one act has one place: `name` comes into the panel
+    /// shown, and waits in no other.
+    pub(crate) fn has_one_place(&mut self, name: &str) {
+        let at = self.at;
+        let others = self.all.iter_mut().enumerate().filter(|(i, _)| *i != at);
+        for (_, panel) in others {
+            panel.parts.forget_held(name);
+        }
+    }
+
     /// Changes content `name` wherever it stands.
     pub fn change(&mut self, name: &str, mut change: impl FnMut(&mut T)) {
         for panel in &mut self.all {
