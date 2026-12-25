@@ -149,7 +149,11 @@ same commit, upgrades the node, reads `ahjo version --json` once and pushes
 the tag. Run it as one background job and wait for it to finish: while `heavy`
 queues the builds it outlasts a foreground command. It stops at the first
 failed step, so a failed fetch or build never reaches the upgrade and leaves
-no tag. From the upgrade on the tag stays, since the node may run it; if the
+no tag. Where Host gives out this machine's room
+(`/srv/data/host/settings.toml` is there), it stops too when the new build
+cannot read Host's ledger, since every heavy job would be refused: run
+`/srv/ops/host-admission/switch off`, deploy, and run it again with `on`.
+From the upgrade on the tag stays, since the node may run it; if the
 check or the push fails, deploy says so and how to push it.
 
 ```sh

@@ -11,7 +11,9 @@ use super::identity::{Group, Process};
 
 /// The version of the file's shape. Any change of it is a new version, an
 /// added field too: a build that does not know a field would write the file
-/// back without it, so it refuses the file.
+/// back without it, so it refuses the file. Where Host is in charge, such a
+/// build goes in only after `ahjo host close` (`skills/change-ahjo/deploy`
+/// checks it).
 pub const LEDGER_VERSION: u32 = 5;
 
 /// More than any machine has, in bytes (a pebibyte), and more claims than
