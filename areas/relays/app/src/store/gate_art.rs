@@ -85,8 +85,9 @@ pub const TITLE_H: f32 = 19.;
 pub const LINE_H: f32 = 17.;
 pub const WHO_H: f32 = 22.;
 pub const TRIES_H: f32 = 18.;
-/// How wide a condition's lines run.
-pub const WORDS_W: f32 = 172.;
+/// How wide a condition's lines run. Narrower, more conditions wrap, and
+/// the line drops on boards placed by hand.
+pub const WORDS_W: f32 = 184.;
 /// The width a condition is measured at to count its lines: a little
 /// under the room it has, so the guess never comes up a line short of how
 /// the app's type wraps.
