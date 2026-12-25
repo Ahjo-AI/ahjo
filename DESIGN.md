@@ -67,7 +67,8 @@ read.
   pictures, a clip, a page or a document. It carries the agent's reasoned view
   and waits for the user's answer.
 - **The brain** keeps three kinds of thing:
-  - **originals**, which never change;
+  - **originals**, which never change, and are deleted for good only by the
+    user's own command (AH257);
   - **extractions**, which models can write again;
   - **understanding**, which is edited with care.
 

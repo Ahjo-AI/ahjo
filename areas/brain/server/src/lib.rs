@@ -81,7 +81,11 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let places = Places::read(&setup.config, &setup.dir)?;
     places.prepare()?;
     let tools = ask::reading(setup.address);
-    let asker = ask::Asker::new(settings::Ask::read(&setup.config)?, tools.clone());
+    let asker = ask::Asker::new(
+        settings::Ask::read(&setup.config)?,
+        tools.clone(),
+        setup.dir.clone(),
+    );
     let (tending, at) = settings::Tending::read(&setup.config)?;
     let own = [&places.pages, &places.sources, &places.index, &setup.dir];
     let own: Vec<&PathBuf> = own.into_iter().chain(&setup.home).collect();

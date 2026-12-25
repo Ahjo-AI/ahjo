@@ -83,6 +83,7 @@ const WORDS: &[&str] = &[
     "ls-files",
     "ls-tree",
     "read-tree",
+    "rev-list",
     "rev-parse",
     "status",
     "update-index",

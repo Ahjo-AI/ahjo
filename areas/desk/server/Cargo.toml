@@ -33,3 +33,4 @@ tokio = { version = "1", features = ["process", "rt", "sync", "time"] }
 # Runs the page's own script in its tests.
 [target.'cfg(unix)'.dev-dependencies]
 rquickjs = "0.15"
+ahjo-brain-engine = { path = "../../../engine/brain" }
