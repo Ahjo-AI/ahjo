@@ -52,7 +52,8 @@ that job's room. Host does not give out this machine's room yet: without
 
   --memory          GiB: the most memory it may use, enforced. What is
                     reserved is what such jobs held before, or else all of
-                    it, as for every job that a shell runs
+                    it, as for every job that a shell runs, or a
+                    launcher such as taskset
   --hold            GiB: reserve this much instead; alone, it is the most too
   --windows-memory  GiB: what it needs of Windows' memory. For a command that
                     is a Windows program (.exe) it is --memory, or --hold,

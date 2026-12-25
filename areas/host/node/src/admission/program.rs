@@ -47,18 +47,30 @@ const LAUNCHERS: [Launcher; 5] = [
     },
 ];
 
-/// What a shell runs is in its script or behind `-c`, where it is not read.
-const SHELLS: [&str; 5] = ["bash", "dash", "fish", "sh", "zsh"];
+/// Shells, whose script or `-c` is not read, and launchers that are not read
+/// through.
+const NOT_READ: [&str; 12] = [
+    "bash", "chrt", "dash", "fish", "ionice", "ksh", "sh", "stdbuf", "taskset", "time", "xvfb-run",
+    "zsh",
+];
+
+/// The name of a job whose command begins with what is no program: it could
+/// be a variable with its value, which is told to nobody.
+const NO_NAME: &str = "unnamed";
 
 /// Whether `program` says nothing of what a job holds: what one such job held
 /// is no measure for the next.
 pub(super) fn runs_anything(program: &str) -> bool {
-    SHELLS.contains(&program) || LAUNCHERS.iter().any(|launcher| launcher.name == program)
+    let is_read = program != NO_NAME && !NOT_READ.contains(&program);
+    !is_read || LAUNCHERS.iter().any(|launcher| launcher.name == program)
 }
 
-/// The name of the program that `command` runs, never its arguments: of the
-/// last launcher where what follows it cannot be read.
+/// The name of the program that `command` runs, never its arguments or a
+/// variable: of the last launcher where what follows it cannot be read.
 pub(super) fn name(command: &[OsString]) -> String {
+    if is_variable(&command[0]) {
+        return NO_NAME.into();
+    }
     let mut command = command;
     loop {
         let name = file_name(&command[0]);
@@ -70,6 +82,10 @@ pub(super) fn name(command: &[OsString]) -> String {
     }
 }
 
+fn is_variable(word: &OsString) -> bool {
+    word.to_string_lossy().contains('=')
+}
+
 fn file_name(program: &OsString) -> String {
     let name = Path::new(program).file_name().unwrap_or(program);
     name.to_string_lossy().chars().take(128).collect()
@@ -79,7 +95,8 @@ impl Launcher {
     /// The command it starts, none where there is none or an option is not
     /// known.
     fn starts<'a>(&self, mut args: &'a [OsString]) -> Option<&'a [OsString]> {
-        while let Some(arg) = args.first()?.to_str().filter(|arg| arg.starts_with('-')) {
+        while args.first()?.to_string_lossy().starts_with('-') {
+            let arg = args[0].to_str()?;
             if arg == "--" {
                 args = &args[1..];
                 break;
@@ -99,13 +116,21 @@ impl Launcher {
             };
             args = args.get(taken..)?;
         }
-        args = args.get(self.own..)?;
+        // `timeout`'s is how long, without which its program is not where it
+        // seems to be.
+        let is_number = |own: &OsString| {
+            own.to_string_lossy()
+                .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        };
+        if !args.get(..self.own)?.iter().all(is_number) {
+            return None;
+        }
+        args = &args[self.own..];
         if self.name == "env" {
-            let is_variable = |arg: &OsString| arg.to_string_lossy().contains('=');
             let variables = args.iter().take_while(|arg| is_variable(arg)).count();
             args = &args[variables..];
         }
-        (!args.is_empty()).then_some(args)
+        (!is_variable(args.first()?)).then_some(args)
     }
 }
 
@@ -137,9 +162,24 @@ mod tests {
             ("nice -19 cargo", "nice"),
             ("timeout 60", "timeout"),
             ("taskset 1 cargo", "taskset"),
+            ("timeout -k 5 cargo build", "timeout"),
+            // A value in the wrong place is not told.
+            ("TOKEN=secret cargo", "unnamed"),
+            ("nice TOKEN=secret cargo", "nice"),
+            ("timeout 60 TOKEN=secret cargo", "timeout"),
         ] {
             let words: Vec<OsString> = command.split(' ').map(Into::into).collect();
             assert_eq!(name(&words), program, "{command}");
         }
+        let not_text = std::os::unix::ffi::OsStringExt::from_vec(b"-C/w/secret\xff".to_vec());
+        assert_eq!(name(&["env".into(), not_text, "cargo".into()]), "env");
+    }
+
+    #[test]
+    fn what_runs_anything_is_no_measure() {
+        for program in ["env", "timeout", "sh", "taskset", "unnamed"] {
+            assert!(runs_anything(program), "{program}");
+        }
+        assert!(!runs_anything("cargo"));
     }
 }
