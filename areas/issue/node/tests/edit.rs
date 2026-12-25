@@ -433,10 +433,7 @@ async fn comments_are_added_and_read_back_newest_last() {
     let runs = calls(&dir);
     assert!(!runs.iter().any(|c| c.starts_with("comments")), "{runs:?}");
     let two = node
-        .call(
-            "issue_show",
-            json!({"ref": "cm-1", "full": false, "limit": 2}),
-        )
+        .call("issue_show", json!({"ref": "cm-1", "limit": 2}))
         .await
         .unwrap();
     assert_eq!(two["comments"][1]["text"], "C23", "{two}");

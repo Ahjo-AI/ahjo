@@ -32,8 +32,8 @@ const LETTERS: usize = 100_000;
 const MOST_LETTERS: usize = 200_000;
 /// What a chat gets of a search and of a page when it names no limit: a search
 /// was 8 KB and a page 10 KB, before the chat could tell whether it is the
-/// one it wants (ahjo-k1dq.14). Of a page, the text up to there is most pages
-/// whole; of each line, enough to choose by.
+/// one it wants (ahjo-k1dq.14). A third of the pages read fit whole, and of
+/// the rest the start says whether to go on; of each line, enough to choose by.
 const CHAT_RESULTS: usize = 8;
 const CHAT_LETTERS: usize = 4_000;
 const CHAT_RELATED: usize = 8;
@@ -801,9 +801,9 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         told.push("Nothing matches closely. Try other words or an alias.".into());
     }
     let left_out = [
-        (is_summary && truncated).then(|| "more results: next_cursor as cursor, or limit"),
+        (is_summary && truncated).then_some("more results: next_cursor as cursor, or limit"),
         (is_summary && !found.is_empty())
-            .then(|| "paths, term coverage and the ends of long summaries and snippets: full"),
+            .then_some("paths, term coverage and the ends of long summaries and snippets: full"),
     ];
     let result = |found: ahjo_brain_engine::Found| match is_summary {
         true => Found::Line(FoundLine {

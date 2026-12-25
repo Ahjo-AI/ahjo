@@ -277,7 +277,8 @@ impl Area for WorkArea {
         let show = Command::for_request(Effect::Reads, move |args: ShowIssue| {
             let (work, node, commands) = (work.clone(), node.clone(), commands.clone());
             async move {
-                let is_summary = mcp::summary(args.full);
+                // Only a summary has a limit, so naming one asks for it.
+                let is_summary = mcp::summary(args.full.or(args.limit.map(|_| false)));
                 let limit = args.limit.map(|n| page::limit(Some(n))).transpose()?;
                 let reference = work.place(&args.reference).await?;
                 let (item, live) = tokio::join!(work.read(&reference), live::read(&commands));
