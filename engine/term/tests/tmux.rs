@@ -779,6 +779,49 @@ async fn sent_text_arrives_intact() {
     assert_eq!(delivered_text("no enter", false, false).await, "no enter");
 }
 
+/// ahjo-p2kw: bash takes the byte after a lone Escape as part of the same
+/// key, however late, so a paste arrived as `[200~text~` and did not run.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_sent_to_bash_after_escape_arrives_whole() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    // The line typed before the Escape is kept.
+    engine.send_input(pane, b"echo a".to_vec()).await.unwrap();
+    engine.send_input(pane, vec![0x1b]).await.unwrap();
+    let sent = engine.deliver(pane, "b-$((40+2))".into(), true).await;
+    sent.unwrap().await.expect("tmux took the text");
+    read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
+/// Agents and editors bind Ctrl+G, so only bash gets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let program = "printf '\\033[?2004hready'; stty raw -echo; exec cat -v";
+    server.run(&["new-session", "-d", "-s", "agent", "-x", "80", program]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "ready").await;
+    eventually("cat to run", || {
+        (server.display("agent", "#{pane_current_command}") == "cat").then_some(())
+    })
+    .await;
+    engine.send_input(pane, vec![0x1b]).await.unwrap();
+    let sent = engine.deliver(pane, "text".into(), false).await;
+    sent.unwrap().await.expect("tmux took the text");
+    read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+    engine.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sending_to_a_missing_pane_fails() {
     let Some(server) = Server::start() else {

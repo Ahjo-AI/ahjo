@@ -49,11 +49,17 @@
 //! delivery up, and what was typed since with it, so the user is never
 //! locked out of a pane by a wait.
 //!
+//! After a lone Escape, bash takes the next byte as part of the same key,
+//! however late it comes: a paste would lose the ESC it opens with and be
+//! read as typed. So where Escape was the last key sent to a pane, a paste
+//! into bash follows a Ctrl+G, which ends that key and keeps the line
+//! ([`end_escape`]).
+//!
 //! A program may also put a question up after it looked ready, as Codex
 //! draws its composer first and its update menu over it later. So a delivery
 //! that waited looks once more before its Enter, and withholds it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -246,6 +252,22 @@ fn guarded_input(pane: PaneId, pid: Option<&str>, command: &str) -> String {
     format!(
         "if-shell -F -t %{pane} '{condition}' '{command}' 'display-message -p -t %{pane} \"#{{?{INPUT_BLOCKER},blocked:{INPUT_BLOCKER},target-changed}}\"'"
     )
+}
+
+/// Presses Ctrl+G if bash reads the pane. Only bash: agents and editors bind
+/// the key. Either branch answers once.
+fn end_escape(pane: PaneId) -> String {
+    let bash = "#{==:#{pane_current_command},bash}";
+    format!(
+        "if-shell -F -t %{pane} '#{{&&:#{{==:{INPUT_BLOCKER},}},{bash}}}' 'send-keys -t %{pane} C-g' 'display-message -p other'"
+    )
+}
+
+/// Whether bash waits for the rest of a key after `data`, given whether it
+/// did before: a second Escape ends the first.
+fn leaves_escape(data: &[u8], before: bool) -> bool {
+    let escapes = data.iter().rev().take_while(|byte| **byte == 0x1b).count();
+    (escapes % 2 == 1) != (before && escapes == data.len())
 }
 
 /// The error of a delivery that waited for its pane to get ready for a
@@ -455,6 +477,8 @@ pub(super) enum Step {
     /// The tmux guard and its selected branch each reply in control mode.
     Guard,
     GuardResult,
+    /// The Ctrl+G before a paste, if bash reads; its branch replies too.
+    EndEscape,
     Submit,
 }
 
@@ -517,10 +541,12 @@ impl Current {
         &mut self,
         session: &str,
         has_pane_modes: bool,
+        escaped: &mut HashSet<PaneId>,
         out: &mut String,
         pending: &mut VecDeque<Pending>,
     ) {
         let pane = self.pane;
+        let ends_escape = escaped.remove(&pane) && has_pane_modes;
         let buffer = buffer_name(session);
         let paste = format!("paste-buffer -p -d -b {buffer} -t %{pane}");
         let paste = if has_pane_modes {
@@ -528,14 +554,17 @@ impl Current {
         } else {
             (paste, Step::Paste)
         };
-        let steps = [
+        let mut steps = vec![
             (pid_command(pane), Step::Pid),
             (
                 format!("set-buffer -b {buffer} -- {}", control::quote(&self.text)),
                 Step::Paste,
             ),
-            paste,
         ];
+        if ends_escape {
+            steps.push((end_escape(pane), Step::EndEscape));
+        }
+        steps.push(paste);
         self.phase = Phase::Pasting;
         self.pasting = true;
         self.outstanding = steps.len();
@@ -608,6 +637,8 @@ pub(super) struct Deliveries {
     current: Option<Current>,
     left: Option<Left>,
     start: Start,
+    /// The panes whose last key from us was a lone Escape.
+    escaped: HashSet<PaneId>,
 }
 
 impl Deliveries {
@@ -652,8 +683,7 @@ impl Deliveries {
             return;
         }
         if self.current.is_none() && self.queue.is_empty() {
-            let keys = control::send_keys_hex(pane, &input.data);
-            send(out, pending, keys, Pending::Input);
+            self.send_keys(pane, &input.data, out, pending);
             return;
         }
         // A launch's own command line is not given up: its caller would
@@ -677,6 +707,22 @@ impl Deliveries {
             let _ = current.done.send(Heard::NotReady);
             self.start_next(session, out, pending);
         }
+    }
+
+    fn send_keys(
+        &mut self,
+        pane: PaneId,
+        data: &[u8],
+        out: &mut String,
+        pending: &mut VecDeque<Pending>,
+    ) {
+        if leaves_escape(data, self.escaped.contains(&pane)) {
+            self.escaped.insert(pane);
+        } else {
+            self.escaped.remove(&pane);
+        }
+        let keys = control::send_keys_hex(pane, data);
+        send(out, pending, keys, Pending::Input);
     }
 
     /// Takes the keys that people typed into `pane` out of the queue, and
@@ -796,7 +842,13 @@ impl Deliveries {
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
             Readiness::Ready if quiet && starts(&current.turn) => {
-                current.paste(session, self.has_pane_modes, out, pending);
+                current.paste(
+                    session,
+                    self.has_pane_modes,
+                    &mut self.escaped,
+                    out,
+                    pending,
+                );
                 return;
             }
             // Its waiter gave up meanwhile, and hears nothing.
@@ -926,6 +978,9 @@ impl Deliveries {
                     );
                 }
             }
+            // What its branch answers comes next, and says nothing.
+            Step::EndEscape if ok => pending.push_front(Pending::Input),
+            Step::EndEscape => {}
             Step::Paste => current.paste_failed |= !ok,
             Step::Submit => {}
         }
@@ -966,8 +1021,7 @@ impl Deliveries {
             } = match next {
                 Queued::Delivery(d) => d,
                 Queued::Input(Input { pane, data, .. }) => {
-                    let keys = control::send_keys_hex(pane, &data);
-                    send(out, pending, keys, Pending::Input);
+                    self.send_keys(pane, &data, out, pending);
                     continue;
                 }
             };
@@ -1010,13 +1064,20 @@ impl Deliveries {
                         check: now + pace.quiet().min(wait),
                     };
                 }
-                None => current.paste(session, self.has_pane_modes, out, pending),
+                None => current.paste(
+                    session,
+                    self.has_pane_modes,
+                    &mut self.escaped,
+                    out,
+                    pending,
+                ),
             }
             if current.text.is_empty() && !current.pasting && enter {
                 // Nothing pasted, so nothing to settle.
                 current.phase = Phase::Submitting;
                 current.outstanding = 1;
                 let pane = current.pane;
+                self.escaped.remove(&pane);
                 let enter = format!("send-keys -t %{pane} Enter");
                 let (command, step) = if self.has_pane_modes {
                     (guarded_input(pane, None, &enter), Step::Guard)
@@ -1102,6 +1163,20 @@ mod tests {
         let error = futures_block(result).unwrap_err();
         assert!(error.is::<NotSubmitted>(), "pasted, not submitted: {error}");
         assert!(matches!(pending.pop_front(), Some(Pending::Activity)));
+    }
+
+    #[test]
+    fn only_an_escape_that_nothing_followed_is_left() {
+        for (data, before, left) in [
+            (&b"\x1b"[..], false, true),
+            (b"\x1b", true, false),
+            (b"\x1b\x1b", false, false),
+            (b"x\x1b", true, true),
+            (b"\x1b[A", false, false),
+            (b"x", true, false),
+        ] {
+            assert_eq!(leaves_escape(data, before), left, "{data:?} {before}");
+        }
     }
 
     /// A paste tmux refused put nothing in the pane: refused, not unknown.
