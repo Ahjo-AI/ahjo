@@ -260,8 +260,8 @@ pub(crate) struct Private {
     /// Why the list did not read: then every path is private.
     unread: Option<String>,
     /// The names of the sessions in a private workspace, as [`decoded`]
-    /// gives them; none known while they could not be listed.
-    sessions: Option<Vec<String>>,
+    /// gives them; or why they could not be listed.
+    sessions: Result<Vec<String>, String>,
 }
 
 /// Why a path has no real path to give.
@@ -303,7 +303,7 @@ impl Private {
                     true => format!("{} does not read as a list of roots", list.display()),
                     false => format!("{} is missing", list.display()),
                 }),
-                sessions: Some(vec![]),
+                sessions: Ok(vec![]),
             },
         }
     }
@@ -343,7 +343,7 @@ impl Private {
             roots,
             written,
             unread: None,
-            sessions: Some(vec![]),
+            sessions: Ok(vec![]),
         }
     }
 
@@ -354,10 +354,10 @@ impl Private {
     }
 
     /// The same, hiding the sessions `names` in a line a unit logged too;
-    /// with `None`, the private sessions are not known, and every such line
-    /// is hidden whole. A name of digits alone, as tmux gives by itself,
-    /// says nothing of a workspace and stands.
-    pub(crate) fn with_sessions(mut self, names: Option<Vec<String>>) -> Private {
+    /// with why they could not be listed instead, every such line is hidden
+    /// whole ([`Private::sessions_unread`]). A name of digits alone, as tmux
+    /// gives by itself, says nothing of a workspace and stands.
+    pub(crate) fn with_sessions(mut self, names: Result<Vec<String>, String>) -> Private {
         self.sessions = names.map(|names| {
             let names = names.iter().map(|name| {
                 let words: Vec<&str> = name.split_whitespace().collect();
@@ -368,6 +368,16 @@ impl Private {
                 .collect()
         });
         self
+    }
+
+    /// Why every line a unit logged is hidden whole, when the sessions could
+    /// not be listed: to be said beside those lines, naming no private path.
+    pub(crate) fn sessions_unread(&self) -> Option<String> {
+        let why = self.sessions.as_ref().err()?;
+        Some(format!(
+            "every line is hidden, since which sessions are private is not known: {}",
+            self.scrub_words(why, &[])
+        ))
     }
 
     /// Why the list did not read, when it did not: its path, never what
@@ -467,9 +477,14 @@ impl Private {
     /// word, so it is hidden only where it stands whole: `notes` hides
     /// `"notes":`, not `footnotes`.
     pub(crate) fn scrub_log(&self, text: &str) -> String {
-        let Some(sessions) = &self.sessions else {
-            return SAID.into();
-        };
+        match &self.sessions {
+            Ok(sessions) => self.scrub_words(text, sessions),
+            Err(_) => SAID.into(),
+        }
+    }
+
+    /// [`Private::scrub_log`], hiding the names in `sessions`.
+    fn scrub_words(&self, text: &str, sessions: &[String]) -> String {
         let text = self.scrub(text);
         let mut names: Vec<String> = self
             .roots
@@ -922,11 +937,12 @@ mod log_tests {
     /// name, and words that only hold it stand.
     #[test]
     fn a_log_line_names_no_private_session() {
-        let named = |names: Option<Vec<&str>>| {
+        let named = |names: Result<Vec<&str>, &str>| {
             let names = names.map(|names| names.into_iter().map(String::from).collect());
+            let names = names.map_err(String::from);
             Private::of(vec![PathBuf::from("/retreat")], None).with_sessions(names)
         };
-        let private = named(Some(vec!["notes", "Quiet-Helper", "my  plan", "3"]));
+        let private = named(Ok(vec!["notes", "Quiet-Helper", "my  plan", "3"]));
         for (line, said) in [
             (
                 "TOTEM-02 quiet-helper: working",
@@ -939,7 +955,13 @@ mod log_tests {
         ] {
             assert_eq!(private.scrub_log(line), said);
         }
-        assert_eq!(named(None).scrub_log("quiet-helper works"), "[private]");
+        assert_eq!(private.sessions_unread(), None);
+        // Not known, every line is hidden, and why names nothing private.
+        let unknown = named(Err("no answer from '/retreat/tmux.sock' of retreat-grok"));
+        assert_eq!(unknown.scrub_log("quiet-helper works"), "[private]");
+        let why = unknown.sessions_unread().unwrap();
+        let said = "not known: no answer from '[private]' of [private]";
+        assert!(why.ends_with(said), "{why}");
     }
 
     /// A root whose folder name has parts is found by them all together.
