@@ -6,6 +6,7 @@ pub mod comment;
 pub mod cursor;
 pub mod day_range;
 pub mod dial;
+pub mod document;
 pub mod drag;
 pub mod field;
 pub mod finder;

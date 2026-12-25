@@ -479,7 +479,7 @@ impl BrainApp {
         })
         .detach();
         let me = cx.weak_entity();
-        let reader = cx.new(|_| Reader::new(me));
+        let reader = cx.new(|cx| Reader::new(me, cx));
         // A draft is kept in the cache as it is typed, so a restart for an
         // update loses nothing and needs no guard.
         let updates = cx.new(|cx| {

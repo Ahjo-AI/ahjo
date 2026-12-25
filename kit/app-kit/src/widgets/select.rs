@@ -19,6 +19,7 @@
 //! a triple press the whole text. A text drawn with [`Selectable::linked`]
 //! shows its web addresses as links that open in the browser.
 
+use super::document::Document;
 use crate::menu::MenuRow;
 use crate::text::text_select::{self, Piece, Selection, Spot};
 use gpui::{
@@ -32,7 +33,7 @@ use std::rc::Rc;
 
 /// How far the pointer moves from the press before it selects, so a click
 /// that wobbles still follows its link.
-const SLOP: f32 = 3.;
+pub(super) const SLOP: f32 = 3.;
 
 #[derive(Default)]
 pub struct Selectable {
@@ -461,24 +462,42 @@ pub fn track<E: InteractiveElement>(
     .on_mouse_up_out(MouseButton::Left, move |_, _, cx| released_out(&out, cx))
 }
 
-/// The selection shown in the window now, and who draws it.
+/// The selection shown in the window now.
 #[derive(Default)]
-struct Current(Option<(std::rc::Weak<RefCell<Selectable>>, EntityId)>);
+struct Current(Option<Holder>);
+
+/// What has a selection: a column and who draws it, or a document.
+#[derive(Clone)]
+pub(super) enum Holder {
+    Column(std::rc::Weak<RefCell<Selectable>>, EntityId),
+    Document(gpui::WeakEntity<Document>),
+}
 
 impl gpui::Global for Current {}
 
-/// `select` begins a selection: the one shown before it, elsewhere, lets
-/// go, so one selection shows at a time and Ctrl+C means it.
 fn claim(select: &Rc<RefCell<Selectable>>, owner: EntityId, cx: &mut App) {
-    let now = Rc::downgrade(select);
-    let before = cx.default_global::<Current>().0.replace((now, owner));
-    if let Some((before, by)) = before
-        && let Some(before) = before.upgrade()
-        && !Rc::ptr_eq(&before, select)
-        && !before.borrow().selection.is_empty()
-    {
-        before.borrow_mut().clear();
-        cx.notify(by);
+    take(Holder::Column(Rc::downgrade(select), owner), cx);
+}
+
+/// `now` begins a selection: the one shown before it, elsewhere, lets go,
+/// so one selection shows at a time and Ctrl+C means it.
+pub(super) fn take(now: Holder, cx: &mut App) {
+    let before = cx.default_global::<Current>().0.replace(now.clone());
+    match (before, now) {
+        (Some(Holder::Column(before, _)), Holder::Column(now, _)) if before.ptr_eq(&now) => {}
+        (Some(Holder::Document(before)), Holder::Document(now)) if before == now => {}
+        (Some(Holder::Column(before, by)), _) => {
+            if let Some(before) = before.upgrade()
+                && !before.borrow().selection.is_empty()
+            {
+                before.borrow_mut().clear();
+                cx.notify(by);
+            }
+        }
+        (Some(Holder::Document(before)), _) => {
+            let _ = before.update(cx, |d, cx| d.let_go(cx));
+        }
+        (None, _) => {}
     }
 }
 
@@ -486,7 +505,8 @@ fn claim(select: &Rc<RefCell<Selectable>>, owner: EntityId, cx: &mut App) {
 /// when the selection shown is a column's or there is none, so the key
 /// goes on.
 pub fn copy_loose(window: &Window, cx: &mut App) -> bool {
-    let Some((select, _)) = cx.try_global::<Current>().and_then(|c| c.0.clone()) else {
+    let Some(Holder::Column(select, _)) = cx.try_global::<Current>().and_then(|c| c.0.clone())
+    else {
         return false;
     };
     let Some(select) = select.upgrade() else {
@@ -629,7 +649,7 @@ fn copied(text: String) -> String {
 
 /// The byte nearest `p` in a laid-out text: past a glyph's middle, the
 /// boundary after it.
-fn index(layout: &TextLayout, text: &str, p: Point<Pixels>) -> usize {
+pub(super) fn index(layout: &TextLayout, text: &str, p: Point<Pixels>) -> usize {
     let at = match layout.index_for_position(p) {
         Ok(at) => at,
         Err(at) => return at,
