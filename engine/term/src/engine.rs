@@ -8,9 +8,9 @@
 //! sessions is fed once.
 //!
 //! A pane is seeded from `capture-pane` and then fed every `%output` byte.
-//! Output before a capture reply is already in that capture. If output arrives
-//! between the capture and cursor replies, the capture is stale: seed again
-//! until a capture and its cursor have no intervening output.
+//! Output from before the capture is already in it, but tmux may send some
+//! from after it in front of its reply. So a pane that writes while it is
+//! seeded is paused for this client, and seeded as it is continued.
 //!
 //! Clients also attach with `pause-after`, so falling behind a flood costs
 //! tmux nothing: it pauses the pane for us instead of buffering its output or
@@ -237,8 +237,18 @@ struct Pane {
     /// The pane's size just before the capture, as `(rows, cols)`. The
     /// cursor reply's must match it for the capture to be seeded at it.
     capture_size: Option<(NonZeroU16, NonZeroU16)>,
-    /// Output after the capture made that capture stale before its cursor.
-    late_output: bool,
+    /// Which of its seeds the replies still to come are for: those of one
+    /// that was started over are not taken.
+    seed: u64,
+    /// It wrote as it was seeded, and what the seed holds of that output is
+    /// not known ([`reseed`]).
+    wrote_seeding: bool,
+    /// tmux was asked to pause it for this client, to read it in step
+    /// ([`continue_and_read`]).
+    pausing: bool,
+    /// What it wrote since it was continued, until the screen read as it
+    /// was continued has come.
+    held: Option<Vec<Vec<u8>>>,
     /// Updates for whoever is watching this pane. `None` while nobody is.
     viewers: Option<broadcast::Sender<PaneUpdate>>,
     /// Counts changes to the screen, so the overview sends only what moved.
@@ -264,14 +274,11 @@ struct Pane {
 enum Reading {
     /// Asked for with the pane running, for the `reads`th time.
     Running { wrote: bool, reads: u8 },
-    /// tmux was asked to pause the pane for this client.
-    Pausing,
-    /// Asked for together with the pane's screen as it was continued: what
-    /// it wrote since, and the history once it came.
-    Continued {
-        wrote: Vec<Vec<u8>>,
-        text: Option<Arc<str>>,
-    },
+    /// To be asked for as the pane is continued from a pause.
+    Wanted,
+    /// Asked for together with the pane's screen as it was continued, and
+    /// the history once it came.
+    Continued { text: Option<Arc<str>> },
 }
 
 /// Reads of a running pane's history before it is paused to read it. A pause
@@ -1121,9 +1128,9 @@ impl Pane {
         }
     }
 
-    /// It is `session`'s, and to be paused to read its history.
+    /// It is `session`'s, and to be paused to read it in step.
     fn is_pausing(&self, session: &str) -> bool {
-        self.owner == session && matches!(self.reading, Some(Reading::Pausing))
+        self.owner == session && self.pausing
     }
 
     /// Sends an update to the viewers, and forgets them once they've all gone.
@@ -1413,7 +1420,10 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
                 seeding: false,
                 capture: None,
                 capture_size: None,
-                late_output: false,
+                seed: 0,
+                wrote_seeding: false,
+                pausing: false,
+                held: None,
                 viewers: None,
                 changes: 0,
                 utf8: Utf8Gate::new(false),
@@ -1589,10 +1599,11 @@ fn no_session(error: &anyhow::Error) -> bool {
 enum Pending {
     Version,
     ListPanes,
-    /// The pane's size just before its capture.
-    CaptureSize(PaneId),
-    Capture(PaneId),
-    Cursor(PaneId),
+    /// The pane's size just before its capture, for that seed of it
+    /// ([`Pane::seed`]).
+    CaptureSize(PaneId, u64),
+    Capture(PaneId, u64),
+    Cursor(PaneId, u64),
     History(PaneId),
     /// A command on one line with the next: if it fails, tmux does not run
     /// the ones after it on that line, and answers none of them.
@@ -2005,7 +2016,7 @@ async fn follow_inner(
                             Pending::Pause(id) => {
                                 let mut state = shared.state.lock().unwrap();
                                 if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
-                                    continue_with_history(pane, id, &mut out, &mut pending);
+                                    continue_and_read(pane, id, &mut out, &mut pending);
                                 }
                             }
                             what => on_reply(shared, session, what, ok, lines, &mut out, &mut pending),
@@ -2053,8 +2064,8 @@ async fn follow_inner(
                                 .entry(id)
                                 .or_insert_with(|| VecDeque::from([pane.screen.screen().contents()]));
                         }
-                        if let Some(Reading::Continued { wrote, .. }) = &mut pane.reading {
-                            wrote.push(data);
+                        if let Some(held) = &mut pane.held {
+                            held.push(data);
                         } else if pane.synced {
                             let data = pane.utf8.pass(data);
                             pane.screen.process(&data);
@@ -2067,10 +2078,8 @@ async fn follow_inner(
                             }
                             pane.changes += 1;
                             pane.tell_viewers(|_| PaneUpdate::Output(data.into()));
-                        } else if pane.capture.is_some() {
-                            // This output is later than the captured cells and
-                            // cannot be discarded when that capture is applied.
-                            pane.late_output = true;
+                        } else {
+                            pane.wrote_seeding |= pane.capture.is_some() || !shared.backend.replies_in_step();
                         }
                         if !looking {
                             looking = true;
@@ -2108,7 +2117,7 @@ async fn follow_inner(
                         // starts over from a capture, like first sync.
                         let mut state = shared.state.lock().unwrap();
                         if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
-                            continue_with_history(pane, id, &mut out, &mut pending);
+                            continue_and_read(pane, id, &mut out, &mut pending);
                             continue;
                         }
                         send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue);
@@ -2225,7 +2234,11 @@ async fn follow_inner(
                     if let Some(pane) = state.panes.get_mut(&id)
                         && pane.reading.is_none()
                     {
-                        read_history(pane, id, 1, &mut out, &mut pending);
+                        if pane.pausing {
+                            pane.reading = Some(Reading::Wanted);
+                        } else {
+                            read_history(pane, id, 1, &mut out, &mut pending);
+                        }
                     }
                 }
                 Some(Request::Send(delivery)) => {
@@ -2459,8 +2472,12 @@ fn input_at(shared: &Shared, pane: PaneId) {
 }
 
 /// Starts a pane over from tmux's copy: asks for its screen and cursor, and
-/// drops output before the capture reply, which already holds it. Output
-/// after that reply invalidates the capture, so the cursor reply retries it.
+/// drops output before their replies, which already hold it. That is certain
+/// only of a pane that writes nothing meanwhile: tmux also puts output from
+/// after the capture in front of its reply, while another pane's output
+/// holds that reply up (`control_write_pending` in tmux's `control.c`), and
+/// the seed would lose it. So where the pane wrote before the cursor reply,
+/// it is paused and read as it is continued ([`continue_and_read`]).
 /// The capture joins the rows tmux wrapped (`-J`), so the seeded screen wraps
 /// them again and they stay one line to a viewer (#186).
 ///
@@ -2469,19 +2486,39 @@ fn input_at(shared: &Shared, pane: PaneId) {
 /// can resize the window after the listing, and tmux tells of the new
 /// layout only later (ahjo-a0l9). A size that changed between the two
 /// reads retries the capture.
+///
+/// Where replies come in step ([`Backend::replies_in_step`]), only output
+/// between the capture and the cursor makes a seed uncertain, and it is
+/// asked for again.
 fn reseed(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<Pending>) {
-    let reading = pane.reading.take();
     start_over(pane);
-    for (command, what) in seed_commands(id) {
+    if pane.pausing {
+        // Its screen is read as it is continued.
+        return;
+    }
+    for (command, what) in seed_commands(id, pane.seed) {
         send(out, pending, command, what);
     }
-    pane.reading = match reading {
-        // What it wrote as it was continued is dropped with the rest.
-        Some(Reading::Continued { text: Some(_), .. }) => {
-            return read_history(pane, id, 1, out, pending);
-        }
+    if matches!(pane.reading, Some(Reading::Wanted)) {
+        read_history(pane, id, 1, out, pending);
+    }
+}
+
+fn start_over(pane: &mut Pane) {
+    pane.synced = false;
+    pane.utf8.reset();
+    pane.seeding = true;
+    pane.seed += 1;
+    pane.capture = None;
+    pane.capture_size = None;
+    pane.wrote_seeding = false;
+    // What it wrote as it was continued is dropped with the rest, and a
+    // history read with it is of no use without the screen that follows it.
+    pane.held = None;
+    pane.reading = match pane.reading.take() {
+        Some(Reading::Continued { text: Some(_) }) => Some(Reading::Wanted),
         // The reply still to come is judged as any other.
-        Some(Reading::Continued { text: None, .. }) => Some(Reading::Running {
+        Some(Reading::Continued { text: None }) => Some(Reading::Running {
             wrote: true,
             reads: 1,
         }),
@@ -2489,31 +2526,32 @@ fn reseed(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<
     };
 }
 
-fn start_over(pane: &mut Pane) {
-    pane.synced = false;
-    pane.utf8.reset();
-    pane.seeding = true;
-    pane.capture = None;
-    pane.capture_size = None;
-    pane.late_output = false;
+/// Pauses a pane for this client, to read it in step once tmux has. The
+/// pause is this client's own: no other client of the session sees it.
+fn pause(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<Pending>) {
+    if !pane.pausing {
+        pane.pausing = true;
+        let command = format!("refresh-client -A '%{id}:pause'");
+        send(out, pending, command, Pending::Pause(id));
+    }
 }
 
 /// What a pane is seeded from, in the order [`on_reply`] takes the replies.
-fn seed_commands(id: PaneId) -> [(String, Pending); 3] {
+fn seed_commands(id: PaneId, seed: u64) -> [(String, Pending); 3] {
     [
         (
             format!("display-message -p -t %{id} '{PANE_SIZE_FORMAT}'"),
-            Pending::CaptureSize(id),
+            Pending::CaptureSize(id, seed),
         ),
         (
             format!("capture-pane -p -e -J -t %{id}"),
-            Pending::Capture(id),
+            Pending::Capture(id, seed),
         ),
         (
             format!(
                 "display-message -p -t %{id} '#{{cursor_x}} #{{cursor_y}} #{{alternate_on}} #{{cursor_flag}} #{{mouse_any_flag}} #{{mouse_standard_flag}} #{{mouse_button_flag}} #{{mouse_all_flag}} #{{mouse_sgr_flag}} #{{mouse_utf8_flag}} {PANE_SIZE_FORMAT}'"
             ),
-            Pending::Cursor(id),
+            Pending::Cursor(id, seed),
         ),
     ]
 }
@@ -2538,31 +2576,30 @@ fn read_history(
     send(out, pending, history_command(id), Pending::History(id));
 }
 
-/// Continues a pane that was paused to read its history, and reads that and
-/// its screen as they are then. tmux sends nothing of a paused pane and runs
-/// one line's commands together, so all the pane's output from here on is
-/// from after both reads, wherever tmux puts the replies among it.
-fn continue_with_history(
+/// Continues a pane that was paused to read it, and reads its screen, and
+/// its history if that is wanted, as they are then. tmux sends nothing of a
+/// paused pane and runs one line's commands together, so all the pane's
+/// output from here on is from after the reads, wherever tmux puts the
+/// replies among it.
+fn continue_and_read(
     pane: &mut Pane,
     id: PaneId,
     out: &mut String,
     pending: &mut VecDeque<Pending>,
 ) {
     start_over(pane);
-    pane.reading = Some(Reading::Continued {
-        wrote: Vec::new(),
-        text: None,
-    });
-    let [size, screen, cursor] = seed_commands(id);
-    let line = [
-        (
-            format!("refresh-client -A '%{id}:continue'"),
-            Pending::Continue,
-        ),
-        (history_command(id), Pending::History(id)),
-        size,
-        screen,
-    ];
+    pane.pausing = false;
+    pane.held = Some(Vec::new());
+    let mut line = vec![(
+        format!("refresh-client -A '%{id}:continue'"),
+        Pending::Continue,
+    )];
+    if matches!(pane.reading, Some(Reading::Wanted)) {
+        pane.reading = Some(Reading::Continued { text: None });
+        line.push((history_command(id), Pending::History(id)));
+    }
+    let [size, screen, cursor] = seed_commands(id, pane.seed);
+    line.extend([size, screen]);
     for (command, what) in line {
         out.push_str(&command);
         out.push_str(" ; ");
@@ -2584,8 +2621,7 @@ fn continue_with_history(
 ///   ahead (`control_write_pending` in tmux's `control.c`).
 ///
 /// While another pane floods, every read can go like that, so after
-/// [`RUNNING_READS`] the pane is paused for it ([`continue_with_history`]).
-/// The pause is this client's own: no other client of the session sees it.
+/// [`RUNNING_READS`] the pane is paused for it ([`continue_and_read`]).
 fn history_read(
     shared: &Shared,
     session: &str,
@@ -2603,21 +2639,23 @@ fn history_read(
     let read = lines.map(|lines| Arc::from(lines.join("\n") + "\n"));
     match &mut pane.reading {
         // Told once the screen read with it is seeded.
-        Some(Reading::Continued { text, .. }) if read.is_some() => *text = read,
+        Some(Reading::Continued { text }) if read.is_some() => *text = read,
+        Some(Reading::Running { .. }) if read.is_some() && pane.pausing => {
+            pane.reading = Some(Reading::Wanted);
+        }
         Some(Reading::Running { reads, .. }) if read.is_some() && !pane.synced => {
             let reads = *reads;
             read_history(pane, id, reads, out, pending);
         }
         Some(Reading::Running { wrote: true, reads })
-            if read.is_some() && wrote_last != Some(id) =>
+            if read.is_some() && wrote_last != Some(id) && !shared.backend.replies_in_step() =>
         {
             if *reads < RUNNING_READS {
                 let reads = *reads + 1;
                 read_history(pane, id, reads, out, pending);
             } else {
-                pane.reading = Some(Reading::Pausing);
-                let command = format!("refresh-client -A '%{id}:pause'");
-                send(out, pending, command, Pending::Pause(id));
+                pane.reading = Some(Reading::Wanted);
+                pause(pane, id, out, pending);
             }
         }
         reading => {
@@ -2625,6 +2663,7 @@ fn history_read(
                 // Its screen does not come either. Should the pane still be
                 // there, the next listing seeds it.
                 pane.seeding = false;
+                pane.held = None;
             }
             pane.reading = None;
             pane.tell_viewers(|_| PaneUpdate::History(read));
@@ -2765,7 +2804,10 @@ fn on_reply(
                         seeding: false,
                         capture: None,
                         capture_size: None,
-                        late_output: false,
+                        seed: 0,
+                        wrote_seeding: false,
+                        pausing: false,
+                        held: None,
                         viewers: None,
                         changes: 0,
                         utf8: Utf8Gate::new(replace_invalid_utf8),
@@ -2819,33 +2861,42 @@ fn on_reply(
             }
         }
         Pending::ListPanes => {}
-        Pending::CaptureSize(id) => {
-            if let Some(pane) = state.panes.get_mut(&id) {
+        Pending::CaptureSize(id, asked) => {
+            if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.seed == asked) {
                 pane.capture_size = lines
                     .first()
                     .filter(|_| ok)
                     .and_then(|line| pane_size(line.split(' ')));
+                if !ok && pane.held.take().is_some() {
+                    // The rest of its line does not come. Should the pane
+                    // still be there, the next listing seeds it.
+                    pane.seeding = false;
+                }
             }
         }
-        Pending::Capture(id) => {
-            if let Some(pane) = state.panes.get_mut(&id) {
+        Pending::Capture(id, asked) => {
+            if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.seed == asked) {
+                if !ok && pane.held.take().is_some() {
+                    pane.seeding = false;
+                    return;
+                }
                 pane.capture = Some(if ok { lines } else { Vec::new() });
             }
         }
-        Pending::Cursor(id) => {
-            let Some(pane) = state.panes.get_mut(&id) else {
+        Pending::Cursor(id, asked) => {
+            let Some(pane) = state.panes.get_mut(&id).filter(|p| p.seed == asked) else {
                 return;
             };
-            if matches!(pane.reading, Some(Reading::Continued { text: None, .. })) {
-                // Asked for before the pane was continued, as it was resized:
-                // the screen read with the history is still to come.
-                return;
-            }
-            if pane.late_output {
-                // The output is not in the capture, and the cursor reply may
-                // already include it. Retry rather than replaying it at the
-                // wrong cursor position; only publish a coherent snapshot.
-                reseed(pane, id, out, pending);
+            if pane.wrote_seeding {
+                // Whether the capture holds that output is not known: read
+                // it in step rather than publish a screen that may have
+                // lost some.
+                pane.capture = None;
+                if shared.backend.replies_in_step() {
+                    reseed(pane, id, out, pending);
+                } else {
+                    pause(pane, id, out, pending);
+                }
                 return;
             }
             let Some(capture) = pane.capture.take() else {
@@ -2909,16 +2960,16 @@ fn on_reply(
             pane.seeding = false;
             pane.changes += 1;
             pane.tell_viewers(Pane::screen_update);
-            if let Some(Reading::Continued { wrote, text }) = pane
+            if let Some(Reading::Continued { text }) = pane
                 .reading
                 .take_if(|r| matches!(r, Reading::Continued { .. }))
             {
                 pane.tell_viewers(|_| PaneUpdate::History(text));
-                for data in wrote {
-                    let data = pane.utf8.pass(data);
-                    pane.screen.process(&data);
-                    pane.tell_viewers(|_| PaneUpdate::Output(data.into()));
-                }
+            }
+            for data in pane.held.take().unwrap_or_default() {
+                let data = pane.utf8.pass(data);
+                pane.screen.process(&data);
+                pane.tell_viewers(|_| PaneUpdate::Output(data.into()));
             }
             // A prompt may already be up, with no output to come.
             pane.look();

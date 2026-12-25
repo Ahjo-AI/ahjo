@@ -397,6 +397,74 @@ async fn a_history_comes_while_its_window_is_resized_beside_a_flood() {
     engine.stop().await;
 }
 
+/// A pane seeded while it writes, with another pane's output holding tmux's
+/// replies up, loses none of its lines and shows none twice (ahjo-30yq).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let print = "i=0; while :; do i=$((i+1)); echo read-$i; done";
+    server.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "alpha",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        print,
+    ]);
+    server.run(&["new-window", "-d", "-t", "alpha", "yes beside"]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let mut stream = engine.subscribe(pane).unwrap();
+    let mut next = stream.screen.take();
+    let (mut viewer, mut seeds, mut rows): (Option<vt100::Parser>, _, _) = (None, 0, 24);
+    let seeding = async {
+        let mut resize = tokio::time::interval(Duration::from_millis(100));
+        while seeds < 20 {
+            let update = match next.take() {
+                Some(update) => Ok(update),
+                None => tokio::select! {
+                    update = stream.updates.recv() => update,
+                    // Each resize seeds the pane again.
+                    _ = resize.tick() => {
+                        rows = if rows == 24 { 30 } else { 24 };
+                        let rows = rows.to_string();
+                        server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &rows]);
+                        continue;
+                    }
+                },
+            };
+            match update {
+                Ok(PaneUpdate::Screen { cols, rows, bytes }) => {
+                    let (rows, cols) = (rows.try_into().unwrap(), cols.try_into().unwrap());
+                    let mut fresh = vt100::Parser::new(rows, cols, 0);
+                    fresh.process(&bytes);
+                    viewer = Some(fresh);
+                    seeds += 1;
+                }
+                Ok(PaneUpdate::Output(bytes)) => {
+                    let viewer = viewer.as_mut().expect("a screen first");
+                    viewer.process(&bytes);
+                    assert_runs_on(&viewer.screen().contents(), "seed", seeds);
+                }
+                Ok(PaneUpdate::History(_)) => {}
+                // Fell behind: start over, as a client does.
+                Err(_) => {
+                    stream = engine.subscribe(pane).unwrap();
+                    next = stream.screen.take();
+                }
+            }
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(60), seeding).await;
+    assert!(done.is_ok(), "{seeds} of 20 seeds came");
+    engine.stop().await;
+}
+
 /// 30 histories of a printing pane, with `beside` running in another.
 async fn histories_beside(beside: &str) {
     let Some(server) = Server::start() else {
@@ -451,7 +519,7 @@ async fn histories_beside(beside: &str) {
                         let viewer = viewer.as_mut().expect("a screen first");
                         viewer.process(&bytes);
                         if let Some(since) = &mut since {
-                            assert_runs_on(&viewer.screen().contents(), read);
+                            assert_runs_on(&viewer.screen().contents(), "history", read);
                             *since += 1;
                             if *since == 20 {
                                 break;
@@ -480,7 +548,7 @@ async fn histories_beside(beside: &str) {
 
 /// Every line of a screen of `read-<i>` is the one after the line above it.
 /// The last may be half written.
-fn assert_runs_on(screen: &str, read: i32) {
+fn assert_runs_on(screen: &str, after: &str, count: i32) {
     let lines = screen.lines().filter(|line| !line.is_empty());
     let mut lines: Vec<&str> = lines.collect();
     lines.pop();
@@ -490,7 +558,7 @@ fn assert_runs_on(screen: &str, read: i32) {
         numbers
             .windows(2)
             .all(|two| two[0].is_some() && two[1] == two[0].map(|n| n + 1)),
-        "after history {read}: {screen}"
+        "after {after} {count}: {screen}"
     );
 }
 
