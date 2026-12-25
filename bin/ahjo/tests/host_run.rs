@@ -23,7 +23,7 @@ use ahjo_host_contract::claims::{
     Asked, ClaimClass, ClaimEvent, ClaimLine, EndedBy, FigureFrom, GpuNeed, JobMeasured,
 };
 use ahjo_host_contract::history::{HeavyList, JobOutcome, PastJob};
-use ahjo_host_contract::record::Measured;
+use ahjo_host_contract::record::{Measured, PRIVATE_FOLDER};
 use ahjo_testkit::warden::Warden;
 use inotify::{Inotify, WatchMask};
 use serde_json::Value;
@@ -397,6 +397,35 @@ fn a_job_runs_and_is_found_among_past_jobs_with_what_it_held() {
     assert_eq!(past.held_at_least, Measured::Value(GIB / 4));
     assert_eq!(past.touched, Measured::Value(GIB / 2));
     assert!(past.started_at.is_some() && past.ended_at.is_some());
+}
+
+/// A job asked for from a private workspace is recorded without its folder,
+/// and the project store there is not looked for.
+#[test]
+fn a_private_workspaces_job_is_recorded_without_its_folder() {
+    let machine = Machine::new("private");
+    let list = machine.dir.join("private-workspaces.json");
+    machine.settings(&format!("private_workspaces = {list:?}\n"));
+    let project = machine.dir.join("hideaway/project");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    std::fs::write(project.join(".beads/metadata.json"), "{}").unwrap();
+    let root = machine.dir.join("hideaway").display().to_string();
+    let recorded = |roots: &str| {
+        machine.put("private-workspaces.json", roots);
+        let mut command = machine.command(&["run", "--memory=1", "--", "sh", "-c", "exit 0"]);
+        let ended = Run(command.current_dir(&project).spawn().unwrap()).ends();
+        assert_eq!(ended.code(), Some(0), "{}", machine.said());
+        machine.asked().pop().unwrap().project_folder
+    };
+    let private = Measured::Value(PRIVATE_FOLDER.to_owned());
+    assert_eq!(
+        recorded(&format!(r#"{{"roots": [{{"path": "{root}"}}]}}"#)),
+        private
+    );
+    assert_eq!(recorded("not a list"), private);
+    assert!(!machine.text("state/claims.jsonl").contains("hideaway"));
+    let open = Measured::Value(project.display().to_string());
+    assert_eq!(recorded(r#"{"roots": []}"#), open);
 }
 
 /// One that would never end by itself.

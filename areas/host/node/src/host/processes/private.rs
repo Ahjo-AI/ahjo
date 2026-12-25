@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{collections::VecDeque, ffi::OsString, path::Component};
 
+#[cfg(target_os = "linux")]
+use ahjo_host_contract::record::PRIVATE_FOLDER;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -174,6 +176,23 @@ pub fn with_real(roots: Vec<PathBuf>) -> Vec<PathBuf> {
         both.push(root);
     }
     both
+}
+
+/// The project folder of a process working in `cwd`, as the records keep
+/// it: the nearest folder at or above it that holds a Beads store
+/// (`.beads/metadata.json`; a bare `.beads` folder is no store). In a
+/// private workspace, or in any folder while `list` does not read, it is
+/// [`PRIVATE_FOLDER`], told by comparing paths: nothing at or above `cwd`
+/// is looked at, and its path is not said.
+#[cfg(target_os = "linux")]
+pub(crate) fn project_folder(cwd: &Path, list: &PrivateList) -> Result<String, String> {
+    if under(list.roots().as_deref(), cwd) {
+        return Ok(PRIVATE_FOLDER.into());
+    }
+    cwd.ancestors()
+        .find(|folder| folder.join(".beads/metadata.json").is_file())
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .ok_or_else(|| "its working folder is in no project".into())
 }
 
 /// Whether `path` is at or below one of `roots`, compared component by
