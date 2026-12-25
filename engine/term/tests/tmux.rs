@@ -428,9 +428,14 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
     let mut stream = engine.subscribe(pane).unwrap();
     let mut next = stream.screen.take();
     let mut viewer: Option<vt100::Parser> = None;
+    let mut height = 24;
     for seed in 0..20 {
-        // The seed, and then enough output to see that it runs on.
-        let (mut is_seeded, mut wrote) = (false, 0);
+        // The seed at the height last given, and then enough output to see
+        // that it runs on. A screen of the height before does not count
+        // (this stream fell behind, or tmux paused the pane): the next resize
+        // could then come before the engine heard of the last, and a window
+        // back at its old height is not seeded again (ahjo-3lpu).
+        let (mut is_seeded, mut wrote, mut heard) = (false, 0, 0);
         let seeding = async {
             while wrote < 5 {
                 let update = match next.take() {
@@ -439,17 +444,18 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
                 };
                 match update {
                     Ok(PaneUpdate::Screen { cols, rows, bytes }) => {
+                        is_seeded |= rows == height;
                         let (rows, cols) = (rows.try_into().unwrap(), cols.try_into().unwrap());
                         let mut fresh = vt100::Parser::new(rows, cols, 0);
                         fresh.process(&bytes);
                         viewer = Some(fresh);
-                        is_seeded = true;
                     }
                     Ok(PaneUpdate::Output(bytes)) => {
                         let viewer = viewer.as_mut().expect("a screen first");
                         viewer.process(&bytes);
                         assert_runs_on(&viewer.screen().contents(), "seed", seed);
                         wrote += i32::from(is_seeded);
+                        heard += 1;
                     }
                     Ok(PaneUpdate::History(_)) => {}
                     // Fell behind: start over, as a client does.
@@ -460,18 +466,27 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
                 }
             }
         };
-        in_time(&format!("seed {seed}"), seeding).await;
+        let most = ahjo_testkit::timeout(Duration::from_secs(60));
+        let done = tokio::time::timeout(most, seeding).await;
+        // Whether the pane stood still or only was not seeded.
+        assert!(
+            done.is_ok(),
+            "seed {seed}, {height} rows high, never came; output heard {heard} times"
+        );
         // Each resize seeds the pane again. One a seed, so a slow machine is
         // not resized faster than it seeds.
-        resize_alpha(&server, seed);
+        height = resize_alpha(&server, seed);
     }
     engine.stop().await;
 }
 
-/// Gives alpha's first window another height than its last: its `turn`th.
-fn resize_alpha(server: &Server, turn: i32) {
-    let rows = if turn % 2 == 0 { "30" } else { "24" };
-    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", rows]);
+/// Gives alpha's first window another height than its last, its `turn`th, and
+/// says which.
+fn resize_alpha(server: &Server, turn: i32) -> u16 {
+    let rows = if turn % 2 == 0 { 30 } else { 24 };
+    let height = rows.to_string();
+    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &height]);
+    rows
 }
 
 /// What `does` gives. One that never ends fails, naming `what`; each step has
