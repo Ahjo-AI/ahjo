@@ -16,6 +16,21 @@ const OTHER: &str = "The tide table for the harbour, which has nothing to do wit
 const BLOB_HASH: &str = "926498c0760988c9606b6fdbe2d582304a26a0c9be597cd51e32ba652f82a0fb";
 const TEXT_HASH: &str = "17d63791096f89ffb09835a169cf6bdb4ba1cf609d2a40bb277c7ca5f408d347";
 const OTHER_HASH: &str = "c58f269d64859b67d937bcc961f77fc430e397af0ecfb19e1185faad23374cf0";
+/// Refuses a file that is in the store only when it begins, as the real one.
+const PROGRAM: &str = r#"#!/bin/sh
+echo "$@" >> "$0.asked"
+store="$2"
+shift 2
+for hash; do
+  for file in "$store"/sha256/*/"$hash".*; do
+    [ -e "$0.begun" ] || [ ! -e "$file" ] || { echo "$hash is still in the store" >&2; exit 1; }
+  done
+done
+[ ! -e "$0.fails" ] || { : > "$0.begun"; echo no net >&2; exit 3; }
+rm -f "$0.begun"
+[ ! -e "$0.brings" ] || cp "$0.brings" "$(cat "$0.to")"
+echo 'The backup no longer holds it.'
+"#;
 const POINTS: &[&str] = &[
     "noted", "page", "aside", "removed", "files", "index", "backup",
 ];
@@ -52,12 +67,7 @@ impl Made {
         pages.extend(more);
         let home = in_git(&pages);
         let program = home.dir.path().join("empty-backup");
-        std::fs::write(
-            &program,
-            "#!/bin/sh\necho \"$@\" >> \"$0.asked\"\n[ ! -e \"$0.fails\" ] || { echo no net >&2; exit 3; }\n\
-             echo 'The backup no longer holds it.'\n",
-        )
-        .unwrap();
+        std::fs::write(&program, PROGRAM).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut set = std::fs::read_to_string(home.file()).unwrap();
         set.push_str(&format!(
@@ -85,6 +95,17 @@ impl Made {
     /// What the user sees and the exit code, none for a run that was killed.
     /// `typed` is typed once it is asked for.
     fn run(&self, name: &str, typed: &str, ends_at: Option<&str>) -> (String, Option<i32>) {
+        self.run_while(name, typed, ends_at, || {})
+    }
+
+    /// As `run`, with something that happens while the user is asked.
+    fn run_while(
+        &self,
+        name: &str,
+        typed: &str,
+        ends_at: Option<&str>,
+        meanwhile: impl FnOnce(),
+    ) -> (String, Option<i32>) {
         use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
         let user = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         grantpt(&user).unwrap();
@@ -106,11 +127,17 @@ impl Made {
             .unwrap();
         // The command holds the terminal open in this process until dropped.
         drop(command);
-        writeln!(user, "{typed}").unwrap();
         let (mut said, mut part) = (Vec::new(), [0; 4096]);
+        let mut meanwhile = Some(meanwhile);
         // The end of a terminal that nobody has open any more is an error.
         while let Ok(count @ 1..) = user.read(&mut part) {
             said.extend(&part[..count]);
+            if String::from_utf8_lossy(&said).contains("To take it out, type")
+                && let Some(meanwhile) = meanwhile.take()
+            {
+                meanwhile();
+                writeln!(user, "{typed}").unwrap();
+            }
         }
         let said = String::from_utf8(said).unwrap().replace("\r\n", "\n");
         (said, child.wait().unwrap().code())
@@ -123,6 +150,36 @@ impl Made {
             read_all(self.home.dir.path(), folder, &mut found);
         }
         found
+    }
+
+    /// Puts the letter in the store once more, with a page that names it.
+    fn put_in_again(&self) {
+        std::fs::write(self.stored(BLOB_HASH, "txt"), BLOB).unwrap();
+        let again = source(
+            "Again",
+            &format!("sha256: {BLOB_HASH}\nblob: {BLOB_HASH}.txt\n"),
+        );
+        self.home.write("evidence/again.md", &again);
+        self.commit();
+    }
+
+    /// What was done by hand, as whoever files the pages leaves it.
+    fn commit(&self) {
+        self.home.git(&["add", "-A"]);
+        self.home.git(&["commit", "-q", "-m", "x"]);
+    }
+
+    fn stored(&self, hash: &str, kind: &str) -> std::path::PathBuf {
+        let shelf = self.home.dir.path().join("sources/sha256").join(&hash[..2]);
+        shelf.join(format!("{hash}.{kind}"))
+    }
+
+    fn beside(&self, end: &str) -> std::path::PathBuf {
+        self.home.dir.path().join(format!("empty-backup.{end}"))
+    }
+
+    fn page(&self, path: &str) -> std::path::PathBuf {
+        self.home.dir.path().join("pages").join(path)
     }
 
     /// Those that are left of `before` once the letter is taken out.
@@ -202,13 +259,13 @@ fn an_original_goes_from_everywhere_and_nothing_else_does() {
             &format!("  the file {}….txt, {} bytes", &BLOB_HASH[..12], BLOB.len()),
             &format!("  the file {}….md", &TEXT_HASH[..12]),
             "its history included",
-            "words of it or name it by its hash, and are not changed:\n  knowledge/boats/quote.md\n",
+            "These pages may quote it or name it by its hash, and are not changed:\n  knowledge/boats/quote.md\n",
         ],
     );
     holds(
         done,
         &[
-            "Its page is deleted, in commit ",
+            "Its page is deleted.",
             "Its files are deleted.",
             "The search index holds nothing of it.",
             "The backup no longer holds it.",
@@ -329,7 +386,7 @@ fn a_page_that_others_link_to_is_not_taken_out() {
     holds(
         &said,
         &[
-            "nothing was changed",
+            "Nothing was changed.",
             "  knowledge/boats/linking.md\n  knowledge/boats/related.md",
         ],
     );
@@ -364,11 +421,15 @@ fn a_file_stays_while_another_page_names_it() {
     assert_eq!(made.files(), before);
     assert!(made.asked().contains(BLOB_HASH));
 
-    // No page is left that names it, and the backup is asked all the same.
+    // No page is left that names it, and it is not in the store.
+    let asked = made.asked();
     let (said, code) = made.run(BLOB_HASH, &BLOB_HASH[..12], None);
-    assert_eq!(code, Some(0), "{said}");
-    holds(&said, &["which is not there any more"]);
-    assert_eq!(made.files(), before);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &["is not in the folder of originals", "Nothing was changed"],
+    );
+    assert_eq!((made.files(), made.asked()), (before.clone(), asked));
     assert!(before.keys().any(|path| path.contains(OTHER_HASH)));
 }
 
@@ -421,4 +482,235 @@ fn a_page_that_changed_after_a_run_was_cut_off_is_asked_about_again() {
     assert_eq!(made.files(), before);
     assert_eq!(made.run("letter", "letter", None).1, Some(0));
     assert_eq!(made.files(), made.without_letter(before));
+}
+
+#[test]
+fn a_page_that_was_moved_after_a_cut_is_asked_about_where_it_is_now() {
+    for (to, name) in [
+        ("knowledge/boats/letter.md", "letter"),
+        ("evidence/old-letter.md", "old-letter"),
+    ] {
+        let made = Made::new(&[]);
+        let all = made.files();
+        assert_eq!(made.run("letter", "letter", Some("noted")).1, None);
+        std::fs::rename(made.page("evidence/letter.md"), made.page(to)).unwrap();
+        made.commit();
+        let before = made.files();
+        let (said, code) = made.run("letter", "no", None);
+        assert_eq!(code, Some(1), "{said}");
+        let at = format!("Its page is now at {to}");
+        holds(
+            &said,
+            &[&at, &format!("type {name}:"), "Nothing was changed."],
+        );
+        assert_eq!(made.files(), before);
+        made.assert_nothing_waits();
+        let (said, code) = made.run(name, name, None);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(made.files(), made.without_letter(all));
+        made.assert_not_found();
+    }
+}
+
+#[test]
+fn a_page_that_moves_while_the_user_is_asked_is_not_said_to_be_deleted() {
+    let made = Made::new(&[]);
+    let all = made.files();
+    let (said, code) = made.run_while("letter", "letter", None, || {
+        let to = made.page("knowledge/boats/letter.md");
+        std::fs::rename(made.page("evidence/letter.md"), to).unwrap();
+        made.commit();
+    });
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["now at knowledge/boats/letter.md", "not finished"]);
+    assert!(!said.contains("is deleted"), "{said}");
+    assert_eq!(made.files().len(), all.len());
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(made.files(), made.without_letter(all));
+}
+
+#[test]
+fn a_page_made_anew_after_the_first_was_deleted_does_not_end_the_work() {
+    let made = Made::new(&[]);
+    let mut before = made.files();
+    assert_eq!(made.run("letter", "letter", Some("page")).1, None);
+    // It names the original alone, not the text that was made from it.
+    let new = source(
+        "Letter",
+        &format!("sha256: {BLOB_HASH}\nblob: {BLOB_HASH}.txt\n"),
+    );
+    made.home.write("knowledge/boats/letter.md", &new);
+    let (said, code) = made.run("letter", "no", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &made.home.brain(&["status"]),
+        &["Taking out letter is not finished"],
+    );
+    // The server refuses to delete it, which does not end the work either.
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["not committed", "not finished"]);
+    assert!(made.stored(TEXT_HASH, "md").exists());
+    made.commit();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(0), "{said}");
+    before = made.without_letter(before);
+    assert_eq!(made.files(), before);
+}
+
+#[test]
+fn nothing_is_changed_when_the_store_lacks_the_original() {
+    let made = Made::new(&[]);
+    let before = made.files();
+    let sources = made.home.dir.path().join("sources");
+    let set = std::fs::read_to_string(made.home.file()).unwrap();
+    let parent = made.home.dir.path().display().to_string();
+    let wrong = set.replace(&format!("'{}'", sources.display()), &format!("'{parent}'"));
+    assert_ne!(set, wrong);
+    std::fs::write(made.home.file(), &wrong).unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &["is not in the folder of originals", "Nothing was changed"],
+    );
+    assert_eq!(
+        (made.files(), made.asked()),
+        (before.clone(), String::new())
+    );
+    made.assert_nothing_waits();
+
+    // Nor when the setting is changed after a cut.
+    for point in ["noted", "files"] {
+        std::fs::write(made.home.file(), &set).unwrap();
+        assert_eq!(made.run("letter", "letter", Some(point)).1, None);
+        let cut = made.files();
+        std::fs::write(made.home.file(), &wrong).unwrap();
+        let (said, code) = made.run("letter", "letter", None);
+        assert_eq!(code, Some(1), "{point}: {said}");
+        holds(
+            &said,
+            &["was begun with the folder of originals", "not finished"],
+        );
+        assert_eq!((made.files(), made.asked()), (cut, String::new()));
+    }
+    std::fs::write(made.home.file(), &set).unwrap();
+    assert_eq!(made.run("letter", "", None).1, Some(0));
+    assert_eq!(made.files(), made.without_letter(before));
+}
+
+#[test]
+fn a_file_put_in_again_stays_and_the_old_copy_leaves_the_backup() {
+    let made = Made::new(&[]);
+    std::fs::write(made.beside("fails"), "").unwrap();
+    assert_eq!(made.run("letter", "letter", None).1, Some(1));
+    std::fs::remove_file(made.beside("fails")).unwrap();
+    made.put_in_again();
+    let before = made.files();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(
+        &said,
+        &[
+            "has been put in again",
+            "  evidence/again.md",
+            "The backup no longer holds it.",
+            "but for the files that stay",
+        ],
+    );
+    assert!(!said.contains("was not touched"), "{said}");
+    assert_eq!(made.asked().matches(BLOB_HASH).count(), 2);
+    assert_eq!(made.files(), before);
+    made.assert_nothing_waits();
+}
+
+#[test]
+fn a_file_put_in_again_before_the_backup_was_begun_does_not_end_the_work() {
+    let made = Made::new(&[]);
+    let all = made.files();
+    assert_eq!(made.run("letter", "letter", Some("index")).1, None);
+    made.put_in_again();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &["is still in the store", "brain delete", "not finished"],
+    );
+    assert!(!said.contains("Taken out"), "{said}");
+    // It says the version to give, as for any page that was not read.
+    let (_, err, _) = made.home.run(&["delete", "again", "-m", "x"]);
+    let (_, base) = err.split_once("write with base ").unwrap();
+    let base = base.split(' ').next().unwrap();
+    (made.home).brain(&["delete", "again", "-m", "x", "--base", base]);
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(made.files(), made.without_letter(all));
+}
+
+#[test]
+fn an_unreadable_page_met_on_the_way_says_what_was_done() {
+    let made = Made::new(&[]);
+    let odd = made.page("knowledge/boats/plain.md");
+    let rights = |mode| std::fs::set_permissions(&odd, std::fs::Permissions::from_mode(mode));
+    assert_eq!(made.run("letter", "letter", Some("page")).1, None);
+    rights(0o000).unwrap();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["plain.md cannot be read", "not finished"]);
+    assert!(!said.contains("nothing was"), "{said}");
+    rights(0o644).unwrap();
+    // Met in the first run, it stops all of it.
+    assert_eq!(made.run("letter", "", None).1, Some(0));
+    rights(0o000).unwrap();
+    let (said, code) = made.run("tide", "tide", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["plain.md cannot be read", "Nothing was changed."]);
+    rights(0o644).unwrap();
+
+    // Met between the page and the files.
+    let made = Made::new(&[]);
+    let odd = made.page("notes.md");
+    std::fs::write(&odd, "x").unwrap();
+    let (said, code) = made.run_while("letter", "letter", None, || {
+        std::fs::set_permissions(&odd, std::fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &[
+            "Its page is deleted, and its files may still be here",
+            "not finished",
+        ],
+    );
+    assert!(!said.to_lowercase().contains("nothing was"), "{said}");
+    assert!(made.stored(BLOB_HASH, "txt").exists());
+}
+
+#[test]
+fn it_is_taken_out_only_once_nothing_holds_it_at_the_end() {
+    let made = Made::new(&[]);
+    // Something puts the file back at the last moment.
+    std::fs::write(made.beside("brings"), BLOB).unwrap();
+    let to = made.stored(BLOB_HASH, "txt");
+    std::fs::write(made.beside("to"), to.to_str().unwrap()).unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["this still holds it:", BLOB_HASH, "not finished"]);
+    assert!(!said.contains("Taken out"), "{said}");
+    std::fs::remove_file(made.beside("brings")).unwrap();
+    assert_eq!(made.run("letter", "", None).1, Some(0));
+    assert!(!to.exists());
+}
+
+#[test]
+fn a_backup_that_no_program_is_named_for_is_among_what_remains() {
+    let made = Made::new(&[]);
+    let set = std::fs::read_to_string(made.home.file()).unwrap();
+    let end = set.find("[brain.backup]").unwrap();
+    std::fs::write(made.home.file(), &set[..end]).unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(0), "{said}");
+    let (_, remains) = said.split_once("What remains elsewhere:").unwrap();
+    holds(remains, &["any backup of the brain's originals"]);
 }

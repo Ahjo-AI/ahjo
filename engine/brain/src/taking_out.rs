@@ -22,6 +22,7 @@ use crate::folder::Moment;
 use crate::front::{Fields, Value, split};
 use crate::pages::{self, Files, Pages};
 use crate::policy::{self, Policy};
+use crate::sources::Unread;
 use crate::{Places, index, sources, writes};
 
 /// The fields in which a page names files that the brain keeps.
@@ -44,10 +45,24 @@ pub struct Original {
     pub hashes: Vec<String>,
     /// The other pages with words of it, or with its hash.
     pub quoted: Vec<String>,
-    /// Whether its words could be looked for on other pages.
-    pub is_compared: bool,
+    /// The files whose words could not be looked for on other pages.
+    pub uncompared: Uncompared,
     /// Where it was before it was put in, as its page says.
     pub origin: String,
+}
+
+/// Files, by their hashes, with why their words could not be looked for.
+pub type Uncompared = Vec<(String, Why)>;
+
+/// Why the words of a file could not be looked for on other pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    Missing,
+    /// It is of a kind that is not read as text.
+    NoText,
+    Short,
+    Large,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -91,15 +106,16 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
     };
     let Some(path) = path else {
         let hashes = vec![hash];
-        let (quoted, is_compared) = quoting(places, &hashes, None)?;
+        let files = present(places, &hashes)?;
+        let (quoted, uncompared) = quoting(places, &hashes, None)?;
         return Ok(Found {
-            files: present(&places.sources, &hashes)?,
+            files,
             original: Original {
                 name: hashes[0][..SHORT].to_owned(),
                 page: None,
                 hashes,
                 quoted,
-                is_compared,
+                uncompared,
                 origin: String::new(),
             },
             linked_from: Vec::new(),
@@ -128,9 +144,10 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
         .chain((now.pages.edges_to(&page.slug).into_iter()).map(|edge| edge.from.path.clone()))
         .collect();
     linked.remove(&path);
-    let (quoted, is_compared) = quoting(places, &hashes, Some(&path))?;
+    let files = present(places, &hashes)?;
+    let (quoted, uncompared) = quoting(places, &hashes, Some(&path))?;
     Ok(Found {
-        files: present(&places.sources, &hashes)?,
+        files,
         original: Original {
             name: page.slug.clone(),
             page: Some(Named {
@@ -139,7 +156,7 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
             }),
             hashes,
             quoted,
-            is_compared,
+            uncompared,
             origin: Fields::read(&split(&text)).one("origin_path"),
         },
         linked_from: linked.into_iter().collect(),
@@ -157,6 +174,80 @@ pub fn is_unchanged(places: &Places, page: &Named) -> Result<Option<bool>, Error
     }
 }
 
+/// Where the page of `original` is now that nothing is at its path: a page of
+/// the same name, or one that names all its files. `known` are the pages that
+/// named some of them before. With it, whether pages name them all, so that
+/// nothing of it could be deleted as it stands.
+pub fn moved(
+    places: &Places,
+    original: &Original,
+    known: &[String],
+) -> Result<Option<(String, bool)>, Error> {
+    let naming = naming(&places.pages)?;
+    let of = |hash: &String| naming.get(hash).map_or(&[][..], Vec::as_slice);
+    let is_all = original.hashes.iter().all(|hash| !of(hash).is_empty());
+    let is_named_so = |path: &String| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name.strip_suffix(".md") == Some(&original.name)
+    };
+    let mut now: Vec<(bool, &String)> = (original.hashes.iter().flat_map(of))
+        .filter(|path| !known.contains(path))
+        .filter(|path| {
+            is_named_so(path) || (original.hashes.iter()).all(|hash| of(hash).contains(path))
+        })
+        .map(|path| (!is_named_so(path), path))
+        .collect();
+    now.sort();
+    Ok(now.first().map(|(_, path)| ((*path).clone(), is_all)))
+}
+
+/// What still holds the original, apart from the files that `stay` with the
+/// pages that name them. Empty when it is taken out.
+pub fn remains(
+    places: &Places,
+    original: &Original,
+    stay: &BTreeMap<String, Vec<String>>,
+) -> Result<Vec<String>, Error> {
+    let naming = naming(&places.pages)?;
+    let mut found = BTreeSet::new();
+    for hash in &original.hashes {
+        let told = stay.get(hash).map_or(&[][..], Vec::as_slice);
+        let now = naming.get(hash).map_or(&[][..], Vec::as_slice);
+        let new = now.iter().filter(|page| !told.contains(page));
+        found.extend(new.map(|page| format!("the page {page}")));
+        if now.is_empty() {
+            let files = sources::left(&places.sources, hash)
+                .map_err(|error| Error::new("source_failed", error.to_string()))?;
+            found.extend((files.iter()).map(|file| format!("the file {}", file.display())));
+        }
+    }
+    let staying = pages_of(stay);
+    if index::holds(&places.index, &gone(places, original, &staying))? {
+        found.insert("the search index".to_owned());
+    }
+    Ok(found.into_iter().collect())
+}
+
+fn pages_of(stay: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    stay.values().flatten().cloned().collect()
+}
+
+fn gone<'a>(
+    places: &Places,
+    original: &'a Original,
+    stay: &'a BTreeSet<String>,
+) -> index::Gone<'a> {
+    let page = original.page.as_ref();
+    index::Gone {
+        // Another page may have come to be at its path.
+        place: page
+            .filter(|page| !places.pages.join(&page.path).exists())
+            .map(|page| page.path.as_str()),
+        hashes: &original.hashes,
+        stay,
+    }
+}
+
 /// Deletes the files with these hashes, but for those that a page names. Says
 /// which stay, each with the pages that name it.
 pub fn delete_files(
@@ -167,6 +258,10 @@ pub fn delete_files(
         let message = format!("{}: {error}", places.sources.display());
         Error::new("source_failed", message)
     };
+    // Its disk may be away: then nothing there is no sign that it is deleted.
+    if !places.sources.join("sha256").is_dir() {
+        return Err(failed(io::Error::other("no originals are kept here")));
+    }
     let staying = || -> Result<BTreeMap<String, Vec<String>>, Error> {
         let mut naming = naming(&places.pages)?;
         naming.retain(|hash, _| hashes.contains(hash));
@@ -177,11 +272,27 @@ pub fn delete_files(
         sources::set_aside(&places.sources, hash).map_err(failed)?;
         at("aside");
     }
-    let stay = staying()?;
+    let stay = match staying() {
+        Ok(stay) => stay,
+        Err(error) => {
+            // Nobody can tell whether a page names them.
+            for hash in hashes {
+                sources::put_back(&places.sources, hash).map_err(failed)?;
+            }
+            return Err(error);
+        }
+    };
     for hash in hashes {
-        match stay.contains_key(hash) {
-            true => sources::put_back(&places.sources, hash).map_err(failed)?,
-            false => sources::remove_aside(&places.sources, hash).map_err(failed)?,
+        match stay.get(hash) {
+            Some(pages) => {
+                if sources::put_back(&places.sources, hash).map_err(failed)? {
+                    for page in pages {
+                        sources::read_again(&places.pages.join(page))
+                            .map_err(|error| unread(page, error))?;
+                    }
+                }
+            }
+            None => sources::remove_aside(&places.sources, hash).map_err(failed)?,
         }
         at("removed");
     }
@@ -190,10 +301,13 @@ pub fn delete_files(
 
 /// Returns once the search index holds nothing of the page that is gone, nor
 /// of its files, and what it held is written over on the disk.
-pub fn empty_index(places: &Places, page: Option<&Named>) -> Result<(), Error> {
-    // Another page may have come to be at its path.
-    let gone = page.filter(|page| !places.pages.join(&page.path).exists());
-    index::let_go(&places.index, gone.map(|page| page.path.as_str()))
+pub fn empty_index(
+    places: &Places,
+    original: &Original,
+    stay: &BTreeMap<String, Vec<String>>,
+) -> Result<(), Error> {
+    let staying = pages_of(stay);
+    index::let_go(&places.index, &gone(places, original, &staying))
 }
 
 /// In a debug build a test ends the process at this point, as a kill does.
@@ -220,10 +334,8 @@ fn refused(message: String) -> Error {
 }
 
 fn unread(path: &str, why: impl std::fmt::Display) -> Error {
-    let message = format!(
-        "{path} cannot be read ({why}), so nobody can tell which files and pages it names; \
-         nothing was deleted"
-    );
+    let message =
+        format!("{path} cannot be read ({why}), so nobody can tell which files and pages it names");
     Error::new("unreadable_page", message)
 }
 
@@ -377,7 +489,10 @@ fn each_page(root: &Path, mut read: impl FnMut(&str, &str)) -> Result<(), Error>
     Ok(())
 }
 
-fn present(sources: &Path, hashes: &[String]) -> Result<Vec<(String, u64)>, Error> {
+/// The files that are there. The original itself, whose hash is the first,
+/// must be: else the settings may name another folder than the one it is in.
+fn present(places: &Places, hashes: &[String]) -> Result<Vec<(String, u64)>, Error> {
+    let sources = &places.sources;
     let mut files = Vec::new();
     for hash in hashes {
         let found = sources::of_hash(sources, hash)
@@ -388,29 +503,49 @@ fn present(sources: &Path, hashes: &[String]) -> Result<Vec<(String, u64)>, Erro
             files.push((name.into_owned(), size));
         }
     }
+    if !files.iter().any(|(name, _)| name.starts_with(&hashes[0])) {
+        return Err(refused(format!(
+            "the original {}… is not in the folder of originals, {}",
+            &hashes[0][..SHORT],
+            sources.display()
+        )));
+    }
     Ok(files)
 }
 
 /// The pages but for the one at `own` that have words of the files, or a hash
-/// of one; and whether there were words to compare.
+/// of one; and the files whose words could not be compared.
 fn quoting(
     places: &Places,
     hashes: &[String],
     own: Option<&str>,
-) -> Result<(Vec<String>, bool), Error> {
+) -> Result<(Vec<String>, Uncompared), Error> {
+    let mut uncompared = Vec::new();
     let mut runs: HashSet<u64> = HashSet::new();
     let mut lengths: BTreeSet<usize> = BTreeSet::new();
     for hash in hashes {
         let files = sources::of_hash(&places.sources, hash)
             .map_err(|error| Error::new("source_failed", error.to_string()))?;
-        for text in files.iter().filter_map(|file| sources::text_of(file)) {
-            let words = words(&text);
-            if words.len() >= FEWEST {
-                let length = words.len().min(RUN);
-                lengths.insert(length);
-                runs.extend(words.windows(length).map(run));
-            }
+        let mut why = Some(Why::Missing);
+        for file in &files {
+            why = match sources::text_of(file).map(|text| words(&text)) {
+                Ok(words) if words.len() >= FEWEST => {
+                    let length = words.len().min(RUN);
+                    lengths.insert(length);
+                    runs.extend(words.windows(length).map(run));
+                    None
+                }
+                Ok(_) => Some(Why::Short),
+                Err(Unread::Binary) => Some(Why::NoText),
+                Err(Unread::TooLarge) => Some(Why::Large),
+                Err(_) => Some(Why::Missing),
+            };
         }
+        uncompared.extend(why.map(|why| (hash.clone(), why)));
+    }
+    if !lengths.is_empty() {
+        // The text made from such a file was compared in its stead.
+        uncompared.retain(|(_, why)| *why != Why::NoText);
     }
     let mut quoted = Vec::new();
     each_page(&places.pages, |path, text| {
@@ -429,7 +564,7 @@ fn quoting(
         }
     })?;
     quoted.sort();
-    Ok((quoted, !lengths.is_empty()))
+    Ok((quoted, uncompared))
 }
 
 /// The words of `text`, without case, marks and line breaks.

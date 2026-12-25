@@ -243,14 +243,54 @@ pub fn set_aside(sources: &Path, hash: &str) -> io::Result<()> {
     synced(sources, hash)
 }
 
-/// Puts the files that were moved aside back where they were.
-pub fn put_back(sources: &Path, hash: &str) -> io::Result<()> {
-    for file in on_shelf(sources, hash, ASIDE)? {
+/// Puts the files that were moved aside back where they were. Whether there
+/// were any.
+pub fn put_back(sources: &Path, hash: &str) -> io::Result<bool> {
+    let aside = on_shelf(sources, hash, ASIDE)?;
+    for file in &aside {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         // One that was stored again meanwhile has the same bytes.
-        fs::rename(&file, file.with_file_name(&name[ASIDE.len()..]))?;
+        fs::rename(file, file.with_file_name(&name[ASIDE.len()..]))?;
     }
-    synced(sources, hash)
+    synced(sources, hash)?;
+    Ok(!aside.is_empty())
+}
+
+/// What the store has of this hash under any name, also on its way in or out.
+pub fn left(sources: &Path, hash: &str) -> io::Result<Vec<PathBuf>> {
+    let mut found = of_hash(sources, hash)?;
+    found.extend(on_shelf(sources, hash, ASIDE)?);
+    found.extend(adding(sources, hash)?.into_iter().map(|(file, _)| file));
+    Ok(found)
+}
+
+/// The files with this hash that are on their way into the store, or that a
+/// program left so that was cut off, each with its age.
+fn adding(sources: &Path, hash: &str) -> io::Result<Vec<(PathBuf, Duration)>> {
+    let entries = match fs::read_dir(sources.join("sha256")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(ADDING) {
+            continue;
+        }
+        // One that is stored meanwhile is there under its own name.
+        let look = || -> io::Result<Option<Duration>> {
+            let is = entry.metadata()?;
+            let is_its =
+                is.is_file() && copied(&mut File::open(entry.path())?, &mut io::sink())? == hash;
+            Ok(is_its.then_some(is.modified()?.elapsed().unwrap_or_default()))
+        };
+        match look() {
+            Ok(age) => found.extend(age.map(|age| (entry.path(), age))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(found)
 }
 
 /// Removes the files that were moved aside for good, and what a program that
@@ -260,23 +300,9 @@ pub fn remove_aside(sources: &Path, hash: &str) -> io::Result<()> {
         remove(&file)?;
     }
     synced(sources, hash)?;
-    let store = sources.join("sha256");
-    let entries = match fs::read_dir(&store) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        entries => entries?,
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_name().to_string_lossy().starts_with(ADDING) {
-            continue;
-        }
-        let found = entry.metadata()?;
-        let age = found.modified()?.elapsed().unwrap_or_default();
-        if found.is_file()
-            && age >= LEFT_BEHIND
-            && copied(&mut File::open(entry.path())?, &mut io::sink())? == hash
-        {
-            remove(&entry.path())?;
+    for (file, age) in adding(sources, hash)? {
+        if age >= LEFT_BEHIND {
+            remove(&file)?;
         }
     }
     Ok(())
@@ -293,15 +319,24 @@ fn synced(sources: &Path, hash: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The text of a stored file, whatever it holds, if it is of a kind that has
-/// some and not too large to be read.
-pub fn text_of(file: &Path) -> Option<String> {
-    let kind = file.extension()?.to_string_lossy();
-    if !is_text(&kind) || file.metadata().ok()?.len() > MOST_READ {
-        return None;
+/// The text of a stored file, whatever it holds.
+pub fn text_of(file: &Path) -> Result<String, Unread> {
+    let kind = (file.extension()).map_or_else(String::new, |kind| kind.to_string_lossy().into());
+    if !is_text(&kind) {
+        return Err(Unread::Binary);
     }
-    let (_, bytes) = pages::read(file).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let found = file.metadata().map_err(|_| Unread::Missing)?;
+    if found.len() > MOST_READ {
+        return Err(Unread::TooLarge);
+    }
+    let (_, bytes) = pages::read(file).map_err(|_| Unread::Missing)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Has the index look again at a page whose stored file came after it: it goes
+/// by when the page was last changed.
+pub fn read_again(page: &Path) -> io::Result<()> {
+    (File::options().write(true).open(page)?).set_modified(std::time::SystemTime::now())
 }
 
 /// Whether the file that a page names `name` is in the store.

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ahjo_brain_engine::taking_out as engine;
-pub use ahjo_brain_engine::taking_out::{Found, Named, Original, at};
+pub use ahjo_brain_engine::taking_out::{Found, Named, Original, Why, at};
 use ahjo_core::Error;
 use ahjo_node_kit::{Config, whole_file};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,30 @@ pub enum Step {
 pub struct Noted {
     pub original: Original,
     pub step: Step,
+    /// The folder of originals that the settings named when it began.
+    pub sources: PathBuf,
+    /// The other pages that named one of its files then.
+    pub known: Vec<String>,
+    /// The hashes of the files that were deleted, which the backup is to lose
+    /// also when the same file has been put in again.
+    pub gone: Vec<String>,
+    /// An earlier run may have deleted something of it, though `step` is the
+    /// first: its page was found anew.
+    pub is_begun: bool,
+}
+
+impl Noted {
+    /// What is done of it, in a sentence without its end.
+    pub fn so_far(&self) -> &'static str {
+        match self.step {
+            Step::Page => "Its page and its files may still be here",
+            Step::Files => "Its page is deleted, and its files may still be here",
+            Step::Index => {
+                "Its page and its files are deleted, and the search index may still hold it"
+            }
+            Step::Backup => "It is gone from the brain, and the backup may still hold it",
+        }
+    }
 }
 
 /// The one run of the command on a brain, until dropped.
@@ -88,6 +112,25 @@ impl TakingOut {
         noted(&self.note).map_err(|why| Error::new("internal", why))
     }
 
+    pub fn sources(&self) -> &Path {
+        &self.places.sources
+    }
+
+    /// Where its page is now that nothing is at its path, and whether nothing
+    /// of it could be deleted as the pages stand.
+    pub fn moved(&self, noted: &Noted) -> Result<Option<(String, bool)>, Error> {
+        engine::moved(&self.places, &noted.original, &noted.known)
+    }
+
+    /// What still holds the original, but for the files that `stay`.
+    pub fn remains(
+        &self,
+        original: &Original,
+        stay: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Vec<String>, Error> {
+        engine::remains(&self.places, original, stay)
+    }
+
     /// The original that `name` means. Nothing is changed.
     pub fn find(&self, name: &str) -> Result<Found, Error> {
         engine::find(&self.places, name)
@@ -129,8 +172,12 @@ impl TakingOut {
         engine::delete_files(&self.places, hashes)
     }
 
-    pub fn empty_index(&self, page: Option<&Named>) -> Result<(), Error> {
-        engine::empty_index(&self.places, page)
+    pub fn empty_index(
+        &self,
+        original: &Original,
+        stay: &BTreeMap<String, Vec<String>>,
+    ) -> Result<(), Error> {
+        engine::empty_index(&self.places, original, stay)
     }
 
     /// Has the instance's program take these files out of the backup. What it
@@ -178,12 +225,7 @@ pub(crate) fn fault(data: &Path) -> Option<String> {
         }
     };
     let name = &noted.original.name;
-    let left = match noted.step {
-        Step::Page => "Its page and its files may still be here",
-        Step::Files => "Its page is deleted, and its files may still be here",
-        Step::Index => "Its page and its files are deleted, and the search index may still hold it",
-        Step::Backup => "It is gone from the brain, and the backup may still hold it",
-    };
+    let left = noted.so_far();
     Some(format!(
         "Taking out {name} is not finished. {left}. To finish it, run brain take-out {name} in a \
          terminal."

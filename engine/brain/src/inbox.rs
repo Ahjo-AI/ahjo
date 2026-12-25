@@ -108,6 +108,7 @@ impl Brain {
         // The user may have taken the same bytes out before the page named them.
         if !sources::is_stored(&self.sources, &stored) {
             sources::keep(&self.sources, &document.text, name)?;
+            self.read_again(&written.path)?;
         }
         Ok((written, hash))
     }

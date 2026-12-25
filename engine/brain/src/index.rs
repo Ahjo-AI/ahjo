@@ -6,7 +6,7 @@
 //! The archive has tables of its own: its words must not change what a word
 //! counts for in the pages that hold.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,7 +26,7 @@ use crate::memory::Busy;
 use crate::page::Page;
 use crate::pages::{self, Files, Pages, Stamp};
 use crate::search::Partial;
-use crate::{Places, sources};
+use crate::{Places, meaning, sources, vectors};
 
 /// How long a search waits for the words of a large brain.
 const PATIENCE: Duration = Duration::from_millis(100);
@@ -157,11 +157,14 @@ struct Words {
     read: Option<Instant>,
     /// Whether that is quick enough to do whenever they are asked for.
     is_quick: bool,
+    /// [`last_gone`] before they were read.
+    last_gone: i64,
 }
 
 impl Words {
     fn read(db: &Connection, writes: u64, is_ending: &AtomicBool) -> rusqlite::Result<Words> {
         let read = Instant::now();
+        let last_gone = last_gone(db)?;
         let of = |tables: Tables| -> rusqlite::Result<_> {
             let mut list = WordList::default();
             let mut found = db.prepare(&format!("SELECT term, doc FROM {}", tables.words))?;
@@ -181,6 +184,7 @@ impl Words {
             writes,
             read: Some(read),
             is_quick: many <= FEW_WORDS || read.elapsed() <= Duration::from_millis(50),
+            last_gone,
         })
     }
 
@@ -211,12 +215,17 @@ impl Words {
             writes: 0,
             read: None,
             is_quick: false,
+            last_gone: 0,
         }))
     }
 
-    /// Leaves them for the next run.
-    fn leave(&self, db: &mut Connection) -> rusqlite::Result<()> {
+    /// Leaves them for the next run; not when a page went since they were
+    /// read, as its words are among them. Whether it did.
+    fn leave(&self, db: &mut Connection) -> rusqlite::Result<bool> {
         let tx = db.transaction()?;
+        if last_gone(&tx)? != self.last_gone {
+            return Ok(false);
+        }
         tx.execute("DELETE FROM word", [])?;
         for (is_archive, list) in self.all.iter().enumerate() {
             let ends: Vec<u8> = (list.ends.iter())
@@ -228,7 +237,7 @@ impl Words {
                 params![is_archive == 1, list.text, ends],
             )?;
         }
-        tx.commit()
+        tx.commit().map(|()| true)
     }
 }
 
@@ -274,22 +283,72 @@ pub fn is_letting_go(folder: &Path) -> Result<(), Error> {
     }
 }
 
-/// Returns once the index in `folder` holds no page at `place`, and its log,
-/// where what it deleted may still stand, is empty.
-pub fn let_go(folder: &Path, place: Option<&str>) -> Result<(), Error> {
+/// What the index may hold no more.
+pub struct Gone<'a> {
+    /// The page's path, unless another page is there now.
+    pub place: Option<&'a str>,
+    pub hashes: &'a [String],
+    /// The pages that may name them.
+    pub stay: &'a BTreeSet<String>,
+}
+
+impl Gone<'_> {
+    fn is_held(&self, folder: &Path, db: &Connection) -> Result<bool, Error> {
+        let at_place = |place| {
+            let held = db.query_row("SELECT 1 FROM item WHERE place = ?", [place], |_| Ok(()));
+            held.optional().map(|held| held.is_some())
+        };
+        if let Some(place) = self.place {
+            if at_place(place).map_err(not_emptied)? {
+                return Ok(true);
+            }
+            let vectors = folder.join(meaning::FILE);
+            if vectors::holds(&vectors, vectors::key(place)).map_err(not_emptied)? {
+                return Ok(true);
+            }
+        }
+        let mut naming = (db.prepare_cached("SELECT place FROM item WHERE instr(front, ?) > 0"))
+            .map_err(not_emptied)?;
+        for hash in self.hashes {
+            let mut places = naming.query([hash]).map_err(not_emptied)?;
+            while let Some(row) = places.next().map_err(not_emptied)? {
+                if !self
+                    .stay
+                    .contains(&row.get::<_, String>(0).map_err(not_emptied)?)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Whether the index in `folder` holds what is gone.
+pub fn holds(folder: &Path, gone: &Gone) -> Result<bool, Error> {
+    match beside_the_server(folder)? {
+        Some(db) => gone.is_held(folder, &db),
+        None => Ok(false),
+    }
+}
+
+/// Returns once the index in `folder` holds nothing of what is gone, and its
+/// log, where what it deleted may still stand, is empty.
+pub fn let_go(folder: &Path, gone: &Gone) -> Result<(), Error> {
     is_letting_go(folder)?;
-    let Some(db) = beside_the_server(folder)? else {
+    let Some(mut db) = beside_the_server(folder)? else {
         return Ok(());
     };
     let began = Instant::now();
+    let mut are_words_new = false;
     loop {
-        let is_there = place.is_some_and(|place| {
-            let held = db.query_row("SELECT 1 FROM item WHERE place = ?", [place], |_| Ok(()));
-            !matches!(held, Err(rusqlite::Error::QueryReturnedNoRows))
-        });
-        let why = match is_there {
+        let why = match gone.is_held(folder, &db)? {
             true => "the server has not followed the pages yet",
             false => {
+                if !are_words_new {
+                    leave_anew(&mut db).map_err(not_emptied)?;
+                    are_words_new = true;
+                }
                 let is_busy: rusqlite::Result<bool> =
                     db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0));
                 match is_busy {
@@ -307,6 +366,31 @@ pub fn let_go(folder: &Path, place: Option<&str>) -> Result<(), Error> {
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Reads the words again that were left for the next start, if any were: a
+/// server does so only now and then, and they are of the pages as they were.
+fn leave_anew(db: &mut Connection) -> rusqlite::Result<()> {
+    if !db.query_row("SELECT EXISTS (SELECT 1 FROM word)", [], |row| row.get(0))? {
+        return Ok(());
+    }
+    db.execute_batch(ERASES)?;
+    waits(db);
+    loop {
+        let words = Words::read(db, 0, &AtomicBool::new(false))?;
+        if words.leave(db)? {
+            return Ok(());
+        }
+    }
+}
+
+/// The number of the last page that went.
+fn last_gone(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT coalesce(max(change), 0) FROM absent WHERE NOT is_there",
+        [],
+        |row| row.get(0),
+    )
 }
 
 /// Has the transactions of `db` wait for another writer. One that reads
@@ -460,7 +544,7 @@ impl Db {
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(ERASES)?;
         waits(&mut db);
-        words.leave(&mut db)
+        words.leave(&mut db).map(|_| ())
     }
 
     /// Whether `error` says that the index must be made again.
@@ -1290,6 +1374,33 @@ mod tests {
     }
 
     /// Such as on a full disk: the index opens each time, and takes nothing.
+    #[test]
+    fn words_read_before_a_page_went_are_not_left() {
+        let (_dir, places) = made();
+        let keel = places.pages.join("keel.md");
+        std::fs::write(&keel, "---\nkind: note\n---\n# Keel\n").unwrap();
+        let (_index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        writer.follow(&places.pages, &folder.now().unwrap());
+        let file = places.index.join(FILE);
+        let mut db = Connection::open(file).unwrap();
+        waits(&mut db);
+        let read = || {
+            Words::read(
+                &Connection::open(places.index.join(FILE)).unwrap(),
+                0,
+                &AtomicBool::new(false),
+            )
+        };
+        let before = read().unwrap();
+        assert!(before.leave(&mut db).unwrap());
+        std::fs::remove_file(&keel).unwrap();
+        folder.look().unwrap();
+        writer.follow(&places.pages, &folder.now().unwrap());
+        assert!(!before.leave(&mut db).unwrap());
+        assert!(read().unwrap().leave(&mut db).unwrap());
+    }
+
     #[test]
     fn a_failure_that_lasts_is_told_once() {
         let (_dir, places) = made();
