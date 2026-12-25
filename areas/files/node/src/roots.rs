@@ -235,7 +235,10 @@ impl Roots {
         let stands = Stands::new(path);
         let is_in = |listed: &PathBuf| {
             let looked = stands.looks_in(listed);
-            self.unlooked(listed, looked.as_ref().err());
+            // A match by name alone does not say that it can be looked at.
+            if !path.starts_with(listed) {
+                self.unlooked(listed, looked.as_ref().err());
+            }
             looked.unwrap_or(true)
         };
         if self.kept.read().unwrap().iter().any(is_in) {
@@ -929,6 +932,7 @@ mod tests {
             assert!(roots.withholds(&open) && named());
             let error = io::Error::from(io::ErrorKind::PermissionDenied);
             assert!(!roots.unlooked(&key, Some(&error)), "named once");
+            assert!(roots.withholds(&key) && named(), "known by its name");
             assert_eq!(roots.withheld_from_connectors_missing().count(), 0);
         }
         set(0o755);
