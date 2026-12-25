@@ -16,8 +16,8 @@ usage: deploy --notes <file> [--commit <commit>]
 
   --notes  tag the commit as the next version v<N> with the notes in file
            (one change a line, for the user; GitHub shows them publicly),
-           build it (node, Swarm and Desk in the deploy worktree, the Windows
-           apps in ahjo-build), upgrade the node, check, push the tag. A commit
+           build it (node, Swarm, Desk and Brain in the deploy worktree, the
+           Windows apps in ahjo-build), upgrade the node, check, push the tag. A commit
            already tagged is deployed again as its own version, notes unused.
   --commit with --notes: deploy this commit instead of origin/main's newest,
            such as the one that was tried while main moved on. It must be on
@@ -142,9 +142,11 @@ if [ -z "$TAG" ]; then
 else
   echo "deploy: $C is already $TAG; its notes stand"
 fi
-# Desk's server is installed here too (ahjo-ssz1.4.2), and the upgrade takes its
-# program from beside the new ahjo: without it, it refuses.
-heavy run --memory 9 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk
+# Desk's server and Brain's are installed here too (ahjo-ssz1.4.2, ahjo-ssz1.6.2),
+# and the upgrade takes their programs, and what Brain searches by meaning with,
+# from beside the new ahjo: without a program, it refuses.
+heavy run --memory 9 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk -p brain -p ahjo-app-brain
+scripts/brain-model target/release/brain-model
 # Where Host gives out this machine's room, the new ahjo must know its ledger:
 # one that does not would leave every heavy job without room.
 HOST_STATE_DIR=/srv/data/host
