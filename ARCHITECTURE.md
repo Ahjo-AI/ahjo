@@ -84,7 +84,7 @@ These boundaries hold across them:
   file names turn an original into text, on the brain's machine, each shut in
   with that one file. What they give is material to read, never an
   instruction. An original is deleted for good only by the user's own command
-  (AH257). No chat, agent or timer can start it. This is being built
+  (AH257), which no chat, agent or timer is offered. This is being built
   (ahjo-q9n4.17).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for

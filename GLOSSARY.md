@@ -100,8 +100,7 @@ issues, in one read: `attention_show` (`ahjo attention show`).
 
 **Inbox**:
 What has been put into a brain and is not filed yet: a thought, a link or a
-file. Each thing says whether it waits, was filed, was not used or was not
-read.
+file.
 _Avoid_: intake, mouth
 
 **Original**:
