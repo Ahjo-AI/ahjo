@@ -4,8 +4,10 @@
 //! which itself decides when an account is asked again, and Grok from
 //! `grok usage --json`. Nothing here runs on a timer.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use ahjo_harness_contract::quota::{Account, Quota, Quotas, Window};
@@ -13,7 +15,7 @@ use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::Value;
 use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
+use time::format_description::well_known::{Rfc2822, Rfc3339};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::home::Home;
@@ -26,6 +28,8 @@ pub const DEFAULT: [&str; 4] = ["claude", "codex", "agy", "grok"];
 /// Claude's account usage, as Claude Code's `/usage` reads it.
 const CLAUDE_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a plan rests after a 429 that names no time, in seconds.
+const REST: i64 = 5 * 60;
 /// agy-account asks at most one account a call, for up to a minute, and may
 /// first wait for another caller's check.
 const AGY_TIMEOUT: Duration = Duration::from_secs(150);
@@ -47,13 +51,74 @@ pub fn installed(home: &Home) -> Vec<String> {
         .collect()
 }
 
-pub async fn read(home: &Home, harnesses: &[String], fresh: bool) -> Quotas {
+/// A plan whose usage its account tells.
+struct Plan {
+    name: &'static str,
+    /// The program that renews its sign-in.
+    program: &'static str,
+    /// How a person signs in anew.
+    sign_in: &'static str,
+}
+
+const CLAUDE: Plan = Plan {
+    name: "Claude",
+    program: "claude",
+    sign_in: "start claude and run /login",
+};
+const OPENAI: Plan = Plan {
+    name: "OpenAI",
+    program: "codex",
+    sign_in: "run codex login",
+};
+
+/// The plans that said they were asked too often (429), each with the Unix
+/// second until which only a person's own press asks it again.
+#[derive(Default)]
+pub struct Rests(Mutex<HashMap<&'static str, i64>>);
+
+impl Rests {
+    fn until(&self, plan: &Plan) -> Option<i64> {
+        self.lock().get(plan.name).copied()
+    }
+
+    fn set(&self, plan: &Plan, until: i64) {
+        self.lock().insert(plan.name, until);
+    }
+
+    fn end(&self, plan: &Plan) {
+        self.lock().remove(plan.name);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<&'static str, i64>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// `harnesses` by name alone, for an app to ask for each on its own.
+pub fn names(harnesses: &[String]) -> Quotas {
+    let named = harnesses.iter().map(|harness| Quota {
+        harness: harness.clone(),
+        ..Quota::default()
+    });
+    Quotas {
+        harnesses: named.collect(),
+    }
+}
+
+/// `pressed` by a person, who may ask a plan that rests.
+pub async fn read(
+    home: &Home,
+    harnesses: &[String],
+    fresh: bool,
+    pressed: bool,
+    rests: &Rests,
+) -> Quotas {
     // At the same time: agy can take a minute, and the others seconds.
     let reads = harnesses.iter().map(|harness| async move {
         let quota = match harness.as_str() {
-            "claude" => claude(home).await,
+            "claude" => claude(home, pressed, rests).await,
             "codex" => codex(home, now()).await,
-            "openai" => openai(home).await,
+            "openai" => openai(home, pressed, rests).await,
             "agy" => agy(home, fresh).await,
             "grok" => grok(home).await,
             other => Err(format!("no quota source for {other}")),
@@ -90,11 +155,11 @@ fn used(percent: f64, resets_at: Option<i64>) -> Window {
     }
 }
 
-async fn claude(home: &Home) -> Result<Quota, String> {
+async fn claude(home: &Home, pressed: bool, rests: &Rests) -> Result<Quota, String> {
     let credentials = home.dir.join(".claude").join(".credentials.json");
     let text = tokio::fs::read_to_string(&credentials)
         .await
-        .map_err(|e| format!("no Claude sign-in at {}: {e}", home.show(&credentials)))?;
+        .map_err(|e| no_sign_in(home, &CLAUDE, &credentials, &e))?;
     let token = serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|v| {
@@ -102,20 +167,21 @@ async fn claude(home: &Home) -> Result<Quota, String> {
                 .as_str()
                 .map(str::to_owned)
         })
-        .ok_or_else(|| format!("{} holds no Claude sign-in", home.show(&credentials)))?;
+        .ok_or_else(|| not_a_sign_in(home, &CLAUDE, &credentials))?;
     let body = usage(
         home,
-        ("Claude", "claude"),
-        CLAUDE_USAGE,
+        &CLAUDE,
+        (CLAUDE_USAGE, "anthropic-beta: oauth-2025-04-20"),
         &token,
-        "anthropic-beta: oauth-2025-04-20",
+        pressed,
+        rests,
     )
     .await?;
     claude_usage(&body, now())
 }
 
 /// The same plan windows as the signed-in OpenAI client, without launching a session.
-async fn openai(home: &Home) -> Result<Quota, String> {
+async fn openai(home: &Home, pressed: bool, rests: &Rests) -> Result<Quota, String> {
     #[derive(Deserialize)]
     struct SignIn {
         tokens: Tokens,
@@ -125,17 +191,22 @@ async fn openai(home: &Home) -> Result<Quota, String> {
         access_token: String,
         account_id: String,
     }
-    let bytes = tokio::fs::read(home.dir.join(".codex/auth.json"))
+    let file = home.dir.join(".codex").join("auth.json");
+    let bytes = tokio::fs::read(&file)
         .await
-        .map_err(|_| "No OpenAI plan sign-in in ~/.codex/auth.json")?;
+        .map_err(|e| no_sign_in(home, &OPENAI, &file, &e))?;
     let sign_in: SignIn =
-        serde_json::from_slice(&bytes).map_err(|_| "OpenAI plan sign-in required")?;
+        serde_json::from_slice(&bytes).map_err(|_| not_a_sign_in(home, &OPENAI, &file))?;
     let body = usage(
         home,
-        ("OpenAI", "codex"),
-        "https://chatgpt.com/backend-api/wham/usage",
+        &OPENAI,
+        (
+            "https://chatgpt.com/backend-api/wham/usage",
+            &format!("ChatGPT-Account-Id: {}", sign_in.tokens.account_id),
+        ),
         &sign_in.tokens.access_token,
-        &format!("ChatGPT-Account-Id: {}", sign_in.tokens.account_id),
+        pressed,
+        rests,
     )
     .await?;
     openai_usage(&body, now())
@@ -180,15 +251,30 @@ fn openai_usage(body: &str, at: i64) -> Result<Quota, String> {
     Ok(quota)
 }
 
-/// The body of a plan's usage. `plan` is its name and the program that renews
-/// its sign-in.
+fn no_sign_in(home: &Home, plan: &Plan, file: &Path, e: &std::io::Error) -> String {
+    let (name, file) = (plan.name, home.show(file));
+    format!("no {name} sign-in at {file}: {e}; {}", plan.sign_in)
+}
+
+fn not_a_sign_in(home: &Home, plan: &Plan, file: &Path) -> String {
+    let (name, file) = (plan.name, home.show(file));
+    format!("{file} holds no {name} plan sign-in; {}", plan.sign_in)
+}
+
+/// The body of a plan's usage, asked of `url` with the header `extra`. A
+/// plan that rests is asked only when a person `pressed`.
 async fn usage(
     home: &Home,
-    plan: (&str, &str),
-    url: &str,
+    plan: &Plan,
+    (url, extra): (&str, &str),
     token: &str,
-    extra: &str,
+    pressed: bool,
+    rests: &Rests,
 ) -> Result<String, String> {
+    let at = now();
+    if let Some(until) = rests.until(plan).filter(|until| *until > at && !pressed) {
+        return Err(too_often(plan, until - at));
+    }
     let curl = home
         .which("curl")
         .ok_or_else(|| "curl is not installed".to_string())?;
@@ -197,7 +283,11 @@ async fn usage(
             .iter()
             .any(|s| s.contains(['\n', '\r', '"', '\\']))
     {
-        return Err("Invalid usage credentials".into());
+        return Err(format!(
+            "the {} sign-in cannot be used: its token is empty, or it holds a quote, \
+             a backslash or a line break; {}",
+            plan.name, plan.sign_in
+        ));
     }
     // Credentials travel only on stdin, not in the process list.
     let config = format!(
@@ -206,7 +296,12 @@ async fn usage(
     let mut command = run::command(home, &curl);
     command
         .args(["--disable", "--silent", "--show-error"])
-        .args(["--write-out", "\\n%{http_code}", "--config", "-"])
+        .args([
+            "--write-out",
+            "\\n%{http_code} %header{retry-after}",
+            "--config",
+            "-",
+        ])
         .stdin(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("curl: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -226,24 +321,51 @@ async fn usage(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    answered(plan, &body)
+    answered(plan, &body, now(), rests)
 }
 
-/// The body of an answer that ends in its HTTP status. A refusal says what to
-/// do and nothing of the body, which can be a whole web page.
-fn answered((name, renews): (&str, &str), answer: &str) -> Result<String, String> {
-    let (body, status) = answer.rsplit_once('\n').unwrap_or(("", answer));
+/// The body of an answer that ends in its HTTP status and what it says of
+/// `Retry-After`. A refusal says what to do and nothing of the body, which
+/// can be a whole web page; a 429 also puts the plan to rest.
+fn answered(plan: &Plan, answer: &str, at: i64, rests: &Rests) -> Result<String, String> {
+    let name = plan.name;
+    let (body, end) = answer.rsplit_once('\n').unwrap_or(("", answer));
+    let (status, after) = end.split_once(' ').unwrap_or((end, ""));
     match status.trim() {
-        "200" => Ok(body.to_owned()),
+        "200" => {
+            rests.end(plan);
+            Ok(body.to_owned())
+        }
         "401" => Err(format!(
-            "the {name} sign-in has expired; start {renews} to renew it"
+            "the {name} sign-in has expired; start {} to renew it",
+            plan.program
         )),
         "403" => Err(format!("{name} refused to say its usage (403)")),
-        "429" => Err(format!(
-            "{name} was asked too often; try again in a few minutes"
-        )),
+        "429" => {
+            let rest = retry_after(after, at).unwrap_or(REST);
+            rests.set(plan, at.saturating_add(rest));
+            Err(too_often(plan, rest))
+        }
         other => Err(format!("{name}'s usage did not answer ({other})")),
     }
+}
+
+/// The seconds a `Retry-After` asks to wait, given as such or as a date. None
+/// when it names no time ahead, and from a curl too old to say the header.
+fn retry_after(said: &str, at: i64) -> Option<i64> {
+    let said = said.trim();
+    let date = || OffsetDateTime::parse(said, &Rfc2822).ok();
+    let seconds =
+        (said.parse::<i64>().ok()).or_else(|| Some(date()?.unix_timestamp().saturating_sub(at)))?;
+    (seconds > 0).then_some(seconds)
+}
+
+fn too_often(plan: &Plan, seconds: i64) -> String {
+    let minutes = seconds.saturating_add(59) / 60;
+    format!(
+        "{} was asked too often; try again in {minutes} min",
+        plan.name
+    )
 }
 
 fn claude_usage(body: &str, now: i64) -> Result<Quota, String> {
@@ -563,8 +685,9 @@ mod tests {
 
     #[test]
     fn a_refusal_says_what_to_do_and_nothing_of_the_page_it_came_with() {
-        let plan = ("Claude", "claude");
-        assert_eq!(answered(plan, "{}\n\n200").unwrap(), "{}\n");
+        let rests = Rests::default();
+        let answered = |answer: &str| answered(&CLAUDE, answer, 0, &rests);
+        assert_eq!(answered("{}\n\n200 ").unwrap(), "{}\n");
         for (status, says) in [
             ("401", "start claude to renew"),
             ("403", "refused"),
@@ -572,9 +695,31 @@ mod tests {
             ("502", "(502)"),
         ] {
             let page = format!("<html>\nsecret page\n</html>\n{status}");
-            let error = answered(plan, &page).unwrap_err();
+            let error = answered(&page).unwrap_err();
             assert!(error.contains(says), "{error}");
             assert!(!error.contains("html"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_429_rests_its_plan_as_long_as_it_says() {
+        const AT: i64 = 1_796_230_799; // Wed, 02 Dec 2026 16:59:59 GMT
+        for (said, rest) in [
+            ("429 1800", 1800),
+            ("429 Wed, 02 Dec 2026 17:09:59 GMT", 600),
+            ("429 ", REST),
+            ("429", REST),
+            ("429 0", REST),
+            ("429 Wed, 02 Dec 2026 16:00:00 GMT", REST),
+            ("429 %header{retry-after}", REST),
+        ] {
+            let rests = Rests::default();
+            let error = answered(&CLAUDE, &format!("{{}}\n{said}"), AT, &rests).unwrap_err();
+            assert_eq!(rests.until(&CLAUDE), Some(AT + rest), "{said}");
+            assert!(error.ends_with(&format!("in {} min", rest / 60)), "{error}");
+            assert_eq!(rests.until(&OPENAI), None, "another plan is not held");
+            answered(&CLAUDE, "{}\n200 ", AT, &rests).unwrap();
+            assert_eq!(rests.until(&CLAUDE), None, "an answer ends the rest");
         }
     }
 
