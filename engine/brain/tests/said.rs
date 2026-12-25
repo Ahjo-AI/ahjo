@@ -219,6 +219,10 @@ fn words_put_in_the_users_mouth_are_not_the_users() {
         home.file_as(page, RECORD, &name(1), &name(2));
         home.is(page, theirs, Whose::Unknown, None, None);
     }
+    // A chat's own message names no round, however it is built.
+    let named = "desk: Robin's answers, AB12 round 1, more (pine)";
+    home.file_as("more", RECORD, named, SECOND);
+    home.is("more", theirs, Whose::Unknown, None, None);
     home.write("said.md", RECORD, "2031-02-09", "Add a record");
     home.is("said", theirs, Whose::Unknown, None, None);
 }
