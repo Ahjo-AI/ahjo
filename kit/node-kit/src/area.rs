@@ -185,7 +185,7 @@ pub struct Command {
     pub output_schema: Arc<Value>,
     pub call: Arc<Call>,
     /// Refuses arguments it would not take whole, running nothing.
-    pub(crate) understands: fn(&Value) -> Result<(), Error>,
+    pub(crate) understands: Arc<dyn Fn(&Value) -> Result<(), Error> + Send + Sync>,
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `command_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
@@ -235,6 +235,7 @@ impl Command {
             .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
         let taken = Arc::new(input.clone());
+        let known = taken.clone();
         let output_schema: Arc<Value> = Arc::new(output.into());
         #[cfg(feature = "check-outputs")]
         let published = output_schema.clone();
@@ -258,7 +259,7 @@ impl Command {
                     Ok(answer)
                 })
             }),
-            understands: understood::<Input>,
+            understands: Arc::new(move |args| understood::<Input>(args, &known)),
             error_status: |_| None,
             unsearched: false,
             cancelled: None,

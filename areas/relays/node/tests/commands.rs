@@ -511,6 +511,19 @@ async fn relay_edit_rejects_an_unknown_agent_and_uses_work_in_both_brief_operati
         error.message,
         "unknown arguments: changes.0.staff_seat.role; accepted fields in changes.0.staff_seat: step_id, seat_id, agent, harness, model, effort",
     );
+    // A step has a title, and a seat in it has none.
+    let change = json!({"restore_card":{"step":{"id":"back","title":"Back",
+        "seat":[{"id":"s","label":"Agent","title":"Planner"}]}}});
+    let error = node
+        .call(
+            "relay_edit",
+            json!({"relay":"pair","rev":rev(&node, "pair").await,"changes":[change]}),
+        )
+        .await
+        .unwrap_err();
+    let place = "unknown arguments: changes.0.restore_card.step.seat.0.title; \
+                 accepted fields in changes.0.restore_card.step.seat.0: id, label,";
+    assert!(error.message.starts_with(place), "{}", error.message);
     let args = vec![
         "edit".into(),
         "pair".into(),
