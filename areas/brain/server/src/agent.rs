@@ -39,10 +39,9 @@ const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as 
     brain_ingest_source a whole document. Each write is a Git commit, so brain_page_history \
     shows it and it can be undone.";
 
-/// Ask the Brain a question that needs several pages put together. The user's own coding agent
-/// reads them, which takes a minute or more: brain_search is faster when a page or two would do.
-/// Each claim comes with the words of the page it rests on; open that with brain_show. `missing` is
-/// what the Brain does not hold.
+/// Ask the Brain what needs several pages put together. An agent reads them, which takes a minute
+/// or more: brain_search is faster when a page would do. Each claim quotes the page it rests on.
+/// `missing` is what the Brain does not hold.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct AskContext {
     /// A specific question to answer from the Brain.
@@ -82,12 +81,9 @@ impl From<QuestionAnswered> for AskAnswer {
     }
 }
 
-/// Search the Brain: what is known across projects and domains (methods, research, lessons) and the
-/// original records behind it. Returns pages ranked best first. Each result has its slug (use it
-/// with brain_show), kind, collection, one-line summary and matching snippet. A section match names
-/// its heading. Each result reports term coverage and whether it is weak. If has_match is false,
-/// only weak leads or no results were returned. Searches every current collection by default; name
-/// one to search only that.
+/// Search what is known across projects and domains (methods, research, lessons) and the records
+/// behind it. Gives pages best first, each with a summary and the slug that brain_show takes. If
+/// has_match is false, there are weak leads at most.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Search {
     /// Words to search for. Try aliases and plain synonyms if the first words find nothing.
@@ -103,13 +99,9 @@ struct Search {
     limit: Option<usize>,
 }
 
-/// Read one brain page by slug (or title or alias), with one-line summaries of the pages it links
-/// to and the pages that link to it, so you can follow a topic to its evidence. Typed relationships
-/// come first, by their type (about, part_of, supports, contradicts, supersedes, derived_from,
-/// same_as) or, on the page they name, by the inverse (subject_of, has_part, supported_by,
-/// contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has superseded_by and
-/// a notice: read the newer page. truncated says when a very long page was cut, and next_offset
-/// where to go on. With a revision from brain_page_history, shows the page as it was then.
+/// Read one brain page by slug, title or alias, with one-line summaries of the pages it links to
+/// and those that link to it. If it has superseded_by, read the newer page. A very long page is
+/// cut: go on from next_offset.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Show {
     /// Page slug from brain_search or brain_map, such as a [[slug]] link target.

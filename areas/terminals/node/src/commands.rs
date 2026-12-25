@@ -84,6 +84,8 @@ pub(crate) fn commands(ctx: &Arc<Ctx>) -> Vec<Command> {
         command(ctx, Effect::Reads, list_sessions),
         command(ctx, Effect::Reads, read),
         command(ctx, Effect::Writes, send_text),
+        // It adds a session and overwrites nothing. That the agent may then
+        // do anything is not what an effect says (SECURITY.md).
         command(ctx, Effect::Writes, agent::launch),
         command(ctx, Effect::Writes, copy),
         command(ctx, Effect::Reads, search),

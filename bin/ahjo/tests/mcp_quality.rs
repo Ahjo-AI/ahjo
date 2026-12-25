@@ -7,10 +7,9 @@
 //!   fails until the baseline is rewritten on purpose, and so does a set over
 //!   `MOST_TOKENS`. The brain is Ahjo Brain's own server over a made-up
 //!   brain, so a listed tool that grows there fails here.
-//! - Each listed tool of Ahjo's own: a description of at most `LONG`
+//! - Each listed tool, the brain's too: a description of at most `LONG`
 //!   characters, a schema without nulls and defaults that say nothing, and an
-//!   idempotency key on a change. The brain's descriptions are its own;
-//!   the long ones are reported. What a set does not list, its search finds.
+//!   idempotency key on a change. What a set does not list, its search finds.
 //! - Discovery: `command_search` on everyday intents, in words that are not
 //!   the commands' (`QUERIES`; the held-out half was never tuned on). Its
 //!   recall and precision may not fall below the baseline.
@@ -100,6 +99,8 @@ const TUNED: &[Query] = &[
     ("mark a bead as blocked by another", &["issue_link"]),
     ("duplicate of another issue", &["issue_link"]),
     ("add a note to a bead", &["issue_comment"]),
+    ("comment on issue", &["issue_comment"]),
+    ("comments on an issue", &["issue_list_comments"]),
     ("what needs my attention", &["attention_show"]),
     ("what changed since I last looked", &["attention_show"]),
     ("show the overview", &["attention_show"]),
@@ -239,13 +240,10 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         // The set gives them by names they had before, or have now.
         let theirs = names_of(&|tool| brains.contains(&tool["name"]));
         assert_eq!(Some(theirs.len()), set.forwarded.map(<[_]>::len));
-        let own = |name: &&Value| !theirs.contains(name);
-        let long_own: Vec<_> = long.iter().filter(own).collect();
-        assert!(long_own.is_empty(), "over {LONG} characters: {long_own:?}");
+        assert!(long.is_empty(), "over {LONG} characters: {long:?}");
         assert!(unkeyed.is_empty(), "changes without a key: {unkeyed:?}");
         let empty = names_of(&|tool| says_nothing(&tool["inputSchema"]));
         assert!(empty.is_empty(), "nulls or empty defaults: {empty:?}");
-        measured["reported"][set.name] = json!({ "long_descriptions": long });
         let list_bytes = listed["result"].to_string().len();
         let (_, said) = post(address, &path, request("initialize", json!({}))).await;
         let instructions = said["result"]["instructions"].as_str().unwrap();
@@ -306,6 +304,23 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         assert_eq!(found, [name]);
     }
 
+    // An exact name gives the input schema, among other words too, whatever
+    // command it is of: `searched` holds the answer to its size.
+    let every = names(&every);
+    let mut whole = 0;
+    for name in every.iter().map(|name| name.as_str().unwrap()) {
+        for query in [name.to_owned(), format!("exact {name}")] {
+            let found = searched(address, &query).await;
+            let first = &found["commands"][0];
+            // The set leaves some, and some are plumbing: those are not found.
+            if first["name"] == name {
+                assert!(first["input_schema"].is_object(), "{query}: {found}");
+                whole += 1;
+            }
+        }
+    }
+    assert!(whole > 100, "{whole} of {} commands found", every.len());
+
     // A null for a field that may be left out is taken still, though the
     // schema no longer offers it.
     let nulls = json!({ "query": "host_show", "area": null, "cursor": null });
@@ -331,7 +346,6 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     if std::env::var("AHJO_MCP_BASELINE").as_deref() == Ok("write") {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mcp_quality.json");
         let mut kept = measured.clone();
-        kept.as_object_mut().unwrap().remove("reported");
         for name in ["tuned", "held_out"] {
             kept["discovery"][name]
                 .as_object_mut()
@@ -621,6 +635,30 @@ fn names(listed: &Value) -> Vec<Value> {
 /// `command_search`'s names for `query` on the assistant set, and the size
 /// of its answer without a schema.
 async fn search(address: SocketAddr, query: &str) -> (Vec<String>, usize) {
+    let mut found = searched(address, query).await;
+    let mut names = Vec::new();
+    for command in found["commands"].as_array_mut().unwrap() {
+        command.as_object_mut().unwrap().remove("input_schema");
+        names.push(command["name"].as_str().unwrap().to_owned());
+    }
+    (names, found.to_string().len())
+}
+
+/// The commands whose schema alone takes about 2,000 bytes or more. Asked for
+/// by name they are given whole, as a caller could not run them from a part;
+/// a search in words answers without the schema.
+const LARGE_SCHEMAS: &[&str] = &[
+    "event_list",
+    "issue_edit",
+    "relay_apply",
+    "relay_edit",
+    "relay_run",
+    "session_launch",
+];
+
+/// What `command_search` answers `query` on the assistant set: at most
+/// 2,000 bytes, a schema and all, but for `LARGE_SCHEMAS` by name.
+async fn searched(address: SocketAddr, query: &str) -> Value {
     let (_, answer) = post(
         address,
         "/mcp/assistant",
@@ -630,16 +668,12 @@ async fn search(address: SocketAddr, query: &str) -> (Vec<String>, usize) {
         ),
     )
     .await;
-    let mut found = answer["result"]["structuredContent"].clone();
-    let commands = found["commands"]
-        .as_array_mut()
-        .unwrap_or_else(|| panic!("{query}: {answer}"));
-    let mut names = Vec::new();
-    for command in commands {
-        command.as_object_mut().unwrap().remove("input_schema");
-        names.push(command["name"].as_str().unwrap().to_owned());
-    }
-    (names, found.to_string().len())
+    let found = answer["result"]["structuredContent"].clone();
+    assert!(found["commands"].is_array(), "{query}: {answer}");
+    let size = found.to_string().len();
+    let large = LARGE_SCHEMAS.iter().any(|name| query.ends_with(name));
+    assert!(size <= 2_000 || large, "{query}: {size} bytes: {found}");
+    found
 }
 
 /// One JSON-RPC message to `path`: the HTTP status and the answer.

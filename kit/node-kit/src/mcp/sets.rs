@@ -322,11 +322,12 @@ struct CommandMatch {
     run_with: Option<String>,
     /// Cut short with … where it is long; the input schema then holds it whole.
     description: String,
-    /// Its arguments in one line: required ones first, optional ones with ?, choices with |.
-    arguments: String,
+    /// Its arguments in one line: required ones first, optional ones with ?, choices with |. Absent beside the input schema, which holds them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arguments: Option<String>,
     /// Which of your words matched which part of the command.
     why: String,
-    /// Given for a command asked for by its exact name, and for a clear match.
+    /// Given for a command asked for by its exact name, and for a clear match whose schema is short.
     #[serde(skip_serializing_if = "Option::is_none")]
     input_schema: Option<Value>,
 }
@@ -658,6 +659,11 @@ const SEARCH_WAITS: Duration = Duration::from_secs(2);
 /// The most bytes an answer of `command_search` takes, a schema aside.
 const MOST_BYTES: usize = 1_000;
 
+/// The most bytes an answer takes with the schema of a clear match. A longer
+/// schema is given by the command's exact name, whole however long it is: who
+/// asks for it so means to run it.
+const MOST_WITH_SCHEMA: usize = 2_000;
+
 /// The longest name a forwarded tool is found by, in bytes, as MCP has it.
 const LONGEST_NAME: usize = 128;
 
@@ -783,7 +789,7 @@ impl<'a> Entry<'a> {
             does: self.effect.word(),
             run_with: self.run_with.map(str::to_owned),
             description,
-            arguments: short(&arguments, most_arguments),
+            arguments: (!whole).then(|| short(&arguments, most_arguments)),
             why: short(why, most_why),
             input_schema: whole.then_some(schema),
         }
@@ -864,7 +870,14 @@ fn find(
         .to_lowercase();
     // A command's exact name, as `issue_edit`, `issue edit` or `issue-edit`.
     let exact = query.replace([' ', '-'], "_");
-    if let Some(command) = candidates.iter().find(|c| c.name == exact) {
+    let named = |name: &str| candidates.iter().find(|c| c.name == name);
+    // Or the one name among its words, as in `schema of issue_edit`.
+    let mut among = query
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| word.contains('_'))
+        .filter_map(named);
+    let only = among.next().filter(|_| among.next().is_none());
+    if let Some(command) = named(&exact).or(only) {
         return Ok(CommandsFound {
             commands: vec![command.matched("its name", true)],
             total: 1,
@@ -972,10 +985,10 @@ fn find(
         .take(page)
         .map(|(command, why)| command.matched(&why, false))
         .collect();
-    let schema = (clear && offset == 0).then(|| {
-        let best = &commands[0].name;
-        let best = every.iter().find(|c| c.name == *best);
-        best.map(|best| best.matched("", true).input_schema)
+    let whole = (clear && offset == 0).then(|| {
+        let (best, why) = (&commands[0].name, &commands[0].why);
+        let best = every.iter().find(|c| c.name == *best)?;
+        Some(best.matched(why, true))
     });
     loop {
         let next = offset + commands.len();
@@ -988,8 +1001,15 @@ fn find(
             ..CommandsFound::default()
         };
         if bytes(&found) <= most || found.commands.len() < 2 {
-            if let Some(schema) = schema.flatten() {
-                found.commands[0].input_schema = schema;
+            if let Some(whole) = whole.flatten() {
+                let without = std::mem::replace(&mut found.commands[0], whole);
+                if bytes(&found) > MOST_WITH_SCHEMA {
+                    let name = &without.name;
+                    let ask = format!("Search for {name} by its exact name for its input schema.");
+                    let hint = found.hint.take().map(|hint| format!("{hint} {ask}"));
+                    found.hint = Some(hint.unwrap_or(ask));
+                    found.commands[0] = without;
+                }
             }
             return Ok(found);
         }
@@ -1092,7 +1112,9 @@ fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>)
 /// Where `term` meets `command`, best first: a noun (the name's first
 /// word, or the thing a longer name ends with, as `quota` of
 /// `harness_show_quota`) counts 4, the verb 3, another word of the name 2,
-/// a word of its description 1.
+/// a word of its description 1. A thing said in another form counts as a
+/// verb: `comment` is what issue_comment does as much as it is among the
+/// comments of issue_list_comments.
 fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
     let matches = |word: &str| {
         term.means.iter().any(|m| same(m, word))
@@ -1101,7 +1123,9 @@ fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
     let words = &command.words;
     let object = (words.len() > 2).then(|| words[words.len() - 1]);
     if let Some(noun) = std::iter::once(words[0]).chain(object).find(|w| matches(w)) {
-        return Some((4, noun.to_owned()));
+        let said = |word: &str| term.said == word || term.means.contains(&word);
+        let points = if noun == words[0] || said(noun) { 4 } else { 3 };
+        return Some((points, noun.to_owned()));
     }
     // The verb is the name's second word; one further in (`launch` in
     // session_list_launch_flags) qualifies the object and counts for less.
@@ -1353,7 +1377,8 @@ mod tests {
         // meant, and its schema comes with it.
         assert_eq!(found["commands"][0]["input_schema"]["type"], "object");
         // A change that would happen again on a repeat says it takes a key.
-        assert_eq!(found["commands"][0]["arguments"], "idempotency_key?");
+        let fields = &found["commands"][0]["input_schema"]["properties"];
+        assert_eq!(fields["idempotency_key"]["type"], "string", "{found}");
         // The weaker match, the run alone, is on the next page.
         assert_eq!(found["total"], 2, "{found}");
         let rest = search(
@@ -1457,11 +1482,43 @@ mod tests {
 
     #[test]
     fn an_exact_name_is_looked_up_with_its_schema() {
-        for query in ["issue_edit", "issue edit", "Issue-Edit"] {
+        for query in [
+            "issue_edit",
+            "issue edit",
+            "Issue-Edit",
+            "schema of issue_edit",
+        ] {
             let found = search(&every(), json!({ "query": query }));
             assert_eq!(names(&found), ["issue_edit"], "{query}");
             assert_eq!(found["commands"][0]["input_schema"]["type"], "object");
         }
+    }
+
+    /// A clear match in words comes without a schema that would make the
+    /// answer long, and says how to have it.
+    #[test]
+    fn a_long_schema_is_given_by_name_only() {
+        let tool = json!({
+            "name": "lamp_light", "description": "Light a lamp.",
+            "inputSchema": { "type": "object", "properties": {
+                "how": { "type": "string", "description": "x".repeat(MOST_WITH_SCHEMA) } } },
+        });
+        let every = [Entry::forwarded(&tool, "lamp", ALL).unwrap()];
+        let search = |query: &str| {
+            let args = serde_json::from_value(json!({ "query": query })).unwrap();
+            json!(find(&every, &[], args, MOST_BYTES).unwrap())
+        };
+        let clear = search("light the lamp");
+        let one = &clear["commands"][0];
+        assert_eq!(one["arguments"], "how?, idempotency_key?");
+        assert!(one.get("input_schema").is_none(), "{clear}");
+        assert!(clear.to_string().len() <= MOST_BYTES, "{clear}");
+        let hint = clear["hint"].as_str().unwrap();
+        assert!(hint.contains("lamp_light by its exact name"), "{hint}");
+        let named = search("lamp_light");
+        let one = &named["commands"][0];
+        assert_eq!(one["input_schema"]["type"], "object");
+        assert!(one.get("arguments").is_none(), "{named}");
     }
 
     #[test]
