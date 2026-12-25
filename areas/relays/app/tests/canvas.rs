@@ -414,3 +414,57 @@ fn a_card_let_go_off_the_board_keeps_its_move(cx: &mut TestAppContext) {
         f32::from(start.x - off.x)
     );
 }
+
+/// Delete right after moving a card is about that card, not the relay
+/// (ahjo-5qzm); once the board is pressed, it is about the relay again.
+#[gpui::test]
+fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
+    let running = start();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    let relay: &'static str = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
+    until(cx, "relay", |cx| cx.debug_bounds(relay).is_some());
+    ahjo_testkit::app::click(cx, relay);
+    until(cx, "canvas", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
+    ahjo_testkit::app::click(cx, "canvas-fit");
+    let from = cx.debug_bounds("relay-card-fmn_work").unwrap().center();
+    let to = point(from.x, from.y + px(60.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    until(cx, "the move is saved", |cx| {
+        cx.debug_bounds("undo").is_some()
+    });
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked about the step", |cx| {
+        cx.debug_bounds("menu-label-Delete step").is_some()
+    });
+    assert!(cx.debug_bounds("menu-label-Delete relay").is_none());
+    cx.simulate_keystrokes("escape");
+    until(cx, "let go", |cx| cx.debug_bounds("popup").is_none());
+    assert!(cx.debug_bounds("relay-card-fmn_work").is_some());
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked again", |cx| {
+        cx.debug_bounds("menu-label-Delete step").is_some()
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, "only the step is gone", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_none()
+            && cx.debug_bounds("relay-card-end_done").is_some()
+    });
+
+    // The empty board pressed: the key is the relay's again.
+    let board = cx.debug_bounds("relay-canvas").unwrap();
+    let empty = point(board.origin.x + px(6.), board.origin.y + px(6.));
+    cx.simulate_click(empty, Modifiers::none());
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked about the relay", |cx| {
+        cx.debug_bounds("menu-label-Delete relay").is_some()
+    });
+}

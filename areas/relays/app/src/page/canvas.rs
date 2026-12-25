@@ -1229,7 +1229,9 @@ impl RelaysPage {
                 moved,
                 ..
             } => {
+                self.chosen_card = Some(id.clone());
                 if moved {
+                    self.flow_focus = Some(id.clone());
                     self.canvas_move(&id, from, now, cx);
                 } else {
                     self.edit_step(&id, cx);
@@ -1250,6 +1252,38 @@ impl RelaysPage {
                 }
             }
         }
+    }
+    /// The Delete key on the card last pressed, moved or added: asks at that
+    /// card, as the relay's own Delete asks at its "…" button. Whether there
+    /// is such a card.
+    pub(super) fn delete_chosen(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(id), Some(relay)) = (self.chosen_card.clone(), self.state.relay.as_ref()) else {
+            return false;
+        };
+        let Some(kind) = EditKind::of(relay, &id) else {
+            return false;
+        };
+        let board = self.shown_board(relay, false, cx);
+        let Some(card) = board.cards.iter().find(|c| c.id == id) else {
+            return false;
+        };
+        let title = relay.card_name(&id).to_owned();
+        let (left, top, _, _) = self.canvas.bounds.get();
+        let (x, y) = self.canvas.position(card.x + card.w, card.y + card.h);
+        let page = cx.entity().downgrade();
+        let row = MenuRow::new(
+            format!("Delete {}", kind.word().to_lowercase()),
+            move |_, cx| {
+                let patch = edits::delete_card_patch(kind, &id);
+                let _ = page.update(cx, |p, cx| p.write_board(patch, WriteMode::Edit, cx));
+            },
+        )
+        .hint(format!(
+            "“{title}”: its wires go with it; Undo brings both back."
+        ));
+        let spot = Spot::point(point(px(left + x), px(top + y)));
+        self.host.confirm(spot, row, cx);
+        true
     }
     fn canvas_move(&mut self, id: &str, from: (f32, f32), to: (f32, f32), cx: &mut Context<Self>) {
         let before = LayoutCard {
@@ -2600,8 +2634,14 @@ impl RelaysPage {
         }) else {
             return;
         };
-        // Open it before wiring: the editor waits for no write.
+        // Open it before wiring: the editor waits for no write. Its name is
+        // what the user gives it first, so the keyboard goes there.
         self.edit_step(&step.id, cx);
+        self.chosen_card = Some(step.id.clone());
+        if self.editor.as_ref().is_some_and(|ed| ed.id == step.id) {
+            self.step_added = Some(step.id.clone());
+            self.names_step = true;
+        }
         if let (Some(from), Some(port)) = (from, step.inputs.first()) {
             let to = format!("{}:{}", step.id, port.id);
             self.canvas_wire(from, None, Some(to), cx);
