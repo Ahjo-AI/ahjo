@@ -12,6 +12,20 @@ const TEA: &str = "---\nkind: note\nsummary: \"Of tea\"\naliases: [\"Cha\"]\n\
 impl Home {
     /// What the server answers to a command.
     pub(super) fn call(&self, command: &str, asked: &Value) -> Value {
+        let (head, body) = self.answers(command, asked);
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}\n{body}");
+        body
+    }
+
+    /// The code of the error that `command` answers with.
+    pub(super) fn refusal(&self, command: &str, asked: &Value) -> String {
+        let (head, body) = self.answers(command, asked);
+        let code = [&body["code"], &body["error"]["code"]];
+        let code = code.into_iter().find_map(Value::as_str);
+        code.unwrap_or_else(|| panic!("{head}\n{body}")).to_owned()
+    }
+
+    fn answers(&self, command: &str, asked: &Value) -> (String, Value) {
         let at = std::fs::read_to_string(self.config().join("data/listen")).unwrap();
         let (at, asked) = (at.trim(), asked.to_string());
         let mut stream = std::net::TcpStream::connect(at).unwrap();
@@ -25,8 +39,7 @@ impl Home {
         let mut said = String::new();
         stream.read_to_string(&mut said).unwrap();
         let (head, body) = said.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with("HTTP/1.1 200"), "{said}");
-        serde_json::from_str(body).unwrap()
+        (head.to_owned(), serde_json::from_str(body).unwrap())
     }
 
     /// What changed after `mark`, once `is_there` finds it told.

@@ -333,6 +333,21 @@ pub struct SpanShow {
     pub page: Option<String>,
 }
 
+/// Write what the changes between the start of one day and the end of another
+/// add up to: what they made untrue, and what is new. The user's own coding
+/// agent on the server's machine reads the words that changed, and the server
+/// checks every quote. Nothing is written into the brain. A caller that leaves
+/// ends the agent, unless it gave a key.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SpanSumUp {
+    pub span: DaySpan,
+    /// Any unique string, so that a slow answer is not lost: the call then
+    /// answers within 25 s, with `running` when it is still being written.
+    /// The same call again waits for that answer, which is kept for an hour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
 /// The last commits that touched the brain, the newest first.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct ChangeList {
@@ -887,6 +902,70 @@ pub struct SpannedPage {
     pub after: Option<String>,
 }
 
+/// What the changes of a span add up to. With nothing in `changed` and `new`
+/// there is nothing to say, unless it is still `running`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpanSummed {
+    /// Its two ends and its time zone.
+    pub span: DaySpan,
+    /// What was true when the span began and is no longer, the most important
+    /// first.
+    pub changed: Vec<ChangedBelief>,
+    /// What is known since and was not before, the most important first.
+    pub new: Vec<Statement>,
+    /// What the agent stated and the pages do not bear out, left out of both.
+    pub unsupported: Vec<UnsupportedClaim>,
+    pub read: SpanRead,
+    /// There is no answer yet: the same call with the same key waits for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ChangedBelief {
+    /// What is no longer true, with words its page had when the span began
+    /// and has no more.
+    pub was: Statement,
+    /// What is true in its place, with words its page had when the span
+    /// ended. None when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<Statement>,
+}
+
+/// What the agent says, and the words of the page it rests on, as the server
+/// found them there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Statement {
+    pub text: String,
+    /// The path its page has now, or had last.
+    pub path: String,
+    /// The page's title in the span.
+    pub title: String,
+    /// The page can be opened: it is there today.
+    pub is_there: bool,
+    pub quote: String,
+}
+
+/// What of a span the agent was given to read, and what not.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpanRead {
+    /// How many pages' changed words it was given. With none, no agent was
+    /// asked.
+    pub pages: usize,
+    /// The paths of those among them whose changed words had no room whole.
+    pub cut: Vec<String>,
+    /// The paths of the pages that there was no room for at all.
+    pub left_out: Vec<String>,
+    /// How many records of Ahjo Desk changed, which are not read.
+    pub desk_records: usize,
+    /// How many pages wait in the inbox, which are not read.
+    pub inbox: usize,
+    /// How many pages were touched, and say what they said.
+    pub unchanged: usize,
+    /// How many commits changed so many pages at once that they are left out.
+    pub reordered: usize,
+}
+
 /// What a page is at the end of a span, beside what it was at the start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1233,6 +1312,7 @@ ahjo_core::typed_commands! {
     PageVersionShow => "page_version_show", PageVersionShown, timeout CHECKING;
     DayList => "day_list", DaysListed, timeout CHECKING;
     SpanShow => "span_show", SpanShown, timeout CHECKING;
+    SpanSumUp => "span_sum_up", SpanSummed, timeout ASKING;
     ChangeList => "change_list", ChangesListed, timeout CHECKING;
     FiledList => "filed_list", FiledListed, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;

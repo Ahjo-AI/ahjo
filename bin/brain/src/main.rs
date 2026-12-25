@@ -13,7 +13,7 @@ use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
     DaySpan, Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow,
-    QuestionAsk, RelationList, SpanShow, UNKNOWN_PAGE,
+    QuestionAsk, RelationList, SpanShow, SpanSumUp, UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places, repair};
 use ahjo_core::Error;
@@ -70,6 +70,11 @@ usage:
                                           both included: the last 30 when not said, in this machine's
                                           time zone or in ZONE; with a page, its commits and who made
                                           them, and with --json its text at the two ends
+  brain sum-up [--from DAY] [--to DAY] [--zone ZONE]
+                                          what the changes of those days add up to: what they made
+                                          untrue and what is new, each with the words of its page.
+                                          Your own Claude Code or Codex, where the server is, reads
+                                          the words that changed, and writes nothing into the brain
   brain kept                              the files that writes replaced, which are kept: an editor
                                           with a page open can still save into its old file. Lists
                                           such edits, and writes that wait to be settled
@@ -126,6 +131,7 @@ const READS: &[&str] = &[
     "ask",
     "history",
     "days",
+    "sum-up",
     "status",
 ];
 
@@ -254,6 +260,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "add-source" => write::add_source(words).await,
         "history" => write::history(words).await,
         "days" => days(words).await,
+        "sum-up" => sum_up(words).await,
         "kept" => write::kept(words).await,
         "signs" => write::signs(words).await,
         "settle" => write::settle(words).await,
@@ -496,9 +503,11 @@ async fn ask(args: Args) -> Result<ExitCode, Failed> {
 /// How many days `brain days` tells of when not told which.
 const DAYS: i64 = 30;
 
-async fn days(words: &[String]) -> Result<ExitCode, Failed> {
-    let flags = &["--from=", "--to=", "--zone="];
-    let args = Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?;
+/// What says which days.
+const SPAN: &[&str] = &["--from=", "--to=", "--zone="];
+
+/// The days that `args` ask about.
+fn span(args: &Args) -> Result<DaySpan, Failed> {
     let own = |flag| args.value(flag).map(str::to_owned);
     let zone = match own("--zone") {
         Some(zone) => zone,
@@ -516,12 +525,31 @@ async fn days(words: &[String]) -> Result<ExitCode, Failed> {
                 .map_or_else(|_| jiff::Zoned::now().date(), |now| now.date()),
         )),
     };
+    Ok(DaySpan {
+        from,
+        to: own("--to"),
+        zone,
+    })
+}
+
+async fn sum_up(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = Args::read(words, &[SPAN, COMMON], 0..=0, "")?;
+    let request = SpanSumUp {
+        span: span(&args)?,
+        key: None,
+    };
+    let summed = meant(None)?.call(&request).await?;
+    print(&args, &summed, show::summed(&summed))?;
+    Ok(match summed.changed.is_empty() && summed.new.is_empty() {
+        true => ExitCode::from(NOT_SO),
+        false => ExitCode::SUCCESS,
+    })
+}
+
+async fn days(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = Args::read(words, &[SPAN, COMMON], 0..=usize::MAX, "")?;
     let request = SpanShow {
-        span: DaySpan {
-            from,
-            to: own("--to"),
-            zone,
-        },
+        span: span(&args)?,
         page: Some(args.named().join(" ")).filter(|page| !page.is_empty()),
     };
     let shown = match meant(None)?.call(&request).await {

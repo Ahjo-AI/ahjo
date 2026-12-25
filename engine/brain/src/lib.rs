@@ -14,6 +14,7 @@
 //! save is kept in it and shown until the user takes or discards it. What a brain asks of its pages is its
 //! own ([`policy`]), never this program's.
 
+mod changed;
 mod changes;
 mod check;
 mod commits;
@@ -51,6 +52,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 
+pub use changed::{ChangedPage, ChangedWords};
 pub use changes::{Changed, Changes, Mark};
 pub use check::{Checked, Finding};
 pub use commits::git::make as make_repository;

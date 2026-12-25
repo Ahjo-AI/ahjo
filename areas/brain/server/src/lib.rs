@@ -7,7 +7,7 @@
 //! sources = "~/sources"      # files kept beside it; else the server's own
 //! model = "~/brain-model"    # what it searches by meaning with; else $XDG_DATA_HOME/ahjo/brain-model
 //!
-//! [brain.ask]                # who answers questions, all of it optional
+//! [brain.ask]                # who answers questions and sums up days, all of it optional
 //! agent = "claude"           # or "codex"; else the one that is installed
 //! model = "sonnet"
 //! effort = "medium"
@@ -27,6 +27,7 @@ mod gardener;
 mod keyed;
 mod settings;
 mod signs;
+mod sum_up;
 mod tender;
 mod wire;
 
@@ -42,9 +43,9 @@ use ahjo_brain_contract::pages::{
     PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync,
     PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
     PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
-    STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow, StatusShow, TendingRun,
-    TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN, UNKNOWN_VERSION, UNKNOWN_WRITE,
-    UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow, SpanSummed, StatusShow,
+    TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN, UNKNOWN_VERSION,
+    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
@@ -70,6 +71,8 @@ struct Server {
     asker: Arc<ask::Asker>,
     /// The questions asked with a key.
     keyed: Arc<keyed::Keyed<QuestionAnswered>>,
+    /// The spans to sum up that were asked with a key.
+    summed: Arc<keyed::Keyed<SpanSummed>>,
     /// This machine's folders that a refusal may name, the longest first.
     folders: Arc<[String]>,
     /// The server's own folder.
@@ -118,6 +121,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         data: setup.dir.clone(),
         asker: Arc::new(asker),
         keyed: Arc::default(),
+        summed: Arc::default(),
         brain,
         gardener,
         _tasks: tasks,
@@ -272,6 +276,7 @@ impl Area for Server {
                     Ok(wire::span(span, page.is_some(), &chat_names(&data)?))
                 }
             }),
+            sum_up::command(self),
             self.reads(|brain, asked: ChangeList| {
                 let limit = asked.limit.unwrap_or(30);
                 if !(1..=200).contains(&limit) {
