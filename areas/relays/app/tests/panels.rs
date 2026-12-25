@@ -15,6 +15,55 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+/// The run open in the side panel stays there when the node cannot read it,
+/// or cannot list its runs, and the panel says so in its place.
+#[gpui::test]
+fn the_relays_keep_an_open_run_that_could_not_be_read(cx: &mut TestAppContext) {
+    let running = start(true);
+    let id = running.run.clone().unwrap();
+    let place = format!("run/{}/{id}", running.id);
+    let runs = (running.settings.parent().unwrap()).join("relays/runs");
+    std::fs::write(runs.join(format!("{id}.ndjson")), "not a run\n").unwrap();
+    let (shell, cx) = restarted_at(cx, &running, &place);
+    until(cx, "why the run is not shown", |cx| {
+        has(cx, "relays-panel-unread")
+    });
+    assert_eq!(left_now(&shell, cx).remove(0).1.as_ref(), Some(&place));
+}
+
+#[gpui::test]
+fn the_relays_keep_an_open_run_when_none_could_be_listed(cx: &mut TestAppContext) {
+    let running = start(true);
+    let place = format!("run/{}/{}", running.id, running.run.clone().unwrap());
+    let runs = (running.settings.parent().unwrap()).join("relays/runs");
+    std::fs::rename(&runs, runs.with_file_name("aside")).unwrap();
+    std::fs::write(&runs, "").unwrap();
+    let (shell, cx) = restarted_at(cx, &running, &place);
+    until(cx, "why the run is not shown", |cx| {
+        has(cx, "relays-panel-unread")
+    });
+    assert_eq!(left_now(&shell, cx).remove(0).1.as_ref(), Some(&place));
+}
+
+/// The app started again with the Relays panel left at `place`.
+fn restarted_at<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<Fixture>,
+    place: &str,
+) -> (
+    gpui::Entity<ahjo_app_shell::Shell>,
+    &'a mut VisualTestContext,
+) {
+    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
+    ahjo_testkit::app::left_open(running.settings.parent().unwrap(), vec![tab], 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (url, settings) = (running.url.clone(), running.settings.clone());
+    cx.add_window_view(move |window, cx| {
+        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
+        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
+    })
+}
 fn lab(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_relays::build_with_executor(setup, Some(Box::new(ahjo_relay_engine::LabExecutor)))
 }
@@ -596,16 +645,7 @@ fn left_now(
 fn after_a_restart_the_relays_are_at_the_view_they_had(cx: &mut TestAppContext) {
     let running = start(true);
     let place = format!("run/{}/{}", running.id, running.run.clone().unwrap());
-    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
-    let dir = running.settings.parent().unwrap();
-    ahjo_testkit::app::left_open(dir, vec![tab], 0);
-    cx.executor().allow_parking();
-    cx.update(ahjo_app_shell::prepare);
-    let (url, settings) = (running.url.clone(), running.settings.clone());
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
-        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
-    });
+    let (shell, cx) = restarted_at(cx, &running, &place);
     until(cx, "the run in the panel", |cx| {
         let tab = left_now(&shell, cx).remove(0);
         tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_ref() == Some(&place)
@@ -618,16 +658,7 @@ fn after_a_restart_the_relays_are_at_the_view_they_had(cx: &mut TestAppContext) 
 fn after_a_restart_the_relays_leave_a_run_that_is_gone(cx: &mut TestAppContext) {
     let running = start(true);
     let place = format!("run/{}/gone", running.id);
-    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
-    let dir = running.settings.parent().unwrap();
-    ahjo_testkit::app::left_open(dir, vec![tab], 0);
-    cx.executor().allow_parking();
-    cx.update(ahjo_app_shell::prepare);
-    let (url, settings) = (running.url.clone(), running.settings.clone());
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
-        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
-    });
+    let (shell, cx) = restarted_at(cx, &running, &place);
     until(cx, "the panel at the list", |cx| {
         let tab = left_now(&shell, cx).remove(0);
         tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.is_none()

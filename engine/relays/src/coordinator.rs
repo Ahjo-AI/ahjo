@@ -123,6 +123,14 @@ impl Drop for Inner {
 pub struct Coordinator {
     pub(crate) inner: Arc<Inner>,
 }
+/// The runs a node holds, from [`Coordinator::read_all`].
+pub struct RunsHeld {
+    /// Those that read, the oldest first.
+    pub runs: Vec<RunProjection>,
+    /// The id of each that does not, with why.
+    pub unread: Vec<(String, crate::Error)>,
+}
+
 impl Coordinator {
     /// The repositories this node's config names, which a step may work in.
     pub fn repositories(&self) -> Vec<String> {
@@ -317,6 +325,30 @@ impl Coordinator {
         })()
         .map_err(crate::error::io)
     }
+    /// Every run that can be read, the oldest first, and each that cannot
+    /// with why. No `runs` folder is no runs; one that cannot be listed is
+    /// the error.
+    pub fn read_all(&self) -> Result<RunsHeld, crate::Error> {
+        let mut runs = Vec::new();
+        let mut unread = Vec::new();
+        for id in crate::links::list_names(&self.inner.root.join("runs"), ".ndjson")? {
+            match self.run(&id) {
+                Ok(run) => runs.push(run),
+                // Gone since it was listed, or a file no run could have.
+                Err(error) if error.code == "not_found" => {}
+                Err(error) => unread.push((id, error)),
+            }
+        }
+        runs.sort_by(|a, b| {
+            let parse = |value: &str| {
+                time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            };
+            (parse(&a.started_at), &a.run_id).cmp(&(parse(&b.started_at), &b.run_id))
+        });
+        Ok(RunsHeld { runs, unread })
+    }
+    /// The runs that can be read, in short.
     pub fn list(
         &self,
         relay: Option<&str>,
@@ -330,27 +362,7 @@ impl Coordinator {
                     .and_then(|slug| Store::new(&self.inner.root).read_relay(&slug).ok())
                     .map(|m| m.id)
             });
-            let mut views = Vec::new();
-            for entry in std::fs::read_dir(self.inner.root.join("runs"))? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if let Some(id) = name.strip_suffix(".ndjson")
-                    && let Ok(p) = self.run(id).map_err(crate::error::to_io)
-                {
-                    views.push(p);
-                }
-            }
-            views.sort_by(|a, b| {
-                let parse = |value: &str| {
-                    time::OffsetDateTime::parse(
-                        value,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .ok()
-                };
-                (parse(&a.started_at), &a.run_id).cmp(&(parse(&b.started_at), &b.run_id))
-            });
+            let views = self.read_all().map_err(crate::error::to_io)?.runs;
             let mut counts = BTreeMap::new();
             let mut summaries = Vec::new();
             for p in views {

@@ -357,7 +357,12 @@ impl RelaysPanel {
             )
             .lit(lit)
             .keeps(&self.find.read(cx).focus_handle(cx));
-        let mut list = div().flex().flex_col().pb(px(size::ROW_INSET));
+        let errors: Vec<String> = (self.page.upgrade())
+            .map(|page| page.read(cx).state.frame_errors().cloned().collect())
+            .unwrap_or_default();
+        let is_unread = !errors.is_empty();
+        let mut list =
+            (div().flex().flex_col().pb(px(size::ROW_INSET))).children(unread_words(t, errors));
         if !live.is_empty() {
             list = list.child(pane::label(t, "Now"));
             for c in &live {
@@ -396,7 +401,7 @@ impl RelaysPanel {
                     ),
             );
         }
-        if order.is_empty() {
+        if order.is_empty() && (finding || !is_unread) {
             let why = if finding {
                 "Nothing matches."
             } else {
@@ -419,13 +424,13 @@ impl RelaysPanel {
         };
         let now = time::OffsetDateTime::now_utc();
         let today = now.date();
-        let cards: Vec<(time::Date, Card)> = {
+        let (errors, cards): (Vec<String>, Vec<(time::Date, Card)>) = {
             let store = &page.read(cx).state;
             let Some(feed) = store.nodes.get(node) else {
                 return pane::empty(t, "This node is out of reach.", None).into_any_element();
             };
             let numbers = model::numbers(feed);
-            model::runs_of(feed, slug)
+            let cards = model::runs_of(feed, slug)
                 .into_iter()
                 .map(|run| {
                     let day = words::parse_time(&run.started_at)
@@ -436,8 +441,10 @@ impl RelaysPanel {
                         card(t, node, run, &numbers, None, self.names(node, run), now),
                     )
                 })
-                .collect()
+                .collect();
+            (feed.errors().cloned().collect(), cards)
         };
+        let is_unread = !errors.is_empty();
         // The newest run's relay names the steps on every card here.
         if let Some((
             _,
@@ -492,6 +499,7 @@ impl RelaysPanel {
                     .child(error.clone()),
             );
         }
+        body = body.children(unread_words(t, errors));
         let mut group: Option<&str> = None;
         for (day, c) in &cards {
             let name = match (today - *day).whole_days() {
@@ -505,7 +513,7 @@ impl RelaysPanel {
             }
             body = body.child(run_card(t, &rows, c));
         }
-        if cards.is_empty() {
+        if cards.is_empty() && !is_unread {
             body = body.child(pane::empty(t, "No runs yet.", None));
         }
         rows.scroll().size_full().child(body).into_any_element()
@@ -561,14 +569,13 @@ impl RelaysPanel {
             return div().into_any_element();
         };
         let now = time::OffsetDateTime::now_utc();
-        let Some(run) = page
-            .read(cx)
-            .state
-            .nodes
-            .get(node)
-            .and_then(|feed| feed.runs.get(id))
-            .cloned()
-        else {
+        let feed = page.read(cx).state.nodes.get(node);
+        let unread = feed.and_then(|feed| feed.run_unread(id));
+        let Some(run) = feed.and_then(|feed| feed.runs.get(id)).cloned() else {
+            if let Some(why) = unread {
+                return unread_words(t, vec![why])
+                    .map_or_else(|| div().into_any_element(), |d| d.into_any_element());
+            }
             return pane::empty(t, "Reading the run…", None).into_any_element();
         };
         self.read_frozen(node.to_owned(), id.to_owned(), cx);
@@ -600,6 +607,10 @@ impl RelaysPanel {
             .gap(px(size::HEAD_GAP))
             .px(px(size::ROW_PAD))
             .py(px(size::ROW_INSET));
+        if let Some(why) = unread {
+            // What follows is the run as it was last read.
+            body = body.child(unread_line(t, 0, why));
+        }
         // Where it stands, how long, and the way deeper.
         let mut acts = div().flex().items_center().gap(px(size::HEAD_GAP));
         if run.status == "failed" || run.status == "canceled" {
@@ -1092,6 +1103,33 @@ impl RelaysPanel {
         }
         cx.stop_propagation();
     }
+}
+
+/// What a node could not read, where the panel shows it.
+fn unread_words(t: &Theme, errors: Vec<String>) -> Option<Div> {
+    if errors.is_empty() {
+        return None;
+    }
+    let lines = errors.into_iter().enumerate();
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(size::HEAD_GAP))
+            .px(px(size::ROW_PAD))
+            .py(px(size::ROW_INSET))
+            .children(lines.map(|(i, why)| unread_line(t, i, why))),
+    )
+}
+
+fn unread_line(t: &Theme, i: usize, why: String) -> Div {
+    div()
+        .debug_selector(|| "relays-panel-unread".into())
+        .text_color(t.error)
+        .child(ahjo_app_kit::widgets::select::label(
+            ("relays-panel-unread-why", i),
+            why,
+        ))
 }
 
 impl Render for RelaysPanel {
