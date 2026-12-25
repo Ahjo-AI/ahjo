@@ -16,7 +16,8 @@ use anyhow::{Context, Result, bail};
 const REPORT_WITHIN: Duration = Duration::from_secs(2);
 
 /// The most of a payload that is read whole: what Linux lets one argument
-/// hold, and Codex gives its payload as one.
+/// hold, and Codex gives its payload as one. That is at most 131,071 bytes, so
+/// of a longer notice of Codex's no report comes at all.
 pub const MAX_PAYLOAD: usize = 128 * 1024;
 
 /// The word before the command run after the report.

@@ -2834,8 +2834,8 @@ fn finish(node: std::net::SocketAddr, session: &str, answer: &str, stdin: bool) 
 
 /// Of an agent on the alternate screen, as Codex is, the terminal keeps one
 /// screen: a chat gets its whole answer from the agent's own notice, until
-/// the next turn (ahjo-xc4x). A session in a private workspace is treated as
-/// its report is.
+/// the next turn (ahjo-xc4x), and never that of a session in a private
+/// workspace.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_reads_a_whole_answer_that_the_terminal_does_not_keep() {
     let Some(tmux) = Server::start_in("ahjo-kept-answer") else {
@@ -2850,16 +2850,32 @@ async fn a_chat_reads_a_whole_answer_that_the_terminal_does_not_keep() {
     ahjo_testkit::tmux::compile_program(
         &agent,
         r#"
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 fn main() {
     let show = |words: &str| {
-        print!("\x1b[?1049h\x1b[2J\x1b[H{words}\r\n\r\n› ");
+        let filler = format!("{}\r\n", "a row of its screen ".repeat(4)).repeat(20);
+        print!("\x1b[?1049h\x1b[2J\x1b[H{filler}{words}\r\n\r\n› ");
         io::stdout().flush().unwrap();
     };
+    let stty = |how: &str| {
+        std::process::Command::new("stty").arg(how).status().unwrap();
+    };
     show("its last screen");
-    for said in io::stdin().lock().lines() {
-        let said = said.unwrap();
+    let mut stdin = io::stdin().lock();
+    loop {
+        let mut said = String::new();
+        if stdin.read_line(&mut said).unwrap() == 0 {
+            return;
+        }
+        let said = said.trim();
+        if said == "ask" {
+            stty("-icanon");
+            print!("\x1b[2J\x1b[HDo you want to proceed?\r\n› 1. Yes\r\n  2. No\r\n\r\nEsc to cancel");
+            io::stdout().flush().unwrap();
+            stdin.read_exact(&mut [0]).unwrap();
+            stty("icanon");
+        }
         if said == "work" {
             show("• Working (1s • esc to interrupt)");
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -2872,7 +2888,8 @@ fn main() {
     for name in ["open", "secret"] {
         let folder = dir.join(name);
         let folder = folder.to_str().unwrap();
-        let new = ["new-session", "-d", "-s", name, "-c", folder];
+        let new = ["new-session", "-d", "-x", "100", "-y", "30"];
+        let new = [&new[..], &["-s", name, "-c", folder]].concat();
         tmux.run(&[&new[..], &[agent.to_str().unwrap()]].concat());
     }
     let (tmux, node) = node_on(tmux, DOOR);
@@ -2928,54 +2945,118 @@ fn main() {
         finish(address, session, answer, false);
         let shown = show("open", "finished").await;
         assert!(shown["report"]["summary"].as_str().unwrap().chars().count() < 210);
+        // The screen beside it takes its share.
+        assert!(shown["screen"].to_string().len() > 1_500, "{shown}");
+        assert!(
+            shown.to_string().len() < 11_000,
+            "{}",
+            shown.to_string().len()
+        );
         assert_eq!(whole(&shown).await, *answer);
     }
 
-    // A private one's is given as its report is.
+    // A chat gets none of a private session, though the node keeps it.
     let secret = show("secret", "idle").await;
     finish(address, secret["session"].as_str().unwrap(), &short, false);
     let secret = show("secret", "finished").await;
-    let open = show("open", "finished").await;
-    for (name, private) in [("open", false), ("secret", true)] {
-        let arguments = json!({ "session": name });
-        let windows = call(address, "/mcp", "session_list_windows", arguments).await;
-        assert_eq!(
-            windows["structuredContent"]["private"], private,
-            "{windows}"
-        );
-    }
-    for shown in [&open, &secret] {
-        assert_eq!(
-            shown["report"].is_null(),
-            shown["answer"].is_null(),
-            "{shown}"
-        );
-    }
-    assert_eq!(whole(&secret).await, short);
-
-    // The next turn drops it, whether Ahjo sent it or it was seen to begin.
-    let read = async |name: &str| {
-        let arguments = json!({ "session": name, "cursor": "answer" });
+    assert!(
+        !secret["report"].is_null() && secret.get("answer").is_none(),
+        "{secret}"
+    );
+    let above = secret["above"].as_str().unwrap();
+    assert!(above.contains("gives a chat no whole answer"), "{above}");
+    let read = async |name: &str, cursor: &str| {
+        let arguments = json!({ "session": name, "cursor": cursor });
         let read = json!({ "command": "session_read", "arguments": arguments });
         chat("command_read", read).await
     };
-    for name in ["open", "secret"] {
-        assert_eq!(read(name).await["isError"], false, "{name}");
-    }
+    let failed = async |name: &str, cursor: &str| {
+        let error = error_of(&read(name, cursor).await);
+        error["message"].as_str().unwrap().to_owned()
+    };
+    let refused = failed("secret", "answer").await;
+    assert!(
+        refused.contains("gives a chat no whole answer"),
+        "{refused}"
+    );
+    let agent_read = async |name: &str| {
+        let arguments = json!({ "session": name, "cursor": "answer" });
+        call(address, "/mcp", "session_read", arguments).await
+    };
+    let given = agent_read("secret").await;
+    assert_eq!(
+        given["structuredContent"]["text"], short,
+        "an agent here gets it"
+    );
+
+    let part = read("open", "answer").await["structuredContent"].clone();
+    assert!(part["answered_at"].as_u64().is_some(), "{part}");
+    let old = part["next_cursor"].as_str().unwrap().to_owned();
+    finish(address, session, &short, false);
+    let stale = failed("open", &old).await;
+    assert!(
+        stale.contains("start again with cursor \"answer\""),
+        "{stale}"
+    );
+
+    // What a change answered is recorded on disk, so a reply gives none.
+    tmux.run(&["send-keys", "-t", "open", "ask", "Enter"]);
+    ahjo_testkit::tmux::eventually_async("open asks", async || {
+        let shown = chat("session_show", json!({ "session": "open" })).await;
+        (shown["structuredContent"]["state"] == "needs-input").then_some(())
+    })
+    .await;
+    let reply = json!({ "session": "open", "text": "1" });
+    let replied = chat("session_reply", reply).await["structuredContent"].clone();
+    assert_eq!(replied["state"], "finished", "{replied}");
+    assert!(
+        replied["follow"].as_str().unwrap().contains("session_show"),
+        "{replied}"
+    );
+    assert_eq!(whole(&show("open", "finished").await).await, short);
+    let record = files_named(node.home(), "connector-calls.jsonl").remove(0);
+    let record = std::fs::read_to_string(record).unwrap();
+    assert!(record.contains("session_reply"), "{record}");
+    assert!(!record.contains("line 399 of what it found"), "{record}");
+
+    // Enter in another pane of its session leaves it.
+    let beside = [
+        "split-window",
+        "-d",
+        "-t",
+        "secret",
+        "-P",
+        "-F",
+        "#{pane_id}",
+    ];
+    let pane = tmux.run(&[&beside[..], &["cat"]].concat());
+    let pane: u32 = pane.trim().trim_start_matches('%').parse().unwrap();
+    ahjo_testkit::tmux::eventually_async("the pane beside takes text", async || {
+        let send = json!({ "session": "secret", "pane": pane, "text": "hello" });
+        let sent = call(address, "/mcp", "session_send", send).await;
+        (sent["isError"] == false).then_some(())
+    })
+    .await;
+    let kept = agent_read("secret").await;
+    assert_eq!(kept["structuredContent"]["text"], short, "{kept}");
+
+    // The next turn drops it, whether Ahjo sent it or it was seen to begin.
     let send = json!({ "session": "secret", "text": "hello" });
     let sent = call(address, "/mcp", "session_send", send).await;
     assert_eq!(sent["isError"], false, "{sent}");
+    let gone = error_of(&agent_read("secret").await);
+    assert!(
+        gone.to_string().contains("no whole answer of it is kept"),
+        "{gone}"
+    );
     tmux.run(&["send-keys", "-t", "open", "work", "Enter"]);
     ahjo_testkit::tmux::eventually_async("open works", async || {
         let shown = chat("session_show", json!({ "session": "open" })).await;
         (shown["structuredContent"]["state"] == "working").then_some(())
     })
     .await;
-    for name in ["open", "secret"] {
-        let gone = error_of(&read(name).await);
-        let gone = gone["message"].as_str().unwrap();
-        assert!(gone.contains("no whole answer"), "{gone}");
-    }
+    let gone = failed("open", "answer").await;
+    assert!(gone.contains("no whole answer of it is kept"), "{gone}");
 
     // Too long to be read whole: it still says that the agent finished.
     finish(address, session, &"x".repeat(200 * 1024), true);

@@ -65,6 +65,8 @@ impl Area for Screens {
                         cut: None,
                         next_cursor: None,
                         input_blocked: None,
+                        answered_at: None,
+                        maybe_old: None,
                         text: SCREEN.into(),
                     })
                 }

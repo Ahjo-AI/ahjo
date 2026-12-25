@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{HarnessGone, NotReady, NotSubmitted, SessionInfo};
+use ahjo_term::engine::{Activity, HarnessGone, NotReady, NotSubmitted, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
 use ahjo_term::waiting::{Choices, choices};
 use ahjo_terminals_contract::session_name;
@@ -28,8 +28,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::agent_events::{Event, Kind};
-use crate::commands::{ANSWER, Ctx, NO_ANSWER, find, portion, target, visible};
+use crate::agent_events::{Answer, Event, Kind};
+use crate::commands::{ANSWER, Ctx, find, portion, target, visible};
 use crate::launch::{Launch, SHELL, check_name};
 use crate::projects;
 
@@ -84,7 +84,7 @@ struct Look {
 }
 
 /// The harness whose screens Ahjo can read, by the program's name.
-fn kind_of(command: &str) -> Option<Harness> {
+pub(crate) fn kind_of(command: &str) -> Option<Harness> {
     match ahjo_node_kit::from::harness(command)? {
         "claude-code" => Some(Harness::Claude),
         "openai-codex" => Some(Harness::Codex),
@@ -139,10 +139,6 @@ fn look(ctx: &Ctx, session: &str, pane: PaneId, kind: Option<Harness>) -> Look {
         kind.or_else(|| session_harness(info)),
         ctx.hub.text(pane),
     );
-    // Without a harness, work is only output, which a redraw is too.
-    if kind.or_else(|| session_harness(info)).is_some() {
-        ctx.hub.observed(session, state == SessionState::Working);
-    }
     let state = agent_state(state, report.as_ref());
     Look {
         state,
@@ -226,9 +222,9 @@ fn observe(
     let working = kind
         .zip(pane)
         .and_then(|(kind, pane)| {
-            ctx.hub
-                .read_screen(pane)
-                .map(|screen| harness::working(kind, &screen))
+            let working = harness::working(kind, &ctx.hub.read_screen(pane)?);
+            ctx.hub.observed(&info.id, working);
+            Some(working)
         })
         .unwrap_or(info.activity.active);
     let state = if question.is_some() {
@@ -341,42 +337,67 @@ fn detail(look: &Look, lines: usize) -> AgentDetail {
     }
 }
 
-/// [`detail`], and for a chat the agent's finished answer when its program
-/// keeps nothing above the screen (ahjo-xc4x): whole, or the end of a long
-/// one with the call that reads the part above.
-async fn detail_with_answer(
-    ctx: &Ctx,
+/// The agent's finished answer as `session show` gives it to a chat when its
+/// program keeps nothing above the screen (ahjo-xc4x): whole, or the end of a
+/// long one with the call that reads the part above. The `screen` beside it
+/// takes its share of what a chat gets at once.
+fn shown_answer(
     info: &SessionInfo,
-    pane: PaneId,
-    look: &Look,
-    lines: usize,
-) -> AgentDetail {
-    let mut detail = detail(look, lines);
-    let is_chat = ahjo_node_kit::mcp::summary(None);
-    let kept = finished_answer(ctx, &info.id, look);
-    if let Some(answer) = kept.filter(|_| is_chat)
-        && history(ctx, pane)
-            .await
-            .is_none_or(|(on_alternate, _)| on_alternate)
-    {
-        let rows: Vec<&str> = answer.trim_end().lines().collect();
-        if let Ok((_, next, text)) = portion(&rows, info, ANSWER, None, None) {
-            let cut = next.map(|next| {
-                format!(
-                    "the end of an answer of {} lines; what is above it: {}",
-                    rows.len(),
-                    read_call(json!({ "session": info.name, "cursor": next }))
-                )
-            });
-            detail.answer = Some(SessionAnswer { cut, text });
-        }
-    }
-    detail
+    answer: &Answer,
+    screen: Option<&str>,
+) -> Option<SessionAnswer> {
+    let rows: Vec<&str> = answer.text.trim_end().lines().collect();
+    let taken = screen.map_or(0, |screen| ahjo_node_kit::mcp::size(&screen));
+    let (_, next, text) = portion(&rows, info, ANSWER, None, None, taken).ok()?;
+    let cut = next.map(|next| {
+        format!(
+            "the end of an answer of {} lines; what is above it: {}",
+            rows.len(),
+            read_call(json!({ "session": info.name, "cursor": next }))
+        )
+    });
+    Some(SessionAnswer {
+        answered_at: answer.at,
+        maybe_old: maybe_old(answer.at, &info.activity),
+        cut,
+        text,
+    })
 }
 
-/// The whole answer the agent's last turn finished with, while it is kept.
-fn finished_answer(ctx: &Ctx, session: &str, look: &Look) -> Option<Arc<str>> {
-    (look.state == State::Finished).then(|| ctx.hub.answer(session))?
+/// The whole last answer of the session's agent, or why there is none. A chat
+/// gets none of a session in a private workspace, or of one that cannot be
+/// told not to be: asked at each call, as the list and the folder change.
+pub(crate) async fn kept_answer(ctx: &Ctx, info: &SessionInfo) -> Result<Answer, &'static str> {
+    let answer = ctx.hub.answer(&info.id).ok_or(
+        "no whole answer of it is kept (this node keeps one from the agent's own notice, until \
+         its next turn or a restart of the node)",
+    )?;
+    if ahjo_node_kit::mcp::summary(None) && ctx.hub.is_private_now(&info.id).await.unwrap_or(true) {
+        return Err("this node gives a chat no whole answer of it");
+    }
+    Ok(answer)
+}
+
+/// How long an agent may go on writing after its notice of a finished turn:
+/// it draws the end of the answer and its prompt.
+const DRAWS_ON: Duration = Duration::from_secs(10);
+
+/// What says that the answer given at `at` may not be the last: a turn that
+/// was started outside Ahjo and gave no notice is only seen to have written.
+pub(crate) fn maybe_old(at: u64, activity: &Activity) -> Option<String> {
+    let wrote = match activity.active {
+        true => std::time::SystemTime::now(),
+        false => activity.last_output?,
+    };
+    let answered = std::time::UNIX_EPOCH + Duration::from_millis(at);
+    let after = wrote.duration_since(answered).ok()?;
+    (after > DRAWS_ON).then(|| {
+        format!(
+            "the session wrote again {} s after this answer: if a turn began outside Ahjo since, \
+             the answer is older than its screen",
+            after.as_secs()
+        )
+    })
 }
 
 /// The `session_read` call as whoever asks makes it.
@@ -851,10 +872,30 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         }
         now = look(&ctx, &info.id, pane, None);
     }
+    let history = history(&ctx, pane).await;
+    // Where the server does not count the lines, there may be none.
+    let keeps_screen = history.is_none_or(|(is_alternate, _)| is_alternate);
+    let is_agent = session_harness(&info).is_some() && now.state != State::Working;
+    let answer = match keeps_screen && is_agent {
+        true if now.state == State::Finished => Some(kept_answer(&ctx, &info).await),
+        true => Some(Err(
+            "no whole answer of it is kept: this node has heard of no turn it finished",
+        )),
+        false => None,
+    };
+    let mut detail = detail(&now, lines);
+    if let Some(Ok(answer)) = &answer
+        && ahjo_node_kit::mcp::summary(None)
+    {
+        // As it is after the wait.
+        let info = find(&ctx, &info.id).unwrap_or_else(|_| info.clone());
+        detail.answer = shown_answer(&info, answer, detail.screen.as_deref());
+    }
+    let answer = answer.map(|answer| answer.map(|_| ()));
     Ok(SessionShown {
         node: ctx.node.clone(),
-        above: above(&ctx, &info, pane, &now, lines).await,
-        detail: Some(detail_with_answer(&ctx, &info, pane, &now, lines).await),
+        above: history.and_then(|history| above(&info.name, &now, lines, history, answer)),
+        detail: Some(detail),
         say: asks(&now, &info.name),
         name: Some(info.name.clone()),
         session: info.id,
@@ -867,16 +908,14 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
 /// answer longer than the screen starts in: how many there are and the call
 /// that reads them (ahjo-8zt8.10). `None` where there are none, or where the
 /// terminals' server does not count them (the Windows holder).
-async fn above(
-    ctx: &Ctx,
-    info: &SessionInfo,
-    pane: PaneId,
+fn above(
+    session: &str,
     look: &Look,
     lines: usize,
+    (is_alternate, history): (bool, usize),
+    answer: Option<Result<(), &'static str>>,
 ) -> Option<String> {
-    let session = &info.name;
     let screen = look.screen.as_deref()?.lines().count();
-    let (is_alternate, history) = history(ctx, pane).await?;
     let left_out = screen.saturating_sub(lines);
     // A program on the alternate screen, as Codex is, keeps what it showed
     // before to itself; the history is the shell's from before it.
@@ -888,16 +927,16 @@ async fn above(
         ),
     };
     let call = read_call(read);
-    let answer = match finished_answer(ctx, &info.id, look) {
-        _ if look.state == State::Working || session_harness(info).is_none() => String::new(),
-        Some(_) if ahjo_node_kit::mcp::summary(None) => "; its last answer is in answer".into(),
-        Some(_) => format!(
+    let answer = match answer {
+        None => String::new(),
+        Some(Ok(())) if ahjo_node_kit::mcp::summary(None) => {
+            "; its last answer is in answer".into()
+        }
+        Some(Ok(())) => format!(
             "; its whole last answer: {}",
             read_call(json!({ "session": session, "cursor": ANSWER }))
         ),
-        None => {
-            format!("; no whole answer of it is kept ({NO_ANSWER}), so only the screen can be read")
-        }
+        Some(Err(why)) => format!("; {why}, so only the screen can be read"),
     };
     match (rows, is_alternate) {
         (0, false) => None,
@@ -1072,7 +1111,8 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     }
     Ok(SessionReplied {
         node: ctx.node.clone(),
-        detail: detail_with_answer(&ctx, &info, pane, &now, TAIL).await,
+        // No whole answer: what a chat's change answered is kept on disk.
+        detail: detail(&now, TAIL),
         name: info.name.clone(),
         session: info.id,
         state: now.state,
@@ -1081,6 +1121,10 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
         } else {
             ReplyKind::Text
         },
+        follow: Some(format!(
+            "session_show {} waits for the agent and shows its answer",
+            json!({ "session": info.name, "wait": MAX_WAIT })
+        )),
     })
 }
 
@@ -1099,6 +1143,27 @@ pub(crate) fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_may_be_old_once_the_session_wrote_long_after_it() {
+        let answered = std::time::SystemTime::now() - Duration::from_secs(100);
+        let at = answered.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let at = at.as_millis() as u64;
+        let wrote = |active, after| {
+            let last_output = Some(answered + Duration::from_secs(after));
+            maybe_old(
+                at,
+                &Activity {
+                    active,
+                    last_output,
+                },
+            )
+        };
+        assert_eq!(wrote(false, 0), None);
+        assert_eq!(wrote(false, 3), None, "it drew the end of the answer");
+        assert!(wrote(false, 60).unwrap().contains("wrote again"));
+        assert!(wrote(true, 0).is_some(), "it writes now");
+    }
 
     #[test]
     fn a_briefed_codex_does_not_check_for_updates_unless_told_to() {

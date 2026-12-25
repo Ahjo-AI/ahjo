@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::agent_events::hooks::Hooks;
-use crate::agent_events::{Event, Events, Kind};
+use crate::agent_events::{Answer, Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
 use crate::place::{Found, Place, Places};
@@ -68,7 +68,7 @@ pub struct Hub {
     servers: Vec<Server>,
     generation: watch::Sender<u64>,
     forwarders: Vec<JoinHandle<()>>,
-    events: Events,
+    events: Arc<Events>,
     /// How launches install completion hooks, or why they can't.
     hooks: Result<Hooks, String>,
     /// The folder `~` names for the node's own user.
@@ -121,7 +121,7 @@ impl Hub {
             servers,
             generation,
             forwarders,
-            events: Events::default(),
+            events: Arc::default(),
             hooks: Err("this node was started without completion hooks".into()),
             home: None,
             long_sends: None,
@@ -540,7 +540,7 @@ impl Hub {
     }
 
     /// The whole last answer of the session's agent, while it is kept.
-    pub fn answer(&self, session: &str) -> Option<Arc<str>> {
+    pub fn answer(&self, session: &str) -> Option<Answer> {
         self.events.answer(session)
     }
 
@@ -549,13 +549,31 @@ impl Hub {
         self.events.observed(session, is_working);
     }
 
-    /// Enter goes into `pane`: its agent's last answer is over.
-    fn entered(&self, pane: PaneId) {
+    /// What to do once Enter has gone into `pane`, if an answer of its agent
+    /// is kept: that answer is over. In a session of several panes the
+    /// agent's is the one that runs a harness.
+    async fn new_turn(&self, pane: PaneId) -> Option<impl FnOnce() + Send + Sync + use<>> {
         let sessions = self.sessions();
-        let mut of = (sessions.iter()).filter(|s| s.panes.iter().any(|p| p.id == pane));
-        if let Some(session) = of.next() {
-            self.events.new_turn(&session.id);
+        let session = (sessions.into_iter()).find(|s| s.panes.iter().any(|p| p.id == pane))?;
+        let at = self.events.answer(&session.id)?.at;
+        if session.panes.len() > 1 {
+            let program = self.foreground(pane).await.ok()?;
+            crate::agent::kind_of(&program)?;
         }
+        let events = self.events.clone();
+        Some(move || events.new_turn(&session.id, at))
+    }
+
+    /// As [`Hub::new_turn`], for `data` as typed.
+    async fn typed_turn(
+        &self,
+        pane: PaneId,
+        data: &[u8],
+    ) -> Option<impl FnOnce() + Send + Sync + use<>> {
+        if !data.contains(&b'\r') {
+            return None;
+        }
+        self.new_turn(pane).await
     }
 
     /// The last event of each listed session that has one.
@@ -746,11 +764,13 @@ impl Hub {
     }
 
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
-        if data.contains(&b'\r') {
-            self.entered(pane);
-        }
+        let turn = self.typed_turn(pane, &data).await;
         let (server, pane) = self.pane(pane).context("unknown pane")?;
-        server.engine.send_input(pane, data).await
+        server.engine.send_input(pane, data).await?;
+        if let Some(turn) = turn {
+            turn();
+        }
+        Ok(())
     }
 
     /// What a client typed into the pane, told to `untaken` with the pane's
@@ -761,12 +781,14 @@ impl Hub {
         data: Vec<u8>,
         untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
     ) -> Result<()> {
-        if data.contains(&b'\r') {
-            self.entered(pane);
-        }
+        let turn = self.typed_turn(pane, &data).await;
         let by = Typist { pane, untaken };
         let (server, pane) = self.pane(pane).context("unknown pane")?;
-        server.engine.type_input(pane, data, by).await
+        server.engine.type_input(pane, data, by).await?;
+        if let Some(turn) = turn {
+            turn();
+        }
+        Ok(())
     }
 
     /// Pastes `text` into the pane, then presses Enter if asked; text
@@ -810,18 +832,22 @@ impl Hub {
     ) -> Result<Delivering> {
         let (server, own) = self.pane(pane).context("unknown pane")?;
         let text = self.pasted(server, text, above).await?;
-        if enter {
-            self.entered(pane);
-        }
-        let pane = own;
-        match ready {
+        let turn = match enter {
+            true => self.new_turn(pane).await,
+            false => None,
+        };
+        let delivering = match ready {
             true => {
                 (server.engine)
-                    .deliver_when_ready(pane, text, enter, ahjo_term::engine::READY_WAIT)
+                    .deliver_when_ready(own, text, enter, ahjo_term::engine::READY_WAIT)
                     .await
             }
-            false => server.engine.deliver(pane, text, enter).await,
-        }
+            false => server.engine.deliver(own, text, enter).await,
+        }?;
+        Ok(match turn {
+            Some(turn) => delivering.then(turn),
+            None => delivering,
+        })
     }
 
     pub async fn claim(&self, pane: PaneId, holder: u64, cols: u16, rows: u16) -> Result<()> {

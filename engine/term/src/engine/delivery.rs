@@ -428,6 +428,7 @@ impl Delivery {
         let delivering = Delivering {
             heard,
             turn: turn.clone(),
+            then: None,
         };
         (
             Delivery {
@@ -451,9 +452,17 @@ impl Delivery {
 pub struct Delivering {
     heard: oneshot::Receiver<Heard>,
     turn: Arc<AtomicU8>,
+    /// What to do once it went in.
+    then: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
 impl Delivering {
+    /// This delivery, with `then` done when it is heard to have gone in.
+    pub fn then(mut self, then: impl FnOnce() + Send + Sync + 'static) -> Delivering {
+        self.then = Some(Box::new(then));
+        self
+    }
+
     /// A delivery already over, taken or refused: what a stand-in for the
     /// engine answers, so its callers can be tested without a pane.
     pub fn settled(delivered: bool) -> Delivering {
@@ -466,6 +475,7 @@ impl Delivering {
         Delivering {
             heard,
             turn: Arc::new(AtomicU8::new(STARTED)),
+            then: None,
         }
     }
 
@@ -499,7 +509,12 @@ impl Future for Delivering {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
         Pin::new(&mut self.heard).poll(cx).map(|heard| match heard {
-            Ok(Heard::Delivered) => Ok(()),
+            Ok(Heard::Delivered) => {
+                if let Some(then) = self.then.take() {
+                    then();
+                }
+                Ok(())
+            }
             Ok(Heard::Refused) => bail!("tmux refused the text"),
             Ok(Heard::Pasted(why)) => Err(NotSubmitted(why).into()),
             Ok(Heard::Blocked(blocker)) => {

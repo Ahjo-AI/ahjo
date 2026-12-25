@@ -87,10 +87,11 @@ pub struct Event {
 }
 
 /// An agent's whole last answer.
-struct Answer {
-    text: Arc<str>,
-    /// When its report was heard.
-    at: u64,
+#[derive(Clone)]
+pub struct Answer {
+    pub text: Arc<str>,
+    /// When its report was heard, in milliseconds since the Unix epoch.
+    pub at: u64,
     /// The agent was seen at rest since: its hook runs while the turn is
     /// still ending, so only after this is work a new turn.
     is_settled: bool,
@@ -150,14 +151,17 @@ impl Events {
     }
 
     /// The session's whole last answer, if it is kept.
-    pub fn answer(&self, session: &str) -> Option<Arc<str>> {
-        let answers = self.answers.lock().unwrap();
-        answers.get(session).map(|answer| answer.text.clone())
+    pub fn answer(&self, session: &str) -> Option<Answer> {
+        self.answers.lock().unwrap().get(session).cloned()
     }
 
-    /// The session's agent was sent something: its last answer is over.
-    pub fn new_turn(&self, session: &str) {
-        self.answers.lock().unwrap().remove(session);
+    /// The session's agent was sent something after its answer heard at
+    /// `at`, which is over; one it has given since stays.
+    pub fn new_turn(&self, session: &str, at: u64) {
+        let mut answers = self.answers.lock().unwrap();
+        if answers.get(session).is_some_and(|answer| answer.at == at) {
+            answers.remove(session);
+        }
     }
 
     /// The session's agent was seen at work or at rest: work after rest is a
@@ -222,12 +226,15 @@ pub fn summary(payload: &[u8]) -> String {
     }
 }
 
-/// The whole answer a finished turn's payload carries, as the agent wrote it.
+/// The whole answer a finished turn's payload carries, as the agent wrote it
+/// but for control characters other than its line breaks and tabs.
 fn answer(payload: &[u8]) -> Option<String> {
     let text = text_of(
         payload,
         &["last-assistant-message", "last_assistant_message"],
     )?;
+    let is_kept = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    let text: String = text.chars().filter(is_kept).collect();
     (!text.trim().is_empty()).then_some(text)
 }
 
@@ -294,13 +301,13 @@ async fn report(
         ));
     };
     // Cut, it says nothing: the report still does.
-    let (summary, answer) = match body.len() > MAX_PAYLOAD {
-        true => (TOO_LONG.to_owned(), None),
-        false => (summary(&body), answer(&body)),
-    };
-    if names_the_thread(&body) || (kind == Kind::NeedsInput && only_idle(&body)) {
+    let (summary, answer) = if body.len() > MAX_PAYLOAD {
+        (TOO_LONG.to_owned(), None)
+    } else if names_the_thread(&body) || (kind == Kind::NeedsInput && only_idle(&body)) {
         return Ok(StatusCode::NO_CONTENT);
-    }
+    } else {
+        (summary(&body), answer(&body))
+    };
     match hub.record_event(&report.session, kind, summary, answer) {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) => Err(Failure(
@@ -406,26 +413,38 @@ mod tests {
         let finish = |session: &str, text: &str| {
             events.record(session, Kind::Finished, String::new(), Some(text.into()));
         };
+        let text = || events.answer("$1").map(|answer| answer.text.to_string());
         finish("$1", "one");
         // The hook runs before the agent stops.
         events.observed("$1", true);
-        assert_eq!(events.answer("$1").as_deref(), Some("one"));
+        assert_eq!(text().as_deref(), Some("one"));
         events.observed("$1", false);
-        assert_eq!(events.answer("$1").as_deref(), Some("one"));
+        assert_eq!(text().as_deref(), Some("one"));
         events.observed("$1", true);
-        assert_eq!(events.answer("$1"), None);
+        assert_eq!(text(), None);
 
         finish("$1", "two");
         events.record("$1", Kind::NeedsInput, "May I?".into(), None);
-        assert_eq!(events.answer("$1").as_deref(), Some("two"));
-        events.new_turn("$1");
-        assert_eq!(events.answer("$1"), None);
+        assert_eq!(text().as_deref(), Some("two"));
+        let two = events.answer("$1").unwrap().at;
+        events.new_turn("$1", two - 1);
+        assert_eq!(text().as_deref(), Some("two"), "given since");
+        events.new_turn("$1", two);
+        assert_eq!(text(), None);
         finish("$1", "three");
         events.record("$1", Kind::Finished, TOO_LONG.into(), None);
-        assert_eq!(events.answer("$1"), None, "not the answer before it");
+        assert_eq!(text(), None, "not the answer before it");
         finish("$1", "four");
         events.of(&[]);
-        assert_eq!(events.answer("$1"), None, "gone with its session");
+        assert_eq!(text(), None, "gone with its session");
+    }
+
+    #[test]
+    fn an_answer_keeps_its_lines_and_no_other_control_characters() {
+        let body =
+            br#"{"last-assistant-message":"one\r\n\ttwo\u001b]0;x\u0007 \u009b31mthree\u0000"}"#;
+        assert_eq!(answer(body).as_deref(), Some("one\n\ttwo]0;x 31mthree"));
+        assert_eq!(answer(br#"{"last-assistant-message":" \u0007\n"}"#), None);
     }
 
     #[test]

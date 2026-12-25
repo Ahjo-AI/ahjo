@@ -520,22 +520,22 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
     let (server, own) = ctx.hub.pane(pane).context("the pane went")?;
     let input_blocked = server.engine.input_blocked(own).await?;
     let of_answer = (args.cursor.as_deref()).filter(|cursor| cursor.starts_with(ANSWER));
+    let mut answered = None;
     let (cut, next_cursor, text) = if let Some(cursor) = of_answer {
-        let answer = ctx.hub.answer(&session.id).with_context(|| {
-            format!(
-                "no whole answer of {} is kept: {NO_ANSWER}; read its screen without cursor",
-                session.name
-            )
+        let answer = agent::kept_answer(&ctx, &session).await.map_err(|why| {
+            anyhow::anyhow!("{}: {why}; read its screen without cursor", session.name)
         })?;
-        let lines: Vec<_> = answer.trim_end().lines().collect();
+        let lines: Vec<_> = answer.text.trim_end().lines().collect();
         let cursor = Some(cursor).filter(|cursor| *cursor != ANSWER);
-        portion(&lines, &session, ANSWER, cursor, args.lines)?
+        let part = portion(&lines, &session, ANSWER, cursor, args.lines, 0)?;
+        answered = Some((answer.at, agent::maybe_old(answer.at, &session.activity)));
+        part
     } else if all || args.lines.is_some() || args.cursor.is_some() {
         let capture = search::capture(server.backend(), own).await?;
         let plain = strip_escapes(&capture);
         let lines: Vec<_> = plain.trim_end().lines().collect();
         let of = pane.to_string();
-        portion(&lines, &session, &of, args.cursor.as_deref(), args.lines)?
+        portion(&lines, &session, &of, args.cursor.as_deref(), args.lines, 0)?
     } else {
         (None, None, visible(&ctx, pane).await?.trim_end().into())
     };
@@ -546,6 +546,8 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
         cut,
         next_cursor,
         input_blocked,
+        answered_at: answered.as_ref().map(|(at, _)| *at),
+        maybe_old: answered.and_then(|(_, old)| old),
         text,
     })
 }
@@ -554,19 +556,17 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
 /// parts.
 pub(crate) const ANSWER: &str = "answer";
 
-/// Why an agent's answer may not be kept.
-pub(crate) const NO_ANSWER: &str = "this node keeps one from the agent's own notice, until its \
-                                    next turn or a restart of the node";
-
 /// The part of `lines` that ends at `cursor`, or at their end: what it leaves
 /// out, the cursor of the lines above it, and its text. `of` says what the
-/// lines are: a pane, or [`ANSWER`].
+/// lines are: a pane, or [`ANSWER`]; `taken` is what else is in a chat's
+/// answer beside them, in bytes.
 pub(crate) fn portion(
     lines: &[&str],
     session: &SessionInfo,
     of: &str,
     cursor: Option<&str>,
     count: Option<usize>,
+    taken: usize,
 ) -> Result<(Option<String>, Option<String>, String)> {
     let total = lines.len();
     let whole = Place {
@@ -578,13 +578,20 @@ pub(crate) fn portion(
         Some(cursor) => Place::read(cursor, &session.id, of, lines).with_context(|| {
             format!(
                 "cursor {cursor:?} fits nothing {} shows now: it is of another session or \
-                 pane, or the lines have changed; start again without cursor",
-                session.name
+                 pane, or the lines have changed; start again {}",
+                session.name,
+                match of {
+                    ANSWER => "with cursor \"answer\"",
+                    _ => "without cursor",
+                }
             )
         })?,
     };
     let is_chat = ahjo_node_kit::mcp::summary(None);
-    let most = if is_chat { CHAT_PART } else { usize::MAX };
+    let most = match is_chat {
+        true => CHAT_PART.saturating_sub(taken).max(CHAT_PART / 10),
+        false => usize::MAX,
+    };
     let (start, text) = part(lines, end, count.unwrap_or(usize::MAX), most);
     let next = (start > Place::default()).then(|| start.cursor(&session.id, of, lines));
     let last = end.line + usize::from(end.byte > 0);
