@@ -29,6 +29,13 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
                                  the left button held from x, y to x2, y2
                                  and let go, as selecting words in the app
                                  itself (drag is a web page's)
+              copied <x> <y> <x2> <y2>
+                                 selects as select does, prints the text the
+                                 app copied, as JSON (null when it copied
+                                 none), keeps it in eval.txt and puts the
+                                 user's clipboard back. On a locked Windows
+                                 no program gets the clipboard: the step
+                                 fails, says so and touches nothing
               hover <selector>   the mouse over the middle of that element of
                                  the web page shown (a hover)
               drag <selector> <dx> <dy>
@@ -100,7 +107,7 @@ Tries go one at a time: a second one says whose it waits for and starts when
 that one ends.
 
 Prints the folder with swarm-<page>.png, desk.png and brain.png, the apps'
-logs, the node's log and what eval steps read.
+logs, the node's log and what eval and copied steps read (eval.txt).
 EOF
 }
 
@@ -700,11 +707,11 @@ for walked in "${walk[@]}"; do
     type|key)
       step "$verb" "$app" "$rest"
       say "$app $verb $rest went to $(tr -d '\r' < "$RUN/result.txt")" ;;
-    eval)
-      step eval "$app" "$rest"
+    eval|copied)
+      if [ $verb = eval ]; then step eval "$app" "$rest"; else step copied "$app" $rest; fi
       value=$(tr -d '\r' < "$RUN/result.txt")
-      printf '%s\t%s\t%s\n' "$app" "$rest" "$value" >> "$out/eval.txt"
-      say "$app eval $rest => $value" ;;
+      printf '%s\t%s\t%s\n' "$app" "$([ $verb = eval ] || echo "$verb ")$rest" "$value" >> "$out/eval.txt"
+      say "$app $verb $rest => $value" ;;
     wait)
       sleep "$rest" ;;
     launched)

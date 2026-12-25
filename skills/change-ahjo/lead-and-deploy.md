@@ -71,7 +71,10 @@ screenshot, `dblclick <x> <y>`, `type <text>`, `key enter|escape|tab|...` and `s
 (`swarm-<name>.png`). Clicks and keys are posted to the scratch window
 alone, never through their keyboard or mouse. They carry no Alt or Ctrl, so
 a chord runs from the Keys panel: click Keys at the tab bar's right,
-type the row's words and press Enter. Take a first try's screenshot to find
+type the row's words and press Enter. `copied <x> <y> <x2> <y2>` drags over
+text, prints what the app copied and puts the user's clipboard back as it
+was; on a locked Windows no program gets the clipboard, so it fails, says so
+and touches nothing. Take a first try's screenshot to find
 the Keys button:
 
 ```sh
