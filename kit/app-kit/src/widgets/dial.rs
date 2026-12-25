@@ -53,8 +53,10 @@ pub fn split(t: &Theme, parts: [f32; 2], figure: impl Into<SharedString>, failin
     drawn(t, Some(first + second), Some(first), figure.into(), failing)
 }
 
-/// What the parts of a [`split`] dial are, `words` for each beside its mark.
-pub fn split_key(t: &Theme, words: [String; 2]) -> Div {
+/// What the parts of a [`split`] dial are, `words` for each beside its mark,
+/// which has the colour of the dial.
+pub fn split_key(t: &Theme, words: [String; 2], failing: bool) -> Div {
+    let ink = if failing { t.error } else { t.chart };
     let mut key = div()
         .flex()
         .flex_col()
@@ -68,7 +70,7 @@ pub fn split_key(t: &Theme, words: [String; 2]) -> Div {
                 .items_center()
                 .gap(px(size::POPUP_GAP))
                 .whitespace_nowrap()
-                .child(swatch(alpha(t.chart, strength)))
+                .child(swatch(alpha(ink, strength)))
                 .child(words),
         );
     }

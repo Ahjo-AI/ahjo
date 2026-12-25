@@ -237,20 +237,20 @@ impl HostPage {
         let mut key = None;
         for d in shown {
             let read = d.read(s, r);
+            let failing = stands && d.failing(&troubles);
             let (parts, words) = read.parts.unzip();
             if let Some(words) = words {
                 // Under its dial, the row's last, and out to the left where
                 // that place is too narrow for the words.
                 key = Some(
                     div().flex().justify_end().child(
-                        dial::split_key(t, words)
+                        dial::split_key(t, words, failing)
                             .debug_selector(|| "now-windows-parts".into())
                             .min_w(gpui::relative(place))
                             .when(!stands, |x| x.opacity(crate::tokens::FADED)),
                     ),
                 );
             }
-            let failing = stands && d.failing(&troubles);
             let selector = format!(
                 "now-{}-{}{}",
                 d.key(),
