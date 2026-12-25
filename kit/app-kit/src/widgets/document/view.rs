@@ -12,10 +12,12 @@ use super::copy::copied;
 use super::draw::{Set, Stand, guess, stand};
 use super::look::Look;
 use super::map::{self, Block, Kind, Piece, Reading, Style};
+use super::type_in::Turn;
 use crate::menu::MenuRow;
 use crate::popup;
 use crate::text::text_select::word_at;
 use crate::widgets::select;
+use crate::widgets::typing::Typing;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent,
@@ -55,6 +57,24 @@ pub struct Page {
     /// What the page sets under the title a text begins with. It brings its
     /// own space above and below.
     pub under_title: Option<Rc<Under>>,
+    /// The text is typed in, and not only read.
+    pub may_type: bool,
+}
+
+impl Page {
+    /// The text's blocks, with the caret at a byte of it where it is typed
+    /// in.
+    pub(super) fn read(&self, text: &str, caret: usize) -> Vec<Block> {
+        let how = Reading {
+            hidden: (self.hides.as_ref()).map_or(vec![], |hides| hides(text)),
+            keeps_breaks: self.keeps_breaks,
+            refs: self.refs,
+            names: self.names.as_deref(),
+            lays: self.lays.as_deref(),
+            caret: self.may_type.then_some(caret),
+        };
+        map::read(text, &how)
+    }
 }
 
 /// What a document tells its page.
@@ -65,6 +85,14 @@ pub enum DocumentEvent {
     /// The pointer came onto a link, by what it leads to, or left it.
     PointsAt(Option<String>),
     OpenLink(String),
+    /// The text was typed in. What an input method still composes is told
+    /// of once it is done.
+    Changed,
+    /// Tab where it moves no list item, or Shift+Tab, `back`: the page
+    /// moves the focus on.
+    Leaves {
+        back: bool,
+    },
 }
 
 /// A block's height, and whether it was laid out or guessed.
@@ -75,22 +103,14 @@ struct Height {
 }
 
 /// A piece in view: which it is, and its text as laid out.
-struct Laid {
-    block: usize,
-    piece: usize,
-    layout: TextLayout,
-}
-
-/// Words being chosen or chosen: where the press was and where the pointer
-/// went, as bytes.
-#[derive(Clone, Copy, PartialEq)]
-struct Choice {
-    from: usize,
-    to: usize,
+pub(super) struct Laid {
+    pub block: usize,
+    pub piece: usize,
+    pub layout: TextLayout,
 }
 
 /// A press whose button is still down.
-struct Press {
+pub(super) struct Press {
     at: Point<Pixels>,
     /// The pointer left the press, so its release follows no link.
     moved: bool,
@@ -98,16 +118,28 @@ struct Press {
 }
 
 pub struct Document {
-    text: String,
-    page: Page,
-    look: Look,
-    blocks: Vec<Block>,
+    /// The text, and what is chosen in it.
+    pub(super) typing: Typing,
+    /// The styles of what is typed next, where the letter before the caret
+    /// does not say.
+    pub(super) next: Option<Vec<Style>>,
+    /// The caret's place as the blocks were read.
+    pub(super) read_at: usize,
+    /// How many frames may still move the page to show the caret.
+    pub(super) reveal: u8,
+    /// A move of the caret by lines, made once the next frame lays them
+    /// out, and where across the page the last ones aim.
+    pub(super) turn: Option<Turn>,
+    pub(super) goal: Option<Pixels>,
+    pub(super) page: Page,
+    pub(super) look: Look,
+    pub(super) blocks: Vec<Block>,
     /// How each block stands to the one before, and its height.
     stands: Vec<Stand>,
     heights: Vec<Height>,
     width: f32,
     /// What the last frame drew.
-    laid: Vec<Laid>,
+    pub(super) laid: Vec<Laid>,
     seen: Range<usize>,
     /// The block at the top of the view and how far down it the view
     /// began, while the page is scrolled into the document.
@@ -115,11 +147,10 @@ pub struct Document {
     /// The block to put back there.
     hold: Option<(usize, f32)>,
     scroll: Option<ScrollHandle>,
-    choice: Option<Choice>,
-    press: Option<Press>,
+    pub(super) press: Option<Press>,
     /// The link under the pointer: block, piece and span.
     over: Option<(usize, usize, usize)>,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
 }
 
 impl EventEmitter<DocumentEvent> for Document {}
@@ -133,7 +164,12 @@ impl Focusable for Document {
 impl Document {
     pub fn new(cx: &mut Context<Self>) -> Document {
         Document {
-            text: String::new(),
+            typing: Typing::default(),
+            next: None,
+            read_at: 0,
+            reveal: 0,
+            turn: None,
+            goal: None,
             page: Page::default(),
             look: Look::default(),
             blocks: vec![],
@@ -145,7 +181,6 @@ impl Document {
             top: None,
             hold: None,
             scroll: None,
-            choice: None,
             press: None,
             over: None,
             focus: cx.focus_handle(),
@@ -160,7 +195,7 @@ impl Document {
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        &self.typing.text
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -175,9 +210,12 @@ impl Document {
 
     /// Shows another text, from its top.
     pub fn open(&mut self, text: String, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
-        self.text = text;
-        self.choice = None;
+        self.turn_to(page);
+        self.typing.set(&text, false);
+        self.next = None;
+        let blocks = self.page.read(&text, text.len());
+        let first = blocks.first().and_then(|b| b.pieces.first());
+        self.typing.move_to(first.map_or(0, |p| p.place(0)));
         self.heights.clear();
         self.top = None;
         self.hold = None;
@@ -187,37 +225,50 @@ impl Document {
         cx.notify();
     }
 
+    fn turn_to(&mut self, page: Page) {
+        self.focus = self.focus.clone().tab_stop(page.may_type);
+        self.page = page;
+    }
+
     /// Shows the same text as it is now: what is chosen, and the words in
-    /// view, stay.
+    /// view, stay. The steps to undo are of the text before it, and go.
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
-        let (old, new) = (self.text.as_bytes(), text.as_bytes());
-        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        let most = old.len().min(new.len()) - head;
-        let tail = (old.iter().rev().zip(new.iter().rev()).take(most))
-            .take_while(|(a, b)| a == b)
-            .count();
-        let (was, now) = (old.len(), new.len());
+        let was = std::mem::take(&mut self.typing.text);
+        let (head, tail) = same_ends(&was, &text);
         // What was chosen goes on being chosen while its words stay.
         let moved = |at: usize| match at {
             at if at <= head => at,
-            at if at + tail >= was => at + now - was,
-            _ => head,
+            at if at + tail >= was.len() => at + text.len() - was.len(),
+            _ => text.floor_char_boundary(head),
         };
-        self.choice = self.choice.and_then(|c| {
-            let to = Choice {
-                from: moved(c.from),
-                to: moved(c.to),
-            };
-            let words = |text: &[u8], c: Choice| text[c.from.min(c.to)..c.from.max(c.to)].to_vec();
-            (words(old, c) == words(new, to)).then_some(to)
-        });
-        self.text = text;
+        let (chosen, caret) = (self.typing.selected.clone(), self.typing.cursor());
+        let to = moved(chosen.start)..moved(chosen.end);
+        let stays = was.as_bytes()[chosen.clone()] == text.as_bytes()[to.clone()];
+        let reversed = self.typing.reversed && stays;
+        self.typing.set(&text, false);
+        self.typing.selected = match stays {
+            true => to,
+            false => moved(caret)..moved(caret),
+        };
+        self.typing.reversed = reversed;
+        self.next = None;
+        let blocks = self.page.read(&text, self.typing.cursor());
+        self.show(&was, blocks, cx);
+    }
 
-        // Blocks the change did not touch keep their heights.
+    /// Shows the blocks of the text as it now is, which was `was`: those
+    /// the change did not touch keep their heights, and the view its place.
+    pub(super) fn show(&mut self, was: &str, new: Vec<Block>, cx: &mut Context<Self>) {
+        let (head, tail) = match was == self.typing.text {
+            // Every block, the last too, is before the change and after it.
+            true => (was.len() + 1, was.len() + 1),
+            false => same_ends(was, &self.typing.text),
+        };
+        let (was, now) = (was.len(), self.typing.text.len());
         let blocks = std::mem::take(&mut self.blocks);
         let heights = std::mem::take(&mut self.heights);
         let stands = self.stands.clone();
-        self.read(cx);
+        self.take(new, cx);
         // Whether an old block is drawn as a new one, wherever they stand.
         let same = |a: usize, b: usize| {
             let (x, y) = (&blocks[a], &self.blocks[b]);
@@ -228,6 +279,7 @@ impl Document {
             };
             kind && (x.quotes, x.depth) == (y.quotes, y.depth)
                 && x.bytes.len() == y.bytes.len()
+                && (x.pieces.iter().map(|p| &p.text)).eq(y.pieces.iter().map(|p| &p.text))
                 && stands[a] == self.stands[b]
         };
         let (had, count) = (blocks.len(), self.blocks.len());
@@ -282,7 +334,7 @@ impl Document {
 
     /// Reads the text again by what the page now gives.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
+        self.turn_to(page);
         // The text is the same, so its blocks are where they were in it.
         let was: Vec<usize> = self.blocks.iter().map(|b| b.bytes.start).collect();
         self.read(cx);
@@ -318,15 +370,13 @@ impl Document {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        let page = &self.page;
-        let how = Reading {
-            hidden: (page.hides.as_ref()).map_or(vec![], |hides| hides(&self.text)),
-            keeps_breaks: page.keeps_breaks,
-            refs: page.refs,
-            names: page.names.as_deref(),
-            lays: page.lays.as_deref(),
-        };
-        self.blocks = map::read(&self.text, &how);
+        let blocks = self.page.read(&self.typing.text, self.typing.cursor());
+        self.take(blocks, cx);
+    }
+
+    fn take(&mut self, blocks: Vec<Block>, cx: &mut Context<Self>) {
+        self.blocks = blocks;
+        self.read_at = self.typing.cursor();
         self.laid.clear();
         // A link pointed at is another now, or none.
         self.points_at(None, cx);
@@ -339,7 +389,7 @@ impl Document {
             let above = &self.blocks[..n];
             let parted = above.last().is_some_and(|before| {
                 // The whole lines between the two.
-                let between = &self.text[before.bytes.end..b.bytes.start];
+                let between = &self.typing.text[before.bytes.end..b.bytes.start];
                 let lines = between.rsplit_once('\n').map_or("", |(lines, _)| lines);
                 lines.split('\n').skip(1).any(|l| l.trim().is_empty())
             });
@@ -381,7 +431,7 @@ impl Document {
     }
 
     /// Block `n` built and measured, with its texts.
-    fn build(
+    pub(super) fn build(
         &mut self,
         n: usize,
         window: &mut Window,
@@ -399,6 +449,7 @@ impl Document {
             look: &self.look,
             link: &link,
             chosen: self.selection(),
+            composed: self.typing.marked.clone(),
             width: px(self.width),
         };
         let (block, layouts) = set.block(&self.blocks[n], self.stands[n]);
@@ -425,6 +476,45 @@ impl Document {
         scroll.set_offset(point(at.x, at.y + px(by)));
         window.request_animation_frame();
         true
+    }
+
+    /// Moves the page as little as shows the caret, when it was moved or
+    /// typed at, in the document drawn from `at`; by how much.
+    fn show_caret(
+        &mut self,
+        at: Point<Pixels>,
+        view: Range<f32>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
+        if self.reveal == 0 {
+            return 0.;
+        }
+        self.reveal -= 1;
+        let Some((n, caret)) = self.caret_built(window, cx) else {
+            return 0.;
+        };
+        let above: f32 = self.heights[..n].iter().map(|h| h.px).sum();
+        let top = f32::from(at.y + caret.top()) + above;
+        let foot = top + f32::from(caret.size.height);
+        // Half a line more, so what is next to it shows too.
+        let room = self.look.line / 2.;
+        let by = if top - room < view.start {
+            view.start - top + room
+        } else if foot + room > view.end {
+            view.end - foot - room
+        } else {
+            0.
+        };
+        if by == 0. {
+            self.reveal = 0;
+            return 0.;
+        }
+        // The page may not be as high yet as it is to be.
+        match self.shift(by, window) {
+            true => by,
+            false => 0.,
+        }
     }
 
     /// Lays out what is in view of the document drawn at `bounds`.
@@ -455,6 +545,7 @@ impl Document {
                 y += by;
             }
         }
+        y += self.show_caret(point(bounds.left(), px(y)), view..foot, window, cx);
         let mut built = vec![];
         self.laid.clear();
         self.top = None;
@@ -528,30 +619,34 @@ impl Document {
 
     /// The bytes chosen, if any.
     pub fn selection(&self) -> Option<Range<usize>> {
-        let c = self.choice?;
-        (c.from != c.to).then(|| c.from.min(c.to)..c.from.max(c.to))
+        Some(self.typing.selected.clone()).filter(|r| !r.is_empty())
     }
 
     /// Chooses the text's `bytes`.
     pub fn select(&mut self, bytes: Range<usize>, cx: &mut Context<Self>) {
         select::take(select::Holder::Document(cx.weak_entity()), cx);
-        self.choice = Some(Choice {
-            from: bytes.start,
-            to: bytes.end,
-        });
-        cx.notify();
+        self.choose(bytes.start, bytes.end);
+        self.caret_moved(cx);
+    }
+
+    /// Chooses from where a press was to where the pointer went.
+    fn choose(&mut self, from: usize, to: usize) {
+        self.typing.move_to(from);
+        self.typing.select_to(to);
+        self.next = None;
     }
 
     /// Nothing is chosen any more.
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
-        if self.choice.take().is_some() {
+        if self.selection().is_some() {
+            self.typing.move_to(self.typing.cursor());
             cx.notify();
         }
     }
 
     /// The Markdown of what is chosen.
     pub fn copied(&self) -> Option<String> {
-        copied(&self.text, &self.blocks, &self.selection()?)
+        copied(&self.typing.text, &self.blocks, &self.selection()?)
     }
 
     /// Where `words` stand in the first text in view that holds them: the
@@ -597,6 +692,12 @@ impl Document {
         Some((piece, at.min(piece.text.len())))
     }
 
+    /// The text's byte for a caret put at `p`.
+    pub(super) fn place_at(&self, p: Point<Pixels>) -> Option<usize> {
+        let (piece, at) = self.hit(p)?;
+        Some(piece.place(at))
+    }
+
     /// The link under `p`: its block, its piece and its span.
     fn link_at(&self, p: Point<Pixels>) -> Option<(usize, usize, usize)> {
         let on = |l: &&Laid| (l.layout.placed_bounds()).is_some_and(|b| b.contains(&p));
@@ -617,6 +718,11 @@ impl Document {
     }
 
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(n) = self.box_at(e.position) {
+            self.tick(n, cx);
+            window.focus(&self.focus, cx);
+            return;
+        }
         let link = self.link_at(e.position);
         let Some((piece, at)) = self.hit(e.position) else {
             return;
@@ -631,14 +737,16 @@ impl Document {
             let last = piece.text.floor_char_boundary(drawn.end - 1);
             Some((piece.own(drawn.start)?.start, piece.own(last)?.end))
         });
-        self.choice = Some(match (taken.flatten(), self.choice) {
-            (Some((from, to)), _) => Choice { from, to },
-            (None, Some(c)) if e.modifiers.shift => Choice { to: place, ..c },
-            _ => Choice {
-                from: place,
-                to: place,
-            },
-        });
+        let from = match self.typing.reversed {
+            true => self.typing.selected.end,
+            false => self.typing.selected.start,
+        };
+        match taken.flatten() {
+            Some((from, to)) => self.choose(from, to),
+            None if e.modifiers.shift => self.choose(from, place),
+            None => self.choose(place, place),
+        }
+        self.goal = None;
         self.press = Some(Press {
             at: e.position,
             moved: e.click_count > 1 || e.modifiers.shift,
@@ -664,10 +772,8 @@ impl Document {
         }
         press.moved = true;
         let to = self.hit(p).map(|(piece, at)| piece.place(at));
-        if let (Some(c), Some(to)) = (&mut self.choice, to)
-            && c.to != to
-        {
-            c.to = to;
+        if let Some(to) = to.filter(|to| *to != self.typing.cursor()) {
+            self.typing.select_to(to);
             cx.notify();
         }
     }
@@ -676,6 +782,7 @@ impl Document {
         let Some(press) = self.press.take() else {
             return;
         };
+        self.caret_moved(cx);
         if self.selection().is_some() {
             cx.emit(DocumentEvent::Chosen);
         } else if !press.moved
@@ -698,6 +805,9 @@ impl Document {
 
     fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let (k, m) = (&e.keystroke, e.keystroke.modifiers);
+        if self.styles_key(k, cx) {
+            return cx.stop_propagation();
+        }
         if k.key == "c"
             && m.secondary(cx)
             && !m.shift
@@ -711,11 +821,21 @@ impl Document {
 
     /// The right-click menu of what is chosen.
     fn menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(words), Some(frame)) = (self.copied(), crate::frame::of(window, cx)) else {
+        let Some(frame) = crate::frame::of(window, cx) else {
             return;
         };
-        let copy = move |_: &mut Window, cx: &mut App| select::copy(words.clone(), cx);
-        let rows = vec![MenuRow::new("Copy", copy).chord("Ctrl C")];
+        let mut rows = vec![];
+        if let Some(words) = self.copied() {
+            let copy = move |_: &mut Window, cx: &mut App| select::copy(words.clone(), cx);
+            rows.push(MenuRow::new("Copy", copy).chord("Ctrl C"));
+        }
+        if self.page.may_type {
+            window.focus(&self.focus, cx);
+            self.type_rows(&mut rows, cx);
+        }
+        if rows.is_empty() {
+            return;
+        }
         cx.stop_propagation();
         frame.update(cx, |f, cx| {
             f.menu_on("words", rows, popup::Spot::point(at), false, cx)
@@ -734,6 +854,7 @@ impl Render for Document {
                 Some(_) => d.cursor_pointer(),
                 None => d.cursor_text(),
             })
+            .when(self.page.may_type, |d| Self::keys(d, cx))
             .on_key_down(cx.listener(|d, e, _, cx| d.key(e, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(
@@ -795,6 +916,7 @@ impl Element for Column {
         // a new line moves what follows in the same frame.
         self.0.update(cx, |d, cx| {
             if d.width > 0. {
+                d.make_turn(window, cx);
                 // As much as the window can show, past the first, which may
                 // begin far above it.
                 let mut room = f32::from(window.viewport_size().height);
@@ -843,7 +965,7 @@ impl Element for Column {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         blocks: &mut Vec<AnyElement>,
         window: &mut Window,
@@ -852,7 +974,19 @@ impl Element for Column {
         for block in blocks {
             block.paint(window, cx);
         }
+        Document::paint_caret(&self.0, bounds, window, cx);
     }
+}
+
+/// How many bytes two texts begin with alike, and end with after those.
+fn same_ends(a: &str, b: &str) -> (usize, usize) {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let most = a.len().min(b.len()) - head;
+    let tail = (a.iter().rev().zip(b.iter().rev()).take(most))
+        .take_while(|(a, b)| a == b)
+        .count();
+    (head, tail)
 }
 
 #[cfg(test)]

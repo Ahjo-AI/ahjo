@@ -84,7 +84,8 @@ impl Reader {
                 Target::Web(url) => cx.open_url(&url),
                 Target::Nowhere => {}
             },
-            DocumentEvent::Chosen => {}
+            // The reader is only read.
+            DocumentEvent::Chosen | DocumentEvent::Changed | DocumentEvent::Leaves { .. } => {}
         }
     }
 

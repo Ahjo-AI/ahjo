@@ -38,6 +38,7 @@ pub struct Look {
     pub rule: Hsla,
     pub code_ground: Hsla,
     pub selection: Hsla,
+    pub caret: Hsla,
 }
 
 impl Look {
@@ -66,6 +67,7 @@ impl Look {
             rule: t.divider,
             code_ground: alpha(t.bg, 0.6),
             selection: t.selection,
+            caret: t.accent,
         }
     }
 }

@@ -12,7 +12,7 @@
 
 use super::super::typing::{next, previous, word_left, word_right};
 use super::super::undo::{TextEdit, starts_word};
-use super::map::{Block, Is, Item, Kind, Piece, Stretch, Style, indent, quote_mark};
+use super::map::{Block, Item, Kind, Piece, Style, indent, quote_mark};
 use super::words::{Fix, Letter, Words, Written};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -565,7 +565,26 @@ impl<'a> On<'a> {
         [Some(edit), made].into_iter().flatten().collect()
     }
 
-    /// The step that typing `typed` at `at` is.
+    /// Letters still being composed in place of the text's `bytes`: they
+    /// make nothing of the words before them, and are what is selected.
+    pub fn composed(
+        &self,
+        bytes: &Range<usize>,
+        typed: &str,
+        next: Option<&[Style]>,
+        step: TextEdit,
+    ) -> Option<Edit> {
+        let at = self.spot(bytes.start)?.letter;
+        let mut edit = self.letters(bytes, typed, next, step)?;
+        let end = edit.selected.end;
+        let b = edit.blocks.iter().find(|b| b.bytes.end >= end)?;
+        let p = &b.pieces[0];
+        let before = (p.letters().nth(at)).filter(|_| !typed.is_empty());
+        edit.selected.start = before.map_or(end, |(_, _, own)| own.start.min(end));
+        Some(edit)
+    }
+
+    /// The step that typing `typed` is.
     pub fn typing(&self, bytes: &Range<usize>, typed: &str) -> TextEdit {
         let mut letters = typed.chars();
         match (letters.next(), letters.next()) {
@@ -900,12 +919,7 @@ impl<'a> On<'a> {
         if to != i {
             let (from, to) = (i.min(to), i.max(to));
             // A unit goes whole.
-            let unit = |at: usize| {
-                let inside = |s: &&Stretch| s.drawn.start < at && at < s.drawn.end;
-                (p.stretches.iter().find(inside)).filter(|s| s.is == Is::Unit)
-            };
-            let from = unit(from).map_or(from, |s| s.drawn.start);
-            let to = unit(to).map_or(to, |s| s.drawn.end);
+            let (from, to) = (p.past_unit(from, false), p.past_unit(to, true));
             let (from, to) = (Words::index(p, from), Words::index(p, to));
             return self.erased_letters(n, from..to, back, reach);
         }

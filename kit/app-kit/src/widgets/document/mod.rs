@@ -11,6 +11,9 @@ mod look;
 mod map;
 #[cfg(test)]
 pub(super) mod tests;
+mod type_in;
+#[cfg(test)]
+mod type_in_tests;
 mod view;
 mod words;
 

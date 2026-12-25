@@ -18,6 +18,8 @@ pub(super) struct Set<'a> {
     pub link: &'a dyn Fn(&str) -> Hsla,
     /// The bytes chosen.
     pub chosen: Option<Range<usize>>,
+    /// The bytes an input method is composing.
+    pub composed: Option<Range<usize>>,
     pub width: Pixels,
 }
 
@@ -171,6 +173,16 @@ impl Set<'_> {
         if let Some(drawn) = self.chosen.as_ref().and_then(|r| p.drawn(r)) {
             styles = overlay(&styles, drawn, |s| HighlightStyle {
                 background_color: Some(self.look.selection),
+                ..s
+            });
+        }
+        if let Some(drawn) = self.composed.as_ref().and_then(|r| p.drawn(r)) {
+            styles = overlay(&styles, drawn, |s| HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: false,
+                }),
                 ..s
             });
         }
