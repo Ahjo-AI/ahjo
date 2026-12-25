@@ -728,6 +728,18 @@ fn went(change: &Change, path: &str, policy: &Policy) -> (Vec<String>, bool) {
 
 /// The texts of files, each a commit and a path in the brain; none for one
 /// that Git does not hold.
+pub(crate) fn texts_of(
+    brain: &Brain,
+    files: &[(String, &str)],
+) -> Result<Vec<Option<String>>, Error> {
+    match Repo::of(&brain.folder.root)? {
+        Some(repo) => texts(&repo, files),
+        None => Ok(vec![None; files.len()]),
+    }
+}
+
+/// The texts of files, each a commit and a path in the brain; none for one
+/// that Git does not hold.
 fn texts(repo: &Repo, files: &[(String, &str)]) -> Result<Vec<Option<String>>, Error> {
     let names: Vec<String> = (files.iter())
         .map(|(commit, path)| match path.contains('\n') {

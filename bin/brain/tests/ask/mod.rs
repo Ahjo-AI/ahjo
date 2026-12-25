@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::agent::Agent;
 use super::corpus::{self, GOOD};
-use super::{Duration, Home, Instant, PATIENCE, POLICY, Serving, holds};
+use super::{Duration, Home, Instant, PATIENCE, POLICY, Serving, holds, in_git};
 
 /// Serves `home` with `script` as the only coding agent it finds.
 /// `stays` in it waits until the home has a file `go`, and ends the agent
@@ -86,7 +86,8 @@ fn an_answer_has_only_claims_whose_words_are_in_the_brain() {
     let _serving = serve_with(&home, &script, "");
     let (out, err, code) = home.run(&["ask", "What", "does", "oak", "cost?"]);
     assert_eq!((err.as_str(), code), ("", 0), "{out}");
-    let good = "Oak is cheap.\n  [[boats]]  \"Oak is cheap for now.\"\n\n\
+    let good = "Oak is cheap.\n  [[boats]]  \"Oak is cheap for now.\"\n    \
+                whose words is not known, nor when\n\n\
                 Not in the brain: what teak costs\n\nLeft out, as no page bears it out:\n";
     assert!(out.starts_with(good), "{out}");
     let left = [
@@ -275,4 +276,53 @@ fn a_slow_answer_is_picked_up_with_its_key() {
     assert_eq!(code, "bad_request");
     holds(&why, &["used for another question"]);
     assert_eq!(std::fs::read_to_string(runs).unwrap(), "began\n");
+}
+
+/// The agent that answers names a page and quotes it; the day and whose the
+/// words are come from the brain, whatever the agent says of them.
+#[test]
+fn an_answer_says_when_its_words_were_written_and_whose_they_are() {
+    let home = in_git(GOOD);
+    let entry = "---\nkind: note\nsummary: \"The yard\"\nupdated: 2031-02-05\n---\n# Yard\n\n\
+        - 2031-02-03: the crane was mended again\n";
+    home.write("knowledge/boats/yard.md", entry);
+    home.write(
+        "evidence/user-notes/glass.md",
+        "---\nkind: user-note\nsummary: \"Glass\"\norigin: ahjo-brain\n---\n# Glass\n\n\
+         The glass fogs at dawn.\n",
+    );
+    home.commit_at("2031-02-05T12:00:00Z", "Write them down");
+    let mut forged = claim("It was mended.", "yard", "the crane was mended again");
+    forged["sources"][0]["said_on"] = json!("1999-01-01");
+    forged["sources"][0]["whose"] = json!("user");
+    let script = answers(
+        &[
+            forged,
+            claim("It fogs.", "glass", "The glass fogs at dawn."),
+        ],
+        "",
+    );
+    let _serving = serve_with(&home, &script, "");
+    let answer = home.json(&["ask", "yard"]);
+    let source = |at: usize| answer["claims"][at]["sources"][0].clone();
+    let told = |source: Value| {
+        let get = |name: &str| source[name].as_str().map(str::to_owned);
+        (get("whose").unwrap(), get("said_on"), get("on_page_since"))
+    };
+    let day = |day: &str| Some(day.to_owned());
+    assert_eq!(
+        told(source(0)),
+        ("unknown".into(), day("2031-02-03"), day("2031-02-05"))
+    );
+    assert_eq!(
+        told(source(1)),
+        ("user".into(), day("2031-02-05"), day("2031-02-05"))
+    );
+    holds(
+        &home.brain(&["ask", "yard"]),
+        &[
+            "\"the crane was mended again\"\n    of 2031-02-03; whose words is not known\n",
+            "\"The glass fogs at dawn.\"\n    the user's words, of 2031-02-05\n",
+        ],
+    );
 }
