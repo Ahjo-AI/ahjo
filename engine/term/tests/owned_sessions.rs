@@ -328,7 +328,7 @@ async fn a_session_ends_with_its_shells_background_jobs() {
         let ending = async {
             match name {
                 "owned" => engine.kill_session(&owned).await,
-                _ => socket.end_session(&theirs).await,
+                _ => socket.end_session(&theirs, None).await,
             }
         };
         let released = async {
@@ -415,7 +415,7 @@ async fn a_sessions_windows_stay_until_they_all_close() {
         let ending = async {
             match name {
                 "owned" => engine.kill_session(&owned).await,
-                _ => socket.end_session(&theirs).await,
+                _ => socket.end_session(&theirs, None).await,
             }
         };
         let released = async {
@@ -466,11 +466,11 @@ async fn an_ending_is_finished_or_taken_back() {
     };
     assert!(engine.kill_session(&owned).await.is_err());
     assert_eq!(keeps(), "");
-    assert!(socket.end_session(&owned.session_id).await.is_err());
+    assert!(socket.end_session(&owned.session_id, None).await.is_err());
     assert_eq!(keeps(), "");
     server.run(&["set-option", "-s", "-u", "command-alias[100]"]);
 
-    let ending = socket.end_session(&owned.session_id);
+    let ending = socket.end_session(&owned.session_id, None);
     let waited = tokio::time::timeout(std::time::Duration::from_millis(300), ending).await;
     assert!(waited.is_err(), "it is still waiting for the shell");
     eventually("the session to end", || {
@@ -495,7 +495,7 @@ async fn a_window_shared_with_another_session_outlives_the_one_that_ends() {
     server.run(&["link-window", "-d", "-s", "=ends:0", "-t", "=other:5"]);
     let id = |name: &str| server.display(&format!("={name}:"), "#{session_id}");
     let (ends, other) = (id("ends"), id("other"));
-    socket.end_session(&ends).await.unwrap();
+    socket.end_session(&ends, None).await.unwrap();
     // The shell answers, so no hangup is on its way to it.
     server.run(&["send-keys", "-t", "=other:5", "echo $((40 + 2))", "Enter"]);
     eventually("the shared window's shell to answer", || {
@@ -506,7 +506,7 @@ async fn a_window_shared_with_another_session_outlives_the_one_that_ends() {
     assert!(runs(&job));
     let keeps = ["show-options", "-p", "-t", "=other:5", "remain-on-exit"];
     assert_eq!(server.run(&keeps).trim(), "", "it closes with its shell");
-    socket.end_session(&other).await.unwrap();
+    socket.end_session(&other, None).await.unwrap();
     eventually("the shared window's job ends with its last session", || {
         (!runs(&job)).then_some(())
     })
@@ -531,7 +531,7 @@ async fn ending_a_session_that_is_gone_leaves_the_others_alone() {
     .await;
     let socket = server.socket();
     assert!(engine.kill_session(&gone).await.is_err());
-    assert!(socket.end_session(&gone.session_id).await.is_err());
+    assert!(socket.end_session(&gone.session_id, None).await.is_err());
     server.run(&["send-keys", "-t", "=keep:", "echo $((40 + 2))", "Enter"]);
     eventually("the shell that is left to answer", || {
         let screen = server.run(&["capture-pane", "-p", "-t", "=keep:"]);
@@ -540,4 +540,40 @@ async fn ending_a_session_that_is_gone_leaves_the_others_alone() {
     .await;
     assert!(runs(&job));
     engine.stop().await;
+}
+
+/// ahjo-jce6: a tmux started again gives the ids out from the start, so an
+/// ending asked before the restart and run after it names another session.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ending_asked_before_a_restart_ends_no_session_from_after_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let socket = server.socket();
+    let listed = |name: &str| {
+        let listed = server.display(&format!("={name}:"), "#{session_id} #{session_created}");
+        let (id, created) = listed.trim().split_once(' ').unwrap();
+        (id.to_owned(), created.parse::<i64>().unwrap())
+    };
+    bash_session(&server, "before");
+    let (id, before) = listed("before");
+    server.kill();
+    // tmux tells the time by the second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    bash_session(&server, "after");
+    let (again, after) = listed("after");
+    assert_eq!(id, again, "the same id, for another session");
+    let job = background_job(&server, "after").await;
+
+    let refused = socket.end_session(&id, Some(before)).await.unwrap_err();
+    assert!(refused.to_string().contains("is gone"), "{refused:#}");
+    assert!(runs(&job), "what runs in it was ended");
+    let keeps = ["show-options", "-p", "-t", "=after:", "remain-on-exit"];
+    assert_eq!(server.run(&keeps).trim(), "");
+
+    socket.end_session(&id, Some(after)).await.unwrap();
+    eventually("the job to end with its session", || {
+        (!runs(&job)).then_some(())
+    })
+    .await;
 }

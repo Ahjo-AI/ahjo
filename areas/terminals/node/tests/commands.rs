@@ -699,8 +699,18 @@ async fn presses_keys_reads_history_searches_and_kills() {
         .unwrap();
     assert_eq!(seen["report"], false, "alpha has made no report");
 
+    // One made at another time got its id from a tmux started again.
+    let created = session_named(&listed, "alpha")["created"].as_i64().unwrap();
+    let other = json!({ "session": alpha, "created": created - 1 });
+    let refused = node.call("session_delete", other).await.unwrap_err();
+    assert!(format!("{refused:?}").contains("is gone"), "{refused:?}");
+    node.tmux.run(&["has-session", "-t", "alpha"]);
+
     let killed = node
-        .call("session_delete", json!({ "session": "alpha" }))
+        .call(
+            "session_delete",
+            json!({ "session": alpha, "created": created }),
+        )
         .await
         .unwrap();
     assert_eq!(&killed["session"], alpha);

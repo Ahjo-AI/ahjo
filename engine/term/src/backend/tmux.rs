@@ -97,20 +97,13 @@ impl Socket {
     }
 }
 
-/// How a session ends, in the order the parts run.
+/// How a session ends: tmux's commands, which quote with `'`.
 struct Ending {
-    /// Formats to the commands that keep its windows open when what runs in
-    /// them exits.
-    keep: String,
-    /// The shell script that hangs up what its panes run and waits for it to
-    /// exit.
-    hang_up: String,
-    /// The condition that the session is still there then.
-    still_there: String,
-    kill: String,
-    /// Formats to the commands that take `keep` back, for an ending that
-    /// failed on the way.
-    let_go: String,
+    /// Keeps its windows open when what runs in them exits, hangs that up,
+    /// waits for it to exit, and kills the session if it is still there then.
+    end: String,
+    /// Lets its windows close again, for an ending that failed on the way.
+    undo: String,
 }
 
 /// How the session `id` ends.
@@ -144,16 +137,19 @@ fn ending(id: &str) -> anyhow::Result<Ending> {
     // `each` for every pane of the windows no other session has.
     let panes = |each: &str| format!("#{{?{is_it},#{{W:#{{?window_linked,,#{{P:{each}}}}}}},}}");
     let pids = panes("#{?pane_dead,,#{pane_pid} }");
+    let keep = panes("set-option -p -t #{pane_id} remain-on-exit on ; ");
+    let hang_up = format!(
+        "{{ pids=\"{pids}\"; for pid in $pids; do kill -HUP $pid; done; n=0; \
+         for pid in $pids; do while [ $n -lt 40 ] && kill -0 $pid; do \
+         sleep 0.05; n=$((n + 1)); done; done; }} >/dev/null 2>&1; true"
+    );
+    let let_go = panes("set-option -p -u -t #{pane_id} remain-on-exit ; ");
     Ok(Ending {
-        keep: panes("set-option -p -t #{pane_id} remain-on-exit on ; "),
-        hang_up: format!(
-            "{{ pids=\"{pids}\"; for pid in $pids; do kill -HUP $pid; done; n=0; \
-             for pid in $pids; do while [ $n -lt 40 ] && kill -0 $pid; do \
-             sleep 0.05; n=$((n + 1)); done; done; }} >/dev/null 2>&1; true"
+        end: format!(
+            "run-shell -t {id} -C '{keep}' ; run-shell -t {id} '{hang_up}' ; \
+             if-shell -F -t {id} '{is_it}' 'kill-session -t {id}'"
         ),
-        let_go: panes("set-option -p -u -t #{pane_id} remain-on-exit ; "),
-        kill: format!("kill-session -t {id}"),
-        still_there: is_it,
+        undo: format!("run-shell -t {id} -C '{let_go}'"),
     })
 }
 
@@ -244,23 +240,13 @@ impl Backend for Socket {
     fn kill_session<'a>(&'a self, session: &'a crate::SessionRef) -> Reply<'a, ()> {
         Box::pin(async move {
             let id = &session.session_id;
-            let Ending {
-                keep,
-                hang_up,
-                still_there,
-                kill,
-                let_go,
-            } = ending(id)?;
+            let Ending { end, undo } = ending(id)?;
             let generation = session.generation;
             let condition = format!(
                 "#{{&&:#{{==:#{{pid}},{}}},#{{==:#{{start_time}},{}}}}}",
                 generation.pid, generation.start_time
             );
-            let kill = format!(
-                "has-session -t {id} ; run-shell -t {id} -C '{keep}' ; \
-                 run-shell -t {id} '{hang_up}' ; if-shell -F -t {id} '{still_there}' '{kill}'"
-            );
-            let undo = format!("run-shell -t {id} -C '{let_go}'");
+            let kill = format!("has-session -t {id} ; {end}");
             let args = [
                 "if-shell",
                 "-F",
@@ -277,40 +263,30 @@ impl Backend for Socket {
         })
     }
 
-    fn end_session<'a>(&'a self, session: &'a str) -> Reply<'a, ()> {
+    fn end_session<'a>(&'a self, session: &'a str, created: Option<i64>) -> Reply<'a, ()> {
         Box::pin(async move {
-            let Ending {
-                keep,
-                hang_up,
-                still_there,
-                kill,
-                let_go,
-            } = ending(session)?;
+            let Ending { end, undo } = ending(session)?;
+            // Asked in the call that ends it, so no restart comes between.
+            let is_that = created.map_or("1".to_owned(), |created| {
+                format!("#{{==:#{{session_created}},{created}}}")
+            });
             let args = [
                 "has-session",
                 "-t",
                 session,
                 ";",
-                "run-shell",
-                "-t",
-                session,
-                "-C",
-                &keep,
-                ";",
-                "run-shell",
-                "-t",
-                session,
-                &hang_up,
-                ";",
                 "if-shell",
                 "-F",
                 "-t",
                 session,
-                &still_there,
-                &kill,
+                &is_that,
+                &end,
+                "display-message -p another-session",
             ];
-            let undo = ["run-shell", "-t", session, "-C", &let_go];
-            self.finish(&args, &undo).await?;
+            let undo = ["if-shell", "-F", "-t", session, &is_that, &undo];
+            if self.finish(&args, &undo).await?.trim() == "another-session" {
+                bail!("{}", super::NOT_THAT_SESSION);
+            }
             Ok(())
         })
     }

@@ -160,6 +160,9 @@ pub struct SessionEdit {
 pub struct SessionDelete {
     /// A session id or name.
     pub session: String,
+    /// End it only if it was made then, as session_list says, and not another that got its id when tmux started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     /// End it only while it is dedicated to this issue, its agent is not working and it runs nothing but an agent or a shell. Otherwise it stays, and the answer says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_to: Option<String>,

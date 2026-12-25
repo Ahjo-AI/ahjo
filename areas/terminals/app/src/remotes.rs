@@ -261,8 +261,8 @@ impl Remotes {
         }
     }
 
-    pub fn delete(&mut self, node: &str, session_id: &str) -> Option<u32> {
-        self.get_mut(node)?.delete(session_id)
+    pub fn delete(&mut self, node: &str, s: &Session) -> Option<u32> {
+        self.get_mut(node)?.delete(s)
     }
 
     pub fn rename(&mut self, node: &str, session_id: &str, name: &str) -> Option<u32> {
