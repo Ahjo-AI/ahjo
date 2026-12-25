@@ -438,8 +438,7 @@ impl Issues {
             .write(&bead.folder, &args)
             .await
             .map_err(refused)?;
-        // The list shows only how many there are, which the store's watcher
-        // sends on.
+        self.refresh();
         self.changed(&bead.reference).await
     }
 
