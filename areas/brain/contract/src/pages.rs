@@ -1136,8 +1136,9 @@ pub struct SignList {}
 pub struct SignJudge {
     /// The sign's id.
     pub id: String,
-    /// Who says so, where that is not the user of the server's computer. A
-    /// chat is named by its own name whatever this says.
+    /// Who says so, where that is not the user of the server's computer. It
+    /// is the caller's claim, which nobody has checked. A chat is named by
+    /// its own name whatever this says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
 }
@@ -1150,6 +1151,10 @@ pub struct SignsListed {
     /// so does not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fault: Option<String>,
+    /// What could not be looked at, each in words, so that what is a sign
+    /// there is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unseen: Vec<String>,
 }
 
 /// One sign that a page may be wrong. Each says what it is in `why`, so that
@@ -1327,5 +1332,6 @@ mod tests {
         assert_eq!(read.signs[0].kind, SignKind::Unknown);
         assert_eq!(read.signs[0].why, "Somebody doubted it.");
         assert_eq!((&read.signs[0].since, &read.fault), (&None, &None));
+        assert!(read.unseen.is_empty());
     }
 }

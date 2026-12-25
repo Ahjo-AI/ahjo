@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
+use crate::commits::is_gone;
 use crate::expiry::today;
 use crate::front::split;
 use crate::links::{decoded, links, without_code};
@@ -497,8 +498,8 @@ impl Check<'_> {
                 );
             }
         }
-        for file in missing(body, &policy.host_links) {
-            found.at(&page.path, format!("links {file}, which does not exist"));
+        for why in missing(body, &policy.host_links) {
+            found.at(&page.path, format!("links {why}"));
         }
     }
 
@@ -549,20 +550,26 @@ fn ambiguous(slugs: &[String]) -> String {
     )
 }
 
-/// The files under `folders` that `body` links to and that are not there.
+/// The files under `folders` that `body` links to and that are not there or
+/// cannot be looked at, each with which it is.
 fn missing(body: &str, folders: &[String]) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
-    for file in (host_links(&without_code(body), folders).iter()).filter_map(|to| gone(to)) {
-        if !missing.contains(&file) {
-            missing.push(file);
+    for (_, target) in host_links(&without_code(body), folders) {
+        let why = match gone(&target) {
+            Ok(None) => continue,
+            Ok(Some(file)) => format!("{file}, which does not exist"),
+            Err(why) => why,
+        };
+        if !missing.contains(&why) {
+            missing.push(why);
         }
     }
     missing
 }
 
 /// What `text`, without its code, links to under `folders`, as it is written
-/// but for its part.
-pub(crate) fn host_links(text: &str, folders: &[String]) -> Vec<String> {
+/// but for its part, each after the byte its link is at.
+pub(crate) fn host_links(text: &str, folders: &[String]) -> Vec<(usize, String)> {
     // Most texts have none, and the pattern takes longer to make than to use.
     if !folders.iter().any(|folder| text.contains(folder.as_str())) {
         return Vec::new();
@@ -573,20 +580,25 @@ pub(crate) fn host_links(text: &str, folders: &[String]) -> Vec<String> {
     let link = Regex::new(&link).expect("escaped folders make a pattern");
     let found = link.captures_iter(text);
     let targets = found.filter_map(|found| found.get(1).or(found.get(2)));
-    (targets.filter_map(|target| target.as_str().split('#').next()))
-        .map(|target| decoded(target).into_owned())
+    (targets.filter_map(|target| Some((target.start(), target.as_str().split('#').next()?))))
+        .map(|(at, target)| (at, decoded(target).into_owned()))
         .collect()
 }
 
-/// The file that `target` names, when it is not there.
-pub(crate) fn gone(target: &str) -> Option<String> {
+/// The file that `target` names, when it is not there; or that it could not
+/// be looked at, and why.
+pub(crate) fn gone(target: &str) -> Result<Option<String>, String> {
     static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+(?:[-:]\d+)?$").unwrap());
-    if Path::new(target).exists() {
-        return None;
-    }
     // `file:12` names a line of the file.
     let file = LINE.replace(target, "").into_owned();
-    (!Path::new(&file).exists()).then_some(file)
+    for path in [target, &file] {
+        match std::fs::metadata(path) {
+            Ok(_) => return Ok(None),
+            Err(error) if is_gone(&error) => {}
+            Err(error) => return Err(format!("{file}, which could not be looked at: {error}")),
+        }
+    }
+    Ok(Some(file))
 }
 
 /// The page at `path` as last committed; empty where it never was.

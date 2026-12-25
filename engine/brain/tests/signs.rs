@@ -80,6 +80,62 @@ impl Home {
     }
 }
 
+#[test]
+fn a_list_that_git_cannot_date_is_an_error_and_not_a_shorter_one() {
+    let home = Home::new();
+    home.write("desk/ab12.md", &ask(&["2031-02-04"]), "2031-02-04");
+    let text = format!("{NOTE}Oak, as [[ab12]] says.\n");
+    home.write(WOOD, &text, "2031-02-05");
+    home.write(
+        "desk/ab12.md",
+        &ask(&["2031-02-04", "2031-02-07"]),
+        "2031-02-07",
+    );
+    // A page that no commit has is no failure.
+    home.put("boats/new.md", &text);
+    assert_eq!(told(&home, &found(&home.open())), ["boats/wood.md:6 ab12"]);
+
+    // What the commit that wrote the line had is lost.
+    let git = home.0.path().join("repo/.git");
+    let said = Command::new("git")
+        .arg("--git-dir")
+        .arg(&git)
+        .args(["rev-parse", "HEAD~1^{tree}"])
+        .output()
+        .unwrap();
+    let hash = String::from_utf8(said.stdout).unwrap();
+    let (folder, file) = hash.trim().split_at(2);
+    fs::remove_file(git.join("objects").join(folder).join(file)).unwrap();
+    let error = home.open().signs().unwrap_err();
+    assert!(error.message.contains("git blame failed"), "{error:?}");
+}
+
+/// A folder that cannot be looked into, also by a user who may read all.
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_looked_at_is_told_so_and_is_not_gone() {
+    let home = Home::new();
+    let folder = home.host().join("locked");
+    std::os::unix::fs::symlink(&folder, &folder).unwrap();
+    home.write(
+        WOOD,
+        &format!("{NOTE}The [plan](HOST/locked/plan.txt).\n"),
+        "2031-02-03",
+    );
+    let brain = home.open();
+    let signs = brain.signs().unwrap();
+    assert!(signs.all.is_empty(), "{:?}", signs.all);
+    let [unseen] = signs.unseen.as_slice() else {
+        panic!("{:?}", signs.unseen);
+    };
+    assert!(
+        unseen.starts_with("boats/wood.md:6 links ") && unseen.contains("could not be looked at")
+    );
+    let warned = brain.check(None).unwrap().warnings;
+    let is_told = |text: &str| text.contains("plan.txt, which could not be looked at");
+    assert!(warned.iter().any(|it| is_told(&it.text)), "{warned:?}");
+}
+
 fn found(brain: &Brain) -> Vec<Sign> {
     brain.signs().unwrap().all
 }
@@ -114,7 +170,8 @@ fn what_is_gone_is_a_sign_where_a_page_says_how_things_are() {
     let links = "The [plan](HOST/plan.txt#L3) and its [line](HOST/plan.txt:12).\n\
                  The [old plan](HOST/old%20plan.txt:12), [[tar]] and [[wood]].\n\
                  A [log](HOST/scratch/a.log).\n\n```\n[[code]]\n\n```\nAlso `[[inline]]`.\n\n\
-                 See [the rig](rig.md).\n";
+                 See [the rig](rig.md).\n\n\
+                 | a |\n|---|\n| [[wood\\|the wood]] |\n| [[hemp\\|the hemp]] |\n";
     let text = format!("{NOTE}{links}");
     home.write(WOOD, &text, "2031-02-03");
     home.write("inbox/new.md", &text, "2031-02-03");
@@ -129,6 +186,7 @@ fn what_is_gone_is_a_sign_where_a_page_says_how_things_are() {
             "boats/wood.md:7 HOST/old plan.txt",
             "boats/wood.md:7 tar",
             "boats/wood.md:16 rig",
+            "boats/wood.md:21 hemp",
         ]
     );
     assert!(signs.iter().all(|sign| sign.kind == SignKind::Gone));
@@ -139,7 +197,10 @@ fn what_is_gone_is_a_sign_where_a_page_says_how_things_are() {
     // What comes back is no sign any more, though the page is as it was.
     fs::write(home.host().join("old plan.txt"), "").unwrap();
     home.write("boats/tar.md", "# Tar\n", "2031-02-04");
-    assert_eq!(told(&home, &found(&brain)), ["boats/wood.md:16 rig"]);
+    assert_eq!(
+        told(&home, &found(&brain)),
+        ["boats/wood.md:16 rig", "boats/wood.md:21 hemp"]
+    );
 }
 
 #[test]
@@ -197,6 +258,16 @@ fn a_sign_is_a_new_one_only_when_its_paragraph_or_what_it_points_at_changes() {
         .replace("Pine", "Elm");
     home.write(WOOD, &moved, "2031-02-11");
     assert_eq!(ids(), was);
+
+    // Nor do other line breaks, also in a link, and other spaces.
+    let broken = moved.replace(
+        "as [[ab12]] says,\n  not [[tar]]",
+        "as\n    [[ab12]]  says, not\n  [[tar]]",
+    );
+    home.put(WOOD, &broken);
+    // No commit has it so, and what is not dated is behind no answer.
+    assert_eq!(ids(), was[1..]);
+    home.put(WOOD, &moved);
 
     let days = [&days[..], &["2031-02-12"]].concat();
     home.write("desk/ab12.md", &ask(&days), "2031-02-12");

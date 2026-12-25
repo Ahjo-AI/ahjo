@@ -102,3 +102,36 @@ fn a_file_of_judged_signs_that_does_not_read_is_told_of_and_left_as_it_is() {
     std::fs::remove_file(&file).unwrap();
     assert!(targets(&home.json(&["signs", "--holds", id])).is_empty());
 }
+
+#[test]
+fn what_was_judged_of_a_page_stays_while_that_page_does_not_read() {
+    let home = in_git(GOOD);
+    let text = format!("{NOTE}\nOf [[tar]].\n");
+    home.write(OAKUM, &text);
+    home.write(
+        "knowledge/boats/hemp.md",
+        &format!("{NOTE}\nOf [[pitch]].\n"),
+    );
+    let _serving = home.serve();
+    let listed = home.json(&["signs"]);
+    assert_eq!(targets(&listed), ["pitch", "tar"]);
+    let id = |at: usize| listed["signs"][at]["id"].as_str().unwrap();
+    home.json(&["signs", "--holds", id(1)]);
+
+    std::fs::write(home.pages().join(OAKUM), b"\xff").unwrap();
+    let left = home.json(&["signs", "--holds", id(0)]);
+    assert_eq!(
+        left["unseen"],
+        json!([format!("{OAKUM} is not UTF-8 text (line 1)")])
+    );
+    holds(
+        &home.brain(&["signs"]),
+        &[&format!("not looked at: {OAKUM} is not")],
+    );
+    home.write(OAKUM, &text);
+    let left = home.json(&["signs"]);
+    assert!(
+        targets(&left).is_empty() && left.get("unseen").is_none(),
+        "{left}"
+    );
+}

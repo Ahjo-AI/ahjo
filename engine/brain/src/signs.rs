@@ -17,9 +17,10 @@ use regex::Regex;
 
 use crate::check::{gone, host_links};
 use crate::commits::git::{Repo, git, out};
+use crate::commits::is_gone;
 use crate::folder::Moment;
 use crate::front::split;
-use crate::links::{blanked, targets};
+use crate::links::{blanked, targets_at};
 use crate::page::Page;
 use crate::pages::{self, Stamp};
 use crate::policy::Policy;
@@ -36,9 +37,9 @@ const SHOWN: usize = 300;
 pub struct Signs {
     /// By path and line.
     pub all: Vec<Sign>,
-    /// The paths of pages that do not read just now, so that what they have
-    /// is not known.
-    pub unread: Vec<String>,
+    /// What could not be looked at, each in words: signs may be missing here
+    /// that are there.
+    pub unseen: Vec<String>,
 }
 
 /// One sign, on one page.
@@ -96,7 +97,8 @@ struct Link {
     is_file: bool,
     line: usize,
     text: String,
-    /// The hash of the paragraph, the item or the row that it is in.
+    /// The hash of the words of the paragraph, the item or the row that it is
+    /// in, wherever its lines break.
     around: String,
 }
 
@@ -115,23 +117,28 @@ enum To {
 }
 
 impl Brain {
+    /// Every sign there is, but for what [`Signs::unseen`] says. When Git
+    /// fails there is no list, as nothing would tell what it lacks.
     pub fn signs(&self) -> Result<Signs, Error> {
         let now = self.folder.now()?;
-        let read = self.read_for_signs(&now);
+        let (read, mut unseen) = self.read_for_signs(&now);
         let mut leads: Vec<Lead> = Vec::new();
         for page in now.pages.iter().filter(|page| is_held_to(page, &now)) {
             let Some(own) = read.get(page.path.as_str()) else {
                 continue;
             };
-            leads.extend(own.links.iter().filter_map(|link| {
-                let to = leads_to(link, &now, &read)?;
-                Some(Lead {
-                    page,
-                    read: own,
-                    link,
-                    to,
-                })
-            }));
+            for link in &own.links {
+                match leads_to(link, &now, &read) {
+                    Ok(None) => {}
+                    Ok(Some(to)) => leads.push(Lead {
+                        page,
+                        read: own,
+                        link,
+                        to,
+                    }),
+                    Err(why) => unseen.push(format!("{}:{} links {why}", page.path, link.line)),
+                }
+            }
         }
         self.date(&leads)?;
         let told = told_since(&leads);
@@ -151,11 +158,12 @@ impl Brain {
         // The same link twice in a paragraph is one sign.
         let mut seen = HashSet::new();
         signs.retain(|sign| seen.insert(sign.id.clone()));
-        let unread = now.pages.iter().filter(|page| !page.is_read());
-        Ok(Signs {
-            all: signs,
-            unread: unread.map(|page| page.path.clone()).collect(),
-        })
+        unseen.extend(now.pages.iter().filter_map(|page| {
+            let fault = page.fault.as_ref()?;
+            Some(format!("{} {fault}", page.path))
+        }));
+        unseen.sort();
+        Ok(Signs { all: signs, unseen })
     }
 
     /// What Git on this computer calls its user, if it says.
@@ -167,8 +175,8 @@ impl Brain {
     }
 
     /// What the pages say that signs are found by, read where the file
-    /// changed since the last time.
-    fn read_for_signs(&self, now: &Moment) -> HashMap<String, Arc<Read>> {
+    /// changed since the last time, and which could not be.
+    fn read_for_signs(&self, now: &Moment) -> (HashMap<String, Arc<Read>>, Vec<String>) {
         let mut cache = self.signs.lock().unwrap_or_else(PoisonError::into_inner);
         let is_same = (cache.policy.as_ref()).is_some_and(|it| Arc::ptr_eq(it, &now.policy));
         if !is_same {
@@ -176,7 +184,7 @@ impl Brain {
             cache.policy = Some(now.policy.clone());
         }
         let mut known = std::mem::take(&mut cache.pages);
-        let mut all = HashMap::new();
+        let (mut all, mut unseen) = (HashMap::new(), Vec::new());
         for page in now.pages.iter() {
             if !is_held_to(page, now) && !is_ask(page) {
                 continue;
@@ -187,9 +195,13 @@ impl Brain {
             let read = match held {
                 Some((_, read)) => read,
                 None => {
-                    // One that is gone by now has no signs.
-                    let Ok((_, bytes)) = pages::read(&self.folder.root.join(&page.path)) else {
-                        continue;
+                    let bytes = match pages::read(&self.folder.root.join(&page.path)) {
+                        Ok((_, bytes)) => bytes,
+                        Err(error) if is_gone(&error) => continue,
+                        Err(error) => {
+                            unseen.push(format!("{} cannot be read: {error}", page.path));
+                            continue;
+                        }
                     };
                     let text = String::from_utf8_lossy(&bytes);
                     Arc::new(Read::of(page, &text, now))
@@ -200,7 +212,7 @@ impl Brain {
             }
             all.insert(page.path.clone(), read);
         }
-        all
+        (all, unseen)
     }
 
     /// Finds out from Git when the lines of `leads` were last changed.
@@ -221,20 +233,19 @@ impl Brain {
         let lanes = AT_ONCE.min(asked.len());
         let asked = Mutex::new(asked.into_iter());
         let next = || asked.lock().unwrap_or_else(PoisonError::into_inner).next();
-        let work = || {
+        let work = || -> Result<(), Error> {
             while let Some((path, (read, lines))) = next() {
-                let found = days_of(&repo, path, &lines);
+                let found = days_of(&repo, path, &lines)?;
                 let mut days = read.days.lock().unwrap_or_else(PoisonError::into_inner);
                 days.extend(found);
             }
+            Ok(())
         };
         thread::scope(|scope| {
             let lanes: Vec<_> = (0..lanes).map(|_| scope.spawn(work)).collect();
-            for lane in lanes {
-                lane.join().unwrap_or_else(|panic| resume_unwind(panic));
-            }
-        });
-        Ok(())
+            (lanes.into_iter())
+                .try_for_each(|lane| lane.join().unwrap_or_else(|panic| resume_unwind(panic)))
+        })
     }
 }
 
@@ -250,17 +261,24 @@ fn is_ask(page: &Page) -> bool {
     page.origin == "desk" && page.is_read() && !page.is_archived
 }
 
-fn leads_to(link: &Link, now: &Moment, read: &HashMap<String, Arc<Read>>) -> Option<To> {
+/// What `link` may be a sign of, or that its file could not be looked at.
+fn leads_to(
+    link: &Link,
+    now: &Moment,
+    read: &HashMap<String, Arc<Read>>,
+) -> Result<Option<To>, String> {
     if link.is_file {
-        return gone(&link.to).map(To::File);
+        return Ok(gone(&link.to)?.map(To::File));
     }
     let slug = match now.pages.named(&link.to) {
         Ok(slug) => slug,
-        Err(several) => return several.is_empty().then_some(To::Page),
+        Err(several) => return Ok(several.is_empty().then_some(To::Page)),
     };
-    let ask = now.pages.slug(&slug).filter(|page| is_ask(page))?;
-    let own = read.get(&ask.path).filter(|own| own.rounds.len() > 1)?;
-    Some(To::Ask(ask.clone(), own.clone()))
+    let ask = now.pages.slug(&slug).filter(|page| is_ask(page));
+    Ok(ask.and_then(|ask| {
+        let own = read.get(&ask.path).filter(|own| own.rounds.len() > 1)?;
+        Some(To::Ask(ask.clone(), own.clone()))
+    }))
 }
 
 /// The pages, each with an ask, that link the ask on a line from after its
@@ -289,26 +307,30 @@ impl Read {
         }
         let lines: Vec<&str> = body.lines().collect();
         let plain = blanked(body);
-        for (at, line) in plain.lines().enumerate() {
-            let files = host_links(line, &now.policy.host_links).into_iter();
-            let is_lasting = |file: &String| {
-                (now.policy.is_volatile.as_ref()).is_none_or(|volatile| !volatile.is_match(file))
-            };
-            let files = files.filter(is_lasting).map(|file| (file, true));
-            let pages = targets(line, &page.path).into_iter();
-            for (to, is_file) in files.chain(pages.map(|(slug, _)| (slug, false))) {
-                let text = one_line(lines.get(at).unwrap_or(&""));
-                read.links.push(Link {
-                    to,
-                    is_file,
-                    line: page.front_lines + at + 1,
-                    text: match text.char_indices().nth(SHOWN) {
-                        Some((end, _)) => format!("{}\u{2026}", text[..end].trim_end()),
-                        None => text,
-                    },
-                    around: version(around(&lines, at).join("\n").as_bytes()),
-                });
-            }
+        let is_lasting = |file: &str| {
+            (now.policy.is_volatile.as_ref()).is_none_or(|volatile| !volatile.is_match(file))
+        };
+        let files = (host_links(&plain, &now.policy.host_links).into_iter())
+            .filter(|(_, file)| is_lasting(file))
+            .map(|(at, file)| (at, file, true));
+        let pages = targets_at(&plain, &page.path).into_iter();
+        // A link may go on in the next line: it is where it begins.
+        let starts: Vec<usize> = (std::iter::once(0))
+            .chain(plain.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        for (byte, to, is_file) in files.chain(pages.map(|(at, slug, _)| (at, slug, false))) {
+            let at = starts.partition_point(|start| *start <= byte) - 1;
+            let text = one_line(lines.get(at).unwrap_or(&""));
+            read.links.push(Link {
+                to,
+                is_file,
+                line: page.front_lines + at + 1,
+                text: match text.char_indices().nth(SHOWN) {
+                    Some((end, _)) => format!("{}\u{2026}", text[..end].trim_end()),
+                    None => text,
+                },
+                around: version(words(around(&lines, at)).as_bytes()),
+            });
         }
         read
     }
@@ -326,6 +348,15 @@ fn around<'a>(lines: &'a [&'a str], at: usize) -> &'a [&'a str] {
     let to =
         (at + 1..lines.len()).find(|&line| is_blank(lines[line]) || BEGINS.is_match(lines[line]));
     &lines[from.unwrap_or(at)..to.unwrap_or(lines.len())]
+}
+
+/// The words of `lines`, without the marks of a quote.
+fn words(lines: &[&str]) -> String {
+    let words = lines.iter().flat_map(|line| {
+        let is_mark = |letter: char| letter == '>' || letter.is_whitespace();
+        line.trim_start_matches(is_mark).split_whitespace()
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// The rounds on the page of a desk ask (`engine/desk`, page.rs), each with
@@ -348,14 +379,17 @@ fn rounds(body: &str) -> Vec<(u32, String)> {
 }
 
 /// The day that each of `lines` of the page at `path` was last changed. A
-/// line that is not committed as it is has none, and neither has any where
-/// Git cannot say.
-fn days_of(repo: &Repo, path: &str, lines: &[usize]) -> HashMap<usize, String> {
+/// line that is not committed as it is has none.
+fn days_of(repo: &Repo, path: &str, lines: &[usize]) -> Result<HashMap<usize, String>, Error> {
     let mut git = repo.git();
     git.args(["blame", "--porcelain", "-w"]);
     git.args(lines.iter().map(|line| format!("-L{line},{line}")));
-    let Ok(said) = out(git.arg("--").arg(format!("{}{path}", repo.prefix))) else {
-        return HashMap::new();
+    let path = format!("{}{path}", repo.prefix);
+    let said = match out(git.arg("--").arg(&path)) {
+        Ok(said) => said,
+        // Git fails for a page that no commit has, too.
+        Err(_) if repo.of_head(&[path])?.is_empty() => return Ok(HashMap::new()),
+        Err(error) => return Err(error),
     };
     let said = String::from_utf8_lossy(&said);
     let mut days: HashMap<&str, String> = HashMap::new();
@@ -380,7 +414,7 @@ fn days_of(repo: &Repo, path: &str, lines: &[usize]) -> HashMap<usize, String> {
             days.extend(time.map(|time| (commit, time.to_string()[..10].to_owned())));
         }
     }
-    found
+    Ok(found)
 }
 
 impl Lead<'_> {

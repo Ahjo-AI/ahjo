@@ -437,6 +437,12 @@ pub fn kept(kept: &KeptFiles) -> String {
 
 pub fn signs(listed: &SignsListed) -> String {
     let mut lines: Vec<String> = listed.fault.iter().cloned().collect();
+    lines.extend(
+        listed
+            .unseen
+            .iter()
+            .map(|what| format!("not looked at: {what}")),
+    );
     lines.extend(listed.signs.iter().map(|sign| {
         let since = (sign.since.iter()).map(|day| format!("  since {day}"));
         format!(
