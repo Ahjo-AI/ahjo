@@ -1612,6 +1612,7 @@ impl DeskApp {
     ) -> AnyElement {
         let rooms = self.rooms.clone();
         let drawn_at = self.drawn_at.clone();
+        let picture = me.clone();
         let view = self.view;
         let edge = alpha(t.term_bg, 0.85);
         let badge_text = t.term_bg;
@@ -1622,22 +1623,17 @@ impl DeskApp {
                 let base = canvas(
                     move |b, _, _| b,
                     move |_, b: Bounds<Pixels>, window, cx| {
-                        if let Some(r) = rooms.borrow_mut().get_mut(slot)
-                            && *r != b
-                        {
-                            *r = b;
-                            // What stands at a spot of the picture (a reply's
-                            // card, a note) was placed from the last frame's
-                            // room: placed again once this frame is done.
-                            let me = me.clone();
-                            cx.defer(move |cx| {
-                                let _ = me.update(cx, |_, cx| cx.notify());
-                            });
-                        }
                         let sf = window.scale_factor();
                         let to = placed(b, natural, view, sf);
-                        if let Some(d) = drawn_at.borrow_mut().get_mut(slot) {
-                            *d = Some(to);
+                        let first = (drawn_at.borrow_mut().get_mut(slot))
+                            .is_some_and(|d| d.replace(to).is_none());
+                        // A reply's card stands at a picture that is drawn:
+                        // it comes once this frame is done.
+                        if first {
+                            let picture = picture.clone();
+                            cx.defer(move |cx| {
+                                let _ = picture.update(cx, |_, cx| cx.notify());
+                            });
                         }
                         window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
                             let _ = window.paint_image(
@@ -1756,12 +1752,34 @@ impl DeskApp {
             Shown::Failed(w) => quiet(w, t.error),
             Shown::Elsewhere(w) => quiet(w, t.dim),
         };
+        // Every panel says its room, also one whose picture is not here: the
+        // columns are chosen for all of them together (`stage_room`), and by
+        // a part of the room they would change with each frame, without end.
+        let room = canvas(
+            move |b: Bounds<Pixels>, _, cx| {
+                if let Some(r) = rooms.borrow_mut().get_mut(slot)
+                    && *r != b
+                {
+                    *r = b;
+                    // What stands at a spot of the picture (a reply's card, a
+                    // note) was placed from the last frame's room: placed
+                    // again once this frame is done.
+                    cx.defer(move |cx| {
+                        let _ = me.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let caption = caption(t, item, rec);
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .child(room)
             .child(body)
             .children(caption.map(|c| c.absolute().left(px(GAP)).top(px(GAP)).max_w(relative(0.8))))
             .children(places)

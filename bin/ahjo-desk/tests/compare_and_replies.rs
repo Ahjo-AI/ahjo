@@ -361,6 +361,30 @@ fn side_by_side_each_panel_takes_its_own_marks(cx: &mut gpui::TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// One of the two does not decode: the other stands beside it, and the window
+/// comes to rest. Its panel told no room once, and the columns then changed
+/// with every frame without end.
+#[gpui::test]
+fn one_picture_that_fails_leaves_the_other_beside_it(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![two_takes("AH6", Some("side"))]);
+    let broken = b"no picture".to_vec();
+    (desk.state.lock().unwrap().files).insert("m2".into(), broken);
+    let dir = scratch("one-fails");
+    let (app, cx) = open(&desk, &dir, cx);
+    app.update(cx, |a, cx| a.set_compare(Compare::Side, cx));
+    until(cx, "the first picture", |cx| {
+        app.read_with(cx, |a, _| a.picture_shown())
+    });
+    cx.run_until_parked();
+    let rooms = app.read_with(cx, |a, _| a.rooms.borrow().clone());
+    assert_eq!(rooms.len(), 2);
+    assert!(
+        rooms.iter().all(|r| r.size.width > gpui::px(0.)),
+        "{rooms:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Opening a mark of the picture drawn over the front one leaves the two
 /// where they are and brings the mark in sight.
 #[gpui::test]
