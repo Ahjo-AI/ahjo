@@ -333,12 +333,15 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
     std::fs::create_dir_all(gemini.join("config")).unwrap();
     std::fs::create_dir_all(gemini.join("antigravity-cli")).unwrap();
     let mine = gemini.join("GEMINI.md");
-    std::fs::write(&mine, "# Mine\n").unwrap();
+    std::fs::write(&mine, "# Mine\nSee @[the rest](rest.txt).\n").unwrap();
+    // One that is no Markdown is shown in the editor, which takes the keys.
+    let rest = gemini.join("rest.txt");
+    std::fs::write(&rest, "The rest.\n").unwrap();
     let hooks = r#"{"a": {"Stop": [{"type": "command", "command": "echo x"}]}}"#;
     std::fs::write(gemini.join("config/hooks.json"), hooks).unwrap();
     let model = r#"{"model": "One (High)"}"#;
     std::fs::write(gemini.join("antigravity-cli/settings.json"), model).unwrap();
-    let written = || std::fs::metadata(&mine).unwrap().modified().unwrap();
+    let written = || [&mine, &rest].map(|at| std::fs::metadata(at).unwrap().modified().unwrap());
     let before = written();
 
     let settings = fresh_dir("ahjo-harness-page-shown");
@@ -371,15 +374,19 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
         cx.debug_bounds("shape-hook-Stop-0-0").is_some()
     });
     none(cx, "nothing open");
+    click(cx, "shape-instruction-1");
+    click(cx, "code");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    none(cx, "the editor open");
+    // Read from the node, which a save would have reached before.
     let opened: &'static str =
         Box::leak(format!("shape-open-{}", mine.to_string_lossy()).into_boxed_str());
     click(cx, "shape-instruction-0");
     until(cx, "the user's GEMINI.md", |cx| {
-        cx.debug_bounds(opened).is_some()
+        cx.debug_bounds(opened).is_some() && cx.debug_bounds("code").is_none()
     });
-    cx.simulate_input("x");
-    cx.simulate_keystrokes("ctrl-s");
-    cx.run_until_parked();
     none(cx, "a file open");
     for (part, shown) in [
         ("shape-hook-Stop-0-0", "shape-shown-Hook"),
