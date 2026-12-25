@@ -96,8 +96,7 @@ fn start() -> Option<Served<Fixture>> {
     let tmux = Server::start_in("issue-report-evidence")?;
     Some(serve(move || async move {
         let store = tmux.dir().join("project");
-        std::fs::create_dir_all(store.join(".beads")).unwrap();
-        std::fs::write(store.join(".beads/prefix"), "evidence").unwrap();
+        ahjo_testkit::beads::store(&store, "evidence");
         let bd = tmux.dir().join("fake-bd");
         ahjo_testkit::tmux::write_script(
             &bd,

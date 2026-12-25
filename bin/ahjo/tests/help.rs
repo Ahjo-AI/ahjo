@@ -114,26 +114,30 @@ fn lists(help: &str, noun: &str) -> bool {
         .any(|line| line.split_whitespace().eq([noun, "show"]))
 }
 
+/// Runs `ahjo` with an empty home of its own, so it reads nothing of the
+/// user's, nor the home of a node another test of this process starts.
 fn ahjo(args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_ahjo"))
-        .args(args)
-        .output()
-        .unwrap()
+    let home = ahjo_testkit::fresh_dir("ahjo-help-home");
+    let out = ahjo_at(&home, args);
+    std::fs::remove_dir_all(home).unwrap();
+    out
+}
+
+/// Runs `ahjo` with `home` as its home.
+fn ahjo_at(home: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ahjo"));
+    for xdg in ["CONFIG", "DATA", "STATE", "CACHE"] {
+        command.env_remove(format!("XDG_{xdg}_HOME"));
+    }
+    command.args(args).env("HOME", home).output().unwrap()
 }
 
 /// The binary's own commands answer `--help` without doing anything, and a
 /// wrong command line is one usage line and exit 2, not the whole usage.
 #[test]
 fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
-    // Help names the config folder, which a node another test of this
-    // process starts would change between two answers.
-    let help = |args: &[&str]| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ahjo"));
-        command
-            .args(args)
-            .env("XDG_CONFIG_HOME", "/home/user/.config");
-        command.output().unwrap()
-    };
+    // Help names the config folder, so answers compared share one home.
+    let home = ahjo_testkit::fresh_dir("ahjo-help-same-home");
     for command in [
         "serve",
         "install",
@@ -147,7 +151,7 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
         "hook",
         "help",
     ] {
-        let out = help(&[command, "--help"]);
+        let out = ahjo_at(&home, &[command, "--help"]);
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(0), "{command}: {out:?}");
         assert!(
@@ -155,9 +159,10 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
             "{command}: {text}"
         );
         assert!(text.lines().count() > 1, "{command} says only its usage");
-        let asked = help(&["help", command]);
+        let asked = ahjo_at(&home, &["help", command]);
         assert_eq!(asked.stdout, out.stdout, "ahjo help {command}");
     }
+    std::fs::remove_dir_all(home).unwrap();
     for (args, says) in [
         (&["serve", "--bogus"][..], "usage: ahjo serve"),
         (&["version", "extra"], "usage: ahjo version"),

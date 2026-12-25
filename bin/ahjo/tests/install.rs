@@ -888,10 +888,10 @@ async fn install_names_another_node_on_its_port_however_slowly_it_answers() {
     );
 }
 
-/// Install and upgrade of Swarm take turns: while one holds the machine, the
-/// other changes nothing and says so (ahjo-03oo).
+/// Install, upgrade and uninstall of Swarm take turns: while one holds the
+/// machine, another changes nothing and says so (ahjo-03oo, ahjo-d5je).
 #[tokio::test(flavor = "multi_thread")]
-async fn install_changes_nothing_while_an_upgrade_runs() {
+async fn install_and_uninstall_change_nothing_while_an_upgrade_runs() {
     let Some(tmux) = Server::start_in("ahjo-install-busy") else {
         return;
     };
@@ -915,6 +915,17 @@ async fn install_changes_nothing_while_an_upgrade_runs() {
     machine.refused(&gone, "upgrade_busy");
     drop(running);
     machine.succeeded(&machine.install(&first));
+    let node = machine.node_pid();
+
+    let running = std::fs::File::create(settings.join("follow.lock")).unwrap();
+    running.lock().unwrap();
+    machine.refused(&machine.ahjo(&first, "uninstall", &[]), "upgrade_busy");
+    assert!(machine.unit_file().exists());
+    assert!(machine.installed().exists());
+    assert!(node.is_some() && machine.node_pid() == node);
+    drop(running);
+    machine.succeeded(&machine.ahjo(&first, "uninstall", &[]));
+    assert!(!machine.unit_file().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4397,8 +4408,14 @@ async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itse
         )),
         "{summary}"
     );
-    // Uninstall takes the following away with the rest.
-    follower.succeeded(&follower.ahjo(&follower.installed(), "uninstall", &[]));
+    // Uninstall takes the following away with the rest, once the watch has
+    // let go of a look at its node.
+    within(60, "the watch to let go", || {
+        let out = follower.ahjo(&follower.installed(), "uninstall", &[]);
+        let busy = String::from_utf8_lossy(&out.stderr).contains("upgrade_busy");
+        (!busy).then(|| follower.succeeded(&out))
+    })
+    .await;
     assert!(follower.watch_pid().is_none());
     assert!(!follower.dir.join("xdg/ahjo/follow.json").exists());
     assert!(!units.join(format!("{UNIT}-follow.service")).exists());

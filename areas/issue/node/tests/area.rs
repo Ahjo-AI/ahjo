@@ -135,8 +135,7 @@ async fn the_label_for_the_users_work_is_the_configs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_lists_shows_and_creates_a_work_item() {
     let dir = ahjo_testkit::fresh_dir("ahjo-work-create");
-    std::fs::create_dir(dir.join(".beads")).unwrap();
-    std::fs::write(dir.join(".beads/prefix"), "pwc").unwrap();
+    ahjo_testkit::beads::store(&dir, "pwc");
     let program = dir.join("fake-bd");
     ahjo_testkit::tmux::write_script(&program, include_str!("fixtures/work/fake-bd.sh"));
     BD.set(program.display().to_string()).unwrap();

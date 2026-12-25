@@ -2241,8 +2241,7 @@ async fn a_bead_a_chat_changes_names_the_chat() {
         return;
     };
     let store = tmux.dir().join("work");
-    std::fs::create_dir_all(store.join(".beads")).unwrap();
-    std::fs::write(store.join(".beads/prefix"), "wk").unwrap();
+    ahjo_testkit::beads::store(&store, "wk");
     std::fs::create_dir(tmux.dir().join("bin")).unwrap();
     ahjo_testkit::tmux::write_script(
         &tmux.dir().join("bin/bd"),

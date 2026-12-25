@@ -574,9 +574,8 @@ pub(super) mod tests {
         pub fn new(test: &str, gh: &str, bd: &str) -> Fake {
             let dir = std::env::temp_dir().join(format!("ahjo-179-{test}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(dir.join("store/.beads/embeddeddolt/tst/.dolt/noms")).unwrap();
+            ahjo_testkit::beads::store(&dir.join("store"), "tst");
             let fake = Fake { dir };
-            fake.touch("one");
             for (name, log, answer) in [("gh", "$4 $6", gh), ("bd", "$*", bd)] {
                 ahjo_testkit::tmux::write_script(
                     &fake.dir.join(name),
@@ -598,14 +597,9 @@ pub(super) mod tests {
             std::fs::write(self.dir.join("release-gh"), "").unwrap();
         }
 
-        /// Writes the store's manifest, as a write through bd would.
-        pub fn touch(&self, manifest: &str) {
-            std::fs::write(
-                self.dir
-                    .join("store/.beads/embeddeddolt/tst/.dolt/noms/manifest"),
-                manifest,
-            )
-            .unwrap();
+        /// The store changes, as a write through bd changes it.
+        pub fn touch(&self) {
+            ahjo_testkit::beads::changed(&self.dir.join("store"));
         }
 
         pub fn store(&self) -> String {
@@ -678,9 +672,7 @@ pub(super) mod tests {
         let mut projects = Vec::new();
         for i in 0..21 {
             let folder = fake.dir.join(format!("store-{i}"));
-            let noms = folder.join(".beads/embeddeddolt/tst/.dolt/noms");
-            std::fs::create_dir_all(&noms).unwrap();
-            std::fs::write(noms.join("manifest"), "one").unwrap();
+            ahjo_testkit::beads::store(&folder, "tst");
             projects.push(Project::Beads(Store {
                 folder: folder.display().to_string(),
             }));
@@ -786,7 +778,7 @@ pub(super) mod tests {
             !work.0.store(&folder).await.unwrap().1,
             "unchanged: no read"
         );
-        fake.touch("two");
+        fake.touch();
         assert!(
             work.0.store(&folder).await.unwrap().1,
             "changed: read again"
@@ -826,14 +818,14 @@ pub(super) mod tests {
         assert_eq!(read(&work).await, Some(4));
         assert_eq!(read(&work).await, Some(4));
         assert_eq!(fake.runs("bd").len(), 1, "an unchanged store is not read");
-        fake.touch("two");
+        fake.touch();
         assert_eq!(read(&work).await, Some(4));
         assert_eq!(fake.runs("bd").len(), 2, "a changed store is read");
         drop(work);
         // A node that starts again takes the kept read while it holds.
         assert_eq!(read(&start()).await, Some(4));
         assert_eq!(fake.runs("bd").len(), 2, "a restart reads nothing new");
-        fake.touch("three");
+        fake.touch();
         assert_eq!(read(&start()).await, Some(4));
         assert_eq!(fake.runs("bd").len(), 3, "nor misses a change");
     }
@@ -863,7 +855,7 @@ pub(super) mod tests {
             "unchanged marker does not read bd"
         );
         std::fs::write(&items, data("closed")).unwrap();
-        fake.touch("changed");
+        fake.touch();
         let snapshot = watching.changes.borrow_and_update().clone();
         let mut fresh = store(&snapshot, 0).items.as_ref().unwrap().clone();
         fresh[0].status = "closed".into();

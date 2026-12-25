@@ -1029,6 +1029,9 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
 /// tmux's and the config and state are the user's: both stay.
 fn uninstall(flags: &Flags) -> Result<Value, Error> {
     linux_only()?;
+    // Before anything stops: an upgrade under way, the watch's own too, still
+    // replaces and restarts what this would take away.
+    let _held = follow::lock()?;
     let unit_file = unit_file(flags)?;
     let units = unit_dir(flags.unit_dir.as_deref())?;
     let service = format!("{}.service", flags.unit);
