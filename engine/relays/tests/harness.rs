@@ -241,6 +241,35 @@ fn a_turn_that_ended_without_the_done_line_keeps_the_agent_s_last_reply() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+/// A subagent on another model than its agent's spends under its own name.
+#[test]
+fn a_claude_turns_tokens_are_told_by_model_where_two_spent_them() {
+    let mut p = pointer("unused", fixture("tokens/claude-subagent-session.jsonl"));
+    p.text =
+        "Read the file /work/sa/brief.md and execute it exactly; it is your whole brief.".into();
+    assert!(Claude.tokens_by_model(&p).unwrap().is_empty(), "one model");
+
+    let dir = std::env::temp_dir().join(format!("ahjo-by-model-{}", std::process::id()));
+    let agents = dir.join("session/subagents");
+    fs::create_dir_all(&agents).unwrap();
+    let main = dir.join("session.jsonl");
+    fs::copy(fixture("tokens/claude-subagent-session.jsonl"), &main).unwrap();
+    let sub = fixture("tokens/claude-subagent-session/subagents/agent-fixture.jsonl");
+    let sub = fs::read_to_string(sub).unwrap();
+    fs::write(
+        agents.join("agent-fixture.jsonl"),
+        sub.replace("claude-haiku-4-5-20251001", "claude-other"),
+    )
+    .unwrap();
+    p.transcript = Some(main);
+    let spent = Claude.tokens_by_model(&p).unwrap();
+    let models: Vec<&str> = spent.keys().map(String::as_str).collect();
+    assert_eq!(models, ["claude-haiku-4-5-20251001", "claude-other"]);
+    let total = Claude.tokens_since(&p).unwrap();
+    assert_eq!(spent.values().map(|u| u.output).sum::<i64>(), total.output);
+    assert_eq!(spent.values().map(|u| u.input).sum::<i64>(), total.input);
+    fs::remove_dir_all(dir).unwrap();
+}
 #[test]
 fn token_readers_count_the_recorded_transcripts() {
     let mut p = pointer("unused", fixture("tokens/claude-subagent-session.jsonl"));

@@ -22,6 +22,55 @@ const STEP_ACTS_W: f32 = 150.;
 const PATH_CHARS: usize = 48;
 /// How many of the files a run left in its folder show before Show all.
 const WRITTEN_SHOWN: usize = 6;
+/// The least of a run's name and number its head keeps while it still has
+/// actions to fold.
+const RUN_NAME_LEAST: f32 = 200.;
+
+/// The actions of a run's head that go into its "…" menu when it is narrow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunAct {
+    Send,
+    /// The run on its relay's canvas, or back to the table of its steps.
+    Graph,
+    /// Start another relay from what this run made.
+    Next,
+    Again,
+    Land,
+}
+
+impl RunAct {
+    fn id(self) -> &'static str {
+        match self {
+            RunAct::Send => "run-send",
+            RunAct::Graph => "run-graph",
+            RunAct::Next => "run-next",
+            RunAct::Again => "run-again",
+            RunAct::Land => "run-land",
+        }
+    }
+
+    fn label(self, graph: bool) -> &'static str {
+        match self {
+            RunAct::Send => "Send to session",
+            RunAct::Graph if graph => "Steps",
+            RunAct::Graph => "Graph",
+            RunAct::Next => "Start next",
+            RunAct::Again => "Run again",
+            RunAct::Land => "Land",
+        }
+    }
+
+    fn tip(self, graph: bool) -> &'static str {
+        match self {
+            RunAct::Send => "Send it to a session",
+            RunAct::Graph if graph => "The run as a table of its steps",
+            RunAct::Graph => "The run on its relay's canvas, each card in its step's state",
+            RunAct::Next => "Start another relay from what this run made",
+            RunAct::Again => "Start this relay again with the same inputs",
+            RunAct::Land => "Merge the run's branch into its repository",
+        }
+    }
+}
 
 /// The steps of a run: the step, who does it, how it stands, its controls.
 /// The step and who share what is left, so a narrow detail keeps both.
@@ -109,7 +158,7 @@ impl RelaysPage {
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| id.to_owned())
         };
-        let head = self.run_head(t, &run, relay.as_ref(), &node, &node_name, cx);
+        let head = self.run_head(t, &run, relay.as_ref(), &node, cx);
         let shown = format!("run-detail-{}", run.run_id);
         let mut body = div()
             .debug_selector(move || shown.clone())
@@ -191,7 +240,6 @@ impl RelaysPage {
         run: &RunProjection,
         relay: Option<&Relay>,
         node: &str,
-        node_name: &str,
         cx: &mut Context<Self>,
     ) -> Div {
         let title = relay
@@ -204,12 +252,45 @@ impl RelaysPage {
             .flat_map(|group| group.runs)
             .find(|row| row.run.run_id == run.run_id)
             .map(|row| row.number);
-        let heading = match number {
-            Some(n) => format!("{title} · run {n}"),
-            None => title.clone(),
-        };
+        let name = title.clone();
         let board = (node.to_owned(), run.relay_slug.clone());
-        let mut head = pane::head(t)
+        let mut acts = vec![RunAct::Send, RunAct::Graph];
+        if run.r#final {
+            if primary_output(run).is_some() {
+                acts.push(RunAct::Next);
+            }
+            if self.state.relay.is_some()
+                && self.state.selected.as_ref().map(|(_, slug)| slug) == Some(&run.relay_slug)
+            {
+                acts.push(RunAct::Again);
+            }
+            if !run.repository.is_empty() {
+                acts.push(RunAct::Land);
+            }
+        }
+        let graph = self.run.graph;
+        let shown = acts
+            .iter()
+            .map(|&act| {
+                let id = act.id();
+                let shown = pane::act(t, id, act.label(graph))
+                    .debug_selector(move || id.into())
+                    .tooltip(kit::tip(act.tip(graph)));
+                let shown = match act {
+                    RunAct::Next => shown.on_popup_click(
+                        self.host
+                            .menu_from(cx.entity().downgrade(), |page, _, cx| page.next_rows(cx)),
+                    ),
+                    _ => shown.on_popup_click(popup::to_page(
+                        cx.entity().downgrade(),
+                        move |page, spot, _, cx| page.run_act(act, spot, cx),
+                    )),
+                };
+                (act, shown)
+            })
+            .collect();
+        let fold = self.run.head_fold.clone();
+        pane::head(t)
             .child(
                 pane::act(t, "edit-board", "Board")
                     .debug_selector(|| "edit-board".into())
@@ -217,92 +298,104 @@ impl RelaysPage {
                         p.choose_relay(board.0.clone(), board.1.clone(), cx)
                     })),
             )
-            .child(pane::title(t, heading).debug_selector(move || format!("run-relay-{title}")))
             .child(
-                pane::send(
-                    t,
-                    "run-send",
-                    &self.host,
-                    words::run_reference(run, node_name),
-                )
-                .debug_selector(|| "run-send".into()),
+                div()
+                    .debug_selector(move || format!("run-relay-{title}"))
+                    .flex_1()
+                    .flex_basis(px(RUN_NAME_LEAST))
+                    .min_w_0()
+                    .flex()
+                    .child(pane::title(t, name).flex_initial())
+                    // A long name is cut before its run's number is.
+                    .children(number.map(|n| {
+                        pane::title(t, format!(" · run {n}"))
+                            .flex_none()
+                            .debug_selector(move || format!("run-number-{n}"))
+                    })),
             )
-            .child(
-                pane::act(
-                    t,
-                    "run-graph",
-                    if self.run.graph { "Steps" } else { "Graph" },
+            .child(pane::folding(&fold, shown))
+            // Stop stays where it is whatever the head folds.
+            .when(!run.r#final, |head| {
+                head.child(
+                    pane::act(t, "run-abort", "Stop")
+                        .debug_selector(|| "run-abort".into())
+                        .tooltip(kit::tip("Stop the run; its seats close"))
+                        .on_popup_click(popup::to_page(
+                            cx.entity().downgrade(),
+                            |page, spot, _, cx| page.open_stop(spot, cx),
+                        )),
                 )
-                .debug_selector(|| "run-graph".into())
-                .tooltip(kit::tip(if self.run.graph {
-                    "The run as a table of its steps"
-                } else {
-                    "The run on its relay's canvas, each card in its step's state"
-                }))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.run.graph = !page.run.graph;
-                    page.show_graph(cx);
-                    cx.notify();
-                })),
-            );
-        if !run.r#final {
-            return head.child(
-                pane::act(t, "run-abort", "Stop")
-                    .debug_selector(|| "run-abort".into())
-                    .tooltip(kit::tip("Stop the run; its seats close"))
-                    .on_popup_click(popup::to_page(
+            })
+            .child(
+                pane::act(t, "run-more", "…")
+                    .debug_selector(|| "run-more".into())
+                    .tooltip(kit::tip("What can be done with this run"))
+                    .on_popup_click(self.host.menu_from(
                         cx.entity().downgrade(),
-                        |page, spot, _, cx| page.open_stop(spot, cx),
-                    )),
-            );
-        }
-        if let Some(value) = primary_output(run) {
-            let node = node.to_owned();
-            let folder = run.cwd.clone();
-            head = head.child(
-                pane::act(t, "run-next", "Start next")
-                    .debug_selector(|| "run-next".into())
-                    .on_popup_click(
-                        self.host
-                            .menu_from(cx.entity().downgrade(), move |page, _, cx| {
-                                page.next_menu(&node, &value, &folder, cx)
-                            }),
-                    ),
-            );
-        }
-        if self.state.relay.is_some()
-            && self.state.selected.as_ref().map(|(_, slug)| slug) == Some(&run.relay_slug)
-        {
-            let inputs: Vec<(String, String)> = run
-                .inputs
-                .iter()
-                .map(|value| (value.name.clone(), value.value.clone()))
-                .collect();
-            let card = run.input_card_id.clone();
-            head = head.child(
-                pane::act(t, "run-again", "Run again")
-                    .debug_selector(|| "run-again".into())
-                    .tooltip(kit::tip("Start this relay again with the same inputs"))
-                    .on_popup_click(popup::to_page(
-                        cx.entity().downgrade(),
-                        move |p, spot, _, cx| {
-                            p.run.start_at = Some(spot);
-                            p.run_again(&card, &inputs, cx)
+                        move |page, spot, cx| {
+                            let me = cx.entity().downgrade();
+                            let next = page.next_rows(cx);
+                            let row = |act: RunAct| {
+                                if act == RunAct::Next {
+                                    return MenuRow::sub(act.label(graph), None, next.clone());
+                                }
+                                let (me, spot) = (me.clone(), spot);
+                                MenuRow::new(act.label(graph), move |_, cx| {
+                                    let _ = me.update(cx, |page, cx| page.run_act(act, spot, cx));
+                                })
+                            };
+                            let folded = fold.menu(row, vec![]);
+                            // Everything fits: the menu has it all.
+                            if folded.is_empty() {
+                                acts.iter().copied().map(row).collect()
+                            } else {
+                                folded
+                            }
                         },
                     )),
-            );
+            )
+    }
+
+    /// What an action of the run's head does, pressed there or in its menu;
+    /// what it opens stands at `spot`. Start next is a menu of its own.
+    fn run_act(&mut self, act: RunAct, spot: ahjo_app_kit::popup::Spot, cx: &mut Context<Self>) {
+        let Some(run) = self.selected_run().cloned() else {
+            return;
+        };
+        match act {
+            RunAct::Send => {
+                let node = self.state.selected.as_ref().map(|(n, _)| n.clone());
+                let node_name = self.node_name(&node.unwrap_or_default(), cx);
+                pane::ask_send(&self.host, words::run_reference(&run, &node_name), cx);
+            }
+            RunAct::Graph => {
+                self.run.graph = !self.run.graph;
+                self.show_graph(cx);
+                cx.notify();
+            }
+            RunAct::Next => {}
+            RunAct::Again => {
+                let inputs: Vec<(String, String)> = run
+                    .inputs
+                    .iter()
+                    .map(|value| (value.name.clone(), value.value.clone()))
+                    .collect();
+                self.run.start_at = Some(spot);
+                self.run_again(&run.input_card_id, &inputs, cx);
+            }
+            RunAct::Land => self.run_command(|run| RunLand { run, force: false }, cx),
         }
-        if !run.repository.is_empty() {
-            head = head.child(
-                pane::act(t, "run-land", "Land")
-                    .debug_selector(|| "run-land".into())
-                    .tooltip(kit::tip("Merge the run's branch into its repository"))
-                    .on_click(cx.listener(|p, _, _, cx| {
-                        p.run_command(|run| RunLand { run, force: false }, cx)
-                    })),
-            );
-        }
-        head
+    }
+
+    /// The relays the run shown can hand what it made to.
+    fn next_rows(&self, cx: &mut Context<Self>) -> Vec<MenuRow> {
+        let (Some((node, _)), Some(run)) = (&self.state.selected, self.selected_run()) else {
+            return Vec::new();
+        };
+        let Some(value) = primary_output(run) else {
+            return Vec::new();
+        };
+        self.next_menu(node, &value, &run.cwd, cx)
     }
 
     /// The relays this node can start, each taking `value` as its first
@@ -388,6 +481,23 @@ impl RelaysPage {
                     .pb(px(size::HEAD_GAP))
                     .text_color(t.text2)
                     .child(sentence(&went)),
+            );
+        }
+        // Only with prices kept: until then no cost is missed.
+        if !self.prices.is_empty()
+            && let Some(cost) = self
+                .run
+                .attempts
+                .as_ref()
+                .and_then(|attempts| self.prices.run(attempts).words())
+        {
+            let selector = format!("run-cost-{cost}");
+            out = out.child(
+                div()
+                    .debug_selector(move || selector.clone())
+                    .pb(px(size::HEAD_GAP))
+                    .text_color(t.text2)
+                    .child(sentence(&format!("cost: {cost}"))),
             );
         }
         if let Some(timeline) = timeline {
@@ -848,6 +958,11 @@ impl RelaysPage {
                 ));
                 // Under the step's own name the reason need not name it again.
                 let reason = without_name(&reason, relay.card_name(&step.id));
+                // Once the step or gate went on, it is an earlier attempt's.
+                let reason = match state.earlier_problem(&run.events, &step.id, problem.seq) {
+                    Some(attempt) => format!("{attempt}: {reason}"),
+                    None => reason,
+                };
                 let selector = format!("run-problem-{}-{}", problem.seq, problem.reason.text);
                 let colour = if status == Some(run_state::CardState::Failed) {
                     t.error

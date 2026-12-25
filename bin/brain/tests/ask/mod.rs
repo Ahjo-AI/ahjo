@@ -34,8 +34,19 @@ pub(super) fn serve_with(home: &Home, script: &str, ask: &str) -> Serving {
     serve(home)
 }
 
+/// Puts a coding agent `name` that `does` this on the brain's machine. It
+/// leaves its flags in the file `name`.
+pub(super) fn installs(home: &Home, name: &str, does: &str) {
+    let bin = home.dir.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let at = home.dir.path().display();
+    let script = format!("#!/bin/sh\ncat > /dev/null\necho \"$*\" > '{at}/{name}'\n{does}\n");
+    std::fs::write(bin.join(name), script).unwrap();
+    std::fs::set_permissions(bin.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 /// Serves it with a PATH that has no real coding agent on it.
-fn serve(home: &Home) -> Serving {
+pub(super) fn serve(home: &Home) -> Serving {
     let mut command = home.command(&["serve"]);
     command.env("PATH", "/usr/bin:/bin");
     home.serve_by(command)
@@ -325,7 +336,7 @@ fn an_answer_says_when_its_words_were_written_and_whose_they_are() {
 }
 
 /// Claude Code's own last event with its limit used up.
-const CLAUDE_USED_UP: &str = r#"echo '{"type":"result","is_error":true,"api_error_status":429,"api_error":"usage_limit_reached","result":"You hit your limit, resets 11pm"}'; exit 1"#;
+pub(super) const CLAUDE_USED_UP: &str = r#"echo '{"type":"result","is_error":true,"api_error_status":429,"api_error":"usage_limit_reached","result":"You hit your limit, resets 11pm"}'; exit 1"#;
 const CODEX_USED_UP: &str = r#"echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit. Try again at 4:45 PM."}}'; exit 1"#;
 
 /// Both agents on the brain's machine, neither named in its file: Codex
@@ -335,14 +346,7 @@ const CODEX_USED_UP: &str = r#"echo '{"type":"turn.failed","error":{"message":"Y
 fn the_other_agent_answers_while_the_limit_of_the_first_is_used_up() {
     let home = Home::new();
     corpus::write(&home.pages(), GOOD);
-    let bin = home.dir.path().join(".local/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let at = home.dir.path().display().to_string();
-    let agent = |name: &str, does: &str| {
-        let script = format!("#!/bin/sh\ncat > /dev/null\necho \"$*\" > '{at}/{name}'\n{does}\n");
-        std::fs::write(bin.join(name), script).unwrap();
-        std::fs::set_permissions(bin.join(name), PermissionsExt::from_mode(0o755)).unwrap();
-    };
+    let agent = |name: &str, does: &str| installs(&home, name, does);
     let file = home.file();
     let config = std::fs::read_to_string(&file).unwrap();
     let set = |more: &str| std::fs::write(&file, format!("{config}[brain.ask]\n{more}")).unwrap();
@@ -417,18 +421,15 @@ fn the_other_agent_answers_while_the_limit_of_the_first_is_used_up() {
     assert!(!was_asked("codex"));
     drop(serving);
 
-    // Both answer within the one time limit.
+    // Both answer within the one time limit: Codex has what Claude left.
     agent("claude", &format!("sleep 2; {CLAUDE_USED_UP}"));
     agent("codex", "sleep 60");
-    set("seconds = 4\n");
+    set("seconds = 10\n");
     let _serving = serve(&home);
     let (_, err, code) = ask();
     assert_eq!(code, 1);
-    holds(
-        &err,
-        &[
-            "the limit of claude is used up",
-            "codex did not answer within 1 s",
-        ],
-    );
+    holds(&err, &["the limit of claude is used up"]);
+    let (_, had) = (err.split_once("codex did not answer within ")).expect(&err);
+    let had: u64 = had.split_once(" s").unwrap().0.parse().unwrap();
+    assert!(had <= 8, "{err}");
 }

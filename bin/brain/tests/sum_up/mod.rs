@@ -3,7 +3,9 @@
 
 use serde_json::{Value, json};
 
-use super::ask::{answer_with, ends_after, never_answers, serve_with, told};
+use super::ask::{
+    CLAUDE_USED_UP, answer_with, ends_after, installs, never_answers, serve, serve_with, told,
+};
 use super::{Home, holds, in_git};
 
 const SPAN: [&str; 6] = [
@@ -229,6 +231,19 @@ fn nothing_to_say_a_failure_and_no_agent_are_told_apart() {
     );
     let refused = home.refusal("span_sum_up", &json!({"span": span()}));
     assert_eq!(refused, "no_agent");
+}
+
+#[test]
+fn codex_sums_up_while_the_limit_of_claude_is_used_up() {
+    let home = changed();
+    installs(&home, "claude", CLAUDE_USED_UP);
+    let nothing = json!({"changed": [], "new": []});
+    installs(&home, "codex", &format!("echo '{nothing}' > answer.json"));
+    let _serving = serve(&home);
+    let (out, err, code) = home.run(&[&["sum-up"], &SPAN[..]].concat());
+    assert_eq!((err.as_str(), code), ("", 1), "{out}");
+    holds(&out, &["There is nothing to say of these days."]);
+    assert!(!told(&home, "claude").is_empty() && !told(&home, "codex").is_empty());
 }
 
 #[test]

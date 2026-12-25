@@ -1717,7 +1717,7 @@ enum Pending {
     Chained(Box<Pending>),
     Input,
     Pause(PaneId),
-    Continue,
+    Continue(PaneId),
     Me,
     Clients,
     Observers,
@@ -2201,9 +2201,10 @@ async fn follow_inner(
                                 let lines = ok.then_some(lines);
                                 history_read(shared, session, pane, wrote_last, lines, &mut out, &mut pending);
                             }
-                            // tmux says `%pause` within this reply. Unless
-                            // it had paused the pane by itself just before,
-                            // which was heard and answered already.
+                            // tmux says `%pause` within this reply up to 3.7
+                            // and after it from 3.8. Where it was heard
+                            // already, or tmux had paused the pane by itself
+                            // just before, it is answered already.
                             Pending::Pause(id) => {
                                 let mut state = shared.state.lock().unwrap();
                                 if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
@@ -2306,12 +2307,17 @@ async fn follow_inner(
                         // for us. Continue it at once, even a pane another
                         // session feeds, which may become ours later. Ours
                         // starts over from a capture, like first sync.
+                        // A backend that answers in step may have paused it
+                        // again since it continued it.
+                        if !shared.backend.replies_in_step() && is_continuing(&pending, id) {
+                            continue;
+                        }
                         let mut state = shared.state.lock().unwrap();
                         if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
                             continue_and_read(pane, id, &mut out, &mut pending);
                             continue;
                         }
-                        send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue);
+                        send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue(id));
                         if let Some(pane) = state.panes.get_mut(&id)
                             && pane.owner == session {
                                 reseed(pane, id, &mut out, &mut pending);
@@ -2768,6 +2774,19 @@ fn read_history(
     send(out, pending, history_command(id), Pending::History(id));
 }
 
+/// Whether tmux was asked to continue the pane and has not answered yet. A
+/// `%pause` heard until then tells of the pause that ends: tmux pauses no
+/// pane that is paused.
+fn is_continuing(pending: &VecDeque<Pending>, id: PaneId) -> bool {
+    pending.iter().any(|what| {
+        let what = match what {
+            Pending::Chained(what) => what,
+            what => what,
+        };
+        matches!(what, Pending::Continue(pane) if *pane == id)
+    })
+}
+
 /// Continues a pane that was paused to read it, and reads its screen, and
 /// its history if that is wanted, as they are then. tmux sends nothing of a
 /// paused pane and runs one line's commands together, so all the pane's
@@ -2784,7 +2803,7 @@ fn continue_and_read(
     pane.held = Some(Vec::new());
     let mut line = vec![(
         format!("refresh-client -A '%{id}:continue'"),
-        Pending::Continue,
+        Pending::Continue(id),
     )];
     if matches!(pane.reading, Some(Reading::Wanted)) {
         pane.reading = Some(Reading::Continued { text: None });
@@ -2894,7 +2913,7 @@ fn on_reply(
         .get(session)
         .is_some_and(|s| s.replace_invalid_utf8);
     match what {
-        Pending::Input | Pending::Continue | Pending::Seat | Pending::Kept => {}
+        Pending::Input | Pending::Continue(_) | Pending::Seat | Pending::Kept => {}
         Pending::Facts => {
             let mut facts = lines
                 .first()

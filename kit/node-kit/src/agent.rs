@@ -56,8 +56,9 @@ pub struct Failed {
     pub why: String,
     /// For the server's log: nothing that was asked, read or answered.
     pub logged: String,
-    /// The user's plan has nothing left for now, so another agent may do.
-    pub is_used_up: bool,
+    /// It met a limit of the user's plan, or one it did not name, so another
+    /// agent may do.
+    pub at_limit: bool,
 }
 
 impl Failed {
@@ -66,7 +67,7 @@ impl Failed {
         Failed {
             logged: why.clone(),
             why,
-            is_used_up: false,
+            at_limit: false,
         }
     }
 }
@@ -159,16 +160,20 @@ impl Agent {
                     "{name} used {other}, which it was not given, so its answer is not used"
                 ),
                 logged: format!("{name} used a tool that it was not given"),
-                is_used_up: false,
+                at_limit: false,
             });
         }
-        if log.is_used_up && !status.success() {
+        if let Some(limit) = log.limit.filter(|_| !status.success()) {
+            let limit = match limit {
+                Limit::UsedUp => format!("the limit of {name} is used up"),
+                Limit::Met => format!("{name} met a limit"),
+            };
             let own = withheld(&log.reason.unwrap_or_default());
             let own: String = own.chars().take(300).collect();
             return Err(Failed {
-                why: format!("the limit of {name} is used up: {own}"),
-                logged: format!("the limit of {name} is used up"),
-                is_used_up: true,
+                why: format!("{limit}: {own}"),
+                logged: limit,
+                at_limit: true,
             });
         }
         let answer = match self.kind {
@@ -202,7 +207,7 @@ impl Agent {
                 Failed {
                     why: format!("{failed}: {last}"),
                     logged: failed,
-                    is_used_up: false,
+                    at_limit: false,
                 }
             })
     }
@@ -284,6 +289,15 @@ impl Agent {
     }
 }
 
+/// A limit that ended a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    /// That of the user's plan, by the program's own word.
+    UsedUp,
+    /// One it did not name: that of the plan, or of requests in a short time.
+    Met,
+}
+
 /// What an agent's own log of a run, a JSON event a line, says of it.
 #[derive(Default)]
 struct Log {
@@ -291,8 +305,8 @@ struct Log {
     answer: Option<Value>,
     /// What it ended with in words, such as why it could not answer.
     reason: Option<String>,
-    /// It ended because the limit of the user's plan is used up.
-    is_used_up: bool,
+    /// The limit it ended at.
+    limit: Option<Limit>,
     /// It used one of the tools it was given.
     used: bool,
     /// A tool it used and was not given: a release may bring one that
@@ -319,17 +333,19 @@ impl Log {
                     let words = event["result"].as_str().filter(|words| !words.is_empty());
                     read.reason = words.map(str::to_owned);
                     // Releases before `api_error` have the status alone.
-                    read.is_used_up = event["is_error"] == true
-                        && match event["api_error"].as_str() {
-                            Some(kind) => kind == "usage_limit_reached",
-                            None => event["api_error_status"] == 429,
-                        };
+                    let limit = match event["api_error"].as_str() {
+                        Some("usage_limit_reached") => Some(Limit::UsedUp),
+                        None if event["api_error_status"] == 429 => Some(Limit::Met),
+                        _ => None,
+                    };
+                    read.limit = limit.filter(|_| event["is_error"] == true);
                 }
                 Some("turn.failed") => {
                     let words = event["error"]["message"].as_str();
                     // Codex tells it in words alone.
-                    read.is_used_up =
-                        words.is_some_and(|words| words.contains("hit your usage limit"));
+                    read.limit = words
+                        .filter(|words| words.contains("hit your usage limit"))
+                        .map(|_| Limit::UsedUp);
                     read.reason = words.map(str::to_owned);
                 }
                 Some("user") => read.read.push_str(line),
@@ -582,7 +598,7 @@ mod tests {
     /// of a server that refused them so.
     #[test]
     fn a_limit_that_is_used_up_is_told_from_other_failures() {
-        let is_used_up = |event: Value| Log::read(event.to_string().as_bytes(), None).is_used_up;
+        let limit = |event: Value| Log::read(event.to_string().as_bytes(), None).limit;
         let claude = |status: u16, more: Value| {
             let mut event = json!({"type": "result", "subtype": "success", "is_error": true,
                 "api_error_status": status, "result": "You've hit your limit"});
@@ -592,19 +608,20 @@ mod tests {
             event
         };
         let named = |name: &str| json!({"api_error": name});
-        assert!(is_used_up(claude(429, named("usage_limit_reached"))));
-        assert!(is_used_up(claude(429, json!({}))));
-        assert!(!is_used_up(claude(429, named("something_else"))));
-        assert!(!is_used_up(claude(401, json!({}))));
-        assert!(!is_used_up(claude(429, json!({"is_error": false}))));
+        let used_up = claude(429, named("usage_limit_reached"));
+        assert_eq!(limit(used_up), Some(Limit::UsedUp));
+        assert_eq!(limit(claude(429, json!({}))), Some(Limit::Met));
+        assert_eq!(limit(claude(429, named("something_else"))), None);
+        assert_eq!(limit(claude(401, json!({}))), None);
+        assert_eq!(limit(claude(429, json!({"is_error": false}))), None);
         let codex = |message: &str| json!({"type": "turn.failed", "error": {"message": message}});
-        assert!(is_used_up(codex(
-            "You\u{2019}ve hit your usage limit. Try again at 4:45 PM."
-        )));
-        assert!(!is_used_up(codex("stream disconnected")));
+        let used_up = codex("You\u{2019}ve hit your usage limit. Try again at 4:45 PM.");
+        assert_eq!(limit(used_up), Some(Limit::UsedUp));
+        assert_eq!(limit(codex("stream disconnected")), None);
         // What an agent says is no word of its program.
         let said = json!({"type": "agent_message", "text": "You have hit your usage limit"});
-        assert!(!is_used_up(json!({"type": "item.completed", "item": said})));
+        let said = json!({"type": "item.completed", "item": said});
+        assert_eq!(limit(said), None);
     }
 
     #[test]
@@ -658,7 +675,7 @@ mod tests {
         let refused = json!({"type": "result", "result": "Not logged in"}).to_string();
         let log = Log::read(refused.as_bytes(), None);
         assert_eq!(log.reason.as_deref(), Some("Not logged in"));
-        assert!(!log.is_used_up);
+        assert_eq!(log.limit, None);
         let last = json!({"type": "result", "structured_output": {"a": 1}}).to_string();
         assert_eq!(
             Log::read(last.as_bytes(), None).answer,

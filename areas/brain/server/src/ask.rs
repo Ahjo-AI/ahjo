@@ -128,8 +128,8 @@ impl Asker {
         said.map_err(|why| Error::new(AGENT_FAILED, format!("{why}. {instead} needs no agent")))
     }
 
-    /// What `agent` says, or Codex in the time that is left when the limit of
-    /// Claude Code is used up and the file names neither.
+    /// What `agent` says, or Codex in the time that is left when Claude
+    /// Code met its limit and the file names neither.
     async fn asked<T: DeserializeOwned>(
         &self,
         agent: Agent,
@@ -145,7 +145,7 @@ impl Asker {
         eprintln!("brain: no answer: {}", failed.logged);
         let has_other =
             self.settings.agent.is_none() && agent.kind == Kind::Claude && is_here(Kind::Codex);
-        if !failed.is_used_up || !has_other {
+        if !failed.at_limit || !has_other {
             return Err(failed.why);
         }
         // The model and the effort in the file are those of the first.
