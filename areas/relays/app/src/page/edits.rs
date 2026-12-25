@@ -324,10 +324,11 @@ impl RelaysPage {
             self.history_refresh(pending.node, pending.slug, pending.generation, cx);
         } else {
             self.writing = false;
-            if mode == Mode::Edit && self.editor.is_none() {
+            self.staff_picked_meanwhile(cx);
+            // Opening another relay would drop what still waits to be saved.
+            if mode == Mode::Edit && self.editor.is_none() && !self.writing {
                 self.resolve_wanted(cx);
             }
-            self.staff_picked_meanwhile(cx);
             cx.notify();
         }
     }

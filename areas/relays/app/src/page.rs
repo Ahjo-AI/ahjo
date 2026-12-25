@@ -25,6 +25,7 @@ mod start_form;
 mod step_columns;
 mod text_panel;
 mod validation;
+mod waiting;
 use crate::store::{Frame, Store, canvas as board, undo};
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
 use ahjo_app_kit::{
@@ -104,9 +105,10 @@ pub struct RelaysPage {
     /// The card chosen in Flow or on the board, marked on both, and the
     /// Delete key's once no panel is open.
     flow_focus: Option<String>,
-    /// A card's delete said yes to while a write was under way: written
-    /// once that one is over.
-    delete_waits: Option<(EditKind, String)>,
+    /// What was done to the board while a write was under way, each with
+    /// what to call it, and that write's own change.
+    waiting: std::collections::VecDeque<(String, waiting::Waiting)>,
+    in_flight: Option<waiting::Waiting>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -231,8 +233,8 @@ impl EditKind {
 #[derive(Clone, Copy)]
 enum WriteMode {
     Edit,
-    /// A staffing pick written after the write it waited for: the notice
-    /// that write left stays.
+    /// Written after a write it waited for: the notice that write left
+    /// stays.
     Queued,
 }
 /// A value each run supplies, as an input's panel edits it.
@@ -374,7 +376,8 @@ impl RelaysPage {
             wires_new: false,
             run_tried: false,
             card_left: None,
-            delete_waits: None,
+            waiting: Default::default(),
+            in_flight: None,
             step_added: None,
             names_step: false,
             leaving: None,
@@ -845,12 +848,13 @@ impl RelaysPage {
             self.canvas = canvas::View::default();
             self.board_drag.let_go(cx);
             self.flow_focus = None;
-            self.delete_waits = None;
             self.run_tried = false;
             self.todo_open = false;
         }
         self.reveal_card = None;
         self.leaving = None;
+        self.waiting.clear();
+        self.in_flight = None;
         self.generation += 1;
         self.state.selected = Some((node.clone(), slug.clone()));
         self.agents = None;
@@ -1242,9 +1246,22 @@ impl RelaysPage {
         cx.notify();
     }
     fn write_board(&mut self, patch: RelayChange, mode: WriteMode, cx: &mut Context<Self>) {
-        if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
+        let sent = (self.editor.as_ref()).map(|ed| (ed.id.clone(), self.editor_snapshot(ed, cx)));
+        if self.is_saving() {
+            self.wait(waiting::Waiting::Board { patch, sent });
             return;
         }
+        self.write_board_sent(patch, mode, sent, cx);
+    }
+    /// `submitted` is the open card and its fields as they stood when the
+    /// change was asked for: what is typed since is still to be saved.
+    fn write_board_sent(
+        &mut self,
+        patch: RelayChange,
+        mode: WriteMode,
+        submitted: Option<(String, EditorSnapshot)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((node, slug)) = self.state.selected.clone() else {
             return;
         };
@@ -1261,7 +1278,6 @@ impl RelaysPage {
             .map(|l| l.cards.as_slice())
             .unwrap_or(&[]);
         let reverse = undo::inverse_change(&relay, layout, &patch).unwrap_or_default();
-        let submitted = self.editor.as_ref().map(|ed| self.editor_snapshot(ed, cx));
         let saved_fields = match &patch {
             RelayChange::StaffSeat { .. } => Some(10..14),
             RelayChange::UpdateStep { node: Some(_), .. } => Some(2..3),
@@ -1271,14 +1287,12 @@ impl RelaysPage {
             RelayChange::UpdateLimit(_) | RelayChange::DeleteLimit { .. } => Some(16..22),
             _ => None,
         };
-        let deleted_card = match &patch {
-            RelayChange::DeleteStep { id }
-            | RelayChange::DeleteInputCard { id }
-            | RelayChange::DeleteGate { id }
-            | RelayChange::DeleteEnd { id } => Some(id.clone()),
-            _ => None,
-        };
+        let deleted_card = waiting::deleted_card(&patch).map(str::to_owned);
         self.writing = true;
+        self.in_flight = Some(waiting::Waiting::Board {
+            patch: patch.clone(),
+            sent: None,
+        });
         let request = edits::board_edit(slug, vec![patch.clone()], relay.rev, etag);
         let asked = self.host.call(NodeId(node), request, cx);
         let generation = self.generation;
@@ -1289,6 +1303,7 @@ impl RelaysPage {
                     return;
                 }
                 page.writing = false;
+                page.in_flight = None;
                 let wires_new = std::mem::take(&mut page.wires_new);
                 match result {
                     Ok(v) => {
@@ -1321,8 +1336,9 @@ impl RelaysPage {
                         {
                             page.editor = None;
                         } else if let Some(ed) = &mut page.editor {
-                            if let (Some(base), Some(sent), Some(range)) =
+                            if let (Some(base), Some((id, sent)), Some(range)) =
                                 (&mut ed.baseline, &submitted, &saved_fields)
+                                && *id == ed.id
                             {
                                 base.accept_fields(sent, range.clone());
                             }
@@ -1343,10 +1359,27 @@ impl RelaysPage {
                         }
                         page.created_step(&relay, cx);
                     }
-                    Err(e) => page.state.error = Some(format!("{}: {}", e.code, e.message)),
+                    Err(e) => {
+                        page.new_step = None;
+                        let error = format!("{}: {}", e.code, e.message);
+                        if matches!(mode, WriteMode::Edit) {
+                            page.state.error = None;
+                        }
+                        if matches!(mode, WriteMode::Queued) || !page.waiting.is_empty() {
+                            let what = page.change_words(&patch);
+                            page.say_not_saved(&what, &error);
+                        } else {
+                            page.state.error = Some(error);
+                        }
+                    }
                 }
                 page.staff_picked_meanwhile(cx);
+                // Read again, the relay still says what was not saved.
+                let said = page.state.error.clone();
                 page.refresh_selected_if_newer(cx);
+                if page.state.error.is_none() {
+                    page.state.error = said;
+                }
                 cx.notify();
             });
         })
@@ -1777,14 +1810,21 @@ impl RelaysPage {
     /// room for its comments, and keeps doing so as the relay grows, until a
     /// card is placed by hand. Undone as a move is, and framed again.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        if self.leaves_first(|p, cx| p.arrange(cx)) || self.writing {
+        if self.leaves_first(|p, cx| p.arrange(cx)) {
             return;
         }
+        if self.is_saving() {
+            self.wait(waiting::Waiting::Arrange);
+            return;
+        }
+        self.arrange_now(cx);
+    }
+    fn arrange_now(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.state.relay.clone() else {
             return;
         };
         let before = self
-            .shown_board(&m, false, cx)
+            .still_board(&m)
             .cards
             .iter()
             .map(|c| ahjo_relays_contract::LayoutCard {
@@ -1799,6 +1839,7 @@ impl RelaysPage {
                 ..Default::default()
             },
             before,
+            "Arrange".into(),
             true,
             cx,
         );

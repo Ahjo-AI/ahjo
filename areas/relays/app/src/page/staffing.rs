@@ -211,12 +211,12 @@ impl RelaysPage {
     }
 
     /// Every write's end calls this once `writing` is false: the picks made
-    /// for a seat while it was in flight go on that seat, then a card whose
-    /// delete waited goes, then a card being left saves the rest of its edits
-    /// and closes.
+    /// for a seat while it was in flight go on that seat, then what else was
+    /// done meanwhile is written, then a card being left saves the rest of
+    /// its edits and closes.
     pub(super) fn staff_picked_meanwhile(&mut self, cx: &mut Context<Self>) {
         self.write_staff_picked(cx);
-        self.delete_waiting(cx);
+        self.write_waiting(cx);
         self.go_on_leaving(cx);
     }
     /// The next pick made for a seat goes on it as the last write left it.
