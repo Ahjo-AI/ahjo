@@ -5,6 +5,8 @@
 mod home;
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ahjo_desk_contract::{
@@ -290,6 +292,51 @@ fn copies_wait_for_the_folder_the_user_keeps_them_in() {
     until("moved", &|| near(&home).is_empty());
     assert_eq!(shown(&home, "Q1/1/m1").body, b"oak");
     assert_eq!(shown(&home, "Q2/1/m1").body, b"elm");
+}
+
+/// Each copy that waits is a pipe, so a move stands at it until the test ends
+/// it: the server is told to stop while it is at the first.
+#[cfg(unix)]
+#[test]
+fn a_server_told_to_stop_does_not_first_move_every_copy() {
+    const COPIES: usize = 40;
+    let home = Home::new("[desk]\nmedia = \"drive\"\n");
+    std::fs::create_dir_all(home.config().join("drive")).unwrap();
+    let folder = home.config().join("data/media/aa");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (reached, moves) = std::sync::mpsc::channel();
+    for number in 0..COPIES {
+        let pipe = folder.join(format!("aa{number:062}"));
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let reached = reached.clone();
+        // Opens once the server reads it. Those it never reads stay behind.
+        std::thread::spawn(move || {
+            let held = std::fs::File::options().write(true).open(pipe).unwrap();
+            let _ = reached.send(held);
+        });
+    }
+    let mut server = home.serve();
+    let first = moves.recv_timeout(PATIENCE).unwrap();
+    let pid = server.0.id().to_string();
+    assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+    drop(first);
+    let (mut moved, started) = (1, Instant::now());
+    while server.0.try_wait().unwrap().is_none() {
+        assert!(started.elapsed() < PATIENCE, "it never stopped");
+        if let Ok(next) = moves.recv_timeout(Duration::from_millis(100)) {
+            // As slow as a large file to a slow drive.
+            std::thread::sleep(Duration::from_millis(100));
+            moved += 1;
+            drop(next);
+        }
+    }
+    assert!(moved < COPIES, "it moved every copy first");
 }
 
 #[test]

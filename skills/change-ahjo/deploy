@@ -16,8 +16,8 @@ usage: deploy --notes <file> [--commit <commit>]
 
   --notes  tag the commit as the next version v<N> with the notes in file
            (one change a line, for the user; GitHub shows them publicly),
-           build it (node and Swarm in the deploy worktree, the Windows apps
-           in ahjo-build), upgrade the node, check, push the tag. A commit
+           build it (node, Swarm and Desk in the deploy worktree, the Windows
+           apps in ahjo-build), upgrade the node, check, push the tag. A commit
            already tagged is deployed again as its own version, notes unused.
   --commit with --notes: deploy this commit instead of origin/main's newest,
            such as the one that was tried while main moved on. It must be on
