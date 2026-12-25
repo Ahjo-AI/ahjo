@@ -150,6 +150,18 @@ impl Instance {
         find_in(product, &folder, named)
     }
 
+    /// The folder of `product`'s instances on this machine, and each whose
+    /// file is there.
+    pub fn every(product: Product) -> Result<(PathBuf, Vec<Instance>), Error> {
+        let folder = Identity::config_dir()
+            .map_err(|error| bad(format!("{error:#}")))?
+            .join(product.name);
+        let files = installed(&folder)?;
+        let load = |file: &PathBuf| Instance::load(product, file);
+        let instances = files.iter().map(load).collect::<Result<_, _>>()?;
+        Ok((folder, instances))
+    }
+
     /// A development instance in `folder`, made there on first use: a data
     /// folder and a free port of its own. Refused when its data is an
     /// installed instance's.

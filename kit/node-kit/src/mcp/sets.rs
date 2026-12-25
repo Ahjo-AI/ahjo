@@ -17,8 +17,8 @@
 //! names: `command_search` finds the writes among those, each with its own
 //! tool to run it, and no other.
 //!
-//! In a set that forwards another server ([`ToolSet::forward`]) the three find
-//! and run that server's tools too, from the list it gives, by its own hints
+//! In a set that forwards other servers ([`ToolSet::forward`]) the three find
+//! and run those servers' tools too, from the list each gives, by its own hints
 //! of what each does.
 //!
 //! Both run a command the way `tools/call` does: the same `node` check,
@@ -30,10 +30,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::once::Once;
-use super::upstream::{Answer, Upstream};
+use super::upstream::{Answer, Listed, Upstream};
 use crate::config::NodeSection;
 use crate::{Command, Effect, Listing};
 use ahjo_core::{Error, NodeId};
+use futures_util::StreamExt;
+use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -56,18 +59,8 @@ pub struct ToolSet {
     pub instructions: fn(&NodeSection) -> String,
     /// What `command_search` knows people call the commands' words.
     pub vocabulary: Vocabulary,
-    /// An area whose upstream MCP server ([`super::Upstream`], from
-    /// [`crate::Area::upstream`]) the set forwards: it lists that server's
-    /// tools after its own, as the server lists them, and calls them
-    /// through it. The set leaves the area's own commands: it names none of
-    /// them, and `command_search`, `command_read` and `command_change` find
-    /// and run the server's tools in their place.
-    pub forward: Option<&'static str>,
-    /// Which of the forwarded server's tools the set lists, by name or by an
-    /// old name the server says still answers; `None` lists all.
-    /// `command_search` finds the others, and each still answers to its
-    /// name.
-    pub forwarded: Option<&'static [&'static str]>,
+    /// The areas whose own MCP servers the set forwards.
+    pub forward: &'static [Forward],
     /// The changes `command_change` runs, by command name, if the set names
     /// it: `None` runs every change the set reaches, a list only those.
     /// `command_search` finds the others without a tool to run them, and
@@ -85,6 +78,62 @@ pub struct ToolSet {
     pub renamed: &'static [Renamed],
     /// The clients known to call through the connectors' door ([`Client`]).
     pub clients: &'static [Client],
+}
+
+/// An area whose upstream MCP server ([`super::Upstream`], from
+/// [`crate::Area::upstream`]) a set forwards: it lists that server's tools
+/// after its own, as the server lists them, and calls them through it. The
+/// set leaves the area's own commands: it names none of them, and
+/// `command_search`, `command_read` and `command_change` find and run the
+/// server's tools in their place.
+#[derive(Clone, Copy)]
+pub struct Forward {
+    pub area: &'static str,
+    /// Which of the server's tools the set lists, by name or by an old name
+    /// the server says still answers; `None` lists all. `command_search`
+    /// finds the others, and each still answers to its name.
+    pub lists: Option<&'static [&'static str]>,
+}
+
+/// A server a set forwards, as the node reaches it.
+#[derive(Clone)]
+pub(super) struct Forwarded {
+    pub upstream: Arc<Upstream>,
+    /// What its tools are found under.
+    pub area: &'static str,
+    /// [`Forward::lists`].
+    pub lists: Option<&'static [&'static str]>,
+}
+
+/// The server of `servers` that has a tool called `name`, with the tools it
+/// lists: the first to say so, so that one which does not answer holds up no
+/// other's. An error only when none has it and some did not say.
+pub(super) async fn serving(
+    servers: &[Forwarded],
+    name: &str,
+) -> Result<Option<(Arc<Upstream>, Listed)>, Error> {
+    let mut asked: FuturesUnordered<_> = (servers.iter())
+        .map(|server| async { (&server.upstream, server.upstream.tools().await) })
+        .collect();
+    let mut silent: Option<Error> = None;
+    while let Some((upstream, listed)) = asked.next().await {
+        match listed {
+            Ok(tools) if tools.tool(name).is_some() => {
+                return Ok(Some((upstream.clone(), tools)));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                silent = Some(match silent {
+                    Some(other) => {
+                        let both = format!("{}; {}", other.message, error.message);
+                        Error::new(other.code, both)
+                    }
+                    None => error,
+                });
+            }
+        }
+    }
+    silent.map_or(Ok(None), Err)
 }
 
 /// A client of a connector, such as ChatGPT.
@@ -170,10 +219,10 @@ pub struct Arrival<'a> {
 }
 
 impl ToolSet {
-    /// Whether the set leaves the area `name` to the server it forwards
-    /// ([`ToolSet::forward`]).
+    /// Whether the set leaves the area `name` to the server of it that it
+    /// forwards ([`ToolSet::forward`]).
     pub fn leaves(&self, name: &str) -> bool {
-        self.forward == Some(name)
+        self.forward.iter().any(|forward| forward.area == name)
     }
 }
 
@@ -207,9 +256,8 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                 set.name
             )));
         }
-        if let Some(area) = set.forward
-            && !areas.iter().any(|a| a.name == area)
-        {
+        let is_area = |area: &str| areas.iter().any(|a| a.name == area);
+        if let Some(Forward { area, .. }) = set.forward.iter().find(|f| !is_area(f.area)) {
             return Err(conflict(format!(
                 "the tool set {} forwards {area}, which is no area",
                 set.name
@@ -400,7 +448,7 @@ impl Runs {
         }
     }
 
-    /// The tool that runs `name`, a tool of the forwarded server that does
+    /// The tool that runs `name`, a tool of a forwarded server that does
     /// `effect`: a relay where the set has one for it, else its own.
     fn with_forwarded(self, name: &str, effect: Effect) -> &str {
         if effect.reads() && self.direct.contains(&READ) {
@@ -439,12 +487,11 @@ pub(super) struct Relays {
     pub runs: Runs,
     pub renamed: &'static [Renamed],
     pub once: Arc<Once>,
-    /// The server whose tools the set forwards, and the area its tools are
-    /// found under.
-    pub forward: Option<(Arc<Upstream>, &'static str)>,
+    /// The servers whose tools the set forwards.
+    pub forward: Vec<Forwarded>,
 }
 
-/// A call of a relay that may be for a tool of the forwarded server.
+/// A call of a relay that may be for a tool of a forwarded server.
 pub(super) struct Given {
     pub command: String,
 }
@@ -471,7 +518,7 @@ impl Relays {
     }
 
     /// What `args`, those of `relay`, ask for, if that is no command of this node:
-    /// a tool of the forwarded server, or nothing there is. Arguments the
+    /// a tool of a forwarded server, or nothing there is. Arguments the
     /// `relay` does not take are its own to refuse.
     pub(super) fn given(&self, relay: &str, args: &Value) -> Option<Given> {
         let fields = args.as_object()?;
@@ -491,25 +538,23 @@ impl Relays {
         })
     }
 
-    /// Whether `relay` runs `name`, a tool of the forwarded server that does
+    /// Whether `relay` runs `name`, a tool of a forwarded server that does
     /// `effect`; else why not.
     pub(super) fn admits(&self, relay: &str, name: &str, effect: Effect) -> Result<(), Error> {
         let with = self.runs.with_forwarded(name, effect);
         admits(relay, name, effect, self.runs, Some(with))
     }
 
-    /// Runs the forwarded server's tool that `args`, those of `relay`, name.
+    /// Runs the tool of `upstream` that `args`, those of `relay`, name.
     /// The answer to a key is kept as [`run`](Relays::run)'s is; only one
     /// that went well, so that a failed change can be sent again.
     pub(super) async fn forwarded(
         &self,
+        upstream: Arc<Upstream>,
         relay: &Command,
         given: Given,
         args: &Value,
     ) -> Result<Answer, Error> {
-        let Some((upstream, _)) = self.forward.clone() else {
-            return Err(unknown(&given.command));
-        };
         let mut args = args.clone();
         // One among a read's arguments is the server's to refuse.
         if relay.name == CHANGE {
@@ -577,29 +622,34 @@ impl Relays {
         })
     }
 
-    /// `command_search`, over this node's commands and the forwarded server's
-    /// tools. When that server does not answer, the rest is searched and the
+    /// `command_search`, over this node's commands and the forwarded servers'
+    /// tools. When one of those does not answer, the rest is searched and the
     /// answer says so.
     async fn search(&self, args: SearchCommands) -> Result<CommandsFound, Error> {
-        let mut silent = None;
-        let theirs = match &self.forward {
-            None => Vec::new(),
-            Some((upstream, area)) => match upstream.tools_within(SEARCH_WAITS).await {
-                Ok(listed) => listed.tools,
+        let asked = (self.forward.iter()).map(|it| it.upstream.tools_within(SEARCH_WAITS));
+        let answers = join_all(asked).await;
+        let (mut theirs, mut silent) = (Vec::new(), Vec::new());
+        for (server, answer) in self.forward.iter().zip(answers) {
+            match answer {
+                Ok(listed) => theirs.push((server.area, listed.tools)),
                 Err(error) => {
                     eprintln!("ahjo: {error}; its tools are not searched");
-                    silent = Some(*area);
-                    Vec::new()
+                    silent.push(server.area);
                 }
-            },
-        };
+            }
+        }
         let own = Entry::commands(&self.every, self.runs);
-        let area = self.forward.as_ref().map_or("", |(_, area)| area);
         let forwarded = (theirs.iter())
-            .filter(|tool| !self.every.iter().any(|c| tool["name"] == c.name))
-            .filter_map(|tool| Entry::forwarded(tool, area, self.runs));
+            .flat_map(|(area, tools)| tools.iter().map(move |tool| (*area, tool)))
+            .filter(|(_, tool)| !self.every.iter().any(|c| tool["name"] == c.name))
+            .filter_map(|(area, tool)| Entry::forwarded(tool, area, self.runs));
         let every: Vec<Entry> = own.chain(forwarded).collect();
-        let missing = silent.map(|area| format!("The {area} tools could not be searched now."));
+        let missing = (!silent.is_empty()).then(|| {
+            format!(
+                "The {} tools could not be searched now.",
+                silent.join(" and ")
+            )
+        });
         let room = missing.as_ref().map_or(0, |said| said.len() + 20);
         let mut found = find(&every, self.vocabulary, args, room)?;
         if let Some(missing) = missing {
@@ -663,7 +713,7 @@ fn admits(
     }
 }
 
-/// How long a search waits for the forwarded server's list.
+/// How long a search waits for the forwarded servers' lists.
 const SEARCH_WAITS: Duration = Duration::from_secs(2);
 
 /// The most bytes an answer of `command_search` takes, a schema aside.
@@ -703,7 +753,7 @@ struct Term {
     word: Option<String>,
 }
 
-/// What `command_search` finds: a command of this node, or a tool of the
+/// What `command_search` finds: a command of this node, or a tool of a
 /// server the set forwards.
 struct Entry<'a> {
     name: &'a str,
@@ -933,12 +983,12 @@ fn find(
                 1.0 + (candidates.len().max(1) as f64 / named as f64).ln()
             })
             .collect();
-        let mut scored: Vec<(f64, usize, &Entry, Vec<String>)> = candidates
+        let mut scored: Vec<(f64, usize, &Entry, Vec<String>, usize)> = candidates
             .iter()
             .enumerate()
             .filter_map(|(at, command)| {
-                let (score, why) = score(command, &terms, &weights);
-                (score > 0.0).then_some((score, at, *command, why))
+                let (score, why, met) = score(command, &terms, &weights);
+                (score > 0.0).then_some((score, at, *command, why, met))
             })
             .collect();
         // Of two that match equally well, the one whose name says less that
@@ -951,16 +1001,23 @@ fn find(
                 .then_with(|| a.2.words.len().cmp(&b.2.words.len()))
                 .then(a.1.cmp(&b.1))
         });
-        // A match much weaker than the best is noise on the first page:
-        // once a noun and a verb matched, the noun alone is not enough.
-        // It is still a match, on the pages after.
-        if let Some(best) = scored.first() {
-            strong = scored.iter().filter(|s| s.0 * 3.0 >= best.0 * 2.0).count();
-            clear = strong == 1 && best.3.len() == terms.len();
+        // A match much weaker than the best is noise on the first page. So
+        // is one by a single word of its name once two of the best's were
+        // meant, a noun and a verb: the noun alone is not enough, nor the
+        // verb, however rare the words are among all the commands. They are
+        // still matches, on the pages after.
+        if let Some((most, _, _, why, met)) = scored.first() {
+            let (most, meets_all, met) = (*most, why.len() == terms.len(), *met);
+            let is_weak = |met_too: usize| met >= 2 && met_too < 2;
+            scored.sort_by_key(|s| is_weak(s.4));
+            strong = (scored.iter())
+                .filter(|s| s.0 * 3.0 >= most * 2.0 && !is_weak(s.4))
+                .count();
+            clear = strong == 1 && meets_all;
         }
         scored
             .into_iter()
-            .map(|(_, _, c, why)| (c, why.join(", ")))
+            .map(|(_, _, c, why, _)| (c, why.join(", ")))
             .collect()
     };
     if let Some(named) = named {
@@ -1136,23 +1193,27 @@ fn noun(name: &str) -> &str {
     name.split('_').next().unwrap_or(name)
 }
 
-/// How well `command` answers `terms`, each weighed as given; and which
-/// word matched where.
-fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>) {
+/// How well `command` answers `terms`, each weighed as given; which word
+/// matched where; and how many words of its name they met.
+fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>, usize) {
     let mut total = 0.0;
     let mut why = Vec::new();
+    let mut met = Vec::new();
     for (term, weight) in terms.iter().zip(weights) {
         let Some((points, part)) = hit(command, term) else {
             continue;
         };
         total += points as f64 * weight;
+        if command.words.contains(&&*part) && !met.contains(&part) {
+            met.push(part.clone());
+        }
         why.push(if part == term.said {
             part
         } else {
             format!("{} → {part}", term.said)
         });
     }
-    (total, why)
+    (total, why, met.len())
 }
 
 /// Where `term` meets `command`, best first: a noun (the name's first
@@ -1378,6 +1439,21 @@ mod tests {
                 "Start an agent on a brief.",
             ),
         ]
+    }
+
+    /// Once a command answers both the noun and the verb, one that has the
+    /// verb alone is not beside it, though the verb is a rare word.
+    #[test]
+    fn a_verb_alone_is_weak_beside_a_noun_and_a_verb() {
+        let mut every = every();
+        every.push(command("ask_approve", Effect::Writes, "Approve an ask."));
+        // Runs are common, so that approving weighs far more.
+        every.extend([(); 60].map(|()| command("run_stop", Effect::Writes, "Stop a run.")));
+        let both = search(&every, json!({ "query": "approve run" }));
+        assert_eq!(names(&both)[0], "run_approve", "{both}");
+        assert!(!names(&both).contains(&"ask_approve"), "{both}");
+        let alone = search(&every, json!({ "query": "approve" }));
+        assert!(names(&alone).contains(&"ask_approve"), "{alone}");
     }
 
     /// Of two commands a query matches equally well, the one whose name

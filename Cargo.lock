@@ -131,6 +131,8 @@ dependencies = [
  "ahjo-brain",
  "ahjo-brain-server",
  "ahjo-core",
+ "ahjo-desk",
+ "ahjo-desk-contract",
  "ahjo-desk-server",
  "ahjo-files",
  "ahjo-harness",
@@ -438,6 +440,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-desk"
+version = "0.1.0"
+dependencies = [
+ "ahjo-core",
+ "ahjo-desk-contract",
+ "ahjo-node-kit",
+ "anyhow",
+ "serde",
+]
+
+[[package]]
 name = "ahjo-desk-contract"
 version = "0.1.0"
 dependencies = [
@@ -485,6 +498,8 @@ dependencies = [
  "futures-util",
  "image",
  "jiff",
+ "percent-encoding",
+ "pulldown-cmark",
  "regex",
  "resvg",
  "rquickjs",
@@ -501,6 +516,7 @@ name = "ahjo-files"
 version = "0.1.0"
 dependencies = [
  "ahjo-core",
+ "ahjo-desk-contract",
  "ahjo-files-contract",
  "ahjo-node-kit",
  "ahjo-term",

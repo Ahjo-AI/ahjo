@@ -119,11 +119,41 @@ const WORD_FORMS: &[Query] = &[
     ("comments on an issue", &["issue_list_comments"]),
 ];
 
+/// The Desk's questions (ahjo-ljqb.2), measured apart for the same reason. The
+/// first four are what a chat tried on 2026-12-25.
+const DESK: &[Query] = &[
+    ("desk answer", &["ask_answer"]),
+    ("answer ask", &["ask_answer"]),
+    ("list desk asks", &["ask_list"]),
+    ("completion notice", &["ask_show", "ask_list", "ask_read"]),
+    ("open questions", &["ask_list"]),
+    ("what is waiting for me", &["ask_list"]),
+    (
+        "submit my answer to a question on the desk",
+        &["ask_answer"],
+    ),
+];
+
+/// The Desk's that its vocabulary was not tuned on.
+const DESK_HELD_OUT: &[Query] = &[
+    ("which decisions are open on the desk", &["ask_list"]),
+    ("comment on a desk question", &["ask_comment"]),
+    ("find the ask about ropes", &["ask_search"]),
+    ("show ask AH194", &["ask_show"]),
+    ("read an earlier round of an ask", &["ask_read"]),
+    (
+        "pick an option on the desk for me",
+        &["ask_answer", "ask_show"],
+    ),
+];
+
 /// The groups of questions, by their names in the baseline.
 const QUESTIONS: &[(&str, &[Query])] = &[
     ("tuned", TUNED),
     ("held_out", HELD_OUT),
     ("word_forms", WORD_FORMS),
+    ("desk", DESK),
+    ("desk_held_out", DESK_HELD_OUT),
 ];
 
 /// Intents written after the vocabulary was, to see that it generalises;
@@ -201,7 +231,13 @@ const LONG: usize = 240;
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     let brain = Brain::start().await;
-    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &brain.bridge()) else {
+    let (desk, _dir) = desk().await;
+    let bridges = format!(
+        "{}[desk]\nbridge = \"http://{}/mcp/agent\"\n",
+        brain.bridge(),
+        desk.address
+    );
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &bridges) else {
         return;
     };
     let address = node.address;
@@ -212,6 +248,14 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     )
     .await;
     let brains = names(&brains);
+    // The Desk's are Ahjo's own, so held to the same length, found or listed.
+    let asked = request("tools/list", json!({}));
+    let (_, desks) = post(desk.address, "/mcp/agent", asked).await;
+    for tool in desks["result"]["tools"].as_array().unwrap() {
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.chars().count() <= LONG, "{description}");
+    }
+    let desks = names(&desks);
     let mut measured = json!({ "sets": {}, "discovery": {} });
 
     // A description an agent reads is whole sentences, however its doc
@@ -255,7 +299,11 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         });
         // The set gives them by names they had before, or have now.
         let theirs = names_of(&|tool| brains.contains(&tool["name"]));
-        assert_eq!(Some(theirs.len()), set.forwarded.map(<[_]>::len));
+        let named = set
+            .forward
+            .iter()
+            .flat_map(|it| it.lists.unwrap_or_default());
+        assert_eq!(theirs.len(), named.count());
         assert!(long.is_empty(), "over {LONG} characters: {long:?}");
         assert!(unkeyed.is_empty(), "changes without a key: {unkeyed:?}");
         let empty = names_of(&|tool| says_nothing(&tool["inputSchema"]));
@@ -278,7 +326,10 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         );
     }
 
+    // Where a tool of the Desk's stands among the first for what is not asked of it.
+    let mut stray = Vec::new();
     for &(name, queries) in QUESTIONS {
+        let is_of_desk = [DESK, DESK_HELD_OUT].contains(&queries);
         let (mut at1, mut at3, mut precision, mut bytes) = (0, 0, 0.0, 0);
         let mut missed = Vec::new();
         for (query, answers) in queries {
@@ -286,6 +337,9 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             assert!(size <= 1_000, "{query}: the matches take {size} bytes");
             bytes += size;
             let top: Vec<&str> = found.iter().take(3).map(String::as_str).collect();
+            if !is_of_desk && top.iter().any(|n| desks.iter().any(|desk| desk == n)) {
+                stray.push(format!("{name}: {query} -> {top:?}"));
+            }
             if top.first().is_some_and(|n| answers.contains(n)) {
                 at1 += 1;
             } else {
@@ -312,10 +366,16 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         });
     }
 
+    assert!(
+        stray.is_empty(),
+        "the Desk's tools are in the way:\n{}",
+        stray.join("\n")
+    );
+
     // What a chat is not shown it finds by name: every tool that was listed
-    // before the list was cut, and every one of the brain's.
-    let brains = brains.iter().map(|name| name.as_str().unwrap());
-    for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(brains) {
+    // before the list was cut, and every one of the brain's and the Desk's.
+    let theirs = (brains.iter().chain(&desks)).map(|name| name.as_str().unwrap());
+    for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(theirs) {
         let (found, _) = search(address, name).await;
         assert_eq!(found, [name]);
     }
