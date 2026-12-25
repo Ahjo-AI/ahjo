@@ -107,7 +107,10 @@ pub fn summed(summed: &SpanSummed) -> String {
     }
     parts.extend((summed.new.iter()).map(|new| format!("{}\n    {}", new.text, words(new))));
     if summed.changed.is_empty() && summed.new.is_empty() {
-        parts.push("There is nothing to say of these days.".into());
+        parts.push(match summed.unsupported.is_empty() {
+            true => "There is nothing to say of these days.".into(),
+            false => "What was written of these days could not be shown to be true.".into(),
+        });
     }
     if !summed.unsupported.is_empty() {
         parts.push(unsupported(&summed.unsupported));

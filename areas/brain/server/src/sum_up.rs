@@ -15,23 +15,25 @@ use ahjo_node_kit::Command;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ask::{Asker, object, told};
+use crate::ask::{Asker, blocking, object, told};
 use crate::{Server, wire};
 
-/// The most of the changed words that the agent is given, in bytes: about
-/// 12 000 tokens.
+/// The most that the agent is given, in bytes, these instructions included:
+/// about 12 000 tokens.
 const MOST: usize = 48_000;
 
 const PROMPT: &str = "Below are the words that changed in the user's brain, a set of Markdown \
     pages, between two days. Tell the user what those changes add up to: what they held to be true \
     when the days began and is no longer, and what they know since that they did not know before.\n\n\
-    Each page has a number, and up to two parts: GONE, what it said when the days began and does \
-    not say at their end, and CAME, what it says since. A changed sentence may come with \
-    unchanged ones around it, and … stands where words were left out.\n\n\
+    Each page has a number, and up to three parts: GONE, what it said when the days began and \
+    does not say at their end; STILL, words of GONE that the pages say at their end too; and \
+    CAME, what it says since. A changed sentence may come with unchanged ones around it, and … stands where words were left out.\n\n\
     - `changed`: a belief that the changes made untrue. `was` says it as it was held, with a quote \
     from a GONE part, and `now` what is true instead, with a quote from a CAME part, of the same \
-    page or another. When the pages say nothing in its place, `now` is null. Leave out of \
-    `was` what still holds.\n\
+    page or another. When the pages say nothing in its place, `now` is null. What STILL \
+    has, or CAME says in other words, holds yet: neither state it in `was` nor quote it there, \
+    also when one sentence joins it to something that ended. Then state and quote only the part \
+    that ended.\n\
     - `new`: something learned, decided or found, with a quote from a CAME part.\n\
     - A sentence that is only worded otherwise, shortened, or left out in tidying made nothing \
     untrue. Words that are gone show that something stopped being true only when what came \
@@ -101,7 +103,7 @@ impl Asker {
             let brain = brain.clone();
             move || {
                 let span = brain.span(wire::days(&asked), None)?;
-                let words = brain.changed_words(&span, MOST)?;
+                let words = brain.changed_words(&span, MOST - heading(&span).len())?;
                 Ok((span, words))
             }
         })
@@ -121,23 +123,19 @@ impl Asker {
     }
 }
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
-) -> Result<T, Error> {
-    (tokio::task::spawn_blocking(work).await)
-        .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
-}
-
 fn title(page: &Spanned) -> &str {
     let last = page.after.as_ref().or(page.before.as_ref());
     last.map_or("", |then| &then.title)
 }
 
+/// What comes before the pages in the prompt.
+fn heading(span: &Span) -> String {
+    let (from, to) = (&span.from, &span.to);
+    format!("{PROMPT}\n\n# The words that changed from {from} to {to}\n")
+}
+
 fn prompt(span: &Span, words: &ChangedWords) -> String {
-    let mut prompt = format!(
-        "{PROMPT}\n\n# The words that changed from {} to {}\n",
-        span.from, span.to
-    );
+    let mut prompt = heading(span);
     for (number, page) in (1..).zip(&words.pages) {
         let spanned = &span.pages[page.at];
         let became = match (&spanned.before, &spanned.after) {
@@ -145,11 +143,12 @@ fn prompt(span: &Span, words: &ChangedWords) -> String {
             (_, None) => "a page that was deleted",
             _ => "a page that changed",
         };
-        prompt.push_str(&format!(
-            "\n=== Page {number}: {}, {became}\n",
-            title(spanned)
-        ));
-        for (part, text) in [("GONE", &page.gone), ("CAME", &page.came)] {
+        prompt.push_str(&format!("\n=== Page {number}: {}, {became}\n", page.title));
+        for (part, text) in [
+            ("GONE", &page.gone),
+            ("STILL", &page.still),
+            ("CAME", &page.came),
+        ] {
             if !text.is_empty() {
                 prompt.push_str(&format!("--- {part}\n{text}"));
             }
@@ -198,7 +197,7 @@ fn checked(
         read: SpanRead {
             pages: given.len(),
             cut: cut.map(|(page, _)| path(page)).collect(),
-            left_out: words.left_out,
+            left_out: words.left_out.clone(),
             desk_records: words.desk_records,
             inbox: words.inbox,
             unchanged: words.unchanged,
@@ -206,7 +205,15 @@ fn checked(
         },
         ..SpanSummed::default()
     };
-    let held = |stated: Stated, end| held(brain, span, &given, stated, end);
+    let held = |stated: Stated, end| {
+        let held = held(brain, span, &given, stated, end)?;
+        Ok::<_, Error>(held.and_then(|held| {
+            match end == End::Was && words.still_says(&held.quote) {
+                true => Err("another page still has the words quoted".to_owned()),
+                false => Ok(held),
+            }
+        }))
+    };
     for Changed { was, now } in answer.changed {
         let text = match &now {
             Some(now) => format!("{} Now: {}", was.statement.trim(), now.statement.trim()),

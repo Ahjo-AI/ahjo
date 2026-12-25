@@ -902,8 +902,10 @@ pub struct SpannedPage {
     pub after: Option<String>,
 }
 
-/// What the changes of a span add up to. With nothing in `changed` and `new`
-/// there is nothing to say, unless it is still `running`.
+/// What the changes of a span add up to. With nothing in `changed`, `new` and
+/// `unsupported` there is nothing to say, unless it is still `running`. With
+/// something in `unsupported` alone, what was written could not be shown to be
+/// true, which does not say that there is nothing.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SpanSummed {
     /// Its two ends and its time zone.

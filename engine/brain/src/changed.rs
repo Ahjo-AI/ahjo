@@ -4,6 +4,9 @@
 //! nothing, and neither did those that came and went within the span.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::resume_unwind;
+use std::sync::Arc;
+use std::thread;
 
 use ahjo_core::Error;
 
@@ -11,10 +14,18 @@ use crate::page::Page;
 use crate::past::{Span, Spanned, Then};
 use crate::policy::{Policy, top};
 use crate::quote::{NotSaid, has, plain, says};
-use crate::{Brain, front};
+use crate::{Brain, front, pages};
 
 /// A page that is told of at all has room for this many bytes.
 const FEWEST: usize = 600;
+/// The most of a page's title that is given.
+const TITLE: usize = 120;
+/// What whoever gives the words may write around those of one page.
+const AROUND: usize = 80;
+/// How many threads read the pages that the span did not touch.
+const AT_ONCE: usize = 4;
+/// The origin of a page that Ahjo Desk wrote.
+const DESK: &str = "desk";
 /// A paragraph up to this long is given whole when a sentence of it changed.
 const SHORT: usize = 300;
 /// What stands where words were left out.
@@ -33,15 +44,22 @@ pub struct ChangedWords {
     pub inbox: usize,
     /// Those whose words are what they were, such as one only moved.
     pub unchanged: usize,
+    /// The sentences that the pages of the span say when it ends, and those
+    /// they lost that another page says, as they read.
+    said: HashSet<String>,
 }
 
 #[derive(Debug)]
 pub struct ChangedPage {
     /// Which of the span's pages.
     pub at: usize,
+    /// Its title, or the start of a long one.
+    pub title: String,
     /// What it no longer says, a paragraph or an item a line, under its
     /// headings.
     pub gone: String,
+    /// What of `gone` still stands: on this page, or whole on another.
+    pub still: String,
     /// What it says since.
     pub came: String,
     /// There was no room for all of it.
@@ -49,10 +67,58 @@ pub struct ChangedPage {
 }
 
 impl Brain {
-    /// What `span` changed in the words of its pages, in at most about
-    /// `most` bytes.
+    /// What `span` changed in the words of its pages, in at most `most`
+    /// bytes, with [`AROUND`] of each page for its caller.
     pub fn changed_words(&self, span: &Span, most: usize) -> Result<ChangedWords, Error> {
-        Ok(changed(span, &self.folder.now()?.policy, most))
+        let now = self.folder.now()?;
+        let touched: HashSet<&str> = (span.pages.iter())
+            .flat_map(|page| {
+                let ends = [&page.before, &page.after].into_iter().flatten();
+                ends.map(|then| then.path.as_str())
+                    .chain([page.path.as_str()])
+            })
+            .collect();
+        // What the span did not touch is read as it is now. That is what it
+        // was at the span's end, unless somebody wrote it since.
+        let others: Vec<&Arc<Page>> = (now.pages.iter())
+            .filter(|page| !touched.contains(page.path.as_str()))
+            .filter(|page| !page.is_archived && !now.policy.is_inbox(&page.path))
+            .filter(|page| page.origin != DESK)
+            .filter(|page| (page.expires.as_ref()).is_none_or(|day| *day >= span.to))
+            .collect();
+        let elsewhere = |sought: &HashSet<String>| {
+            let read = |page: &Arc<Page>| {
+                let (_, bytes) = pages::read(&self.folder.root.join(&page.path)).ok()?;
+                let then = Then {
+                    path: page.path.clone(),
+                    text: String::from_utf8(bytes).ok()?,
+                    title: page.title.clone(),
+                    origin: page.origin.clone(),
+                };
+                let sentences = blocks(&then, &now.policy).into_iter();
+                let keys = sentences.flat_map(|it| it.sentences).map(|it| it.key);
+                Some(keys.filter(|key| sought.contains(key)).collect::<Vec<_>>())
+            };
+            let read = &read;
+            let share = others.len().div_ceil(AT_ONCE).max(1);
+            thread::scope(|scope| {
+                let shares: Vec<_> = (others.chunks(share))
+                    .map(|share| {
+                        scope.spawn(move || {
+                            share
+                                .iter()
+                                .filter_map(|it| read(it))
+                                .flatten()
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                (shares.into_iter())
+                    .flat_map(|share| share.join().unwrap_or_else(|panic| resume_unwind(panic)))
+                    .collect()
+            })
+        };
+        Ok(changed(span, &now.policy, most, &elsewhere))
     }
 
     /// Whether there is a page at `path` now.
@@ -80,6 +146,16 @@ impl Brain {
     }
 }
 
+impl ChangedWords {
+    /// Whether a page says all of `quote` when the span ends, sentence by
+    /// sentence.
+    pub fn still_says(&self, quote: &str) -> bool {
+        sentences(quote)
+            .iter()
+            .all(|it| self.said.contains(&it.key))
+    }
+}
+
 impl Then {
     /// Whether the words `quote` are anywhere on it.
     pub fn has(&self, quote: &str) -> bool {
@@ -94,7 +170,14 @@ struct Ends {
     is: Vec<Block>,
 }
 
-fn changed(span: &Span, policy: &Policy, most: usize) -> ChangedWords {
+/// What `span` changed. `elsewhere` finds which sentences the pages say that
+/// the span did not touch.
+fn changed(
+    span: &Span,
+    policy: &Policy,
+    most: usize,
+    elsewhere: &dyn Fn(&HashSet<String>) -> HashSet<String>,
+) -> ChangedWords {
     let mut words = ChangedWords::default();
     // Nobody has taken in what is in the inbox: it was not known before.
     let placed = |then: &Option<Then>| {
@@ -108,7 +191,7 @@ fn changed(span: &Span, policy: &Policy, most: usize) -> ChangedWords {
             words.unchanged += 1;
             continue;
         };
-        if last.origin == "desk" {
+        if last.origin == DESK {
             words.desk_records += 1;
         } else if policy.is_inbox(&last.path) {
             words.inbox += 1;
@@ -125,7 +208,11 @@ fn changed(span: &Span, policy: &Policy, most: usize) -> ChangedWords {
         let sentences = blocks.flat_map(|block| &block.sentences);
         sentences.map(|sentence| sentence.key.clone()).collect()
     };
-    let (before, after) = (all(|page| &page.was), all(|page| &page.is));
+    let (before, mut after) = (all(|page| &page.was), all(|page| &page.is));
+    let lost: HashSet<String> = before.difference(&after).cloned().collect();
+    if !lost.is_empty() {
+        after.extend(elsewhere(&lost));
+    }
     let mut found: Vec<Lines> = Vec::new();
     for Ends { at, was, is } in &read {
         let page = &span.pages[*at];
@@ -138,11 +225,22 @@ fn changed(span: &Span, policy: &Policy, most: usize) -> ChangedWords {
         };
         match gone.is_empty() && came.is_empty() {
             true => words.unchanged += 1,
-            false => found.push(Lines {
-                at: *at,
-                gone,
-                came,
-            }),
+            false => {
+                let last = page.after.as_ref().or(page.before.as_ref());
+                let mut title = last.map(|then| then.title.clone()).unwrap_or_default();
+                if title.len() > TITLE {
+                    title.truncate(title.floor_char_boundary(TITLE - GAP.len()));
+                    title.push_str(GAP);
+                }
+                let still = still(&gone.join("\n"), page.after.as_ref(), &after);
+                found.push(Lines {
+                    at: *at,
+                    title,
+                    gone,
+                    still: still.len(),
+                    came,
+                });
+            }
         }
     }
     let newest: HashMap<&str, usize> = (span.commits.iter().enumerate())
@@ -169,7 +267,12 @@ fn changed(span: &Span, policy: &Policy, most: usize) -> ChangedWords {
         fits
     });
     let share = share(found.iter().map(Lines::size).collect(), most);
-    words.pages = found.into_iter().map(|lines| lines.within(share)).collect();
+    let within = |lines: Lines| {
+        let page = span.pages[lines.at].after.as_ref();
+        lines.within(share, &|gone| still(gone, page, &after))
+    };
+    words.pages = found.into_iter().map(within).collect();
+    words.said = after;
     words
 }
 
@@ -196,7 +299,10 @@ fn share(mut sizes: Vec<usize>, most: usize) -> usize {
 /// The lines of one page that tell what changed.
 struct Lines {
     at: usize,
+    title: String,
     gone: Vec<String>,
+    /// How long that is which still stands of all that is gone.
+    still: usize,
     came: Vec<String>,
 }
 
@@ -206,31 +312,71 @@ fn size(lines: &[String]) -> usize {
 
 impl Lines {
     fn size(&self) -> usize {
-        size(&self.gone) + size(&self.came)
+        AROUND + self.title.len() + size(&self.gone) + self.still + size(&self.came)
     }
 
     /// In at most `most` bytes, of which neither side takes what the other
-    /// needs of its half.
-    fn within(self, most: usize) -> ChangedPage {
-        let (gone, came) = (size(&self.gone), size(&self.came));
-        let is_cut = gone + came > most;
-        let half = most / 2;
+    /// needs of its half. `still` says what of a text still stands.
+    fn within(self, most: usize, still: &dyn Fn(&str) -> String) -> ChangedPage {
+        let is_cut = self.size() > most;
+        let room = most.saturating_sub(AROUND + self.title.len());
+        let (gone, came) = (size(&self.gone) + self.still, size(&self.came));
+        let half = room / 2;
         let (gone, came) = match is_cut {
             false => (gone, came),
-            true if gone <= half => (gone, most - gone),
-            true if came <= half => (most - came, came),
+            true if gone <= half => (gone, room - gone),
+            true if came <= half => (room - came, came),
             true => (half, half),
         };
+        let mut text = first(&self.gone, gone);
+        let mut stands = still(&text);
+        if text.len() + stands.len() > gone {
+            // What still stands of a text is no longer than the text.
+            text = first(&self.gone, gone / 2);
+            stands = still(&text);
+        }
         ChangedPage {
             at: self.at,
-            gone: first(&self.gone, gone),
+            title: self.title,
+            gone: text,
+            still: stands,
             came: first(&self.came, came),
             is_cut,
         }
     }
 }
 
-/// The first of `lines`, in about `most` bytes.
+/// The clauses of `gone` that the page still has, and the sentences of it that
+/// any page has.
+fn still(gone: &str, page: Option<&Then>, said: &HashSet<String>) -> String {
+    let text = page.map_or_else(String::new, |then| plain(front::split(&then.text).body));
+    let mut still = String::new();
+    for sentence in gone
+        .lines()
+        .filter(|it| !it.starts_with('#'))
+        .flat_map(sentences)
+    {
+        if said.contains(&sentence.key) {
+            still.push_str(&format!("{}\n", sentence.text));
+            continue;
+        }
+        let mut clauses = vec![unlisted(&sentence.text)];
+        for mark in ["; ", ", ", ": ", " and ", " but "] {
+            clauses = clauses.iter().flat_map(|it| it.split(mark)).collect();
+        }
+        for clause in clauses {
+            let key = plain(clause);
+            let key = key.trim_end_matches(['.', '!', '?', ',', ';', ':']);
+            let letters = key.chars().filter(|it| it.is_alphanumeric()).count();
+            if letters >= 12 && has(&text, key) {
+                still.push_str(&format!("{}\n", clause.trim_end_matches('.')));
+            }
+        }
+    }
+    still
+}
+
+/// The first of `lines`, in at most `most` bytes.
 fn first(lines: &[String], most: usize) -> String {
     let mut text = String::new();
     for line in lines {
@@ -240,6 +386,9 @@ fn first(lines: &[String], most: usize) -> String {
             text.push('\n');
             continue;
         }
+        let Some(room) = room.checked_sub(GAP.len() + 1) else {
+            break;
+        };
         let end = line.floor_char_boundary(room);
         let end = line[..end].rfind(' ').unwrap_or(0);
         text.push_str(&format!("{}{GAP}\n", &line[..end]));
@@ -260,7 +409,8 @@ struct Block {
 #[derive(Debug)]
 struct Sentence {
     text: String,
-    /// What it reads as, however it is marked and broken into lines.
+    /// What it reads as, however it is marked and broken into lines, and
+    /// without the point it ends with, which who quotes it may leave out.
     key: String,
 }
 
@@ -366,9 +516,12 @@ fn unlisted(line: &str) -> &str {
     rest.unwrap_or(line)
 }
 
+/// What a sentence ends with.
+const ENDS: &[char] = &['.', '!', '?'];
+
 fn sentence(text: &str) -> Sentence {
     Sentence {
-        key: plain(unlisted(text)),
+        key: plain(unlisted(text)).trim_end_matches(ENDS).to_owned(),
         text: text.to_owned(),
     }
 }
@@ -440,7 +593,7 @@ mod tests {
     }
 
     fn read(span: &Span, most: usize) -> ChangedWords {
-        changed(span, &Policy::default(), most)
+        changed(span, &Policy::default(), most, &|_| HashSet::new())
     }
 
     #[test]
@@ -487,6 +640,21 @@ mod tests {
     }
 
     #[test]
+    fn what_of_a_gone_sentence_still_stands_is_told_apart() {
+        let was = "The mill runs on water; a motor was too noisy. The gate is shut at night.\n";
+        let is = "The mill runs on water until October.\n";
+        let span = span(&[("a.md", Some(was), Some(is))]);
+        let said = |_: &HashSet<String>| HashSet::from(["The gate is shut at night".to_owned()]);
+        let words = changed(&span, &Policy::default(), 10_000, &said);
+        let still = "The mill runs on water\nThe gate is shut at night.\n";
+        assert_eq!(words.pages[0].still, still);
+        assert!(words.still_says("The gate is shut at night"));
+        // One that stands beside one that does not is no reason to refuse.
+        assert!(!words.still_says("A motor was too noisy. The gate is shut at night."));
+        assert!(!words.still_says("a motor was too noisy"));
+    }
+
+    #[test]
     fn what_has_no_room_is_named_and_pages_that_lost_words_come_first() {
         let long = |word: &str| {
             let lines = (0..100).map(|at| format!("- {word} number {at} is on this line\n"));
@@ -503,14 +671,14 @@ mod tests {
         assert_eq!(told, [(1, true), (0, true), (2, false)]);
         let page = &words.pages[0];
         assert!(page.gone.ends_with("\u{2026}\n") && page.came.ends_with("\u{2026}\n"));
-        let size: usize = words
+        let sizes = words
             .pages
             .iter()
-            .map(|it| it.gone.len() + it.came.len())
-            .sum();
-        assert!((1500..2050).contains(&size), "{size}");
+            .map(|it| it.title.len() + it.gone.len() + it.still.len() + it.came.len() + AROUND);
+        let size: usize = sizes.sum();
+        assert!((1800..=2000).contains(&size), "{size}");
 
-        let words = read(&all, 700);
+        let words = read(&all, 800);
         assert_eq!(words.pages[0].at, 1);
         assert_eq!(words.left_out, ["a.md"]);
         assert_eq!(words.pages.len(), 2);

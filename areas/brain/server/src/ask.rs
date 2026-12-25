@@ -98,9 +98,7 @@ impl Asker {
         let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
         let answer: Answer =
             (self.says(&prompt, &schema(), Some(&self.tools), "brain search")).await?;
-        tokio::task::spawn_blocking(move || checked(&brain, answer, &chat_names(&data)?))
-            .await
-            .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
+        blocking(move || checked(&brain, answer, &chat_names(&data)?)).await
     }
 
     /// What the agent says to `prompt`, with the brain's `tools` if any.
@@ -122,6 +120,14 @@ impl Asker {
         let said = agent.ask(prompt, schema, tools).await;
         said.map_err(|why| Error::new(AGENT_FAILED, format!("{why}. {instead} needs no agent")))
     }
+}
+
+/// What `work` gives, off the server's own threads.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    (tokio::task::spawn_blocking(work).await)
+        .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
 }
 
 /// The brain's tools that only read, where the server at `address` has them.

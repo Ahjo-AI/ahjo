@@ -144,7 +144,7 @@ fn a_statement_stands_only_on_words_that_its_page_had_at_that_end_of_the_days() 
     holds(
         &prompt,
         &[
-            "=== Page 1: Page, a page that changed\n--- GONE\nOak is cheap for now. Pine never lasts.\n--- CAME\n",
+            "=== Page 1: Page, a page that changed\n--- GONE\nOak is cheap for now. Pine never lasts.\n--- STILL\nPine never lasts.\n--- CAME\n",
             "=== Page 2: Page, a page that was deleted\n",
             "=== Page 3: Page, a new page\n",
         ],
@@ -244,16 +244,18 @@ fn days_with_too_much_say_what_was_left_out() {
     let _serving = serve_with(&home, &answer, "");
     let summed = home.call("span_sum_up", &json!({"span": span()}));
     let count = |of: &str| summed["read"][of].as_array().unwrap().len();
-    assert_eq!(summed["read"]["pages"], 80);
-    assert_eq!((count("cut"), count("left_out")), (80, 40));
-    assert!(told(&home, "prompt").len() < 60_000);
+    let given = summed["read"]["pages"].as_u64().unwrap() as usize;
+    assert!((60..80).contains(&given), "{given}");
+    assert_eq!((count("cut"), count("left_out")), (given, 120 - given));
+    let size = told(&home, "prompt").len();
+    assert!((40_000..=48_000).contains(&size), "{size}");
     let (out, _, _) = home.run(&[&["sum-up"], &SPAN[..]].concat());
     holds(
         &out,
         &[
-            "Read only in part, for want of room: 80 page(s): ",
-            "Not read, for want of room: 40 page(s): ",
-            ", and 30 more",
+            "Read only in part, for want of room: ",
+            "Not read, for want of room: ",
+            " more",
         ],
     );
 }
@@ -300,4 +302,81 @@ fn an_agent_ends_when_its_caller_without_a_key_leaves() {
         asking.kill().unwrap();
         asking.wait().unwrap();
     });
+}
+
+/// Titles and what is written around the words count too.
+#[test]
+fn a_great_many_small_pages_keep_to_the_same_size() {
+    let home = in_git(&[]);
+    // A commit of more than 300 pages is left out whole.
+    for part in 0..4 {
+        for at in 0..250 {
+            let title = format!("Plank {part} {at}, {}", "sawn and dried ".repeat(20));
+            let text = format!("---\nkind: note\nsummary: \"\"\n---\n# {title}\n\nIt is oak.\n");
+            home.write(&format!("knowledge/planks/plank-{part}-{at}.md"), &text);
+        }
+        home.commit_at(&format!("2031-02-1{part}T12:00:00Z"), "Planks");
+    }
+    let answer = answer_with_no_tool(&json!({"changed": [], "new": []}));
+    let _serving = serve_with(&home, &answer, "");
+    let summed = home.call("span_sum_up", &json!({"span": span()}));
+    let size = told(&home, "prompt").len();
+    // Room is kept for the most that is written around a page.
+    assert!((30_000..=48_000).contains(&size), "{size}");
+    let left = summed["read"]["left_out"].as_array().unwrap().len();
+    assert_eq!(
+        left as u64 + summed["read"]["pages"].as_u64().unwrap(),
+        1000
+    );
+}
+
+/// The brain still says it, on a page that nobody touched in the days.
+#[test]
+fn what_another_page_still_says_is_not_told_as_untrue() {
+    let home = in_git(&[]);
+    let desk = "---\nkind: research\norigin: desk\nsummary: \"Asked\"\n---\n# Asked\n\nPine is dear this year.\n";
+    home.write("evidence/desk-pine.md", desk);
+    home.write(
+        "knowledge/yard/gate.md",
+        &page("Gate", "It creaks. The gate is **shut** at\nnight."),
+    );
+    home.write(
+        "knowledge/yard/yard.md",
+        &page("Yard", "Pine is dear this year. The gate is shut at night."),
+    );
+    home.commit_at("2031-01-10T12:00:00Z", "Before");
+    home.write(
+        "knowledge/yard/yard.md",
+        &page("Yard", "Pine costs little now."),
+    );
+    home.commit_at("2031-02-10T12:00:00Z", "Pine");
+    let was = |quote| json!({"was": stated("Untrue.", "yard", quote, &["yard"]), "now": null});
+    let answer = json!({"new": [], "changed": [
+        was("The gate is shut at night"),
+        was("Pine is dear this year. The gate is shut at night."),
+        was("Pine is dear this year."),
+    ]});
+    let _serving = serve_with(&home, &answer_with_no_tool(&answer), "");
+    let summed = home.call("span_sum_up", &json!({"span": span()}));
+    holds(
+        &told(&home, "prompt"),
+        &["--- STILL\nThe gate is shut at night.\n--- CAME\n"],
+    );
+    let left = summed["unsupported"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{summed}");
+    holds(&left[0]["why"].to_string(), &["another page still has"]);
+    assert_eq!(summed["changed"].as_array().unwrap().len(), 2);
+
+    // With nothing left, that is not told as nothing to say.
+    let answer = json!({"new": [], "changed": [was("The gate is shut at night.")]});
+    let program = home.dir.path().join(".local/bin/claude");
+    let answer = answer_with_no_tool(&answer);
+    std::fs::write(&program, format!("#!/bin/sh\ncat > /dev/null\n{answer}\n")).unwrap();
+    let (out, _, code) = home.run(&[&["sum-up"], &SPAN[..]].concat());
+    assert_eq!(code, 1);
+    holds(
+        &out,
+        &["What was written of these days could not be shown to be true."],
+    );
+    assert!(!out.contains("nothing to say"), "{out}");
 }
