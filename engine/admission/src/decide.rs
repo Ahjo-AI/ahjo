@@ -549,7 +549,11 @@ impl Machine<'_> {
         let free = self.readings.windows_available;
         let needs_none = needs.windows == 0 && self.readings.has_no_windows;
         if !needs_none && free.is_none_or(|free| free < needed) {
-            return short(Limit::WindowsFloor, needed, free);
+            // Where Windows was not read, what was read is told of first.
+            let card = needs.card.filter(|_| free.is_none());
+            let card = card.and_then(|card| self.card_shortfall(kept, card));
+            let card = card.filter(|short| short.available.is_some());
+            return card.or_else(|| short(Limit::WindowsFloor, needed, free));
         }
         self.card_shortfall(kept, needs.card?)
     }

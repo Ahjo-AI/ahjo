@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use super::starter::First;
 use super::{
-    Admission, Card, Ledger, Pool, Readings, Reads, Standing, Taken, Windows, clock_ms, identity,
-    signals,
+    Admission, AskWindows, Asks, Card, Ledger, Pool, Readings, Reads, Standing, Taken, Windows,
+    clock_ms, identity, signals,
 };
 use crate::meter::{cgroup, machine};
 
@@ -65,6 +65,9 @@ pub struct Programs {
     pub card: Option<Program>,
     /// For how long a program fails before its errors are the answer.
     pub fails_after: Duration,
+    /// How long an answer from Windows is recent: less than
+    /// [`super::Ages`] lets it be used for.
+    pub windows_recent_for: Duration,
     /// The command that has WSL give its file cache back to Windows. It is
     /// started once for a request that waits for Windows' memory, unless it
     /// runs already, and the request looks on meanwhile.
@@ -86,6 +89,8 @@ pub struct Reader<'a> {
     windows: Option<Asking>,
     card: Option<Asking>,
     windows_errors: Errors,
+    recent_windows: Option<Taken<Windows>>,
+    windows_recent_for: Duration,
     card_errors: Errors,
     hand_back: Vec<OsString>,
     handing_back: Option<Child>,
@@ -162,6 +167,8 @@ impl<'a> Reader<'a> {
         Reader {
             admission,
             windows_errors: errors(),
+            recent_windows: None,
+            windows_recent_for: programs.windows_recent_for,
             card_errors: errors(),
             windows: programs.windows.map(asking),
             card: programs.card.map(asking),
@@ -298,12 +305,24 @@ impl<'a> Reader<'a> {
 }
 
 impl Reads for Reader<'_> {
-    fn read(&mut self, ledger: &Ledger, needs_card: bool) -> Readings {
+    fn read(&mut self, ledger: &Ledger, asks: Asks) -> Readings {
         self.tell_if_not_handed_back();
         let at = clock_ms();
-        let windows = self.windows().map(|value| Taken { at, value });
+        let recent_for = self.windows_recent_for.as_millis() as u64;
+        let recent = self.recent_windows.filter(|recent| {
+            let age = at.checked_sub(recent.at);
+            age.is_some_and(|age| age < recent_for)
+        });
+        let windows = match asks.windows {
+            AskWindows::No => None,
+            AskWindows::UnlessRecent if recent.is_some() => recent,
+            AskWindows::UnlessRecent | AskWindows::Anew => {
+                self.recent_windows = self.windows().map(|value| Taken { at, value });
+                self.recent_windows
+            }
+        };
         let at = clock_ms();
-        let card = match needs_card {
+        let card = match asks.card {
             true => self.card(),
             false => Ok(None),
         };
@@ -317,6 +336,7 @@ impl Reads for Reader<'_> {
         let wsl_available = self.wsl_available().map(|value| Taken { at, value });
         Readings {
             windows,
+            is_windows_unasked: asks.windows == AskWindows::No,
             card,
             card_fails,
             pool,
