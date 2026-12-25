@@ -169,8 +169,140 @@ async fn a_long_rule_is_cut_and_the_largest_give_way_when_all_are_too_long() {
     put(&w.project.join("a/GEMINI.md"), &"b".repeat(20_000));
     put(&w.gemini.join("GEMINI.md"), &"c".repeat(20_000));
     let v = shape(&w, &w.dir).await;
-    assert_eq!(of(&v, &long), "later");
-    assert_eq!(of(&v, &w.project.join("a/GEMINI.md")), "start");
+    // The user's own gives way first, though the project's are larger.
+    let between = w.project.join("a/GEMINI.md");
+    assert_eq!(of(&v, &w.gemini.join("GEMINI.md")), "later");
+    assert_eq!(of(&v, &w.gemini.join("config/AGENTS.md")), "start");
+    assert_eq!((&*of(&v, &long), &*of(&v, &between)), ("start", "start"));
+
+    // Then all of the user's, and only then the project's largest.
+    put(&w.project.join("AGENTS.md"), &"d".repeat(23_000));
+    let v = shape(&w, &w.dir).await;
+    for (path, load) in [
+        (w.gemini.join("GEMINI.md"), "later"),
+        (w.gemini.join("config/AGENTS.md"), "later"),
+        (w.project.join("AGENTS.md"), "start"),
+        (between, "start"),
+        (long, "later"),
+    ] {
+        assert_eq!(of(&v, &path), load, "{path:?}");
+    }
+}
+
+/// The line break between two rules counts as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_fill_the_shared_bytes_to_the_last() {
+    let w = world();
+    for (at, size) in [("AGENTS.md", 20_000), ("a/GEMINI.md", 20_000)] {
+        put(&w.project.join(at), &"b".repeat(size));
+    }
+    std::fs::remove_file(w.gemini.join("config/AGENTS.md")).unwrap();
+    std::fs::remove_file(w.gemini.join("GEMINI.md")).unwrap();
+    let last = w.dir.join("AGENTS.md");
+    for (size, all) in [(19_998, true), (19_999, false)] {
+        put(&last, &"c".repeat(size));
+        let v = shape(&w, &w.dir).await;
+        let stand = stand(&v, "instructions");
+        assert_eq!(stand.iter().all(|(_, load)| load == "start"), all, "{size}");
+    }
+    // Of two as large the first by its path gives way.
+    put(&w.project.join("AGENTS.md"), "Short.\n");
+    let rule = w.project.join("a/.agents/rules/one.md");
+    let text = format!("---\ntrigger: always_on\n---\n{}", "d".repeat(20_000));
+    put(&rule, &text);
+    let v = shape(&w, &w.dir).await;
+    let late = stand(&v, "instructions").into_iter();
+    let late: Vec<String> = late
+        .filter(|(_, load)| load == "later")
+        .map(|one| one.0)
+        .collect();
+    assert_eq!(late, [p(&rule)]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_with_two_names_goes_by_the_one_that_agy_uses() {
+    use std::os::unix::fs::symlink;
+    let w = world();
+    let rule = w.dir.join(".agents/rules/one.md");
+    put(&rule, "---\ntrigger: always_on\n---\nA rule.\n");
+    let project = w.project.join("AGENTS.md");
+    std::fs::remove_file(&project).unwrap();
+    symlink(&rule, &project).unwrap();
+    // The user's own is the file the project has too.
+    let mine = w.gemini.join("GEMINI.md");
+    std::fs::remove_file(&mine).unwrap();
+    symlink(w.project.join("a/GEMINI.md"), &mine).unwrap();
+    let v = shape(&w, &w.dir).await;
+    let stand = stand(&v, "instructions");
+    let load = |path: &Path| {
+        let found = stand.iter().find(|(at, _)| *at == p(path));
+        found.map(|(_, load)| &**load)
+    };
+    assert_eq!(load(&rule), Some("start"));
+    assert_ne!(load(&project), Some("start"));
+    assert_eq!(load(&w.project.join("a/GEMINI.md")), Some("start"));
+    assert_eq!(load(&mine), Some("off"));
+    let said = why(&v, "instructions", &mine);
+    assert!(said.contains("the same file as"), "{said}");
+
+    // In the user's own folder it is sent as theirs and as the project's.
+    let v = shape(&w, &w.gemini.join("config")).await;
+    let own = p(&w.gemini.join("config/AGENTS.md"));
+    let sent = self::stand(&v, "instructions");
+    let sent = sent
+        .iter()
+        .filter(|(at, load)| *at == own && load == "start");
+    assert_eq!(sent.count(), 2, "{v:#}");
+
+    // One whose file is not in the repository is sent as the user's, too.
+    let shared = w.gemini.join("config/AGENTS.md");
+    let linked = w.project.join("GEMINI.md");
+    symlink(&shared, &linked).unwrap();
+    let v = shape(&w, &w.dir).await;
+    let stand = self::stand(&v, "instructions");
+    for path in [&shared, &linked] {
+        assert!(stand.contains(&(p(path), "start".into())), "{stand:#?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_is_looked_for_in_twenty_folders() {
+    let w = world();
+    let last = (0..19).fold(w.project.clone(), |at, _| at.join("d"));
+    std::fs::create_dir_all(last.join("d")).unwrap();
+    assert_eq!(shape(&w, &last).await["root"], p(&w.project));
+    assert_eq!(shape(&w, &last.join("d")).await["root"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn servers_agy_drops_are_not_shown_on() {
+    let w = world();
+    let file = w.gemini.join("config/mcp_config.json");
+    let one = |more: &str| format!(r#""command": "x", {more}"#);
+    let all = [
+        (
+            "good",
+            one(r#""tools": {"a": {}}, "authProviderType": "google_credentials""#),
+        ),
+        ("tools", one(r#""tools": {"a": 1}"#)),
+        ("auth", one(r#""authProviderType": "other""#)),
+    ];
+    let all = all.map(|(name, body)| format!("\"{name}\": {{{body}}}"));
+    let text = format!("{{\"mcpServers\": {{{}}}}}", all.join(","));
+    put(&file, &text);
+    let v = shape(&w, &w.dir).await;
+    let on: Vec<(&str, bool)> = v["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["on"] == true))
+        .collect();
+    assert_eq!(on, [("good", true), ("tools", false), ("auth", false)]);
+    put(&file, &format!("{text} // the end"));
+    let v = shape(&w, &w.dir).await;
+    assert_eq!(v["servers"], json!([]));
+    assert!(v["notes"].to_string().contains(&p(&file)), "{v:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
