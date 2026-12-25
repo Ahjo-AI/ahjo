@@ -114,7 +114,9 @@ async fn show(
             part: "issues".to_owned(),
             command: (*command).to_owned(),
             code: "earlier".to_owned(),
-            message: format!("{project} changed and is still being read: told as it was"),
+            message: format!(
+                "{project} is still being read: told as last read, and may have changed"
+            ),
         }));
     }
     let read = Read {

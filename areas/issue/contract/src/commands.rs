@@ -41,8 +41,8 @@ pub struct IssuesListed {
     /// survives edits: an item created behind the cursor shows in no later
     /// page, and none is shown twice.
     pub projects: Vec<Listed>,
-    /// Projects that changed and are still being read: told as they were
-    /// before the change. Ask again in a few seconds.
+    /// Projects still being read, told as last read: they changed since, or
+    /// may have. Ask again in a few seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,8 +79,8 @@ pub struct IssuesFound {
     pub node: String,
     /// This page's matches, by project and then id.
     pub items: Vec<IssueMatch>,
-    /// Projects that changed and are still being read: told as they were
-    /// before the change. Ask again in a few seconds.
+    /// Projects still being read, told as last read: they changed since, or
+    /// may have. Ask again in a few seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<String>,
     /// How many items match in all.

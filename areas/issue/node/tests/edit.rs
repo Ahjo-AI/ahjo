@@ -912,6 +912,11 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
         created.contains("issue_search a new item's title"),
         "{created}"
     );
+    // A search may answer from before the change (ahjo-k1dq.18).
+    assert!(
+        created.contains("with this store under earlier does not settle it"),
+        "{created}"
+    );
     assert!(shown.contains("try again in a minute"), "{shown}");
     assert!(!shown.contains("change"), "{shown}");
     let kept = node.call("report_list", json!({})).await.unwrap();

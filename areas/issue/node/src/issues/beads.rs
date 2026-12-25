@@ -58,7 +58,8 @@ impl std::fmt::Display for Busy {
             Does::Read => TRY_AGAIN,
             Does::Change => {
                 "; the change may have been made or not, so look at the store before trying again \
-                 (issue_show the item, or issue_search a new item's title)"
+                 (issue_show the item, or issue_search a new item's title; an answer with this \
+                 store under earlier does not settle it, so ask again until none has it)"
             }
         })
     }

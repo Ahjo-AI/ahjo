@@ -71,8 +71,8 @@ struct Read {
 /// Every project as one answer tells it.
 pub struct Reading {
     pub snapshot: Arc<Snapshot>,
-    /// The stores that changed and are still being read, told as they were
-    /// last read.
+    /// The stores still being read, told as last read: they changed since,
+    /// or, without a manifest Ahjo can read, may have.
     pub earlier: Vec<String>,
 }
 
