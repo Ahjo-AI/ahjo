@@ -432,6 +432,10 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
             "Deliver reviewed work"
         );
     });
+    // Start is there once the relay as it was just saved is checked.
+    until(cx, "Start for the saved step", |cx| {
+        cx.debug_bounds("prepare-run").is_some()
+    });
     // Start right after typing: saved, then the run is set up.
     click(cx, "relay-card-fmn_work");
     until(cx, "the step's panel", |cx| {
@@ -445,8 +449,8 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         cx.debug_bounds("run-input-brief").is_some()
     });
     click(cx, "run-cancel");
-    until(cx, "start cancelled", |cx| {
-        cx.debug_bounds("run-input-brief").is_none()
+    until(cx, "start cancelled, and what was typed checked", |cx| {
+        cx.debug_bounds("run-input-brief").is_none() && cx.debug_bounds("prepare-run").is_some()
     });
     click(cx, "prepare-run");
     until(cx, "brief reopened", |cx| {
