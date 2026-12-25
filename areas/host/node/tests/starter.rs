@@ -175,7 +175,7 @@ fn ask(host: &Admission, asks: &Asks) -> Ask {
 fn asker(asks: &Asks) -> Asker {
     let (hold, ceiling) = asks.declares.unwrap_or((None, None));
     Asker {
-        program: Measured::Value("sh".into()),
+        program: Measured::Value("job.sh".into()),
         user: UserRef {
             uid: 1000,
             name: None,
@@ -520,7 +520,7 @@ impl Machine {
         );
         add(
             "attribution.jsonl",
-            json!({"v": 1, "group": group, "at": at, "pid": 7, "program": "sh",
+            json!({"v": 1, "group": group, "at": at, "pid": 7, "program": "job.sh",
                    "user": {"uid": 1000, "name": null}, "project_folder": PROJECT,
                    "session": {"name": "s", "tmux_id": "$1", "harness": null, "key": null},
                    "heavy": null, "gpu": null}),
@@ -1422,7 +1422,7 @@ fn a_second_job_of_a_measured_kind_is_given_what_its_kind_held() {
     let past = |claim: &str| listed.jobs.iter().find(|job| job.claim == claim).unwrap();
     for claim in ["a", "b", "c", "killed"] {
         let job = past(claim);
-        assert_eq!(job.program.as_deref(), Some("sh"));
+        assert_eq!(job.program.as_deref(), Some("job.sh"));
         assert!(job.waited_ms.is_some() && job.started_at.is_some() && job.ended_at.is_some());
     }
     // Their starters read more of them than the meter did.
@@ -1474,7 +1474,7 @@ fn starters_that_end_at_once_each_add_their_job() {
     }
     let estimates: serde_json::Value =
         serde_json::from_str(&machine.text("state/estimates.json")).unwrap();
-    let kind = &estimates["kinds"][PROJECT]["sh"];
+    let kind = &estimates["kinds"][PROJECT]["job.sh"];
     assert_eq!(*kind, serde_json::json!({"jobs": 6, "most": 4 * GIB}));
 }
 

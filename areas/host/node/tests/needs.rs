@@ -351,6 +351,33 @@ fn a_kind_is_given_the_most_any_of_its_jobs_held_and_a_quarter_more() {
     assert_eq!(declared(Some(GIB), Some(8 * GIB)), GIB);
 }
 
+/// Three small jobs behind `env` say nothing of the build behind the next.
+#[test]
+fn a_launcher_or_a_shell_is_no_kind() {
+    let machine = Machine::new("launcher");
+    for program in ["env", "bash", "make"] {
+        for n in 0..3 {
+            let past = Past { program, ..PAST };
+            machine.ran(&format!("{program}{n}"), past);
+        }
+    }
+    machine.host.make_estimates().unwrap();
+    let declared = claims::Needs {
+        wsl_ceiling: Some(9 * GIB),
+        ..NOTHING
+    };
+    let holds = |program: &str| {
+        let asker = Asker {
+            program: Measured::Value(program.into()),
+            ..asker(Some("/w/x"), declared.clone())
+        };
+        machine.host.needs(&asker).0.hold
+    };
+    assert_eq!(holds("env"), 9 * GIB);
+    assert_eq!(holds("bash"), 9 * GIB);
+    assert_eq!(holds("make"), GIB + GIB / 4, "a kind of its own");
+}
+
 #[test]
 fn lost_or_broken_estimates_are_made_again_and_cost_no_more_than_the_default() {
     let machine = Machine::new("lost");
