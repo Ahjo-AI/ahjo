@@ -1252,6 +1252,8 @@ async fn a_brief_from_an_agents_session_names_that_session() {
             harness: Some("claude-code".into()),
             model: None,
             effort: Some("high".into()),
+            // What this machine calls private is no matter here.
+            is_open: lead.is_open,
         }
     );
     assert_eq!(
