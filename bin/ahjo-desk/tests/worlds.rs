@@ -304,6 +304,48 @@ fn a_worlds_stage_moves_while_someone_is_there(cx: &mut gpui::TestAppContext) {
     moves_until(cx, "the narrow clip", |cx| is_moving(cx, Loop::Narrow));
 }
 
+/// A clip that did not come is asked for again after a while, not at once
+/// (ahjo-3ye4).
+#[gpui::test]
+fn a_stages_clip_that_did_not_come_is_tried_again_later(cx: &mut gpui::TestAppContext) {
+    let korpi = FakeDesk::in_world("Korpi", vec![words_ask("KQ1")]).moves(&["loop"]);
+    let broken = ("loop".to_owned(), b"no clip".to_vec());
+    korpi.state.lock().unwrap().files.extend([broken]);
+    let dir = scratch("stage-again");
+    let (app, cx) = open_desks(&[("Korpi", &korpi)], &dir, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1920.), gpui::px(1080.)));
+    until(cx, "Korpi's stage painting", |cx| {
+        app.read_with(cx, |a, _| {
+            a.world(0).is_some_and(|w| w.paintings.stage.is_some())
+        }) && cx.debug_bounds("stage-rest").is_some()
+    });
+    let come = |cx: &mut gpui::VisualTestContext| {
+        let stage = centre(cx, "stage-rest");
+        cx.simulate_mouse_move(stage, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let is_said = |cx: &mut gpui::VisualTestContext| {
+        app.read_with(cx, |a, cx| {
+            (a.frame.read(cx).status_shown()).is_some_and(|said| said.failure)
+        })
+    };
+    come(cx);
+    until(cx, "that it does not play", is_said);
+    korpi.state.lock().unwrap().files.clear();
+    come(cx);
+    assert!(app.read_with(cx, |a, _| a.stage_at_rest().is_none()));
+    let again = std::time::Duration::from_secs(ahjo_app_desk::tokens::REST_AGAIN_S);
+    cx.executor().advance_clock(again);
+    come(cx);
+    moves_until(cx, "it moving after all", |cx| {
+        app.read_with(cx, |a, _| {
+            a.stage_at_rest()
+                .is_some_and(|(_, frame, moves)| frame > 2 && moves)
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A desk without a world shares the list with one that has: its rows and
 /// its head read on the ground the window wears, whichever desk's ask is in
 /// front and whichever theme is chosen (ahjo-1om0.2).

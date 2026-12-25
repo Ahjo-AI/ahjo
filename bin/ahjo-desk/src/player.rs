@@ -135,6 +135,17 @@ impl Player {
         std::mem::take(&mut self.frames).into_values().collect()
     }
 
+    /// Every frame but the one shown, to free while the clip rests.
+    pub fn thin(&mut self) -> Vec<Arc<RenderImage>> {
+        let seen = Some(self.at).filter(|at| self.has(*at)).or(self.drawn);
+        let frames = std::mem::take(&mut self.frames).into_iter();
+        let (kept, gone): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            frames.partition(|(index, _)| Some(*index) == seen);
+        self.bytes = kept.len() * (self.clip.width * self.clip.height * 4) as usize;
+        self.frames = kept;
+        gone.into_values().collect()
+    }
+
     /// Shows `frame`, paused.
     pub fn seek(&mut self, frame: usize) {
         self.playing = false;
@@ -433,6 +444,24 @@ mod tests {
         assert_eq!(p.at, 6, "it stands still");
         let asked: Vec<Want> = wants.try_iter().collect();
         assert!(matches!(asked[..], [Want::Play(9), Want::Rest]));
+    }
+
+    #[test]
+    fn one_that_rested_long_keeps_the_frame_shown_and_decodes_on_after_it() {
+        let (mut p, _) = player(5..9);
+        p.sound = None;
+        let (want, wants) = mpsc::channel();
+        p.want = want;
+        p.at = 6;
+        assert_eq!(p.thin().len(), 3);
+        assert!(p.has(6) && p.seen().is_some());
+        p.go_on();
+        let asked: Vec<Want> = wants.try_iter().collect();
+        assert!(matches!(asked[..], [Want::Play(7)]));
+        // The wanted frame is not here yet: the one last drawn stays.
+        p.image();
+        p.at = 7;
+        assert!(p.thin().is_empty() && p.seen().is_some());
     }
 
     #[test]

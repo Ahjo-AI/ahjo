@@ -139,6 +139,10 @@ pub const REST_NARROW: f32 = 0.68;
 pub const REST_RISE_S: f64 = 2.;
 /// How long the moving stage goes on unseen before it stops.
 pub const REST_UNSEEN_S: f64 = 0.5;
+/// How long after it stopped its frames are let go, all but the one shown.
+pub const REST_KEPT_S: u64 = 60;
+/// How long until a clip that did not come is asked for again.
+pub const REST_AGAIN_S: u64 = 300;
 /// Frames of it kept: those decoded ahead, the one shown and a few to spare.
 pub const REST_FRAMES: usize = VIDEO_AHEAD + 4;
 /// The head over each desk's asks when the list is by project, and the
