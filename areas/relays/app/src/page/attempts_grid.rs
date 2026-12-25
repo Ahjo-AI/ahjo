@@ -1140,10 +1140,11 @@ impl RelaysPage {
         let page = cx.entity().downgrade();
         let room_cell = self.run.grid.room.clone();
         let measured = gpui::canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 if room_cell.get() != Some(bounds) {
                     room_cell.set(Some(bounds));
-                    window.refresh();
+                    // A refresh while the frame is drawn does nothing.
+                    window.defer(cx, |window, _| window.refresh());
                 }
             },
             |_, _, _, _| {},

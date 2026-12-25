@@ -78,12 +78,31 @@ fn start() -> Served<String> {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // Its step worked three hours, so its timeline has hours to write.
+        let ledger = node.dir().join(format!("relays/runs/{run}.ndjson"));
+        let mut has_begun = false;
+        let mut lines = String::new();
+        for line in std::fs::read_to_string(&ledger).unwrap().lines() {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            let hour = if has_begun { 12 } else { 9 };
+            event["ts"] = json!(format!("2026-12-24T{hour:02}:00:00Z"));
+            has_begun |= event["type"] == "seat_dispatch";
+            lines += &format!("{event}\n");
+        }
+        std::fs::write(&ledger, lines).unwrap();
         Started::new(node, run)
     })
 }
 
 fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
     cx.debug_bounds(selector).is_some()
+}
+
+/// Where the times under the run's timeline stand.
+fn times(cx: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    (0..24)
+        .map_while(|at| cx.debug_bounds(Box::leak(format!("timeline-tick-{at}").into_boxed_str())))
+        .collect()
 }
 
 #[gpui::test]
@@ -144,6 +163,19 @@ fn a_finished_runs_cost_follows_the_prices_kept(cx: &mut TestAppContext) {
     until(cx, "what the run cost, and that a turn is left out", |cx| {
         shows(cx, "run-cost-$3.00, 1 seat\u{2019}s tokens not known")
     });
+    // The timeline's width is known only once it is drawn: it draws itself
+    // again for it, with no other change to wait for.
+    let mut counts = vec![];
+    for width in [1600., 560., 1600.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+        cx.run_until_parked();
+        let drawn = times(cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(drawn, times(cx), "at {width} px");
+        counts.push(drawn.len());
+    }
+    assert!(counts[1] < counts[0], "fewer fit a narrow one: {counts:?}");
     // On its board a step's only attempt goes without saying: a chip for
     // it stood over the seat's words (ahjo-0uph).
     click(cx, "run-graph");

@@ -165,10 +165,11 @@ impl RelaysPage {
         // The clock under the lanes' heads.
         let mut axis = backdrop(div()).h(px(size::ROW)).child(
             gpui::canvas(
-                move |track, window, _| {
+                move |track, window, cx| {
                     let now = f32::from(track.size.width);
                     if (width.replace(now) - now).abs() > 0.5 {
-                        window.refresh();
+                        // A refresh while the frame is drawn does nothing.
+                        window.defer(cx, |window, _| window.refresh());
                     }
                 },
                 |_, _, _, _| {},
@@ -176,8 +177,9 @@ impl RelaysPage {
             .absolute()
             .size_full(),
         );
-        for tick in &ticks {
+        for (at, tick) in ticks.iter().enumerate() {
             let label = div()
+                .debug_selector(move || format!("timeline-tick-{at}"))
                 .absolute()
                 .top_0()
                 .text_size(px(size::TINY))
