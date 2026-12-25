@@ -4842,6 +4842,16 @@ async fn a_products_upgrade_leaves_ahjo_when_none_of_its_build_is_there() {
     let summary = upgraded["summary"].as_str().unwrap();
     let left = format!("Left {} as it was", ahjo.display());
     assert!(summary.contains(&left), "{summary}");
+
+    // Where none is there, that is what it says.
+    std::fs::remove_file(&ahjo).unwrap();
+    let third = machine.brain_build("third", 1);
+    std::fs::remove_file(&third.ahjo).unwrap();
+    let from = [&from[..5], &[third.brain.to_str().unwrap()]].concat();
+    let upgraded = machine.succeeded(&machine.product(&running, &from));
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(summary.contains("No ahjo was installed"), "{summary}");
+    assert!(!ahjo.exists());
 }
 
 /// The one `ahjo` of the products stays the one install recorded when the

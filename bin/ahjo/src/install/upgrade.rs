@@ -500,11 +500,16 @@ pub(super) async fn upgrade(
                     &mut part.left,
                 );
             }
-            None => part.left.push(format!(
-                "Left {} as it was: no ahjo of {} is beside the program --from names.",
-                to.display(),
-                part.version
-            )),
+            None => {
+                let why = format!(
+                    "no ahjo of {} is beside the program --from names",
+                    part.version
+                );
+                part.left.push(match to.exists() {
+                    true => format!("Left {} as it was: {why}.", to.display()),
+                    false => format!("No ahjo was installed: {why}."),
+                });
+            }
         }
     }
     let mut swarm = None;
