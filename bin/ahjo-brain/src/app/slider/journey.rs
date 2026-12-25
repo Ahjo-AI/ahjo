@@ -547,16 +547,22 @@ fn the_list_takes_its_order_once_the_pointer_has_left(cx: &mut TestAppContext) {
     }
 }
 
-/// A page deleted and another moved to its path since are two rows, each
-/// with its own changes, and each opens on them.
-#[gpui::test]
-fn a_page_moved_to_a_deleted_ones_path_is_another(cx: &mut TestAppContext) {
+/// [`worked_on`], with Tides deleted since and Birch moved to its path.
+pub(in crate::app::slider) fn birch_in_place_of_tides() -> Made {
     let made = worked_on();
     made.take_on(&on(2), "sea/tides.md");
     let pages = made.pages();
     std::fs::rename(pages.join("wood/birch.md"), pages.join("sea/tides.md")).unwrap();
     let birch = "# Birch\n\nBends well.\n";
     made.put_on(&on(1), "sea/tides.md", birch, "Move birch");
+    made
+}
+
+/// A page deleted and another moved to its path since are two rows, each
+/// with its own changes, and each opens on them.
+#[gpui::test]
+fn a_page_moved_to_a_deleted_ones_path_is_another(cx: &mut TestAppContext) {
+    let made = birch_in_place_of_tides();
     let server = made.serve();
     let (app, cx) = open((&made, &server.url), 1600., None, cx);
     open_days(&app, cx);

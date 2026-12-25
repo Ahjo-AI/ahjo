@@ -4,7 +4,7 @@
 use super::*;
 use crate::app::journey::{gone, open, shown};
 use crate::app::slider::journey::{
-    counted, day, list, on, open_days, rest, titles, with, worked_on,
+    birch_in_place_of_tides, counted, day, list, on, open_days, rest, titles, with, worked_on,
 };
 use crate::brain::made::Made;
 use ahjo_app_kit::link::http;
@@ -26,6 +26,8 @@ struct Says {
     asked: Vec<Value>,
     /// How many left before they had an answer.
     left: usize,
+    /// It goes away while it writes.
+    hangs_up: bool,
 }
 
 #[derive(Clone)]
@@ -90,6 +92,10 @@ impl Drop for Waits {
 async fn write(says: &Arc<Mutex<Says>>, asked: &[u8]) -> (StatusCode, Vec<u8>) {
     let asked = serde_json::from_slice(asked).unwrap();
     says.lock().unwrap().asked.push(asked);
+    if says.lock().unwrap().hangs_up {
+        // Ends the connection's task, and so the connection, with no answer.
+        std::panic::resume_unwind(Box::new(()));
+    }
     let mut waits = Waits(Some(says.clone()));
     loop {
         let answer = says.lock().unwrap().answer.clone();
@@ -327,10 +333,16 @@ fn having_no_answer_says_why(cx: &mut TestAppContext) {
     );
     refuses(
         NO_AGENT,
-        "this is done by your own coding agent. Install it, or use brain days",
+        "this needs a coding agent on the brain's computer. Its settings name claude \
+         ([brain.ask]), which is not installed there. Install it there and sign in, or use \
+         brain days",
     );
     click(cx, "sum-again");
-    why(cx, "This is done by your own coding agent. Install it.");
+    why(
+        cx,
+        "This needs a coding agent on the brain's computer. Its settings name claude, which is \
+         not installed there. Install it there and sign in.",
+    );
     refuses("unknown_command", "there is no command span_sum_up");
     click(cx, "sum-again");
     until(cx, "an older server", |cx| {
@@ -349,8 +361,154 @@ fn having_no_answer_says_why(cx: &mut TestAppContext) {
         let said = summed(json!([]), json!([]), unsupported);
         serde_json::from_value::<SpanSummed>(said).unwrap()
     };
-    assert_ne!(nothing(&said(2)), nothing(&said(0)));
-    assert!(nothing(&said(0)).is_some());
+    assert_eq!(
+        nothing(&said(2)).unwrap(),
+        "An answer was written, but the pages do not support any of it, so it is not shown."
+    );
+    assert_eq!(
+        nothing(&said(0)).unwrap(),
+        "Nothing that was true stopped being so, and nothing new stood out."
+    );
+    let asked = agent.asked();
+    agent.answers(200, of_the_week());
+    click(cx, "sum-again");
+    shown(cx, "statement-0");
+    assert_eq!(agent.asked(), asked + 1);
+}
+
+/// Nothing was being saved, so nothing is said of saving.
+#[gpui::test]
+fn a_connection_lost_while_it_writes_can_be_tried_again(cx: &mut TestAppContext) {
+    let made = worked_on();
+    let server = made.serve();
+    let agent = Agent::before(&server.url);
+    agent.says().hangs_up = true;
+    let (app, cx) = opened((&made, &agent), cx);
+    click(cx, "sum-up");
+    shown(cx, "sum-failed");
+    let said = with(&app, cx, |s| match &s.summing {
+        Summing::Failed(error) => super::why(error),
+        _ => String::new(),
+    });
+    assert_eq!(
+        said,
+        "The connection to the brain was lost before an answer came."
+    );
+    agent.says().hangs_up = false;
+    agent.answers(200, of_the_week());
+    click(cx, "sum-again");
+    shown(cx, "summed");
+}
+
+/// The second click of a double click comes before the first is drawn.
+#[gpui::test]
+fn asking_twice_starts_one_agent(cx: &mut TestAppContext) {
+    let made = worked_on();
+    let server = made.serve();
+    let agent = Agent::before(&server.url);
+    let (app, cx) = opened((&made, &agent), cx);
+    click(cx, "sum-up");
+    until(cx, "the agent", |_| agent.asked() == 1);
+    app.update(cx, |a, cx| a.see_sum(cx));
+    cx.run_until_parked();
+    agent.answers(200, of_the_week());
+    shown(cx, "summed");
+    assert_eq!((agent.asked(), agent.says().left), (1, 0));
+}
+
+/// Up from the first row is the question over the list, and Enter asks it.
+/// In an answer the same keys ask again.
+#[gpui::test]
+fn the_question_is_reached_from_the_list_with_the_keys(cx: &mut TestAppContext) {
+    let made = worked_on();
+    let server = made.serve();
+    let agent = Agent::before(&server.url);
+    agent.answers(200, summed(json!([]), json!([]), 1));
+    let (app, cx) = opened((&made, &agent), cx);
+    cx.simulate_keystrokes("down up down");
+    assert!(
+        with(&app, cx, |s| s.lit.lit().is_some()),
+        "back in the list"
+    );
+    cx.simulate_keystrokes("up enter");
+    until(cx, "the agent", |_| agent.asked() == 1);
+    shown(cx, "sum-nothing");
+    agent.answers(200, of_the_week());
+    cx.simulate_keystrokes("up enter");
+    until(cx, "the agent again", |_| agent.asked() == 2);
+    shown(cx, "statement-0");
+}
+
+/// The page that a statement is of opens, though another has its path now.
+#[gpui::test]
+fn a_statement_of_a_deleted_page_opens_that_page(cx: &mut TestAppContext) {
+    let made = birch_in_place_of_tides();
+    let server = made.serve();
+    let agent = Agent::before(&server.url);
+    let tides = |is_there| {
+        let was = stated(
+            "The tide turned twice.",
+            "sea/tides.md",
+            "Tides",
+            is_there,
+            "Twice a day.",
+        );
+        let kelp = stated("Kelp is new.", "sea/kelp.md", "Kelp", true, "Grows fast.");
+        summed(json!([{ "was": was }]), json!([kelp]), 0)
+    };
+    // As a server says it that looks at the path alone.
+    agent.answers(200, tides(true));
+    let (app, cx) = opened((&made, &agent), cx);
+    click(cx, "sum-up");
+    shown(cx, "statement-0");
+    shown(cx, "statement-0-deleted");
+    assert!(bounds(cx, "statement-1-deleted").is_none());
+    let ringed = app.read_with(cx, |a, _| {
+        let data = a.data.as_ref().unwrap();
+        a.slider().unwrap().lit(data).ringed.len()
+    });
+    assert_eq!(ringed, 1, "Kelp, and not Birch");
+    click(cx, "statement-0");
+    assert_eq!(pointed_out(&app, cx), ["Twice a day"]);
+    with(&app, cx, |s| {
+        let opened = s.opened.as_ref().unwrap();
+        let change = opened.change.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(opened.title, "Tides");
+        assert!(change.says[0].starts_with("Deleted on"), "{change:?}");
+    });
+}
+
+/// Words that are not on the page are said to be missing, and other days
+/// have no words to look for.
+#[gpui::test]
+fn a_quote_is_of_its_days_and_said_when_missing(cx: &mut TestAppContext) {
+    let made = worked_on();
+    let server = made.serve();
+    let agent = Agent::before(&server.url);
+    let tides = |text, quote| stated(text, "sea/tides.md", "Tides", true, quote);
+    let new = json!([
+        tides("It turns four times.", "Four times a day."),
+        tides("It turns nine times.", "Nine times a day."),
+    ]);
+    agent.answers(200, summed(json!([]), new, 0));
+    let (app, cx) = opened((&made, &agent), cx);
+    click(cx, "sum-up");
+    shown(cx, "summed");
+    click(cx, "statement-0");
+    assert_eq!(pointed_out(&app, cx), ["Four times a day"]);
+    assert!(bounds(cx, "quote-missing").is_none());
+    // On these days too the page came to say so.
+    choose(&app, (4, 0), cx);
+    assert!(pointed_out(&app, cx).is_empty(), "words of other days");
+    assert!(bounds(cx, "quote-missing").is_none());
+
+    choose(&app, (6, 0), cx);
+    click(cx, "back-to-days");
+    click(cx, "sum-up");
+    shown(cx, "summed");
+    click(cx, "statement-1");
+    assert!(pointed_out(&app, cx).is_empty());
+    shown(cx, "quote-missing");
 }
 
 /// Days whose pages changed since say so, and can be asked about again.
@@ -465,6 +623,49 @@ fn what_is_left_out_is_said_once() {
     assert_eq!(
         left_out(&said).unwrap(),
         "There was not room for all the changes: 1 page was not read. The records of your desk \
-         answers were not read. 1 statement was left out: the pages do not bear it out."
+         answers were not read. 1 statement was left out: the pages do not support it."
+    );
+    let mut reordered = said;
+    reordered.read = Default::default();
+    reordered.unsupported.clear();
+    reordered.read.pages = 3;
+    assert_eq!(left_out(&reordered), None);
+    reordered.read.reordered = 2;
+    assert_eq!(
+        left_out(&reordered).unwrap(),
+        "2 reorganisations of many pages at once were not read."
+    );
+}
+
+/// Where no page was read, why not; and that no page says anything else only
+/// where that is all.
+#[test]
+fn nothing_read_says_why() {
+    let of = |unchanged, inbox, desk_records, reordered| {
+        let mut said = SpanSummed::default();
+        said.read.unchanged = unchanged;
+        said.read.inbox = inbox;
+        said.read.desk_records = desk_records;
+        said.read.reordered = reordered;
+        assert_eq!(left_out(&said), None, "said in its place");
+        nothing(&said).unwrap()
+    };
+    assert_eq!(
+        of(2, 0, 0, 0),
+        "No page says anything else than it did before."
+    );
+    assert_eq!(
+        of(0, 3, 0, 0),
+        "Nothing was read, because the changes on these days are all in the inbox."
+    );
+    assert_eq!(
+        of(0, 1, 1, 1),
+        "Nothing was read, because the changes on these days are all in the inbox, in the records \
+         of your desk answers or in reorganisations of many pages at once."
+    );
+    assert_eq!(
+        of(1, 1, 0, 0),
+        "Nothing was read, because 1 page says what it said before, and the other changes on \
+         these days are all in the inbox."
     );
 }

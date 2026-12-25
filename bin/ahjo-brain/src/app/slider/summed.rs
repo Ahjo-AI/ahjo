@@ -6,9 +6,9 @@
 //! runs, with the days it is of, and shows for no others.
 
 use super::*;
-use ahjo_app_kit::link::server::off_while_held;
+use ahjo_app_kit::link::server::{MAYBE_SENT, off_while_held};
 use ahjo_app_kit::widgets::merge::{Row as Words, Sign};
-use ahjo_brain_contract::pages::{NO_AGENT, SpanSummed, Statement};
+use ahjo_brain_contract::pages::{NO_AGENT, SpanRead, SpanSummed, Statement};
 
 mod drawn;
 
@@ -51,40 +51,65 @@ impl Sum {
         changed.chain(self.said.new.iter().map(|new| (new, false)))
     }
 
-    /// The pages in the sky that its statements are from, in their order.
-    pub fn pages(&self, corpus: &Corpus) -> Vec<usize> {
-        let mut pages = vec![];
-        for page in self.statements().filter_map(|(it, _)| page_of(it, corpus)) {
-            if !pages.contains(&page) {
-                pages.push(page);
-            }
-        }
-        pages
-    }
-
-    pub fn page(&self, nth: usize, corpus: &Corpus) -> Option<usize> {
-        page_of(self.statements().nth(nth)?.0, corpus)
+    /// Something was written, and none of it holds.
+    fn is_unsupported(&self) -> bool {
+        is_empty(&self.said) && !self.said.unsupported.is_empty()
     }
 }
 
-fn page_of(statement: &Statement, corpus: &Corpus) -> Option<usize> {
-    corpus
-        .by_path(&statement.path)
-        .filter(|_| statement.is_there)
+/// It has no statement to show.
+fn is_empty(said: &SpanSummed) -> bool {
+    said.changed.is_empty() && said.new.is_empty()
 }
 
 /// What is said where there is no statement to show.
-fn nothing(said: &SpanSummed) -> Option<&'static str> {
-    if !(said.changed.is_empty() && said.new.is_empty()) {
+fn nothing(said: &SpanSummed) -> Option<String> {
+    if !is_empty(said) {
         return None;
     }
-    Some(match (said.unsupported.is_empty(), said.read.pages) {
+    let read = &said.read;
+    let words = match (said.unsupported.is_empty(), read.pages) {
         (false, _) => {
-            "Something was written, but the pages do not bear any of it out, so it is not shown."
+            "An answer was written, but the pages do not support any of it, so it is not shown."
         }
-        (true, 0) => "No page says anything else than it did before.",
+        (true, 0) => return Some(not_read(read)),
         (true, _) => "Nothing that was true stopped being so, and nothing new stood out.",
-    })
+    };
+    Some(words.to_owned())
+}
+
+/// Why no page was read.
+fn not_read(read: &SpanRead) -> String {
+    // There was no room, which is said with what is left out.
+    if !read.left_out.is_empty() {
+        return "Nothing was read.".to_owned();
+    }
+    let places = [
+        (read.inbox, "in the inbox"),
+        (read.desk_records, "in the records of your desk answers"),
+        (read.reordered, "in reorganisations of many pages at once"),
+    ];
+    let places: Vec<&str> = (places.iter())
+        .filter(|(n, _)| *n > 0)
+        .map(|(_, place)| *place)
+        .collect();
+    let places = match places.as_slice() {
+        [] => return "No page says anything else than it did before.".to_owned(),
+        [one] => (*one).to_owned(),
+        [others @ .., last] => format!("{} or {last}", others.join(", ")),
+    };
+    let same = match read.unchanged {
+        0 => {
+            return format!(
+                "Nothing was read, because the changes on these days are all {places}."
+            );
+        }
+        1 => "1 page says what it said before".to_owned(),
+        n => format!("{n} pages say what they said before"),
+    };
+    format!(
+        "Nothing was read, because {same}, and the other changes on these days are all {places}."
+    )
 }
 
 /// What an answer does not have, once for all of it.
@@ -110,27 +135,43 @@ fn left_out(said: &SpanSummed) -> Option<String> {
             were(cut)
         )),
     }
+    let is_read = said.read.pages > 0;
     match (said.read.desk_records, said.read.inbox) {
+        // With nothing read, they are said to be why.
+        _ if !is_read => {}
         (0, 0) => {}
         (0, _) => says.push("The inbox was not read.".into()),
         (_, 0) => says.push("The records of your desk answers were not read.".into()),
         _ => says.push("The records of your desk answers and the inbox were not read.".into()),
     }
+    match said.read.reordered {
+        _ if !is_read => {}
+        0 => {}
+        1 => says.push("1 reorganisation of many pages at once was not read.".into()),
+        n => says.push(format!(
+            "{n} reorganisations of many pages at once were not read."
+        )),
+    }
     match said.unsupported.len() {
         // Said in their place.
         _ if nothing(said).is_some() => {}
         0 => {}
-        1 => says.push("1 statement was left out: the pages do not bear it out.".into()),
+        1 => says.push("1 statement was left out: the pages do not support it.".into()),
         n => says.push(format!(
-            "{n} statements were left out: the pages do not bear them out."
+            "{n} statements were left out: the pages do not support them."
         )),
     }
     (!says.is_empty()).then(|| says.join(" "))
 }
 
 /// Why there is no answer. The server ends its words with the command that
-/// needs no agent, which nobody types here.
+/// needs no agent, which nobody types here, and names the section of its
+/// file in brackets.
 fn why(error: &Error) -> String {
+    // Its own words are of a page that was being saved.
+    if error.code == MAYBE_SENT {
+        return "The connection to the brain was lost before an answer came.".to_owned();
+    }
     let said = error.message.trim_end_matches('.');
     let said = [", or use brain days", ". brain days needs no agent"]
         .iter()
@@ -139,6 +180,7 @@ fn why(error: &Error) -> String {
     if error.code != NO_AGENT {
         return format!("This was not written: {said}.");
     }
+    let said = said.replace(" ([brain.ask])", "");
     let mut letters = said.chars();
     let first = letters.next().map(|it| it.to_uppercase().to_string());
     format!("{}{}.", first.unwrap_or_default(), letters.as_str())
@@ -195,6 +237,68 @@ impl Slider {
             _ => None,
         }
     }
+
+    /// Which page of these days `it` is of, and whether that one is gone. Of
+    /// several that had its path, it is the one with its title.
+    fn page_said(&self, it: &Statement) -> (Key, bool) {
+        let rows = self.list.pages.iter().chain(&self.list.desk);
+        let row = rows
+            .filter(|row| row.key.path == it.path)
+            .min_by_key(|row| {
+                (
+                    row.title != it.title,
+                    row.is_deleted == it.is_there,
+                    row.key.nth,
+                )
+            });
+        match row {
+            Some(row) => (row.key.clone(), row.is_deleted || !it.is_there),
+            None => {
+                let path = it.path.clone();
+                (Key { path, nth: 0 }, !it.is_there)
+            }
+        }
+    }
+
+    /// The page of a statement in the sky; none when it is gone.
+    fn page_in_sky(&self, it: &Statement, corpus: &Corpus) -> Option<usize> {
+        let (key, is_gone) = self.page_said(it);
+        key.page(corpus).filter(|_| !is_gone)
+    }
+
+    /// The pages in the sky that the statements of `sum` are from, in their
+    /// order.
+    pub(super) fn pages_of(&self, sum: &Sum, corpus: &Corpus) -> Vec<usize> {
+        let mut pages = vec![];
+        for (it, _) in sum.statements() {
+            if let Some(page) = self.page_in_sky(it, corpus)
+                && !pages.contains(&page)
+            {
+                pages.push(page);
+            }
+        }
+        pages
+    }
+
+    /// The page of the statement pointed at or stood on.
+    pub(super) fn page_stated(&self, sum: &Sum, corpus: &Corpus) -> Option<usize> {
+        let (it, _) = sum.statements().nth(*self.stated.lit()?)?;
+        self.page_in_sky(it, corpus)
+    }
+
+    /// Pages have changed on these days since `sum` was asked for.
+    fn is_outdated(&self, sum: &Sum) -> bool {
+        self.commits().is_some_and(|now| now != sum.commits)
+    }
+
+    /// Whether something over the list, or in the answer, asks the agent.
+    fn has_question(&self) -> bool {
+        match &self.summing {
+            Summing::Writes(_) => false,
+            Summing::Shown(sum) => sum.is_unsupported() || self.is_outdated(sum),
+            _ => !self.list.pages.is_empty() && matches!(self.told, Some(Ok(_))),
+        }
+    }
 }
 
 impl BrainApp {
@@ -217,6 +321,7 @@ impl BrainApp {
         if let Some(slider) = self.slider_mut() {
             slider.summing = Summing::Shown(sum);
             slider.stated = Highlight::new();
+            slider.is_on_question = false;
             // The list that the hand was in is not there any more.
             slider.is_held = false;
             cx.notify();
@@ -228,6 +333,10 @@ impl BrainApp {
         let Some(slider) = self.slider_mut() else {
             return;
         };
+        // One is at it already.
+        if matches!(slider.summing, Summing::Writes(_)) {
+            return;
+        }
         let Some(commits) = slider.commits() else {
             return;
         };
@@ -277,8 +386,47 @@ impl BrainApp {
     fn leave_sum(&mut self, cx: &mut Context<Self>) {
         if let Some(slider) = self.slider_mut() {
             slider.summing = Summing::Unasked;
+            slider.is_on_question = false;
             cx.notify();
         }
+    }
+
+    /// Up from the first row, a key stands on the question over the list, or
+    /// on what asks again in an answer, and Enter asks it. Whether the key was
+    /// for that.
+    pub(super) fn question_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(slider) = self.slider_mut() else {
+            return false;
+        };
+        let is_first = match slider.sum() {
+            Some(sum) => sum.statements().next().is_none() || slider.stated.lit() == Some(&0),
+            None => {
+                let first = slider.rows().next().map(|row| &row.key);
+                first.is_some() && slider.lit.lit() == first
+            }
+        };
+        match key {
+            "up" if slider.is_on_question => {}
+            "up" if is_first && slider.has_question() => {
+                slider.is_on_question = true;
+                slider.lit.set(None);
+                slider.stated.set(None);
+                // The hand has left the rows, so the answer may take their
+                // place.
+                self.left_list(cx);
+            }
+            "enter" if slider.is_on_question && slider.has_question() => match slider.summing {
+                Summing::Unasked => self.see_sum(cx),
+                _ => self.ask_sum(cx),
+            },
+            "down" | "home" | "end" => {
+                slider.is_on_question = false;
+                return false;
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     /// Opens the page of the `nth` statement at the words it rests on.
@@ -292,11 +440,8 @@ impl BrainApp {
         let Some((statement, is_was)) = sum.statements().nth(nth) else {
             return;
         };
+        let (key, _) = slider.page_said(statement);
         slider.stated.point(nth);
-        let key = Key {
-            path: statement.path.clone(),
-            nth: 0,
-        };
         let quote = Quote {
             words: statement.quote.clone(),
             is_was,

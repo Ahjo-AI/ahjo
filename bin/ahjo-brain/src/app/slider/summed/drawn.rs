@@ -5,7 +5,7 @@ use super::*;
 use crate::app::slider::drawn::{heading, quiet};
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
 use ahjo_app_kit::widgets::select;
-use gpui::{Div, StrikethroughStyle, TextStyleRefinement};
+use gpui::{Div, Stateful, StrikethroughStyle, TextStyleRefinement};
 
 /// What the question is called, wherever it is asked.
 const ASK: &str = "What did this add up to?";
@@ -40,6 +40,8 @@ impl BrainApp {
         };
         let says = || div().flex_1().min_w_0();
         let kept = self.sum_kept().is_some();
+        // After a failure the keys stand on "Try again".
+        let is_on = slider.is_on_question && !matches!(slider.summing, Summing::Failed(_));
         let link = |cx: &mut Context<Self>| {
             let words = if kept { SEE } else { ASK };
             if slider.told.is_none() {
@@ -47,6 +49,7 @@ impl BrainApp {
                 return line().child(words.line_height(px(d::ROW_LINE * k)));
             }
             let link = underlined(t, k, "sum-up", words, t.text2)
+                .when(is_on, |link| stood_on(t, link))
                 .when(!kept, |link| link.tooltip(kit::tip(TAKES)))
                 .on_click(cx.listener(|me, _, _, cx| me.see_sum(cx)));
             line().child(link)
@@ -76,11 +79,7 @@ impl BrainApp {
                             .text_color(ink)
                             .child(select::label("sum-error", why(error))),
                     )
-                    .child(
-                        pane::act(t, "sum-again", "Try again")
-                            .debug_selector(|| "sum-again".into())
-                            .on_click(cx.listener(|me, _, _, cx| me.ask_sum(cx))),
-                    );
+                    .child(self.try_again(t, slider, cx));
                 // One written before is still there to read.
                 match kept {
                     true => div().flex_none().child(failed).child(link(cx)),
@@ -89,6 +88,13 @@ impl BrainApp {
             }
             _ => link(cx),
         })
+    }
+
+    fn try_again(&self, t: &Theme, slider: &Slider, cx: &mut Context<Self>) -> Stateful<Div> {
+        pane::act(t, "sum-again", "Try again")
+            .debug_selector(|| "sum-again".into())
+            .when(slider.is_on_question, |act| stood_on(t, act))
+            .on_click(cx.listener(|me, _, _, cx| me.ask_sum(cx)))
     }
 
     /// The answer: what stopped being true, and what is new.
@@ -105,10 +111,11 @@ impl BrainApp {
             cx,
             cx.listener(|me, pick: &Pick<usize>, _, cx| match pick {
                 Pick::Point(nth) => {
-                    if let Some(slider) = me.slider_mut()
-                        && slider.stated.point(*nth)
-                    {
-                        cx.notify();
+                    if let Some(slider) = me.slider_mut() {
+                        slider.is_on_question = false;
+                        if slider.stated.point(*nth) {
+                            cx.notify();
+                        }
                     }
                 }
                 Pick::Take(nth) => me.open_statement(*nth, cx),
@@ -140,9 +147,9 @@ impl BrainApp {
         for it in &said.changed {
             // One page is named once, under the last that is said of it.
             let is_one = it.now.as_ref().is_some_and(|now| now.path == it.was.path);
-            let was = self.statement(t, k, &rows, (next(), &it.was, true), !is_one);
+            let was = self.statement(t, k, slider, &rows, (next(), &it.was, true), !is_one);
             let now = (it.now.as_ref())
-                .map(|now| self.statement(t, k, &rows, (next(), now, false), true));
+                .map(|now| self.statement(t, k, slider, &rows, (next(), now, false), true));
             col = col.child(
                 div()
                     .flex_none()
@@ -155,7 +162,7 @@ impl BrainApp {
             col = col.child(part("New"));
         }
         for new in &said.new {
-            let new = self.statement(t, k, &rows, (next(), new, false), true);
+            let new = self.statement(t, k, slider, &rows, (next(), new, false), true);
             col = col.child(div().flex_none().pb(px(d::ROW_PAD)).child(new));
         }
         let prose = || {
@@ -168,8 +175,14 @@ impl BrainApp {
         let nothing = nothing(said).map(|words| {
             prose()
                 .debug_selector(|| "sum-nothing".into())
+                .flex()
+                .items_start()
+                .gap(px(chrome::INSET))
                 .text_color(t.text2)
-                .child(words)
+                .child(div().flex_1().min_w_0().child(words))
+                .when(sum.is_unsupported(), |line| {
+                    line.child(self.try_again(t, slider, cx))
+                })
         });
         let left_out = left_out(said).map(|words| {
             quiet(t, k, words)
@@ -202,8 +215,7 @@ impl BrainApp {
         sum: &Sum,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let now = slider.commits()?;
-        (now != sum.commits).then(|| {
+        slider.is_outdated(sum).then(|| {
             div()
                 .debug_selector(|| "sum-outdated".into())
                 .flex_none()
@@ -214,6 +226,7 @@ impl BrainApp {
                 .child(quiet(t, k, "Pages changed after this was written.".into()))
                 .child(
                     underlined(t, k, "sum-anew", "Write it again", t.text2)
+                        .when(slider.is_on_question, |link| stood_on(t, link))
                         .tooltip(kit::tip(TAKES))
                         .on_click(cx.listener(|me, _, _, cx| me.ask_sum(cx))),
                 )
@@ -226,26 +239,26 @@ impl BrainApp {
         &self,
         t: &Theme,
         k: f32,
+        slider: &Slider,
         rows: &Rows<usize>,
         (nth, it, is_was): (usize, &Statement, bool),
         names_page: bool,
     ) -> AnyElement {
-        let ink = match (
-            &self.data,
-            &self
-                .data
-                .as_ref()
-                .and_then(|data| page_of(it, &data.corpus)),
-        ) {
-            (Some(data), Some(page)) => {
-                tokens::words(t, data.hues[data.corpus.pages[*page].subject])
-            }
-            _ => t.text2,
+        let (key, is_gone) = slider.page_said(it);
+        let ink = (self.data.as_ref())
+            .filter(|_| !is_gone)
+            .and_then(|data| {
+                let page = key.page(&data.corpus)?;
+                Some(tokens::words(t, data.hues[data.corpus.pages[page].subject]))
+            })
+            .unwrap_or(t.text2);
+        let title = match it.title.as_str() {
+            "" => corpus::slug_of_path(&it.path),
+            title => title.to_owned(),
         };
-        let title = match (it.title.as_str(), it.is_there) {
-            ("", _) => corpus::slug_of_path(&it.path),
-            (title, true) => title.to_owned(),
-            (title, false) => format!("{title}, deleted"),
+        let title = match is_gone {
+            true => format!("{title}, deleted"),
+            false => title,
         };
         let quote: Vec<&str> = it.quote.split_whitespace().collect();
         let struck = TextStyleRefinement {
@@ -286,6 +299,9 @@ impl BrainApp {
                 row.child(
                     div().flex().child(
                         div()
+                            .when(is_gone, |page| {
+                                page.debug_selector(move || format!("statement-{nth}-deleted"))
+                            })
                             .min_w_0()
                             .truncate()
                             .font_family(FAMILY)
@@ -301,6 +317,11 @@ impl BrainApp {
     }
 }
 
+/// An act that the keys stand on, drawn as the kit draws one with the focus.
+fn stood_on(t: &Theme, act: Stateful<Div>) -> Stateful<Div> {
+    act.text_color(t.text).border_color(t.accent)
+}
+
 /// A quiet act that stands alone among prose, and so shows that it is one.
 fn underlined(
     t: &Theme,
@@ -308,7 +329,7 @@ fn underlined(
     id: &'static str,
     words: impl Into<SharedString>,
     ink: gpui::Hsla,
-) -> gpui::Stateful<Div> {
+) -> Stateful<Div> {
     kit::link(t, id, words, ink)
         .debug_selector(move || id.into())
         .font_family(FAMILY)

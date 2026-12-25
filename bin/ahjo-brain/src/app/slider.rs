@@ -59,6 +59,8 @@ pub(super) struct Slider {
     summing: Summing,
     /// The statement of the answer pointed at or stood on.
     stated: Highlight<usize>,
+    /// The keys stand on what asks the agent, and on no row.
+    is_on_question: bool,
     playing: Option<Playing>,
     /// The sky as it was before, which closing brings back.
     camera: Camera,
@@ -137,6 +139,8 @@ struct Change {
     words: Option<Merge>,
     /// Where those have the words it was opened at.
     quoted: Arc<[(usize, std::ops::Range<usize>)]>,
+    /// It was opened at words that those do not have.
+    is_quote_missing: bool,
 }
 
 /// What the brain says of the days chosen, or of the page opened.
@@ -377,6 +381,7 @@ impl Change {
                 says: vec!["It did not change on these days.".into()],
                 words: None,
                 quoted: Arc::default(),
+                is_quote_missing: quote.is_some(),
             };
         };
         let by: HashMap<&str, _> = (told.commits.iter())
@@ -446,10 +451,12 @@ impl Change {
             false => shown(was.0, is.0),
         };
         let (words, quoted) = words.unzip();
+        let quoted = quoted.flatten().unwrap_or_default();
         Change {
             says: vec![became, history::who(&who)],
             words,
-            quoted: quoted.flatten().unwrap_or_default().into(),
+            is_quote_missing: quote.is_some() && quoted.is_empty(),
+            quoted: quoted.into(),
         }
     }
 }
@@ -523,6 +530,7 @@ impl Slider {
             opened: None,
             summing: Summing::default(),
             stated: Highlight::new(),
+            is_on_question: false,
             playing: None,
             camera,
         };
@@ -552,8 +560,11 @@ impl Slider {
     fn left(&mut self) {
         self.told = None;
         self.summing = Summing::Unasked;
+        self.is_on_question = false;
         if let Some(opened) = &mut self.opened {
             opened.change = None;
+            // The words were of those days.
+            opened.quote = None;
         }
     }
 
@@ -692,7 +703,7 @@ impl Slider {
                 lit.warmth[page] = 1.;
             }
             let ringed = match self.sum() {
-                Some(sum) => sum.pages(&data.corpus),
+                Some(sum) => self.pages_of(sum, &data.corpus),
                 None => (self.list.pages.iter())
                     .filter_map(|row| row.page)
                     .collect(),
@@ -700,9 +711,7 @@ impl Slider {
             lit.ringed = ringed.into_iter().take(k::NAMED_MOST).collect();
             lit.pointed = match (&self.opened, self.sum()) {
                 (Some(opened), _) => opened.key.page(&data.corpus),
-                (None, Some(sum)) => {
-                    (self.stated.lit()).and_then(|nth| sum.page(*nth, &data.corpus))
-                }
+                (None, Some(sum)) => self.page_stated(sum, &data.corpus),
                 (None, None) => (self.lit.lit()).and_then(|key| key.page(&data.corpus)),
             };
         }
@@ -1015,6 +1024,7 @@ impl BrainApp {
     fn point_at(&mut self, row: &Key, cx: &mut Context<Self>) {
         if let Some(slider) = self.slider_mut() {
             slider.is_held = true;
+            slider.is_on_question = false;
             if slider.lit.point(row.clone()) {
                 cx.notify();
             }
@@ -1142,6 +1152,12 @@ impl BrainApp {
             cx.notify();
             return true;
         }
+        if self.question_key(key, cx) {
+            return true;
+        }
+        let Some(slider) = self.slider_mut() else {
+            return false;
+        };
         if slider.sum().is_some() {
             return self.sum_key(key, cx);
         }

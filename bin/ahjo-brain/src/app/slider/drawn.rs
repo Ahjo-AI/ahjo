@@ -682,6 +682,13 @@ impl BrainApp {
                         .child(first.clone()),
                 )
                 .children((rest.iter()).map(|words| prose().text_color(t.dim).child(words.clone())))
+                .children(change.is_quote_missing.then(|| {
+                    prose()
+                        .debug_selector(|| "quote-missing".into())
+                        .pt(px(r::HEAD_ROW))
+                        .text_color(t.text2)
+                        .child("The words quoted were not found on this page.")
+                }))
                 .children(change.words.as_ref().map(|words| {
                     prose()
                         .debug_selector(|| "old-and-new".into())
