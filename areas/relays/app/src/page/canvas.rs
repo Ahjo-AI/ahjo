@@ -11,8 +11,8 @@ use ahjo_relays_contract::{
     WhenSpent,
 };
 use gpui::{
-    AnyElement, Bounds, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, ScrollEvent,
-    SharedString, Stateful, canvas, point,
+    AnyElement, App, Bounds, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point,
+    ScrollEvent, SharedString, Stateful, canvas, point,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -2279,26 +2279,37 @@ fn gate_title(
         )
 }
 
-/// A gate's condition, whole at `width` up to `CRITERION_MOST` lines; one
-/// past all reason is cut, and whole on hover.
-fn gate_criterion(
-    t: &ahjo_app_kit::theme::Theme,
-    g: &ahjo_relays_contract::Gate,
-    width: f32,
+/// A gate's condition in its card, up to `CRITERION_MOST` lines at zoom `z`:
+/// the rest on hover.
+#[derive(IntoElement)]
+struct Criterion {
+    gate: String,
+    words: String,
+    colour: Hsla,
     z: f32,
-) -> Stateful<Div> {
-    let cut = board::wrapped_lines(&g.criterion, width) > board::CRITERION_MOST;
-    let whole = g.criterion.clone();
-    div()
-        .id(SharedString::from(format!("canvas-criterion-{}", g.id)))
-        .min_w_0()
-        .line_clamp(board::CRITERION_MOST)
-        .text_ellipsis()
-        .text_size(px(board::CRITERION_SIZE * z))
-        .line_height(px(board::CRITERION_LINE * z))
-        .text_color(t.text2)
-        .when(cut, |d| d.tooltip(kit::tip(whole)))
-        .child(g.criterion.clone())
+}
+
+impl RenderOnce for Criterion {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            gate,
+            words,
+            colour,
+            z,
+        } = self;
+        let line = board::criterion_line(z, window.scale_factor());
+        let cut = board::wrapped_lines(&words, gate_art::MEASURE_W) > board::CRITERION_MOST;
+        div()
+            .id(SharedString::from(format!("canvas-criterion-{gate}")))
+            .min_w_0()
+            .line_clamp(board::CRITERION_MOST)
+            .text_ellipsis()
+            .text_size(px(board::CRITERION_SIZE * z))
+            .line_height(px(line))
+            .text_color(colour)
+            .when(cut, |d| d.tooltip(kit::tip(words.clone())))
+            .child(words)
+    }
 }
 
 thread_local! {
@@ -2450,7 +2461,12 @@ fn gate_face(
                         .child(attempts_grid::glyph_in(icon, icon_colour, CARD_TEXT * z))
                         .child(gate_title(t, relay, g, z)),
                 )
-                .child(gate_criterion(t, g, gate_art::MEASURE_W, z)),
+                .child(Criterion {
+                    gate: g.id.clone(),
+                    words: g.criterion.clone(),
+                    colour: t.text2,
+                    z,
+                }),
         )
         .child(
             who.absolute()

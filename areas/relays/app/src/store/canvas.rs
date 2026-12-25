@@ -198,6 +198,13 @@ pub fn criterion_lines(text: &str, width: f32) -> usize {
     wrapped_lines(text, width).clamp(1, CRITERION_MOST)
 }
 
+/// How high a condition's line is drawn at zoom `z` on a screen of `scale`
+/// pixels to one: whole pixels, as text is drawn, and never more than the
+/// room [`gate_frame`] leaves it, so many lines do not outgrow the card.
+pub fn criterion_line(z: f32, scale: f32) -> f32 {
+    (CRITERION_LINE * z * scale + 0.01).floor() / scale
+}
+
 /// The lines `text` wraps to at `width`, word by word, a word longer
 /// than a line broken across lines.
 pub fn wrapped_lines(text: &str, width: f32) -> usize {
@@ -1602,6 +1609,18 @@ mod tests {
         assert_eq!(fits.len(), 23);
         assert_eq!(gate_frame(fits), super::super::gate_art::frame(1));
         assert_ne!(gate_frame("every test passes thrice"), gate_frame(fits));
+    }
+
+    #[test]
+    fn a_conditions_lines_never_outgrow_their_room_at_any_zoom() {
+        assert_eq!(criterion_line(1., 1.), CRITERION_LINE);
+        for scale in [1., 1.25, 1.5, 2.] {
+            for z in (20..=200).map(|z| z as f32 / 100.) {
+                // Text is drawn on lines of whole pixels.
+                let drawn = (criterion_line(z, scale) * scale).round() / scale;
+                assert!(drawn <= CRITERION_LINE * z + 0.02, "{z} at {scale}");
+            }
+        }
     }
 
     #[test]
