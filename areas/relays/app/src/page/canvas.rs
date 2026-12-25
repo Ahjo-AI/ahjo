@@ -144,6 +144,11 @@ impl View {
     pub(super) fn position(&self, x: f32, y: f32) -> (f32, f32) {
         (x * self.zoom + self.pan.0, y * self.zoom + self.pan.1)
     }
+    /// How wide the board is on screen; None before it is first laid out.
+    pub(super) fn width(&self) -> Option<f32> {
+        let (_, _, w, _) = self.bounds.get();
+        (w > 0.).then_some(w)
+    }
     pub(super) fn zoom(&self) -> f32 {
         self.zoom
     }
