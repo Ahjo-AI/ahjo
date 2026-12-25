@@ -106,10 +106,15 @@ session() {
 }
 
 # The same for a tag, which is public: a session started outside Ahjo's own
-# folders may be named after private work, so its name stays here.
+# folders may be named after private work, so its name stays here. Folder and
+# name are asked at once: a window in two sessions could answer with one
+# session's folder and then the other's name. A name holds no colon.
 public_session() {
-  case $(pane '#{session_path}')/ in
-    /srv/ahjo/* | /srv/ahjo-worktrees/*) session ;;
+  local at
+  at=$(pane '#{session_path}:#S')
+  case ${at%:*}/ in
+    */../*) echo "a session outside Ahjo" ;;
+    /srv/ahjo/* | /srv/ahjo-worktrees/*) echo "${at##*:}" ;;
     *) echo "a session outside Ahjo" ;;
   esac
 }
@@ -160,7 +165,9 @@ esac
 cd "$DEPLOY"
 # One deploy at a time: two would share this worktree and the node. The lock is
 # this process's and ends with it, however it ends, so what outlives it (the
-# build's compiler cache, a fetch's upkeep) is not given it: 9>&-.
+# build's compiler cache, a fetch's upkeep) is not given it: 9>&-. A build or
+# upgrade that goes on after its deploy was killed has cargo's lock or the
+# upgrade's own.
 LOCK=$(git rev-parse --absolute-git-dir)/deploying
 DEPLOYING="$(session) is deploying $WANT since $(date '+%F %H:%M')"
 exec 9>>"$LOCK"

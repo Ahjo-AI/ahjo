@@ -76,7 +76,7 @@ const TMUX: &str = r#"#!/bin/sh
 [ "$1 $2 $3 $4 $5 $6" = "-S $TRIAL/tmux.sock display -p -t %7" ] || exit 64
 case $7 in
   '#S') echo deployer ;;
-  '#{session_path}') cat "$TRIAL/session-path" ;;
+  '#{session_path}:#S') echo "$(cat "$TRIAL/session-path"):deployer" ;;
   *) exit 64 ;;
 esac
 "#;
@@ -472,7 +472,7 @@ fn a_second_deploy_stops_and_names_the_first() {
 /// Ahjo's folders goes unnamed.
 #[test]
 fn a_versions_tag_names_the_session_that_made_it() {
-    let trial = Trial::new(3);
+    let trial = Trial::new(4);
     let tagger = |version: &str| {
         let tag = format!("refs/tags/{version}");
         trial.git("origin", &["for-each-ref", "--format=%(taggername)", &tag])
@@ -482,7 +482,11 @@ fn a_versions_tag_names_the_session_that_made_it() {
     let notes = trial.git("origin", &["tag", "-l", "--format=%(contents)", "v2"]);
     assert_eq!(notes, "Desk: a change");
 
-    std::fs::write(trial.dir.join("session-path"), "/home/user/secret\n").unwrap();
+    let started_in = |folder: &str| std::fs::write(trial.dir.join("session-path"), folder).unwrap();
+    started_in("/home/user/secret\n");
     trial.deploys(2, 3);
     assert_eq!(tagger("v3"), "a session outside Ahjo");
+    started_in("/srv/ahjo/../secret\n");
+    trial.deploys(3, 4);
+    assert_eq!(tagger("v4"), "a session outside Ahjo");
 }
