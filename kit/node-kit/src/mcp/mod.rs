@@ -38,7 +38,7 @@ pub use sets::{
 };
 pub use stdio::stdio;
 pub(crate) use stdio::{Relay, relay};
-pub use summary::{cut, fit, shortened, size, summary};
+pub use summary::{cut, cut_markdown, fit, open_block, shortened, size, summary};
 pub use upstream::Upstream;
 
 /// Which door a command call came in by: MCP, which agents and the `ahjo`

@@ -656,6 +656,35 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     let told = said(250_000, full);
     holds(&told, &["next_offset as offset", "too long to give whole"]);
 
+    // A code block is given whole in the next part, and one longer than a part
+    // is said to be cut; the parts are the page.
+    let code = |lines: usize| format!("```sh\n{}```\n", "echo oak\n".repeat(lines));
+    let coded = format!(
+        "{NOTE}\n{}\n{}\n{}",
+        "Tar. ".repeat(1_150),
+        code(100),
+        code(1_000)
+    );
+    home.write(CARE, &coded);
+    let (mut read, mut cut, mut next) = (String::new(), Vec::new(), json!(0));
+    while !next.is_null() {
+        let part = asks("brain_show", json!({"slug": "boat-care", "offset": next}));
+        read.push_str(part["content"].as_str().unwrap());
+        cut.push(
+            part["shortened"]
+                .to_string()
+                .contains("inside a code block"),
+        );
+        let is_open = read.lines().filter(|line| line.starts_with("```")).count() % 2 == 1;
+        let ends = part["shortened"]
+            .to_string()
+            .contains("ends inside a code block");
+        assert_eq!(is_open, ends, "{}", part["shortened"]);
+        next = part["next_offset"].clone();
+    }
+    assert!(read == coded, "the parts are not the page");
+    assert_eq!(cut, [false, false, true, true]);
+
     let query = json!({"query": "boats"});
     let every = agent.calls("brain_search", query.clone());
     assert_eq!(

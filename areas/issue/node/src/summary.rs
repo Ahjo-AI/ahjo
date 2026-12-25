@@ -7,7 +7,7 @@ use ahjo_issue_contract::commands::{
     IssueComment, IssueMatch, IssueStands, IssueSummary, ItemSummary, Relative, SHOWN_COMMENTS,
 };
 use ahjo_issue_contract::{Item, Relation, TextPart, list::short};
-use ahjo_node_kit::mcp::{cut, shortened};
+use ahjo_node_kit::mcp::{cut, cut_markdown, shortened};
 
 /// Matches a chat gets at a time when it names no limit, as it gets sessions.
 pub const MATCHES: u32 = 20;
@@ -90,7 +90,7 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
         left_out.push("the ends of long comments: full".to_owned());
     }
     for comment in &mut comments {
-        comment.text = cut(&comment.text, COMMENT);
+        comment.text = cut_markdown(&comment.text, COMMENT);
     }
     left_out.push("author, dates and the relatives' details: full".to_owned());
 
@@ -124,7 +124,12 @@ fn body(item: &Item, length: usize) -> String {
         return item.body.clone();
     }
     let part = |text: &str, most: usize| match text.chars().count() {
-        length if length > most => format!("{} [{most} of {length} characters]", cut(text, most)),
+        length if length > most => {
+            let start = cut_markdown(text, most);
+            // A line that closes a code block holds nothing else.
+            let gap = if start.ends_with('…') { " " } else { "\n\n" };
+            format!("{start}{gap}[{most} of {length} characters]")
+        }
         _ => text.to_owned(),
     };
     if item.parts.is_empty() {
@@ -178,6 +183,27 @@ mod tests {
             title: format!("{id} title"),
             status: status.into(),
             ..Item::default()
+        }
+    }
+
+    #[test]
+    fn a_text_cut_in_a_code_block_leaves_the_rest_no_code() {
+        let code = |lines| format!("Run:\n\n```sh\n{}```\n\nDone.", "make\n".repeat(lines));
+        let (description, notes) = (code(600), code(150));
+        let start = description.len() + "\n\n## Notes\n\n".len();
+        let item = Item {
+            body: format!("{description}\n\n## Notes\n\n{notes}"),
+            parts: vec![
+                (TextPart::Description, 0..description.len()),
+                (TextPart::Notes, start..start + notes.len()),
+            ],
+            ..item("a-1", "open")
+        };
+        let short = body(&item, item.body.chars().count());
+        for (part, size) in short.split("## Notes").zip(["[1200 of ", "[500 of "]) {
+            let (code, after) = part.split_once("…\n```\n\n").expect(part);
+            assert!(code.contains("```sh\nmake\n"), "{part}");
+            assert!(after.starts_with(size), "{part}");
         }
     }
 

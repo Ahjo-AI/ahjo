@@ -748,6 +748,48 @@ fn window(text: &str, offset: usize, most: usize) -> (String, Option<usize>) {
     (part, next)
 }
 
+/// What a chat gets of `text` from its letter `offset`, as [`window`], but
+/// the part ends before a code block that it would cut, and only a block that
+/// it starts in, or with, is cut. Says of the part how it stands to one.
+fn chat_window(text: &str, offset: usize, most: usize) -> (String, Option<usize>, CutBlock) {
+    let from = letter(text, offset);
+    let mut cut = CutBlock {
+        is_at_start: mcp::open_block(&text[..from]).is_some(),
+        is_at_end: false,
+    };
+    let (mut part, mut next) = window(text, offset, most);
+    if next.is_some()
+        && let Some(open) = mcp::open_block(&text[..from + part.len()])
+    {
+        if open.start > from {
+            part.truncate(open.start - from);
+            next = Some(offset + part.chars().count());
+        } else {
+            cut.is_at_end = true;
+        }
+    }
+    (part, next, cut)
+}
+
+/// Whether a part of a page starts and ends inside a code block.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct CutBlock {
+    is_at_start: bool,
+    is_at_end: bool,
+}
+
+impl CutBlock {
+    fn told(self) -> Option<String> {
+        let place = match (self.is_at_start, self.is_at_end) {
+            (false, false) => return None,
+            (true, false) => "starts",
+            (false, true) => "ends",
+            (true, true) => "starts and ends",
+        };
+        Some(format!("this part {place} inside a code block"))
+    }
+}
+
 /// Where the letter `offset` of `text` starts, in bytes.
 fn letter(text: &str, offset: usize) -> usize {
     (text.char_indices().nth(offset)).map_or(text.len(), |(at, _)| at)
@@ -931,13 +973,21 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
             let fits = letters_in(&text[letter(text, offset)..], bytes);
             most = most.min(fits.max(LEAST_LETTERS));
         }
-        (read.content, read.next_offset) = window(text, offset, most);
+        let cut;
+        (read.content, read.next_offset, cut) = match is_chats {
+            true => chat_window(text, offset, most),
+            false => {
+                let (part, next) = window(text, offset, most);
+                (part, next, CutBlock::default())
+            }
+        };
         read.truncated = read.next_offset.is_some();
         let mut left_out = Vec::new();
         if is_chats && (read.truncated || offset > 0) {
             read.version = None;
             read.part_of = Some(part_of(text));
             left_out.push(rest(&read, offset, length));
+            left_out.extend(cut.told());
         }
         left_out.extend(less_said);
         read.shortened = mcp::shortened(left_out);
@@ -1281,6 +1331,36 @@ mod tests {
         assert_eq!(window(text, 0, 3), ("höy".into(), Some(3)));
         assert_eq!(window(text, 3, 9), ("läys".into(), None));
         assert_eq!(window(text, 9, 9), (String::new(), None));
+    }
+
+    #[test]
+    fn a_chats_parts_keep_code_blocks_whole_and_join_up() {
+        let text = "Näin:\n\n```sh\nls -l\n```\n\nand\n\n~~~\na long block of code\n~~~\nEnd.";
+        let cut = |is_at_start, is_at_end| CutBlock {
+            is_at_start,
+            is_at_end,
+        };
+        // It ends before the block, though more would fit.
+        let (part, next, how) = chat_window(text, 0, 15);
+        assert_eq!((part.as_str(), next), ("Näin:\n\n", Some(7)));
+        assert_eq!(how, cut(false, false));
+        // One longer than a part is cut, and each part says so.
+        let long = text.find("~~~").map(|at| text[..at].chars().count());
+        let (part, next, how) = chat_window(text, long.unwrap(), 10);
+        assert_eq!((part.as_str(), how), ("~~~\na long", cut(false, true)));
+        let (part, _, how) = chat_window(text, next.unwrap(), 5);
+        assert_eq!((part.as_str(), how), (" bloc", cut(true, true)));
+        for most in 1..80 {
+            let (mut whole, mut at) = (String::new(), Some(0));
+            while let Some(offset) = at {
+                let (part, next, how) = chat_window(text, offset, most);
+                let is_open = mcp::open_block(&format!("{whole}{part}")).is_some();
+                assert_eq!(is_open, how.is_at_end, "{most}: {part}");
+                whole.push_str(&part);
+                at = next;
+            }
+            assert_eq!(whole, text, "{most}");
+        }
     }
 
     #[test]

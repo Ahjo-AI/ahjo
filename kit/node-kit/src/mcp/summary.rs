@@ -27,6 +27,85 @@ pub fn cut(text: &str, most: usize) -> String {
     }
 }
 
+/// `text`, Markdown of many lines, cut to `most` characters as [`cut`] does,
+/// with a code block that the cut leaves open closed after it, so that what
+/// follows does not read as code. The `…` is then on a line of its own, as it
+/// is after a line that opens or closes a block.
+pub fn cut_markdown(text: &str, most: usize) -> String {
+    let Some((at, _)) = text.char_indices().nth(most) else {
+        return text.to_owned();
+    };
+    let head = text[..at].trim_end();
+    let last = head.rsplit('\n').next().unwrap_or(head);
+    let gap = if fence(last).is_some() { "\n" } else { "" };
+    match open_block(head) {
+        Some(block) => format!("{head}{gap}…\n{}", block.close),
+        None => format!("{head}{gap}…"),
+    }
+}
+
+/// A code block that a text ends inside of.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OpenBlock {
+    /// Where its first line starts, in bytes.
+    pub start: usize,
+    /// The line that closes it.
+    pub close: String,
+}
+
+/// The fenced code block that `text`, Markdown, leaves open.
+pub fn open_block(text: &str) -> Option<OpenBlock> {
+    let mut open: Option<(OpenBlock, Fence)> = None;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let found = fence(line);
+        open = match open {
+            None => found.map(|fence| {
+                let close = format!("{}{}", fence.before, fence.marks);
+                (OpenBlock { start, close }, fence)
+            }),
+            // A quoted block ends with its quote.
+            Some((_, by)) if by.before.contains('>') && !line.trim_start().starts_with('>') => None,
+            Some((_, by)) if found.as_ref().is_some_and(|fence| fence.closes(&by)) => None,
+            open => open,
+        };
+        start += line.len();
+    }
+    open.map(|(block, _)| block)
+}
+
+/// A line of three or more backticks or tildes, which opens a code block or
+/// closes one.
+struct Fence<'a> {
+    /// What stands before the marks: spaces and the marks of a quote.
+    before: &'a str,
+    marks: &'a str,
+    /// Whether words follow, as the language does where a block opens.
+    has_words: bool,
+}
+
+impl Fence<'_> {
+    fn closes(&self, open: &Fence) -> bool {
+        !self.has_words && self.marks.starts_with(open.marks)
+    }
+}
+
+fn fence(line: &str) -> Option<Fence<'_>> {
+    let line = line.trim_end();
+    let marked = line.trim_start_matches([' ', '\t', '>']);
+    let mark = marked.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let words = marked.trim_start_matches(mark);
+    let (before, _) = line.split_at(line.len() - marked.len());
+    let (marks, _) = marked.split_at(marked.len() - words.len());
+    // Backticks with another after them are code in a line of text.
+    let is_fence = marks.len() >= 3 && !(mark == '`' && words.contains('`'));
+    is_fence.then_some(Fence {
+        before,
+        marks,
+        has_words: !words.trim().is_empty(),
+    })
+}
+
 /// The bytes `value` takes in an answer.
 pub fn size(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(0, |json| json.len())
@@ -73,6 +152,44 @@ mod tests {
     fn a_text_is_cut_between_characters() {
         assert_eq!(cut("äänikirja", 4), "ääni…");
         assert_eq!(cut("ääni", 4), "ääni");
+    }
+
+    #[test]
+    fn a_cut_leaves_no_code_block_open() {
+        let text = "Run:\n\n```sh\nls -l\n```\n\nThen go on.";
+        for (most, cut) in [
+            (4, "Run:…"),
+            (11, "Run:\n\n```sh\n…\n```"),
+            (14, "Run:\n\n```sh\nls…\n```"),
+            // In the marks that close it, and after them.
+            (20, "Run:\n\n```sh\nls -l\n``…\n```"),
+            (21, "Run:\n\n```sh\nls -l\n```\n…"),
+            (27, "Run:\n\n```sh\nls -l\n```\n\nThen…"),
+        ] {
+            assert_eq!(cut_markdown(text, most), cut, "{most}");
+        }
+        for most in 0..text.len() {
+            let cut = cut_markdown(text, most);
+            assert_eq!(open_block(&cut), None, "{most}: {cut}");
+        }
+    }
+
+    #[test]
+    fn a_block_is_open_until_marks_like_its_own_close_it() {
+        for (text, close) in [
+            ("```` md\n```\ncode\n```\n", Some("````")),
+            ("~~~\n```\n", Some("~~~")),
+            ("```\n```sh\n", Some("```")),
+            ("- one\n  ```\n  code", Some("  ```")),
+            ("> ```\n> code", Some("> ```")),
+            ("> ```\n> code\n\nNo quote.", None),
+            ("```\ncode\n`````\n", None),
+            ("```code``` in a line", None),
+        ] {
+            let open = open_block(text).map(|block| block.close);
+            assert_eq!(open.as_deref(), close, "{text}");
+        }
+        assert_eq!(open_block("å\n```\ncode").map(|block| block.start), Some(3));
     }
 
     #[test]
