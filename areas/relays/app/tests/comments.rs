@@ -385,3 +385,49 @@ fn a_relays_board_sends_the_relay_to_a_session(cx: &mut TestAppContext) {
         })
     });
 }
+
+/// Comments opened over another card's dot cover it: the press is the
+/// comments', and no wire comes off underneath (ahjo-dezi).
+#[gpui::test]
+fn open_comments_cover_the_dots_under_them(cx: &mut TestAppContext) {
+    let running = start();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    let relay = format!("relay-{}-hello", running.id);
+    until(cx, "relay", |cx| has(cx, &relay));
+    click(cx, &relay);
+    until(cx, "the board", |cx| has(cx, "canvas-comment-pin-fmn_work"));
+    click(cx, "canvas-comment-pin-fmn_work");
+    until(cx, "the field", |cx| has(cx, "canvas-comment-field"));
+    cx.run_until_parked();
+    let open = cx.debug_bounds("canvas-comment-fmn_work").unwrap();
+    let dot = cx.debug_bounds("relay-port-end_done:in").unwrap().center();
+    assert!(open.contains(&dot), "{dot:?} under {open:?}");
+    let away = gpui::point(dot.x, open.bottom() + gpui::px(60.));
+    let left = gpui::MouseButton::Left;
+    cx.simulate_mouse_down(dot, left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(away, left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(away, left, gpui::Modifiers::none());
+    // Long enough for a wire taken off to be saved.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let doc = runtime.block_on(async {
+        let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+        common::call(
+            &client,
+            "relay_show",
+            serde_json::json!({"relay":"hello","full":true}),
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(doc["relay"]["wire"].as_array().unwrap().len(), 2);
+    assert!(has(cx, "canvas-comment-field"));
+}

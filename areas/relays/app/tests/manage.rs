@@ -309,6 +309,48 @@ fn designs_a_multi_gate_relay_and_shows_findings_on_the_canvas(cx: &mut TestAppC
                 .any(|c| c["from"].as_str().unwrap().starts_with(&input))
     });
     until(cx, "next step open", |cx| has(cx, "step-title"));
+    // The keyboard is in its Title, whose name is there to type over; with
+    // nothing written yet, Ctrl+Z takes the step away as on the board.
+    let is_wired = |m: &serde_json::Value| {
+        m["step"].as_array().map_or(0, Vec::len) == 1
+            && m["wire"].as_array().map_or(0, Vec::len) == 1
+    };
+    until(cx, "undo ready for the new step", |cx| {
+        is_wired(&read()) && has(cx, "undo") && has(cx, "board-ready")
+    });
+    let undone = |cx: &mut VisualTestContext| {
+        until(cx, "the new step undone", |cx| {
+            read()["step"].as_array().map_or(0, Vec::len) == 0 && has(cx, "redo")
+        });
+    };
+    let add_again = |cx: &mut VisualTestContext| {
+        until(cx, "next-step button again", |cx| has(cx, &next));
+        click(cx, &next);
+        until(cx, "the step added again", |cx| {
+            is_wired(&read()) && has(cx, "step-title") && has(cx, "board-ready")
+        });
+    };
+    cx.simulate_keystrokes("ctrl-z");
+    undone(cx);
+    add_again(cx);
+    cx.simulate_input("Sketch");
+    // The field saves a moment after the last key.
+    until(cx, "typed over its first name", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        read()["step"][0]["title"] == "Sketch"
+    });
+    until(cx, "undo ready after naming", |cx| {
+        has(cx, "undo") && has(cx, "board-ready")
+    });
+    click(cx, "undo");
+    until(cx, "the name undone", |cx| {
+        read()["step"][0]["title"] == "New step" && has(cx, "undo") && has(cx, "board-ready")
+    });
+    click(cx, "undo");
+    undone(cx);
+    // One just added, with nothing to redo.
+    add_again(cx);
     // The step and its wire were one click, so one Undo takes both, and
     // Undo stays where it was when Redo becomes of use.
     let cards = |cx: &mut VisualTestContext, steps: usize, wires: usize| {
