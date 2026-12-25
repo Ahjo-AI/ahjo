@@ -1,8 +1,10 @@
 //! The ledger's file and its lock, and the claims' lines.
 
+use std::ffi::CString;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Read as _, Seek, SeekFrom, Write};
 use std::marker::PhantomData;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -282,9 +284,8 @@ pub(super) fn put_aside(folder: &Path, file: &str, at: u64) -> Result<Option<Pat
     );
     let put = || -> io::Result<Option<PathBuf>> {
         let aside = folder.join(format!("{stem}.closed-{at}.{kind}"));
-        // Nothing is lost to a file of that name.
-        match std::fs::hard_link(&from, &aside) {
-            Ok(()) => std::fs::remove_file(&from)?,
+        match rename_to_new(&from, &aside) {
+            Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         }
@@ -292,6 +293,20 @@ pub(super) fn put_aside(folder: &Path, file: &str, at: u64) -> Result<Option<Pat
         Ok(Some(aside))
     };
     put().map_err(|error| Error::Failed(format!("{}: {error}", from.display())))
+}
+
+/// Renames in one step, and fails where there is a file of that name, so
+/// nothing is lost to it.
+fn rename_to_new(from: &Path, to: &Path) -> io::Result<()> {
+    let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (from, to) = (name(from)?, name(to)?);
+    let here = libc::AT_FDCWD;
+    let flags = libc::RENAME_NOREPLACE;
+    // SAFETY: both names end with a zero and live through the call.
+    match unsafe { libc::renameat2(here, from.as_ptr(), here, to.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Puts `text` in place as `file`, which is not there yet, on the disk when
