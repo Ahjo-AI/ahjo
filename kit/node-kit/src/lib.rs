@@ -14,6 +14,7 @@ pub mod config;
 #[cfg(any(test, feature = "check-outputs"))]
 pub mod conforms;
 pub mod connection;
+pub mod copied;
 pub mod drops;
 pub mod events;
 pub mod from;

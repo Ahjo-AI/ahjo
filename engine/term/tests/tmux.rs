@@ -1214,6 +1214,8 @@ async fn the_sizing_seat_behaves_as_if_we_were_not_there() {
     let Some(server) = Server::start() else {
         return;
     };
+    // tmux exits with its last session, and the next one could still meet it.
+    server.new_session("kept", 80, 24);
     let without = seat_scenario(&server, "without", false).await;
     let with = seat_scenario(&server, "with", true).await;
     eprintln!("sizes without us: {without:?}, with us: {with:?}");

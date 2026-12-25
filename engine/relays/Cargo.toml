@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 ahjo-relay-model = { path = "../relay-model" }
 ahjo-core = { path = "../../kit/core" }
+ahjo-node-kit = { path = "../../kit/node-kit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["display", "parse", "serde", "std"] }
@@ -46,5 +47,4 @@ tokio = { version = "1", features = ["full"] }
 ahjo-relays = { path = "../../areas/relays/node" }
 ahjo-terminals = { path = "../../areas/terminals/node" }
 ahjo-issue = { path = "../../areas/issue/node" }
-ahjo-node-kit = { path = "../../kit/node-kit" }
 ahjo-testkit = { path = "../../kit/testkit" }

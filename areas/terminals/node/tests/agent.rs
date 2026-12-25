@@ -1560,15 +1560,62 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     ] {
         let holder = root.join("folder-attempts").join(step);
         std::fs::create_dir_all(holder.join("work")).unwrap();
-        ahjo_term::copied::mark(&holder, &original).unwrap();
+        ahjo_node_kit::copied::mark(&holder, &original).unwrap();
         start(step, &holder.join("work"));
     }
     // A step of a run started in the private folder's copy.
     let holder = root.join("folder-attempts/secret-again");
     std::fs::create_dir_all(holder.join("work")).unwrap();
     let first = root.join("folder-attempts/secret-step/work");
-    ahjo_term::copied::mark(&holder, &first).unwrap();
+    ahjo_node_kit::copied::mark(&holder, &first).unwrap();
     start("secret-again", &holder.join("work"));
+    // More that stand for the private folder, or may: each a folder by the
+    // name of its session.
+    let mut stands = Vec::new();
+    let mut stand = |name: &'static str, folder: std::path::PathBuf| {
+        std::fs::create_dir_all(&folder).unwrap();
+        start(name, &folder);
+        stands.push(name);
+    };
+    let copy_of = |name: &str, source: &Path| {
+        let holder = root.join("folder-attempts").join(name);
+        std::fs::create_dir_all(&holder).unwrap();
+        ahjo_node_kit::copied::mark(&holder, source).unwrap();
+        holder.join("work")
+    };
+    let worktree_of = |name: &str, main: &Path| {
+        let folder = root.join("copies").join(name);
+        let own = main.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        folder
+    };
+    // A project's copy put in the private folder with its mark, and run from
+    // there.
+    let moved = secret.join("moved");
+    std::fs::create_dir_all(moved.join("work")).unwrap();
+    ahjo_node_kit::copied::mark(&moved, &h.projects.join("games/korpi")).unwrap();
+    stand("from-moved", copy_of("from-moved", &moved.join("work")));
+    // A copy whose mark does not read.
+    let unread = root.join("folder-attempts/unread");
+    std::fs::create_dir_all(unread.join(ahjo_node_kit::copied::MARK)).unwrap();
+    stand("unread", unread.join("work"));
+    // A worktree made of a private copy, and a copy of that worktree.
+    let of_copy = worktree_of("of-copy", &first);
+    stand("of-copy", of_copy.clone());
+    stand("of-that", copy_of("of-that", &of_copy));
+    // A copy of a folder in a private project's worktree, which is gone.
+    let brief = worktree_of("brief", &secret);
+    std::fs::create_dir_all(brief.join("docs")).unwrap();
+    let docs = copy_of("docs", &brief.join("docs"));
+    std::fs::remove_dir_all(&brief).unwrap();
+    stand("docs", docs);
+    // A worktree left of a private copy that was cleared.
+    let cleared = copy_of("cleared", &secret);
+    let left = worktree_of("left", &cleared);
+    std::fs::remove_dir_all(cleared.parent().unwrap()).unwrap();
+    stand("left", left);
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
     let early = loop {
         let found = listed(&h, "hidden-copy").await;
@@ -1623,7 +1670,20 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let nowhere = listed(&h, "nowhere").await;
     assert_eq!(nowhere["launch_folder"], root.display().to_string());
     assert!(nowhere.get("project").is_none(), "{nowhere}");
-    for name in ["hidden", "hidden-copy", "secret-step", "secret-again"] {
+    let asked = async |name: &str| {
+        let session = json!({ "session": name });
+        h.call("session_list_windows", session).await.unwrap()["private"].clone()
+    };
+    for name in &stands {
+        while listed(&h, name).await.is_null() {
+            assert!(Instant::now() < deadline, "{name} is never listed");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let hidden = ["hidden", "hidden-copy", "secret-step", "secret-again"];
+    for name in hidden.into_iter().chain(stands) {
+        // Asked, it reads the folder first: until then every one is private.
+        assert_eq!(asked(name).await, true, "{name}");
         let hidden = listed(&h, name).await;
         assert!(
             hidden.get("project").is_none() && hidden.get("launch_folder").is_none(),
@@ -1633,10 +1693,6 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     // A pane that goes into a private workspace makes its session private
     // as asked, before the session list has read its folder again, and so
     // does a pane beside the one shown.
-    let asked = async |name: &str| {
-        let session = json!({ "session": name });
-        h.call("session_list_windows", session).await.unwrap()["private"].clone()
-    };
     assert_eq!(asked("hidden").await, true);
     assert_eq!(asked("nowhere").await, false);
     let secret = secret.display().to_string();

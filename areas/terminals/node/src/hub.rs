@@ -19,7 +19,7 @@ use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
-use crate::place::{Place, Places};
+use crate::place::{Found, Place, Places};
 use crate::private::PrivateWorkspaces;
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
@@ -166,16 +166,19 @@ impl Hub {
     }
 
     /// Where a session stands. It is private when the folder it was started
-    /// in (as given, with links resolved, or in its worktree's main
-    /// checkout), its active pane's or its project's is in a private
-    /// workspace, or while any of them is not known yet and there are some.
+    /// in, any that one stands for ([`ahjo_node_kit::copied::origins`]), its
+    /// active pane's or its project's is in a private workspace, or while any
+    /// of them is not known and there are some.
     pub fn place(&self, session: &SessionInfo) -> Place {
         let launch_folder = launch_folder(session);
         let facts = session.facts.as_ref();
         let now = facts.map(|f| f.path.as_str()).filter(|f| !f.is_empty());
         let found = match (&self.places, &launch_folder) {
             (Some(places), Some(folder)) => places.of(&session.id, folder),
-            _ => Some((Vec::new(), None)),
+            _ => Some(Found {
+                ways: Some(Vec::new()),
+                project: None,
+            }),
         };
         let private = self.private.as_ref().is_some_and(|private| {
             let below = |path: &std::path::Path| private.holds(Some(&path.to_string_lossy()));
@@ -183,16 +186,18 @@ impl Hub {
                 || private.holds(now)
                 || match &found {
                     None => private.holds(None),
-                    Some((ways, project)) => {
-                        ways.iter().any(|way| below(way))
-                            || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
+                    Some(Found { ways, project }) => {
+                        (ways.as_ref()).map_or_else(
+                            || private.holds(None),
+                            |ways| ways.iter().any(|way| below(way)),
+                        ) || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
                     }
                 }
         });
         Place {
             private,
             launch_folder,
-            project: found.and_then(|(_, project)| project),
+            project: found.and_then(|found| found.project),
         }
     }
 
