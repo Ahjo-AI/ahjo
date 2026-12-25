@@ -309,6 +309,7 @@ fn sample(cpu: f32) -> ReadingFrame {
         load: Some(12.),
         uptime: Some(90_061),
         windows_memory: Some(Usage { used: 3, total: 4 }),
+        windows_held_for_linux: Some(2),
         ..Reading::default()
     };
     ReadingFrame {
@@ -548,6 +549,7 @@ fn host_journeys(cx: &mut TestAppContext) {
     });
     assert!(!shows(cx, "host-nodes"), "one node, nothing to choose");
     assert!(shows(cx, "now-windows-75%"));
+    assert!(shows(cx, "now-windows-parts"));
     assert!(shows(cx, "now-load-12.0"));
     // The state's reading may be a minute old, so it tells no uptime.
     assert!(!shows(cx, "now-uptime"));
@@ -556,6 +558,8 @@ fn host_journeys(cx: &mut TestAppContext) {
     // A reading as it comes.
     let mut gpu_sample = sample(31.0);
     gpu_sample.reading.gpu_reason = None;
+    // A node that cannot tell Windows' parts apart shows the dial whole.
+    gpu_sample.reading.windows_held_for_linux = None;
     gpu_sample.reading.gpus.push(Gpu {
         name: "NVIDIA GeForce RTX 4070 Ti SUPER fixture".into(),
         util: Some(35.),
@@ -577,6 +581,10 @@ fn host_journeys(cx: &mut TestAppContext) {
     until(cx, "the pushed reading", |_| {
         running.control.forwards.load(Ordering::SeqCst) == 1
     });
+    until(cx, "Windows' memory whole", |cx| {
+        !shows(cx, "now-windows-parts")
+    });
+    assert!(shows(cx, "now-windows-75%"));
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1200.)));
 
     // The load: the last day as two graphs, who used it by group, and

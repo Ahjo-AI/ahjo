@@ -50,11 +50,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ahjo_host_contract::Reading;
 use ahjo_host_contract::record::{
     FoundBy, GroupAppeared, GroupAttribution, GroupEnded, GroupEnding, GroupEvent, GroupSample,
     HourLoad, MachineSample, Measured, MeterStarted, OpenGroup, RECORD_VERSION, SampleCadence,
 };
-use ahjo_host_contract::{Reading, Usage};
 use ahjo_node_kit::events::Log;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
@@ -929,14 +929,7 @@ impl State {
                 if let Measured::Value(w) = &line.windows
                     && let Ok(mut now) = self.windows.lock()
                 {
-                    let used = w.total.saturating_sub(w.available);
-                    *now = Some((
-                        line.t,
-                        Usage {
-                            used,
-                            total: w.total,
-                        },
-                    ));
+                    *now = Some((line.t, *w));
                 }
                 let ended = self.fold.machine(&line);
                 self.summed(ended)?;

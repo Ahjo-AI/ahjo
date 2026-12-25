@@ -1121,6 +1121,114 @@ async fn the_record_of_the_chats_calls_is_kept_from_them_on_every_node() {
     }
 }
 
+/// The secret a test of the connectors proves itself with
+/// (`connector-test-proof`) is given to no chat by a file command, by its own
+/// path, a link or the folder that holds it, whatever the config serves; nor
+/// may one put a secret of its own there before the first test makes one
+/// (ahjo-k1dq.19). This machine's own calls reach it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
+    let Some(tmux) = Server::start_in("ahjo-proof") else {
+        return;
+    };
+    let node = node_at_home(
+        &tmux,
+        "withheld_from_connectors = [\"~/.config\"]\nserved_to_connectors = [\"~/.config/ahjo\"]\n",
+    );
+    let door = node.door();
+    let folder = node.home().join(".config/ahjo");
+    let proof = folder.join("connector-test-proof");
+    let link = node.home().join("proof");
+    let other = node.home().join("other");
+    let copies = node.home().join("copies");
+    std::fs::create_dir(&copies).unwrap();
+    std::fs::write(&other, "x").unwrap();
+    let refused = async |tool: &str, args: Value| {
+        let answer = call(door, "/mcp/assistant", tool, args.clone()).await;
+        let code = error_of(&answer)["code"].clone();
+        assert_eq!(code, "outside_roots", "{tool} {args}: {answer}");
+    };
+    // Before there is one.
+    refused("file_write", json!({ "path": proof, "text": "mine" })).await;
+    refused("file_move", json!({ "path": other, "to": proof })).await;
+    assert!(!proof.exists());
+
+    let secret = "wren0123".repeat(8);
+    std::fs::write(&proof, &secret).unwrap();
+    std::os::unix::fs::symlink(&proof, &link).unwrap();
+    // One beside it, which a chat may read: the listings below do look here.
+    std::fs::write(folder.join("connector-test-notes"), "wren0123\n").unwrap();
+    for path in [&proof, &link] {
+        refused("file_read", json!({ "path": path })).await;
+        refused("file_write", json!({ "path": path, "text": "x" })).await;
+        let copy = json!({ "path": path, "to": copies });
+        let copied = change(door, "/mcp/assistant", "file_copy", copy).await;
+        assert_eq!(copied["isError"], true, "{copied}");
+    }
+    let whole = json!({ "path": folder, "to": copies });
+    let copied = change(door, "/mcp/assistant", "file_copy", whole).await;
+    assert_eq!(copied["isError"], true, "{copied}");
+    for (tool, args) in [
+        (
+            "file_move",
+            json!({ "path": proof, "to": copies.join("p") }),
+        ),
+        ("file_delete", json!({ "path": proof })),
+        (
+            "file_move",
+            json!({ "path": folder, "to": copies.join("f") }),
+        ),
+    ] {
+        refused(tool, args).await;
+    }
+    for (command, arguments) in [
+        ("file_list", json!({ "path": folder })),
+        (
+            "file_search",
+            json!({ "path": folder, "query": "wren0123" }),
+        ),
+        (
+            "file_search_paths",
+            json!({ "query": "connector-test", "under": folder }),
+        ),
+    ] {
+        let read = json!({ "command": command, "arguments": arguments });
+        let answer = call(door, "/mcp/assistant", "command_read", read).await;
+        let answer = answer.to_string();
+        assert!(
+            answer.contains("connector-test-notes"),
+            "{command}: {answer}"
+        );
+        assert!(
+            !answer.contains("connector-test-proof"),
+            "{command}: {answer}"
+        );
+        assert!(!answer.contains(&secret), "{command}: {answer}");
+    }
+    let stat = json!({ "command": "file_stat", "arguments": { "paths": [proof, link] } });
+    let stat = call(door, "/mcp/assistant", "command_read", stat).await;
+    let times = &stat["structuredContent"]["times"];
+    assert_eq!(times, &json!([null, null]), "{stat}");
+    assert_eq!(files_named(&copies, "connector-test-proof").len(), 0);
+    // Nor what the door knows of its clients: a name a chat wrote there
+    // would never be told.
+    for name in ["connector-clients", "connector-clients-untold"] {
+        let file = folder.join(name);
+        refused("file_write", json!({ "path": file, "text": "x" })).await;
+        refused("file_read", json!({ "path": file })).await;
+        refused("file_delete", json!({ "path": file })).await;
+    }
+    assert_eq!(std::fs::read_to_string(&proof).unwrap(), secret);
+    let own = call(
+        node.address,
+        "/mcp/assistant",
+        "file_read",
+        json!({ "path": proof }),
+    )
+    .await;
+    assert_eq!(own["isError"], false, "{own}");
+}
+
 /// `[files] withheld_from_connectors` holds files and folders back from
 /// chats alone (ahjo-insq): through the connectors' door a chat cannot
 /// read, list, find, write, move or delete what is in them, through a link
