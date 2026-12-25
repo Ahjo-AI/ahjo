@@ -26,7 +26,7 @@ pub const SETTING: Setting = Setting::table(
     ],
 )
 .note(
-    "US dollars for a million tokens, by the model's name as a run shows it. A price counts for attempts started on its day or later, until the model's next one. A model without a price shows its tokens and no cost.",
+    "US dollars for a million tokens, by the model's name as a run shows it. A price counts for attempts started on its day or later, until the model's next one. A model without a price shows its tokens and no cost. Older runs did not record what a Claude agent's subagents spent on another model, so all of it is priced at the agent's own.",
 );
 
 /// One row of the setting. What is left empty has no price, unlike 0.
@@ -50,7 +50,7 @@ pub struct Prices(Vec<Price>);
 pub struct Cost {
     dollars: Option<f64>,
     unpriced: BTreeSet<String>,
-    /// Seats a model worked whose tokens nobody could count.
+    /// Seats some or all of whose tokens are not known.
     uncounted: usize,
 }
 
@@ -103,15 +103,16 @@ impl Prices {
             }
         };
         if seat.by_model.is_empty() {
-            match seat.tokens {
-                Some(tokens) => add(&seat.model, tokens),
-                None => cost.uncounted += usize::from(!seat.model.is_empty()),
+            if let Some(tokens) = seat.tokens {
+                add(&seat.model, tokens);
             }
         } else {
             for part in &seat.by_model {
                 add(&part.model, part.tokens);
             }
         }
+        let is_whole = seat.tokens.is_some() && seat.uncounted_turns == 0;
+        cost.uncounted = usize::from(!is_whole);
         cost
     }
 
@@ -143,21 +144,23 @@ impl Cost {
 
     /// `$1.23`, `$1.23, no price for gpt-6-luna`, `no price for
     /// gpt-6-luna`; nothing where no tokens were counted.
-    pub fn words(&self) -> Option<String> {
+    pub fn price_words(&self) -> Option<String> {
         let mut parts: Vec<String> = self.dollars.map(money).into_iter().collect();
         if !self.unpriced.is_empty() {
             let names: Vec<&str> = self.unpriced.iter().map(String::as_str).collect();
             parts.push(format!("no price for {}", names.join(", ")));
         }
-        if parts.is_empty() {
-            return None;
-        }
-        match self.uncounted {
-            0 => {}
-            1 => parts.push("1 seat\u{2019}s tokens not known".into()),
-            n => parts.push(format!("{n} seats\u{2019} tokens not known")),
-        }
-        Some(parts.join(", "))
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    /// The same, then how many seats' tokens it leaves out.
+    pub fn words(&self) -> Option<String> {
+        let price = self.price_words()?;
+        Some(match self.uncounted {
+            0 => price,
+            1 => format!("{price}, 1 seat\u{2019}s tokens not known"),
+            n => format!("{price}, {n} seats\u{2019} tokens not known"),
+        })
     }
 }
 
@@ -250,12 +253,24 @@ mod tests {
             Some("$1.00, no price for astra")
         );
         assert_eq!(said("2026-12-05", json!([])), None);
-        let lost = json!({"seat_id":"s","harness":"claude","model":"opus"});
+    }
+
+    #[test]
+    fn a_cost_says_how_many_seats_tokens_it_leaves_out() {
         let spent = seat("opus", [1_000_000, 0, 0, 0]);
+        // Lost in its first turn: its model was never learned.
+        let lost = json!({"seat_id":"s","harness":"claude","uncounted_turns":1});
         assert_eq!(
             said("2026-12-05", json!([spent, lost])).as_deref(),
             Some("$5.00, 1 seat\u{2019}s tokens not known")
         );
+        let mut partly = spent.clone();
+        partly["uncounted_turns"] = json!(1);
+        assert_eq!(
+            said("2026-12-05", json!([spent, lost, partly])).as_deref(),
+            Some("$10.00, 2 seats\u{2019} tokens not known")
+        );
+        assert_eq!(said("2026-12-05", json!([lost])), None);
     }
 
     #[test]

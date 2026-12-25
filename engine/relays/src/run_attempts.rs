@@ -111,6 +111,9 @@ struct Walk<'a> {
     seat_times: HashMap<SeatAt, (String, String)>,
     /// Dispatches whose result is counted, so a replayed result counts once.
     finished: HashSet<String>,
+    /// The dispatches of each seat of each attempt whose tokens are not
+    /// known.
+    uncounted: HashMap<SeatAt, HashSet<String>>,
     /// The run's inputs as `run_started` recorded them: name, kind, value.
     run_inputs: Vec<ahjo_relay_model::RunInput>,
     /// Each seat's first dispatch in each attempt, with the brief path the
@@ -366,6 +369,11 @@ impl Walk<'_> {
             event.attempt.max(1),
             event.seat_id.clone(),
         );
+        let dispatch = text(event, "dispatch_id");
+        if !self.finished.contains(&dispatch) {
+            let turns = self.uncounted.entry(key.clone()).or_default();
+            turns.insert(dispatch);
+        }
         self.briefs
             .entry(key.clone())
             .or_insert_with(|| (text(event, "dispatch_id"), text(event, "brief_path")));
@@ -378,9 +386,14 @@ impl Walk<'_> {
     /// the harness's conversation, and the tokens the turn spent.
     fn seat_finished(&mut self, event: &RunEvent) {
         let dispatch = text(event, "dispatch_id");
-        if event.seat_id.is_empty() || !self.finished.insert(dispatch) {
+        if event.seat_id.is_empty() || !self.finished.insert(dispatch.clone()) {
             return;
         }
+        let key = (
+            event.card_id.clone(),
+            event.attempt.max(1),
+            event.seat_id.clone(),
+        );
         let Some(seat) = self.seat(event) else {
             return;
         };
@@ -396,9 +409,12 @@ impl Walk<'_> {
                 *field = value;
             }
         }
-        if let Some(usage) = event.data.get("usage") {
+        // No turn spends nothing: all zeros is a transcript in which the
+        // turn was not found.
+        let spent = (event.data.get("usage").map(tokens_of))
+            .filter(|spent| *spent != AttemptTokens::default());
+        if let Some(spent) = spent {
             let model = text(event, "model");
-            let spent = tokens_of(usage);
             let split = event.data.get("usage_by_model").and_then(Value::as_object);
             let turn: Vec<(String, AttemptTokens)> = match split {
                 Some(split) => split
@@ -409,15 +425,16 @@ impl Walk<'_> {
             };
             spend(seat, earlier, turn);
         }
+        let turns = self.uncounted.entry(key.clone()).or_default();
+        if spent.is_some() {
+            turns.remove(&dispatch);
+        } else {
+            turns.insert(dispatch);
+        }
         let mut finished = text(event, "finished_at");
         if finished.is_empty() {
             finished.clone_from(&event.timestamp);
         }
-        let key = (
-            event.card_id.clone(),
-            event.attempt.max(1),
-            event.seat_id.clone(),
-        );
         let times = self
             .seat_times
             .entry(key)
@@ -668,6 +685,7 @@ pub fn project_attempts(
             picking: HashMap::new(),
             seat_times: HashMap::new(),
             finished: HashSet::new(),
+            uncounted: HashMap::new(),
             run_inputs: Vec::new(),
             briefs: HashMap::new(),
         };
@@ -725,6 +743,9 @@ pub fn project_attempts(
                     let key = (step.step_id.clone(), attempt.attempt, seat.seat_id.clone());
                     if let Some((from, to)) = walk.seat_times.get(&key) {
                         seat.wall_ms = wall_ms(from, to);
+                    }
+                    if let Some(turns) = walk.uncounted.get(&key) {
+                        seat.uncounted_turns = turns.len() as u64;
                     }
                     if let Some((dispatch, path)) = walk.briefs.get(&key)
                         && let Some((path, text)) = brief(dispatch, path)
@@ -829,6 +850,7 @@ impl crate::Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_seats_tokens_are_split_by_model_once_a_second_one_spends() {
@@ -853,5 +875,62 @@ mod tests {
         );
         assert_eq!(seat.tokens, Some(out(18)));
         assert_eq!(split(&seat), [("a".into(), 8), ("b".into(), 10)]);
+    }
+
+    #[test]
+    fn a_seat_says_how_many_of_its_turns_tokens_are_not_known() {
+        let relay = Relay {
+            steps: vec![ahjo_relay_model::Step {
+                id: "work".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Each seat's turns, and how each one's result tells its tokens:
+        // `None` never came to a result.
+        let seat = |turns: &[Option<Value>]| {
+            let mut events = vec![("run_started", json!({})), ("card_started", json!({}))];
+            for (n, result) in turns.iter().enumerate() {
+                let id = format!("dsp_{n}");
+                events.push(("seat_dispatch", json!({"dispatch_id": id})));
+                if let Some(result) = result {
+                    let mut data = result.clone();
+                    data["dispatch_id"] = json!(id);
+                    events.push(("seat_result", data.clone()));
+                    // Replayed after a restart, a turn is still one turn.
+                    events.push(("seat_dispatch", json!({"dispatch_id": id})));
+                    events.push(("seat_result", data));
+                }
+            }
+            let events: Vec<_> = (events.into_iter().enumerate())
+                .map(|(at, (kind, data))| RunEvent {
+                    timestamp: "2026-12-25T10:00:00Z".into(),
+                    run_id: "run_a".into(),
+                    seq: at as u64 + 1,
+                    schema: if at == 0 { crate::LEDGER_SCHEMA } else { 0 },
+                    kind: kind.into(),
+                    actor: "agent:ahjo".into(),
+                    card_id: if at == 0 { "" } else { "work" }.into(),
+                    seat_id: if at < 2 { "" } else { "seat" }.into(),
+                    attempt: 1,
+                    data: data.as_object().unwrap().clone(),
+                    ..Default::default()
+                })
+                .collect();
+            let told = project_attempts("run_a", &relay, &events, None, &|_, _| None).unwrap();
+            let seat = &told.steps[0].attempts[0].seats[0];
+            (seat.tokens.map(|t| t.output), seat.uncounted_turns)
+        };
+        let spent = |output: i64| {
+            let usage = json!({"input": 0, "cache_write": 0, "cache_read": 0, "output": output});
+            Some(json!({"model": "opus", "usage": usage}))
+        };
+        let unread = Some(json!({"model": "opus", "usage_error": "no transcript"}));
+        assert_eq!(seat(&[spent(3), spent(4)]), (Some(7), 0));
+        assert_eq!(seat(&[None]), (None, 1), "lost in its first turn");
+        assert_eq!(seat(&[spent(3), None]), (Some(3), 1), "lost in a later one");
+        assert_eq!(seat(&[spent(3), unread]), (Some(3), 1));
+        assert_eq!(seat(&[spent(0)]), (None, 1), "all zeros");
+        assert_eq!(seat(&[spent(3), spent(0)]), (Some(3), 1));
     }
 }

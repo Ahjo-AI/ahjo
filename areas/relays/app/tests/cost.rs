@@ -13,8 +13,8 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-/// The lab's seat, then one more turn of it whose transcript counted a
-/// million tokens in and a hundred thousand out.
+/// The lab's seat, whose own turn says no tokens, then one more turn of it
+/// whose transcript counted a million in and a hundred thousand out.
 struct Counted;
 impl Executor for Counted {
     fn execute_step(
@@ -135,10 +135,15 @@ fn a_finished_runs_cost_follows_the_prices_kept(cx: &mut TestAppContext) {
     };
     price(cx, "another");
     until(cx, "the model without a price named", |cx| {
-        shows(cx, "run-cost-no price for gpt-6-luna")
+        shows(
+            cx,
+            "run-cost-no price for gpt-6-luna, 1 seat\u{2019}s tokens not known",
+        )
     });
     price(cx, "gpt-6-luna");
-    until(cx, "what the run cost", |cx| shows(cx, "run-cost-$3.00"));
+    until(cx, "what the run cost, and that a turn is left out", |cx| {
+        shows(cx, "run-cost-$3.00, 1 seat\u{2019}s tokens not known")
+    });
     // On its board a step's only attempt goes without saying: a chip for
     // it stood over the seat's words (ahjo-0uph).
     click(cx, "run-graph");

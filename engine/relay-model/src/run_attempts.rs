@@ -134,6 +134,10 @@ pub struct AttemptSeat {
     /// did: an agent's subagents, or a model switched between turns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_model: Vec<ModelTokens>,
+    /// Turns the seat was sent whose tokens are not known, which `tokens`
+    /// leaves out: the turn never finished, or its transcript did not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub uncounted_turns: u64,
     /// From the first turn sent to the last one finished.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub wall_ms: u64,
