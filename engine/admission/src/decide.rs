@@ -133,9 +133,10 @@ pub struct Readings {
     /// Memory each granted job holds that cannot be dropped, by its id: 0
     /// for one that has not begun. A job missing here did not answer.
     pub held: BTreeMap<String, u64>,
-    /// Memory in the pool that belongs to no granted job. With no process
-    /// in the pool, what the kernel keeps of ended jobs is not to be
-    /// counted: a job that needs the whole pool would never start.
+    /// Memory in the pool that belongs to no granted job. What the kernel
+    /// keeps of ended jobs is not to be counted, nor so little that it is no
+    /// more than how the readings differ: a job that needs exactly what is
+    /// left would never start.
     pub pool_other: Option<u64>,
     pub wsl_available: Option<u64>,
     pub windows_available: Option<u64>,

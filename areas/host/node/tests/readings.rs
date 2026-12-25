@@ -282,7 +282,11 @@ fn a_group_that_does_not_answer_is_told_and_what_no_grant_holds_counts() {
         &format!("{known}/memory.stat"),
         "anon 20\nshmem 5\nkernel 5\nfile 900\n",
     );
-    machine.slice(1, "anon 60\nshmem 20\nkernel 20\nfile 5000\n");
+    let slice = |anon: u64| {
+        let stat = format!("anon {anon}\nshmem 20\nkernel 700000000\nfile 5000\n");
+        machine.slice(1, &stat);
+    };
+    slice(GIB);
     let pool = |ledger: &Ledger| {
         machine
             .reader()
@@ -293,7 +297,12 @@ fn a_group_that_does_not_answer_is_told_and_what_no_grant_holds_counts() {
     let read = pool(&ledger).unwrap();
     let held = [("known".into(), Some(30)), ("silent".into(), None)];
     assert_eq!(read.held, held.into());
-    assert_eq!(read.other, 70);
+    // Without what the kernel keeps, of ended jobs for the most part.
+    assert_eq!(read.other, GIB + 20 - 25);
+    // So little is how the readings differ: it would keep out a job that
+    // needs exactly what is left.
+    slice(50 << 20);
+    assert_eq!(pool(&ledger).unwrap().other, 0);
 
     // Only the kernel's own remains of ended jobs.
     machine.slice(0, "anon 0\nshmem 0\nkernel 700\nfile 5000\n");

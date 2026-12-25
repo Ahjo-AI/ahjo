@@ -47,6 +47,11 @@ const GONE_WITHIN: Duration = Duration::from_millis(200);
 /// Of what a program says no more is read: all it is asked for is a line.
 const MOST_SAID: u64 = 64 << 10;
 
+/// The slice and its jobs are read one after the other, and the kernel's
+/// figures lag a little, so what is over may be no one's. It would still keep
+/// out a job that needs exactly what is left.
+const NOT_TOLD_APART: u64 = 64 << 20;
+
 /// The command that gives the file cache back has it as its input, locked:
 /// the lock lasts as long as the command, whoever started it.
 const HANDING_BACK: &str = "hand-back.lock";
@@ -239,21 +244,28 @@ impl<'a> Reader<'a> {
         let root = &self.admission.cgroups;
         let slice = root.join(&self.admission.job_slice);
         let mut pool = Pool::default();
+        let mut own = 0;
         for grant in &ledger.granted {
             if let Some(group) = &grant.group {
-                let held = cgroup::held(&root.join(&group.path));
+                let stat = cgroup::stat(&root.join(&group.path));
+                let stat = stat.as_deref();
+                own += stat.and_then(cgroup::own_in).unwrap_or(0);
+                let held = stat.and_then(cgroup::held_in);
                 pool.held.insert(grant.claim.clone(), held);
             }
         }
         match identity::populated(root, &slice) {
             Standing::Unknown(_) => return None,
-            // What the kernel keeps of ended jobs is nobody's.
             Standing::Over => {}
             Standing::Holds => {
                 // Read after the groups: what they took meanwhile counts here
                 // too, where the other way round it would count nowhere.
-                let held = pool.held.values().flatten().sum();
-                pool.other = cgroup::held(&slice)?.saturating_sub(held);
+                // The kernel's own part of it is left out: most of that is
+                // what it keeps of ended jobs, which is nobody's.
+                let other = cgroup::own_in(&cgroup::stat(&slice)?)?.saturating_sub(own);
+                if other > NOT_TOLD_APART {
+                    pool.other = other;
+                }
             }
         }
         Some(pool)
