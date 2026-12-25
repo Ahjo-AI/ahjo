@@ -13,6 +13,7 @@ pub mod frame;
 mod hello;
 mod id;
 pub mod json;
+pub mod markdown;
 pub mod release;
 pub mod versions;
 pub mod view;

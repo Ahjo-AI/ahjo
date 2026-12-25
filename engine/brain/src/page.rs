@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use ahjo_core::markdown::plain;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -131,7 +132,7 @@ impl Page {
         let entity = entity(&mut fields, policy);
         Page {
             title: (TITLE.captures(split.body))
-                .map_or_else(|| slug.clone(), |title| title[1].trim().to_owned()),
+                .map_or_else(|| slug.clone(), |title| plain(title[1].trim())),
             slug,
             path: path.to_owned(),
             collection: top(path).to_owned(),
@@ -319,5 +320,17 @@ mod tests {
         };
         assert_eq!(read("expires_extra;bad"), (0, 1));
         assert_eq!(read("expires;bad"), (1, 0));
+    }
+
+    /// A backslash before a mark is how the mark is written, and no letter
+    /// of the title; in code, and before a letter, it is one.
+    #[test]
+    fn a_title_has_no_backslashes() {
+        let title = |line: &str| {
+            let text = format!("---\nkind: x\n---\n{line}\n");
+            Page::read("notes/t.md", &text, &Policy::default()).title
+        };
+        assert_eq!(title(r"# \# Rope \[a\]"), "# Rope [a]");
+        assert_eq!(title(r"# C:\new and \\ and `\#`"), r"C:\new and \ and `\#`");
     }
 }

@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_core::Error;
+use ahjo_core::markdown::plain;
 use imbl::HashMap as Shared;
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi, params,
@@ -1217,7 +1218,14 @@ impl Open {
             ))?;
             for (at, (name, text)) in (0..1 << SECTION_BITS).zip(crate::page::sections(body)) {
                 let row = (id << SECTION_BITS) | at;
-                insert.execute(params![row, page.title, aliases, page.summary, text, name])?;
+                insert.execute(params![
+                    row,
+                    page.title,
+                    aliases,
+                    page.summary,
+                    text,
+                    plain(name)
+                ])?;
             }
             let held = Held {
                 id,

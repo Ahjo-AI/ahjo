@@ -587,3 +587,22 @@ fn a_closed_brain_holds_its_index_open_no_more() {
         assert!(open.is_empty(), "{open:?} after {turn}");
     }
 }
+
+#[test]
+fn what_is_found_is_named_without_the_backslashes_of_its_marks() {
+    // Among shorter pages, so that its section is what is found.
+    let long = "Rope is laid from yarns in a long walk.\n\n".repeat(200);
+    let page = format!("# \\# Rope\n\n{long}## \\[Loose\\] ends\n\nWhip \\*every\\* strand.\n");
+    let home = Home::new(&[("a/rope.md", &page)]);
+    for n in 0..20 {
+        let other = format!(
+            "# Sail {n}\n\n## Cloth\n\n{}\n",
+            "Flax is sewn. ".repeat(20)
+        );
+        home.write(&format!("b/sail-{n}.md"), &other);
+    }
+    let found = search(&home.open(), "strand").found;
+    assert_eq!(found[0].page.title, "# Rope");
+    assert_eq!(found[0].section.as_deref(), Some("[Loose] ends"));
+    assert!(found[0].excerpt.contains("*every*"), "{}", found[0].excerpt);
+}

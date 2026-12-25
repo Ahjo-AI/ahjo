@@ -98,7 +98,7 @@ pub fn without_title(body: &str, title: &str) -> String {
     let lines: Vec<&str> = body.split('\n').collect();
     if let Some(at) = lines.iter().position(|line| !line.trim().is_empty())
         && let Some(heading) = lines[at].strip_prefix("# ")
-        && heading.trim() == title
+        && ahjo_core::markdown::plain(heading.trim()) == title
     {
         return lines[at + 1..].join("\n");
     }
@@ -122,6 +122,7 @@ mod tests {
     fn drops_the_heading_that_repeats_the_title() {
         assert_eq!(without_title("\n# Pace\nbody", "Pace"), "body");
         assert_eq!(without_title("# Other\nbody", "Pace"), "# Other\nbody");
+        assert_eq!(without_title("# \\# Rope\nbody", "# Rope"), "body");
     }
     #[test]
     fn reads_the_blocks_a_page_uses() {

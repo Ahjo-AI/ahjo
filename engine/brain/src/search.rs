@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::thread;
 
+use ahjo_core::markdown::plain;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Result};
 
@@ -260,7 +261,7 @@ impl View {
                         shown => shown?,
                     };
                     Ok(Found {
-                        excerpt: excerpt.split_whitespace().collect::<Vec<_>>().join(" "),
+                        excerpt: plain(&excerpt.split_whitespace().collect::<Vec<_>>().join(" ")),
                         section,
                         is_weak: found.is_weak,
                         coverage: found.coverage,
@@ -402,7 +403,7 @@ fn beginning(db: &Connection, names: Tables, found: &Match) -> Result<(Option<St
     if words.next().is_some() {
         excerpt.push_str(" …");
     }
-    Ok((name, excerpt))
+    Ok((name, plain(&excerpt)))
 }
 
 /// Runs the two at once, each on a connection of its own.

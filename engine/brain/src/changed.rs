@@ -8,7 +8,7 @@ use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::thread;
 
-use ahjo_core::Error;
+use ahjo_core::{Error, markdown};
 
 use crate::page::Page;
 use crate::past::{Span, Spanned, Then};
@@ -483,7 +483,7 @@ fn blocks(then: &Then, policy: &Policy) -> Vec<Block> {
             continue;
         }
         // Whoever reads the lines is told the page's title with them.
-        if is_heading && line[depth..].trim() == page.title {
+        if is_heading && markdown::plain(line[depth..].trim()) == page.title {
             continue;
         }
         if is_heading {
@@ -607,6 +607,14 @@ mod tests {
         assert_eq!(page.gone, "## Oak\nOak costs 40 euros. It is dry.\n");
         assert_eq!(page.came, "## Oak\nOak costs 45 euros. It is **dry**.\n");
         assert!(!page.is_cut);
+    }
+
+    #[test]
+    fn a_title_is_not_told_as_a_line_also_with_a_mark_in_it() {
+        let (was, is) = ("# \\# Rope\n\nOld.\n", "# \\# Ropes\n\nNew.\n");
+        let words = read(&span(&[("a.md", Some(was), Some(is))]), 10_000);
+        assert_eq!(words.pages[0].gone, "Old.\n");
+        assert_eq!(words.pages[0].came, "New.\n");
     }
 
     #[test]
