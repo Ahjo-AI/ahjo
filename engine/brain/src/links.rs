@@ -4,13 +4,13 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::{Captures, Match, Regex};
 
 /// In a table the bar before the label is written `\|`.
 static WIKI: LazyLock<Regex> = LazyLock::new(|| {
     // In one line and with no `[` in it, as the Brain app shows a link: a
-    // `[[` left open is text.
-    Regex::new(r"\[\[([^\]\[|#\n]+?)(?:#[^\]\[|\n]*)?(?:\\?\|[^\]\[\n]*)?\]\]").unwrap()
+    // `[[` left open is text. Only its label may have code in it.
+    Regex::new(r"\[\[([^\]\[|#\n`]+?)(?:#[^\]\[|\n`]*)?(?:\\?\|[^\]\[\n]*)?\]\]").unwrap()
 });
 static FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\]\(<?([^)>\s]+\.md)(?:#[^)>]*)?>?\)").unwrap());
@@ -56,6 +56,22 @@ pub fn targets_at(text: &str, path: &str) -> Vec<(usize, String, String)> {
     });
     (wiki.chain(files))
         .filter(|(_, slug, _)| !slug.is_empty())
+        .collect()
+}
+
+/// The targets in `body` that would be links were they not broken over lines.
+pub fn broken_over_lines(body: &str) -> Vec<String> {
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\]\[]*)\]\]").unwrap());
+    let text = without_code(body);
+    (OPEN.captures_iter(&text))
+        .map(|link| link[1].to_owned())
+        // Not from one paragraph into the next.
+        .filter(|link| link.contains('\n') && link.lines().all(|line| !line.trim().is_empty()))
+        .filter_map(|link| {
+            let target = link.split(['|', '#']).next()?.trim_end_matches('\\');
+            let target = target.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!target.is_empty()).then_some(target)
+        })
         .collect()
 }
 
@@ -167,14 +183,26 @@ enum Piece<'a> {
     Inline(&'a str),
 }
 
+/// A `line` without what it stands in as: its indentation, and the marks of a
+/// quote or a list, after which a block of code may open too.
+fn bare(line: &str) -> &str {
+    static MARKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[ \t]*(?:>|[-*+][ \t]|\d{1,9}[.)][ \t]))*[ \t]*").unwrap()
+    });
+    &line[MARKS.find(line).map_or(0, |marks| marks.end())..]
+}
+
 /// `body` in its parts, which together are it. A fence that never closes,
-/// and a lone backtick, are text.
+/// and a lone backtick, are text, and so is a link with code in its label.
 fn pieces(body: &str) -> Vec<Piece<'_>> {
-    static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]*`").unwrap());
+    // Whichever begins first holds the other.
+    static INLINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!("{}|`[^`\\n]*`", WIKI.as_str())).unwrap());
     let mut pieces = Vec::new();
     let words = |text, pieces: &mut Vec<_>| {
         let mut at = 0;
-        for code in INLINE.find_iter(text) {
+        let code = |found: &Match| found.as_str().starts_with('`');
+        for code in INLINE.find_iter(text).filter(code) {
             pieces.push(Piece::Text(&text[at..code.start()]));
             pieces.push(Piece::Inline(code.as_str()));
             at = code.end();
@@ -188,7 +216,7 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
     }
     let count = starts.len();
     starts.push(body.len());
-    let line = |at: usize| &body[starts[at]..starts[at + 1]];
+    let line = |at: usize| bare(&body[starts[at]..starts[at + 1]]);
     // Each kind of fence is looked for past `at` once, however many open.
     let (mut at, mut from) = (0, 0);
     let mut never = Vec::new();
@@ -214,13 +242,14 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
     pieces
 }
 
-/// `body` without its fenced blocks and inline code.
+/// `body` without its fenced blocks and inline code, a space or a line's end in
+/// their place: what stands around them makes no link.
 pub fn without_code(body: &str) -> String {
     (pieces(body).into_iter())
         .map(|piece| match piece {
             Piece::Text(text) => text,
             Piece::Fence(_) => "\n",
-            Piece::Inline(_) => "",
+            Piece::Inline(_) => " ",
         })
         .collect()
 }
@@ -232,7 +261,8 @@ pub fn blanked(body: &str) -> String {
     (pieces(body).into_iter())
         .map(|piece| match piece {
             Piece::Text(text) => Cow::Borrowed(text),
-            Piece::Fence(code) | Piece::Inline(code) => Cow::Owned(lines(code)),
+            Piece::Fence(code) => Cow::Owned(lines(code)),
+            Piece::Inline(_) => Cow::Borrowed(" "),
         })
         .collect()
 }
@@ -323,6 +353,54 @@ mod tests {
         assert_eq!(links(body, "notes/rig.md"), found);
     }
 
+    /// What the index counts and what a move writes anew are the same links.
+    #[test]
+    fn code_is_told_from_links_alike_when_read_and_when_moved() {
+        let moved = Move {
+            from: "rig/knots.md",
+            to: "rig/bends.md",
+        };
+        let both = |body: &str| {
+            let (after, count) = relinked(body, &moved, "rig/rig.md", "rig/rig.md");
+            assert_eq!(count, targets(body, "rig/rig.md").len(), "{body}");
+            (after, count)
+        };
+        for (body, after) in [
+            ("[[knots|the `x` one]]", "[[bends|the `x` one]]"),
+            ("[[knots|a ` b]] and `[[c]]`", "[[bends|a ` b]] and `[[c]]`"),
+            (
+                "- a\n  ```\n  [[x]]\n  ```\n  [[knots]]",
+                "- a\n  ```\n  [[x]]\n  ```\n  [[bends]]",
+            ),
+            (
+                "- ```\n  [[x]]\n  ```\n[[knots]]\n```\n",
+                "- ```\n  [[x]]\n  ```\n[[bends]]\n```\n",
+            ),
+            (
+                "> 1. ~~~\n>    [[x]]\n>    ~~~\n[[knots]]",
+                "> 1. ~~~\n>    [[x]]\n>    ~~~\n[[bends]]",
+            ),
+        ] {
+            assert_eq!(both(body), (after.into(), 1));
+        }
+        // Code hides what it holds, and what is around it makes no link.
+        for body in [
+            "`a [[knots|b` c]]",
+            "[[`knots`]]",
+            "[`x`[knots]]",
+            "[a]`x`(knots.md)",
+        ] {
+            assert_eq!(both(body), (body.into(), 0));
+        }
+    }
+
+    #[test]
+    fn a_link_broken_over_lines_is_told_within_its_paragraph() {
+        let body = "[[knots|the\nknots]] [[my\n  guide#a]] [[mast|the mast]] [[ and\n\nthen ]]\n\
+                    [[ open\n[[keel]] `[[a|b` c\nd]]\n\n```\n[[x|y\nz]]\n```\n";
+        assert_eq!(broken_over_lines(body), ["knots", "my guide"]);
+    }
+
     #[test]
     fn links_to_a_moved_page_are_written_anew_outside_code() {
         let moved = Move {
@@ -357,7 +435,7 @@ mod tests {
             )
         );
         let code = "a `b` c\n```\nd\n```\ne\n~~~\nf";
-        assert_eq!(without_code(code), "a  c\n\ne\n~~~\nf");
+        assert_eq!(without_code(code), "a   c\n\ne\n~~~\nf");
     }
 
     #[test]

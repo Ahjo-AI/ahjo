@@ -11,6 +11,7 @@ mod tests;
 mod view;
 
 pub use copy::copied;
+pub use inline::wiki_len;
 pub use look::Look;
 pub use map::{Block, Is, Item, Kind, Lays, Names, Piece, Reading, Span, Stretch, Style, read};
 pub use view::{Document, DocumentEvent, Page};

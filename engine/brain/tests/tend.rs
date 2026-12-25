@@ -1058,3 +1058,21 @@ fn a_page_with_a_link_left_open_is_saved() {
     let problems: Vec<&str> = problems.iter().map(|found| found.text.as_str()).collect();
     assert_eq!(problems, ["broken link [[nowhere]] in notes/moon.md"]);
 }
+
+/// It reads as text, so its page loses a link without a word. The page is
+/// saved all the same.
+#[test]
+fn a_link_broken_over_lines_is_warned_of() {
+    let made = Made::of(&[("notes/tides.md", "---\nkind: note\n---\n# Tides\n")]);
+    let page = "---\nkind: note\n---\n# Moon\n\nIt pulls the [[tides|seas\nand lakes]].\n";
+    made.put("notes/moon.md", page);
+    made.commit();
+    let checked = made.brain.check(None).unwrap();
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+    let warnings: Vec<&str> = (checked.warnings.iter())
+        .map(|found| found.text.as_str())
+        .collect();
+    let told =
+        "notes/moon.md: [[tides]] is broken over lines, so it is no link; write it on one line";
+    assert_eq!(warnings, [told]);
+}
