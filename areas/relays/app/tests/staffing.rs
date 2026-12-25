@@ -296,9 +296,12 @@ fn catalog_pickers_offer_sorted_agents_and_model_efforts_and_save_the_choice(
             Click("staffing-model-default"),
         ],
     );
-    until(cx, "pick during the move saved after it", |_| {
+    until(cx, "pick during the move saved after it", |cx| {
         let (now, seat) = read();
-        now == before + 1 && seat.agent == "planner" && seat.model.is_empty()
+        now == before + 1
+            && seat.agent == "planner"
+            && seat.model.is_empty()
+            && cx.debug_bounds("undo").is_some()
     });
 
     // When the node refuses the places (another writer moved them), the pick
