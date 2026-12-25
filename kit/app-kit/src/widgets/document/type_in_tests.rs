@@ -171,6 +171,21 @@ fn the_caret_goes_from_letter_to_letter_as_they_are_drawn(cx: &mut TestAppContex
     assert_eq!(t.keys("backspace"), "|");
 }
 
+/// The app around it has a use of its own for the same key.
+#[gpui::test]
+fn the_documents_keys_come_before_the_apps(cx: &mut TestAppContext) {
+    gpui::actions!(sheet, [Other]);
+    let mut t = typist("One", true, cx);
+    t.cx.update(|_, cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-b", Other, None),
+            gpui::KeyBinding::new("ctrl-1", Other, None),
+        ]);
+    });
+    assert_eq!(t.keys("ctrl-a ctrl-b"), "**|One|**");
+    assert_eq!(t.keys("ctrl-1"), "# **|One|**");
+}
+
 /// Up, Down, Home and End go by the lines as they are wrapped, and keep to
 /// where across the page they began.
 #[gpui::test]
@@ -269,6 +284,13 @@ fn what_is_composed_is_one_step(cx: &mut TestAppContext) {
     assert_eq!(t.told(), [DocumentEvent::Changed]);
     assert_eq!(t.keys("ctrl-z"), "a |");
 
+    // Done as it was last composed, the page is told all the same.
+    t.told();
+    compose(&mut t, "好", false);
+    compose(&mut t, "好", true);
+    assert_eq!(t.told(), [DocumentEvent::Changed]);
+    t.keys("ctrl-z");
+
     // One given up leaves nothing.
     compose(&mut t, "ni", false);
     compose(&mut t, "", false);
@@ -329,6 +351,10 @@ fn a_document_only_read_takes_no_keys(cx: &mut TestAppContext) {
     let mut t = typist("- [ ] One\n\nTwo", false, cx);
     let (at, _) = t.d.read_with(t.cx, |d, _| d.where_is("One")).expect("it");
     t.click(at - point(px(12.), px(0.)));
+    // Where each key would change something, were it typed in.
+    t.keys("ctrl-c");
+    let (_, end) = t.d.read_with(t.cx, |d, _| d.where_is("Two")).expect("it");
+    t.click(end - point(px(1.), px(0.)));
     t.types("x");
     t.keys("enter backspace delete tab ctrl-v ctrl-b ctrl-1 ctrl-z ctrl-x");
     assert_eq!(

@@ -575,11 +575,61 @@ fn deleting_across_blocks_joins_what_is_left() {
 
 #[test]
 fn a_rule_is_taken_out() {
+    check("a|\n\n---\n\nb", &[Delete], "a|\n\nb");
+    check("---\n\n|b", &[Back], "|b");
+    check("a|\n\n---", &[Delete], "a|");
     check("a\n\n---\n\n|b", &[Back], "a\n\n|b");
     check("a|\n\n---\n\nb", &[Delete], "a|\n\nb");
 }
 
 // ---- Pasting ----
+
+#[test]
+fn pasted_blocks_split_the_words_they_come_into() {
+    let two = "a\n\nb";
+    check("One| two", &[Paste("- a\n- b")], "One\n\n- a\n- b| two");
+    check("One| two", &[Paste("# H\n\nb")], "One\n\n# H\n\nb| two");
+    check("- One| two", &[Paste(two)], "- Onea\n\n  b| two");
+    check("# One| two", &[Paste(two)], "# Onea\n\nb| two");
+    check("|One", &[Paste(two)], "a\n\nb|One");
+    check("|One", &[Paste("# a\n\n- b")], "# a\n\n- b|One");
+    check("One\n\n|\n\nTwo", &[Paste("- b")], "One\n\n- b|\n\nTwo");
+    check("# |", &[Paste(two)], "a\n\nb|");
+    let list = "1. a\n2. b|\n3. c";
+    check(list, &[Paste("4. x\n5. y")], "1. a\n2. bx\n3. y|\n4. c");
+}
+
+/// A list its writer numbered out of order keeps its numbers.
+#[test]
+fn a_list_out_of_order_stays_so() {
+    let list = "1. a\n5. b|\n9. c";
+    check(list, &[Type("x")], "1. a\n5. bx|\n9. c");
+    check(list, &[Enter], "1. a\n5. b\n6. |\n9. c");
+}
+
+#[test]
+fn a_quotes_lines_go_with_the_words_they_join() {
+    check("On‹e\n\n> tw›o\n> three\n", &[Back], "On|o\nthree\n");
+    check("> on‹e\n\ntw›o\nthree", &[Back], "> on|o\n> three");
+}
+
+#[test]
+fn a_task_goes_into_the_list_above_as_what_it_was() {
+    check("- [ ] a\n- |b", &[Tab], "- [ ] a\n  - |b");
+    check("- [x] |a", &[Enter], "- [ ] \n- [x] |a");
+    check(
+        "- a\n  1. b\n    - c\n- |d",
+        &[Tab],
+        "- a\n  1. b\n    - c\n  2. |d",
+    );
+}
+
+#[test]
+fn a_blank_line_is_deleted_but_not_what_is_hidden_after_it() {
+    check("a\n\n|\n\nb", &[Delete], "a\n\n|b");
+    let hidden = "a\n\n|\n\n<!-- x -->\n\nb";
+    assert!(after(hidden, &[Delete]).contains("<!-- x -->\n\nb"));
+}
 
 #[test]
 fn pasted_text_is_read_as_markdown() {

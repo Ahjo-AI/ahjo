@@ -805,9 +805,6 @@ impl Document {
 
     fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let (k, m) = (&e.keystroke, e.keystroke.modifiers);
-        if self.styles_key(k, cx) {
-            return cx.stop_propagation();
-        }
         if k.key == "c"
             && m.secondary(cx)
             && !m.shift

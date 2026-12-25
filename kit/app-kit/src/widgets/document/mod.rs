@@ -20,4 +20,5 @@ mod words;
 pub use copy::copied;
 pub use look::Look;
 pub use map::{Block, Is, Item, Kind, Lays, Names, Piece, Reading, Span, Stretch, Style, read};
+pub(super) use type_in::bind_keys;
 pub use view::{Document, DocumentEvent, Page};
