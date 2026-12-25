@@ -2,6 +2,7 @@
 //! page in the inbox its policy names, read and found at once, which whoever
 //! tends the brain puts in its place later. Each is committed as it is made.
 
+use std::borrow::Cow;
 use std::sync::PoisonError;
 
 use ahjo_core::Error;
@@ -39,7 +40,8 @@ pub struct Document {
 pub struct By {
     /// The name of a chat outside this machine.
     pub chat: Option<String>,
-    /// The label of an agent's session, such as `lead ($3) · claude-code`.
+    /// The label of an agent's session, such as `lead ($3) · claude-code`, or
+    /// less of it for one that may be private.
     pub agent: Option<String>,
 }
 
@@ -181,9 +183,9 @@ pub fn signer<'a>(message: &'a str, is_chat: &dyn Fn(&str) -> bool) -> Option<&'
 
 impl By {
     /// `message` as the commit has it: a chat's name ends its subject, and an
-    /// agent's label is a trailer.
+    /// agent's label is a trailer, which a message cannot have of its own.
     pub fn signs(&self, message: &str) -> String {
-        let message = signed(message, self.chat.as_deref());
+        let message = signed(&unlabelled(message), self.chat.as_deref());
         let agent = self.agent.as_deref().unwrap_or_default();
         let agent = cut(&agent.replace(char::is_control, " "), LABEL);
         // No message is refused as one.
@@ -205,6 +207,25 @@ impl By {
         let between = if has_trailers { "\n" } else { "\n\n" };
         format!("{message}{between}{AGENT}: {agent}")
     }
+}
+
+/// `message` without trailers named as [`AGENT`], as Git reads them: in any
+/// case, with or without space around the colon, and with the lines that go
+/// on from them.
+fn unlabelled(message: &str) -> Cow<'_, str> {
+    let is_label = |line: &str| {
+        (line.split_once(':')).is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(AGENT))
+    };
+    if !message.lines().any(is_label) {
+        return Cow::Borrowed(message);
+    }
+    let mut is_in = false;
+    let kept = message.split_inclusive('\n').filter(|line| {
+        let goes_on = line.starts_with([' ', '\t']) && !line.trim().is_empty();
+        is_in = is_label(line) || (is_in && goes_on);
+        !is_in
+    });
+    Cow::Owned(kept.collect())
 }
 
 /// The message of a commit by the chat `by`, whose name its subject ends in.
@@ -320,6 +341,32 @@ mod tests {
             broken.signs("Mend"),
             "Mend\n\nAhjo-Agent: a Co-Authored-By: b"
         );
+        // A message that has one of its own says it of somebody else.
+        let chat = By {
+            chat: Some("pine".into()),
+            agent: None,
+        };
+        for claim in [
+            "Ahjo-Agent: oak",
+            "ahjo-agent:oak",
+            "AHJO-AGENT \t: oak\r",
+            "Ahjo-Agent: oak\n  and more of it",
+            " Ahjo-Agent: oak",
+        ] {
+            let message = format!("Mend\n\nWhy.\n\n{claim}\nReviewed-By: A");
+            assert_eq!(
+                chat.signs(&message),
+                "Mend (pine)\n\nWhy.\n\nReviewed-By: A",
+                "{claim:?}"
+            );
+            assert_eq!(
+                lead.signs(&message),
+                format!("Mend\n\nWhy.\n\nReviewed-By: A\n{trailer}"),
+                "{claim:?}"
+            );
+        }
+        let about = "Mend\n\nThe Ahjo-Agent: line stays, as Ahjo-Agents: does.";
+        assert_eq!(By::default().signs(about), about);
     }
 
     #[test]

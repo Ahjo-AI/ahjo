@@ -187,3 +187,45 @@ fn a_change_says_which_agents_session_made_it() {
         ],
     );
 }
+
+/// The brain is pushed, and its commits stay.
+#[cfg(unix)]
+#[test]
+fn a_change_from_a_private_workspace_does_not_name_its_session() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let node = home.config().parent().unwrap().to_owned();
+    let list = node.join("private.json");
+    std::fs::write(
+        node.join("config.toml"),
+        format!("[terminals]\nprivate_workspaces = {list:?}\n"),
+    )
+    .unwrap();
+    let change = |old: &str, new: &str| {
+        let edit = ["edit", "hull", "-m", new, "--old", old, "--new", new];
+        let (out, err, code) = ran(home.by_an_agent(&edit));
+        assert_eq!((err.as_str(), code), ("", 0), "{out}");
+    };
+    let root = |folder: &std::path::Path| {
+        std::fs::write(&list, json!({"roots": [{"path": folder}]}).to_string()).unwrap();
+    };
+    // No list to read, then one with the session's folder.
+    change("# Hull", "# No list");
+    root(&home.dir.path().canonicalize().unwrap());
+    change("# No list", "# Private");
+    let edits = json!([{"old_text": "# Private", "new_text": "# Tool"}]);
+    agent::Agent::of(home.by_an_agent(&["mcp"])).calls(
+        "brain_edit_page",
+        json!({"slug": "hull", "edits": edits, "message": "# Tool"}),
+    );
+    let said = home.git(&["log", "--format=%B"]);
+    assert!(!said.contains("lead") && !said.contains("$3"), "{said}");
+    let label = "Ahjo-Agent: openai-codex\n";
+    assert_eq!(said.matches(label).count(), 3, "{said}");
+    root(&node);
+    change("# Tool", "# Open");
+    holds(
+        &home.git(&["log", "-1", "--format=%B"]),
+        &["Ahjo-Agent: lead ($3) · openai-codex"],
+    );
+}

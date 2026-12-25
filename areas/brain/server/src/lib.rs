@@ -516,12 +516,13 @@ fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {
 }
 
 /// Who the current call is by: the chat of its token, the one Swarm says it
-/// passes on, or the agent's session that the call says it is from.
+/// passes on, or the agent's session that the call says it is from. A commit
+/// goes wherever the brain is pushed, so one that may be private is not named.
 fn by() -> By {
     let chat = mcp::connector_set().or_else(mcp::chat);
     let agent = match chat {
         Some(_) => None,
-        None => ahjo_node_kit::from::sender().map(|session| session.label()),
+        None => ahjo_node_kit::from::sender().map(|session| session.signature()),
     };
     By { chat, agent }
 }

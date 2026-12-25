@@ -20,6 +20,10 @@ use std::time::Duration;
 use axum::http::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 
+use crate::config::Config;
+use crate::identity::Identity;
+use crate::private::PrivateList;
+
 /// The key in a `tools/call` request's `_meta` that names the calling
 /// session.
 pub const META: &str = "ahjo/from";
@@ -50,6 +54,11 @@ pub struct Session {
     /// The harness's reasoning effort: `medium`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Whether what leaves the machine for good may name it: its own machine
+    /// says that its folders are in no private workspace. One that does not
+    /// say so may be in one.
+    #[serde(default)]
+    pub is_open: bool,
 }
 
 tokio::task_local! {
@@ -100,6 +109,18 @@ impl Session {
                 .map(one_line),
         );
         fields.join(BETWEEN)
+    }
+
+    /// The session as a record that leaves the machine names it, such as a
+    /// commit: its [`Session::label`], or no more than its harness and model
+    /// where it may be in a private workspace. Empty where those are not known.
+    pub fn signature(&self) -> String {
+        if self.is_open {
+            return self.label();
+        }
+        let known = [&self.harness, &self.model].into_iter().flatten();
+        let known: Vec<String> = known.map(|field| one_line(field)).collect();
+        known.join(BETWEEN)
     }
 
     /// The value of [`HEADER`]; none where a header cannot hold it.
@@ -226,8 +247,11 @@ impl Session {
             .filter(|s| !s.is_empty())?;
         let program = var("AHJO_TMUX").unwrap_or_else(|| "tmux".into());
         let asked = tokio::process::Command::new(program)
-            .args(["-S", &socket, "display-message", "-p", "-t", &pane])
-            .arg("#{session_name}\t#{session_id}\t#{pane_current_command}")
+            // Without -u a folder's letters outside ASCII are told as `_`.
+            .args(["-u", "-S", &socket, "display-message", "-p", "-t", &pane])
+            .arg(format!(
+                "#{{session_name}}\t#{{session_id}}\t#{{pane_current_command}}\t{FOLDERS}"
+            ))
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
@@ -237,8 +261,9 @@ impl Session {
             return None;
         }
         let said = String::from_utf8(output.stdout).ok()?;
-        let mut fields = said.trim_end().splitn(3, '\t');
+        let mut fields = said.trim_end_matches(['\r', '\n']).split('\t');
         let (name, id, command) = (fields.next()?, fields.next()?, fields.next()?);
+        let folders: Vec<&str> = fields.collect();
         // Freehand runs as `python` and its commands under their own
         // names; each of them has its session folder in the environment.
         let freehand = var("FREEHAND_SESSION").filter(|dir| !dir.is_empty());
@@ -254,8 +279,53 @@ impl Session {
             harness: Some(harness.to_owned()),
             model,
             effort: effort.filter(|e| !e.trim().is_empty()),
+            is_open: are_open(&folders, Identity::config_dir().ok().as_deref()),
         })
     }
+}
+
+/// The folders tmux tells of a session: where it was started, where its pane
+/// was, and where the pane is now.
+const FOLDERS: &str = "#{session_path}\t#{pane_start_path}\t#{pane_current_path}";
+
+/// Whether none of `folders`, as tmux told them, is in a private workspace, by
+/// the lists that the node's settings in `config` name. What cannot be told,
+/// such as a list that does not read or a folder that is gone, may be in one.
+fn are_open(folders: &[&str], config: Option<&Path>) -> bool {
+    let Some(lists) = config.and_then(private_lists) else {
+        return false;
+    };
+    let is_open = |folder: &&str| {
+        let real = std::fs::canonicalize(folder);
+        real.is_ok_and(|real| {
+            lists.iter().all(|list| {
+                let roots = list.read();
+                !roots.holds(Path::new(folder)) && !roots.holds(&real)
+            })
+        })
+    };
+    folders.len() == FOLDERS.split('\t').count() && folders.iter().all(is_open)
+}
+
+/// The lists of private workspaces that the node's settings in the folder
+/// `config` name; none where those do not read.
+fn private_lists(config: &Path) -> Option<Vec<PrivateList>> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Names {
+        private_workspaces: Option<PathBuf>,
+    }
+    let config = Config::load(&config.join(crate::config::FILE)).ok()?;
+    let mut lists = Vec::new();
+    for area in ["host", "terminals"] {
+        if let Some(list) = config.section::<Names>(area).ok()?.private_workspaces {
+            lists.push(PrivateList {
+                list: Some(config.path(&list)),
+                home: crate::config::home(),
+            });
+        }
+    }
+    Some(lists)
 }
 
 const CLAUDE_CODE: &str = "claude-code";
@@ -400,7 +470,67 @@ mod tests {
             harness: Some("claude-code".into()),
             model: Some("Opus 5.5".into()),
             effort: Some("medium".into()),
+            is_open: true,
         }
+    }
+
+    #[test]
+    fn a_session_is_named_for_good_only_by_a_machine_that_calls_it_open() {
+        assert_eq!(session().signature(), session().label());
+        let private = Session {
+            is_open: false,
+            ..session()
+        };
+        assert_eq!(private.signature(), "claude-code · Opus 5.5");
+        // One from before this was said.
+        let said = r#"{"name":"tavern-books","id":"$3","harness":"grok-build"}"#;
+        let older: Session = serde_json::from_str(said).unwrap();
+        assert_eq!(older.signature(), "grok-build");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_with_a_folder_in_a_private_workspace_is_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        for folder in ["työ/deep", "open", "node"] {
+            std::fs::create_dir_all(at.join(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(at.join("työ/deep"), at.join("open/link")).unwrap();
+        let config = at.join("node");
+        let is_open = |folders: [&str; 3]| {
+            let folders = folders.map(|folder| at.join(folder).display().to_string());
+            are_open(&folders.each_ref().map(String::as_str), Some(&config))
+        };
+        let open = ["open"; 3];
+        // No list named, nothing is private.
+        assert!(is_open(open) && is_open(["työ"; 3]));
+        let list = at.join("list.json");
+        std::fs::write(
+            &list,
+            format!(r#"{{"roots": [{{"path": {:?}}}]}}"#, at.join("työ")),
+        )
+        .unwrap();
+        for area in ["host", "terminals"] {
+            let named = format!("[{area}]\nprivate_workspaces = {list:?}\n");
+            std::fs::write(config.join("config.toml"), named).unwrap();
+            assert!(is_open(open), "{area}");
+            for private in ["työ", "työ/deep", "open/link", "gone"] {
+                for place in 0..3 {
+                    let mut folders = open;
+                    folders[place] = private;
+                    assert!(!is_open(folders), "{area}: {private} at {place}");
+                }
+            }
+        }
+        // What is not told, a list that does not read, and settings that do not.
+        assert!(!are_open(&[], Some(&config)));
+        assert!(!are_open(&["", "", ""], Some(&config)));
+        assert!(!are_open(&["/"; 3], None));
+        std::fs::write(&list, "{").unwrap();
+        assert!(!is_open(open));
+        std::fs::write(config.join("config.toml"), "[host").unwrap();
+        assert!(!is_open(open));
     }
 
     #[test]
@@ -482,6 +612,7 @@ mod tests {
             harness: None,
             model: None,
             effort: None,
+            is_open: true,
         };
         let passed_on = scope(Some(other), async { stamped(sent.clone(), None) }).await;
         assert_eq!(
