@@ -573,7 +573,7 @@ impl RelaysPage {
                     .child(small(attempts::timing(attempt, now), t.dim)),
             );
         for seat in &attempt.seats {
-            let (who, spent) = attempts::seat_lines(seat, &self.prices, &attempt.started_at);
+            let (who, spent) = attempts::seat_lines(seat, &self.prices, attempt);
             entry = entry.child(small(who, t.text2));
             if let Some(spent) = spent {
                 entry = entry.child(small(spent, t.dim));

@@ -326,8 +326,12 @@ pub fn timing(a: &StepAttempt, now: OffsetDateTime) -> String {
 /// finished: `Builder · Claude claude-opus-5-5 · high`
 /// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`,
 /// then the turns that leaves out, and what it cost or the model that has
-/// no price in the settings.
-pub fn seat_lines(seat: &AttemptSeat, prices: &Prices, started: &str) -> (String, Option<String>) {
+/// no price in the settings. A turn still at work is no turn left out.
+pub fn seat_lines(
+    seat: &AttemptSeat,
+    prices: &Prices,
+    attempt: &StepAttempt,
+) -> (String, Option<String>) {
     use super::words::{agent_name, harness_name, span};
     let mut who = vec![agent_name(&seat.agent)];
     let harness = harness_name(&seat.harness);
@@ -350,6 +354,7 @@ pub fn seat_lines(seat: &AttemptSeat, prices: &Prices, started: &str) -> (String
     }
     match (seat.tokens, seat.uncounted_turns) {
         (_, 0) => {}
+        _ if attempt.status == "running" => {}
         (None, _) => parts.push("tokens not known".into()),
         (Some(_), 1) => parts.push("1 turn\u{2019}s tokens not known".into()),
         (Some(_), n) => parts.push(format!("{n} turns\u{2019} tokens not known")),
@@ -357,7 +362,7 @@ pub fn seat_lines(seat: &AttemptSeat, prices: &Prices, started: &str) -> (String
     if seat.wall_ms > 0 && !parts.is_empty() {
         parts.push(span((seat.wall_ms / 1000) as i64));
     }
-    parts.extend(prices.seat(seat, started).price_words());
+    parts.extend(prices.seat(seat, attempt).price_words());
     let spent = (!parts.is_empty()).then(|| parts.join(" · "));
     (who.join(" · "), spent)
 }
@@ -402,6 +407,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_seats_turn_is_not_said_to_be_unknown_while_it_works() {
+        let said = |status: &str, seat: serde_json::Value| {
+            let seat = serde_json::from_value(seat).unwrap();
+            seat_lines(&seat, &Prices::default(), &attempt(1, status, "")).1
+        };
+        let first = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1});
+        assert_eq!(said("running", first.clone()), None);
+        assert_eq!(said("stopped", first).as_deref(), Some("tokens not known"));
+        let later = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1,
+            "tokens":{"input":1,"cache_write":2,"cache_read":3,"output":4}});
+        let counted = "1 in · 2 cache write · 3 cache read · 4 out";
+        assert_eq!(said("running", later.clone()).as_deref(), Some(counted));
+        assert_eq!(
+            said("stopped", later),
+            Some(format!("{counted} · 1 turn\u{2019}s tokens not known"))
+        );
+    }
     #[test]
     fn an_attempt_reads_as_its_gates_judged_it() {
         let none = HashSet::new();

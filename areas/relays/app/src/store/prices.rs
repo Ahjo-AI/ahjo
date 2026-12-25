@@ -91,9 +91,9 @@ impl Prices {
         .try_fold(0., |sum, (n, price)| Some(sum + n as f64 * price? / 1e6))
     }
 
-    /// What `seat` cost in an attempt started at `started`.
-    pub fn seat(&self, seat: &AttemptSeat, started: &str) -> Cost {
-        let day = day(started);
+    /// What `seat` cost in `attempt`, by the prices of the day it started.
+    pub fn seat(&self, seat: &AttemptSeat, attempt: &StepAttempt) -> Cost {
+        let day = day(&attempt.started_at);
         let mut cost = Cost::default();
         let mut add = |model: &str, tokens| match self.spent(model, tokens, &day) {
             Some(dollars) => *cost.dollars.get_or_insert(0.) += dollars,
@@ -112,14 +112,15 @@ impl Prices {
             }
         }
         let is_whole = seat.tokens.is_some() && seat.uncounted_turns == 0;
-        cost.uncounted = usize::from(!is_whole);
+        // What works still tells its tokens when its turn ends.
+        cost.uncounted = usize::from(!is_whole && attempt.status != "running");
         cost
     }
 
     pub fn attempt(&self, attempt: &StepAttempt) -> Cost {
         let mut cost = Cost::default();
         for seat in &attempt.seats {
-            cost.add(self.seat(seat, &attempt.started_at));
+            cost.add(self.seat(seat, attempt));
         }
         cost
     }
@@ -271,6 +272,10 @@ mod tests {
             Some("$10.00, 2 seats\u{2019} tokens not known")
         );
         assert_eq!(said("2026-12-05", json!([lost])), None);
+        let mut working = attempt("2026-12-05", json!([spent, lost, partly]));
+        working.status = "running".into();
+        let cost = prices().attempt(&working).words();
+        assert_eq!(cost.as_deref(), Some("$10.00"), "they work still");
     }
 
     #[test]
