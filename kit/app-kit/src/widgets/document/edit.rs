@@ -8,11 +8,20 @@
 //! between two blocks), so no mark is ever drawn that was typed as a
 //! letter, and no letter lost that was typed as a mark.
 //!
-//! Tables, code and front matter are not typed in; an edit there is none.
+//! What only lists, code, tables or units do is in the modules of those names.
+//! Front matter is not typed in; an edit there is none.
+
+mod code;
+mod list;
+mod table;
+mod unit;
+
+use list::unticked;
+use unit::is_picture;
 
 use super::super::typing::{next, previous, word_left, word_right};
 use super::super::undo::{TextEdit, starts_word};
-use super::map::{Block, Item, Kind, Piece, Style, indent, quote_mark};
+use super::map::{Block, Is, Item, Kind, Piece, Stretch, Style, indent, quote_mark};
 use super::words::{Fix, Letter, Words, Written};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -60,11 +69,31 @@ pub(super) enum Reach {
     Word,
 }
 
-/// A place in a text block: how many letters stand before it.
+/// A place in a block: which of its texts, and how many letters of that
+/// stand before it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Spot {
     block: usize,
+    cell: usize,
     letter: usize,
+}
+
+/// A place in a part of a draft.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct At {
+    part: usize,
+    cell: usize,
+    letter: usize,
+}
+
+/// Code or a table while it is typed in: its texts, and what is written
+/// before, between and after them.
+#[derive(Clone, Debug)]
+struct Cells {
+    between: Vec<String>,
+    texts: Vec<Words>,
+    /// The one an edit is in.
+    at: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +101,7 @@ enum Body {
     Words(Words),
     /// Kept as written, and what its texts show.
     Raw(String, Vec<String>),
+    Cells(Cells),
 }
 
 /// A block as it is to be.
@@ -107,9 +137,9 @@ struct Draft {
     bytes: Range<usize>,
     blocks: Range<usize>,
     parts: Vec<Part>,
-    /// The selection: a part and how many of its letters stand before.
-    from: (usize, usize),
-    to: (usize, usize),
+    /// The selection.
+    from: At,
+    to: At,
     moved: BTreeMap<usize, Moved>,
     /// A blank line before the parts, and after them.
     apart: (bool, bool),
@@ -117,6 +147,11 @@ struct Draft {
 
 fn is_text(kind: &Kind) -> bool {
     matches!(kind, Kind::Para | Kind::Heading(_) | Kind::Item(_))
+}
+
+/// Code or a table: what is chosen of one stays in it.
+fn has_cells(kind: &Kind) -> bool {
+    matches!(kind, Kind::Code(_) | Kind::Table(_))
 }
 
 fn is_item(kind: &Kind) -> bool {
@@ -171,29 +206,6 @@ fn shifted(lead: &str, quotes: usize, columns: isize) -> String {
     let marks = marks(lead, quotes);
     let (_, wide) = indent(&lead[marks.len()..]);
     format!("{marks}{}", " ".repeat(wide.saturating_add_signed(columns)))
-}
-
-/// For each block, the item before it in its own list. What is `blank` is
-/// not there.
-fn siblings(blocks: &[Stands], blank: &dyn Fn(usize) -> bool) -> Vec<Option<usize>> {
-    let mut last: Vec<Option<usize>> = vec![];
-    let mut around = 0;
-    let end = |kind: &Kind| number(kind).map(|n| n.1);
-    (blocks.iter().enumerate())
-        .map(|(n, (kind, quotes, depth))| {
-            if blank(n) {
-                return None;
-            }
-            if *quotes != around {
-                last.clear();
-                around = *quotes;
-            }
-            last.resize(depth + 1, None);
-            let own = is_item(kind).then_some(n);
-            let before = std::mem::replace(&mut last[*depth], own)?;
-            (own.is_some() && end(blocks[before].0) == end(kind)).then_some(before)
-        })
-        .collect()
 }
 
 impl Part {
@@ -258,10 +270,37 @@ impl Part {
         self.kind == Kind::Para && self.words().is_empty()
     }
 
+    /// The same part with its texts to be typed in, `cell` the one an edit
+    /// is in.
+    fn opened(mut self, text: &str, b: &Block, cell: usize) -> Part {
+        if !has_cells(&b.kind) {
+            return self;
+        }
+        let mut from = b.bytes.start + self.lead.len();
+        let mut between = vec![];
+        for p in &b.pieces {
+            between.push(text[from..p.bytes.start.max(from)].to_string());
+            from = p.bytes.end;
+        }
+        between.push(text[from..b.bytes.end.max(from)].to_string());
+        let texts = b.pieces.iter().map(|p| match b.kind {
+            Kind::Code(_) => Words::of_code(text, p),
+            _ => Words::of(text, p),
+        });
+        self.body = Body::Cells(Cells {
+            between,
+            texts: texts.collect(),
+            at: cell,
+        });
+        self
+    }
+
+    /// The words an edit is in.
     fn words(&self) -> &Words {
         static NONE: Words = Words::NONE;
         match &self.body {
             Body::Words(w) => w,
+            Body::Cells(c) => &c.texts[c.at],
             Body::Raw(..) => &NONE,
         }
     }
@@ -272,8 +311,37 @@ impl Part {
         }
         match &mut self.body {
             Body::Words(w) => w,
+            Body::Cells(c) => &mut c.texts[c.at],
             Body::Raw(..) => unreachable!("made words above"),
         }
+    }
+
+    /// All its texts that may be typed in.
+    fn texts_mut(&mut self) -> &mut [Words] {
+        match &mut self.body {
+            Body::Words(w) => std::slice::from_mut(w),
+            Body::Cells(c) => &mut c.texts,
+            Body::Raw(..) => &mut [],
+        }
+    }
+
+    /// Deletes from one of its places to another; false where that would
+    /// take a line the page does not show.
+    fn clear(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
+        let is_code = matches!(self.kind, Kind::Code(_));
+        for (n, words) in self.texts_mut().iter_mut().enumerate() {
+            if n < from.0 || n > to.0 {
+                continue;
+            }
+            let len = words.letters.len();
+            let start = if n == from.0 { from.1.min(len) } else { 0 };
+            let end = if n == to.0 { to.1.min(len) } else { len };
+            if is_code && words.hides_lines(start..end) {
+                return false;
+            }
+            words.cut(start..end);
+        }
+        true
     }
 
     /// The columns its indent takes.
@@ -353,18 +421,38 @@ impl Part {
         self.kind = item(&self.marker);
     }
 
-    fn write(&self, text: &str) -> Written {
+    /// Its Markdown, and where in it each of its texts is.
+    fn write(&self, text: &str) -> (String, Vec<(usize, Written)>) {
         match &self.body {
-            Body::Raw(raw, _) => Written::raw(raw),
-            Body::Words(words) => words.written(text),
+            Body::Raw(raw, _) => (raw.clone(), vec![]),
+            Body::Words(words) => {
+                let written = words.written(text);
+                (written.text.clone(), vec![(0, written)])
+            }
+            Body::Cells(cells) => {
+                let mut out = cells.between[0].clone();
+                let mut texts = vec![];
+                for (words, after) in cells.texts.iter().zip(&cells.between[1..]) {
+                    let written = words.written(text);
+                    let at = out.len();
+                    out += &written.text;
+                    out += after;
+                    texts.push((at, written));
+                }
+                (out, texts)
+            }
         }
     }
 }
 
 impl Draft {
     fn caret_at(mut self, part: usize, letter: usize) -> Draft {
-        self.from = (part, letter);
-        self.to = (part, letter);
+        let cell = match &self.parts[part].body {
+            Body::Cells(cells) => cells.at,
+            _ => 0,
+        };
+        self.from = At { part, cell, letter };
+        self.to = self.from;
         self
     }
 }
@@ -387,20 +475,31 @@ impl<'a> On<'a> {
         let after = self.blocks.partition_point(|b| b.bytes.end < byte);
         let block = after.min(self.blocks.len().checked_sub(1)?);
         let byte = byte.clamp(self.blocks[block].bytes.start, self.blocks[block].bytes.end);
-        let letter = match is_text(&self.blocks[block].kind) {
-            true => {
-                let p = &self.blocks[block].pieces[0];
-                Words::index(p, p.at(byte))
-            }
-            false => 0,
-        };
-        Some(Spot { block, letter })
+        let b = &self.blocks[block];
+        if !is_text(&b.kind) && !has_cells(&b.kind) {
+            return Some(Spot {
+                block,
+                cell: 0,
+                letter: 0,
+            });
+        }
+        let after = b.pieces.partition_point(|p| p.bytes.start <= byte);
+        let cell = after.saturating_sub(1);
+        let p = &b.pieces[cell];
+        Some(Spot {
+            block,
+            cell,
+            letter: Words::index(p, p.at(byte)),
+        })
     }
 
     /// The caret's place, where it may be typed at.
     fn text_spot(&self, byte: usize) -> Option<Spot> {
-        self.spot(byte)
-            .filter(|s| is_text(&self.blocks[s.block].kind))
+        let may = |s: &Spot| {
+            let kind = &self.blocks[s.block].kind;
+            is_text(kind) || has_cells(kind)
+        };
+        self.spot(byte).filter(may)
     }
 
     /// The blocks `a..=z` as they are, the caret at the first's start.
@@ -416,10 +515,52 @@ impl<'a> On<'a> {
             bytes: self.blocks[a].bytes.start..self.blocks[z].bytes.end,
             blocks: a..z + 1,
             parts,
-            from: (0, 0),
-            to: (0, 0),
+            from: At::default(),
+            to: At::default(),
             moved: BTreeMap::new(),
             apart: (false, false),
+        }
+    }
+
+    /// The block typed in at `at`, the caret there.
+    fn draft_at(&self, at: Spot) -> Draft {
+        self.draft_of(at, at)
+    }
+
+    /// The blocks that `from` and `to` are the ends of a choice in, those
+    /// two chosen.
+    fn draft_of(&self, from: Spot, to: Spot) -> Draft {
+        let mut draft = self.draft(from.block, to.block);
+        let last = to.block - from.block;
+        for (part, spot) in [(last, to), (0, from)] {
+            draft.parts[part] = self.opened(spot.block, spot.cell);
+            if part > 0 {
+                let gap = self.blocks[to.block - 1].bytes.end..self.blocks[to.block].bytes.start;
+                draft.parts[part].gap = Some(self.text[gap].to_string());
+            }
+        }
+        let at = |part, spot: Spot| At {
+            part,
+            cell: spot.cell,
+            letter: spot.letter,
+        };
+        (draft.from, draft.to) = (at(0, from), at(last, to));
+        draft
+    }
+
+    fn opened(&self, n: usize, cell: usize) -> Part {
+        let b = &self.blocks[n];
+        Part::of(self.text, b).opened(self.text, b, cell)
+    }
+
+    /// An edit that changes nothing but what is selected.
+    fn select(&self, bytes: Range<usize>) -> Edit {
+        Edit {
+            changes: vec![],
+            blocks: (self.read)(self.text, bytes.end),
+            selected: bytes,
+            step: TextEdit::Whole,
+            next: None,
         }
     }
 
@@ -452,54 +593,79 @@ impl<'a> On<'a> {
     }
 
     /// The text without its `bytes`: what is left of the last block joins
-    /// the first. The caret stands where they were.
+    /// the first. Code and a table that are chosen in part keep the rest of
+    /// theirs as the block it is, and nothing joins them. The caret stands
+    /// where the bytes were.
     fn cut(&self, bytes: &Range<usize>) -> Option<Draft> {
         let (from, to) = (self.spot(bytes.start)?, self.spot(bytes.end)?);
         let (a, z) = (from.block, to.block);
-        if a == z && is_text(&self.blocks[a].kind) {
-            let mut draft = self.draft(a, a);
-            draft.parts[0].words_mut().cut(from.letter..to.letter);
-            return Some(draft.caret_at(0, from.letter));
+        let kind = &self.blocks[a].kind;
+        let is_one = from.cell == to.cell || matches!(kind, Kind::Code(_));
+        if a == z && (is_text(kind) || has_cells(kind) && is_one) {
+            let mut draft = self.draft_at(from);
+            let kept = draft.parts[0].clear((from.cell, from.letter), (to.cell, to.letter));
+            return kept.then_some(draft);
         }
         if a == z && bytes.is_empty() {
             return None;
         }
-        // A table or code goes whole, or not at all.
-        for (n, at) in [(a, bytes.start), (z, bytes.end)] {
+        let is_whole = |n: usize| {
             let b = &self.blocks[n];
             let first = b.pieces.first().map_or(b.bytes.start, |p| p.place(0));
-            let last = b
-                .pieces
-                .last()
-                .map_or(b.bytes.end, |p| p.place(p.text.len()));
-            let whole = (n > a || at <= first) && (n < z || at >= last);
-            if b.kind == Kind::Front || !(is_text(&b.kind) || b.kind == Kind::Rule || whole) {
+            let last = (b.pieces.last()).map_or(b.bytes.end, |p| p.place(p.text.len()));
+            (n > a || bytes.start <= first) && (n < z || bytes.end >= last)
+        };
+        for (n, b) in (a..).zip(&self.blocks[a..=z]) {
+            let hides = || is_whole(n) && !b.left_out(self.text).is_empty();
+            if b.kind == Kind::Front || hides() {
                 return None;
             }
         }
-        if self.blocks[a..=z].iter().any(|b| b.kind == Kind::Front) {
-            return None;
-        }
+        let is_part = |n: usize| has_cells(&self.blocks[n].kind) && !is_whole(n);
         let mut draft = self.draft(a, z);
-        let last = draft.parts.pop().filter(|_| z > a);
         draft.parts.truncate(1);
-        if draft.parts.is_empty() {
-            draft.parts.push(Part::of(self.text, &self.blocks[a]));
-        }
         let first = &mut draft.parts[0];
-        if !is_text(&first.kind) {
+        let until = if a == z {
+            (to.cell, to.letter)
+        } else {
+            (usize::MAX, usize::MAX)
+        };
+        if is_part(a) {
+            *first = self.opened(a, from.cell);
+            if !first.clear((from.cell, from.letter), until) {
+                return None;
+            }
+        } else if is_text(&first.kind) {
+            first.words_mut().cut(from.letter..usize::MAX);
+        } else {
             *first = first.para();
         }
-        let len = first.words().letters.len();
-        first.words_mut().cut(from.letter..len);
-        if let Some(mut last) = last.filter(|p| is_text(&p.kind)) {
+        let mut stays = false;
+        if z > a && is_part(z) {
+            let mut last = self.opened(z, to.cell);
+            if !last.clear((0, 0), (to.cell, to.letter)) {
+                return None;
+            }
+            draft.parts.push(last);
+            stays = true;
+        } else if z > a && is_text(&self.blocks[z].kind) {
+            let mut last = Part::of(self.text, &self.blocks[z]);
             last.words_mut().cut(0..to.letter);
-            self.join(first, last);
+            if !is_part(a) {
+                self.join(&mut draft.parts[0], last);
+            } else if !last.words().is_empty() {
+                last.words_mut().trim_start();
+                draft.parts.push(last);
+                stays = true;
+            }
         }
         self.keep_hidden(&mut draft);
         // What stood in the items that went.
         let gone = self.blocks[a + 1..=z].iter().filter(|b| is_item(&b.kind));
-        if let Some(depth) = gone.map(|b| b.depth).min() {
+        if let Some(depth) = gone.map(|b| b.depth).min()
+            && !stays
+            && !is_part(a)
+        {
             self.carry(&mut draft, 0, self.within(z, depth));
         }
         Some(draft.caret_at(0, from.letter))
@@ -536,6 +702,40 @@ impl<'a> On<'a> {
             }
         }
         draft.parts[0].tail += &hidden;
+    }
+
+    /// An edit in place of a choice that ends inside code or a table: what
+    /// is chosen goes first, for nothing joins across their edges. At a
+    /// rule it is made in a paragraph after it. Nothing for any other place.
+    fn in_place_of(
+        &self,
+        bytes: &Range<usize>,
+        then: impl Fn(&On, &Range<usize>) -> Option<Edit>,
+    ) -> Option<Edit> {
+        let (from, to) = (self.spot(bytes.start)?, self.spot(bytes.end)?);
+        let has_cells = |s: Spot| has_cells(&self.blocks[s.block].kind);
+        let is_across = from.block != to.block || from.cell != to.cell;
+        let erased = if bytes.is_empty() {
+            self.entered_unit(from, to, bytes)?
+        } else if is_across && (has_cells(from) || has_cells(to)) {
+            self.letters(bytes, "", None, TextEdit::Whole)?
+        } else {
+            return None;
+        };
+        let text = erased.apply(self.text);
+        let on = On {
+            text: &text,
+            blocks: &erased.blocks,
+            read: self.read,
+        };
+        let edit = then(&on, &erased.selected)?;
+        let now = edit.apply(&text);
+        let (r, with) = differs(self.text, &now);
+        Some(Edit {
+            changes: vec![(r, with.to_string())],
+            step: TextEdit::Whole,
+            ..edit
+        })
     }
 
     // ---- Typing ----
@@ -578,7 +778,12 @@ impl<'a> On<'a> {
         let mut edit = self.letters(bytes, typed, next, step)?;
         let end = edit.selected.end;
         let b = edit.blocks.iter().find(|b| b.bytes.end >= end)?;
-        let p = &b.pieces[0];
+        if let Kind::Code(_) = b.kind {
+            // Its letters are written as they are.
+            edit.selected.start = end - typed.len();
+            return Some(edit);
+        }
+        let p = b.pieces.iter().rfind(|p| p.bytes.start <= end)?;
         let before = (p.letters().nth(at)).filter(|_| !typed.is_empty());
         edit.selected.start = before.map_or(end, |(_, _, own)| own.start.min(end));
         Some(edit)
@@ -604,19 +809,33 @@ impl<'a> On<'a> {
         next: Option<&[Style]>,
         step: TextEdit,
     ) -> Option<Edit> {
+        if !typed.is_empty() {
+            let then = |on: &On, at: &Range<usize>| on.letters(at, typed, next, step);
+            if let Some(edit) = self.in_place_of(bytes, then) {
+                return Some(edit);
+            }
+        }
         let first = self.text_spot(bytes.start);
         let mut draft = self.cut(bytes)?;
-        let at = draft.from.1;
+        let at = draft.from.letter;
+        let is_code = matches!(draft.parts[0].kind, Kind::Code(_));
         // A block begins with a letter.
-        let typed = if at == 0 { typed.trim_start() } else { typed };
+        let typed = match at == 0 && !is_code {
+            true => typed.trim_start(),
+            false => typed,
+        };
+        // Code has no styles.
+        let next = next.filter(|_| !is_code);
         if typed.is_empty() && bytes.is_empty() {
             return None;
         }
         // What stands in place of words is styled as they began.
-        let over = first.filter(|_| !bytes.is_empty()).and_then(|s| {
-            let words = Words::of(self.text, &self.blocks[s.block].pieces[0]);
-            Some(words.emphasis(&words.letters.get(s.letter)?.spans))
-        });
+        let over = first
+            .filter(|_| !bytes.is_empty() && !is_code)
+            .and_then(|s| {
+                let words = Words::of(self.text, &self.blocks[s.block].pieces[s.cell]);
+                Some(words.emphasis(&words.letters.get(s.letter)?.spans))
+            });
         let words = draft.parts[0].words_mut();
         let spans = match next.map(<[Style]>::to_vec).or(over) {
             Some(styles) => words.spans_in(at, &styles),
@@ -644,7 +863,11 @@ impl<'a> On<'a> {
     /// them.
     fn made(&self, caret: usize) -> Option<Edit> {
         let at = self.text_spot(caret)?;
-        self.made_block(at).or_else(|| self.made_style(at))
+        match self.blocks[at.block].kind {
+            Kind::Code(_) => None,
+            Kind::Table(_) => self.made_style(at),
+            _ => self.made_block(at).or_else(|| self.made_style(at)),
+        }
     }
 
     fn made_block(&self, at: Spot) -> Option<Edit> {
@@ -676,11 +899,14 @@ impl<'a> On<'a> {
                 return self.settled(draft, TextEdit::Whole, None);
             }
             (Kind::Para, "```") if whole => {
-                let raw = format!("```{0}{1}{0}{1}```", self.eol(), part.lead);
-                let caret = raw.len() - 3 - part.lead.len() - self.eol().len();
+                let line = format!("{}{}", self.eol(), part.lead);
                 part.kind = Kind::Code(None);
-                part.body = Body::Raw(raw, vec![String::new()]);
-                return self.settled(draft.caret_at(0, caret), TextEdit::Whole, None);
+                part.body = Body::Cells(Cells {
+                    between: vec![format!("```{line}"), format!("{line}```")],
+                    texts: vec![Words::default()],
+                    at: 0,
+                });
+                return self.settled(draft, TextEdit::Whole, None);
             }
             (Kind::Para, "---") if whole => {
                 let after = part.para();
@@ -708,7 +934,7 @@ impl<'a> On<'a> {
     }
 
     fn made_style(&self, at: Spot) -> Option<Edit> {
-        let mut draft = self.draft(at.block, at.block);
+        let mut draft = self.draft_at(at);
         let words = draft.parts[0].words_mut();
         let caret = words.make_style(at.letter, &|markdown| self.inline(markdown))?;
         let next = words.emphasis(&words.outside(caret));
@@ -727,8 +953,16 @@ impl<'a> On<'a> {
     /// Markdown in place of the text's `bytes`.
     pub fn pasted(&self, bytes: &Range<usize>, markdown: &str) -> Option<Edit> {
         let markdown = markdown.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(edit) = self.in_place_of(bytes, |on, at| on.pasted(at, &markdown)) {
+            return Some(edit);
+        }
         let mut draft = self.cut(bytes)?;
-        let at = draft.from.1;
+        match draft.parts[0].kind {
+            Kind::Code(_) => return self.pasted_code(draft, &markdown),
+            Kind::Table(_) => return self.pasted_cell(draft, &markdown),
+            _ => {}
+        }
+        let at = draft.from.letter;
         let empty = draft.parts[0].words().is_empty() && draft.parts[0].kind == Kind::Para;
         if !empty && !markdown.contains('\n') {
             let words = self.inline(&markdown);
@@ -767,6 +1001,7 @@ impl<'a> On<'a> {
                     let line = format!("{}{lead}", self.eol());
                     *raw = raw.replace('\n', &line);
                 }
+                Body::Cells(_) => unreachable!("no part here was opened"),
                 Body::Words(words) => {
                     *words = std::mem::take(words).owned(&markdown);
                     let after = format!("{lead}{}", " ".repeat(part.marker.len()));
@@ -819,8 +1054,23 @@ impl<'a> On<'a> {
     // ---- Enter ----
 
     pub fn entered(&self, bytes: &Range<usize>, next: Option<&[Style]>) -> Option<Edit> {
+        let (from, to) = (self.spot(bytes.start)?, self.spot(bytes.end)?);
+        if let Some(edit) = self.entered_unit(from, to, bytes) {
+            return Some(edit);
+        }
+        if from.block == to.block && matches!(self.blocks[to.block].kind, Kind::Table(_)) {
+            return self.entered_cell(to);
+        }
+        if let Some(edit) = self.in_place_of(bytes, |on, at| on.entered(at, next)) {
+            return Some(edit);
+        }
         let mut draft = self.cut(bytes)?;
-        let at = draft.from.1;
+        let at = draft.from.letter;
+        match draft.parts[0].kind {
+            Kind::Code(_) => return self.entered_code(draft),
+            Kind::Table(_) => return self.settled(draft, TextEdit::Whole, None),
+            _ => {}
+        }
         let block = draft.blocks.start;
         let part = &mut draft.parts[0];
         let is_empty = part.words().is_empty();
@@ -872,11 +1122,14 @@ impl<'a> On<'a> {
 
     /// A line broken within its paragraph.
     pub fn broken(&self, bytes: &Range<usize>, next: Option<&[Style]>) -> Option<Edit> {
+        if let Some(edit) = self.in_place_of(bytes, |on, at| on.broken(at, next)) {
+            return Some(edit);
+        }
         let breaks = || {
             let mut draft = self.cut(bytes)?;
-            let at = draft.from.1;
+            let at = draft.from.letter;
             let part = &mut draft.parts[0];
-            if at == 0 || matches!(part.kind, Kind::Heading(_)) {
+            if at == 0 || !matches!(part.kind, Kind::Para | Kind::Item(_)) {
                 return None;
             }
             let rest = part.rest();
@@ -901,14 +1154,20 @@ impl<'a> On<'a> {
     /// caret, or after it.
     pub fn erased(&self, bytes: &Range<usize>, back: bool, reach: Reach) -> Option<Edit> {
         if !bytes.is_empty() {
-            return self.letters(bytes, "", None, TextEdit::Whole);
+            return match self.rule_at(bytes) {
+                Some(n) => self.erased_rule(n, back),
+                None => self.letters(bytes, "", None, TextEdit::Whole),
+            };
         }
         let n = self.block_at(bytes.start)?;
         let b = &self.blocks[n];
-        if !is_text(&b.kind) {
-            return None;
+        match b.kind {
+            Kind::Front => return None,
+            Kind::Rule => return Some(self.select(b.bytes.clone())),
+            _ => {}
         }
-        let p = &b.pieces[0];
+        let at = self.spot(bytes.start)?;
+        let p = &b.pieces[at.cell];
         let i = p.at(bytes.start);
         let to = match (back, reach) {
             (true, Reach::Letter) => previous(&p.text, i),
@@ -918,19 +1177,29 @@ impl<'a> On<'a> {
         };
         if to != i {
             let (from, to) = (i.min(to), i.max(to));
-            // A unit goes whole.
+            // A unit goes whole, and is chosen first.
             let (from, to) = (p.past_unit(from, false), p.past_unit(to, true));
+            let unit = |s: &&Stretch| s.is == Is::Unit && s.drawn == (from..to);
+            if let Some(unit) = p.stretches.iter().find(unit) {
+                return Some(self.select(unit.bytes.clone()));
+            }
             let (from, to) = (Words::index(p, from), Words::index(p, to));
-            return self.erased_letters(n, from..to, back, reach);
+            return self.erased_letters(at, from..to, back, reach);
         }
-        match back {
-            true => self.erased_start(n, None),
-            false if is_blank(b) && n + 1 < self.blocks.len() => self.erased_blank(n),
-            false => {
+        let is_last = at.cell + 1 == b.pieces.len();
+        match (&b.kind, back) {
+            (Kind::Code(_), true) if p.text.is_empty() => self.unfenced(n, None),
+            (Kind::Code(_) | Kind::Table(_), true) => None,
+            (_, true) => self.erased_start(n, None),
+            (Kind::Table(_), false) if !is_last => None,
+            _ if is_blank(b) && n + 1 < self.blocks.len() => self.erased_blank(n),
+            _ => {
                 let next = self.blocks.get(n + 1)?;
+                let stays = Some(bytes.start);
                 match next.kind {
+                    Kind::Code(_) if next.pieces[0].text.is_empty() => self.unfenced(n + 1, stays),
                     Kind::Table(_) | Kind::Code(_) | Kind::Front => None,
-                    _ => self.erased_start(n + 1, Some(bytes.start)),
+                    _ => self.erased_start(n + 1, stays),
                 }
             }
         }
@@ -938,18 +1207,23 @@ impl<'a> On<'a> {
 
     fn erased_letters(
         &self,
-        n: usize,
+        at: Spot,
         letters: Range<usize>,
         back: bool,
         reach: Reach,
     ) -> Option<Edit> {
-        let mut draft = self.draft(n, n);
+        let mut draft = self.draft_at(at);
+        let is_code = matches!(draft.parts[0].kind, Kind::Code(_));
         let words = draft.parts[0].words_mut();
+        if is_code && words.hides_lines(letters.clone()) {
+            return None;
+        }
         let last = if back { letters.start } else { letters.end - 1 };
         let styles = words.emphasis(&words.letters[last].spans);
         words.cut(letters.clone());
         // Spaces alone are no line after a break.
-        if letters.start > 0
+        if !is_code
+            && letters.start > 0
             && words.letters[letters.start - 1].char() == '\n'
             && words.spaces_after(letters.start) == words.letters.len()
         {
@@ -977,7 +1251,7 @@ impl<'a> On<'a> {
         match b.kind {
             Kind::Heading(_) => return self.unmarked(n, stays),
             Kind::Item(_) => return self.outdented_from(n, true, stays),
-            Kind::Rule => return self.erased_whole(n, stays),
+            Kind::Rule => return Some(self.select(b.bytes.clone())),
             _ => {}
         }
         if b.quotes > before.map_or(0, |b| b.quotes) {
@@ -989,16 +1263,12 @@ impl<'a> On<'a> {
             Kind::Table(_) | Kind::Code(_) => {
                 let p = before.pieces.last()?;
                 let at = p.place(p.text.len());
-                let blocks = (self.read)(self.text, at);
-                Some(Edit {
-                    changes: vec![],
-                    selected: at..at,
-                    step: TextEdit::Whole,
-                    next: None,
-                    blocks,
-                })
+                Some(self.select(at..at))
             }
-            Kind::Rule => self.erased_whole(n - 1, None),
+            Kind::Rule => Some(self.select(before.bytes.clone())),
+            _ if stays.is_none() && is_picture(before) => {
+                Some(self.select(before.pieces[0].span()?))
+            }
             _ => {
                 let mut draft = self.draft(n - 1, n);
                 let last = draft.parts.pop()?;
@@ -1008,20 +1278,6 @@ impl<'a> On<'a> {
                 self.settled(draft.caret_at(0, caret), TextEdit::Whole, None)
             }
         }
-    }
-
-    /// Takes a rule out. The caret goes to the block after it, or stays.
-    fn erased_whole(&self, n: usize, stays: Option<usize>) -> Option<Edit> {
-        let other = match stays {
-            Some(_) => n - 1,
-            None => n + 1,
-        };
-        let mut draft = self.draft(n.min(other), n.max(other));
-        draft.parts.remove(usize::from(other < n));
-        draft.parts[0].gap = None;
-        self.keep_hidden(&mut draft);
-        let caret = stays.and_then(|at| self.spot(at)).map_or(0, |s| s.letter);
-        self.settled(draft.caret_at(0, caret), TextEdit::Whole, None)
     }
 
     /// Takes the blank line the caret stands on out, before the next block.
@@ -1100,179 +1356,48 @@ impl<'a> On<'a> {
         self.in_place(draft, stays, 0)
     }
 
-    // ---- Lists ----
-
-    /// One level out, with what stands in it. At the outermost it becomes a
-    /// paragraph when `leaves`.
-    fn outdented(&self, n: usize, leaves: bool) -> Option<Edit> {
-        self.outdented_from(n, leaves, None)
-    }
-
-    fn outdented_from(&self, n: usize, leaves: bool, stays: Option<usize>) -> Option<Edit> {
-        let b = &self.blocks[n];
-        let within = self.within(n, b.depth);
-        let mut draft = self.draft(n, n);
-        match self.item_around(n) {
-            Some(around) => {
-                let around = Part::of(self.text, &self.blocks[around]);
-                let part = &mut draft.parts[0];
-                part.shift(self.text, around.column() as isize - part.column() as isize);
-                part.depth = around.depth;
-                part.become_item(&around, true);
-            }
-            None if leaves => {
-                let part = &mut draft.parts[0];
-                part.become_para();
-                part.lead_lines(self.text);
-            }
-            None => return None,
-        }
-        self.carry(&mut draft, 0, within);
-        self.in_place(draft, stays, 0)
-    }
-
-    /// The item that the block `n` stands in.
-    fn item_around(&self, n: usize) -> Option<usize> {
-        let b = &self.blocks[n];
-        let outer =
-            |o: &usize| self.blocks[*o].depth < b.depth || self.blocks[*o].quotes < b.quotes;
-        let o = (0..n).rev().find(outer)?;
-        let a = &self.blocks[o];
-        (is_item(&a.kind) && a.quotes == b.quotes && a.depth + 1 == b.depth).then_some(o)
-    }
-
-    /// The items chosen go one level in, or out, with what stands in them.
-    pub fn indented(&self, bytes: &Range<usize>, out: bool) -> Option<Edit> {
-        let (from, to) = (self.text_spot(bytes.start)?, self.text_spot(bytes.end)?);
-        let (a, b) = (from.block, &self.blocks[from.block]);
-        if !is_item(&b.kind) {
-            return None;
-        }
-        let list = |o: &&Block| {
-            o.quotes == b.quotes && (o.depth > b.depth || o.depth == b.depth && is_item(&o.kind))
-        };
-        let z = a + self.blocks[a + 1..=to.block]
-            .iter()
-            .take_while(list)
-            .count();
-        let mut draft = self.draft(a, z);
-        // The item it goes beside, and whether it is the one after it.
-        let (like, column, depth) = if out {
-            let around = self.item_around(a)?;
-            let part = Part::of(self.text, &self.blocks[around]);
-            let column = part.column();
-            (Some(part), column, b.depth - 1)
-        } else {
-            let before = (0..a)
-                .rev()
-                .take_while(|o| self.blocks[*o].quotes == b.quotes);
-            let mut inner = None;
-            let mut found = None;
-            for o in before {
-                let other = &self.blocks[o];
-                if other.depth <= b.depth {
-                    found = (other.depth == b.depth && is_item(&other.kind)).then_some(o);
-                    break;
-                }
-                if inner.is_none() && other.depth == b.depth + 1 && is_item(&other.kind) {
-                    inner = Some(o);
-                }
-            }
-            let above = Part::of(self.text, &self.blocks[found?]);
-            let inner = inner.map(|o| Part::of(self.text, &self.blocks[o]));
-            let column = (inner.as_ref()).map_or(above.column() + above.bullet(), Part::column);
-            (inner, column, b.depth + 1)
-        };
-        let columns = column as isize - draft.parts[0].column() as isize;
-        let mut before = like;
-        for part in &mut draft.parts {
-            let top = part.depth == b.depth;
-            part.shift(self.text, columns);
-            part.depth = part.depth + depth - b.depth;
-            if !top {
-                continue;
-            }
-            match &before {
-                Some(like) => part.become_item(like, true),
-                // The first of a list of its own.
-                None if number(&part.kind).is_some() => {
-                    let first = Part {
-                        kind: item("1."),
-                        ..part.clone()
-                    };
-                    part.become_item(&first, false);
-                }
-                None => {}
-            }
-            part.lead_lines(self.text);
-            before = Some(part.clone());
-        }
-        for n in self.within(z, b.depth) {
-            let moved = Moved {
-                depth: depth as isize - b.depth as isize,
-                columns,
-                number: None,
-            };
-            draft.moved.insert(n, moved);
-        }
-        draft.from = (0, from.letter);
-        draft.to = match to.block > z {
-            true => (z - a, draft.parts[z - a].words().letters.len()),
-            false => (to.block - a, to.letter),
-        };
-        self.settled(draft, TextEdit::Whole, None)
-    }
-
-    /// Ticks a task's box, or takes the tick away.
-    pub fn ticked(&self, n: usize, caret: usize) -> Option<Edit> {
-        let b = &self.blocks[n];
-        let Kind::Item(Item {
-            checked: Some(done),
-            marker,
-            ..
-        }) = &b.kind
-        else {
-            return None;
-        };
-        let at = marker.end + self.text[marker.end..].find('[')? + 1;
-        let with = if *done { " " } else { "x" };
-        let mut edit = Edit {
-            changes: vec![(at..at + 1, with.to_string())],
-            selected: caret..caret,
-            step: TextEdit::Whole,
-            next: None,
-            blocks: vec![],
-        };
-        edit.blocks = (self.read)(&edit.apply(self.text), caret);
-        Some(edit)
-    }
-
     // ---- Styles and headings ----
 
     /// Puts a style on the words chosen, or takes it off when all have it.
     pub fn styled(&self, bytes: &Range<usize>, style: &Style) -> Option<Edit> {
         let (from, to) = (self.spot(bytes.start)?, self.spot(bytes.end)?);
-        let mut draft = self.draft(from.block, to.block);
+        let mut draft = self.draft_of(from, to);
         let last = draft.parts.len() - 1;
-        let chosen = |n: usize, words: &Words| {
-            let len = words.letters.len();
-            let start = if n == 0 { from.letter } else { 0 };
-            let letters = start..if n == last { to.letter } else { len };
-            match self.blocks[from.block + n].pieces.first() {
-                Some(piece) => whole(piece, letters),
-                None => letters,
-            }
-        };
-        let has = |(n, p): (usize, &Part)| p.words().has_style(chosen(n, p.words()), style);
-        let off = draft.parts.iter().enumerate().all(has);
+        for n in 1..last {
+            let part = std::mem::replace(&mut draft.parts[n], self.opened(from.block + n, 0));
+            draft.parts[n].gap = part.gap;
+        }
+        // The letters chosen of each text.
+        let mut chosen = vec![];
         for (n, part) in draft.parts.iter_mut().enumerate() {
-            if is_text(&part.kind) {
-                let letters = chosen(n, part.words());
-                part.words_mut().set_style(letters, style, !off);
+            if let Kind::Code(_) = part.kind {
+                continue;
+            }
+            for (cell, words) in part.texts_mut().iter().enumerate() {
+                let (first, end) = ((0, from.cell), (last, to.cell));
+                if (n, cell) < first || (n, cell) > end {
+                    continue;
+                }
+                let start = if (n, cell) == first { from.letter } else { 0 };
+                let to = match (n, cell) == end {
+                    true => to.letter,
+                    false => words.letters.len(),
+                };
+                let piece = &self.blocks[from.block + n].pieces[cell];
+                chosen.push((n, cell, whole(piece, start..to)));
             }
         }
-        draft.from = (0, from.letter);
-        draft.to = (last, to.letter);
+        if chosen.is_empty() {
+            return None;
+        }
+        let has = |(n, cell, letters): &(usize, usize, Range<usize>)| {
+            let part = &mut draft.parts[*n];
+            part.texts_mut()[*cell].has_style(letters.clone(), style)
+        };
+        let off = chosen.iter().all(has);
+        for (n, cell, letters) in chosen {
+            draft.parts[n].texts_mut()[cell].set_style(letters, style, !off);
+        }
         self.settled(draft, TextEdit::Whole, None)
     }
 
@@ -1290,10 +1415,13 @@ impl<'a> On<'a> {
     /// The styles of what is typed at the caret.
     pub fn styles(&self, at: usize, next: Option<&[Style]>) -> Option<Vec<Style>> {
         let spot = self.text_spot(at)?;
+        if let Kind::Code(_) = self.blocks[spot.block].kind {
+            return None;
+        }
         Some(match next {
             Some(next) => next.to_vec(),
             None => {
-                let words = Words::of(self.text, &self.blocks[spot.block].pieces[0]);
+                let words = Words::of(self.text, &self.blocks[spot.block].pieces[spot.cell]);
                 words.emphasis(&words.spans_at(spot.letter))
             }
         })
@@ -1303,7 +1431,7 @@ impl<'a> On<'a> {
     /// when they all are.
     pub fn headed(&self, bytes: &Range<usize>, level: u8) -> Option<Edit> {
         let (from, to) = (self.spot(bytes.start)?, self.spot(bytes.end)?);
-        let mut draft = self.draft(from.block, to.block);
+        let mut draft = self.draft_of(from, to);
         let may = |p: &&mut Part| matches!(p.kind, Kind::Para | Kind::Heading(_));
         let mut parts: Vec<&mut Part> = draft.parts.iter_mut().filter(may).collect();
         if parts.is_empty() {
@@ -1316,8 +1444,6 @@ impl<'a> On<'a> {
                 false => part.become_heading(self.text, level),
             }
         }
-        draft.from = (0, from.letter);
-        draft.to = (draft.parts.len() - 1, to.letter);
         self.settled(draft, TextEdit::Whole, None)
     }
 
@@ -1326,8 +1452,11 @@ impl<'a> On<'a> {
     /// The edit that makes the text show what `draft` says.
     fn settled(&self, mut draft: Draft, step: TextEdit, next: Option<Vec<Style>>) -> Option<Edit> {
         for part in &mut draft.parts {
-            if let Body::Words(words) = &mut part.body {
-                words.settle(self.text);
+            match (&part.kind, &mut part.body) {
+                (_, Body::Words(words)) => words.settle(self.text),
+                (Kind::Code(_), Body::Cells(cells)) => cells.fence(self.eol(), &part.lead),
+                (_, Body::Cells(cells)) => cells.settle(self.text),
+                (_, Body::Raw(..)) => {}
             }
         }
         self.space_apart(&mut draft);
@@ -1345,8 +1474,13 @@ impl<'a> On<'a> {
         let fixed = |mut draft: Draft, fix: Fix| {
             for part in &mut draft.parts {
                 let is_item = is_item(&part.kind);
-                if let Body::Words(words) = &mut part.body {
-                    words.fix(fix, self.text, is_item, self.eol());
+                match (&part.kind, &mut part.body) {
+                    (_, Body::Words(words)) => words.fix(fix, self.text, is_item, self.eol()),
+                    (Kind::Table(_), Body::Cells(cells)) => {
+                        let changed = cells.texts.iter_mut().filter(|w| w.is_changed());
+                        changed.for_each(|w| w.fix(fix, self.text, false, self.eol()));
+                    }
+                    _ => {}
                 }
             }
             draft
@@ -1452,25 +1586,28 @@ impl<'a> On<'a> {
             }
             out += &part.lead;
             out += &part.marker;
-            let words = part.write(self.text);
-            let at = out.len();
-            if !words.text.is_empty()
-                && !part.marker.is_empty()
-                && !part.marker.ends_with([' ', '\t'])
-            {
+            let (words, texts) = part.write(self.text);
+            let is_parted = part.marker.is_empty() || part.marker.ends_with([' ', '\t']);
+            if !words.is_empty() && !is_parted {
                 out.push(' ');
             }
-            if draft.from.0 == n {
+            let (at, is_caret) = (out.len(), draft.from == draft.to);
+            if draft.from.part == n
+                && let Some((text, words)) = texts.get(draft.from.cell)
+            {
                 from = at
-                    + match draft.from == draft.to {
-                        true => words.place(draft.from.1),
-                        false => words.start(draft.from.1),
+                    + text
+                    + match is_caret {
+                        true => words.place(draft.from.letter),
+                        false => words.start(draft.from.letter),
                     };
             }
-            if draft.to.0 == n {
-                to = at + words.place(draft.to.1);
+            if draft.to.part == n
+                && let Some((text, words)) = texts.get(draft.to.cell)
+            {
+                to = at + text + words.place(draft.to.letter);
             }
-            out += &words.text;
+            out += &words;
             out += &part.tail;
         }
         if draft.apart.1
@@ -1539,21 +1676,29 @@ impl<'a> On<'a> {
         others(0..draft.blocks.start, &mut new)
             && draft.parts.iter().enumerate().all(|(n, part)| {
                 // A blank line is drawn only where the caret is.
-                if part.is_blank() && draft.to.0 != n {
+                if part.is_blank() && draft.to.part != n {
                     return true;
                 }
                 let Some(b) = new.next() else {
                     return false;
                 };
-                let at = |spot: (usize, usize), byte: usize| {
-                    spot.0 != n || Words::index(&b.pieces[0], b.pieces[0].at(byte)) == spot.1
+                let at = |at: At, byte: usize| {
+                    let is_there = |p: &Piece| Words::index(p, p.at(byte)) == at.letter;
+                    at.part != n || b.pieces.get(at.cell).is_some_and(is_there)
                 };
+                let selects =
+                    || !strict || at(draft.from, selected.start) && at(draft.to, selected.end);
                 let shows = match &part.body {
                     Body::Raw(_, texts) => texts.iter().eq(b.pieces.iter().map(|p| &p.text)),
-                    Body::Words(words) => {
-                        words.shows(&Words::of(text, &b.pieces[0]))
-                            && (!strict
-                                || at(draft.from, selected.start) && at(draft.to, selected.end))
+                    Body::Words(words) => words.shows(&Words::of(text, &b.pieces[0])) && selects(),
+                    Body::Cells(cells) => {
+                        let shows = |(words, p): (&Words, &Piece)| match b.kind {
+                            Kind::Code(_) => words.is_drawn_as(&p.text),
+                            _ => words.shows(&Words::of(text, p)),
+                        };
+                        cells.texts.len() == b.pieces.len()
+                            && cells.texts.iter().zip(&b.pieces).all(shows)
+                            && selects()
                     }
                 };
                 let stands = part.quotes == b.quotes && part.depth == b.depth;
@@ -1562,99 +1707,7 @@ impl<'a> On<'a> {
             && others(draft.blocks.end..self.blocks.len(), &mut new)
             && new.next().is_none()
     }
-
-    /// Numbers the lists the draft changes. An item goes on being one more
-    /// than the one before it, if it was.
-    fn number(&self, draft: &mut Draft) {
-        let (start, end) = (draft.blocks.start, draft.blocks.end);
-        let stands = |n: usize| {
-            let b = &self.blocks[n];
-            let depth = draft.moved.get(&n).map_or(0, |m| m.depth);
-            (&b.kind, b.quotes, b.depth.saturating_add_signed(depth))
-        };
-        let was: Vec<Stands> = self
-            .blocks
-            .iter()
-            .map(|b| (&b.kind, b.quotes, b.depth))
-            .collect();
-        // The page as it is to be: the blocks before, the parts, and after.
-        let parts = start + draft.parts.len();
-        let now: Vec<Stands> = (0..start)
-            .map(stands)
-            .chain(draft.parts.iter().map(|p| (&p.kind, p.quotes, p.depth)))
-            .chain((end..self.blocks.len()).map(stands))
-            .collect();
-        let blank = |n: usize| {
-            n >= start && n < parts && {
-                draft.parts[n - start].is_blank() && draft.to.0 != n - start
-            }
-        };
-        let (old_before, before) = (siblings(&was, &|_| false), siblings(&now, &blank));
-        let mut numbers: Vec<Option<u64>> = now.iter().map(|b| Some(number(b.0)?.0)).collect();
-        let count = |n: usize| number(&self.blocks[n].kind).map_or(0, |n| n.0);
-        for n in start..now.len() {
-            let Some(own) = numbers[n] else { continue };
-            if n < parts {
-                let Some(prior) = before[n] else { continue };
-                // An item that only changed its words, or was split, keeps
-                // its number.
-                let as_it_was = (n == start || draft.parts.len() == end - start)
-                    && self.blocks[n].depth == now[n].2
-                    && number(&self.blocks[n].kind).is_some_and(|(n, _)| n == own);
-                let next = (end..self.blocks.len())
-                    .find(|n| old_before[*n].is_some_and(|b| (start..end).contains(&b)));
-                let same = before[prior].is_some_and(|b| numbers[b] == numbers[prior])
-                    || next.is_some_and(|n| Some(count(n)) == numbers[prior]);
-                if !as_it_was {
-                    numbers[n] = numbers[prior].map(|prior| prior + u64::from(!same));
-                }
-                continue;
-            }
-            let old = n - parts + end;
-            let Some(prior) = old_before[old].filter(|b| own == count(*b) + 1) else {
-                continue;
-            };
-            numbers[n] = match before[n] {
-                Some(prior) => numbers[prior].map(|prior| prior + 1),
-                // Its list ended before it. It goes on from what is left
-                // of that, or begins as that did.
-                None => {
-                    let mut left = prior;
-                    while left >= start
-                        && let Some(before) = old_before[left]
-                    {
-                        left = before;
-                    }
-                    Some(count(left) + u64::from(left < start))
-                }
-            };
-        }
-        let changed: Vec<(usize, String)> = (start..now.len())
-            .filter_map(|n| {
-                let (own, end) = number(now[n].0)?;
-                let next = numbers[n].filter(|next| *next != own)?;
-                Some((n, format!("{next}{end}")))
-            })
-            .collect();
-        for (n, number) in changed {
-            if n >= parts {
-                draft.moved.entry(n - parts + end).or_default().number = Some(number);
-                continue;
-            }
-            let part = &mut draft.parts[n - start];
-            let own = part
-                .marker
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .len();
-            part.marker.replace_range(..own, &number);
-        }
-    }
 }
-
-/// A block's kind, and the quotes and items it stands in.
-type Stands<'a> = (&'a Kind, usize, usize);
 
 /// The letters a style goes on for `letters` to have it: code, a page's
 /// link and an address take it whole, and so does a link it reaches into.
@@ -1676,11 +1729,6 @@ fn whole(piece: &Piece, letters: Range<usize>) -> Range<usize> {
         }
     }
     whole
-}
-
-/// A marker for the item after one: a task not done yet.
-fn unticked(marker: &str) -> String {
-    marker.replace("[x]", "[ ]").replace("[X]", "[ ]")
 }
 
 /// Where two texts differ: the first's bytes, and what the second has

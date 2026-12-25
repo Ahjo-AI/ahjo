@@ -345,6 +345,100 @@ fn tab_outside_a_list_leaves_the_document(cx: &mut TestAppContext) {
     assert_eq!(t.told(), []);
 }
 
+#[gpui::test]
+fn keys_go_from_cell_to_cell(cx: &mut TestAppContext) {
+    let table = "| a | b |\n|---|---|\n| c | d |";
+    let mut t = typist(table, true, cx);
+    let at = |t: &Typist| t.d.read_with(t.cx, |d, _| d.typing.cursor());
+    let place = |words: &str| table.find(words).expect("a cell") + 1;
+    t.keys("tab");
+    assert_eq!(at(&t), place("b"));
+    t.keys("enter");
+    assert_eq!(at(&t), place("d"));
+    t.keys("shift-tab");
+    assert_eq!(at(&t), place("c"));
+    // A space typed is there for the next word, and not kept by leaving.
+    t.types(" e");
+    assert!(t.d.read_with(t.cx, |d, _| d.text().contains("| c e |")));
+    t.keys("backspace backspace up");
+    assert_eq!(at(&t), place("a"));
+    t.keys("down down");
+    let text = t.d.read_with(t.cx, |d, _| d.text().to_string());
+    assert_eq!((text, at(&t)), (format!("{table}\n\n"), table.len() + 2));
+    let told = t.told();
+    assert!(
+        !told
+            .iter()
+            .any(|e| matches!(e, DocumentEvent::Leaves { .. }))
+    );
+    t.keys("ctrl-home shift-tab");
+    assert_eq!(t.told(), []);
+}
+
+/// Every place in code is reached, a tab in one step, and Down leaves it at
+/// the document's end alone.
+#[gpui::test]
+fn the_caret_goes_through_code_and_out(cx: &mut TestAppContext) {
+    let mut t = typist("```\n\ta\nb\n```\n\nc\n\n```\nd\n```", true, cx);
+    assert_eq!(t.shown(), "```\n|\ta\nb\n```\n\nc\n\n```\nd\n```");
+    t.keys("right");
+    assert!(t.shown().contains("\t|a"));
+    t.keys("left");
+    assert!(t.shown().contains("|\ta"));
+    t.keys("down down");
+    // As far across as it was, which may be past a letter.
+    let is_at = |t: &Typist, word: &str| {
+        t.shown().contains(&format!("|{word}")) || t.shown().contains(&format!("{word}|"))
+    };
+    assert!(is_at(&t, "c"), "{}", t.shown());
+    t.keys("down");
+    assert!(is_at(&t, "d"), "{}", t.shown());
+    assert_eq!(t.told(), []);
+    t.keys("down");
+    assert!(t.shown().ends_with("```\nd\n```\n\n|"), "{}", t.shown());
+    t.caret();
+    assert_eq!(t.told(), [DocumentEvent::Changed]);
+    // There is a place now: no more is written.
+    t.keys("up down");
+    assert!(t.shown().ends_with("```\nd\n```\n\n|"), "{}", t.shown());
+    assert_eq!(t.told(), []);
+    t.keys("up ctrl-a down");
+    assert_eq!(t.told(), []);
+}
+
+#[gpui::test]
+fn a_unit_is_chosen_before_it_goes(cx: &mut TestAppContext) {
+    let text = "a\n\n---\n\nb";
+    let mut t = typist(text, true, cx);
+    assert_eq!(t.keys("end delete"), "a\n\n|---|\n\nb");
+    assert_eq!(t.told(), []);
+    // The arrows go on from it as if it were not there.
+    assert_eq!(t.keys("right"), "a\n\n---\n\n|b");
+    assert_eq!(t.keys("backspace left"), "a|\n\n---\n\nb");
+    assert_eq!(t.keys("delete down"), "a\n\n---\n\n|b");
+    assert_eq!(t.keys("backspace up"), "|a\n\n---\n\nb");
+    t.keys("end delete ctrl-c");
+    let kept = t.cx.update(|_, cx| cx.read_from_clipboard());
+    assert_eq!(kept.and_then(|c| c.text()).as_deref(), Some("---"));
+    assert_eq!(t.keys("delete"), "a|\n\nb");
+    assert_eq!(t.told(), [DocumentEvent::Changed]);
+    assert_eq!(t.keys("ctrl-z"), "a\n\n|---|\n\nb");
+}
+
+/// A document that begins and ends with rules has its caret in words, and
+/// all of it is chosen with them.
+#[gpui::test]
+fn the_caret_stands_in_words_beside_rules(cx: &mut TestAppContext) {
+    let mut t = typist("---\n\na\n\n---", true, cx);
+    assert_eq!(t.shown(), "---\n\n|a\n\n---");
+    assert_eq!(t.keys("ctrl-end"), "---\n\na|\n\n---");
+    assert_eq!(t.keys("ctrl-a"), "|---\n\na\n\n---|");
+    assert_eq!(t.keys("backspace"), "|");
+    // With nothing but a rule, what is typed comes after it.
+    let mut t = typist("---", true, t.cx);
+    assert_eq!(t.types("x"), "---\n\nx|");
+}
+
 /// Nothing a reader presses changes a page that is only read.
 #[gpui::test]
 fn a_document_only_read_takes_no_keys(cx: &mut TestAppContext) {

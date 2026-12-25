@@ -96,7 +96,17 @@ impl Set<'_> {
                     .overflow_x_hidden()
                     .children(first.map(|p| self.piece(p, line, &mut layouts)))
             }
-            Kind::Rule => div().my(px(look.gap)).h(px(1.)).bg(look.rule),
+            Kind::Rule => {
+                let is_chosen = (self.chosen.as_ref())
+                    .is_some_and(|c| c.start <= b.bytes.start && b.bytes.end <= c.end);
+                // What shows it chosen stands around the line.
+                let around = look.gap / 2.;
+                let line = div()
+                    .py(px(around))
+                    .when(is_chosen, |d| d.bg(look.selection))
+                    .child(div().h(px(1.)).bg(look.rule));
+                div().py(px(look.gap - around)).child(line)
+            }
             Kind::Table(rows) => self.table(rows, &b.pieces, &mut layouts),
         };
         // What an item holds stands under its words.

@@ -1,5 +1,6 @@
-//! What each key does, cell by cell, on made-up texts. A `|` is the caret;
-//! `‹` and `›` are the ends of a selection.
+//! What each key does, cell by cell, on made-up texts. A `|` is the caret,
+//! a `¦` where the text has bars of its own; `‹` and `›` are the ends of a
+//! selection.
 
 use super::super::undo::TextEdit;
 use super::edit::{Edit, On, Reach};
@@ -51,9 +52,13 @@ impl Sheet {
             text.replace_range(at..at + mark.len_utf8(), "");
             Some(at)
         };
-        let at = match take('|') {
-            Some(at) => at..at,
-            None => take('‹').expect("a caret")..take('›').expect("an end"),
+        let at = if let Some(at) = take('¦') {
+            at..at
+        } else if let Some(at) = take('‹') {
+            at..take('›').expect("an end")
+        } else {
+            let at = take('|').expect("a caret");
+            at..at
         };
         let blocks = see(&text, at.end);
         Sheet {
@@ -128,7 +133,8 @@ impl Sheet {
     fn shown(&self) -> String {
         let mut text = self.text.clone();
         if self.at.is_empty() {
-            text.insert(self.at.start, '|');
+            let mark = if text.contains('|') { '¦' } else { '|' };
+            text.insert(self.at.start, mark);
         } else {
             text.insert(self.at.end, '›');
             text.insert(self.at.start, '‹');
@@ -205,7 +211,7 @@ fn a_style_goes_on_at_its_end_and_a_link_does_not() {
     check("**[ab|](x)**", &[Type("d")], "**[ab](x)d|**");
     check("[[a/b|]]", &[Type("d")], "[[a/b]]d|");
     // A page's link whose words change still leads to its page.
-    check("[[a/o|k]]", &[Type("a")], "[[a/ok|oa|k]]");
+    check("[[a/o|k]]", &[Type("a")], "[[a/ok|oa¦k]]");
 }
 
 #[test]
@@ -550,7 +556,6 @@ fn deleting_takes_letters_and_the_marks_left_empty() {
     check("a|\\*b", &[Delete], "a|b");
     check("One two|", &[BackWord], "One |");
     check("One |two x", &[DeleteWord], "One | x");
-    check("a [[trees/oak]]| c", &[Back], "a | c");
     check("**a|b**", &[Back], "**|b**");
 }
 
@@ -570,16 +575,294 @@ fn deleting_across_blocks_joins_what_is_left() {
     check("a‹b\n\n- c›d\n  - e", &[Back], "a|d\n- e");
     check("One‹\n\ntwo›", &[Type("x")], "Onex|");
     check("‹One\n\ntwo›", &[Back], "|");
-    nothing("a‹b\n\n```\nx›y\n```", Back);
+}
+
+// ---- Units ----
+
+#[test]
+fn a_unit_is_chosen_and_then_taken_out() {
+    check("a [[trees/oak]]| c", &[Back], "a ‹[[trees/oak]]› c");
+    check("a |[[trees/oak]] c", &[Delete], "a ‹[[trees/oak]]› c");
+    check("a [[trees/oak]]| c", &[BackWord], "a ‹[[trees/oak]]› c");
+    check("a [[trees/oak]]| c", &[Back, Back], "a | c");
+    check("a ![x](y.png)| c", &[Back], "a ‹![x](y.png)› c");
+    check("a ![x](y.png)| c", &[Back, Delete], "a | c");
+    check("![x](y.png)\n\n|b", &[Back], "‹![x](y.png)›\n\nb");
+    check(
+        "| a |\n|---|\n| [[trees/oak]]¦ |",
+        &[Back, Back],
+        "| a |\n|---|\n| ¦ |",
+    );
 }
 
 #[test]
-fn a_rule_is_taken_out() {
-    check("a|\n\n---\n\nb", &[Delete], "a|\n\nb");
-    check("---\n\n|b", &[Back], "|b");
-    check("a|\n\n---", &[Delete], "a|");
-    check("a\n\n---\n\n|b", &[Back], "a\n\n|b");
-    check("a|\n\n---\n\nb", &[Delete], "a|\n\nb");
+fn a_rule_is_chosen_and_then_taken_out() {
+    check("a|\n\n---\n\nb", &[Delete], "a\n\n‹---›\n\nb");
+    check("a|\n\n---\n\nb", &[Delete, Delete], "a|\n\nb");
+    check("a\n\n---\n\n|b", &[Back], "a\n\n‹---›\n\nb");
+    check("a\n\n---\n\n|b", &[Back, Back], "a\n\n|b");
+    check("---\n\n|b", &[Back, Back], "|b");
+    check("a|\n\n---", &[Delete, Delete], "a|");
+    check("‹---›", &[Back], "|");
+    check("a\n\n‹---›\n\n```\nx\n```", &[Back], "a\n\n```\n|x\n```");
+    check(
+        "a\n\n‹---›\n\n<!-- n -->\n\nb",
+        &[Delete],
+        "a|\n\n<!-- n -->\n\nb",
+    );
+}
+
+#[test]
+fn enter_at_a_unit_begins_a_paragraph_after_it() {
+    check(
+        "a\n\n‹---›\n\nb",
+        &[Enter, Type("x")],
+        "a\n\n---\n\nx|\n\nb",
+    );
+    check("‹![x](y.png)›", &[Enter, Type("x")], "![x](y.png)\n\nx|");
+    check("![x](y.png)|", &[Enter, Type("x")], "![x](y.png)\n\nx|");
+    check("a\n\n‹---›", &[Type("x")], "a\n\nx|");
+}
+
+// ---- Code ----
+
+#[test]
+fn enter_in_code_keeps_the_indent() {
+    check("```\n  ab|\n```", &[Enter], "```\n  ab\n  |\n```");
+    check("```\n  a|b\n```", &[Enter], "```\n  a\n  |b\n```");
+    check("```\n\tab|\n```", &[Enter], "```\n\tab\n\t|\n```");
+    check("```\n |  ab\n```", &[Enter], "```\n \n |  ab\n```");
+    check(
+        "> ```\n> ab|\n> ```",
+        &[Enter, Type("c")],
+        "> ```\n> ab\n> c|\n> ```",
+    );
+    check("```\r\na|\r\n```", &[Enter], "```\r\na\r\n|\r\n```");
+    check("```\na‹b\nc›d\n```", &[Enter], "```\na\n|d\n```");
+    check("```\nab|\n```", &[Break], "```\nab\n|\n```");
+}
+
+#[test]
+fn letters_in_code_are_written_as_they_are() {
+    check("```\na |\n```", &[Type("*b* ")], "```\na *b* |\n```");
+    check("```\n|\n```", &[Type(" "), Type("- ")], "```\n - |\n```");
+    check("```\na|\n```", &[Type("`"), Type("x`")], "```\na`x`|\n```");
+    check(
+        "```\na|c\n```",
+        &[Paste("**b**\n\tx")],
+        "```\na**b**\n\tx|c\n```",
+    );
+    check(
+        "- a\n\n  ```\n  b|\n  ```",
+        &[Paste("c\nd")],
+        "- a\n\n  ```\n  bc\n  d|\n  ```",
+    );
+    check("```\nab|\n```", &[Back], "```\na|\n```");
+    check("```\na\n|b\n```", &[Back], "```\na|b\n```");
+    check("```\na|\nb\n```", &[Delete], "```\na|b\n```");
+    check("```\n\t|b\n```", &[Back], "```\n|b\n```");
+    nothing("```\n‹ab›\n```", Bold);
+    nothing("```\n‹ab›\n```", Head(1));
+}
+
+/// A line that would end the code gets longer fences around it.
+#[test]
+fn a_fence_typed_in_code_does_not_end_it() {
+    check("```\n``|\n```\n\nb", &[Type("`")], "````\n```|\n````\n\nb");
+    check(
+        "~~~\na|\n~~~",
+        &[Paste("\n~~~~\nb")],
+        "~~~~~\na\n~~~~\nb|\n~~~~~",
+    );
+    check("```\n``|", &[Type("`")], "````\n```|");
+    check("```\n~~|\n```", &[Type("~")], "```\n~~~|\n```");
+}
+
+/// Fences with no line between them get one from what is typed.
+#[test]
+fn an_empty_fence_gets_a_line() {
+    check("```rs|\n```", &[Type("x")], "```rs\nx|\n```");
+    check("> ```|\n> ```", &[Type("x")], "> ```\n> x|\n> ```");
+    check("```|", &[Type("x")], "```\nx|");
+    check("```|\n```", &[Enter, Type("x")], "```\n\nx|\n```");
+    check(
+        "|",
+        &[Type("`"), Type("`"), Type("`"), Type("x")],
+        "```\nx|\n```",
+    );
+}
+
+#[test]
+fn backspace_where_code_starts() {
+    check("a\n\n```\n|\n```\n\nb", &[Back, Type("x")], "a\n\nx|\n\nb");
+    check("a|\n\n```\n```\n\nb", &[Delete], "a|\n\n\n\nb");
+    nothing("a\n\n```\n|x\n```", Back);
+    nothing("a|\n\n```\nx\n```", Delete);
+    check("```\nx\n```\n\n|a", &[Back], "```\nx|\n```\n\na");
+    check("```\nx|\n```\n\n# a", &[Delete], "```\nx|\n```\n\na");
+}
+
+#[test]
+fn tab_in_code_indents() {
+    check("```\na|b\n```", &[Tab], "```\na  |b\n```");
+    check("```\n  a|b\n```", &[Out], "```\na|b\n```");
+    check("```\n\ta|\n```", &[Out], "```\na|\n```");
+    check("```\n‹a\n\nb›\n```", &[Tab], "```\n‹  a\n\n  b›\n```");
+    check("```\n  ‹a\n b›\n```", &[Out], "```\n‹a\nb›\n```");
+    check("```\n‹a\n›b\n```", &[Tab], "```\n‹  a\n›b\n```");
+    nothing("```\na|\n```", Out);
+}
+
+/// A place below the last code or table.
+#[test]
+fn down_from_the_last_code_goes_below_it() {
+    let below = |from: &str, to: &str| {
+        let sheet = Sheet::new(from);
+        let on = On {
+            text: &sheet.text,
+            blocks: &sheet.blocks,
+            read: &see,
+        };
+        let mut after = Sheet::new(from);
+        after.put(on.left_below(sheet.at.end).expect("a place below"));
+        assert_eq!(after.shown(), to);
+    };
+    below("```\nx|\n```", "```\nx\n```\n\n|");
+    below("```\nx|\n```\n", "```\nx\n```\n\n|\n");
+    below("```\nx|\n```\n\n", "```\nx\n```\n\n|");
+    below("```\nx|", "```\nx\n```\n\n|");
+    below("| a |\n|---|\n| b¦ |", "| a |\n|---|\n| b |\n\n¦");
+}
+
+// ---- Hidden lines ----
+
+#[test]
+fn a_line_hidden_in_code_is_not_lost() {
+    let see = |text: &str, caret: usize| {
+        let how = Reading {
+            hidden: (text.match_indices("hide"))
+                .map(|(at, line)| at..at + line.len())
+                .collect(),
+            caret: Some(caret),
+            ..Reading::default()
+        };
+        read(text, &how)
+    };
+    let text = "```\na\nhide\nb\nc\n```\n\nd";
+    let blocks = see(text, 0);
+    assert_eq!(blocks[0].pieces[0].text, "a\nb\nc");
+    let on = On {
+        text,
+        blocks: &blocks,
+        read: &see,
+    };
+    let at = |words: &str| text.find(words).expect("words there");
+    let b = at("b\n");
+    assert!(on.erased(&(b..b), true, Reach::Letter).is_none());
+    assert!(on.erased(&(5..5), false, Reach::Letter).is_none());
+    assert!(on.erased(&(4..b), true, Reach::Letter).is_none());
+    assert!(on.erased(&(4..text.len()), true, Reach::Letter).is_none());
+    let steps = on.typed(&(b..b), "x", None, TextEdit::Whole);
+    assert_eq!(steps[0].apply(text), text.replace("b\n", "xb\n"));
+    let c = at("c\n");
+    let joined = on.erased(&(c..c), true, Reach::Letter).expect("joined");
+    assert_eq!(joined.apply(text), text.replace("b\nc", "bc"));
+}
+
+// ---- Tables ----
+
+#[test]
+fn enter_in_a_table_goes_down() {
+    let table = "| a | b |\n|---|---|\n| c¦ | d |";
+    check(
+        "| a | b¦ |\n|---|---|\n| c | d |",
+        &[Enter],
+        "| a | b |\n|---|---|\n| c | d¦ |",
+    );
+    check(
+        table,
+        &[Enter, Type("x")],
+        "| a | b |\n|---|---|\n| c | d |\n| x¦ |  |",
+    );
+    check(
+        "> | a | b |\n> |---|---|\n> | c | d¦ |\n>\n> e",
+        &[Enter, Type("x")],
+        "> | a | b |\n> |---|---|\n> | c | d |\n> |  | x¦ |\n>\n> e",
+    );
+    check("| a¦ |\n|---|\n| b |", &[Break], "| a |\n|---|\n| b¦ |");
+}
+
+#[test]
+fn tab_in_a_table_goes_from_cell_to_cell() {
+    let table = "| a¦ | b |\n|---|---|\n| c | d |";
+    check(table, &[Tab], "| a | b¦ |\n|---|---|\n| c | d |");
+    check(table, &[Tab, Tab], "| a | b |\n|---|---|\n| c¦ | d |");
+    check(table, &[Tab, Tab, Out], "| a | b¦ |\n|---|---|\n| c | d |");
+    check(
+        table,
+        &[Tab, Tab, Tab, Tab, Type("x")],
+        "| a | b |\n|---|---|\n| c | d |\n| x¦ |  |",
+    );
+    nothing(table, Out);
+}
+
+#[test]
+fn an_edit_stays_in_its_cell() {
+    check(
+        "| a¦ | b |\n|---|---|",
+        &[Type("|")],
+        "| a\\|¦ | b |\n|---|---|",
+    );
+    check("| a `x¦y` |\n|---|", &[Type("|")], "| a `x\\|¦y` |\n|---|");
+    check("| a¦ |\n|---|", &[Type(" "), Type("b")], "| a b¦ |\n|---|");
+    check(
+        "| a¦ |\n|---|",
+        &[Paste("b\n\n**c**")],
+        "| ab **c¦** |\n|---|",
+    );
+    check("| ‹a› |\n|---|", &[Bold], "| **‹a›** |\n|---|");
+    check(
+        "| **a¦ |\n|---|",
+        &[Type("*"), Type("*")],
+        "| **a¦** |\n|---|",
+    );
+    check("a\\|b¦|c\n-|-", &[Back], "a\\|¦|c\n-|-");
+    nothing("| a | ¦b |\n|---|---|", Back);
+    nothing("| a¦ | b |\n|---|---|", Delete);
+    nothing("a\n\n| ¦b |\n|---|", Back);
+    nothing("a¦\n\n| b |\n|---|", Delete);
+    nothing("| a¦ |\n|---|", Head(1));
+    check("| b |\n|---|\n\n¦a", &[Back], "| b¦ |\n|---|\n\na");
+}
+
+// ---- Choices that end inside code or a table ----
+
+#[test]
+fn a_choice_into_code_or_a_table_joins_nothing() {
+    check("a‹b\n\n```\nx›y\n```", &[Back], "a|\n\n```\ny\n```");
+    check("a‹b\n\n```\nx›y\n```", &[Type("c")], "ac|\n\n```\ny\n```");
+    check(
+        "a‹b\n\n```\nx›y\n```",
+        &[Paste("c\n\nd")],
+        "ac\n\nd|\n\n```\ny\n```",
+    );
+    check("```\nx‹y\n```\n\na\n\nb›c", &[Back], "```\nx|\n```\n\nc");
+    check("```\nx‹y\n```\n\nabc›", &[Back], "```\nx|\n```");
+    check("```\nx‹y\n```\n\nabc›", &[Enter], "```\nx\n|\n```");
+    check("```\nx‹y\n```\n\na›b", &[Type("z")], "```\nxz|\n```\n\nb");
+    let table = "| a | b |\n|---|---|\n| c | d |";
+    let cleared = check_text(&format!("x‹y\n\n{}", table.replace("c", "c›")));
+    assert_eq!(cleared, "x\n\n|  |  |\n|---|---|\n|  | d |");
+    let cleared = check_text("| a‹1 | b2 |\n|---|---|\n| c›3 | d |");
+    assert_eq!(cleared, "| a |  |\n|---|---|\n| 3 | d |");
+    check("a‹b\n\n| c |\n|---|\n\nd›e", &[Back], "a|e");
+}
+
+/// The text once what is chosen in it is deleted.
+fn check_text(from: &str) -> String {
+    let mut sheet = Sheet::new(from);
+    assert!(sheet.press(&Back), "{from:?} stayed");
+    sheet.text
 }
 
 // ---- Pasting ----
@@ -665,7 +948,7 @@ impl Seeded {
     }
 }
 
-const PIECES: [&str; 30] = [
+const PIECES: [&str; 38] = [
     "One two",
     "**bold** and",
     "*em*",
@@ -693,8 +976,16 @@ const PIECES: [&str; 30] = [
     "> quote",
     "> - in it",
     "```\ncode *x*\n```",
+    "```\n```",
+    "~~~rs\n  in\n\n\tx |\n~~~",
+    "> ```\n> quoted\n> ```",
+    "- a\n\n  ```\n  in\n  ```",
     "| a | b |\n|---|---|\n| c | d |",
+    "a\\|b|`c`\n-|-\n[[trees/oak]]|**d**",
+    "> | q |\n> |---|\n> |  |",
+    "| a | b |\n|---|---|\n| c |",
     "---",
+    "***",
     "<!-- note -->",
 ];
 
@@ -736,13 +1027,12 @@ fn a_letter_typed_or_deleted_anywhere_changes_no_other() {
         else {
             continue;
         };
-        if matches!(
-            b.kind,
-            Kind::Table(_) | Kind::Code(_) | Kind::Front | Kind::Rule
-        ) {
+        if matches!(b.kind, Kind::Front | Kind::Rule) {
             continue;
         }
-        let p = &b.pieces[0];
+        let cell = b.pieces.iter().rposition(|p| p.bytes.start <= at);
+        let cell = cell.unwrap_or(0);
+        let p = &b.pieces[cell];
         let i = p.at(at);
         let at = p.place(i);
         let on = On {
@@ -779,7 +1069,7 @@ fn a_letter_typed_or_deleted_anywhere_changes_no_other() {
                 .join(" ")
         };
         assert_eq!(
-            plain(&now.pieces[0].text),
+            plain(&now.pieces[cell].text),
             plain(&words),
             "{typed:?} at {at} of {text:?} is {new:?}"
         );
@@ -803,7 +1093,7 @@ fn a_letter_typed_or_deleted_anywhere_changes_no_other() {
         for (o, was) in blocks
             .iter()
             .enumerate()
-            .filter(|(o, b)| *o != n && !b.pieces[0].text.is_empty())
+            .filter(|(o, b)| *o != n && b.pieces.iter().any(|p| !p.text.is_empty()))
         {
             let same = |b: &Block| {
                 b.pieces
@@ -822,6 +1112,77 @@ fn a_letter_typed_or_deleted_anywhere_changes_no_other() {
         none * 100 <= done,
         "{none} of {done} letters could not be typed"
     );
+}
+
+/// What a key does in code, in a cell or at a rule leaves every byte
+/// outside of it.
+#[test]
+fn a_key_in_code_or_a_cell_changes_no_byte_outside() {
+    let mut seeded = Seeded(0x0f1e_2d3c_4b5a_6978);
+    let keys = [
+        Type("x"),
+        Type("|"),
+        Type("`"),
+        Type("*"),
+        Type(" "),
+        Paste("p\n|q"),
+        Enter,
+        Back,
+        Delete,
+        BackWord,
+        DeleteWord,
+        Tab,
+        Out,
+        Bold,
+        Head(1),
+    ];
+    let mut done = [0; 3];
+    for _ in 0..4000 {
+        let text = made_up(&mut seeded);
+        let blocks = see(&text, 0);
+        let b = seeded.of(&blocks).clone();
+        let kind = match b.kind {
+            Kind::Code(_) => 0,
+            Kind::Table(_) => 1,
+            Kind::Rule => 2,
+            _ => continue,
+        };
+        let p = seeded.of(&b.pieces);
+        let at = p.place(p.text.floor_char_boundary(seeded.below(p.text.len() + 1)));
+        let blocks = see(&text, at);
+        let mut sheet = Sheet::new("|");
+        (sheet.text, sheet.at, sheet.blocks) = (text.clone(), at..at, blocks);
+        let before = sheet.shown();
+        let key = seeded.of(&keys);
+        // At the edge of code or a table the key is the next block's.
+        let is_end = p.bytes.end == b.pieces.last().map_or(0, |p| p.bytes.end)
+            && at == p.place(p.text.len());
+        if is_end && matches!(key, Delete | DeleteWord) {
+            continue;
+        }
+        if !sheet.press(key) || sheet.text == text {
+            continue;
+        }
+        done[kind] += 1;
+        let own = match (kind, key) {
+            (1, Enter | Tab) => b.bytes.end..b.bytes.end,
+            (1, _) => p.bytes.start..p.bytes.end.max(at),
+            _ => b.bytes.clone(),
+        };
+        let now = sheet.shown();
+        let (head, tail) = (&text[..own.start], &text[own.end..]);
+        assert!(sheet.text.starts_with(head), "{before:?}\n became {now:?}");
+        assert!(sheet.text.ends_with(tail), "{before:?}\n became {now:?}");
+        // A letter is itself and nothing else, but on fences without a line.
+        let has_line = text[b.bytes.start..at].contains('\n');
+        if let (0, Type(typed @ ("x" | "|" | "*" | " ")), true) = (kind, key, has_line) {
+            let mut with = text.clone();
+            with.insert_str(at, typed);
+            assert_eq!(sheet.text, with, "{before:?}");
+        }
+    }
+    println!("{done:?} in code, tables and at rules");
+    assert!(done[0] > 100 && done[1] > 100, "{done:?}");
 }
 
 #[test]
@@ -858,7 +1219,7 @@ fn many_keys_on_end_keep_the_page_whole() {
         let mut text = made_up(&mut seeded);
         let at = text.floor_char_boundary(seeded.below(text.len() + 1));
         text.insert(at, '\u{1}');
-        let mut sheet = Sheet::new(&text.replace('|', "¦").replace('\u{1}', "|"));
+        let mut sheet = Sheet::new(&text.replace('\u{1}', "¦"));
         for _ in 0..12 {
             let (a, z) = (
                 seeded.below(sheet.text.len() + 1),
