@@ -276,7 +276,8 @@ impl RelaysPage {
         // finished run moves no more, so it is read once.
         let read = match self.run.attempts_at {
             Some(at) => at < run.event_count,
-            None => self.run.graph,
+            // A finished run's cost is told from them too.
+            None => self.run.graph || (run.r#final && !self.prices.is_empty()),
         };
         if read {
             self.attempts(cx);

@@ -265,6 +265,7 @@ dependencies = [
  "async-channel",
  "futures-util",
  "gpui-pre",
+ "jiff",
  "log",
  "serde",
  "serde_json",

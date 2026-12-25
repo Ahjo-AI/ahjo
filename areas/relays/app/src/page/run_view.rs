@@ -484,6 +484,23 @@ impl RelaysPage {
                     .child(sentence(&went)),
             );
         }
+        // Only with prices kept: until then no cost is missed.
+        if !self.prices.is_empty()
+            && let Some(cost) = self
+                .run
+                .attempts
+                .as_ref()
+                .and_then(|attempts| self.prices.run(attempts).words())
+        {
+            let selector = format!("run-cost-{cost}");
+            out = out.child(
+                div()
+                    .debug_selector(move || selector.clone())
+                    .pb(px(size::HEAD_GAP))
+                    .text_color(t.text2)
+                    .child(sentence(&format!("cost: {cost}"))),
+            );
+        }
         if let Some(timeline) = timeline {
             out = out.child(
                 div()

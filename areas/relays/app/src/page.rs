@@ -196,6 +196,8 @@ pub struct RelaysPage {
     /// entry per seat, put on that seat in turn as writes end.
     staff_pending: Vec<staffing::StaffPick>,
     seen_run_snapshots: std::collections::BTreeSet<String>,
+    /// What each model costs, as the user keeps it in Settings.
+    prices: crate::store::prices::Prices,
 }
 #[derive(Clone, Copy)]
 enum EditKind {
@@ -293,9 +295,15 @@ struct Leaving {
     next: Option<Next>,
 }
 impl RelaysPage {
+    fn prices_kept(host: &Host, cx: &gpui::App) -> crate::store::prices::Prices {
+        let kept: serde_json::Value = host.setting(cx).unwrap_or_default();
+        crate::store::prices::Prices::read(&kept)
+    }
     pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let run = run::RunUi::new(host.clone(), cx);
+        let prices = Self::prices_kept(&host, cx);
         let page = Self {
+            prices,
             host,
             me: cx.weak_entity(),
             relays_panel: None,
@@ -2719,6 +2727,13 @@ impl Page for RelaysPage {
     const TITLE: &'static str = "Relays";
     const F_KEY: Option<u8> = Some(5);
     const AREA: Option<&'static str> = Some("relays");
+    const SETTINGS: &'static [ahjo_app_kit::Setting] = &[crate::store::prices::SETTING];
+    fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.prices = Self::prices_kept(&self.host, cx);
+        // The run shown may have a cost to say now.
+        self.sync_gate(cx);
+        cx.notify();
+    }
     const KINDS: ahjo_core::frame::Kinds = ahjo_relays_contract::PAGE_KINDS;
     const CHANNELS: &'static [u8] = &[WATCH];
     const ANSWERS: &'static [ahjo_app_kit::ask::Answers] = &[

@@ -3,6 +3,7 @@
 //! attempt the loop settled on, the one the window opens on, and which two
 //! stand side by side.
 
+use super::prices::Prices;
 use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, StepAttempt, StepAttempts};
 use std::collections::HashSet;
 use time::OffsetDateTime;
@@ -323,8 +324,9 @@ pub fn timing(a: &StepAttempt, now: OffsetDateTime) -> String {
 
 /// Who worked one seat of an attempt, then what it spent once a turn
 /// finished: `Builder · Claude claude-opus-5-5 · high`
-/// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`.
-pub fn seat_lines(seat: &AttemptSeat) -> (String, Option<String>) {
+/// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`,
+/// then what that cost, or the model that has no price in the settings.
+pub fn seat_lines(seat: &AttemptSeat, prices: &Prices, started: &str) -> (String, Option<String>) {
     use super::words::{agent_name, harness_name, span};
     let mut who = vec![agent_name(&seat.agent)];
     let harness = harness_name(&seat.harness);
@@ -346,6 +348,7 @@ pub fn seat_lines(seat: &AttemptSeat) -> (String, Option<String>) {
         if seat.wall_ms > 0 {
             parts.push(span((seat.wall_ms / 1000) as i64));
         }
+        parts.extend(prices.seat(seat, started).words());
         parts.join(" · ")
     });
     (who.join(" · "), spent)

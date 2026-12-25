@@ -173,7 +173,8 @@ pub struct SettingShown {
 pub struct SettingEdit {
     /// The setting, as setting list names it.
     pub setting: String,
-    /// Its new value: on or off, a number, one of its choices, or text.
+    /// Its new value: on or off, a number, one of its choices, text, or a
+    /// table's rows as JSON.
     pub value: String,
     /// The app to change, by its number in view show; needed when several
     /// are connected.

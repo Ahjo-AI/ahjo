@@ -58,7 +58,7 @@ pub use run::{
 };
 pub use run_attempts::{
     AttemptCommand, AttemptInput, AttemptOutput, AttemptPick, AttemptSeat, AttemptTokens,
-    AttemptVerdict, CommandStop, EvidenceItem, EvidenceText, RunAttempts, StepAttempt,
+    AttemptVerdict, CommandStop, EvidenceItem, EvidenceText, ModelTokens, RunAttempts, StepAttempt,
     StepAttempts, StepPort,
 };
 pub use run_conversation::{Action, Said, SeatConversation, Speaker};
