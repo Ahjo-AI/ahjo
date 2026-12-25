@@ -255,7 +255,7 @@ impl Store {
 
     /// The asks of `desk` whose session is still to be told of an answer, the
     /// oldest answer first.
-    pub fn untold(&self, desk: &str) -> Result<Vec<String>, Error> {
+    pub fn untold(&self, desk: &str) -> Result<Vec<Ask>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         let db = self.db();
         let mut found = db
@@ -264,24 +264,27 @@ impl Store {
                  WHERE desk = ?1 AND target = ?2 ORDER BY delivery.id",
             )
             .map_err(failed)?;
-        let rows = found.query_map(params![desk_id, SESSION], |row| {
-            Ok(format!("{}{}", desk.prefix, row.get::<_, i64>(0)?))
-        });
-        rows.and_then(Iterator::collect).map_err(failed)
+        let rows = found.query_map(params![desk_id, SESSION], |row| row.get(0));
+        let numbers: Vec<i64> = rows.and_then(Iterator::collect).map_err(failed)?;
+        let ask = |number: i64| read(&db, *desk_id, desk, &format!("{}{number}", desk.prefix));
+        (numbers.into_iter())
+            .map(|number| Ok(ask(number)?.1))
+            .collect()
     }
 
-    /// Whether whoever asks is the one to tell the session of the answer to
-    /// `round` of the ask `id`: the first who asks is, and nobody after.
-    pub fn take_telling(&self, desk: &str, id: &str, round: i64) -> Result<bool, Error> {
+    /// The ask `id` as it is now, when whoever asks is the one to tell its
+    /// session of the answer to `round`: the first who asks is, and nobody
+    /// after. An answer may have been put in place of the one they had read.
+    pub fn take_telling(&self, desk: &str, id: &str, round: i64) -> Result<Option<Ask>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         self.write(|tx| {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
             if ask.now.round != round {
-                return Ok(false);
+                return Ok(None);
             }
             let its = "DELETE FROM delivery WHERE ask = ?1 AND target = ?2";
             let taken = tx.execute(its, params![key, SESSION]).map_err(failed)?;
-            Ok(taken > 0)
+            Ok((taken > 0).then_some(ask))
         })
     }
 

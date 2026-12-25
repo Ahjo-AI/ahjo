@@ -607,7 +607,11 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
         (store.answer("lamps", &ask.id, saw(&ask), on(via))).unwrap();
         waits.extend(is_told.then_some(ask.id));
     }
-    assert_eq!(store.untold("lamps").unwrap(), waits);
+    let untold = |store: &Store| -> Vec<String> {
+        let asks = store.untold("lamps").unwrap();
+        asks.into_iter().map(|ask| ask.id).collect()
+    };
+    assert_eq!(untold(&store), waits);
     // It is no delivery of the server's, or given up as one: each ask has as
     // many of those, whoever is to tell its session.
     let theirs = store.undelivered(None).unwrap();
@@ -619,16 +623,22 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
     drop(store);
 
     let store = open(dir.path());
-    assert_eq!(store.untold("lamps").unwrap(), waits, "kept");
-    assert!(
-        !store.take_telling("lamps", "L1", 2).unwrap(),
-        "no such round"
-    );
-    assert!(store.take_telling("lamps", "L1", 1).unwrap());
-    assert!(!store.take_telling("lamps", "L1", 1).unwrap(), "once");
+    assert_eq!(untold(&store), waits, "kept");
+    let take = |round| store.take_telling("lamps", "L1", round).unwrap();
+    assert!(take(2).is_none(), "no such round");
+    // Another answer took the first one's place before it was told.
+    let first = store.ask("lamps", "L1").unwrap();
+    let other = DraftAnswer {
+        comment: "Ash after all".into(),
+        ..on(Some("ChatGPT"))
+    };
+    store.answer("lamps", "L1", saw(&first), other).unwrap();
+    let taken = take(1).expect("to be told");
+    assert_eq!(taken.now.answer.unwrap().comment, "Ash after all");
+    assert!(take(1).is_none(), "once");
     // The agent has asked again: it has read the answer.
     let mut next = asked(Some("lamp-maker"));
     next.bead = None;
     store.post("lamps", next, Some("L2")).unwrap();
-    assert!(store.untold("lamps").unwrap().is_empty());
+    assert!(untold(&store).is_empty());
 }

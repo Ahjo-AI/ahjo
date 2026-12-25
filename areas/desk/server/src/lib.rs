@@ -99,7 +99,7 @@ use ahjo_desk_contract::{
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
     InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, UntoldList, UntoldListed,
+    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, Untold, UntoldList, UntoldListed,
     UntoldTake, UntoldTaken, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
@@ -348,12 +348,18 @@ impl Area for Desk {
                 })
             }),
             self.command(Effect::Reads, |store, desk, _: UntoldList| {
-                let ids = store.untold(desk)?;
-                Ok(UntoldListed { ids })
+                let line = |ask: Ask| Untold {
+                    round: ask.now.round,
+                    session: ask.now.posted.session.unwrap_or_default(),
+                    tmux: ask.now.posted.tmux,
+                    id: ask.id,
+                };
+                let asks = store.untold(desk)?.into_iter().map(line).collect();
+                Ok(UntoldListed { asks })
             }),
             self.command(Effect::Writes, |store, desk, asked: UntoldTake| {
-                let taken = store.take_telling(desk, &asked.id, asked.round)?;
-                Ok(UntoldTaken { taken })
+                let ask = store.take_telling(desk, &asked.id, asked.round)?;
+                Ok(UntoldTaken { ask })
             }),
             self.command(Effect::Reads, |store, desk, asked: InboxList| {
                 let (asks, upto) = store.inbox(desk, &asked.reader)?;

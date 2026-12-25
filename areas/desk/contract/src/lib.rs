@@ -605,10 +605,20 @@ pub struct UntoldList {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UntoldListed {
-    pub ids: Vec<String>,
+    pub asks: Vec<Untold>,
 }
 
-/// Take it on to tell an ask's session of its answer. Only the first who asks is to tell it: whoever gets false tells nobody.
+/// An ask whose session is still to be told of its answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Untold {
+    pub id: String,
+    pub round: i64,
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<Tmux>,
+}
+
+/// Take it on to tell an ask's session of its answer. Only the first who asks is to tell it: whoever gets no ask tells nobody.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UntoldTake {
@@ -621,7 +631,9 @@ pub struct UntoldTake {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UntoldTaken {
-    pub taken: bool,
+    /// The ask with the answer to tell, as they are now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
 }
 
 /// List the asks that changed since a reader last marked what it had seen, the latest change last. Marks nothing: do that with inbox_mark_seen once they are read.

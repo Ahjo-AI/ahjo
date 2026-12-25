@@ -746,8 +746,47 @@ pub async fn session_now(node: String, ask: Ask) -> Result<String, Error> {
     Ok(name.map_or(ask.session, str::to_owned))
 }
 
-/// The names of the sessions running on the node at `node`.
-pub async fn sessions(node: String) -> Result<Vec<String>, Error> {
+/// A session running on a node: its id there, which it is sent to by, and its
+/// name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub id: String,
+    pub created: i64,
+    pub name: String,
+}
+
+/// The sessions running on a node.
+#[derive(Debug, Default)]
+pub struct Live {
+    pub sessions: Vec<Running>,
+    /// A tmux server there could not be listed: a session that is not among
+    /// these may run all the same.
+    pub is_partial: bool,
+}
+
+impl Live {
+    /// The session an ask came from, when it certainly runs here. Of one that
+    /// says which it was, its name proves nothing: another may bear it now.
+    pub fn asker(&self, session: &str, tmux: Option<&crate::model::Tmux>) -> Option<&Running> {
+        // On another Unix user's tmux server the node's id is `$3@alice`,
+        // and the session itself knows `$3`.
+        let own = |it: &Running| it.id.split('@').next().unwrap_or_default().to_owned();
+        let is_it = |it: &&Running| match tmux {
+            Some(tmux) => own(it) == tmux.id && it.created == tmux.created,
+            None => it.name == session,
+        };
+        let mut found = self.sessions.iter().filter(is_it);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.sessions.iter().map(|it| it.name.clone()).collect()
+    }
+}
+
+/// The sessions running on the node at `node`.
+pub async fn live(node: String) -> Result<Live, Error> {
     let listed = call(
         &node,
         "session_list",
@@ -755,12 +794,21 @@ pub async fn sessions(node: String) -> Result<Vec<String>, Error> {
         Duration::from_secs(10),
     )
     .await?;
-    Ok(listed["sessions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["name"].as_str().map(str::to_owned))
-        .collect())
+    let running = |s: &serde_json::Value| {
+        Some(Running {
+            id: s["id"].as_str()?.to_owned(),
+            created: s["created"].as_i64().unwrap_or_default(),
+            name: s["name"].as_str()?.to_owned(),
+        })
+    };
+    let sessions = listed["sessions"].as_array();
+    let unlisted = listed["unlisted"].as_array();
+    Ok(Live {
+        sessions: (sessions.into_iter().flatten())
+            .filter_map(running)
+            .collect(),
+        is_partial: unlisted.is_some_and(|servers| !servers.is_empty()),
+    })
 }
 
 /// A project on the node: its folder, its name and the prefix of its
@@ -1235,21 +1283,30 @@ pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Res
     }
 }
 
+/// An ask whose session is still to be told of an answer given elsewhere.
+#[derive(Clone, Debug)]
+pub struct Untold {
+    pub id: String,
+    pub round: u32,
+    pub session: String,
+    pub tmux: Option<crate::model::Tmux>,
+}
+
 /// The asks of the desk at `base` whose session is still to be told of an
 /// answer he gave in a chat or on the browser page.
-pub async fn untold(base: String) -> Result<Vec<String>, Error> {
+pub async fn untold(base: String) -> Result<Vec<Untold>, Error> {
     match At::of(&base) {
         Some(at) => at.untold().await,
         None => Ok(vec![]),
     }
 }
 
-/// Whether this app is the one to tell the session of his answer to `round`
-/// of the ask: the desk says so to one, once.
-pub async fn take_telling(base: String, id: String, round: u32) -> Result<bool, Error> {
+/// The ask as it is now, when this app is the one to tell its session of his
+/// answer to `round`: the desk says so to one, once.
+pub async fn take_telling(base: String, id: String, round: u32) -> Result<Option<Ask>, Error> {
     match At::of(&base) {
         Some(at) => at.take_telling(id, round).await,
-        None => Ok(false),
+        None => Ok(None),
     }
 }
 
@@ -1265,19 +1322,33 @@ pub async fn drop_ask(base: String, id: String, round: u32, comment: String) -> 
 }
 
 /// Follows a desk while `live` holds `generation`: `changed` is called at
-/// each change it reports, and when it stops or starts answering.
+/// each change it reports, and when it stops or starts answering. Its asks are
+/// read at each change, or, unless `reads`, the changes only counted.
 pub async fn follow(
     base: String,
     live: Arc<AtomicU64>,
     generation: u64,
+    reads: bool,
     changed: impl Fn() + Send + 'static,
 ) {
     let Some(at) = At::of(&base) else {
-        return before::follow(base, live, generation, changed).await;
+        // The program before Ahjo Desk keeps nothing to be told.
+        if reads {
+            before::follow(base, live, generation, changed).await;
+        }
+        return;
     };
     let mut answers = true;
+    let mut seen = at.last_read();
     while live.load(Ordering::Relaxed) == generation {
-        let now = at.changed().await;
+        if reads {
+            seen = at.last_read();
+        }
+        let now = at.changed(&mut seen).await;
+        // Whoever follows since hears of it.
+        if live.load(Ordering::Relaxed) != generation {
+            return;
+        }
         if now == Ok(true) || now.is_ok() != answers {
             changed();
         }

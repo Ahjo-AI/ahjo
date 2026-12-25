@@ -480,7 +480,10 @@ pub struct NodeState {
     pub projects: Vec<(String, String, String)>,
     /// Sessions listed whose sends fail all the same.
     pub deaf: Vec<String>,
-    /// Every send: the session and its text.
+    /// How often its sessions were listed, and whether a list is kept waiting.
+    pub lists: usize,
+    pub holds_lists: bool,
+    /// Every send: the session's name and the text.
     pub sent: Vec<(String, String)>,
     /// Every launch's arguments.
     pub launched: Vec<Value>,
@@ -573,6 +576,12 @@ fn read_body(stream: &std::net::TcpStream) -> Option<Vec<u8>> {
 
 /// A tool's result as the node's MCP gives it.
 fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
+    if params["name"] == "session_list" {
+        state.lock().unwrap().lists += 1;
+        while state.lock().unwrap().holds_lists {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     let mut s = state.lock().unwrap();
     let args = &params["arguments"];
     let done = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false, "structuredContent": value});
@@ -582,7 +591,13 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
     };
     match params["name"].as_str().unwrap_or("") {
         "session_send" => {
-            let session = args["session"].as_str().unwrap_or("").to_string();
+            // By its id or its name, as the node takes it.
+            let asked = args["session"].as_str().unwrap_or("");
+            let by_id = asked
+                .strip_prefix('$')
+                .and_then(|n| n.parse::<usize>().ok());
+            let named = by_id.and_then(|n| s.live.get(n).cloned());
+            let session = named.unwrap_or_else(|| asked.to_string());
             if !s.live.contains(&session) {
                 return failed("session_failed", format!("no session named {session}"));
             }

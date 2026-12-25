@@ -19,8 +19,11 @@ use ahjo_desk_contract as wire;
 use ahjo_desk_contract::TypedCommand;
 use serde::{Deserialize, Serialize};
 
-use super::{DESK, Listed, Place, Unread, WorldGiven, json, same_place};
+use super::{DESK, Listed, Place, Unread, Untold, WorldGiven, json, same_place};
 use crate::model::{self, Ask};
+
+/// The last change seen of a desk, and the server's start it was seen under.
+pub type Seen = Option<(i64, String)>;
 
 /// A desk of a server: the server's address, and the desk's key.
 #[derive(Clone, Copy)]
@@ -219,25 +222,37 @@ impl<'a> At<'a> {
 
     /// The asks whose session is to be told of an answer given elsewhere;
     /// none on a server from before it kept them.
-    pub async fn untold(self) -> Result<Vec<String>, Error> {
+    pub async fn untold(self) -> Result<Vec<Untold>, Error> {
         let asked = wire::UntoldList { desk: self.desk() };
-        self.call(&asked).await.map(|listed| listed.ids)
+        let line = |it: wire::Untold| Untold {
+            id: it.id,
+            round: u32::try_from(it.round).unwrap_or_default(),
+            session: it.session,
+            tmux: it.tmux.map(tmux),
+        };
+        let listed = self.call(&asked).await?;
+        Ok(listed.asks.into_iter().map(line).collect())
     }
 
-    /// Whether this app is the one to tell the session of the answer.
-    pub async fn take_telling(self, id: String, round: u32) -> Result<bool, Error> {
+    /// The ask, when this app is the one to tell its session of the answer.
+    pub async fn take_telling(self, id: String, round: u32) -> Result<Option<Ask>, Error> {
         let asked = wire::UntoldTake {
             desk: self.desk(),
             id,
             round: round.into(),
         };
-        self.call(&asked).await.map(|it| it.taken)
+        Ok(self.call(&asked).await?.ask.map(|ask| self.now(ask)))
     }
 
-    /// Waits for a change after what was last read; whether there was one.
-    pub async fn changed(self) -> Result<bool, Error> {
-        let last = (read().get(&self.url())).map(|desk| (desk.change, desk.started.clone()));
-        let (after, started) = last.clone().unzip();
+    /// The change last read, and the server's start it was read under.
+    pub fn last_read(self) -> Seen {
+        (read().get(&self.url())).map(|desk| (desk.change, desk.started.clone()))
+    }
+
+    /// Waits for a change after `seen`, which then holds it; whether there
+    /// was one.
+    pub async fn changed(self, seen: &mut Seen) -> Result<bool, Error> {
+        let (after, started) = seen.clone().unzip();
         let asked = wire::DeskWait {
             desk: self.desk(),
             after,
@@ -245,7 +260,8 @@ impl<'a> At<'a> {
             seconds: None,
         };
         let now = self.call(&asked).await?;
-        Ok(Some((now.change, now.started)) != last)
+        let now = Some((now.change, now.started));
+        Ok(std::mem::replace(seen, now.clone()) != now)
     }
 
     pub fn media_url(self, ask: &str, round: u32, media: &str, small: bool) -> String {
@@ -520,6 +536,13 @@ fn shown(ask: &wire::Ask) -> Ask {
     now
 }
 
+fn tmux(tmux: wire::Tmux) -> model::Tmux {
+    model::Tmux {
+        id: tmux.id,
+        created: tmux.created,
+    }
+}
+
 fn round(ask: &wire::Ask, round: &wire::Round) -> Ask {
     let posted = round.posted.clone();
     let notice = posted.notice;
@@ -533,10 +556,7 @@ fn round(ask: &wire::Ask, round: &wire::Round) -> Ask {
         project: posted.project,
         asked_by: posted.asked_by,
         session: posted.session.unwrap_or_default(),
-        tmux: posted.tmux.map(|tmux| model::Tmux {
-            id: tmux.id,
-            created: tmux.created,
-        }),
+        tmux: posted.tmux.map(tmux),
         status: round.status.word().to_owned(),
         media: posted.media.into_iter().map(media).collect(),
         options: posted.options.into_iter().map(choice).collect(),
