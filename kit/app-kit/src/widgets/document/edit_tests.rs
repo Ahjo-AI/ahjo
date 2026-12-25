@@ -4,7 +4,7 @@
 
 use super::super::undo::TextEdit;
 use super::edit::{Edit, On, Reach};
-use super::map::{Block, Kind, Reading, Style, read};
+use super::map::{Block, Kind, Reading, Span, Style, read};
 use std::ops::Range;
 
 /// A text being typed in, as the view keeps it.
@@ -34,11 +34,25 @@ enum Key {
 }
 use Key::*;
 
+/// The lines the reader is told to hide.
+fn hidden(text: &str) -> Vec<Range<usize>> {
+    let mut at = 0;
+    let lines = text.split_inclusive('\n').map(|line| {
+        at += line.len();
+        (line, at - line.len()..at)
+    });
+    lines
+        .filter(|(line, _)| line.starts_with("<!-- hide -->"))
+        .map(|(_, bytes)| bytes)
+        .collect()
+}
+
 fn see(text: &str, caret: usize) -> Vec<Block> {
     let name = |target: &str| (target == "trees/oak").then(|| "The Oak".to_string());
     let how = Reading {
         names: Some(&name),
         caret: Some(caret),
+        hidden: hidden(text),
         ..Reading::default()
     };
     read(text, &how)
@@ -577,6 +591,73 @@ fn deleting_across_blocks_joins_what_is_left() {
     check("‹One\n\ntwo›", &[Back], "|");
 }
 
+/// The last letter of a line goes, and with it the line.
+/// Styles that overlap are both kept, each in marks of its own.
+#[test]
+fn a_style_over_part_of_another_keeps_both() {
+    check(
+        "the ‹big **red› dog** ran",
+        &[Em],
+        "the *‹big* ***red›* dog** ran",
+    );
+    check(
+        "the **big ‹red** dog› ran",
+        &[Em],
+        "the **big** ***‹red** dog›* ran",
+    );
+    check("a‹b**c›d**", &[Em], "a‹b**c›d**");
+    check("‹**é**n›", &[Bold], "**‹én›**");
+}
+
+/// What ends a style is read by what is beside it, in any script.
+#[test]
+fn a_mark_at_a_styles_edge_leaves_the_style() {
+    check("**重要|**的", &[Type("。")], "**重要**。|的");
+    check("**bold|**x", &[Type("…")], "**bold**…|x");
+    check("**b**|*c*", &[Type("*")], "**b**\\*|*c*");
+    check("**é|**n", &[Break, Type("=")], "**é**  \n=|n");
+}
+
+#[test]
+fn an_address_is_parted_as_words_are() {
+    check("<https://b.ex|ample>", &[Enter], "<https://b.ex>\n\n|ample");
+    check("<ps|:e>", &[Type(" ")], "ps |:e");
+    check("- --|a", &[Enter], "- \\--\n- |a");
+}
+
+#[test]
+fn a_line_whose_letters_go_is_gone() {
+    check("One\nI|", &[Back], "One |");
+    check("One\nI|", &[BackWord], "One |");
+    check("One\n‹I›", &[Back], "One |");
+    check("One\n‹two\n\nx›", &[Back], "One |");
+    check("One\nI|", &[Back, Type("x")], "One x|");
+    check("One\\\nI|", &[Back, Type("x")], "One  \nx|");
+    check("a  \n|b c", &[Delete], "a  \n|c");
+    check("|r\n==\n\nb", &[Delete, Type("x")], "# x|\n\nb");
+}
+
+#[test]
+fn lines_hidden_after_a_blank_one_stay() {
+    let hidden = "a\n\n|\n\n<!-- hide -->\n\nb";
+    nothing(hidden, Delete);
+    let hidden = "a‹b\n\n<!-- hide -->\n\nc›d";
+    let list = "- x\n- y";
+    for key in [Back, Type("z"), Enter, Paste(list), Paste("# x\n\ny")] {
+        assert!(after(hidden, &[key]).contains("<!-- hide -->"));
+    }
+    for key in [
+        Back,
+        Type("z"),
+        Paste(list),
+        Paste("# x\n\ny"),
+        Paste("```\nx\n```"),
+    ] {
+        let from = hidden.replace("a‹b", "‹ab");
+        assert!(after(&from, &[key]).contains("<!-- hide -->"));
+    }
+}
+
 // ---- Units ----
 
 #[test]
@@ -882,6 +963,62 @@ fn pasted_blocks_split_the_words_they_come_into() {
     check(list, &[Paste("4. x\n5. y")], "1. a\n2. bx\n3. y|\n4. c");
 }
 
+#[test]
+fn blocks_pasted_where_an_item_begins() {
+    check("- |", &[Paste("a\nb")], "- a\n  b|");
+    check("- |", &[Paste("# H\n\nt")], "# H\n\nt|");
+    check(
+        "- a|\n  - b",
+        &[Paste("```\nx\n```")],
+        "- a\n\n  ```\n  x\n  ```\n\n  |\n  - b",
+    );
+    check("- a\n- |b", &[Paste("# H")], "- a\n- # H|b");
+    check("- a\n- |b", &[Paste("# H\n\nt")], "- a\n# H\n\nt|\n\n- b");
+}
+
+/// An item goes on holding what follows a quote in it.
+#[test]
+fn a_paragraph_leaves_its_quote_and_stays_in_the_item() {
+    check("- a\n\n  > |q\n\n  more", &[Back], "- a\n\n  |q\n\n  more");
+    check("d|\n> e\n\n\n3", &[Delete], "d|\n\ne\n\n\n3");
+}
+
+/// What an input method composes is all of it and nothing else, a unit
+/// before it too.
+#[test]
+fn what_is_composed_is_marked_and_no_more() {
+    for (from, want) in [
+        ("see ![pic](a.png)|", "see ![pic](a.png)你|"),
+        ("[[trees/oak]]|", "[[trees/oak]]你|"),
+        ("x  y‹\n\nz›", "x  y你|"),
+        ("**é|**", "**é你|**"),
+        ("a|", "a你|"),
+        ("```\na\n\tb|\n```", "```\na\n\tb你|\n```"),
+        (
+            "| a | [[trees/oak]]¦ |\n|---|---|",
+            "| a | [[trees/oak]]你¦ |\n|---|---|",
+        ),
+    ] {
+        let mut sheet = Sheet::new(from);
+        let mut bytes = sheet.at.clone();
+        for composed in ["n", "ni", "你"] {
+            let text = sheet.text.clone();
+            let blocks = std::mem::take(&mut sheet.blocks);
+            let on = On {
+                text: &text,
+                blocks: &blocks,
+                read: &see,
+            };
+            let edit = on.composed(&bytes, composed, None, TextEdit::Join);
+            sheet.put(edit.expect("composed"));
+            assert_eq!(&sheet.text[sheet.at.clone()], composed, "{from:?}");
+            bytes = sheet.at.clone();
+        }
+        sheet.at = bytes.end..bytes.end;
+        assert_eq!(sheet.shown(), want,);
+    }
+}
+
 /// A list its writer numbered out of order keeps its numbers.
 #[test]
 fn a_list_out_of_order_stays_so() {
@@ -910,8 +1047,8 @@ fn a_task_goes_into_the_list_above_as_what_it_was() {
 #[test]
 fn a_blank_line_is_deleted_but_not_what_is_hidden_after_it() {
     check("a\n\n|\n\nb", &[Delete], "a\n\n|b");
-    let hidden = "a\n\n|\n\n<!-- x -->\n\nb";
-    assert!(after(hidden, &[Delete]).contains("<!-- x -->\n\nb"));
+    let hidden = "a\n\n|\n\n<!-- hide -->\n\nb";
+    assert!(after(hidden, &[Delete]).contains("<!-- hide -->\n\nb"));
 }
 
 #[test]
@@ -948,7 +1085,7 @@ impl Seeded {
     }
 }
 
-const PIECES: [&str; 38] = [
+const PIECES: [&str; 39] = [
     "One two",
     "**bold** and",
     "*em*",
@@ -987,6 +1124,7 @@ const PIECES: [&str; 38] = [
     "---",
     "***",
     "<!-- note -->",
+    "<!-- hide -->",
 ];
 
 fn made_up(seeded: &mut Seeded) -> String {
@@ -1140,6 +1278,9 @@ fn a_key_in_code_or_a_cell_changes_no_byte_outside() {
     for _ in 0..4000 {
         let text = made_up(&mut seeded);
         let blocks = see(&text, 0);
+        if blocks.is_empty() {
+            continue;
+        }
         let b = seeded.of(&blocks).clone();
         let kind = match b.kind {
             Kind::Code(_) => 0,
@@ -1267,6 +1408,111 @@ fn place(b: &Block, at: usize) -> usize {
     p.map_or(b.bytes.start, |p| p.place(p.at(at)))
 }
 
+/// The letters drawn but for spaces, each with its styles; and how many of
+/// them stand before a byte.
+fn styled(blocks: &[Block]) -> Vec<(char, Vec<u8>, usize)> {
+    let mut letters = vec![];
+    for p in blocks.iter().flat_map(|b| &b.pieces) {
+        for (n, c) in p.text.char_indices().filter(|(_, c)| !c.is_whitespace()) {
+            let own = |s: &&Span| s.whole != s.inside && s.drawn.contains(&n);
+            let kind = |s: &Span| match s.style {
+                Style::Bold => 0,
+                Style::Em => 1,
+                Style::Code => 2,
+                Style::Struck => 3,
+                _ => 4,
+            };
+            let mut styles: Vec<u8> = p.spans.iter().filter(own).map(kind).collect();
+            styles.sort_unstable();
+            styles.dedup();
+            let end = p.own(n).map_or(p.bytes.end, |own| own.end);
+            letters.push((c, styles, end));
+        }
+    }
+    letters
+}
+
+/// What no key does to the letters it is not about: lose one, or a style of
+/// one.
+#[test]
+fn no_key_changes_other_letters_or_their_styles() {
+    let mut seeded = Seeded(0x5851_f42d_4c95_7f2d);
+    let keys = [
+        Type("a"),
+        Type("é"),
+        Type("日"),
+        Enter,
+        Break,
+        Back,
+        Delete,
+        Tab,
+        Out,
+        Head(2),
+        Bold,
+        Em,
+    ];
+    let mut done = 0;
+    for _ in 0..3000 {
+        let text = made_up(&mut seeded);
+        let blocks = see(&text, 0);
+        if blocks.is_empty() {
+            continue;
+        }
+        let places = [0, 0].map(|_| {
+            let b = seeded.of(&blocks);
+            let p = seeded.of(&b.pieces);
+            p.place(p.text.floor_char_boundary(seeded.below(p.text.len() + 1)))
+        });
+        let (a, z) = (places[0].min(places[1]), places[0].max(places[1]));
+        let key = seeded.of(&keys);
+        let mut sheet = Sheet::new("|");
+        let is_caret = seeded.below(2) == 0 && !matches!(key, Back | Delete | Bold | Em);
+        (sheet.text, sheet.at) = (text.clone(), a..if is_caret { a } else { z });
+        sheet.blocks = see(&text, sheet.at.end);
+        let (before, at, was) = (sheet.shown(), sheet.at.clone(), styled(&sheet.blocks));
+        if at.is_empty() && !is_caret || !sheet.press(key) || sheet.text == text {
+            continue;
+        }
+        done += 1;
+        assert!(
+            hidden(&sheet.text).len() >= hidden(&text).len(),
+            "{before:?}\n became {:?}",
+            sheet.shown()
+        );
+        let count = |at: usize| was.iter().filter(|l| l.2 <= at).count();
+        let is_table = |b: &Block| {
+            matches!(b.kind, Kind::Table(_)) && b.bytes.start <= at.start && at.end <= b.bytes.end
+        };
+        let own = |l: &(char, Vec<u8>, usize)| (l.0, l.1.clone());
+        let mut want: Vec<(char, Vec<u8>)> = was.iter().map(own).collect();
+        let mut now: Vec<(char, Vec<u8>)> = styled(&sheet.blocks).iter().map(own).collect();
+        match key {
+            Enter | Break if blocks.iter().any(is_table) => {}
+            Type(_) | Enter | Break | Back | Delete => {
+                drop(want.drain(count(at.start)..count(at.end)));
+            }
+            _ => {}
+        }
+        if let Type(_) = key {
+            now.remove(count(at.start));
+        }
+        if let Bold | Em = key {
+            let style = u8::from(matches!(key, Em));
+            let chosen = count(at.start)..count(at.end);
+            let is_on = |l: &(char, Vec<u8>)| l.1.contains(&style);
+            // All that can be are alike now; the others are as they were.
+            for (n, (was, now)) in want.iter_mut().zip(&mut now).enumerate() {
+                if chosen.contains(&n) || is_on(was) != is_on(now) {
+                    was.1.retain(|s| *s != style);
+                    now.1.retain(|s| *s != style);
+                }
+            }
+        }
+        assert_eq!(now, want, "{before:?}\n became {:?}", sheet.shown());
+    }
+    assert!(done > 1500, "{done}");
+}
+
 /// What is chosen anywhere can be made bold, and plain again.
 #[test]
 fn any_words_can_be_styled() {
@@ -1275,6 +1521,9 @@ fn any_words_can_be_styled() {
     for _ in 0..1000 {
         let text = made_up(&mut seeded);
         let blocks = see(&text, 0);
+        if blocks.is_empty() {
+            continue;
+        }
         let b = seeded.of(&blocks);
         if !matches!(b.kind, Kind::Para | Kind::Heading(_) | Kind::Item(_)) {
             continue;
@@ -1287,10 +1536,23 @@ fn any_words_can_be_styled() {
         (sheet.text, sheet.at) = (text.clone(), ends[0]..ends[1]);
         sheet.blocks = see(&text, ends[1]);
         let drawn = sheet.drawn();
-        if text[sheet.at.clone()].trim().is_empty() {
+        let is_word =
+            |l: &(char, Vec<u8>, usize)| l.0.is_alphanumeric() && ends[0] < l.2 && l.2 <= ends[1];
+        if !styled(&blocks).iter().any(is_word) {
             continue;
         }
         let before = sheet.shown();
+        // Those of the chosen letters `like` that, and whether each is bold.
+        let is_bold = |sheet: &Sheet, like: fn(char) -> bool| {
+            let chosen = sheet.at.clone();
+            let mut letters = styled(&sheet.blocks);
+            letters.retain(|l| chosen.start < l.2 && l.2 <= chosen.end && like(l.0));
+            letters
+                .iter()
+                .map(|l| l.1.contains(&0))
+                .collect::<Vec<bool>>()
+        };
+        let was = is_bold(&sheet, |_| true);
         sheet.press(&Bold);
         assert_eq!(
             sheet.drawn(),
@@ -1298,6 +1560,14 @@ fn any_words_can_be_styled() {
             "{before:?} became {:?}",
             sheet.shown()
         );
+        if sheet.text != text {
+            // On for all of them, or off if all had it.
+            let off = was.iter().all(|bold| *bold);
+            // A mark is read by what is beside it, and may not fit there.
+            let now = is_bold(&sheet, char::is_alphanumeric);
+            let is_right = now.iter().all(|bold| *bold != off);
+            assert!(is_right, "{before:?} became {:?}", sheet.shown());
+        }
         match sheet.text == text {
             true => {
                 not += 1;

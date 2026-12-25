@@ -130,6 +130,9 @@ struct Moved {
     number: Option<String>,
 }
 
+/// What a draft changes in the text, what it then selects, and the blocks.
+type Tried = (Vec<(Range<usize>, String)>, Range<usize>, Vec<Block>);
+
 /// An edit not yet known to read as it should.
 #[derive(Clone, Debug)]
 struct Draft {
@@ -143,6 +146,8 @@ struct Draft {
     moved: BTreeMap<usize, Moved>,
     /// A blank line before the parts, and after them.
     apart: (bool, bool),
+    /// It is about styles, so rather none than one that loses any.
+    keeps_styles: bool,
 }
 
 fn is_text(kind: &Kind) -> bool {
@@ -339,7 +344,10 @@ impl Part {
             if is_code && words.hides_lines(start..end) {
                 return false;
             }
-            words.cut(start..end);
+            match is_code {
+                true => words.cut(start..end),
+                false => words.erase(start..end),
+            }
         }
         true
     }
@@ -403,6 +411,16 @@ impl Part {
             self.tail.clear();
         }
         self.words_mut().one_line(text);
+    }
+
+    /// A heading with nothing left over its line is written with `#`s.
+    fn underline(&mut self, level: u8) {
+        if self.words().is_empty() && self.marker.is_empty() {
+            self.marker = "#".repeat(level.into()) + " ";
+            let line = self.tail.find('\n').map_or(0, |n| n + 1);
+            let end = self.tail[line..].find('\n').map(|n| line + n);
+            self.tail.drain(..end.unwrap_or(self.tail.len()));
+        }
     }
 
     /// Its marker as another item of the list of `like`, `after` it.
@@ -519,6 +537,7 @@ impl<'a> On<'a> {
             to: At::default(),
             moved: BTreeMap::new(),
             apart: (false, false),
+            keeps_styles: false,
         }
     }
 
@@ -689,7 +708,11 @@ impl<'a> On<'a> {
     /// Lines the page does not show are not deleted with what stands
     /// around them: they follow the first part.
     fn keep_hidden(&self, draft: &mut Draft) {
-        let blocks = &self.blocks[draft.blocks.clone()];
+        draft.parts[0].tail += &self.hidden_among(draft.blocks.clone());
+    }
+
+    fn hidden_among(&self, blocks: Range<usize>) -> String {
+        let blocks = &self.blocks[blocks];
         let mut hidden = String::new();
         for pair in blocks.windows(2) {
             let between = &self.text[pair[0].bytes.end..pair[1].bytes.start];
@@ -701,7 +724,7 @@ impl<'a> On<'a> {
                 }
             }
         }
-        draft.parts[0].tail += &hidden;
+        hidden
     }
 
     /// An edit in place of a choice that ends inside code or a table: what
@@ -774,18 +797,15 @@ impl<'a> On<'a> {
         next: Option<&[Style]>,
         step: TextEdit,
     ) -> Option<Edit> {
-        let at = self.spot(bytes.start)?.letter;
         let mut edit = self.letters(bytes, typed, next, step)?;
         let end = edit.selected.end;
         let b = edit.blocks.iter().find(|b| b.bytes.end >= end)?;
-        if let Kind::Code(_) = b.kind {
-            // Its letters are written as they are.
-            edit.selected.start = end - typed.len();
-            return Some(edit);
-        }
         let p = b.pieces.iter().rfind(|p| p.bytes.start <= end)?;
-        let before = (p.letters().nth(at)).filter(|_| !typed.is_empty());
-        edit.selected.start = before.map_or(end, |(_, _, own)| own.start.min(end));
+        if let Some(before) = typed.chars().count().checked_sub(1) {
+            let last = Words::index(p, p.at(end)).checked_sub(1)?;
+            let first = Words::bytes_of(p, last.saturating_sub(before));
+            edit.selected.start = first.map_or(end, |own| own.start.min(end));
+        }
         Some(edit)
     }
 
@@ -977,11 +997,13 @@ impl<'a> On<'a> {
         }
         let into = draft.parts[0].clone();
         let mut parts: Vec<Part> = vec![];
+        // Items go beside the item they are pasted in, the rest into it, or
+        // above it where they come before its words.
+        let beside = is_item(&into.kind) && blocks.iter().all(|b| is_item(&b.kind));
+        let above = is_item(&into.kind) && !beside && at == 0 && blocks[0].kind != Kind::Para;
         for (n, b) in blocks.iter().enumerate() {
             let mut part = Part::of(&markdown, b);
-            // Items go beside the item they are pasted in, the rest into it.
-            let beside = is_item(&into.kind) && blocks.iter().all(|b| is_item(&b.kind));
-            let (lead, depth) = match is_item(&into.kind) && !beside {
+            let (lead, depth) = match is_item(&into.kind) && !beside && !above {
                 true => (into.rest(), into.depth + 1),
                 false => (into.lead.clone(), into.depth),
             };
@@ -1022,7 +1044,7 @@ impl<'a> On<'a> {
             if parts[0].kind != Kind::Para {
                 first.words_mut().trim_break();
             }
-            let joins = at > 0 && parts[0].kind == Kind::Para
+            let joins = (at > 0 || is_item(&first.kind)) && parts[0].kind == Kind::Para
                 || is_item(&first.kind) && alike(&first.kind, &parts[0].kind);
             if joins {
                 let joined = parts.remove(0);
@@ -1034,15 +1056,28 @@ impl<'a> On<'a> {
         if empty {
             draft.parts.clear();
         }
+        if draft.parts.is_empty()
+            && let Some(first) = parts.first_mut()
+        {
+            first.tail += &self.hidden_among(draft.blocks.clone());
+        }
         draft.parts.extend(parts);
         let last = draft.parts.len() - 1;
         let mut caret = (last, draft.parts[last].words().letters.len());
-        if !after.is_empty() || !is_text(&draft.parts[last].kind) {
+        if above {
+            if !after.is_empty() {
+                rest.body = Body::Words(after);
+                draft.parts.push(rest);
+            }
+        } else if !after.is_empty() || !is_text(&draft.parts[last].kind) {
             rest.body = Body::Words(after);
             if is_text(&draft.parts[last].kind) {
                 self.join(&mut draft.parts[last], rest);
             } else {
                 rest.become_para();
+                if is_item(&into.kind) {
+                    (rest.lead, rest.depth) = (into.rest(), into.depth + 1);
+                }
                 rest.words_mut().trim_start();
                 draft.parts.push(rest);
                 caret = (last + 1, 0);
@@ -1122,6 +1157,10 @@ impl<'a> On<'a> {
 
     /// A line broken within its paragraph.
     pub fn broken(&self, bytes: &Range<usize>, next: Option<&[Style]>) -> Option<Edit> {
+        let (from, to) = (self.spot(bytes.start)?, self.spot(bytes.end)?);
+        if from.block == to.block && matches!(self.blocks[to.block].kind, Kind::Table(_)) {
+            return self.entered_cell(to);
+        }
         if let Some(edit) = self.in_place_of(bytes, |on, at| on.broken(at, next)) {
             return Some(edit);
         }
@@ -1220,14 +1259,9 @@ impl<'a> On<'a> {
         }
         let last = if back { letters.start } else { letters.end - 1 };
         let styles = words.emphasis(&words.letters[last].spans);
-        words.cut(letters.clone());
-        // Spaces alone are no line after a break.
-        if !is_code
-            && letters.start > 0
-            && words.letters[letters.start - 1].char() == '\n'
-            && words.spaces_after(letters.start) == words.letters.len()
-        {
-            words.cut(letters.start..usize::MAX);
+        match is_code {
+            true => words.cut(letters.clone()),
+            false => words.erase(letters.clone()),
         }
         // A styled word deleted and typed again is styled again.
         let open = letters.start == 0 || words.letters[letters.start - 1].is_space();
@@ -1332,12 +1366,20 @@ impl<'a> On<'a> {
             Some(b) if b.quotes == part.quotes => part.depth.min(b.depth + 1),
             _ => part.depth,
         };
-        part.lead = marks(&part.lead, part.quotes).to_string();
+        // Within an item it stands as far in as its quote did.
+        let marks_left = marks(&part.lead, part.quotes).len();
+        let space = match part.depth {
+            0 => 0,
+            _ => indent(&part.lead[marks_left..]).0,
+        };
+        part.lead.truncate(marks_left + space);
         part.lead_lines(self.text);
         // The blank lines of the quote beside it go with its mark.
         let blank = |r: Range<usize>| {
+            let lines = &self.text[r];
             let own = |c: char| !c.is_whitespace() && c != '>';
-            !self.text[r].contains(own)
+            let is_apart = !lines.contains('>') && lines.matches('\n').count() > 1;
+            !lines.contains(own) && !is_apart
         };
         let within = marks(&part.lead, part.quotes).trim_end().to_string();
         let between = format!("{0}{within}{0}", self.eol());
@@ -1398,6 +1440,7 @@ impl<'a> On<'a> {
         for (n, cell, letters) in chosen {
             draft.parts[n].texts_mut()[cell].set_style(letters, style, !off);
         }
+        draft.keeps_styles = true;
         self.settled(draft, TextEdit::Whole, None)
     }
 
@@ -1452,6 +1495,9 @@ impl<'a> On<'a> {
     /// The edit that makes the text show what `draft` says.
     fn settled(&self, mut draft: Draft, step: TextEdit, next: Option<Vec<Style>>) -> Option<Edit> {
         for part in &mut draft.parts {
+            if let Kind::Heading(level) = part.kind {
+                part.underline(level);
+            }
             match (&part.kind, &mut part.body) {
                 (_, Body::Words(words)) => words.settle(self.text),
                 (Kind::Code(_), Body::Cells(cells)) => cells.fence(self.eol(), &part.lead),
@@ -1461,7 +1507,21 @@ impl<'a> On<'a> {
         }
         self.space_apart(&mut draft);
         self.number(&mut draft);
-        const FIXES: [Fix; 8] = [
+        let (changes, selected, blocks) =
+            (self.fitted(draft.clone(), true)).or_else(|| self.fitted(draft, false))?;
+        Some(Edit {
+            changes,
+            selected,
+            step,
+            next,
+            blocks,
+        })
+    }
+
+    /// The draft as it is, or fixed until it reads as it says. Not `strict`,
+    /// the selection need not be where it was meant.
+    fn fitted(&self, mut draft: Draft, strict: bool) -> Option<Tried> {
+        const FIXES: [Fix; 7] = [
             Fix::Typed,
             Fix::Lines,
             Fix::Breaks,
@@ -1469,7 +1529,6 @@ impl<'a> On<'a> {
             Fix::Stars,
             Fix::Shrink,
             Fix::All,
-            Fix::Drop,
         ];
         let fixed = |mut draft: Draft, fix: Fix| {
             for part in &mut draft.parts {
@@ -1485,35 +1544,28 @@ impl<'a> On<'a> {
             }
             draft
         };
-        let (changes, selected, blocks) = (self.tried(&draft, true))
+        self.tried(&draft, strict)
             .or_else(|| {
                 let was = std::mem::replace(&mut draft.apart, (true, true));
-                let apart = self.tried(&draft, true);
+                let apart = self.tried(&draft, strict);
                 if apart.is_none() {
                     draft.apart = was;
                 }
                 apart
             })
             .or_else(|| {
-                let alone = |fix: &Fix| self.tried(&fixed(draft.clone(), *fix), true);
+                let alone = |fix: &Fix| self.tried(&fixed(draft.clone(), *fix), strict);
                 FIXES.iter().find_map(alone)
             })
             .or_else(|| {
                 draft.apart = (true, true);
+                let last = (!draft.keeps_styles).then_some(&Fix::Drop);
                 let more = |fix: &Fix| {
                     draft = fixed(draft.clone(), *fix);
-                    self.tried(&draft, true)
+                    self.tried(&draft, strict)
                 };
-                FIXES.iter().find_map(more)
+                FIXES.iter().chain(last).find_map(more)
             })
-            .or_else(|| self.tried(&draft, false))?;
-        Some(Edit {
-            changes,
-            selected,
-            step,
-            next,
-            blocks,
-        })
     }
 
     /// Paragraphs that came to stand beside each other are kept apart.
@@ -1537,13 +1589,8 @@ impl<'a> On<'a> {
         draft.apart = (is_before, is_after);
     }
 
-    /// The draft written, if it then reads as it says. Not `strict`, it is enough that the rest does.
-    #[allow(clippy::type_complexity)]
-    fn tried(
-        &self,
-        draft: &Draft,
-        strict: bool,
-    ) -> Option<(Vec<(Range<usize>, String)>, Range<usize>, Vec<Block>)> {
+    /// The draft written, if it then reads as it says.
+    fn tried(&self, draft: &Draft, strict: bool) -> Option<Tried> {
         let (changes, selected) = self.changes(draft);
         let mut text = self.text.to_string();
         for (r, with) in changes.iter().rev() {
@@ -1666,7 +1713,7 @@ impl<'a> On<'a> {
             let stands =
                 was.quotes == b.quotes && was.depth.saturating_add_signed(depth) == b.depth;
             alike(&was.kind, &b.kind)
-                && (stands || !strict)
+                && stands
                 && (was.pieces.iter().map(|p| &p.text)).eq(b.pieces.iter().map(|p| &p.text))
         };
         let shown = |n: &usize| !is_blank(&self.blocks[*n]);
@@ -1701,8 +1748,10 @@ impl<'a> On<'a> {
                             && selects()
                     }
                 };
-                let stands = part.quotes == b.quotes && part.depth == b.depth;
-                alike(&part.kind, &b.kind) && (stands || !strict) && shows
+                // A blank line is as deep as what is around it.
+                let is_as_deep = part.depth == b.depth || part.is_blank();
+                let stands = part.quotes == b.quotes && is_as_deep;
+                alike(&part.kind, &b.kind) && stands && shows
             })
             && others(draft.blocks.end..self.blocks.len(), &mut new)
             && new.next().is_none()
