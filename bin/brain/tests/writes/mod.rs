@@ -47,7 +47,7 @@ fn started() -> (Home, Serving) {
 
 /// `args` are refused with `code`, saying `says`, and nothing changes.
 #[track_caller]
-fn refused(home: &Home, args: &[&str], input: &str, code: i32, says: &[&str]) {
+fn refused(home: &Home, args: &[&str], input: &str, code: i32, says: &[&str]) -> String {
     let before = (
         home.git(&["rev-parse", "HEAD"]),
         home.git(&["status", "--porcelain"]),
@@ -60,6 +60,7 @@ fn refused(home: &Home, args: &[&str], input: &str, code: i32, says: &[&str]) {
         home.git(&["status", "--porcelain"]),
     );
     assert_eq!(before, after, "{args:?}");
+    err
 }
 
 /// As Ahjo Desk writes an answer's page, the first time and after.
@@ -116,21 +117,24 @@ fn a_page_is_written_from_the_version_its_writer_read() {
 
     let more = format!("{care}More.\n");
     let args = |guard: &'static str| ["write", CARE, "-m", "x", guard];
-    refused(&home, &args("--new"), &more, 1, &["exists", &first]);
-    refused(&home, &args("--json")[..4], &more, 1, &["exists", &first]);
-    refused(
+    let said = refused(&home, &args("--new"), &more, 1, &["exists", "whole"]);
+    assert!(!said.contains(&first), "{said}");
+    let said = refused(&home, &args("--json")[..4], &more, 1, &["exists", "whole"]);
+    assert!(!said.contains(&first), "{said}");
+    let said = refused(
         &home,
         &["write", CARE, "-m", "x", "--base", "000000000000"],
         &more,
         1,
-        &["no longer the version 000000000000", &first],
+        &["changed since the version 000000000000", "whole"],
     );
+    assert!(!said.contains(&first), "{said}");
     refused(
         &home,
         &["write", CARE, "-m", "x", "--base", &first[..6]],
         &more,
         1,
-        &[&first],
+        &["changed since"],
     );
     refused(
         &home,
@@ -231,8 +235,14 @@ fn a_page_is_deleted_once_nothing_links_to_it() {
     let base = version(&home, "hull");
     let delete =
         |page: &'static str, base: &'static str| vec!["delete", page, "-m", "Gone", "--base", base];
-    refused(&home, &delete("hull", "")[..4], "", 1, &[&base]);
-    refused(&home, &delete("hull", "000000000000"), "", 1, &[&base]);
+    refused(&home, &delete("hull", "")[..4], "", 1, &["exists", "whole"]);
+    refused(
+        &home,
+        &delete("hull", "000000000000"),
+        "",
+        1,
+        &["has changed"],
+    );
     refused(&home, &delete("nowhere", "x"), "", 1, &["nowhere"]);
     refused(
         &home,
@@ -291,8 +301,14 @@ fn a_page_moves_with_every_link_to_it_in_one_commit() {
     let base = version(&home, "knots");
     let to = |to: &'static str| ["move", "knots", to, "-m", "Knots join the crew", "--base"];
     let with = |args: [&'static str; 6], base: &'static str| [&args[..], &[base]].concat();
-    refused(&home, &to(GUIDE)[..5], "", 1, &[&base]);
-    refused(&home, &with(to(GUIDE), "000000000000"), "", 1, &[&base]);
+    refused(&home, &to(GUIDE)[..5], "", 1, &["exists", "whole"]);
+    refused(
+        &home,
+        &with(to(GUIDE), "000000000000"),
+        "",
+        1,
+        &["has changed"],
+    );
     let from_it = |path: &'static str| {
         let mut args: Vec<String> = to(path).iter().map(|arg| (*arg).to_owned()).collect();
         args.push(base.clone());

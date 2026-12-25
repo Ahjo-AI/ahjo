@@ -237,6 +237,12 @@ pub(crate) fn sections(body: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Whether a `line` that starts with backticks has its code in itself, such as
+/// "```let x```", and so opens no block.
+pub(crate) fn is_inline(line: &str) -> bool {
+    line.starts_with('`') && line.trim_start_matches('`').contains('`')
+}
+
 fn places(body: &str) -> Vec<(&str, Range<usize>)> {
     static HEADING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^ {0,3}(#{1,2})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$").unwrap());
@@ -248,7 +254,8 @@ fn places(body: &str) -> Vec<(&str, Range<usize>)> {
         let mark = &bare[..bare.len() - bare.trim_start_matches(['`', '~']).len()];
         let is_mark = said.len() - bare.len() < 4
             && mark.len() >= 3
-            && mark.bytes().all(|byte| byte == mark.as_bytes()[0]);
+            && mark.bytes().all(|byte| byte == mark.as_bytes()[0])
+            && !is_inline(bare);
         match fence {
             Some(opened) => {
                 if is_mark && mark.starts_with(opened) && bare == mark {
@@ -261,7 +268,7 @@ fn places(body: &str) -> Vec<(&str, Range<usize>)> {
                     if let Some((name, from)) = open.take() {
                         found.push((name, from..at));
                     }
-                    let name = heading.get(2).map_or("", |name| name.as_str());
+                    let name = heading.get(2).map_or("", |name| name.as_str().trim());
                     open = (heading[1].len() == 2 && !name.is_empty()).then_some((name, at));
                 }
             }
@@ -344,6 +351,21 @@ mod tests {
                 ("Two", "## Two ##\nc\n"),
             ]
         );
+    }
+
+    #[test]
+    fn a_line_with_its_code_in_itself_opens_no_block() {
+        let body = "```let x```\n## One\na\n```rust\n## Not\n```\n## Two\nb\n";
+        let names: Vec<&str> = sections(body).iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["One", "Two"]);
+    }
+
+    #[test]
+    fn a_section_is_found_whatever_space_is_around_its_name() {
+        let text = "# T\n## \u{a0}One\u{a0}\na\n## \u{a0}Two\u{a0} ##\nb\n";
+        for name in ["One", "\u{a0}One", "Two"] {
+            assert_eq!(section(text, name).unwrap().name, name.trim(), "{name:?}");
+        }
     }
 
     #[test]

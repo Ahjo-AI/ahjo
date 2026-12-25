@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use crate::page::is_inline;
+
 static WIKI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]").unwrap());
 static FILE: LazyLock<Regex> =
@@ -181,7 +183,8 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
     let mut never = Vec::new();
     while at < count {
         let fence = (["```", "~~~"].into_iter())
-            .find(|fence| line(at).starts_with(fence) && !never.contains(fence));
+            .find(|fence| line(at).starts_with(fence) && !never.contains(fence))
+            .filter(|_| !is_inline(line(at)));
         let close = fence.and_then(|fence| {
             let close = (at + 1..count).find(|&next| line(next).starts_with(fence));
             if close.is_none() {

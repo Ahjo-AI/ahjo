@@ -583,7 +583,6 @@ pub fn tools(server: &Server) -> AgentTools {
                                    part_of of a part: read the page whole";
                     return Err(Error::new("bad_request", message));
                 }
-                let path = asked.path.clone();
                 let request = PageWrite {
                     path: asked.path,
                     text: asked.content,
@@ -595,7 +594,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 };
                 let did = if request.new { "Created" } else { "Updated" };
                 let done = crate::write(brain, request);
-                written(done.map_err(|error| unnamed(error, &path))?, did)
+                written(done?, did)
             }),
             server.reads(|brain, asked: PageHistory| {
                 let limit = limit(asked.limit, RESULTS)?;
@@ -645,25 +644,6 @@ pub fn tools(server: &Server) -> AgentTools {
         ],
         renamed: RENAMED,
     }
-}
-
-/// `error`, which refused to write over the page at `path`, without the page's
-/// version when a chat asked: one that has read a part, and is told the
-/// version, could write the part back over the whole page.
-fn unnamed(error: Error, path: &str) -> Error {
-    if !mcp::summary(None) {
-        return error;
-    }
-    let why = match error.code.as_str() {
-        "base_required" | "page_exists" => "exists",
-        "page_changed" => "has changed since the version you gave",
-        _ => return error,
-    };
-    let message = format!(
-        "{path} {why}. Read it with brain_show and full, and write with the version that gives \
-         as base; brain_edit_page changes a few words without it"
-    );
-    Error::new(error.code, message)
 }
 
 /// Answers a question; one with a key goes on when its caller leaves
@@ -1098,12 +1078,11 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
         };
         read.truncated = read.next_offset.is_some();
         let mut left_out = Vec::new();
-        if part.is_some() {
-            read.version = None;
-        }
-        if is_chats && (read.truncated || offset > 0 || part.is_some()) {
+        if part.is_some() || (is_chats && (read.truncated || offset > 0)) {
             read.version = None;
             read.part_of = Some(part_of(text));
+        }
+        if is_chats && read.part_of.is_some() {
             left_out.push(rest(&read, offset, letters(within), length));
             left_out.extend(cut.told());
         }

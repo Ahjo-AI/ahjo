@@ -111,25 +111,23 @@ pub(crate) fn bad(message: impl Into<String>) -> Error {
 
 /// Why `base` is not what the page at `path` is made from now.
 fn moved_on(path: &str, now: &[u8], base: Option<&str>) -> Option<Error> {
-    let (whole, now) = (commits::hash(now), version(now));
     match base {
         None => Some(Error::new(
             "base_required",
-            format!(
-                "{path} exists, and its version is now {now}: write with base {now} (--base) \
-                 if that is the one you read"
-            ),
+            format!("{path} exists. {READ_IT}"),
         )),
-        Some(base) if base.len() >= SHOWN && whole.starts_with(base) => None,
+        Some(base) if base.len() >= SHOWN && commits::hash(now).starts_with(base) => None,
         Some(base) => Some(Error::new(
             "page_changed",
-            format!(
-                "{path} is no longer the version {base} that you read; it is now {now}. Read it \
-                 again and write from that"
-            ),
+            format!("{path} has changed since the version {base} that you gave. {READ_IT}"),
         )),
     }
 }
+
+/// How to write over a page. No refusal says its version: whoever has read a
+/// part alone could then write that part over the whole page.
+const READ_IT: &str = "Read it whole, in full, and pass the version that gives as base (--base); \
+                       an edit changes a few words without it";
 
 /// Held while a source is added: of two that add the same bytes at once, the
 /// second finds the first.
@@ -154,13 +152,9 @@ impl Brain {
                     format!("no page {path}; to make it, write it as new (--new)"),
                 )),
                 (Some(_), From::Anything | From::AnythingOrNothing) => None,
-                (Some(old), From::Nothing) => Some(Error::new(
+                (Some(_), From::Nothing) => Some(Error::new(
                     "page_exists",
-                    format!(
-                        "{path} exists, and its version is {0}: to change it, read it and \
-                         write with base {0} (--base)",
-                        version(old)
-                    ),
+                    format!("{path} exists, so it is not new. {READ_IT}"),
                 )),
                 (Some(old), From::Version(base)) => self.moved_on(&path, old, Some(base)),
                 (Some(old), From::Unsaid) => self.moved_on(&path, old, None),

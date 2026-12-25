@@ -302,10 +302,18 @@ fn an_agent_searches_reads_and_writes() {
     for old in [&made["version"], &made["revision"]] {
         let (code, said) = agent.refused("brain_write_page", write(json!({"base": old}), &more));
         assert_eq!(code, "page_changed");
-        holds(&said, &[edited["version"].as_str().unwrap()]);
+        holds(&said, &["whole"]);
+        assert!(
+            !said.contains(edited["version"].as_str().unwrap()),
+            "{said}"
+        );
     }
-    let (code, _) = agent.refused("brain_write_page", write(json!({}), &more));
+    let (code, said) = agent.refused("brain_write_page", write(json!({}), &more));
     assert_eq!(code, "base_required");
+    assert!(
+        !said.contains(edited["version"].as_str().unwrap()),
+        "{said}"
+    );
     for both in [
         json!({"new": true, "replace": true}),
         json!({"base": "", "replace": true}),
@@ -369,6 +377,8 @@ fn a_section_is_read_alone_by_the_name_a_search_gave_it() {
     );
     assert_eq!(night["truncated"], false);
     assert!(night.get("version").is_none(), "{night}");
+    let mark = night["part_of"].clone();
+    assert!(mark.is_string(), "{night}");
     // One too long for an answer goes on in the page.
     let cut = show(json!({"section": "Long"}));
     assert_eq!(cut["truncated"], true);
@@ -386,6 +396,13 @@ fn a_section_is_read_alone_by_the_name_a_search_gave_it() {
         let night = format!("At night  (offset {})", at("## At night"));
         holds(&said, &[why, &night, "Twice  (offset"]);
     }
+    // Nothing said of a part writes it back over the whole page.
+    let write = json!({
+        "path": "knowledge/boats/watch.md", "content": is, "message": "x", "base": mark,
+    });
+    let (code, said) = agent.refused("brain_write_page", write);
+    assert_eq!(code, "bad_request");
+    holds(&said, &["part_of", "whole"]);
     let both = json!({"slug": "watch", "section": "Long", "offset": 0});
     assert_eq!(agent.refused("brain_show", both).0, "bad_request");
 }
@@ -745,17 +762,6 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert!(read == coded, "the parts are not the page");
     assert_eq!(cut, [false, false, true, true]);
 
-    // A section is a part too, however short.
-    home.write(CARE, &format!("{NOTE}\n## Tar\n\nWarm it.\n\n## Oil\n"));
-    let tar = asks("brain_show", json!({"slug": "boat-care", "section": "Tar"}));
-    assert_eq!(tar["content"], "## Tar\n\nWarm it.\n\n");
-    assert!(tar.get("version").is_none(), "{tar}");
-    assert!(tar["part_of"].is_string(), "{tar}");
-    holds(
-        tar["shortened"].as_str().unwrap(),
-        &["full without section"],
-    );
-
     let query = json!({"query": "boats"});
     let every = agent.calls("brain_search", query.clone());
     assert_eq!(
@@ -780,6 +786,17 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert!(rest.get("next_cursor").is_none(), "{rest}");
     let paged = [slugs(&short), slugs(&rest)].concat();
     assert_eq!(paged[..slugs(&every).len()], slugs(&every));
+
+    // A section is a part too, however short.
+    home.write(CARE, &format!("{NOTE}\n## Tar\n\nWarm it.\n\n## Oil\n"));
+    let tar = asks("brain_show", json!({"slug": "boat-care", "section": "Tar"}));
+    assert_eq!(tar["content"], "## Tar\n\nWarm it.\n\n");
+    assert!(tar.get("version").is_none(), "{tar}");
+    assert!(tar["part_of"].is_string(), "{tar}");
+    holds(
+        tar["shortened"].as_str().unwrap(),
+        &["full without section"],
+    );
 }
 
 /// A cursor goes on in its own search alone, and what changed before it since

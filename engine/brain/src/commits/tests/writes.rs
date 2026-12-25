@@ -857,7 +857,7 @@ fn what_is_in_the_way_refuses_a_write_and_nothing_changes() {
 }
 
 #[test]
-fn of_two_writers_from_one_version_the_second_is_told_the_newer() {
+fn of_two_writers_from_one_version_the_second_is_told_to_read_again() {
     let desk = Desk::new("");
     let brain = desk.home.brain();
     let read = brain.show("alone").unwrap().version;
@@ -865,7 +865,8 @@ fn of_two_writers_from_one_version_the_second_is_told_the_newer() {
     let first = write("# Alone\n\nFirst.\n").unwrap().version.unwrap();
     let error = write("# Alone\n\nSecond.\n").unwrap_err();
     assert_eq!(error.code, "page_changed");
-    assert!(error.message.contains(&first), "{}", error.message);
+    assert!(!error.message.contains(&first), "{}", error.message);
+    assert!(error.message.contains("whole"), "{}", error.message);
     assert_eq!(brain.show("alone").unwrap().version, first);
     // The first again is done already, whatever it was made from.
     let again = write("# Alone\n\nFirst.\n").unwrap();

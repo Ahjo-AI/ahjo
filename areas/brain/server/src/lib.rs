@@ -109,6 +109,9 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         setup.dir.join("tending.json"),
     ));
     let mut tasks = tokio::task::JoinSet::new();
+    // A long history takes most of a second, which the first search would wait.
+    let read = brain.clone();
+    tasks.spawn_blocking(move || drop(read.changed_on(&[])));
     tasks.spawn(gardener.clone().keep_tending());
     Built::now(Server {
         folders,

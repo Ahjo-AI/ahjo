@@ -45,7 +45,7 @@ mod writes;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
@@ -90,7 +90,7 @@ pub struct Brain {
     meaning: Option<Meaning>,
     /// Pushes what is committed, until dropped.
     remote: Remote,
-    changed: Mutex<past::LastChanges>,
+    changed: past::Changed,
 }
 
 /// What a commit is for.
@@ -274,7 +274,7 @@ impl Brain {
             follower,
             meaning,
             remote: Remote::start(&places.pages),
-            changed: Mutex::default(),
+            changed: past::Changed::default(),
         })
     }
 
