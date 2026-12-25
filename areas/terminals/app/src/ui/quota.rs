@@ -60,7 +60,7 @@ impl Terminals {
         }
     }
 
-    /// Asks for `provider`, or all; `pressed` by its arrow, which then shows
+    /// Asks for `provider`, or which there are; `pressed` by its arrow, which then shows
     /// a check for a moment.
     fn request_quota(&mut self, provider: Option<String>, pressed: bool, cx: &mut Context<Self>) {
         let Some(node) = self.host.nodes(cx).first().map(|n| n.id.0.clone()) else {
@@ -73,6 +73,8 @@ impl Terminals {
         cx.notify();
         let ask = ShowQuota {
             refresh: provider.clone(),
+            pressed,
+            names: provider.is_none(),
         };
         let task = self.host.call(NodeId(node.clone()), ask, cx);
         cx.spawn(async move |page, cx| {
@@ -86,6 +88,7 @@ impl Terminals {
                 }
                 let before = page.quota.kept();
                 let name = provider.as_deref();
+                let named = name.is_none() && answer.is_ok();
                 let read = page.quota.finish(name, answer, unix_now());
                 if let Some(row) = name.and_then(|n| page.quota.row(n)) {
                     row.confirmed = read && pressed;
@@ -95,6 +98,9 @@ impl Terminals {
                     && let Err(e) = page.host.for_page(SECTION, &[]).set_setting(&kept, cx)
                 {
                     log::warn!("the quota readings were not kept: {}", e.message);
+                }
+                if named {
+                    page.read_quota(false, cx);
                 }
                 cx.notify();
                 read && pressed

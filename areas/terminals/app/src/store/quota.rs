@@ -53,7 +53,7 @@ pub struct QuotaState {
     node: String,
     listed_at: i64,
     pub rows: Vec<Row>,
-    /// Every provider is being asked for at once.
+    /// The node is being asked which providers it reads.
     pub listing: bool,
     /// Why the latest such ask failed, if it did.
     pub failed: Option<Failed>,
@@ -149,7 +149,7 @@ impl QuotaState {
         self.node == node
     }
 
-    /// What to ask for now: a provider by name, or all of them (`None`).
+    /// What to ask for now: a provider by name, or which there are (`None`).
     /// `opened` is the link just opening, which a failure does not rest for.
     pub fn due(&self, now: i64, opened: bool) -> Vec<Option<String>> {
         let rested = (self.failed.as_ref()).is_none_or(|f| opened || passed(f.at, 60, now));
@@ -177,7 +177,9 @@ impl QuotaState {
         !std::mem::replace(reading, true)
     }
 
-    /// Takes the answer to an ask; true when it gave `provider`'s reading.
+    /// Takes the answer to an ask; true when it gave `provider`'s reading. A
+    /// provider the list brings is then due, to be asked for alone, so that
+    /// none waits for a slower one.
     pub fn finish(
         &mut self,
         provider: Option<&str>,
@@ -190,13 +192,10 @@ impl QuotaState {
                 Ok(all) => {
                     let mut old = std::mem::take(&mut self.rows);
                     for quota in all.harnesses {
-                        // A row there is asked for alone, and this answer,
-                        // as slow as its slowest, may be older than its own.
                         let at = old.iter().position(|r| r.quota.harness == quota.harness);
                         let row = at.map(|i| old.remove(i)).unwrap_or_else(|| {
                             let mut row = Row::default();
-                            row.quota.harness = quota.harness.clone();
-                            row.take(Ok(quota), now);
+                            row.quota.harness = quota.harness;
                             row
                         });
                         self.rows.push(row);
@@ -250,14 +249,41 @@ mod tests {
     fn read(names: &[&str]) -> QuotaState {
         let mut state = QuotaState::default();
         state.of("node");
-        assert_eq!(state.due(NOW, true), [None], "nothing kept: all are asked");
+        assert_eq!(state.due(NOW, true), [None], "nothing kept: who is there");
         assert!(state.start(None));
-        state.finish(None, all(names.iter().map(|n| plan(n, 50.)).collect()), NOW);
+        state.finish(None, listed(names), NOW);
+        for name in names {
+            state.start(Some(name));
+            assert!(state.finish(Some(name), all(vec![plan(name, 50.)]), NOW));
+        }
         state
+    }
+
+    /// The node's answer to which providers it reads.
+    fn listed(names: &[&str]) -> Result<Quotas, String> {
+        let named = names.iter().map(|n| Quota {
+            harness: n.to_string(),
+            ..Quota::default()
+        });
+        all(named.collect())
     }
 
     fn named(names: &[&str]) -> Vec<Option<String>> {
         names.iter().map(|n| Some(n.to_string())).collect()
+    }
+
+    #[test]
+    fn at_first_contact_each_provider_is_asked_alone() {
+        let mut state = QuotaState::default();
+        state.of("node");
+        state.start(None);
+        state.finish(None, listed(&["claude", "agy"]), NOW);
+        assert_eq!(state.due(NOW, false), named(&["claude", "agy"]));
+        state.start(Some("claude"));
+        state.start(Some("agy"));
+        assert!(state.finish(Some("claude"), all(vec![plan("claude", 40.)]), NOW));
+        assert_eq!(state.rows[0].quota, plan("claude", 40.));
+        assert!(!state.rows[0].reading && state.rows[1].reading);
     }
 
     #[test]
@@ -331,15 +357,11 @@ mod tests {
         assert_eq!(again.due(NOW + 1, true), []);
         let tomorrow = NOW + LIST_STALE;
         assert_eq!(again.due(tomorrow, true), [Some("claude".into()), None]);
-        // Claude's own answer comes first; the list's, older, leaves it.
+        // The list names who is there and leaves a row's reading.
         again.start(Some("claude"));
         again.start(None);
         again.finish(Some("claude"), all(vec![plan("claude", 20.)]), tomorrow);
-        let failed = Quota {
-            error: Some("asked too often".into()),
-            ..plan("claude", 0.)
-        };
-        again.finish(None, all(vec![plan("openai", 9.), failed]), tomorrow + 20);
+        again.finish(None, listed(&["openai", "claude"]), tomorrow + 20);
         let names: Vec<&str> = again.rows.iter().map(|r| &*r.quota.harness).collect();
         assert_eq!(
             names,
@@ -347,8 +369,8 @@ mod tests {
             "a new provider comes in its place"
         );
         assert_eq!(again.rows[1].quota, plan("claude", 20.));
-        assert_eq!(again.rows[1].failed, None);
-        again.finish(None, all(vec![plan("openai", 9.)]), tomorrow + 30);
+        assert_eq!(again.due(tomorrow + 20, false), named(&["openai"]));
+        again.finish(None, listed(&["openai"]), tomorrow + 30);
         assert_eq!(again.rows.len(), 1, "a provider taken off the node goes");
         again.of("other");
         assert!(again.rows.is_empty());
