@@ -99,7 +99,7 @@ pub struct ViewOpen {
     pub run: Option<String>,
     /// A relay to reveal.
     pub relay: Option<String>,
-    /// A session to reveal.
+    /// A session to reveal: in Peek, unless a window shows it.
     pub session: Option<String>,
     /// A setting to reveal.
     pub setting: Option<String>,
@@ -113,7 +113,8 @@ pub struct ViewOpen {
     pub step: Option<String>,
 }
 
-/// Open Swarm's Send to Session with text for the user to send.
+/// Open Swarm's Send to Session with text for the user to send. An agent's
+/// waits in a hidden panel until the user opens it.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewSend {

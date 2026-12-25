@@ -24,3 +24,10 @@ pub mod theme_picker;
 mod typing;
 pub mod undo;
 pub mod what_moved;
+
+/// The keyboard is in a field, or in an editor that is being edited, as the
+/// window was last drawn.
+pub fn is_typing(window: &gpui::Window) -> bool {
+    (window.context_stack().iter())
+        .any(|context| context.contains(field::CONTEXT) || context.contains(code::EDITING))
+}

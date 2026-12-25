@@ -385,6 +385,7 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .map(str::to_owned);
     let sender = mcp.sender(caller, params);
     let run = mcp.invoke(caller, sender, name, command, args);
+    let run = crate::from::scope_by_user(mcp.by_user(caller, params), run);
     let outcome = super::CHAT
         .scope(mcp.passed_on_for(caller, params), run)
         .await;

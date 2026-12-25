@@ -17,6 +17,7 @@ use ahjo_app_kit::Host;
 use ahjo_app_kit::chords::Chord;
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::menu::MenuRow;
+use ahjo_app_kit::page::BY_AGENT;
 use ahjo_app_kit::popup::{self, Popup, Spot};
 use ahjo_app_kit::settings::KnownNode;
 use ahjo_app_kit::widgets::cursor;
@@ -167,6 +168,9 @@ pub enum HistoryTarget {
 pub struct Peek {
     pub key: Key,
     pub pane: Option<u32>,
+    /// It takes what is typed while it is on top. One that a command opened
+    /// has the keyboard only once the user presses in it.
+    pub has_keys: bool,
 }
 
 /// Peek's place among the windows' slots (their geometry, history, links):
@@ -1265,7 +1269,7 @@ impl Terminals {
 
     /// The keys held for the window that has the keyboard, if any are.
     fn held_here(&self, cx: &App) -> Option<usize> {
-        if self.peek_on_top(cx) {
+        if self.peek_has_keys(cx) {
             return None;
         }
         let ws = &self.settings.workspace;
@@ -1517,6 +1521,8 @@ impl Terminals {
         };
         let view = surface::view(self.me.clone(), name, cx);
         let (page, naming) = (self.me.clone(), self.namings);
+        let leaves_keys =
+            matches!(s, Surface::Peek) && self.peek.as_ref().is_some_and(|p| !p.has_keys);
         let mut layer = ahjo_app_kit::frame::Layer::new(name, view)
             .focus(focus.clone())
             .on_dismiss(move |_, cx| {
@@ -1530,6 +1536,9 @@ impl Terminals {
             Surface::Tidy | Surface::Start => layer = layer.card().middle().closes_outside(),
             Surface::Overview => {}
         }
+        if leaves_keys {
+            layer = layer.leaves_keyboard();
+        }
         self.host.layer(layer, cx);
         if matches!(s, Surface::Overview) {
             self.host
@@ -1538,7 +1547,9 @@ impl Terminals {
             self.overview_scroll.scroll_to_item(1);
             self.sync(cx);
         }
-        window.focus(&focus, cx);
+        if !leaves_keys {
+            window.focus(&focus, cx);
+        }
         cx.notify();
     }
 
@@ -1612,17 +1623,26 @@ impl Terminals {
             }
             _ => self.send_message.focus_handle(cx),
         };
-        let view = surface::view(self.me.clone(), name, cx);
-        let panel = ahjo_app_kit::panel::Panel::new(name, view);
-        // Send is there for one message, and goes when it is sent.
-        let panel = if name == surface::SEND {
-            panel.passing()
-        } else {
-            panel
-        };
+        let panel = self.panel_of(name, cx);
         self.host.show_panel(panel, cx);
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Send or the search (`name`) as the window's panel holds it.
+    pub(super) fn panel_of(
+        &self,
+        name: &'static str,
+        cx: &mut Context<Self>,
+    ) -> ahjo_app_kit::panel::Panel {
+        let view = surface::view(self.me.clone(), name, cx);
+        let panel = ahjo_app_kit::panel::Panel::new(name, view);
+        // Send is there for one message, and goes when it is sent.
+        if name == surface::SEND {
+            panel.passing()
+        } else {
+            panel
+        }
     }
 
     /// Send or the search (`name`) shows in the window's panel.
@@ -2000,15 +2020,37 @@ impl Terminals {
         ws.shown(ws.focus).map(|b| b.key.clone())
     }
 
-    /// Peek is open and on top: it has the keyboard.
+    /// Peek is open and on top.
     pub fn peek_on_top(&self, cx: &App) -> bool {
         self.peek.is_some() && self.host.is_top(surface::PEEK, cx)
     }
 
-    /// The terminal that takes what is typed: Peek while it is on top,
-    /// else the focused window.
+    /// Peek is on top and takes what is typed.
+    pub fn peek_has_keys(&self, cx: &App) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.has_keys) && self.peek_on_top(cx)
+    }
+
+    /// The windows take what is typed: nothing of this page's is open over
+    /// them but a Peek without the keyboard.
+    pub(super) fn windows_have_keys(&self, cx: &App) -> bool {
+        !self.host.has_open(cx) || (self.peek_on_top(cx) && !self.peek_has_keys(cx))
+    }
+
+    /// The user pressed in Peek: the keyboard is its.
+    pub(super) fn give_peek_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(peek) = &mut self.peek else {
+            return;
+        };
+        if !std::mem::replace(&mut peek.has_keys, true) {
+            window.focus(&self.peek_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The terminal that takes what is typed: Peek while it has the
+    /// keyboard, else the focused window.
     pub fn active_slot(&self, cx: &App) -> usize {
-        if self.peek_on_top(cx) {
+        if self.peek_has_keys(cx) {
             PEEK_SLOT
         } else {
             self.settings.workspace.focus
@@ -2357,14 +2399,16 @@ impl Terminals {
     }
 
     /// Bring a session and optional immutable pane id into view: in a
-    /// window here, or `beside` the page that asked, in Peek over it. Resolve the
-    /// whole request before changing the workspace, including a bad pane.
+    /// window here, or `beside` the page that asked, in Peek over it. For a
+    /// command (`by_agent`) no window changes what it shows, as that sizes a
+    /// session: one that no window shows is in Peek. Nor does the keyboard
+    /// leave where the user types. Resolve the whole request before changing the workspace, including a bad pane.
     pub(super) fn reveal_session(
         &mut self,
         id: &str,
         node: Option<NodeId>,
         part: Option<&str>,
-        beside: bool,
+        (beside, by_agent): (bool, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2418,7 +2462,33 @@ impl Terminals {
         // stays where they were (desk AH138). Asked beside the Sessions
         // page (a panel there), its window comes forward as before.
         if beside && !self.shown {
-            self.open_peek_at(key, pane, window, cx);
+            if by_agent {
+                self.offer_peek(key, pane, window, cx);
+            } else {
+                self.open_peek_at(key, pane, true, window, cx);
+            }
+            return;
+        }
+        if by_agent {
+            let panes = self.window_panes();
+            let shows = (0..panes.len()).find(|w| {
+                let shown = self.settings.workspace.shown(*w);
+                shown.is_some_and(|b| b.key == key)
+                    && (pane.is_none() || panes[*w].as_ref().map(|at| at.pane) == pane)
+            });
+            let Some(w) = shows else {
+                self.offer_peek(key, pane, window, cx);
+                return;
+            };
+            // It is in view already. The focused window is where typing
+            // goes, so it changes only when nothing has the keyboard.
+            if window.focused(cx).is_none() {
+                self.settings.workspace.focus = w;
+                self.sync(cx);
+                self.save(cx);
+                window.focus(&self.term_focus, cx);
+                cx.notify();
+            }
             return;
         }
         // Bindings in hidden windows and tabs remain the user's intent.
@@ -2491,21 +2561,55 @@ impl Terminals {
     }
 
     pub fn open_peek(&mut self, k: Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_peek_at(k, None, window, cx);
+        self.open_peek_at(k, None, true, window, cx);
     }
 
-    /// Peek at session `k`, at its `pane` (else its first).
-    fn open_peek_at(
+    /// Peek at session `k` for a command: the keyboard stays where the user
+    /// types, unless nothing has it. Over what the user has open (a menu, a
+    /// name being typed, a Peek they type in) it would close that or take
+    /// its keys, so the status line offers it instead.
+    fn offer_peek(
         &mut self,
         k: Key,
         pane: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let has_keys = self.peek_has_keys(cx);
+        if self.host.nothing_open(cx) || (self.peek_on_top(cx) && !has_keys) {
+            let takes_keys = window.focused(cx).is_none();
+            self.open_peek_at(k, pane, takes_keys, window, cx);
+            return;
+        }
+        let peeked = self.peek.as_ref().filter(|_| has_keys);
+        if peeked.is_some_and(|p| p.key == k && (pane.is_none() || p.pane == pane)) {
+            return;
+        }
+        let said = format!("A command asks to show {}.", k.name);
+        let offer = self.peek_offer(k);
+        self.report(&said, false, Some(offer));
+        self.flush(cx);
+        cx.notify();
+    }
+
+    /// Peek at session `k`, at its `pane` (else its first), with the
+    /// keyboard or without.
+    fn open_peek_at(
+        &mut self,
+        k: Key,
+        pane: Option<u32>,
+        has_keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Another session's history does not carry over.
         self.leave_history(PEEK_SLOT, cx);
-        self.acted = true;
-        self.peek = Some(Peek { key: k, pane });
+        self.acted |= has_keys;
+        self.peek = Some(Peek {
+            key: k,
+            pane,
+            has_keys,
+        });
         self.open(Surface::Peek, window, cx);
         self.sync(cx);
     }
@@ -2798,7 +2902,13 @@ impl Page for Terminals {
     /// Send to Session with what another page hands over, aimed at the
     /// session the ask names (with no target if it has gone), or with none
     /// named at the focused window's; or a launch another page asks for.
-    fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn answer(
+        &mut self,
+        ask: Ask,
+        from: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match ask {
             Ask::Send { reference, target } => {
                 let named = target.map(|t| Key {
@@ -2811,7 +2921,11 @@ impl Page for Terminals {
                     named.as_ref(),
                     self.focused_key().as_ref(),
                 );
-                self.open_send_with(Some(reference), target, window, cx);
+                if from == BY_AGENT {
+                    self.offer_send(reference, target, window, cx);
+                } else {
+                    self.open_send_with(Some(reference), target, window, cx);
+                }
             }
             Ask::Reveal {
                 what,
@@ -2820,7 +2934,8 @@ impl Page for Terminals {
                 part,
                 beside,
             } if what == "session" => {
-                self.reveal_session(&id, node, part.as_deref(), beside, window, cx);
+                let how = (beside, from == BY_AGENT);
+                self.reveal_session(&id, node, part.as_deref(), how, window, cx);
             }
             Ask::Launch {
                 node,

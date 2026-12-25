@@ -246,9 +246,53 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What an agent handed over waits in the hidden panel for the same
+        // session: opened with nothing new to hand over, Send shows that.
+        let waits = (reference.is_none() || names_a_session)
+            && self.host.panel_waits(surface::SEND, cx)
+            && self.send.draft_for == target;
+        if !waits {
+            self.new_draft(reference, target, source, names_a_session, cx);
+        }
+        self.show_in_panel(surface::SEND, window, cx);
+    }
+
+    /// Send with what an agent hands over: in a hidden panel it waits until
+    /// the user opens the panel. In an open one it shows, and the keyboard
+    /// stays where the user types; what they are writing in Send stays the
+    /// message, for the session they write to.
+    pub(super) fn offer_send(
+        &mut self,
+        reference: String,
+        target: Option<Key>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_writing = self.send_area.contains_focused(window, cx);
+        let target = if is_writing {
+            self.send.draft_for.clone()
+        } else {
+            target
+        };
+        self.new_draft(Some(reference), target, None, false, cx);
+        let panel = self.panel_of(surface::SEND, cx);
+        if self.host.offer_panel(panel, cx) && window.focused(cx).is_none() {
+            self.send_resume(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Makes what Send shows anew. While the last one is still on its way,
+    /// its draft stays until it lands.
+    fn new_draft(
+        &mut self,
+        reference: Option<String>,
+        target: Option<Key>,
+        source: Option<Key>,
+        names_a_session: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy() {
-            // The last one is still on its way: its draft stays until it lands.
-            self.show_in_panel(surface::SEND, window, cx);
             return;
         }
         // Each session has its own draft, kept, put away with Escape or
@@ -271,7 +315,6 @@ impl Terminals {
         };
         self.send_targets = target.into_iter().collect();
         self.send_finder.update(cx, |f, cx| f.clear(cx));
-        self.show_in_panel(surface::SEND, window, cx);
     }
 
     /// Keeps the draft shown for the session it was written for and puts

@@ -1556,12 +1556,15 @@ impl Terminals {
     ) -> AnyElement {
         let entity = cx.entity();
         let geo = self.geo.clone();
-        // Peek takes what is typed while it is on top; a window while
-        // nothing is open over the page.
+        // Peek takes what is typed while it has the keyboard; a window
+        // while nothing over the page has it.
         let (focus, take_input) = if i == PEEK_SLOT {
-            (self.peek_focus.clone(), self.peek_on_top(cx))
+            (self.peek_focus.clone(), self.peek_has_keys(cx))
         } else {
-            (self.term_focus.clone(), focused && !self.host.has_open(cx))
+            (
+                self.term_focus.clone(),
+                focused && self.windows_have_keys(cx),
+            )
         };
         let font = self.font_of(i);
         // Peek zoomed draws at its own size, never resizing the session:
@@ -1847,11 +1850,13 @@ impl Terminals {
     /// check what changed it. A new grid settles first, so a sliding panel
     /// or a drag reflows the program once, not at every frame.
     ///
-    /// Known divergence from that rule, not yet settled: a command can open
-    /// the panel through view control (`ahjo plugin open`), which resizes
-    /// the windows with no act of the user's in Swarm; and a click or typing
-    /// in a window takes its grid back after another client sized it
-    /// (`retake` in `remote.rs` and `remotes.rs`).
+    /// The user's click or typing in a window takes its grid back after
+    /// another client sized it (`retake` in `remote.rs` and `remotes.rs`).
+    /// What an agent opens waits in a hidden panel
+    /// ([`ahjo_app_kit::Host::offer_panel`]), and a session it opens that no
+    /// window shows is in Peek. Only `setting edit` of the app's zoom or the
+    /// terminals' font size still changes a grid by a command: the user has
+    /// it done.
     fn want_grid(&mut self, at: &PaneAt, grid: (u16, u16), cx: &mut Context<Self>) {
         match self.fleet.claimed(&at.node, at.pane) {
             None => {

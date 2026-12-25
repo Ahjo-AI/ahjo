@@ -13,6 +13,10 @@ use gpui::{
     Subscription, Window,
 };
 
+/// The page an ask is from when an agent's command makes it, not the user:
+/// what shows it in the panel offers it there ([`Host::offer_panel`]).
+pub const BY_AGENT: &str = "agent";
+
 pub trait Page: Render + Sized + 'static {
     /// Names the page in view control, in settings and in its layers.
     const ID: &'static str;
@@ -79,7 +83,8 @@ pub trait Page: Render + Sized + 'static {
     /// The page came forward (`true`) or went behind another.
     fn shown(&mut self, _shown: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
 
-    /// An ask of a kind it answers, from page `from` (`""`: the shell). A
+    /// An ask of a kind it answers, from page `from` (`""`: the user, in
+    /// another app; [`BY_AGENT`]: a command). A
     /// beside ask ([`Ask::beside`]) is answered in the panel
     /// ([`Host::show_panel`]) and leaves `from` shown.
     fn answer(

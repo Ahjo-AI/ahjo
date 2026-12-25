@@ -10,9 +10,11 @@
 use crate::kept;
 use crate::shell::Shell;
 use ahjo_app_kit::Ask;
+use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::link::socket::LinkId;
-use ahjo_app_kit::page::Meta;
+use ahjo_app_kit::page::{BY_AGENT, Meta};
+use ahjo_app_kit::widgets;
 use ahjo_core::view as frames;
 use ahjo_core::{
     NodeId,
@@ -65,14 +67,25 @@ pub fn command(json: &[u8]) -> Result<Open, String> {
     Ok(Open { page, reveal })
 }
 
-/// A `send` command's text, or `None` for any other command.
-pub fn send(json: &[u8]) -> Result<Option<String>, String> {
+/// A `send` command: the text, and whether the user pressed Send in another
+/// app. One that does not say so is an agent's.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Send {
+    pub reference: String,
+    pub by_user: bool,
+}
+
+/// A `send` command, or `None` for any other.
+pub fn send(json: &[u8]) -> Result<Option<Send>, String> {
     let v: Value = serde_json::from_slice(json).map_err(|e| format!("not a view command: {e}"))?;
     if v["do"] != "send" {
         return Ok(None);
     }
     match v["reference"].as_str() {
-        Some(r) if !r.trim().is_empty() => Ok(Some(r.to_string())),
+        Some(r) if !r.trim().is_empty() => Ok(Some(Send {
+            reference: r.to_string(),
+            by_user: v["by_user"] == true,
+        })),
         _ => Err("send names what to send".into()),
     }
 }
@@ -183,7 +196,7 @@ impl Shell {
                 .setting_edit(&setting, &value, window, cx)
                 .map(|setting| json!({ "ok": true, "setting": setting })),
             Ok(None) => match send(json) {
-                Ok(Some(reference)) => self.view_send(reference, window, cx),
+                Ok(Some(send)) => self.view_send(send, window, cx),
                 Ok(None) => command(json).and_then(|open| self.view_open(open, window, cx)),
                 Err(e) => Err(e),
             }
@@ -233,15 +246,15 @@ impl Shell {
     }
 
     /// Another app's Send: the page that sends to sessions comes forward,
-    /// with the window, holding `reference`.
+    /// with the window, holding its text. An agent's opens no panel.
     fn view_send(
         &mut self,
-        reference: String,
+        send: Send,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<View, String> {
         let ask = Ask::Send {
-            reference,
+            reference: send.reference,
             target: None,
         };
         let i = self
@@ -249,15 +262,25 @@ impl Shell {
             .iter()
             .position(|p| p.meta.tab && p.meta.answers.iter().any(|a| ask.answered_by(a)))
             .ok_or("this app has no page that sends to a session")?;
-        self.show(i, window, cx);
-        self.pages[i].answer(ask, "", window, cx);
-        window.activate_window();
+        // Send stands beside any page, so an agent's need not take the
+        // user from what they type.
+        if send.by_user || !widgets::is_typing(window) {
+            self.show(i, window, cx);
+        }
+        let from = if send.by_user { "" } else { BY_AGENT };
+        self.pages[i].answer(ask, from, window, cx);
+        // Another program may have the keyboard: only the user's press
+        // brings this window to the front.
+        if send.by_user {
+            window.activate_window();
+        }
         Ok(self.view_snapshot())
     }
 
     /// Shows the page `open` names and reveals its thing there. A page
     /// without a tab is never shown: it takes only a thing it reveals
-    /// beside, in the panel, over the page that shows (ADR 0007).
+    /// beside, in the panel, over the page that shows (ADR 0007). While the
+    /// user types in a field or an editor, another page is only offered.
     fn view_open(
         &mut self,
         open: Open,
@@ -292,13 +315,34 @@ impl Shell {
                 return Err(format!("{} cannot {}", meta.id, ask.describe()));
             }
         }
+        if tab && self.shown != Some(i) && widgets::is_typing(window) {
+            self.offer_page(i, reveal, cx);
+            return Ok(self.view_snapshot());
+        }
         if tab {
             self.show(i, window, cx);
         }
         if let Some(ask) = reveal {
-            self.pages[i].answer(ask, "", window, cx);
+            self.pages[i].answer(ask, BY_AGENT, window, cx);
         }
         Ok(self.view_snapshot())
+    }
+
+    /// The user types on another page, which would lose the keyboard: the
+    /// status line offers page `i`, and their press opens it.
+    fn offer_page(&mut self, i: usize, reveal: Option<Ask>, cx: &mut Context<Self>) {
+        let said = format!("A command asks to show {}.", self.pages[i].meta.title);
+        let me = cx.weak_entity();
+        let offer = Status::new(said).action("Open", move |window, cx| {
+            let reveal = reveal.clone();
+            let _ = me.update(cx, |s, cx| {
+                s.show(i, window, cx);
+                if let Some(ask) = reveal {
+                    s.pages[i].answer(ask, "", window, cx);
+                }
+            });
+        });
+        self.hub.update(cx, |h, cx| h.report(offer, cx));
     }
 }
 
@@ -340,8 +384,13 @@ mod tests {
     fn send_names_what_to_send() {
         assert_eq!(
             send(br#"{"do":"send","reference":"brain page a.md"}"#),
-            Ok(Some("brain page a.md".into()))
+            Ok(Some(Send {
+                reference: "brain page a.md".into(),
+                by_user: false
+            }))
         );
+        let by_user = send(br#"{"do":"send","reference":"a","by_user":true}"#);
+        assert!(by_user.is_ok_and(|s| s.is_some_and(|s| s.by_user)));
         assert_eq!(send(br#"{"do":"open","page":"p"}"#), Ok(None));
         assert!(send(br#"{"do":"send","reference":" "}"#).is_err());
     }

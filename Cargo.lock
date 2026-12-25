@@ -1102,6 +1102,7 @@ dependencies = [
  "ahjo-testkit",
  "alacritty_terminal",
  "async-channel",
+ "axum",
  "gpui-pre",
  "image",
  "log",

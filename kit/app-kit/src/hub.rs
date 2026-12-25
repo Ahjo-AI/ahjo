@@ -631,6 +631,7 @@ impl Hub {
     fn change_panel(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
         let before = self.panel_pages();
         change(self);
+        self.panels.parts_mut().show_news();
         let after = self.panel_pages();
         self.lent_panel(before, after, cx);
     }
@@ -664,6 +665,17 @@ impl Hub {
         self.change_panel(cx, |h| {
             let page = h.shown.unwrap_or_default();
             h.panels.parts_mut().show(panel, alone, page)
+        });
+    }
+
+    /// [`Self::show_panel`] for what a command opened, not the user: a
+    /// hidden panel stays hidden, and its name shows that something new
+    /// waits in it.
+    pub fn offer_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
+        (self.panels).change(&panel.name, |c| *c = panel.clone());
+        self.change_panel(cx, |h| {
+            let page = h.shown.unwrap_or_default();
+            h.panels.parts_mut().offer(panel, page)
         });
     }
 

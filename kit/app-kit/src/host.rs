@@ -513,6 +513,11 @@ impl Host {
             .unwrap_or(false)
     }
 
+    /// Nothing is on the stack: no popup, menu or layer of any page.
+    pub fn nothing_open(&self, cx: &App) -> bool {
+        self.read_frame(cx, |f| f.stack.is_empty()).unwrap_or(true)
+    }
+
     /// Popup `id` is open and nothing, not even a menu, opened over it.
     pub fn is_popup_top(&self, id: PopupId, cx: &App) -> bool {
         self.read_frame(
@@ -648,12 +653,27 @@ impl Host {
     /// page's content of that name; what is open there already keeps its
     /// tab. The page shown makes room for it. While it shows, this page's
     /// channels stay on.
-    pub fn show_panel(&self, mut panel: crate::panel::Panel, cx: &mut App) {
-        let page = self.page;
-        assert!(!page.is_empty(), "panel content is a page's own");
-        panel.page = page;
-        panel.name = self.layer_name(&panel.name);
+    pub fn show_panel(&self, panel: crate::panel::Panel, cx: &mut App) {
+        let panel = self.own_panel(panel);
         self.update(cx, |h, cx| h.show_panel(panel, cx));
+    }
+
+    /// [`Self::show_panel`] for what a command opened, not the user: only
+    /// the user opens the panel, as that narrows the terminals. A hidden one
+    /// stays hidden, and its name shows that something new waits in it.
+    /// Whether the content shows now.
+    pub fn offer_panel(&self, panel: crate::panel::Panel, cx: &mut App) -> bool {
+        let name = panel.name.clone();
+        let panel = self.own_panel(panel);
+        self.update(cx, |h, cx| h.offer_panel(panel, cx));
+        self.panel_shows(&name, cx)
+    }
+
+    fn own_panel(&self, mut panel: crate::panel::Panel) -> crate::panel::Panel {
+        assert!(!self.page.is_empty(), "panel content is a page's own");
+        panel.page = self.page;
+        panel.name = self.layer_name(&panel.name);
+        panel
     }
 
     /// Brings the tab of this page's content `name` forward, and the panel
@@ -724,6 +744,13 @@ impl Host {
                 .collect()
         };
         self.read(cx, names).unwrap_or_default()
+    }
+
+    /// This page's content `name` waits in the hidden panel, offered by a
+    /// command ([`Self::offer_panel`]).
+    pub fn panel_waits(&self, name: &str, cx: &App) -> bool {
+        let name = self.layer_name(name);
+        self.read(cx, |h| h.panel().waits(&name)).unwrap_or(false)
     }
 
     /// This page's content `name` shows in the open panel.

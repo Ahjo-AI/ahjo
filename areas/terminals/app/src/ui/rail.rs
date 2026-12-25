@@ -798,8 +798,9 @@ impl Terminals {
             (Some(s), Some(pane)) if away.is_none() => self.source(PEEK_SLOT, pane, s),
             _ => None,
         };
+        let has_keys = self.peek.as_ref().is_some_and(|p| p.has_keys);
         let body: AnyElement = match (live, &session) {
-            (Some(src), _) => self.term_body(PEEK_SLOT, src, true, &t, cx),
+            (Some(src), _) => self.term_body(PEEK_SLOT, src, has_keys, &t, cx),
             (None, None) => kit::note(&t, format!("{} is not running.", key.name), None)
                 .p(px(16.))
                 .into_any_element(),
@@ -840,7 +841,12 @@ impl Terminals {
                         .flex_col()
                         .bg(t.surface)
                         .border_1()
-                        .border_color(t.accent)
+                        .border_color(if has_keys { t.accent } else { t.divider })
+                        // A press anywhere in it takes the keyboard, which
+                        // one that a command opened left where it was.
+                        .capture_any_mouse_down(
+                            cx.listener(|s, _, window, cx| s.give_peek_keys(window, cx)),
+                        )
                         // Its terminal hears the pointer as a window's does;
                         // no press reaches the scrim, which would close it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

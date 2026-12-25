@@ -2624,8 +2624,7 @@ impl RelaysPage {
                         use ahjo_app_kit::widgets::field;
                         let is_on_page =
                             window.focused(cx).is_none() || page_focus.contains_focused(window, cx);
-                        let is_typing = (window.context_stack().iter())
-                            .any(|context| context.contains(field::CONTEXT));
+                        let is_typing = ahjo_app_kit::widgets::is_typing(window);
                         if is_on_page && !is_typing {
                             title.update(cx, |field, cx| field.select_everything(cx));
                             field::focus(&title, window, cx);

@@ -161,6 +161,9 @@ pub struct Layer {
     /// Escape is its content's (a terminal's program), so it does not
     /// close it; it says on screen how it closes.
     pub keeps_escape: bool,
+    /// It opened without the keyboard, which stays where the user types
+    /// until a press in it moves it here.
+    pub leaves_keyboard: bool,
     /// Files dropped anywhere in its room, the card and beside it.
     pub drops: Option<Drops>,
     /// What had the keyboard as it opened; set as the stack settles.
@@ -180,6 +183,7 @@ impl Layer {
             focus: None,
             dismiss: None,
             keeps_escape: false,
+            leaves_keyboard: false,
             drops: None,
             back: None,
         }
@@ -192,6 +196,13 @@ impl Layer {
 
     pub fn keeps_escape(mut self) -> Self {
         self.keeps_escape = true;
+        self
+    }
+
+    /// For what a command opened, not the user: opening it moves no
+    /// keyboard. Its own press handler focuses it.
+    pub fn leaves_keyboard(mut self) -> Self {
+        self.leaves_keyboard = true;
         self
     }
 
@@ -288,10 +299,12 @@ impl Surface {
         }
     }
 
-    /// What has the keyboard while it is on top.
+    /// What has the keyboard while it is on top: nothing for a layer that
+    /// leaves it where it was.
     pub fn focus(&self) -> Option<&FocusHandle> {
         match self {
             Surface::Popup(p) => p.popup.focus.as_ref(),
+            Surface::Layer(l) if l.leaves_keyboard => None,
             Surface::Layer(l) => l.focus.as_ref(),
         }
     }

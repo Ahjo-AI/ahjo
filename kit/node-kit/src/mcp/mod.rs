@@ -813,6 +813,14 @@ impl Mcp {
             .and_then(|said| serde_json::from_value(said.clone()).ok())
     }
 
+    /// Whether a `tools/call` with `params` says that the user pressed it in
+    /// another app. A chat or an agent session cannot.
+    fn by_user(&self, caller: &rpc::Caller, params: &Value) -> bool {
+        !caller.connector
+            && self.sender(caller, params).is_none()
+            && params["_meta"][ahjo_core::view::BY_USER] == true
+    }
+
     /// The chat a node says it passes this call on for ([`FOR_CHAT`]). A
     /// chat at the server's own door is who its token says, and a node
     /// takes nobody's word for it.

@@ -715,6 +715,11 @@ pub struct Parts<T = Panel> {
     /// A tab was asked for after what is there for one act: where there is
     /// no room for both, the last asked for shows.
     tabs_last: bool,
+    /// What a command opened while the panel was hidden, by name, until the
+    /// user opens the panel ([`Self::offer`]).
+    news: Vec<String>,
+    /// Of that, what is there for one act: it shows once the panel does.
+    held: Vec<T>,
 }
 
 impl<T> Default for Parts<T> {
@@ -729,6 +734,8 @@ impl<T> Default for Parts<T> {
             alone: Vec::new(),
             passing: Vec::new(),
             tabs_last: false,
+            news: Vec::new(),
+            held: Vec::new(),
         }
     }
 }
@@ -1052,7 +1059,8 @@ impl<T: Named> Parts<T> {
 
     /// Content `name`, showing or not.
     pub fn get(&self, name: &str) -> Option<&T> {
-        let passing = self.passing.iter().find(|c| c.name() == name);
+        let mut passing = self.passing.iter().chain(&self.held);
+        let passing = passing.find(|c| c.name() == name);
         passing.or_else(|| self.parts.iter().find_map(|p| p.content(name)))
     }
 
@@ -1061,6 +1069,7 @@ impl<T: Named> Parts<T> {
         let tabbed = self.parts.iter_mut().flat_map(|p| p.contents.iter_mut());
         tabbed
             .chain(self.passing.iter_mut())
+            .chain(self.held.iter_mut())
             .find(|c| c.name() == name)
     }
 
@@ -1070,6 +1079,7 @@ impl<T: Named> Parts<T> {
     /// hidden but for itself. `page` is the page shown.
     pub fn show(&mut self, content: T, alone: bool, page: &str) {
         let name = content.name().to_owned();
+        self.forget_news(&name);
         if content.is_passing() {
             self.tabs_last = false;
             self.passing.retain(|c| c.name() != name);
@@ -1078,6 +1088,60 @@ impl<T: Named> Parts<T> {
         }
         let keep = !content.is_preview();
         self.show_tab(content, keep, alone, page);
+    }
+
+    /// [`Self::show`] for what a command opened, not the user: it shows in
+    /// the open panel, and in a hidden one it waits. The panel stays as it
+    /// is then, and has news ([`Self::has_news`]) until the user opens it.
+    pub fn offer(&mut self, content: T, page: &str) {
+        let name = content.name().to_owned();
+        let stands = self.passing.iter().any(|c| c.name() == name);
+        if self.is_open() || stands {
+            return self.show(content, false, page);
+        }
+        self.forget_news(&name);
+        if content.is_passing() {
+            self.held.push(content);
+            self.news.push(name);
+            return;
+        }
+        let (was_open, alone, tabs_last) = (self.open, self.alone.clone(), self.tabs_last);
+        let keep = !content.is_preview();
+        self.show_tab(content, keep, false, page);
+        // Tabs that show for themselves alone still do, but one it took the
+        // tab of.
+        self.alone = alone;
+        self.alone
+            .retain(|n| self.parts.iter().any(|p| p.content(n).is_some()));
+        self.open = was_open && !self.alone.is_empty();
+        self.tabs_last = tabs_last;
+        if !self.shows(&name, page) {
+            self.news.push(name);
+        }
+    }
+
+    /// Whether something a command opened waits in the hidden panel.
+    pub fn has_news(&self) -> bool {
+        !self.news.is_empty()
+    }
+
+    /// Whether content `name` is some of that.
+    pub fn waits(&self, name: &str) -> bool {
+        self.news.iter().any(|n| n == name)
+    }
+
+    fn forget_news(&mut self, name: &str) {
+        self.news.retain(|n| n != name);
+        self.held.retain(|c| c.name() != name);
+    }
+
+    /// Once the panel is open, what waited in it shows.
+    pub(crate) fn show_news(&mut self) {
+        if self.is_open() {
+            self.news.clear();
+            self.tabs_last &= self.held.is_empty();
+            self.passing.append(&mut self.held);
+        }
     }
 
     /// [`Self::show`] in a tab, kept or as merely clicked.
@@ -1114,6 +1178,10 @@ impl<T: Named> Parts<T> {
     /// Brings content `name` forward, if it is open: its tab, with the tabs
     /// showing, or over what else is there for one act.
     pub fn select(&mut self, name: &str) {
+        if let Some(at) = self.held.iter().position(|c| c.name() == name) {
+            self.passing.push(self.held.remove(at));
+        }
+        self.news.retain(|n| n != name);
         if let Some(at) = self.passing.iter().position(|c| c.name() == name) {
             let content = self.passing.remove(at);
             self.passing.push(content);
@@ -1177,8 +1245,9 @@ impl<T: Named> Parts<T> {
             part.contents.retain(|c| c.name() != name);
             part.contents.push(to);
             part.tabs.rename(&name.to_owned(), new.clone());
-            for alone in self.alone.iter_mut().filter(|n| *n == name) {
-                alone.clone_from(&new);
+            let named = self.alone.iter_mut().chain(&mut self.news);
+            for named in named.filter(|n| *n == name) {
+                named.clone_from(&new);
             }
             return;
         };
@@ -1195,6 +1264,7 @@ impl<T: Named> Parts<T> {
     /// tabs hide when none is left, or when the last they were opened for
     /// alone closes.
     pub fn remove(&mut self, name: &str) {
+        self.forget_news(name);
         self.passing.retain(|c| c.name() != name);
         if self.part_of(name).is_none() {
             return;
@@ -1285,6 +1355,60 @@ mod tests {
         parts.remove("issue/list");
         parts.remove("files/files");
         assert!(!parts.open && shown(&parts, "").is_empty());
+    }
+
+    /// What a command opens leaves the panel as the user has it: hidden, it
+    /// waits there until the user opens the panel; open, it shows.
+    #[test]
+    fn what_a_command_opens_waits_in_a_hidden_panel() {
+        let mut parts = Parts::default();
+        parts.offer(FILES, "");
+        parts.offer(SEND, "");
+        parts.show_news();
+        assert!(shown(&parts, "").is_empty() && !parts.tabs_stand_open(""));
+        assert_eq!(tabs(&parts), ["files/files"]);
+        assert!(parts.has_news() && parts.waits("sessions/send"));
+        parts.set_open(true);
+        parts.show_news();
+        assert_eq!(shown(&parts, ""), ["files/files", "sessions/send"]);
+        assert!(!parts.has_news());
+        // Open, it shows what it is given.
+        parts.offer(ISSUES, "");
+        assert_eq!(shown(&parts, "")[0], "issue/list");
+        assert!(!parts.has_news());
+        // Send alone beside the hidden tabs is no open panel: a tab would
+        // stay once Send is gone.
+        parts.set_open(false);
+        parts.offer(FILES, "");
+        assert_eq!(shown(&parts, ""), ["sessions/send"]);
+        assert!(parts.waits("files/files"));
+        // The user opens it themselves, or it closes: nothing waits.
+        parts.remove("files/files");
+        assert!(!parts.has_news());
+        parts.remove("sessions/send");
+        parts.offer(SEND, "");
+        parts.show(SEND, false, "");
+        assert!(!parts.has_news());
+        parts.set_open(true);
+        parts.show_news();
+        assert_eq!(shown(&parts, ""), ["issue/list", "sessions/send"]);
+        assert_eq!(parts.passing.len(), 1, "one Send, not two");
+    }
+
+    /// A tab that opened the hidden panel for its own page alone stays the
+    /// only one that does: elsewhere the panel is hidden, and it waits.
+    #[test]
+    fn what_a_command_opens_leaves_a_page_its_own_tab() {
+        let mut parts = Parts::default();
+        parts.show(TEXT, true, "relays");
+        parts.offer(FILES, "relays");
+        assert!(parts.tabs_stand_open("relays") && !parts.tabs_stand_open("sessions"));
+        assert!(parts.shows("files/files", "relays") && !parts.has_news());
+        parts.offer(ISSUES, "sessions");
+        assert!(!parts.tabs_stand_open("sessions"));
+        assert!(parts.has_news());
+        parts.remove("relays/text");
+        assert!(!parts.tabs_stand_open("relays"));
     }
 
     /// The parts from the top: their tabs, the shown one's first.
