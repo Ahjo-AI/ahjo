@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_brain_contract::pages::{
     AGENT_FAILED, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
@@ -102,13 +102,43 @@ impl Asker {
         })?;
         let data = self.data.clone();
         let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
-        let answer: Answer =
-            (agent.ask(&prompt, &schema(), Some(&self.tools)).await).map_err(|why| {
-                Error::new(AGENT_FAILED, format!("{why}. brain search needs no agent"))
-            })?;
+        let answer = self.asked(agent, &prompt).await.map_err(|why| {
+            let search = "brain search needs no agent, nor does the tool brain_search";
+            Error::new(AGENT_FAILED, format!("{why}. {search}"))
+        })?;
         tokio::task::spawn_blocking(move || checked(&brain, answer, &chat_names(&data)?))
             .await
             .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
+    }
+}
+
+impl Asker {
+    /// What `agent` answers, or Codex in the time that is left when the limit
+    /// of Claude Code is used up and the file names neither.
+    async fn asked(&self, agent: Agent, prompt: &str) -> Result<Answer, String> {
+        let started = Instant::now();
+        let (schema, tools) = (schema(), Some(&self.tools));
+        let failed = match agent.ask(prompt, &schema, tools).await {
+            Ok(answer) => return Ok(answer),
+            Err(failed) => failed,
+        };
+        eprintln!("brain: a question got no answer: {}", failed.logged);
+        let has_other =
+            self.settings.agent.is_none() && agent.kind == Kind::Claude && is_here(Kind::Codex);
+        if !failed.is_used_up || !has_other {
+            return Err(failed.why);
+        }
+        // The model and the effort in the file are those of the first.
+        let other = Agent {
+            kind: Kind::Codex,
+            model: None,
+            effort: None,
+            within: agent.within.saturating_sub(started.elapsed()),
+        };
+        other.ask(prompt, &schema, tools).await.map_err(|other| {
+            eprintln!("brain: nor from the other agent: {}", other.logged);
+            format!("{}; and {}", failed.why, other.why)
+        })
     }
 }
 
