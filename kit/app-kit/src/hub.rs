@@ -270,10 +270,13 @@ impl Hub {
         self.answers = answers;
     }
 
-    /// Dials the configured node.
+    /// Dials the configured node. The nodes followed until now go, and the
+    /// pages hear it.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         let node = self.settings.node.clone();
+        let links = self.links();
         self.fleet.connect(&node);
+        self.links_changed(links, cx);
         cx.notify();
     }
 

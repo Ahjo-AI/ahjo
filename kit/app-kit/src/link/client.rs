@@ -70,12 +70,14 @@ impl Client {
         }
     }
 
-    /// Dials `base`, dropping any earlier link. Events arrive on `events`.
+    /// Dials `base`, dropping any earlier link and what was said on it: the
+    /// node there may be another. Events arrive on `events`.
     pub fn connect(&mut self, base: &str, events: async_channel::Sender<Event>) {
         self.link = None;
         self.link_id = LINKS.fetch_add(1, Ordering::Relaxed) + 1;
         self.base = base.to_string();
         self.state = LinkState::Connecting;
+        self.hello = None;
         self.reason = None;
         self.misses = 0;
         self.link = Some(self.net.open(
