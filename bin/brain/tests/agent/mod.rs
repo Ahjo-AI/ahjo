@@ -667,6 +667,24 @@ fn a_tool_that_reads_refuses_the_key_of_a_change() {
     assert_eq!(agent.calls("brain_propose_context", note), filed);
 }
 
+/// An edit says all it does: a word in it that means nothing here, such as one
+/// for every place, is refused and the page stays as it was.
+#[test]
+fn an_unknown_field_within_an_argument_is_refused() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let slug = agent.calls("brain_search", json!({"query": "oak"}))["results"][0]["id"].clone();
+    let page = agent.calls("brain_show", json!({"slug": slug}));
+    let word = page["content"].as_str().unwrap().split_whitespace().last();
+    let edit = json!({"slug": slug, "message": "Try.",
+        "edits": [{"old_text": word, "new_text": "Tar", "all": true}]});
+    let (code, said) = agent.refused("brain_edit_page", edit);
+    assert_eq!(code, "invalid_argument", "{said}");
+    assert!(said.contains("unknown field `all`"), "{said}");
+    assert_eq!(agent.calls("brain_show", json!({"slug": slug})), page);
+}
+
 /// A client keeps the list it read last. An argument that no tool takes is
 /// refused by the tool itself, so the same refusal is of the same tool.
 #[test]

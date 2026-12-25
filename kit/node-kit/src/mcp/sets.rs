@@ -310,7 +310,7 @@ struct CommandsFound {
     hint: Option<String>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 struct CommandMatch {
     name: String,
     /// reads, writes, sets or destroys.
@@ -503,7 +503,7 @@ impl Relays {
         let mut args = args.clone();
         // One among a read's arguments is the server's to refuse.
         if relay.name == CHANGE {
-            super::once::hoist(&mut args);
+            super::once::hoist(&mut args)?;
         }
         // A retry by the tool's other name is the same call to its key.
         args["command"] = given.command.clone().into();
@@ -590,8 +590,8 @@ impl Relays {
             .filter_map(|tool| Entry::forwarded(tool, area, self.runs));
         let every: Vec<Entry> = own.chain(forwarded).collect();
         let missing = silent.map(|area| format!("The {area} tools could not be searched now."));
-        let most = MOST_BYTES - missing.as_ref().map_or(0, |said| said.len() + 20);
-        let mut found = find(&every, self.vocabulary, args, most)?;
+        let room = missing.as_ref().map_or(0, |said| said.len() + 20);
+        let mut found = find(&every, self.vocabulary, args, room)?;
         if let Some(missing) = missing {
             found.hint = Some(match found.hint {
                 Some(hint) => format!("{hint} {missing}"),
@@ -837,13 +837,15 @@ fn short(text: &str, most: usize) -> String {
 /// the vocabulary says they mean, best first, as many as [`MOST_BYTES`]
 /// hold at a time, the best with its schema when it is the clear one; else
 /// the names nearest to the query and the areas, so a caller always has a
-/// next step.
+/// next step. A name among other words comes first with its schema, and what
+/// the words find after it. `room` is left free for what the caller adds.
 fn find(
     every: &[Entry],
     vocabulary: Vocabulary,
     args: SearchCommands,
-    most: usize,
+    room: usize,
 ) -> Result<CommandsFound, Error> {
+    let (most, most_with_schema) = (MOST_BYTES - room, MOST_WITH_SCHEMA - room);
     let offset = match args.cursor.as_deref() {
         None => 0,
         Some(cursor) => cursor.parse::<usize>().map_err(|_| {
@@ -862,35 +864,35 @@ fn find(
                 && area.as_deref().is_none_or(|area| c.area == area)
         })
         .collect();
-    let query = args
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
+    let asked = args.query.as_deref().unwrap_or_default().trim();
+    let query = asked.to_lowercase();
     // A command's exact name, as `issue_edit`, `issue edit` or `issue-edit`.
-    let exact = query.replace([' ', '-'], "_");
-    let named = |name: &str| candidates.iter().find(|c| c.name == name);
-    // Or the one name among its words, as in `schema of issue_edit`.
-    let mut among = query
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| word.contains('_'))
-        .filter_map(named);
-    let only = among.next().filter(|_| among.next().is_none());
-    if let Some(command) = named(&exact).or(only) {
+    let named = |said: &str| {
+        let form = one_form(said);
+        let same = |c: &&&Entry| one_form(c.name) == form;
+        (candidates.iter().find(|c| c.name == said)).or_else(|| candidates.iter().find(same))
+    };
+    if let Some(command) = named(asked) {
         return Ok(CommandsFound {
             commands: vec![command.matched("its name", true)],
             total: 1,
             ..CommandsFound::default()
         });
     }
+    // Or the one name among its words, as in `schema of issue_edit`.
+    let mut among = asked
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.chars().all(char::is_alphanumeric))
+        .filter_map(named);
+    let named = among.next().filter(|_| among.next().is_none()).copied();
     let terms = terms(&query, vocabulary);
     // How many matches are near the best; the first page shows only those.
     let mut strong = usize::MAX;
     // Whether the best is the one meant: each word met it, and no other is
     // near.
     let mut clear = false;
-    let ranked: Vec<(&Entry, String)> = if terms.is_empty() {
+    let mut ranked: Vec<(&Entry, String)> = if terms.is_empty() {
         if area.is_none() && args.effect.is_none() {
             return Ok(CommandsFound {
                 areas: areas(every),
@@ -951,6 +953,16 @@ fn find(
             .map(|(_, _, c, why)| (c, why.join(", ")))
             .collect()
     };
+    if let Some(named) = named {
+        let at = ranked.iter().position(|(c, _)| c.name == named.name);
+        if let Some(at) = at {
+            ranked.remove(at);
+        }
+        ranked.insert(0, (named, "its name".to_owned()));
+        if at.is_none_or(|at| at >= strong) {
+            strong = strong.saturating_add(1);
+        }
+    }
     if ranked.is_empty() {
         let within = match &area {
             Some(area) if candidates.is_empty() => {
@@ -979,43 +991,67 @@ fn find(
         ));
     }
     let page = if offset == 0 { PAGE.min(strong) } else { PAGE };
-    let mut commands: Vec<CommandMatch> = ranked
+    let first = ranked
+        .get(offset)
+        .map(|(command, why)| (*command, why.clone()));
+    let whole = first
+        .filter(|_| offset == 0 && (clear || named.is_some()))
+        .map(|(command, why)| command.matched(&why, true));
+    let commands: Vec<CommandMatch> = ranked
         .into_iter()
         .skip(offset)
         .take(page)
         .map(|(command, why)| command.matched(&why, false))
         .collect();
-    let whole = (clear && offset == 0).then(|| {
-        let (best, why) = (&commands[0].name, &commands[0].why);
-        let best = every.iter().find(|c| c.name == *best)?;
-        Some(best.matched(why, true))
-    });
-    loop {
-        let next = offset + commands.len();
-        let mut found = CommandsFound {
+    let answer = |count: usize| {
+        let next = offset + count;
+        CommandsFound {
+            commands: commands[..count].to_vec(),
             total,
             next_cursor: (next < total).then(|| next.to_string()),
-            hint: (offset == 0 && strong < PAGE.min(total) && commands.len() == strong)
+            hint: (offset == 0 && strong < PAGE.min(total) && count == strong)
                 .then(|| "Weaker matches follow under next_cursor.".to_owned()),
-            commands,
             ..CommandsFound::default()
-        };
-        if bytes(&found) <= most || found.commands.len() < 2 {
-            if let Some(whole) = whole.flatten() {
-                let without = std::mem::replace(&mut found.commands[0], whole);
-                if bytes(&found) > MOST_WITH_SCHEMA {
-                    let name = &without.name;
-                    let ask = format!("Search for {name} by its exact name for its input schema.");
-                    let hint = found.hint.take().map(|hint| format!("{hint} {ask}"));
-                    found.hint = Some(hint.unwrap_or(ask));
-                    found.commands[0] = without;
-                }
+        }
+    };
+    // As many as fit, and one always.
+    for count in (2..=commands.len()).rev() {
+        let mut found = answer(count);
+        let fits = bytes(&found) <= most;
+        if let Some(whole) = &whole {
+            found.commands[0] = whole.clone();
+            if fits && bytes(&found) <= most_with_schema {
+                return Ok(found);
             }
+        } else if fits {
             return Ok(found);
         }
-        commands = found.commands;
-        commands.pop();
     }
+    let mut found = answer(commands.len().min(1));
+    if let Some(whole) = whole {
+        let without = std::mem::replace(&mut found.commands[0], whole);
+        if bytes(&found) > most_with_schema {
+            // The cursor says as much.
+            found.hint = None;
+        }
+        if named.is_none() && bytes(&found) > most_with_schema {
+            let ask = format!(
+                "Search for {} by its exact name for its input schema.",
+                without.name
+            );
+            found.hint = Some(match found.hint {
+                Some(hint) => format!("{hint} {ask}"),
+                None => ask,
+            });
+            found.commands[0] = without;
+        }
+    }
+    Ok(found)
+}
+
+/// `name` in the one form that names are compared in.
+fn one_form(name: &str) -> String {
+    name.to_lowercase().replace([' ', '-'], "_")
 }
 
 /// How many bytes `found` is as it is sent.
@@ -1112,9 +1148,10 @@ fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>)
 /// Where `term` meets `command`, best first: a noun (the name's first
 /// word, or the thing a longer name ends with, as `quota` of
 /// `harness_show_quota`) counts 4, the verb 3, another word of the name 2,
-/// a word of its description 1. A thing said in another form counts as a
-/// verb: `comment` is what issue_comment does as much as it is among the
-/// comments of issue_list_comments.
+/// a word of its description 1. A thing the query says in another form counts
+/// as a verb: `comment` is what issue_comment does as much as it is among the
+/// comments of issue_list_comments. The form of a word that the vocabulary
+/// gives says nothing, as the query did not choose it.
 fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
     let matches = |word: &str| {
         term.means.iter().any(|m| same(m, word))
@@ -1123,8 +1160,12 @@ fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
     let words = &command.words;
     let object = (words.len() > 2).then(|| words[words.len() - 1]);
     if let Some(noun) = std::iter::once(words[0]).chain(object).find(|w| matches(w)) {
-        let said = |word: &str| term.said == word || term.means.contains(&word);
-        let points = if noun == words[0] || said(noun) { 4 } else { 3 };
+        let meant = term.means.iter().any(|means| same(means, noun));
+        let points = if noun == words[0] || meant || term.said == *noun {
+            4
+        } else {
+            3
+        };
         return Some((points, noun.to_owned()));
     }
     // The verb is the name's second word; one further in (`launch` in
@@ -1298,15 +1339,7 @@ mod tests {
 
     fn search(every: &[Command], args: Value) -> Value {
         let every: Vec<Entry> = Entry::commands(every, ALL).collect();
-        json!(
-            find(
-                &every,
-                WORDS,
-                serde_json::from_value(args).unwrap(),
-                MOST_BYTES
-            )
-            .unwrap()
-        )
+        json!(find(&every, WORDS, serde_json::from_value(args).unwrap(), 0).unwrap())
     }
 
     fn names(found: &Value) -> Vec<&str> {
@@ -1460,7 +1493,7 @@ mod tests {
         let exact = every[3].name;
         for query in ["lamp", exact, &name, &odd] {
             let args = serde_json::from_value(json!({ "query": query })).unwrap();
-            let mut found = json!(find(&every, &[], args, MOST_BYTES).unwrap());
+            let mut found = json!(find(&every, &[], args, 0).unwrap());
             for one in found["commands"].as_array_mut().unwrap() {
                 one.as_object_mut().unwrap().remove("input_schema");
             }
@@ -1482,16 +1515,69 @@ mod tests {
 
     #[test]
     fn an_exact_name_is_looked_up_with_its_schema() {
-        for query in [
-            "issue_edit",
-            "issue edit",
-            "Issue-Edit",
-            "schema of issue_edit",
-        ] {
+        for query in ["issue_edit", "issue edit", "Issue-Edit"] {
             let found = search(&every(), json!({ "query": query }));
             assert_eq!(names(&found), ["issue_edit"], "{query}");
             assert_eq!(found["commands"][0]["input_schema"]["type"], "object");
         }
+    }
+
+    /// A name among other words comes first with its schema; what the words
+    /// find besides is not hidden, and is counted.
+    #[test]
+    fn a_name_among_words_comes_before_what_they_find() {
+        for query in ["schema of issue_edit", "`issue-edit`, not issues"] {
+            let found = search(&every(), json!({ "query": query }));
+            assert_eq!(names(&found)[0], "issue_edit", "{found}");
+            let one = &found["commands"][0];
+            assert_eq!(one["why"], "its name");
+            assert_eq!(one["input_schema"]["type"], "object");
+            assert_eq!(found["total"], 2, "{found}");
+            let cursor = json!({ "query": query, "cursor": found["next_cursor"] });
+            let rest = match found["next_cursor"].is_string() {
+                true => names(&search(&every(), cursor)) == ["issue_list"],
+                false => names(&found)[1..] == ["issue_list"],
+            };
+            assert!(rest, "{found}");
+        }
+    }
+
+    /// A forwarded server names its tools as it likes: each is found by its
+    /// name as it was given.
+    #[test]
+    fn a_name_is_found_in_whatever_form_it_has() {
+        for name in ["make-image", "Make_Image", "makeImage"] {
+            let tools = [name, "image_show"]
+                .map(|name| json!({ "name": name, "description": "Of an image." }));
+            let every: Vec<Entry> = (tools.iter())
+                .filter_map(|tool| Entry::forwarded(tool, "lamp", ALL))
+                .collect();
+            let args = serde_json::from_value(json!({ "query": name })).unwrap();
+            let found = json!(find(&every, &[], args, 0).unwrap());
+            assert_eq!(names(&found), [name], "{found}");
+            assert!(found["commands"][0]["input_schema"].is_object(), "{found}");
+        }
+    }
+
+    /// What the caller adds to an answer has room within its most.
+    #[test]
+    fn room_is_left_for_what_is_added() {
+        let size = |length: usize, room: usize| {
+            let tool = json!({
+                "name": "lamp_light", "description": "Light a lamp.",
+                "inputSchema": { "type": "object", "properties": {
+                    "how": { "type": "string", "description": "x".repeat(length) } } },
+            });
+            let every = [Entry::forwarded(&tool, "lamp", ALL).unwrap()];
+            let args = serde_json::from_value(json!({ "query": "light the lamp" })).unwrap();
+            bytes(&find(&every, &[], args, room).unwrap())
+        };
+        // The longest schema that is given when nothing is added.
+        let length = (1..MOST_WITH_SCHEMA)
+            .rfind(|length| size(*length, 0) > MOST_BYTES)
+            .unwrap();
+        assert!(size(length, 0) <= MOST_WITH_SCHEMA);
+        assert!(size(length, 80) + 80 <= MOST_WITH_SCHEMA);
     }
 
     /// A clear match in words comes without a schema that would make the
@@ -1506,7 +1592,7 @@ mod tests {
         let every = [Entry::forwarded(&tool, "lamp", ALL).unwrap()];
         let search = |query: &str| {
             let args = serde_json::from_value(json!({ "query": query })).unwrap();
-            json!(find(&every, &[], args, MOST_BYTES).unwrap())
+            json!(find(&every, &[], args, 0).unwrap())
         };
         let clear = search("light the lamp");
         let one = &clear["commands"][0];
@@ -1588,7 +1674,7 @@ mod tests {
             &every,
             WORDS,
             serde_json::from_value(json!({ "query": "lamps", "cursor": "x" })).unwrap(),
-            MOST_BYTES,
+            0,
         );
         assert_eq!(wrong.err().unwrap().code, "invalid_argument");
     }

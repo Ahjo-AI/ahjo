@@ -839,6 +839,12 @@ impl Mcp {
             // One server, one instance: there is no other to name.
             Server::Product { .. } => Ok(()),
         };
+        // A key among command_change's arguments is kept by this call,
+        // before the mark, as one given to command_change itself.
+        let here = here.and_then(|()| match command.name {
+            sets::CHANGE => once::hoist(&mut args),
+            _ => Ok(()),
+        });
         let outcome = match here {
             Ok(()) => {
                 let transport = match caller.transport {
@@ -852,11 +858,6 @@ impl Mcp {
                 // keeps its transport.
                 let connector =
                     caller.connector || (caller.transport == "area" && through_connectors());
-                // A key among command_change's arguments is kept by this call,
-                // before the mark, as one given to command_change itself.
-                if command.name == sets::CHANGE {
-                    once::hoist(&mut args);
-                }
                 // Marked once the guard has kept the arguments as sent, so a
                 // retry with the same key is the same call.
                 let run = |mut args| {
