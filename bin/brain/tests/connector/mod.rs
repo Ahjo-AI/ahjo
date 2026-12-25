@@ -532,6 +532,10 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
     };
     let links = format!("[a]({shared}/here.md) [b]({shared}/lost.md) [c]({shared}/../lost.md)");
     let expired = "\n<!-- expires: 2020-01-01 -->\nOak is cheap";
+    let undone = json!({"slug": "Building boats", "message": "Mend", "edits": [
+        {"old_text": "Oak is cheap", "new_text": "x y z"},
+        {"old_text": "x y z", "new_text": "Oak is cheap"},
+    ]});
     // The change, what is still said of it to the writer, and what only the
     // one who reads is told.
     for (tool, asked, both, only) in [
@@ -580,8 +584,14 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
         (
             "brain_edit_page",
             edit("Building boats", "no such words", "x"),
-            "0 times",
-            "knowledge/boats/boats.md",
+            "the edit was not made",
+            "is in knowledge/boats/boats.md 0 times",
+        ),
+        (
+            "brain_edit_page",
+            undone,
+            "the edit was not made",
+            "No change: knowledge/boats/boats.md",
         ),
         (
             "brain_edit_page",
@@ -593,12 +603,6 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
             "brain_edit_page",
             edit("Building boats", "Oak is cheap", "[[nowhere]] is cheap"),
             "broken link [[nowhere]]",
-            "knowledge/boats/boats.md",
-        ),
-        (
-            "brain_edit_page",
-            edit("Building boats", "Oak is cheap", "Oak is cheap"),
-            "No change",
             "knowledge/boats/boats.md",
         ),
         (

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
-    Claim, Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit, UnsupportedClaim,
+    Claim, EDIT_UNCLEAR, Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit,
+    UnsupportedClaim,
 };
 use ahjo_brain_engine::{
     Brain, Document, NotReady, POLICY_FILE, Page, Results, Search as Asked, Shown, Sorts, Unread,
@@ -546,8 +547,15 @@ pub fn tools(server: &Server) -> AgentTools {
                     message: signed(&asked.message, by().as_deref()),
                     local: false,
                 };
-                let done =
-                    crate::edit(brain, request).and_then(|done| written(done, &name, "Updated"));
+                let done = crate::edit(brain, request).and_then(|done| {
+                    // Edits that undo each other leave no commit to show for
+                    // what they tell of the page.
+                    let is_same = done.commit.is_none() && done.problems.is_empty();
+                    match is_same && !mcp::may_read() {
+                        true => Err(Error::new(EDIT_UNCLEAR, NOT_EDITED)),
+                        false => written(done, &name, "Updated"),
+                    }
+                });
                 done.map_err(|error| unplaced(brain, error, &name))
             }),
             server.runs(writes, |brain, asked: WritePage| {
@@ -658,11 +666,20 @@ fn unnamed(error: Error, path: &str) -> Error {
     Error::new(error.code, message)
 }
 
+/// All that one who may not read hears of an edit that was not made: how often
+/// its old text is in the page would tell what the page says.
+const NOT_EDITED: &str = "the edit was not made: each old text must be in the page exactly once, \
+                          and the page must read differently after it";
+
 /// `error`, which refused to edit the page `name`, without the paths of the
 /// pages that name may mean when the caller may not read them: a title is no
 /// way to learn a path.
 fn unplaced(brain: &Brain, mut error: Error, name: &str) -> Error {
     if mcp::may_read() {
+        return error;
+    }
+    if error.code == EDIT_UNCLEAR {
+        error.message = NOT_EDITED.into();
         return error;
     }
     match brain.paths(name).as_deref() {
