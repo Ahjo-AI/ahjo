@@ -37,6 +37,7 @@ mod tests {
             transport: "mcp",
             set: None,
             connector: false,
+            is_test: false,
             context: None,
             kept: Default::default(),
         };

@@ -398,7 +398,7 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
         .iter()
         .map(|p| setup.config.path(p))
         .collect();
-    let files = Files::new(setup.node.id.to_string(), &roots, setup.home.as_deref())?
+    let mut files = Files::new(setup.node.id.to_string(), &roots, setup.home.as_deref())?
         .with_scratch(scratch)
         // The apps the node hands out run on other machines.
         .withholding(setup.apps.iter().cloned().collect())
@@ -412,8 +412,10 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
                 .map(|p| setup.config.path(p))
                 .collect(),
         )
-        .map_err(|error| anyhow::anyhow!("[files] {error}"))?
-        .keeping_from_connectors(setup.dir.join(ahjo_node_kit::mcp::CALLS));
+        .map_err(|error| anyhow::anyhow!("[files] {error}"))?;
+    for kept in ahjo_node_kit::mcp::KEPT_FROM_CHATS {
+        files = files.keeping_from_connectors(setup.dir.join(kept));
+    }
     // A misspelled path would withhold nothing; one made later counts, so
     // this is said, not refused.
     for missing in files.roots.withheld_from_connectors_missing() {

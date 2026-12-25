@@ -6,9 +6,12 @@
 //! The user is mailed for one thing: a client never seen through the door
 //! before (its set, the product its User-Agent names, and the Cloudflare
 //! Access user when the tunnel says it), on its first message of any kind.
-//! So a stolen connector credential used from another client is told at
-//! once, even if it only reads. The clients seen are kept in
-//! `connector-clients`. No call is mailed, whatever it did (Perttu,
+//! So a stolen connector credential used from another client is told, even
+//! if it only reads; clients that come together are told together
+//! ([`super::new_clients`]). The clients seen are kept in
+//! `connector-clients`. A test that proves it runs on this machine
+//! ([`super::test_proof`]) is recorded as one, is not told, and makes no
+//! client known, so a real one of the same name is still told. No call is mailed, whatever it did (Perttu,
 //! 2026-12-17, SQ52: "Only these five"): one that could not be recorded is
 //! said in the node's log.
 //!
@@ -21,13 +24,15 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
+use super::new_clients::{New, NewClients};
 use super::rpc::Caller;
+use super::test_proof;
 
 /// The longest text of one argument the record keeps: a brief or a page
 /// whole, a large file's content cut.
@@ -43,7 +48,9 @@ const KEPT: usize = 64 << 10;
 /// `result` of a change that was done (a launch's session), `null`
 /// otherwise; `truncated`, when a text in them was cut at [`KEPT`];
 /// `answer_bytes`, the size of the whole message sent back, absent in lines
-/// from before it was kept (ahjo-k1dq.1).
+/// from before it was kept (ahjo-k1dq.1); `test`, that a test on this machine
+/// made the call, absent in lines from before a test proved itself
+/// (ahjo-k1dq.19).
 const RECORD_VERSION: u32 = 1;
 
 /// The record of calls, in the node's dir. Files withholds it from chats.
@@ -55,7 +62,9 @@ pub(crate) const CLIENTS: &str = "connector-clients";
 pub(crate) struct Door {
     /// The node the door is on, which makes a call's id unique across nodes.
     node: String,
-    notify: Option<PathBuf>,
+    dir: PathBuf,
+    /// Tells of new clients, when a command to tell with is configured.
+    news: Option<Arc<NewClients>>,
     calls: PathBuf,
     clients: PathBuf,
     seen: Mutex<HashSet<String>>,
@@ -63,25 +72,42 @@ pub(crate) struct Door {
 
 impl Door {
     /// The door of the node whose dir is `dir`, with the clients it has
-    /// seen before.
+    /// seen before. Called within the runtime.
     pub(crate) fn open(dir: &Path, node: &str, notify: Option<PathBuf>) -> std::io::Result<Door> {
         let clients = dir.join(CLIENTS);
-        let seen = match std::fs::read_to_string(&clients) {
+        let mut seen: HashSet<String> = match std::fs::read_to_string(&clients) {
             Ok(text) => text.lines().map(str::to_owned).collect(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
             Err(error) => return Err(error),
         };
+        let calls = dir.join(CALLS);
+        let news = match notify {
+            Some(command) => Some(NewClients::open(dir, calls.clone(), move |notice| {
+                let command = command.clone();
+                Box::pin(async move { run(&command, &notice).await })
+            })?),
+            None => None,
+        };
+        // Those kept to be told may have been kept no further.
+        seen.extend(news.iter().flat_map(|news| news.untold()));
         Ok(Door {
             node: node.to_owned(),
-            notify,
-            calls: dir.join(CALLS),
+            dir: dir.to_owned(),
+            news,
+            calls,
             clients,
             seen: Mutex::new(seen),
         })
     }
 
-    /// A message came through the door to `set` with `headers`: tells the
-    /// user if its client is one never seen before.
+    /// Whether the message with `headers` is a test's, run on this machine.
+    /// Takes its proof out of `headers`.
+    pub(super) fn take_test_proof(&self, headers: &mut HeaderMap) -> bool {
+        test_proof::take(headers, &self.dir)
+    }
+
+    /// A message that is no test's came through the door to `set` with
+    /// `headers`: the user is told if its client is one never seen before.
     pub(super) fn arrived(&self, set: &str, who: &str, headers: &HeaderMap) {
         let client = client(set, headers);
         {
@@ -89,6 +115,9 @@ impl Door {
             if !seen.insert(client.clone()) {
                 return;
             }
+        }
+        if let Some(news) = &self.news {
+            news.came(New::of(set, &client, who));
         }
         let kept = append(&self.clients, &format!("{client}\n"));
         if let Err(why) = &kept {
@@ -98,17 +127,6 @@ impl Door {
             );
         }
         eprintln!("ahjo: a new connector client: {client}");
-        self.tell(
-            format!("Ahjo: a new client is using the {set} connector"),
-            format!(
-                "A client the node has not seen before sent its first message to the {set} \
-                 connector: {client}, from {who}.\n\n\
-                 If you just connected a chat app or it updated, this is it and nothing \
-                 needs doing. If not, someone may be using a stolen connector credential: \
-                 turn the connector off (Cloudflare Access or the tunnel) and look at {}.",
-                self.calls.display()
-            ),
-        );
     }
 
     /// `caller` ran `tool`, which `changes` something or only reads, with the
@@ -144,6 +162,7 @@ impl Door {
             "changes": changes,
             "error": error,
             "from": caller.context,
+            "test": caller.is_test,
             "arguments": arguments,
             "result": result,
             "truncated": cut_arguments || cut_result,
@@ -155,18 +174,6 @@ impl Door {
                 self.calls.display()
             );
         }
-    }
-
-    fn tell(&self, subject: String, body: String) {
-        let Some(command) = self.notify.clone() else {
-            return;
-        };
-        let notice = json!({ "kind": "connector_write", "subject": subject, "body": body });
-        tokio::spawn(async move {
-            if let Err(why) = run(&command, &notice).await {
-                eprintln!("ahjo: notice {} failed: {why}", command.display());
-            }
-        });
     }
 }
 
@@ -279,7 +286,7 @@ pub(super) fn product(who: &str) -> &str {
         .map_or("-", |(_, agent)| product_of(agent))
 }
 
-fn append(path: &Path, text: &str) -> std::io::Result<()> {
+pub(super) fn append(path: &Path, text: &str) -> std::io::Result<()> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
