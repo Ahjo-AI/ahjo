@@ -47,7 +47,9 @@ const RUN_HELP: &str = "
 Wait until this machine has room for a command, run it, and say at the end
 what it held. It runs in a systemd scope of its own, and its room is kept
 until every process of it has ended. A command run inside such a job uses
-that job's room. Host does not give out this machine's room yet: without
+that job's room. Files, sockets and pipes the caller left open for it reach
+the command, as when a shell starts it, so a lock held through one stays held
+until the job lets go of it. Host does not give out this machine's room yet: without
 --state it refuses, and heavy run is the one to use.
 
   --memory          GiB: the most memory it may use, enforced. What is

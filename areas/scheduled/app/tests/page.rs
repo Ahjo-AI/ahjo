@@ -30,8 +30,32 @@ struct Fixture {
     fakes: Option<std::sync::Arc<ahjo_testkit::sessions::FakeSessions>>,
 }
 
+/// The minutes between sends of the prompts the tests know by their bands. A
+/// day is a band when more than `LISTED_A_DAY` (12) of its sends are still to
+/// come, so with now at 12:xx ([`midday`]) an hourly prompt's day is none.
+const OFTEN: &str = "30";
+
+/// Puts now at 12:xx in this process's zone, a whole-hour one, so today, the
+/// last day the week shows on a Sunday, has eleven hours and more to come
+/// whenever the tests run (ahjo-qbuq).
+fn midday() {
+    let hour = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .hour();
+    // An `Etc/GMT` name's sign is the reverse of its offset.
+    let zone = match 12 - hour {
+        0 => "Etc/GMT".to_owned(),
+        east if east > 0 => format!("Etc/GMT-{east}"),
+        west => format!("Etc/GMT+{}", -west),
+    };
+    // SAFETY: called before the test starts a thread or reads the zone; each
+    // test is a process of its own.
+    unsafe { std::env::set_var("TZ", zone) };
+}
+
 /// A node with a session `alpha` and one prompt made through the CLI.
 fn start() -> Option<Served<Fixture>> {
+    midday();
     let tmux = Server::start_in("scheduled-page")?;
     Some(serve(move || async move {
         tmux.new_session("alpha", 100, 30);
@@ -68,7 +92,7 @@ fn start() -> Option<Served<Fixture>> {
             "--sessions",
             "alpha",
             "--every",
-            "60",
+            OFTEN,
             "--node",
             &node.url(),
         ]
@@ -1060,6 +1084,7 @@ fn the_page_shows_prompts_on_the_week_and_makes_them_where_pressed(cx: &mut Test
 /// their listings as on a slow node; one prompt to alpha, made through
 /// the CLI.
 fn start_slow() -> Served<Fixture> {
+    midday();
     serve(move || async move {
         let prompts = ahjo_testkit::fresh_dir("scheduled-slow").join("prompts");
         std::fs::create_dir_all(&prompts).unwrap();
@@ -1077,7 +1102,7 @@ fn start_slow() -> Served<Fixture> {
             "--sessions",
             "alpha",
             "--every",
-            "60",
+            OFTEN,
             "--node",
             &node.url(),
         ]
