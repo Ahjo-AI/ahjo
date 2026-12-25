@@ -1,0 +1,9 @@
+ Do you want to proceed?
+
+ ❯ 1. Run both steps:
+        1. build the app
+        2. delete the old one
+   2. Only build
+   3. No
+
+ Esc to cancel

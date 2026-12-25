@@ -3,10 +3,9 @@
 //! sent, what the chosen attempt gave, and its gate's verdict. Each link
 //! opens a file beside the board, or reads a text that has no file.
 
-use super::attempts::{Outcome, outcome};
+use super::attempts::{Deciding, Outcome, outcome};
 use super::attempts_grid::{Kind as ItemKind, Looked, join, kind_of, label_of, path_of, shown};
 use ahjo_relays_contract::{AttemptVerdict, RunEvidence, StepAttempt};
-use std::collections::HashSet;
 
 /// One line of links, at the board's scale of one.
 pub const LINE: f32 = 17.;
@@ -196,13 +195,13 @@ pub fn verdict(v: &AttemptVerdict, attempt: i64, word: &str) -> Link {
 }
 
 /// What the attempt came to at one gate, in the words and colours the
-/// attempts use (`waiting` names the gates that wait for the user).
-pub fn gate_outcome(attempt: &StepAttempt, gate: &str, waiting: &HashSet<String>) -> Outcome {
+/// attempts use.
+pub fn gate_outcome(attempt: &StepAttempt, gate: &str, deciding: &Deciding) -> Outcome {
     let mut at_gate = attempt.clone();
     at_gate
         .verdicts
         .retain(|v| v.gate_id == gate && !v.superseded);
-    outcome(&at_gate, waiting)
+    outcome(&at_gate, deciding)
 }
 
 /// The gate's latest verdict on the attempt, if it judged it.
@@ -423,11 +422,20 @@ mod tests {
         };
         let mut a = attempt(1, vec![]);
         a.verdicts = vec![verdict("review", "", true), verdict("other", "fail", false)];
-        let none = HashSet::new();
-        let waiting = HashSet::from(["review".to_owned()]);
+        let none = Deciding::default();
+        let stopped = Deciding {
+            is_stopped: true,
+            ..none.clone()
+        };
+        let waiting = Deciding {
+            waiting: std::collections::HashSet::from(["review".to_owned()]),
+            ..stopped.clone()
+        };
         // Its judge works on it, unless the gate waits for the user.
         assert_eq!(gate_outcome(&a, "review", &none), Outcome::Judging);
         assert_eq!(gate_outcome(&a, "review", &waiting), Outcome::Waiting);
+        // Nobody judges in a run that is blocked or stopped.
+        assert_eq!(gate_outcome(&a, "review", &stopped), Outcome::Stopped);
         // Deciding still, it has no reason to give after its word.
         assert_eq!(
             super::verdict(&a.verdicts[0], 1, "judging").words,

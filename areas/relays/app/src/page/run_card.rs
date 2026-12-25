@@ -223,7 +223,7 @@ impl RelaysPage {
         let Some(attempt) = self.board_attempt(id) else {
             return body.child(div().text_color(t.text2).child("Not reached yet."));
         };
-        let outcome = words::outcome(attempt, &self.waiting());
+        let outcome = words::outcome(attempt, &self.deciding());
         let tried = self
             .step_attempts(id)
             .map(|s| s.attempts.len())

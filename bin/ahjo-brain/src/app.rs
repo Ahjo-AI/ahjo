@@ -295,6 +295,8 @@ pub struct BrainApp {
     /// that an answer to what no longer stands is left.
     days_read: u64,
     days_asked: u64,
+    /// What days added up to, as it was written while the app ran.
+    sums: Vec<Rc<slider::Sum>>,
     /// The time zone and the day the timeline's days were read for.
     days_as_of: Option<(String, i64)>,
     /// The app's own settings, kept in their file and read again when it
@@ -496,6 +498,7 @@ impl BrainApp {
             timeline: None,
             days_read: 0,
             days_asked: 0,
+            sums: vec![],
             days_as_of: None,
             settings,
             frame,

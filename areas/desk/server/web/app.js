@@ -161,6 +161,9 @@ function answerLine(a) {
 }
 
 // Where an answer was given when it was not in the app or here, such as on ChatGPT.
+// What an answer sent from here says it was given in: a Desk app then tells
+// the session that asked.
+const HERE = 'the browser page';
 const givenOn = answer => answer?.via ? ` (on ${answer.via})` : '';
 
 // ---- Drafts ----
@@ -487,7 +490,7 @@ async function done() {
   const id = state.id, round = state.round, comment = $('#reply').value.trim();
   $$('#dock button').forEach(b => b.disabled = true);
   try {
-    take(askOf(await call('ask_done', {id, round, comment})));
+    take(askOf(await call('ask_done', {id, round, comment, via: HERE})));
     await refresh();
   } catch (e) {
     notify(e.message, true);
@@ -681,7 +684,7 @@ async function answer(verdict) {
   try {
     await persistMarks();
     const attachments = await sendFiles(list);
-    await call('ask_answer', {id, round, verdict, options, comment, answers, attachments});
+    await call('ask_answer', {id, round, verdict, options, comment, answers, attachments, via: HERE});
   } catch (e) {
     state.sending = false;
     notify('Not saved: ' + e.message, true);
@@ -692,7 +695,9 @@ async function answer(verdict) {
   state.sending = false;
   localStorage.removeItem(key);
   state.files.delete(key);
-  notify(verdict === 'close work' ? 'Saved. The work is closed.' : 'Saved. The agent will see it.');
+  notify(verdict === 'close work' ? 'Saved. The work is closed.' : a.session
+    ? 'Saved. The Desk app tells the session that asked, now or when it is next opened.'
+    : 'Saved. The agent sees it when it next looks at the desk.');
   const order = visible().map(a => a.id), at = order.indexOf(id);
   const isStill = isShown(key);
   if (isStill) state.id = null;

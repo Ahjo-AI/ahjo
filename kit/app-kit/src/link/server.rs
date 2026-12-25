@@ -187,6 +187,20 @@ pub async fn off<T: Send + 'static>(
     (runtime().spawn(work).await).unwrap_or_else(|e| Err(Error::new("task_failed", e.to_string())))
 }
 
+/// As [`off`], for work that is only worth doing while somebody waits: once
+/// this is dropped, the work is too, and so the request it is at.
+pub async fn off_while_held<T: Send + 'static>(
+    work: impl Future<Output = Result<T, Error>> + Send + 'static,
+) -> Result<T, Error> {
+    let mut held = tokio::task::JoinSet::new();
+    held.spawn_on(work, runtime().handle());
+    match held.join_next().await {
+        Some(Ok(done)) => done,
+        Some(Err(e)) => Err(Error::new("task_failed", e.to_string())),
+        None => Err(Error::new("task_failed", "the work was not begun")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::host;

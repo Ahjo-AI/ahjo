@@ -3,7 +3,7 @@
 //! growing waits, then parked until somebody asks for it.
 
 use ahjo_core::Error;
-use ahjo_desk_model::{Ask, Status, Target, Undelivered, Verdict};
+use ahjo_desk_model::{Ask, COMMAND_LINE, Status, Target, Undelivered, Verdict};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::store::{Desk, Store, failed, read};
@@ -11,6 +11,10 @@ use crate::store::{Desk, Store, failed, read};
 /// How long to wait after each failure, in milliseconds. One more and it is
 /// parked: after most of a working day.
 const WAITS: [i64; 6] = [10_000, 60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
+
+/// What `delivery.target` says of an answer whose session is still to be told
+/// of it. A Desk app tells it, not the server: it waits for one to take it.
+pub(crate) const SESSION: &str = "session";
 
 /// One thing to pass on.
 #[derive(Debug)]
@@ -52,10 +56,34 @@ pub(crate) fn queue(
         )
         .map_err(failed)?;
     }
+    queue_telling(db, key, ask, is_answer)?;
     match is_answer && desk.tells_brain {
         true => queue_page(db, key, ask.revision),
         false => Ok(()),
     }
+}
+
+/// The session that asked is to be told of an answer given in a chat or on
+/// the browser page. The Desk app tells it of one it sends itself, and of an
+/// ask that has moved on there is nothing left to tell.
+fn queue_telling(db: &Connection, key: i64, ask: &Ask, is_answer: bool) -> Result<(), Error> {
+    db.execute(
+        "DELETE FROM delivery WHERE ask = ?1 AND target = ?2",
+        params![key, SESSION],
+    )
+    .map_err(failed)?;
+    let via = ask.now.answer.as_ref().and_then(|it| it.via.as_deref());
+    let session = ask.now.posted.session.as_deref().unwrap_or_default();
+    let is_told_here = via.is_none_or(|via| via == COMMAND_LINE);
+    if !is_answer || is_told_here || session.is_empty() || ask.now.status != Status::Answered {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT INTO delivery (ask, target, change) VALUES (?1, ?2, ?3)",
+        params![key, SESSION, ask.revision],
+    )
+    .map(drop)
+    .map_err(failed)
 }
 
 /// The page is the whole ask as it is when it is written, so one is enough.
@@ -199,10 +227,10 @@ impl Store {
             .prepare_cached(
                 "SELECT desk, key, prefix || number, bead, target, tries, due IS NULL, why \
                  FROM delivery JOIN ask ON ask.id = delivery.ask JOIN desk ON desk.id = ask.desk \
-                 WHERE ?1 IS NULL OR key = ?1 ORDER BY delivery.id",
+                 WHERE (?1 IS NULL OR key = ?1) AND target <> ?2 ORDER BY delivery.id",
             )
             .map_err(failed)?;
-        let rows = found.query_map([desk], |row| {
+        let rows = found.query_map(params![desk, SESSION], |row| {
             let to: String = row.get(4)?;
             let mut it = Undelivered {
                 desk: row.get(1)?,
@@ -225,6 +253,41 @@ impl Store {
         rows.and_then(Iterator::collect).map_err(failed)
     }
 
+    /// The asks of `desk` whose session is still to be told of an answer, the
+    /// oldest answer first.
+    pub fn untold(&self, desk: &str) -> Result<Vec<Ask>, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        let db = self.db();
+        let mut found = db
+            .prepare_cached(
+                "SELECT number FROM delivery JOIN ask ON ask.id = delivery.ask \
+                 WHERE desk = ?1 AND target = ?2 ORDER BY delivery.id",
+            )
+            .map_err(failed)?;
+        let rows = found.query_map(params![desk_id, SESSION], |row| row.get(0));
+        let numbers: Vec<i64> = rows.and_then(Iterator::collect).map_err(failed)?;
+        let ask = |number: i64| read(&db, *desk_id, desk, &format!("{}{number}", desk.prefix));
+        (numbers.into_iter())
+            .map(|number| Ok(ask(number)?.1))
+            .collect()
+    }
+
+    /// The ask `id` as it is now, when whoever asks is the one to tell its
+    /// session of the answer to `round`: the first who asks is, and nobody
+    /// after. An answer may have been put in place of the one they had read.
+    pub fn take_telling(&self, desk: &str, id: &str, round: i64) -> Result<Option<Ask>, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, ask) = read(tx, *desk_id, desk, id)?;
+            if ask.now.round != round {
+                return Ok(None);
+            }
+            let its = "DELETE FROM delivery WHERE ask = ?1 AND target = ?2";
+            let taken = tx.execute(its, params![key, SESSION]).map_err(failed)?;
+            Ok((taken > 0).then_some(ask))
+        })
+    }
+
     /// Makes what has not arrived due now and tried as if anew: of these
     /// asks, or of all.
     pub fn retry(&self, desk: &str, ids: &[String]) -> Result<(), Error> {
@@ -244,13 +307,15 @@ impl Store {
         let (desk_id, desk) = self.desk(desk)?;
         self.write(|tx| {
             if ids.is_empty() {
-                let its = "WHERE ask IN (SELECT id FROM ask WHERE desk = ?1)";
-                return (tx.execute(&format!("{change} {its}"), [desk_id])).map_err(failed);
+                let its = "WHERE ask IN (SELECT id FROM ask WHERE desk = ?1) AND target <> ?2";
+                let its = format!("{change} {its}");
+                return tx.execute(&its, params![desk_id, SESSION]).map_err(failed);
             }
             let mut count = 0;
             for id in ids {
                 let (key, _) = read(tx, *desk_id, desk, id)?;
-                let done = tx.execute(&format!("{change} WHERE ask = ?1"), [key]);
+                let its = format!("{change} WHERE ask = ?1 AND target <> ?2");
+                let done = tx.execute(&its, params![key, SESSION]);
                 count += done.map_err(failed)?;
             }
             Ok(count)

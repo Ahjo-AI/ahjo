@@ -52,6 +52,11 @@ impl Clock {
         asleep
     }
 
+    /// Someone was there within [`AWAKE`].
+    pub fn is_awake(&self) -> bool {
+        self.now().is_some()
+    }
+
     /// Seconds since it began, and how much shows now; none once asleep.
     fn now(&self) -> Option<(f32, f32)> {
         let now = Instant::now();
@@ -346,6 +351,18 @@ mod tests {
         if let (Some(a), Some(b)) = (ember(10.), ember(10.2)) {
             assert!(b < a);
         }
+    }
+
+    #[test]
+    fn it_sleeps_a_while_after_the_pointer_last_moved() {
+        let clock = Clock::default();
+        assert!(!clock.is_awake(), "nobody was there yet");
+        assert!(clock.stir() && clock.is_awake());
+        let Some(long_ago) = Instant::now().checked_sub(AWAKE) else {
+            return;
+        };
+        clock.stirred.set(Some(long_ago));
+        assert!(!clock.is_awake());
     }
 
     #[test]

@@ -63,6 +63,7 @@ impl Area for Screens {
                         session: read.session,
                         pane: 1,
                         cut: None,
+                        next_cursor: None,
                         input_blocked: None,
                         text: SCREEN.into(),
                     })
