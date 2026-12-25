@@ -29,6 +29,9 @@ pub struct Typing {
     pub(super) upper: bool,
     /// The stretch being composed.
     pub(super) marked: Option<Range<usize>>,
+    /// Which of its owner's texts it is typed in, as
+    /// [`TextState::typed_in`] has it.
+    pub(super) typed_in: usize,
     history: TextHistory,
 }
 
@@ -139,6 +142,7 @@ impl Typing {
             selected: self.selected.clone(),
             reversed: self.reversed,
             upper: self.upper,
+            typed_in: self.typed_in,
         }
     }
 
@@ -313,6 +317,7 @@ impl Typing {
         self.selected = state.selected;
         self.reversed = state.reversed;
         self.upper = state.upper;
+        self.typed_in = state.typed_in;
         self.marked = None;
         true
     }

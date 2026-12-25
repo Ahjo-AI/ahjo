@@ -714,7 +714,20 @@ impl Document {
         }
     }
 
-    fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
+    /// Which of the page's own texts it is typed in, by a number the page
+    /// gave with [`set_typed_in`](Self::set_typed_in): undoing a step takes
+    /// it back to the one of the text that comes back. Opened with a text
+    /// it is 0.
+    pub fn typed_in(&self) -> usize {
+        self.typing.typed_in
+    }
+
+    pub fn set_typed_in(&mut self, n: usize) {
+        self.typing.typed_in = n;
+    }
+
+    /// Takes the last step back, or makes the one taken back again.
+    pub fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
         let was = self.typing.text.clone();
         let done = match back {
             true => self.typing.undo(),

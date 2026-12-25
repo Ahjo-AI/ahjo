@@ -297,7 +297,12 @@ impl Part {
 
     /// What its lines after the first begin with.
     pub(super) fn rest(&self) -> String {
-        format!("{}{}", self.lead, " ".repeat(self.bullet()))
+        // The first space after a quote's mark is the mark's.
+        let own = match self.lead.ends_with('>') {
+            true => " ",
+            false => "",
+        };
+        format!("{}{own}{}", self.lead, " ".repeat(self.bullet()))
     }
 
     /// Its lines after the first follow it to where it stands now.
@@ -424,6 +429,28 @@ impl Draft {
         self.to = self.from;
         self
     }
+
+    /// Without the spaces its paragraphs begin with, which are drawn
+    /// nowhere and may move one into the item before it. None: it has none.
+    fn unindented(&self) -> Option<Draft> {
+        let mut draft = self.clone();
+        let mut any = false;
+        for (n, part) in draft.parts.iter_mut().enumerate() {
+            let Body::Words(words) = &mut part.body else {
+                continue;
+            };
+            let had = words.letters.len();
+            words.trim_start();
+            let gone = had - words.letters.len();
+            any |= gone > 0 && part.kind == Kind::Para;
+            for at in [&mut draft.from, &mut draft.to] {
+                if at.part == n {
+                    at.letter = at.letter.saturating_sub(gone);
+                }
+            }
+        }
+        any.then_some(draft)
+    }
 }
 
 impl On<'_> {
@@ -499,8 +526,9 @@ impl On<'_> {
         }
         self.space_apart(&mut draft);
         self.number(&mut draft);
-        let (changes, selected, blocks) =
-            (self.fitted(draft.clone(), true)).or_else(|| self.fitted(draft, false))?;
+        let (changes, selected, blocks) = (self.fitted(draft.clone(), true))
+            .or_else(|| self.fitted(draft.unindented()?, true))
+            .or_else(|| self.fitted(draft, false))?;
         Some(Edit {
             changes,
             selected,
@@ -511,7 +539,9 @@ impl On<'_> {
     }
 
     /// The draft as it is, or fixed until it reads as it says. Not `strict`,
-    /// the selection need not be where it was meant.
+    /// the selection need not be where it was meant, nor a part in the
+    /// quotes and items it was meant to be in: a key that does so much is
+    /// better than one that does nothing.
     pub(super) fn fitted(&self, mut draft: Draft, strict: bool) -> Option<Tried> {
         const FIXES: [Fix; 7] = [
             Fix::Typed,
@@ -778,7 +808,8 @@ impl On<'_> {
                             && selects()
                     }
                 };
-                alike(&part.kind, &b.kind) && shows
+                let stands = part.quotes == b.quotes && part.depth == b.depth;
+                alike(&part.kind, &b.kind) && (stands || !strict) && shows
             })
             && others(draft.blocks.end..self.blocks.len(), &mut new)
             && new.next().is_none()

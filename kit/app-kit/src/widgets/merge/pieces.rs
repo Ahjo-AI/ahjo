@@ -262,7 +262,65 @@ impl Merge {
         let end = out.was.len();
         let (mine, theirs) = (m..out.mine.len(), t..out.theirs.len());
         out.piece(at..end, mine, theirs);
+        out.ask_of_keys();
         out
+    }
+
+    /// A key that both added to the header, each in a place of its own, is
+    /// one place to pick: with both lines the header would have it twice.
+    fn ask_of_keys(&mut self) {
+        // Its lines are above the words, which begin past its last line.
+        let is_mark = |line: &String| words(line) == "---";
+        if !self.was.first().is_some_and(is_mark) {
+            return;
+        }
+        let Some(end) = self.was.iter().skip(1).position(is_mark) else {
+            return;
+        };
+        while let Some((a, z)) = self.key_twice(end + 1) {
+            let (first, last) = (&self.pieces[a], &self.pieces[z]);
+            let one = Piece {
+                kind: Kind::Both,
+                was: first.was.start..last.was.end,
+                mine: first.mine.start..last.mine.end,
+                theirs: first.theirs.start..last.theirs.end,
+                pick: None,
+            };
+            self.pieces.splice(a..=z, [one]);
+        }
+    }
+
+    /// The first and the last of the pieces between two that add the same
+    /// key above line `end`, one in the edit and one in theirs.
+    fn key_twice(&self, end: usize) -> Option<(usize, usize)> {
+        let key = |line: &String| {
+            let (key, _) = line.split_once(':')?;
+            (!key.is_empty() && !key.starts_with([' ', '\t', '#', '-'])).then(|| key.to_owned())
+        };
+        let added = |piece: &Piece, lines: &[String]| {
+            let was: Vec<_> = self.was[piece.was.clone()].iter().filter_map(key).collect();
+            let mut keys: Vec<_> = lines.iter().filter_map(key).collect();
+            keys.retain(|key| !was.contains(key));
+            keys
+        };
+        let of = |side: Side| {
+            let pieces = self.pieces.iter().enumerate();
+            let head = pieces.take_while(move |(_, p)| p.was.end <= end);
+            head.filter(move |(_, p)| match side {
+                Side::Mine => matches!(p.kind, Kind::Mine | Kind::Both),
+                Side::Theirs => matches!(p.kind, Kind::Theirs | Kind::Both),
+            })
+        };
+        for (m, mine) in of(Side::Mine) {
+            let keys = added(mine, &self.mine[mine.mine.clone()]);
+            for (t, theirs) in of(Side::Theirs).filter(|(t, _)| *t != m) {
+                let others = added(theirs, &self.theirs[theirs.theirs.clone()]);
+                if others.iter().any(|key| keys.contains(key)) {
+                    return Some((m.min(t), m.max(t)));
+                }
+            }
+        }
+        None
     }
 
     /// Lines changed somewhere: one by one where each is still plainly the
@@ -340,6 +398,24 @@ impl Merge {
             out.extend(self.taken(piece)?.iter().map(String::as_str));
         }
         Some(out)
+    }
+
+    /// The text with both changes, and of what both changed the lines of
+    /// `side`.
+    pub fn text_with(mut self, side: Side) -> String {
+        for piece in &mut self.pieces {
+            piece.pick = Some(side);
+        }
+        self.text().unwrap_or_default()
+    }
+
+    /// The text both began from, with what both changed alike.
+    pub fn agreed(&self) -> String {
+        let lines = self.pieces.iter().flat_map(|piece| match piece.kind {
+            Kind::Kept => &self.mine[piece.mine.clone()],
+            _ => &self.was[piece.was.clone()],
+        });
+        lines.map(String::as_str).collect()
     }
 
     pub fn is_settled(&self) -> bool {
@@ -522,11 +598,18 @@ mod tests {
         m.pieces.iter().map(|p| p.kind).collect()
     }
 
-    fn picked(mut m: Merge, side: Side) -> String {
-        for p in &mut m.pieces {
-            p.pick = Some(side);
-        }
-        m.text().unwrap()
+    fn picked(m: Merge, side: Side) -> String {
+        m.text_with(side)
+    }
+
+    #[test]
+    fn what_both_changed_alike_is_agreed_on() {
+        let m = Merge::of(
+            "a\n-\nb\n-\nc\n-\nd\n",
+            "A\n-\nmine\n-\nc\n-\nD\n",
+            "A\n-\nb\n-\ntheirs\n-\nd!\n",
+        );
+        assert_eq!(m.agreed(), "A\n-\nb\n-\nc\n-\nd\n");
     }
 
     #[test]
@@ -620,6 +703,24 @@ mod tests {
         assert_eq!(rows[1].sign, Sign::Nothing(Side::Theirs));
         assert_eq!(rows[1].offers, Some(Side::Theirs));
         assert_eq!(picked(m, Side::Theirs), "a\n");
+    }
+
+    /// One key added to the header by both, each in a place of its own, is
+    /// one thing to pick; in the words such lines are only lines.
+    #[test]
+    fn a_header_key_added_by_both_is_picked() {
+        let page = |a: &str, b: &str| format!("---\nkind: x\n{a}summary: y\n{b}---\nWords.\n");
+        let (mine, theirs) = (page("", "topic: a\n"), page("topic: b\n", ""));
+        let m = Merge::of(&page("", ""), &mine, &theirs);
+        assert_eq!(m.text(), None);
+        assert_eq!(picked(m.clone(), Side::Mine), mine);
+        assert_eq!(picked(m, Side::Theirs), theirs);
+        // Another key each is nothing to ask about.
+        let m = Merge::of(&page("", ""), &page("", "area: a\n"), &theirs);
+        assert_eq!(m.text(), Some(page("topic: b\n", "area: a\n")));
+        let page = |a: &str, b: &str| format!("One.\n{a}Two.\n{b}");
+        let m = Merge::of(&page("", ""), &page("", "to: a\n"), &page("to: b\n", ""));
+        assert_eq!(m.text(), Some(page("to: b\n", "to: a\n")));
     }
 
     #[test]

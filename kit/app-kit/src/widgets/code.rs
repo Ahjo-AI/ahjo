@@ -116,6 +116,7 @@ pub struct Code {
     top: f32,
     left: Pixels,
     history: TextHistory,
+    typed_in: usize,
     selecting: bool,
     /// Show the last lines once the view knows how many it holds.
     end_pending: bool,
@@ -266,6 +267,7 @@ impl Code {
             top: 0.,
             left: px(0.),
             history: TextHistory::default(),
+            typed_in: 0,
             selecting: false,
             end_pending: false,
             area: None,
@@ -649,6 +651,7 @@ impl Code {
         self.left = px(0.);
         self.end_pending = false;
         self.history.clear();
+        self.typed_in = 0;
         cx.notify();
     }
 
@@ -930,13 +933,25 @@ impl Code {
         r.start + from_shown(&self.text[r.clone()], col)
     }
 
-    /// Notes the text as it stands before `edit` changes it.
+    /// Which of the page's own texts it is typed in, by a number the page
+    /// gave with [`set_typed_in`](Self::set_typed_in): undoing a step takes
+    /// it back to the one of the text that comes back.
+    pub fn typed_in(&self) -> usize {
+        self.typed_in
+    }
+
+    pub fn set_typed_in(&mut self, n: usize) {
+        self.typed_in = n;
+    }
+
+    /// The text as it stands, for the steps to undo.
     fn text_state(&self) -> TextState {
         TextState {
             text: self.text.clone(),
             selected: self.selected.clone(),
             reversed: self.reversed,
             upper: false,
+            typed_in: self.typed_in,
         }
     }
 
@@ -1010,6 +1025,7 @@ impl Code {
         self.text = state.text;
         self.selected = state.selected;
         self.reversed = state.reversed;
+        self.typed_in = state.typed_in;
         self.marked = None;
         self.reindex();
         self.reveal();

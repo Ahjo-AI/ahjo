@@ -1554,6 +1554,32 @@ fn no_key_changes_other_letters_or_their_styles() {
             let (now, was) = (stand(&sheet.blocks), stand(&blocks));
             assert_eq!(now, was, "{before:?}\n became {:?}", sheet.shown());
         }
+        // The quotes and the items each block stands in: those before the
+        // edit keep them whatever the key, and so do all when it is in one.
+        let within = |blocks: &[Block]| {
+            let shown = blocks.iter().filter(|b| !is_blank(b));
+            shown.map(|b| (b.quotes, b.depth)).collect::<Vec<_>>()
+        };
+        let (had, has) = (within(&blocks), within(&sheet.blocks));
+        let shown: Vec<&Block> = blocks.iter().filter(|b| !is_blank(b)).collect();
+        let first = shown.partition_point(|b| b.bytes.end < at.start);
+        let says = || format!("{before:?}\n became {:?}", sheet.shown());
+        assert_eq!(has.get(..first), Some(&had[..first]), "{}", says());
+        let is_in_one = (shown.get(first)).is_some_and(|b| {
+            b.bytes.start <= at.start
+                && at.end <= b.bytes.end
+                && !b.pieces.iter().all(|p| p.text.is_empty())
+        });
+        if matches!(key, Tab | Out) {
+            let quotes = |of: &[(usize, usize)]| of.iter().map(|b| b.0).collect::<Vec<_>>();
+            assert_eq!(quotes(&has), quotes(&had), "{}", says());
+        } else if is_in_one {
+            // Enter makes two of it, and one emptied is not drawn.
+            let (mut two, mut none) = (had.clone(), had.clone());
+            two.insert(first, had[first]);
+            none.remove(first);
+            assert!(has == had || has == two || has == none, "{}", says());
+        }
         let own = |l: &(char, Vec<u8>, usize)| (l.0, l.1.clone());
         let mut want: Vec<(char, Vec<u8>)> = was.iter().map(own).collect();
         let mut now: Vec<(char, Vec<u8>)> = styled(&sheet.blocks).iter().map(own).collect();
@@ -1719,6 +1745,15 @@ fn down_leaves_a_table_after_a_space() {
 fn stars_that_would_be_marks_stay_the_letters_typed() {
     let sheet = pressed("a|", &[Type("*b*")]);
     assert_eq!(sheet.drawn(), ["a*b*"]);
+}
+
+/// A paragraph after a list does not move into the last item by the spaces
+/// it is left to begin with, nor one pasted in a quoted item out of it.
+#[test]
+fn what_is_edited_keeps_its_quotes_and_its_level() {
+    check("- a\n\n|x\tb", &[Delete], "- a\n\n|b");
+    check("- a\n\n‹x›  b", &[Back], "- a\n\n|b");
+    check(">- a|", &[Paste("p\n\nq")], ">- ap\n>\n>   q|");
 }
 
 /// A style that Markdown cannot write there goes, where it is seen.

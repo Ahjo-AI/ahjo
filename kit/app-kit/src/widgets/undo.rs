@@ -26,6 +26,9 @@ pub struct TextState {
     /// The caret stood at the end of a row, not at the start of the next,
     /// where the text wraps between the two.
     pub upper: bool,
+    /// Which of its owner's texts it was typed in, by a number of the
+    /// owner's own: it comes back with the text.
+    pub typed_in: usize,
 }
 
 /// What an edit is, for whether it joins the step before it.
@@ -113,6 +116,7 @@ struct Older {
     selected: Range<usize>,
     reversed: bool,
     upper: bool,
+    typed_in: usize,
 }
 
 impl Older {
@@ -124,6 +128,7 @@ impl Older {
             selected: state.selected,
             reversed: state.reversed,
             upper: state.upper,
+            typed_in: state.typed_in,
         }
     }
 }
@@ -149,6 +154,7 @@ impl Stack {
                 selected: older.selected,
                 reversed: older.reversed,
                 upper: older.upper,
+                typed_in: older.typed_in,
             }
         });
         Some(state)
@@ -306,6 +312,7 @@ mod tests {
                 selected: at..at,
                 reversed: false,
                 upper: false,
+                typed_in: 0,
             };
             let s = c.to_string();
             let edit = TextEdit::Type {
@@ -323,6 +330,7 @@ mod tests {
             selected: text.len()..text.len(),
             reversed: false,
             upper: false,
+            typed_in: 0,
         }
     }
 
@@ -375,6 +383,7 @@ mod tests {
             selected: 0..0,
             reversed: false,
             upper: false,
+            typed_in: 0,
         };
         h.record(
             moved,
@@ -448,6 +457,30 @@ mod tests {
         h.put(texts[2], &puts, false);
         let now = h.undo(state("a c\nz y\n")).unwrap();
         assert_eq!(h.undo(now).unwrap().text, texts[0]);
+    }
+
+    #[test]
+    fn a_step_comes_back_with_what_it_was_typed_in() {
+        let of = |text: &str, typed_in| TextState {
+            typed_in,
+            ..state(text)
+        };
+        let all = [of("a", 0), of("ab", 0), of("abc", 1), of("ab", 2)];
+        let mut h = TextHistory::default();
+        for state in &all[..3] {
+            h.record(state.clone(), TextEdit::Whole, Instant::now());
+        }
+        let mut now = all[3].clone();
+        for state in all[..3].iter().rev() {
+            now = h.undo(now).unwrap();
+            assert_eq!(now, *state);
+        }
+        h.put("a", &[(0..0, "new ".into())], true);
+        now = of("new a", 0);
+        for state in &all[1..] {
+            now = h.redo(now).unwrap();
+            assert_eq!(now.typed_in, state.typed_in);
+        }
     }
 
     #[test]
