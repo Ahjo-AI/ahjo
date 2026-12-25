@@ -4,17 +4,20 @@
 //! so an answer cites nothing that is not in the brain.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ahjo_brain_contract::pages::{
-    AGENT_FAILED, Citation, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
+    AGENT_FAILED, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
 };
 use ahjo_brain_engine::{Brain, NotSaid};
 use ahjo_core::Error;
 use ahjo_node_kit::agent::{Agent, Kind, Tools, is_here};
 use ahjo_node_kit::mcp;
+use ahjo_node_kit::product::chat_names;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{settings::Ask, wire};
@@ -50,6 +53,8 @@ pub struct Asker {
     settings: Ask,
     /// The brain's tools that only read.
     tools: Tools,
+    /// The server's own folder.
+    data: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -71,8 +76,12 @@ struct Source {
 }
 
 impl Asker {
-    pub fn new(settings: Ask, tools: Tools) -> Asker {
-        Asker { settings, tools }
+    pub fn new(settings: Ask, tools: Tools, data: PathBuf) -> Asker {
+        Asker {
+            settings,
+            tools,
+            data,
+        }
     }
 
     pub async fn answer(
@@ -85,22 +94,40 @@ impl Asker {
             let message = format!("a question has from 1 to {LONGEST} bytes");
             return Err(Error::new("bad_request", message));
         }
+        let data = self.data.clone();
+        let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
+        let answer: Answer =
+            (self.says(&prompt, &schema(), Some(&self.tools), "brain search")).await?;
+        blocking(move || checked(&brain, answer, &chat_names(&data)?)).await
+    }
+
+    /// What the agent says to `prompt`, with the brain's `tools` if any.
+    /// `instead` is the command that needs no agent.
+    pub async fn says<T: DeserializeOwned>(
+        &self,
+        prompt: &str,
+        schema: &Value,
+        tools: Option<&Tools>,
+        instead: &str,
+    ) -> Result<T, Error> {
         let set = &self.settings;
         let within = Duration::from_secs(set.seconds.unwrap_or(SECONDS));
         let wanted = (set.agent, &set.model, &set.effort);
         let agent = installed(wanted, ("brain.ask", CLAUDE), within).map_err(|error| {
-            let message = format!("{}, or use brain search", error.message);
+            let message = format!("{}, or use {instead}", error.message);
             Error::new(&error.code, message)
         })?;
-        let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
-        let answer: Answer =
-            (agent.ask(&prompt, &schema(), Some(&self.tools)).await).map_err(|why| {
-                Error::new(AGENT_FAILED, format!("{why}. brain search needs no agent"))
-            })?;
-        tokio::task::spawn_blocking(move || checked(&brain, answer))
-            .await
-            .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
+        let said = agent.ask(prompt, schema, tools).await;
+        said.map_err(|why| Error::new(AGENT_FAILED, format!("{why}. {instead} needs no agent")))
     }
+}
+
+/// What `work` gives, off the server's own threads.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    (tokio::task::spawn_blocking(work).await)
+        .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
 }
 
 /// The brain's tools that only read, where the server at `address` has them.
@@ -171,7 +198,7 @@ fn schema() -> Value {
 }
 
 /// `answer` with only the sources that are in the brain.
-fn checked(brain: &Brain, answer: Answer) -> Result<QuestionAnswered, Error> {
+fn checked(brain: &Brain, answer: Answer, chats: &[String]) -> Result<QuestionAnswered, Error> {
     let mut answered = QuestionAnswered {
         missing: answer.missing.trim().to_owned(),
         ..QuestionAnswered::default()
@@ -182,10 +209,7 @@ fn checked(brain: &Brain, answer: Answer) -> Result<QuestionAnswered, Error> {
             // As a link names it.
             let page = page.trim().trim_start_matches("[[").trim_end_matches("]]");
             match brain.quoted(page, &quote)? {
-                Ok(page) => held.push(Citation {
-                    page: wire::line(&page),
-                    quote,
-                }),
+                Ok(page) => held.push(wire::citation(brain, &page, quote, chats)?),
                 Err(not) => why.push(told(page, not)),
             }
         }
@@ -206,7 +230,7 @@ fn checked(brain: &Brain, answer: Answer) -> Result<QuestionAnswered, Error> {
     Ok(answered)
 }
 
-fn told(page: &str, not: NotSaid) -> String {
+pub fn told(page: &str, not: NotSaid) -> String {
     match not {
         NotSaid::NoPage => format!("there is no page {page}"),
         NotSaid::Unreadable => format!("{page} cannot be read"),

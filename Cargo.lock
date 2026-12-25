@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-attention",
  "ahjo-brain",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-app-brain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-brain",
@@ -192,6 +192,7 @@ dependencies = [
  "futures-util",
  "gpui-pre",
  "gpui-pre-platform",
+ "jiff",
  "log",
  "serde",
  "serde_json",
@@ -201,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-app-desk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-desk-contract",
@@ -226,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-app-kit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-testkit",
@@ -255,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-app-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-core",
@@ -265,6 +266,7 @@ dependencies = [
  "async-channel",
  "futures-util",
  "gpui-pre",
+ "jiff",
  "log",
  "serde",
  "serde_json",
@@ -275,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-app-swarm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -302,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-attention"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-attention-contract",
  "ahjo-core",
@@ -326,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-attention-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -335,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-brain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-brain-contract",
  "ahjo-brain-engine",
@@ -358,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-brain-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -379,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-brain-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -389,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-brain-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "imbl",
@@ -413,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-brain-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-brain-contract",
  "ahjo-brain-engine",
@@ -431,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jiff",
  "schemars",
@@ -441,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-desk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-contract",
@@ -452,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-desk-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-model",
@@ -462,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-desk-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-model",
@@ -478,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-desk-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "schemars",
  "serde",
@@ -486,8 +488,9 @@ dependencies = [
 
 [[package]]
 name = "ahjo-desk-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "ahjo-brain-engine",
  "ahjo-core",
  "ahjo-desk-contract",
  "ahjo-desk-engine",
@@ -513,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-files"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-contract",
@@ -542,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-files-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -565,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-files-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -574,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-harness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-files-contract",
@@ -604,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-harness-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -623,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-harness-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-relay-model",
@@ -645,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-admission",
  "ahjo-core",
@@ -671,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-host-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -693,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-host-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -703,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-issue"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-issue-contract",
@@ -729,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-issue-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -758,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-issue-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-issue-ref",
@@ -774,7 +777,7 @@ version = "0.0.1"
 
 [[package]]
 name = "ahjo-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-media-contract",
@@ -794,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-media-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -803,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-node-kit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-node-kit",
@@ -832,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-plugins"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-node-kit",
@@ -848,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-plugins-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -869,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-plugins-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -918,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-relays"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-harness",
@@ -944,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-relays-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -975,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-relays-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-relay-model",
@@ -986,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-scheduled"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-node-kit",
@@ -1007,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-scheduled-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -1029,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-scheduled-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-relay-model",
@@ -1056,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-terminals"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-files-contract",
@@ -1081,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-terminals-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-app-kit",
  "ahjo-app-shell",
@@ -1119,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-terminals-contract"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "schemars",
@@ -1129,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "ahjo-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-node-kit",
@@ -1877,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-brain-contract",
  "ahjo-brain-server",
@@ -2741,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "desk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-contract",

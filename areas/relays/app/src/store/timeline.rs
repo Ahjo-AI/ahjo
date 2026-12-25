@@ -15,8 +15,10 @@ const QUIET_LEAST: u64 = 15 * 60 * 1000;
 /// together at most: wide enough to read what it was.
 const BROKEN_WIDTH: f32 = 0.18;
 const BROKEN_ALL: f32 = 0.36;
-/// Ticks closer than this share of the track keep only the first.
+/// The least share of the track a tick's time has to itself.
 const TICK_GAP: f32 = 0.07;
+/// The most round times between the start and the end.
+const MOST_TICKS: f32 = 7.;
 
 /// A stretch of the run's time and the part of the track it takes.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +42,10 @@ pub struct Scale {
 pub struct Tick {
     pub x: f32,
     pub label: String,
+    /// Its time is written to its left: it has no room before the end.
+    pub before: bool,
+    /// The part of the track its time takes.
+    room: (f32, f32),
 }
 
 /// Where a span starts and ends, in milliseconds; one still going ends `now`.
@@ -148,8 +154,11 @@ impl Scale {
     }
 
     /// Round clock times across the drawn-to-scale stretches, and the
-    /// time each broken stretch ends at, as local `HH:MM`.
-    pub fn ticks(&self) -> Vec<Tick> {
+    /// time each broken stretch ends at, as local `HH:MM`. A written time
+    /// takes `label` of the track, and no two of them touch.
+    pub fn ticks(&self, label: f32) -> Vec<Tick> {
+        let label = label.clamp(TICK_GAP, 1.);
+        let most = (1. / label).floor().min(MOST_TICKS) as u64;
         const STEPS: [u64; 12] = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
         let shown: u64 = self
             .pieces
@@ -160,20 +169,29 @@ impl Scale {
         let step = STEPS
             .iter()
             .map(|minutes| minutes * 60_000)
-            .find(|step| shown / step <= 7)
+            .find(|step| shown / step <= most)
             .unwrap_or(1440 * 60_000);
         let offset = local_offset_ms(self.pieces.first().map_or(0, |p| p.from));
         let mut ticks: Vec<Tick> = Vec::new();
         let put = |at: u64, ticks: &mut Vec<Tick>, first: bool| {
             let x = self.x(at);
+            let before = x + label > 1.;
+            let room = if before {
+                (x - label, x)
+            } else {
+                (x, x + label)
+            };
+            let touches = |t: &Tick| t.room.0 < room.1 && room.0 < t.room.1;
             if first {
-                ticks.retain(|t| (t.x - x).abs() >= TICK_GAP);
-            } else if ticks.iter().any(|t| (t.x - x).abs() < TICK_GAP) {
+                ticks.retain(|t| !touches(t));
+            } else if ticks.iter().any(touches) {
                 return;
             }
             ticks.push(Tick {
                 x,
                 label: clock(at),
+                before,
+                room,
             });
         };
         // The start and a broken stretch's end first: where the run began
@@ -412,10 +430,18 @@ mod tests {
         assert!(xs.windows(2).all(|w| w[0] <= w[1]), "{xs:?}");
         // The time after the break is a tick of its own, and round ticks
         // never crowd it.
-        let ticks = scale.ticks();
+        let ticks = scale.ticks(0.);
         assert!(ticks.iter().any(|t| t.label == clock(broken[0].until)));
         assert!(ticks.windows(2).all(|w| w[1].x - w[0].x >= TICK_GAP));
         assert!(ticks.len() >= 3, "{ticks:?}");
+        // On a narrow track fewer times stand, and still none on another.
+        for label in [0.1, 0.17, 0.3, 0.6] {
+            let ticks = scale.ticks(label);
+            assert!(!ticks.is_empty(), "{label}");
+            for pair in ticks.windows(2) {
+                assert!(pair[0].room.1 <= pair[1].room.0, "{label}: {pair:?}");
+            }
+        }
     }
 
     #[test]

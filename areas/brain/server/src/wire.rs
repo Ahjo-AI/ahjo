@@ -5,9 +5,10 @@ use std::sync::Arc;
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
     Brain, Changed, Changes, Commit, Days, Direction, Entity, Filed, Finding, Kept, Link, Mark,
-    New, NotReady, Page, Partial, Recent, Results, Search, Shown, Span, Spanned, Step, Stopped,
-    Then, Unpushed, Version, Worked, Written,
+    New, NotReady, Page, Partial, Recent, Results, Search, Shown, Sign, SignKind, Span, Spanned,
+    Step, Stopped, Then, Unpushed, Version, Whose, Worked, Written, signer,
 };
+use ahjo_core::Error;
 use ahjo_node_kit::mcp::is_chat_name;
 
 pub fn line(page: &Page) -> wire::PageLine {
@@ -250,14 +251,38 @@ pub fn span(span: Span, has_texts: bool, chats: &[String]) -> wire::SpanShown {
 /// What a page that Ahjo Desk wrote has as its origin.
 pub const DESK: &str = "desk";
 
+/// Whether `name` is a chat's that `chats` let in, or one Swarm passes on.
+fn is_chat(name: &str, chats: &[String]) -> bool {
+    is_chat_name(name) || chats.iter().any(|chat| chat == name)
+}
+
+/// The words `quote` of `page`, with what the brain records of them.
+pub fn citation(
+    brain: &Brain,
+    page: &Page,
+    quote: String,
+    chats: &[String],
+) -> Result<wire::Citation, Error> {
+    let said = brain.said(&page.path, &quote, &|name| is_chat(name, chats))?;
+    Ok(wire::Citation {
+        page: line(page),
+        quote,
+        said_on: said.on,
+        on_page_since: said.on_page_since,
+        whose: match said.whose {
+            Whose::User => wire::Whose::User,
+            Whose::Agent => wire::Whose::Agent,
+            Whose::Unknown => wire::Whose::Unknown,
+        },
+        name: said.name,
+    })
+}
+
 /// Who a commit says made it: the chat whose name its subject ends in, as
 /// `ahjo_brain_engine::signed` writes it, or its co-authors. A subject may
 /// end in brackets for other reasons, so only a chat's name counts.
 fn by(message: &str, co_authors: &[String], chats: &[String]) -> Option<String> {
-    let signed = (message.strip_suffix(')'))
-        .and_then(|rest| rest.rsplit_once('('))
-        .map(|(_, name)| name)
-        .filter(|name| is_chat_name(name) || chats.iter().any(|chat| chat == name));
+    let signed = signer(message, &|name| is_chat(name, chats));
     let co_authors = || Some(co_authors.join(", ")).filter(|names| !names.is_empty());
     signed.map(str::to_owned).or_else(co_authors)
 }
@@ -351,6 +376,22 @@ pub fn entity(entity: Entity) -> wire::EntityShown {
         file: entity.file.display().to_string(),
         names: entity.names,
         linked_from: lines(&entity.linked_from),
+    }
+}
+
+pub fn sign(sign: Sign) -> wire::Sign {
+    wire::Sign {
+        id: sign.id,
+        kind: match sign.kind {
+            SignKind::Gone => wire::SignKind::Gone,
+            SignKind::NewerRound => wire::SignKind::NewerRound,
+        },
+        page: line(&sign.page),
+        line: sign.line,
+        text: sign.text,
+        target: sign.target,
+        why: sign.why,
+        since: sign.since,
     }
 }
 

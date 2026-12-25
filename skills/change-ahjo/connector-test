@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Sends one MCP message to a node's connectors' door as a test: it shows the
+# secret in the node's settings folder, so the node records the call as a test
+# and does not tell the user of a new client (SECURITY.md, A new client is
+# told). It makes the secret when there is none yet.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+usage: connector-test [--dir <folder> --port <port>] [--agent <name>] <set> < message.json
+
+Sends the JSON-RPC message on stdin to /mcp/<set> (assistant, muse) at the
+connectors' door on this machine and prints the answer.
+
+  --dir    the node's settings folder (default ~/.config/ahjo)
+  --port   its connectors' door (default 7320; needed with --dir)
+  --agent  the User-Agent sent (default ahjo-test)
+USAGE
+}
+die() { echo "error: $*" >&2; exit 1; }
+
+dir='' port='' agent=ahjo-test
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dir | --port | --agent)
+      [ $# -ge 2 ] || { usage >&2; exit 2; }
+      printf -v "${1#--}" %s "$2"
+      shift 2 ;;
+    -h | --help) usage; exit ;;
+    -*) usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# = 1 ] && [[ $1 =~ ^[a-z0-9-]+$ ]] || { usage >&2; exit 2; }
+[ -z "$dir" ] || [ -n "$port" ] || die "--dir names another node, so give its --port too"
+dir=${dir:-${XDG_CONFIG_HOME:-$HOME/.config}/ahjo}
+port=${port:-7320}
+[[ $port =~ ^[0-9]+$ ]] || die "not a port: $port"
+[ -d "$dir" ] || die "no folder $dir"
+
+proof=$dir/connector-test-proof
+if [ ! -e "$proof" ]; then
+  # Private and under its own name before the secret is in it: a chat may read
+  # any other file here, and the folder may give new files to a group.
+  empty=$(mktemp "$proof.XXXXXX")
+  made=
+  ln "$empty" "$proof" 2>/dev/null && made=1
+  rm -f "$empty"
+  if [ -n "$made" ]; then
+    od -An -N32 -v -tx1 /dev/urandom | tr -d ' \n' > "$proof"
+  fi
+fi
+secret=$(cat "$proof")
+[[ $secret =~ ^[0-9a-f]{64}$ ]] ||
+  die "$proof holds no whole secret. If no other test is making it now, delete it and run this again"
+
+# The secret goes to this machine alone (no settings, no proxy) and in no
+# command line, which other programs can read.
+exec curl -q -sS --noproxy '*' --max-time 120 -A "$agent" \
+  -H 'Content-Type: application/json' -H @<(printf 'X-Ahjo-Test: %s\n' "$secret") \
+  --data-binary @- "http://127.0.0.1:$port/mcp/$1"

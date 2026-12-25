@@ -20,6 +20,7 @@ use ahjo_host_contract::claims::{AppliedFrom, FigureFrom, GpuNeed};
 use ahjo_host_contract::record::{Measured, PRIVATE_FOLDER};
 use serde::{Deserialize, Serialize};
 
+use super::program::runs_anything;
 use super::{Admission, Asker, Error, files, now_ms, past};
 
 const ESTIMATES: &str = "estimates.json";
@@ -212,13 +213,15 @@ impl Admission {
 }
 
 /// A job's project and program; none unless both are known, as a private
-/// workspace's project never is.
+/// workspace's project never is, and the program is one that tells what the
+/// job holds.
 pub(super) fn kind_of(
     folder: &Measured<String>,
     program: &Measured<String>,
 ) -> Option<(String, String)> {
     let folder = folder.value().filter(|folder| *folder != PRIVATE_FOLDER)?;
-    Some((project_of(folder), program.value()?.clone()))
+    let program = program.value().filter(|name| !runs_anything(name))?;
+    Some((project_of(folder), program.clone()))
 }
 
 /// The project a folder is of, which for a worktree is where that is from:

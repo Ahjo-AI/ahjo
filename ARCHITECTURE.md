@@ -77,6 +77,15 @@ These boundaries hold across them:
   (`/srv/context-citadel`): it drafts in its own clone and commits checked
   changes through the server, for as long as its check by a second model is
   not part of Ahjo Brain (AH217).
+- **What is put into a brain is kept before anything reads it.** Its server
+  stores the original whole, by its hash, and one page in the inbox says what
+  it is, where it came from and how far it has come. Text made from it is
+  stored beside it and can be made again. Only programs that the instance's
+  file names turn an original into text, on the brain's machine, each shut in
+  with that one file. What they give is material to read, never an
+  instruction. An original is deleted for good only by the user's own command
+  (AH257), which no chat, agent or timer is offered. This is being built
+  (ahjo-q9n4.17).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
@@ -243,6 +252,10 @@ defined in `areas/host/contract/src/record.rs`, with their version and file
 layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
 to the same folder, as `areas/host/contract/src/claims.rs` defines it.
 
+Ahjo Brain's server keeps `signs.json` in its own folder: the signs that a
+page may be wrong which somebody has judged, with who and when. Losing it only
+brings those signs back.
+
 **Host's claims need no node.** `ahjo host run` and `ahjo host change` decide
 by themselves, through `engine/admission`, under a lock on one state file that
 they and the node's Host area write through the same crate. They are the
@@ -329,7 +342,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Calendar | timed things on a week of days and hours | `widgets::calendar::Calendar`, `calendar::Frame`, `calendar::Item`, `calendar::Moving`, `calendar::Dropped`, `calendar::OnSlot`, `calendar::OnMenu` |
 | Charts | a measure over time on a fixed scale, its kinds stacked in the theme's series colours; days of hours as squares by level on the theme's grey ramp, hatched when off and dotted when not recorded, with problem and restart marks; a legend whose kinds open their split on hover; the squares' key, behind a small (i) where room is short; a time stack's hours can be pointed at and pressed | `widgets::chart::time_stack`, `chart::hour_grid`, `chart::legend`, `chart::split`, `chart::key`, `chart::info`, `chart::Level`, `chart::Shade`, `Theme::series`, `Theme::ramp`; `Popup::on_origin_click` for a press under a hover popup |
 | Range of days | days chosen on a strip of days: a drag across it, an edge dragged, a click for one day, an arrow key for an end | `widgets::day_range::follow`, `day_range::Strip`, `day_range::Range`, `day_range::paint_wash`, `day_range::paint_edges` |
-| Dial | how much of a whole is used now, as a lit arc with its figure, or a bare ring | `widgets::dial::dial`, `dial::ring` |
+| Dial | how much of a whole is used now, as a lit arc with its figure, whole or in two parts with their key, or a bare ring | `widgets::dial::dial`, `dial::split`, `dial::split_key`, `dial::ring` |
 | Tiles | things of one kind shown side by side or one under another, such as runs; the one that waits on the user edged | `pane::tile`, `pane::grid`, `pane::columns` (balanced columns of cards) |
 | Page skeleton | a list beside the thing, with heads, rows, tables, empty states and Send | `pane::page`, `list`, `detail`, `detail_wide_scrolled`, `row`, `table`, `empty`, `send` |
 | Text field | any typed text, one line or a wrapping note, with undo and an edit menu | `widgets::field::TextField`, `widgets::undo`, `frame::of` |

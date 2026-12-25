@@ -37,6 +37,102 @@ pub enum Control {
         default: &'static str,
         options: &'static [(&'static str, &'static str)],
     },
+    /// Rows the user adds and takes away, kept as a list of objects by the
+    /// columns' keys. A cell left empty is left out of its row.
+    Table {
+        columns: &'static [Column],
+    },
+}
+
+/// A column of a [`Control::Table`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Column {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub cell: Cell,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cell {
+    Text,
+    /// A day, as 2026-12-25.
+    Date,
+    /// A number from 0.
+    Number,
+}
+
+impl Column {
+    /// What `text` typed in the column is kept as: nothing for an empty
+    /// cell, or why it cannot be.
+    pub fn parse(&self, text: &str) -> Result<Option<Value>, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        match self.cell {
+            Cell::Text => Ok(Some(Value::from(text))),
+            Cell::Date => text
+                .parse::<jiff::civil::Date>()
+                .ok()
+                .filter(|day| day.to_string() == text)
+                .map(|_| Some(Value::from(text)))
+                .ok_or_else(|| {
+                    format!(
+                        "{} takes a day such as 2026-12-25, not \u{201c}{text}\u{201d}",
+                        self.label
+                    )
+                }),
+            Cell::Number => text
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.)
+                .map(|n| Some(Value::from(n)))
+                .ok_or_else(|| {
+                    format!(
+                        "{} takes a number such as 2.5, not \u{201c}{text}\u{201d}",
+                        self.label
+                    )
+                }),
+        }
+    }
+
+    /// What `row` keeps in the column, as its cell shows it.
+    pub fn shown(&self, row: &Value) -> String {
+        match row.get(self.key) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(n)) => match n.as_f64() {
+                Some(n) => n.to_string(),
+                None => n.to_string(),
+            },
+            _ => String::new(),
+        }
+    }
+}
+
+/// The rows `text` lists as JSON, each cell read as its column takes it.
+fn rows(columns: &[Column], text: &str) -> Result<Value, String> {
+    let keys = || {
+        let keys: Vec<&str> = columns.iter().map(|c| c.key).collect();
+        keys.join(", ")
+    };
+    let refused = || format!("a JSON list of rows, each an object of {}", keys());
+    let listed: Vec<serde_json::Map<String, Value>> =
+        serde_json::from_str(text).map_err(|_| refused())?;
+    let mut out = vec![];
+    for row in listed {
+        if let Some(unknown) = row.keys().find(|k| columns.iter().all(|c| c.key != **k)) {
+            return Err(format!("{}; it has no {unknown}", refused()));
+        }
+        let row = Value::Object(row);
+        let mut kept = serde_json::Map::new();
+        for column in columns {
+            if let Some(value) = column.parse(&column.shown(&row))? {
+                kept.insert(column.key.into(), value);
+            }
+        }
+        out.push(Value::Object(kept));
+    }
+    Ok(Value::Array(out))
 }
 
 impl Setting {
@@ -91,6 +187,15 @@ impl Setting {
         }
     }
 
+    pub const fn table(key: &'static str, label: &'static str, columns: &'static [Column]) -> Self {
+        Self {
+            key,
+            label,
+            note: "",
+            control: Control::Table { columns },
+        }
+    }
+
     pub const fn note(mut self, note: &'static str) -> Self {
         self.note = note;
         self
@@ -102,6 +207,7 @@ impl Setting {
             Control::Toggle { default } => Value::from(default),
             Control::Number { default, .. } => Value::from(default),
             Control::Text { default } | Control::Choice { default, .. } => Value::from(default),
+            Control::Table { .. } => Value::Array(vec![]),
         }
     }
 
@@ -111,7 +217,8 @@ impl Setting {
         let fits = match (self.control, kept) {
             (Control::Toggle { .. }, Some(Value::Bool(_)))
             | (Control::Number { .. }, Some(Value::Number(_)))
-            | (Control::Text { .. }, Some(Value::String(_))) => true,
+            | (Control::Text { .. }, Some(Value::String(_)))
+            | (Control::Table { .. }, Some(Value::Array(_))) => true,
             (Control::Choice { options, .. }, Some(Value::String(v))) => {
                 options.iter().any(|(o, _)| o == v)
             }
@@ -147,6 +254,9 @@ impl Setting {
                 })
             }
             Control::Text { .. } => Ok(Value::from(text)),
+            Control::Table { columns } => {
+                rows(columns, text).map_err(|why| format!("{} takes {why}", self.label))
+            }
             Control::Choice { options, .. } => options
                 .iter()
                 .find(|(value, words)| *value == text || words.eq_ignore_ascii_case(text))
@@ -198,6 +308,38 @@ mod tests {
         assert!(look.parse("c").unwrap_err().contains("one of a, b"));
         let folder = Setting::text("folder", "Folder", "");
         assert_eq!(folder.parse(" /a b "), Ok(Value::from("/a b")));
+        const COLUMNS: &[Column] = &[
+            Column {
+                key: "model",
+                label: "Model",
+                cell: Cell::Text,
+            },
+            Column {
+                key: "from",
+                label: "From",
+                cell: Cell::Date,
+            },
+            Column {
+                key: "input",
+                label: "Input",
+                cell: Cell::Number,
+            },
+        ];
+        let prices = Setting::table("prices", "Prices", COLUMNS);
+        assert_eq!(
+            prices.parse(r#"[{"model":"m","from":"2026-12-01","input":2.5},{"model":""}]"#),
+            Ok(serde_json::json!([{"model":"m","from":"2026-12-01","input":2.5},{}]))
+        );
+        for (refused, why) in [
+            ("m 5", "a JSON list"),
+            (r#"[{"cost":1}]"#, "it has no cost"),
+            (r#"[{"from":"soon"}]"#, "a day such as"),
+            (r#"[{"from":"2026-02-30"}]"#, "a day such as"),
+            (r#"[{"input":-1}]"#, "a number such as"),
+        ] {
+            let said = prices.parse(refused).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        }
     }
 
     #[test]

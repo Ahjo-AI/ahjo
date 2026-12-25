@@ -172,6 +172,11 @@ pub trait HarnessAdapter: Send + Sync {
         pointer: &Pointer,
     ) -> Result<Option<bool>, crate::Error>;
     fn tokens_since(&self, pointer: &Pointer) -> Result<TokenUsage, crate::Error>;
+    /// The same by model, where more than one spent them; else empty.
+    fn tokens_by_model(
+        &self,
+        pointer: &Pointer,
+    ) -> Result<std::collections::BTreeMap<String, TokenUsage>, crate::Error>;
 }
 pub struct Claude;
 pub struct Codex;
@@ -251,6 +256,12 @@ macro_rules! adapter {
             }
             fn tokens_since(&self, pointer: &Pointer) -> Result<TokenUsage, crate::Error> {
                 tokens::read($kind, pointer).map_err(crate::error::io)
+            }
+            fn tokens_by_model(
+                &self,
+                pointer: &Pointer,
+            ) -> Result<std::collections::BTreeMap<String, TokenUsage>, crate::Error> {
+                tokens::read_by_model($kind, pointer).map_err(crate::error::io)
             }
         }
     };

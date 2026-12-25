@@ -26,6 +26,7 @@ use ahjo_host_contract::{
     HostTimer, HostTimerActivation, HostTimerDay, HostTimerResult, HostTimerScope, LISTED_A_DAY,
     Process, ProcessManager, ProcessState,
 };
+use ahjo_node_kit::private::PrivateRoots;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -257,7 +258,7 @@ async fn scope(
             // A private workspace's says no path, its root's or not.
             let mut triggers = p.triggers.clone();
             if is_private {
-                private::hide_paths(&mut triggers, None);
+                private::hide_paths(&mut triggers, &PrivateRoots::default());
             }
             let transient = shown.iter().any(|u| u.id == p.unit && u.transient);
             HostTimer {

@@ -3,6 +3,7 @@
 //! attempt the loop settled on, the one the window opens on, and which two
 //! stand side by side.
 
+use super::prices::Prices;
 use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, StepAttempt, StepAttempts};
 use std::collections::HashSet;
 use time::OffsetDateTime;
@@ -323,8 +324,14 @@ pub fn timing(a: &StepAttempt, now: OffsetDateTime) -> String {
 
 /// Who worked one seat of an attempt, then what it spent once a turn
 /// finished: `Builder · Claude claude-opus-5-5 · high`
-/// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`.
-pub fn seat_lines(seat: &AttemptSeat) -> (String, Option<String>) {
+/// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`,
+/// then the turns that leaves out, and what it cost or the model that has
+/// no price in the settings. A turn still at work is no turn left out.
+pub fn seat_lines(
+    seat: &AttemptSeat,
+    prices: &Prices,
+    attempt: &StepAttempt,
+) -> (String, Option<String>) {
     use super::words::{agent_name, harness_name, span};
     let mut who = vec![agent_name(&seat.agent)];
     let harness = harness_name(&seat.harness);
@@ -336,18 +343,27 @@ pub fn seat_lines(seat: &AttemptSeat) -> (String, Option<String>) {
     if !seat.effort.is_empty() {
         who.push(seat.effort.clone());
     }
-    let spent = seat.tokens.map(|t| {
-        let mut parts = vec![
+    let mut parts = vec![];
+    if let Some(t) = seat.tokens {
+        parts = vec![
             format!("{} in", count(t.input)),
             format!("{} cache write", count(t.cache_write)),
             format!("{} cache read", count(t.cache_read)),
             format!("{} out", count(t.output)),
         ];
-        if seat.wall_ms > 0 {
-            parts.push(span((seat.wall_ms / 1000) as i64));
-        }
-        parts.join(" · ")
-    });
+    }
+    match (seat.tokens, seat.uncounted_turns) {
+        (_, 0) => {}
+        _ if attempt.status == "running" => {}
+        (None, _) => parts.push("tokens not known".into()),
+        (Some(_), 1) => parts.push("1 turn\u{2019}s tokens not known".into()),
+        (Some(_), n) => parts.push(format!("{n} turns\u{2019} tokens not known")),
+    }
+    if seat.wall_ms > 0 && !parts.is_empty() {
+        parts.push(span((seat.wall_ms / 1000) as i64));
+    }
+    parts.extend(prices.seat(seat, attempt).price_words());
+    let spent = (!parts.is_empty()).then(|| parts.join(" · "));
     (who.join(" · "), spent)
 }
 
@@ -391,6 +407,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_seats_turn_is_not_said_to_be_unknown_while_it_works() {
+        let said = |status: &str, seat: serde_json::Value| {
+            let seat = serde_json::from_value(seat).unwrap();
+            seat_lines(&seat, &Prices::default(), &attempt(1, status, "")).1
+        };
+        let first = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1});
+        assert_eq!(said("running", first.clone()), None);
+        assert_eq!(said("stopped", first).as_deref(), Some("tokens not known"));
+        let later = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1,
+            "tokens":{"input":1,"cache_write":2,"cache_read":3,"output":4}});
+        let counted = "1 in · 2 cache write · 3 cache read · 4 out";
+        assert_eq!(said("running", later.clone()).as_deref(), Some(counted));
+        assert_eq!(
+            said("stopped", later),
+            Some(format!("{counted} · 1 turn\u{2019}s tokens not known"))
+        );
+    }
     #[test]
     fn an_attempt_reads_as_its_gates_judged_it() {
         let none = HashSet::new();

@@ -6,7 +6,7 @@ use super::*;
 
 impl Home {
     /// Commits all there is as if at `time`.
-    fn commit_at(&self, time: &str, message: &str) {
+    pub(super) fn commit_at(&self, time: &str, message: &str) {
         self.git(&["add", "-A"]);
         let committed = format!("--date={time}");
         let done = Command::new("git")

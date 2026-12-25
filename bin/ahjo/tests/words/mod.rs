@@ -427,6 +427,16 @@ const ALLOWED: &[Allowed] = &[
         why: "the desk's records keep each ask's rounds, the shared glossary's Round",
     },
     Allowed {
+        source: "engine/brain/src/said.rs",
+        phrase: "round",
+        why: "it reads the pages Desk writes, which name each round, the shared glossary's Round",
+    },
+    Allowed {
+        source: "engine/brain/src/signs.rs",
+        phrase: "round",
+        why: "it reads the pages Desk writes, which name each round, the shared glossary's Round",
+    },
+    Allowed {
         source: "engine/desk-model/",
         phrase: "round",
         why: "an ask is read round by round, the shared glossary's Round",

@@ -105,7 +105,7 @@ pub(crate) fn shown(hub: &Hub, owner: Owner, setting: &Setting) -> SettingShown 
     let (choices, min, max, step) = match setting.control {
         Control::Toggle { .. } => (vec!["on".to_owned(), "off".to_owned()], None, None, None),
         Control::Number { min, max, step, .. } => (vec![], Some(min), Some(max), Some(step)),
-        Control::Text { .. } => (vec![], None, None, None),
+        Control::Text { .. } | Control::Table { .. } => (vec![], None, None, None),
         Control::Choice { options, .. } => (
             options
                 .iter()

@@ -46,7 +46,9 @@ use crate::utf8::Utf8Gate;
 
 mod delivery;
 use delivery::{Deliveries, Delivery, Readiness, Withheld};
-pub use delivery::{Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked};
+pub use delivery::{
+    Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
+};
 
 /// How long a delivery into a just-launched pane waits for the pane to get
 /// ready for a paste (#242): an agent harness can take seconds to start.
@@ -198,6 +200,10 @@ struct State {
     unlisted: Option<String>,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
+    /// Sessions launched to run a harness that no listing has held yet, or
+    /// none since what followed them ended ([`Engine::runs_harness`]). One
+    /// that the next listing lacks has gone, and its id may come again.
+    launched: HashMap<String, Start>,
 }
 
 /// A server whose last listing failed ([`Engine::unlisted`]).
@@ -227,6 +233,7 @@ struct Session {
     /// It was launched to run a harness, not as a shell
     /// ([`Engine::runs_harness`]).
     harness: bool,
+    start: Start,
 }
 
 impl Session {
@@ -463,7 +470,7 @@ pub struct Activity {
 }
 
 enum Request {
-    Input(PaneId, Vec<u8>),
+    Input(delivery::Input),
     Claim { cols: u16, rows: u16 },
     Release,
     RefreshFacts,
@@ -848,11 +855,27 @@ impl Engine {
 
     /// Types bytes into a pane, through the control client that owns it.
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
+        self.input(delivery::Input {
+            pane,
+            data,
+            by: None,
+        })
+        .await
+    }
+
+    /// As [`Engine::send_input`], what a person types at a client. Keys
+    /// typed for a harness that has gone go nowhere, and `by` is told.
+    pub async fn type_input(&self, pane: PaneId, data: Vec<u8>, by: Typist) -> Result<()> {
+        let by = Some(by);
+        self.input(delivery::Input { pane, data, by }).await
+    }
+
+    async fn input(&self, input: delivery::Input) -> Result<()> {
         let requests = {
             let mut state = self.shared.state.lock().unwrap();
             let owner = state
                 .panes
-                .get(&pane)
+                .get(&input.pane)
                 .context("unknown pane")?
                 .owner
                 .clone();
@@ -860,7 +883,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::Input(pane, data)).await
+        tell(&requests, Request::Input(input)).await
     }
 
     /// Reads a reason tmux will intercept or ignore input, without sending any.
@@ -920,9 +943,27 @@ impl Engine {
     /// Session `id` is being launched to run a harness: a text that waits
     /// for it is never for the shell the harness is started in.
     pub fn runs_harness(&self, id: &str) {
-        if let Some(session) = self.shared.state.lock().unwrap().sessions.get_mut(id) {
-            session.harness = true;
+        let mut state = self.shared.state.lock().unwrap();
+        match state.sessions.get_mut(id) {
+            Some(session) => session.harness = true,
+            // A launch may be ahead of the listing.
+            None => {
+                state.launched.insert(id.to_owned(), Start::default());
+            }
         }
+    }
+
+    /// The harness session `id` was launched for ([`Engine::runs_harness`])
+    /// was not started, so whatever reads there is a shell: a text that waits
+    /// for the harness, now or later, resolves to [`HarnessGone`]. Where its
+    /// command line went to a shell that was seen, that shell decides.
+    pub fn harness_did_not_start(&self, id: &str) {
+        let mut state = self.shared.state.lock().unwrap();
+        let start = match state.sessions.get(id) {
+            Some(session) => session.start.clone(),
+            None => state.launched.entry(id.to_owned()).or_default().clone(),
+        };
+        start.lock().unwrap().failed = true;
     }
 
     /// As [`Engine::deliver_when_ready`], a brief and its Enter for the
@@ -1198,8 +1239,18 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
     let mut tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
     loop {
         let asked = shared.asks.load(Ordering::SeqCst);
+        // Marked before this listing began, so it holds them if they live.
+        let marked: Vec<String> = {
+            let state = shared.state.lock().unwrap();
+            state.launched.keys().cloned().collect()
+        };
         let unlisted = match list_sessions(shared.backend.as_ref()).await {
             Ok(found) => {
+                for id in marked {
+                    if !found.iter().any(|(listed, _)| *listed == id) {
+                        shared.state.lock().unwrap().launched.remove(&id);
+                    }
+                }
                 // Three server-wide reads, independent of the number of
                 // sessions, keep list-only clients cheap on a large fleet.
                 let discovers = shared.lazy && !found.is_empty();
@@ -1231,7 +1282,9 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     }
                     let (requests, requests_rx) = mpsc::channel(64);
                     let follow = shared.lazy.then(|| Arc::new(Notify::new()));
-                    shared.state.lock().unwrap().sessions.insert(
+                    let mut state = shared.state.lock().unwrap();
+                    let launched = state.launched.remove(&id);
+                    state.sessions.insert(
                         id.clone(),
                         Session {
                             replace_invalid_utf8: false,
@@ -1244,9 +1297,11 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             follow: follow.clone(),
                             following: !shared.lazy,
                             read: None,
-                            harness: false,
+                            harness: launched.is_some(),
+                            start: launched.unwrap_or_default(),
                         },
                     );
+                    drop(state);
                     shared.bump();
                     if let Some(discovered) = &discovered {
                         discover_unfollowed(&shared, &id, &name, discovered);
@@ -1302,6 +1357,13 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         for msg in msgs {
             if let SupervisorMsg::Ended(id) = msg {
                 tasks.remove(&id);
+                // The session may live on, and is then listed anew.
+                let mut state = shared.state.lock().unwrap();
+                let harness = state.sessions.get(&id).filter(|session| session.harness);
+                if let Some(start) = harness.map(|session| session.start.clone()) {
+                    state.launched.insert(id.clone(), start);
+                }
+                drop(state);
                 forget_session(&shared, &id);
             }
         }
@@ -1655,7 +1717,7 @@ enum Pending {
     Chained(Box<Pending>),
     Input,
     Pause(PaneId),
-    Continue,
+    Continue(PaneId),
     Me,
     Clients,
     Observers,
@@ -1765,23 +1827,101 @@ fn groups(pid: &str) -> Option<(u32, u32)> {
     Some((own, fields.nth(2)?.parse().ok()?))
 }
 
-/// Whether the pane's first process `pid` is a shell that has the terminal
-/// itself: nothing it started is in front. False where it cannot be read,
-/// and for a harness that took the shell's place (`exec`).
+/// Whether the process waits for one it started to end. A shell without job
+/// control (`set +m`) shares its group with what it runs, so only this tells
+/// that it is not the one reading. False where that is not certain, as for a
+/// shell that waits in another way: text is then withheld, not run.
+#[cfg(target_os = "linux")]
+fn waits_for_child(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/wchan")).is_ok_and(|at| is_child_wait(&at))
+}
+
+/// A name with an ending of the compiler's (`do_wait.part.0`) is the same;
+/// `futex_do_wait`, where a shell of several threads rests, is not.
+#[cfg(target_os = "linux")]
+fn is_child_wait(wchan: &str) -> bool {
+    wchan.split('.').next() == Some("do_wait")
+}
+
+/// Whether what has the terminal of the pane whose first process is `pid` is
+/// a shell at rest: that process itself, or a shell started inside it. False
+/// where it cannot be read, for a shell that runs a harness, and for a
+/// harness that took a shell's place (`exec`).
 fn shell_reads(pid: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
         const SHELLS: [&str; 9] = [
             "sh", "bash", "csh", "dash", "fish", "ksh", "nu", "tcsh", "zsh",
         ];
-        let name = std::fs::read_to_string(format!("/proc/{pid}/comm"));
-        groups(pid).is_some_and(|(own, front)| own == front)
-            && name.is_ok_and(|name| SHELLS.contains(&name.trim()))
+        let Some((_, front)) = groups(pid) else {
+            return false;
+        };
+        let front = front.to_string();
+        let name = std::fs::read_to_string(format!("/proc/{front}/comm"));
+        name.is_ok_and(|name| SHELLS.contains(&name.trim())) && !waits_for_child(&front)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
         false
+    }
+}
+
+/// What reads a pane's terminal while the command line of a launch goes in:
+/// the shell the harness is started from. It may be one [`shell_reads`] does
+/// not know by name, or run inside the pane's first shell (a `fish` in
+/// `.bashrc`).
+#[derive(PartialEq)]
+struct LineReader {
+    /// The pane's first process.
+    pane: String,
+    /// The foreground group of its terminal, and its leader's command line,
+    /// which `exec` changes.
+    front: u32,
+    line: Vec<u8>,
+}
+
+/// How the harness of a launched session was started, kept while the session
+/// lives.
+#[derive(Default)]
+struct HarnessStart {
+    /// What read each launched pane's terminal as the harness's command line
+    /// went in: the shell that reads again once the harness has gone.
+    readers: HashMap<PaneId, LineReader>,
+    /// Its launch failed ([`Engine::harness_did_not_start`]). Decides for a
+    /// pane with no reader.
+    failed: bool,
+}
+
+type Start = Arc<Mutex<HarnessStart>>;
+
+impl LineReader {
+    /// What has the terminal now of the pane whose first process is `pane`.
+    /// None where it cannot be read.
+    fn now(pane: &str) -> Option<LineReader> {
+        #[cfg(target_os = "linux")]
+        {
+            let (_, front) = groups(pane)?;
+            Some(LineReader {
+                pane: pane.to_owned(),
+                front,
+                line: std::fs::read(format!("/proc/{front}/cmdline")).ok()?,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pane;
+            None
+        }
+    }
+
+    /// Whether it has the terminal of the pane with that first process now.
+    fn reads(&self, pane: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if waits_for_child(&self.front.to_string()) {
+            return false;
+        }
+        LineReader::now(pane).as_ref() == Some(self)
     }
 }
 
@@ -1932,7 +2072,13 @@ async fn follow_inner(
     let mut pending = VecDeque::new();
 
     let mut seat = Seat::default();
-    let mut deliveries = Deliveries::new(shared.backend.has_pane_modes());
+    let start = {
+        let state = shared.state.lock().unwrap();
+        let session = state.sessions.get(session);
+        session.map(|session| session.start.clone())
+    };
+    let mut deliveries =
+        Deliveries::new(shared.backend.has_pane_modes(), start.unwrap_or_default());
     // When Enter is due for the delivery whose paste is settling.
     let settle = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(settle);
@@ -2055,9 +2201,10 @@ async fn follow_inner(
                                 let lines = ok.then_some(lines);
                                 history_read(shared, session, pane, wrote_last, lines, &mut out, &mut pending);
                             }
-                            // tmux says `%pause` within this reply. Unless
-                            // it had paused the pane by itself just before,
-                            // which was heard and answered already.
+                            // tmux says `%pause` within this reply up to 3.7
+                            // and after it from 3.8. Where it was heard
+                            // already, or tmux had paused the pane by itself
+                            // just before, it is answered already.
                             Pending::Pause(id) => {
                                 let mut state = shared.state.lock().unwrap();
                                 if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
@@ -2160,12 +2307,17 @@ async fn follow_inner(
                         // for us. Continue it at once, even a pane another
                         // session feeds, which may become ours later. Ours
                         // starts over from a capture, like first sync.
+                        // A backend that answers in step may have paused it
+                        // again since it continued it.
+                        if !shared.backend.replies_in_step() && is_continuing(&pending, id) {
+                            continue;
+                        }
                         let mut state = shared.state.lock().unwrap();
                         if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
                             continue_and_read(pane, id, &mut out, &mut pending);
                             continue;
                         }
-                        send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue);
+                        send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue(id));
                         if let Some(pane) = state.panes.get_mut(&id)
                             && pane.owner == session {
                                 reseed(pane, id, &mut out, &mut pending);
@@ -2245,7 +2397,7 @@ async fn follow_inner(
             () = &mut settle, if deliveries.due().is_some() => {
                 let withheld = deliveries
                     .submitting()
-                    .and_then(|(pane, shell)| withheld(shared, pane, shell));
+                    .and_then(|pane| withheld(shared, pane, deliveries.shell_reads()));
                 deliveries.settled(session, withheld, &mut out, &mut pending);
             }
             () = &mut ready, if ready_at.is_some() => {
@@ -2255,7 +2407,7 @@ async fn follow_inner(
                     let mut readiness = readiness(shared, pane);
                     // An old shell reads with bracketed paste off.
                     if matches!(readiness, Readiness::Ready | Readiness::NotYet)
-                        && deliveries.shell().is_some_and(shell_reads)
+                        && deliveries.shell_reads()
                     {
                         readiness = Readiness::Shell;
                     }
@@ -2263,11 +2415,12 @@ async fn follow_inner(
                 }
             }
             request = requests.recv() => match request {
-                Some(Request::Input(pane, data)) => {
+                Some(Request::Input(input)) => {
                     // What answers typing is news, however soon it comes.
                     layout_changed = None;
-                    input_at(shared, pane);
-                    deliveries.input(session, pane, data, &mut out, &mut pending);
+                    input_at(shared, input.pane);
+                    let now = tokio::time::Instant::now();
+                    deliveries.input(session, input, now, &mut out, &mut pending);
                 }
                 Some(Request::Claim { cols, rows }) => {
                     seat.claim(session, cols, rows, &mut out, &mut pending);
@@ -2470,8 +2623,8 @@ fn readiness(shared: &Shared, pane: PaneId) -> Readiness {
 }
 
 /// What the pane shows now that a waiting delivery's Enter must not meet.
-fn withheld(shared: &Shared, pane: PaneId, shell: Option<&str>) -> Option<Withheld> {
-    if shell.is_some_and(shell_reads) {
+fn withheld(shared: &Shared, pane: PaneId, shell_reads: bool) -> Option<Withheld> {
+    if shell_reads {
         return Some(Withheld::HarnessGone);
     }
     if readiness(shared, pane) != Readiness::Asking {
@@ -2621,6 +2774,19 @@ fn read_history(
     send(out, pending, history_command(id), Pending::History(id));
 }
 
+/// Whether tmux was asked to continue the pane and has not answered yet. A
+/// `%pause` heard until then tells of the pause that ends: tmux pauses no
+/// pane that is paused.
+fn is_continuing(pending: &VecDeque<Pending>, id: PaneId) -> bool {
+    pending.iter().any(|what| {
+        let what = match what {
+            Pending::Chained(what) => what,
+            what => what,
+        };
+        matches!(what, Pending::Continue(pane) if *pane == id)
+    })
+}
+
 /// Continues a pane that was paused to read it, and reads its screen, and
 /// its history if that is wanted, as they are then. tmux sends nothing of a
 /// paused pane and runs one line's commands together, so all the pane's
@@ -2637,7 +2803,7 @@ fn continue_and_read(
     pane.held = Some(Vec::new());
     let mut line = vec![(
         format!("refresh-client -A '%{id}:continue'"),
-        Pending::Continue,
+        Pending::Continue(id),
     )];
     if matches!(pane.reading, Some(Reading::Wanted)) {
         pane.reading = Some(Reading::Continued { text: None });
@@ -2747,7 +2913,7 @@ fn on_reply(
         .get(session)
         .is_some_and(|s| s.replace_invalid_utf8);
     match what {
-        Pending::Input | Pending::Continue | Pending::Seat | Pending::Kept => {}
+        Pending::Input | Pending::Continue(_) | Pending::Seat | Pending::Kept => {}
         Pending::Facts => {
             let mut facts = lines
                 .first()
@@ -3050,6 +3216,17 @@ fn seed(capture: &[String], x: u16, y: u16, alternate: bool, visible: bool) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ahjo-z6xf: only a wait for a child clears a shell; whatever else it
+    /// rests in may be its prompt.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shell_at_rest_is_not_taken_to_wait_for_a_child() {
+        assert!(is_child_wait("do_wait") && is_child_wait("do_wait.part.0"));
+        for at in ["futex_do_wait", "wait_woken", "do_sigsuspend", "0", ""] {
+            assert!(!is_child_wait(at), "{at}");
+        }
+    }
 
     #[test]
     fn a_follower_starts_from_the_output_the_last_one_kept() {

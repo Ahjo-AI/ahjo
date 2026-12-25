@@ -137,7 +137,7 @@ fn named(
     program: Option<&str>,
 ) -> Named {
     let name = privacy.job_name(folder, program);
-    let is_private = name == PRIVATE_JOB || privacy.unread().is_some();
+    let is_private = privacy.unread().is_some() || folder.is_some_and(|f| !privacy.may_name(f));
     let owner = (!is_private && folder.is_some() && name != HEAVY_JOB).then(|| name.clone());
     Named {
         program: (!is_private).then(|| program.map(str::to_owned)).flatten(),
@@ -598,6 +598,20 @@ mod tests {
             read.source.not_read.as_deref(),
             Some("claims.jsonl: 1 line could not be read")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// It may be one inside, of which no more was found.
+    #[test]
+    fn a_job_in_a_folder_above_a_private_one_names_neither_itself_nor_its_program() {
+        let (dir, private, _) = records("above");
+        let privacy = crate::meter::hours::Privacy::read(&private);
+        let above = named(&privacy, dir.to_str(), Some("secret-tool"));
+        assert_eq!((above.name.as_str(), above.is_private), (HEAVY_JOB, true));
+        assert_eq!((above.program, above.owner), (None, None));
+        let beside = named(&privacy, Some("/srv/ahjo"), Some("cargo"));
+        assert_eq!((beside.name.as_str(), beside.is_private), ("ahjo", false));
+        assert_eq!(beside.program.as_deref(), Some("cargo"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

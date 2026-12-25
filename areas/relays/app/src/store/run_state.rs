@@ -30,6 +30,26 @@ impl Projection {
         self.states.insert(node.to_string(), state);
         self.changed_at.insert(node.to_string(), seq);
     }
+
+    /// Whose the problem recorded at `seq` is, once card `id` has gone on
+    /// since: "Attempt 1". None while the problem is how the card stands.
+    pub fn earlier_problem(&self, events: &[RunEvent], id: &str, seq: u64) -> Option<String> {
+        let went_on = matches!(
+            self.states.get(id),
+            Some(CardState::Done | CardState::Running)
+        ) && self.changed_at.get(id).is_some_and(|at| *at > seq);
+        if !went_on {
+            return None;
+        }
+        let attempt = events
+            .iter()
+            .find(|e| e.seq == seq)
+            .map_or(0, |e| e.attempt);
+        Some(match attempt {
+            0 => "Earlier".into(),
+            n => format!("Attempt {n}"),
+        })
+    }
 }
 
 fn sorted(events: &[RunEvent]) -> Vec<&RunEvent> {
@@ -556,6 +576,28 @@ mod tests {
             problem_now(&events, 5, &reason),
             "fmn_b: the agent's session ended (executor_error)."
         );
+    }
+
+    #[test]
+    fn a_problem_a_card_went_on_from_is_said_with_its_attempt() {
+        let at = |attempt, e: RunEvent| RunEvent { attempt, ..e };
+        let verdict = |seq, attempt, word: &str| RunEvent {
+            verdict: word.into(),
+            ..at(attempt, gate(seq, "gate_verdict", "g"))
+        };
+        let mut events = vec![
+            at(1, ev(1, "card_started", "a")),
+            at(1, ev(2, "card_output", "a")),
+            verdict(3, 1, "fail"),
+        ];
+        let said = |events: &[RunEvent], id: &str| project(events).earlier_problem(events, id, 3);
+        assert_eq!(said(&events, "g"), None, "how the gate stands");
+        events.push(at(2, ev(4, "card_started", "a")));
+        assert_eq!(said(&events, "a").as_deref(), Some("Attempt 1"));
+        events.push(at(2, ev(5, "card_output", "a")));
+        events.push(verdict(6, 2, "pass"));
+        assert_eq!(said(&events, "g").as_deref(), Some("Attempt 1"));
+        assert_eq!(said(&events, "a").as_deref(), Some("Attempt 1"));
     }
 
     #[test]

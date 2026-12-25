@@ -11,6 +11,7 @@ mod keys;
 mod panel_names;
 mod panel_tabs;
 mod settings_page;
+mod settings_table;
 pub mod shell;
 mod shortcuts;
 mod update;

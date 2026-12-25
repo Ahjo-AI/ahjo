@@ -434,6 +434,22 @@ pub struct WindowsMemory {
 }
 
 impl WindowsMemory {
+    /// Windows' memory in use, the WSL VM's included. Derived, so not stored.
+    pub fn usage(&self) -> crate::Usage {
+        crate::Usage {
+            used: self.total.saturating_sub(self.available),
+            total: self.total,
+        }
+    }
+
+    /// The part of [`WindowsMemory::usage`] held for WSL, if it can be told
+    /// from the rest: not when Windows named no VM, or one larger than all
+    /// that is used. Derived, so not stored.
+    pub fn held_for_linux(&self) -> Option<u64> {
+        let held = self.vm_working_set;
+        (held > 0 && held <= self.usage().used).then_some(held)
+    }
+
     /// What Windows' own programs (Unreal, the browser) use: Windows'
     /// used memory less what it has given WSL. Derived, so not stored.
     pub fn programs(&self) -> u64 {
@@ -653,6 +669,17 @@ mod tests {
             file_cache: None,
         };
         assert_eq!(windows.programs(), 25 * gib);
+        // The parts of the live dial: the two are all that is used, or it
+        // is not told in parts.
+        assert_eq!(windows.held_for_linux(), Some(25 * gib));
+        assert_eq!(windows.usage().used, 50 * gib);
+        for vm_working_set in [0, 51 * gib] {
+            let unknown = WindowsMemory {
+                vm_working_set,
+                ..windows
+            };
+            assert_eq!(unknown.held_for_linux(), None);
+        }
         assert_eq!(windows.wsl_unreturned(&wsl), 19 * gib);
     }
 }

@@ -157,6 +157,14 @@ impl Brain {
     }
 }
 
+/// The chat that signed a commit, as [`signed`] has it do. A message may end
+/// in brackets for other reasons, so `is_chat` says which names are a chat's.
+pub fn signer<'a>(message: &'a str, is_chat: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    let subject = message.lines().next()?.strip_suffix(')')?;
+    let (_, name) = subject.rsplit_once('(')?;
+    is_chat(name).then_some(name)
+}
+
 /// The message of a commit by the chat `by`, whose name its subject ends in.
 pub fn signed(message: &str, by: Option<&str>) -> String {
     let Some(by) = by else {

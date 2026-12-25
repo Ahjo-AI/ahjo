@@ -219,8 +219,8 @@ set to a scratch folder, against a node of your own.
 Where the install lives:
 
 - Unit `~/.config/systemd/user/ahjo.service`, a link to
-  `/srv/ahjo/deploy/ahjo.service`, which is what `ahjo install` wrote; `/srv/landmass-host/boot.toml` records
-  it.
+  `/srv/landmass-host/units/perttu/ahjo.service`, which is what `ahjo install` wrote;
+  `boot.toml` there records it.
 - Binaries in `~/.local/share/ahjo/bin`; `~/.local/bin/ahjo` links there.
 - State in `~/.config/ahjo`: `config.toml`, `launch.conf`, the node id in
   `node`, relays, scheduled prompts, agent hooks and work reads. A `config.toml` edit
@@ -231,12 +231,13 @@ another build, so upgrade first. Give it the unit's own `PATH`, and no
 `XDG_CONFIG_HOME`, which would move the unit out of `~/.config/systemd/user`:
 
 ```sh
-env -u XDG_CONFIG_HOME PATH="$(sed -n 's/^Environment=PATH=//p' deploy/ahjo.service)" \
+env -u XDG_CONFIG_HOME PATH="$(sed -n 's/^Environment=PATH=//p' /srv/landmass-host/units/perttu/ahjo.service)" \
   target/release/ahjo install --root ~/.local/share/ahjo --app target/release/ahjo-swarm
 ```
 
-A changed unit is written over the link: copy it to `deploy/ahjo.service`,
-link it back, run `systemctl --user daemon-reload` and commit the file.
+A changed unit is written over the link: copy it to
+`/srv/landmass-host/units/perttu/ahjo.service`, link it back, run
+`systemctl --user daemon-reload` and commit it there.
 
 `ahjo uninstall` stops the unit and removes it and the installed binaries;
 sessions and `~/.config/ahjo` stay. Never run it, `install` or

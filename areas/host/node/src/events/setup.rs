@@ -15,6 +15,7 @@ use ahjo_host_contract::{
     events::{EventSourceRead, MachineEvent, MachineEventKind, MachineEventSource},
     process_id,
 };
+use ahjo_node_kit::private::{PrivateList, PrivateRoots};
 
 use super::{Read, Window, row_of, whose};
 use crate::host::processes::{
@@ -22,7 +23,6 @@ use crate::host::processes::{
     setup::{self, Entry},
 };
 use crate::host::units::{self, Manager};
-use crate::meter::hours::PrivateList;
 
 /// The most a `git log` of the setup may take.
 const GIT: Duration = Duration::from_secs(15);
@@ -57,14 +57,13 @@ pub(super) struct History {
     /// Commits whose file did not read.
     unread: Vec<String>,
     window: Window,
-    /// The private roots, or why they are not known.
-    roots: Result<Vec<PathBuf>, String>,
+    roots: PrivateRoots,
     home: Option<PathBuf>,
 }
 
 /// Reads `boot.toml`'s commits in `window` from the setup folder.
 pub(super) async fn read(setup: Option<&Path>, list: &PrivateList, window: Window) -> History {
-    let roots = private::roots(list.list.as_deref(), list.home.as_deref()).map(private::with_real);
+    let roots = list.read();
     let mut history = History {
         setup: setup.map(Path::to_owned),
         changes: Ok(vec![]),
@@ -327,16 +326,14 @@ impl History {
                     _ => c.names().any(|n| !is_template(n)),
                 };
                 let is_private = by_systemd
-                    || match &self.roots {
-                        Err(_) => true,
-                        Ok(roots) => c.names().any(|name| {
-                            let said: String = paths
-                                .iter()
-                                .map(|p| format!("FragmentPath={}\n", p.display()))
-                                .collect();
-                            private::holds(roots, self.home.as_deref(), name, &said)
-                        }),
-                    };
+                    || self.roots.unread().is_some()
+                    || c.names().any(|name| {
+                        let said: String = paths
+                            .iter()
+                            .map(|p| format!("FragmentPath={}\n", p.display()))
+                            .collect();
+                        private::holds(&self.roots, self.home.as_deref(), name, &said)
+                    });
                 let row = row_of(rows, &c.manager, &c.unit);
                 let name = row.map_or_else(|| name_of(&c.unit), |r| r.name.clone());
                 let short: String = c.commit.chars().take(7).collect();

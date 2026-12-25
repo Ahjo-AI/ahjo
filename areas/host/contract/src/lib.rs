@@ -156,6 +156,11 @@ pub struct Reading {
     /// readings only: `ahjo host show` reads for itself and does not ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_memory: Option<Usage>,
+    /// How much of what `windows_memory` says is used Windows holds for the
+    /// Linux beside it, bytes: the rest is Windows itself. None where the
+    /// node cannot tell the two apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_held_for_linux: Option<u64>,
     /// What is heaviest now: read only while someone looks at the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<Vec<Heavy>>,
