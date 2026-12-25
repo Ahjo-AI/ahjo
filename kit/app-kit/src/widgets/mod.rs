@@ -20,5 +20,6 @@ pub mod pick;
 pub mod select;
 pub mod syntax;
 pub mod theme_picker;
+mod typing;
 pub mod undo;
 pub mod what_moved;

@@ -2,7 +2,8 @@
 //! clipboard, word moves and undo. It owns its text and reports what
 //! happened; what Enter or Up means is its owner's business.
 
-use super::undo::{TextEdit, TextHistory, TextState, starts_word};
+use super::typing::Typing;
+use super::undo::TextEdit;
 use crate::theme::{FAMILY, alpha, size, theme};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
@@ -11,9 +12,7 @@ use gpui::{
     Pixels, Point, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size as sz,
 };
-use std::ops::Range;
-use std::time::Instant;
-use unicode_segmentation::UnicodeSegmentation;
+use std::ops::{Deref, DerefMut, Range};
 
 actions!(
     field,
@@ -123,11 +122,10 @@ pub struct AttachmentEvent(pub ClipboardItem);
 
 pub struct TextField {
     focus: FocusHandle,
-    pub text: String,
+    /// Its text, selection, composing and undo, read as the field's own
+    /// (`field.text`).
+    typing: Typing,
     placeholder: SharedString,
-    selected: Range<usize>,
-    reversed: bool,
-    marked: Option<Range<usize>>,
     multiline: bool,
     /// Written in the theme's reading face, for prose, not the mono face.
     reading: bool,
@@ -170,7 +168,19 @@ pub struct TextField {
     /// Drawn without its own box: what holds it draws the edge and the
     /// focus, as a composer card does.
     bare: bool,
-    history: TextHistory,
+}
+
+impl Deref for TextField {
+    type Target = Typing;
+    fn deref(&self) -> &Typing {
+        &self.typing
+    }
+}
+
+impl DerefMut for TextField {
+    fn deref_mut(&mut self) -> &mut Typing {
+        &mut self.typing
+    }
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -186,11 +196,8 @@ impl TextField {
     pub fn new(cx: &mut Context<Self>, placeholder: &str) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
-            text: String::new(),
+            typing: Typing::default(),
             placeholder: placeholder.to_string().into(),
-            selected: 0..0,
-            reversed: false,
-            marked: None,
             multiline: false,
             reading: false,
             attachments: false,
@@ -212,7 +219,6 @@ impl TextField {
             selecting: false,
             was_focused: false,
             bare: false,
-            history: TextHistory::default(),
         }
     }
 
@@ -383,12 +389,12 @@ impl TextField {
             MenuRow::rule(),
             need(
                 row("Undo", "u", "Ctrl Z", |f, w, cx| f.undo(&Undo, w, cx)),
-                f.history.can_undo(),
+                f.can_undo(),
                 "Nothing to undo",
             ),
             need(
                 row("Redo", "r", "Ctrl Y", |f, w, cx| f.redo(&Redo, w, cx)),
-                f.history.can_redo(),
+                f.can_redo(),
                 "Nothing to redo",
             ),
         ]
@@ -407,15 +413,7 @@ impl TextField {
     /// draft (another card's title, a message already sent), and undo
     /// never brings it back.
     pub fn set(&mut self, text: &str, select: bool, cx: &mut Context<Self>) {
-        self.history.clear();
-        self.text = text.to_string();
-        self.selected = if select {
-            0..self.text.len()
-        } else {
-            self.text.len()..self.text.len()
-        };
-        self.reversed = false;
-        self.marked = None;
+        self.typing.set(text, select);
         cx.notify();
     }
 
@@ -426,22 +424,17 @@ impl TextField {
         if self.text == text {
             return;
         }
-        self.history
-            .record(self.state(), TextEdit::Whole, Instant::now());
-        self.text = text.to_string();
-        let at = self.text.floor_char_boundary(at);
-        self.selected = at..at;
-        self.reversed = false;
-        self.marked = None;
-        self.goal_x = None;
+        let at = text.floor_char_boundary(at);
+        let all = 0..self.text.len();
+        self.typing
+            .replace_range(all, text, at..at, TextEdit::Whole);
         self.changed(cx);
     }
 
     /// Selects all of the text, ending any selection the mouse is making,
     /// so the next key typed replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
-        self.selected = 0..self.text.len();
-        self.reversed = false;
+        self.typing.select_all();
         self.selecting = false;
         cx.notify();
     }
@@ -458,154 +451,51 @@ impl TextField {
         self.move_to(self.text.floor_char_boundary(at), cx);
     }
 
+    /// The text is another: tells the owner, and Up and Down aim anew.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.goal_x = None;
         cx.emit(FieldEvent::Changed);
         cx.notify();
     }
 
-    fn cursor(&self) -> usize {
-        if self.reversed {
-            self.selected.start
-        } else {
-            self.selected.end
-        }
-    }
-
     fn move_to(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.selected = at..at;
-        self.reversed = false;
+        self.typing.move_to(at);
         self.goal_x = None;
         cx.notify();
     }
 
     fn select_to(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.reversed {
-            self.selected.start = at;
-        } else {
-            self.selected.end = at;
-        }
-        if self.selected.end < self.selected.start {
-            self.reversed = !self.reversed;
-            self.selected = self.selected.end..self.selected.start;
-        }
+        self.typing.select_to(at);
         cx.notify();
     }
 
-    fn previous(&self, at: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(i, _)| (i < at).then_some(i))
-            .unwrap_or(0)
-    }
-
-    fn next(&self, at: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .find_map(|(i, _)| (i > at).then_some(i))
-            .unwrap_or(self.text.len())
-    }
-
-    fn word_left(&self, at: usize) -> usize {
-        let mut last = 0;
-        for (i, w) in self.text.split_word_bound_indices() {
-            if i >= at {
-                break;
-            }
-            if !w.trim().is_empty() {
-                last = i;
-            }
-        }
-        last
-    }
-
-    fn word_right(&self, at: usize) -> usize {
-        for (i, w) in self.text.split_word_bound_indices() {
-            let end = i + w.len();
-            if end > at && !w.trim().is_empty() {
-                return end;
-            }
-        }
-        self.text.len()
-    }
-
+    /// Where Home leads: a single line's text is one line whatever it holds.
     fn line_start(&self, at: usize) -> usize {
-        if !self.multiline {
-            return 0;
+        if self.multiline {
+            self.typing.line_start(at)
+        } else {
+            0
         }
-        self.text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0)
     }
 
+    /// Where End leads.
     fn line_end(&self, at: usize) -> usize {
-        if !self.multiline {
-            return self.text.len();
-        }
-        self.text[at..]
-            .find('\n')
-            .map(|i| at + i)
-            .unwrap_or(self.text.len())
-    }
-
-    fn state(&self) -> TextState {
-        TextState {
-            text: self.text.clone(),
-            selected: self.selected.clone(),
-            reversed: self.reversed,
+        if self.multiline {
+            self.typing.line_end(at)
+        } else {
+            self.text.len()
         }
     }
 
-    /// Puts `s` in place of the selection, or of the text being composed,
-    /// which finishes it. A key's one character joins the word being
-    /// typed in the undo ring; anything else, or a `whole` edit (a paste),
-    /// is a step of its own.
     fn insert(&mut self, s: &str, whole: bool, cx: &mut Context<Self>) {
-        let composed = self.marked.take();
-        let r = composed.clone().unwrap_or(self.selected.clone());
-        let at = r.start + s.len();
-        // Composing noted the step when it began.
-        if composed.is_none() {
-            let edit = if whole || s.graphemes(true).count() != 1 {
-                TextEdit::Whole
-            } else {
-                TextEdit::Type {
-                    caret: at,
-                    starts_word: starts_word(&self.text, r.start, s),
-                }
-            };
-            self.history.record(self.state(), edit, Instant::now());
-        }
-        self.text.replace_range(r, s);
-        self.selected = at..at;
-        self.reversed = false;
-        self.goal_x = None;
+        self.typing.insert(s, whole);
         self.changed(cx);
     }
 
-    /// Deletes the selection, or from the caret to `to`. One key's
-    /// character joins the keys typed in the undo ring; a selection or a
-    /// `whole` edit (a word, a cut) is a step of its own.
     fn erase(&mut self, to: usize, whole: bool, cx: &mut Context<Self>) {
-        let r = if self.selected.is_empty() {
-            let c = self.cursor();
-            c.min(to)..c.max(to)
-        } else {
-            self.selected.clone()
-        };
-        if r.is_empty() {
-            return;
+        if self.typing.erase(to, whole) {
+            self.changed(cx);
         }
-        let edit = if whole || !self.selected.is_empty() {
-            TextEdit::Whole
-        } else {
-            TextEdit::Erase { caret: r.start }
-        };
-        self.history.record(self.state(), edit, Instant::now());
-        self.marked = None;
-        self.text.replace_range(r.clone(), "");
-        self.selected = r.start..r.start;
-        self.reversed = false;
-        self.goal_x = None;
-        self.changed(cx);
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -624,24 +514,15 @@ impl TextField {
     /// Back to the text as it was before the last step, its selection
     /// with it. With no step to take back the key is the page's.
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.history.can_undo() {
+        if !self.typing.undo() {
             return cx.propagate();
         }
-        let back = self.history.undo(self.state());
-        self.restore(back, cx);
+        self.changed(cx);
     }
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        let on = self.history.redo(self.state());
-        self.restore(on, cx);
-    }
-    fn restore(&mut self, state: Option<TextState>, cx: &mut Context<Self>) {
-        let Some(state) = state else { return };
-        self.text = state.text;
-        self.selected = state.selected;
-        self.reversed = state.reversed;
-        self.marked = None;
-        self.goal_x = None;
-        self.changed(cx);
+        if self.typing.redo() {
+            self.changed(cx);
+        }
     }
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         let at = if self.selected.is_empty() {
@@ -684,8 +565,7 @@ impl TextField {
         self.select_to(at, cx);
     }
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = 0..self.text.len();
-        self.reversed = false;
+        self.typing.select_all();
         cx.notify();
     }
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
@@ -747,16 +627,12 @@ impl TextField {
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.text[self.selected.clone()].to_string(),
-            ));
+            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text().to_string()));
         }
     }
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.text[self.selected.clone()].to_string(),
-            ));
+            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text().to_string()));
             self.erase(self.cursor(), true, cx);
         }
     }
@@ -832,18 +708,13 @@ impl TextField {
     /// Up or Down by the text's own lines, before it has been drawn.
     fn step_logical(&mut self, dir: i32, event: FieldEvent, cx: &mut Context<Self>) {
         let at = self.cursor();
-        if dir < 0 && self.text[..at].contains('\n') {
-            let start = self.line_start(at);
-            let col = at - start;
-            let prev = self.line_start(start - 1);
-            let to = (prev + col).min(start - 1);
-            return self.move_to(self.text.floor_char_boundary(to), cx);
-        }
-        if dir > 0 && self.text[at..].contains('\n') {
-            let col = at - self.line_start(at);
-            let next = self.line_end(at) + 1;
-            let to = (next + col).min(self.line_end(next));
-            return self.move_to(self.text.floor_char_boundary(to), cx);
+        let to = if dir < 0 {
+            self.line_above(at)
+        } else {
+            self.line_below(at)
+        };
+        if let Some(to) = to {
+            return self.move_to(to, cx);
         }
         self.step_edge(dir, event, cx);
     }
@@ -944,7 +815,7 @@ impl TextField {
         self.selecting = true;
         let at = self.index_at(e.position, line_height(self.text_size));
         if e.click_count >= 2 {
-            self.selected = self.word_left(self.next(at).min(self.text.len()))..self.word_right(at);
+            self.selected = self.word_at(at);
             self.reversed = false;
             cx.notify();
         } else if e.modifiers.shift {
@@ -961,28 +832,6 @@ impl TextField {
             let at = self.index_at(e.position, line_height(self.text_size));
             self.select_to(at, cx);
         }
-    }
-
-    fn utf16_to(&self, o: usize) -> usize {
-        let mut u8i = 0;
-        let mut u16i = 0;
-        for c in self.text.chars() {
-            if u16i >= o {
-                break;
-            }
-            u16i += c.len_utf16();
-            u8i += c.len_utf8();
-        }
-        u8i
-    }
-    fn to_utf16(&self, o: usize) -> usize {
-        self.text[..o.min(self.text.len())].encode_utf16().count()
-    }
-    fn range_from16(&self, r: &Range<usize>) -> Range<usize> {
-        self.utf16_to(r.start)..self.utf16_to(r.end)
-    }
-    fn range_to16(&self, r: &Range<usize>) -> Range<usize> {
-        self.to_utf16(r.start)..self.to_utf16(r.end)
     }
 
     fn position_of(&self, at: usize, line_height: Pixels) -> Option<Point<Pixels>> {
@@ -1056,9 +905,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let r = self.range_from16(&r);
-        actual.replace(self.range_to16(&r));
-        Some(self.text[r].to_string())
+        let (text, whole) = self.typing.text_for_range(&r);
+        actual.replace(whole);
+        Some(text)
     }
     fn selected_text_range(
         &mut self,
@@ -1088,17 +937,8 @@ impl EntityInputHandler for TextField {
         if !self.multiline && (text == "\n" || text == "\r") {
             return;
         }
-        if let Some(r) = r {
-            let r = self.range_from16(&r);
-            // What is being composed ends as this text; anything else
-            // typed over a range is an edit like a key's.
-            if self.marked.is_some() {
-                self.marked = Some(r);
-            } else {
-                self.selected = r;
-            }
-        }
-        self.insert(text, false, cx);
+        self.typing.replace_text_in_range(r, text);
+        self.changed(cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -1108,23 +948,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.marked.is_none() {
-            // Composing starts a step: undo goes back to before it.
-            self.history
-                .record(self.state(), TextEdit::Whole, Instant::now());
-        }
-        let r = r
-            .map(|r| self.range_from16(&r))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        self.text.replace_range(r.clone(), text);
-        self.marked = (!text.is_empty()).then(|| r.start..r.start + text.len());
-        let start16 = self.to_utf16(r.start);
-        let len16 = text.encode_utf16().count();
-        self.selected = sel
-            .map(|s| self.range_from16(&(start16 + s.start.min(len16)..start16 + s.end.min(len16))))
-            .unwrap_or(r.start + text.len()..r.start + text.len());
-        self.reversed = false;
+        self.typing.replace_and_mark_text_in_range(r, text, sel);
         cx.notify();
     }
     fn bounds_for_range(

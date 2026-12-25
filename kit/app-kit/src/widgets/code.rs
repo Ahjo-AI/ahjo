@@ -4,9 +4,15 @@
 //! are shaped, so a long file costs what a screenful does. Code is
 //! coloured by its language ([`super::syntax`]). Any page may make one
 //! (`cx.new(Code::new)`) and hear its [`CodeEvent`]s.
+//!
+//! Its typing is its own and not the core the text field has: here a word is
+//! a run of letters, digits and `_`, a step is one character and not one
+//! letter, a new line is a step of its own to undo, and composed text is
+//! noted for undo when it is finished, not when it begins.
 
 use super::pane;
 use super::syntax::{self, Carry, Lang, Token};
+use super::typing;
 use super::undo::{TextEdit, TextHistory, TextState, starts_word};
 use crate::theme::{FAMILY, Theme, alpha, size, theme};
 use gpui::{
@@ -1269,20 +1275,11 @@ impl Code {
     }
 
     fn utf16_to(&self, o: usize) -> usize {
-        let mut u8i = 0;
-        let mut u16i = 0;
-        for c in self.text.chars() {
-            if u16i >= o {
-                break;
-            }
-            u16i += c.len_utf16();
-            u8i += c.len_utf8();
-        }
-        u8i
+        typing::from_utf16(&self.text, o)
     }
 
     fn to_utf16(&self, o: usize) -> usize {
-        self.text[..o.min(self.text.len())].encode_utf16().count()
+        typing::to_utf16(&self.text, o)
     }
 }
 
