@@ -299,6 +299,25 @@ fn a_page_for_another_programs_brain_is_a_file_there_that_is_committed() {
 }
 
 #[test]
+fn a_page_is_committed_with_the_round_that_was_answered_not_a_newer_one() {
+    let home = lamps("brain = { folder = \"desk/lamps\", root = \"~/notes\" }\n");
+    let server = home.serve();
+    ask(&home, "lamps-1", &[]);
+    // No `brain` yet, so the page waits while the next round is asked.
+    home.desk(&["answer", "L1", "--pick", "Ash"]);
+    park(&home, server);
+    let _server = home.serve();
+    home.desk(&["ask", "--round", "L1", "--title", "Which oak?"]);
+    brain(&home);
+    home.desk(&["record", "L1"]);
+    let runs = read(&home, "brain-runs");
+    assert!(
+        runs.contains("-m desk: Robin's answers, L1 round 1 desk/"),
+        "{runs}"
+    );
+}
+
+#[test]
 fn a_file_is_replaced_after_each_answer_and_after_nothing_else() {
     let home = Home::new("[desk]\nuser = \"Robin\"\n");
     let file = ".config/ahjo/desk/data/last-answer";
