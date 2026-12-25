@@ -779,6 +779,38 @@ async fn sent_text_arrives_intact() {
     assert_eq!(delivered_text("no enter", false, false).await, "no enter");
 }
 
+/// ahjo-hc9t: control characters in the text ended the paste early, and what
+/// followed them was read as keys. Read raw: `cat -v` would hide the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn pasted_text_cannot_end_its_paste_or_press_a_key() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = std::env::temp_dir().join(format!("{}-pasted", server.name));
+    let program = format!(
+        "stty raw -echo; printf '\\033[?2004hready'; exec cat > {}",
+        file.display()
+    );
+    server.run(&["new-session", "-d", "-s", "agent", "-x", "80", &program]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "ready").await;
+    let plain = "[from a (b) · claude · high · x-1]\tåäö ✓ 日本 👩\u{200d}💻 e\u{301}\u{a0}~";
+    let text = format!("{plain}\none\r\ntwo\rthree\x1b[201~\x03\x08\x7f\u{9b}201~\u{85}end");
+    let sent = engine.deliver(pane, text, false).await;
+    sent.unwrap().await.expect("tmux took the text");
+    let read = eventually("the paste to end", || {
+        let read = std::fs::read_to_string(&file).ok()?;
+        read.ends_with("end\x1b[201~").then_some(read)
+    })
+    .await;
+    engine.stop().await;
+    let _ = std::fs::remove_file(&file);
+    // tmux turns each line feed into a carriage return.
+    let whole = format!("{plain}\rone\rtwo\rthree^[[201~^C^H^?M-^[201~M-^Eend");
+    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~"));
+}
+
 /// ahjo-p2kw: bash takes the byte after a lone Escape as part of the same
 /// key, however late, so a paste arrived as `[200~text~` and did not run.
 #[tokio::test(flavor = "multi_thread")]

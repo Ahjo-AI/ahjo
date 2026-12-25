@@ -254,6 +254,30 @@ fn guarded_input(pane: PaneId, pid: Option<&str>, command: &str) -> String {
     )
 }
 
+/// `text` with nothing in it that a program would take as a key or as the end
+/// of the paste. A carriage return ends a line, as a line feed does. Other
+/// control characters but tab are shown as `cat -v` shows them (`^[`), not
+/// left out, so that a reader sees what was there; tmux 3.8 does the same
+/// with most of them, 3.6 with none.
+fn shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\n' | '\t' => shown.push(c),
+            '\r' => shown.push('\n'),
+            '\0'..='\x1f' | '\x7f' => shown.extend(['^', caret(c)]),
+            '\u{80}'..='\u{9f}' => shown.extend(['M', '-', '^', caret(c)]),
+            _ => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// The letter that stands for a control character after `^`.
+fn caret(c: char) -> char {
+    char::from((c as u8 & 0x7f) ^ 0x40)
+}
+
 /// Presses Ctrl+G if tmux names the pane bash. Only bash: agents and editors
 /// bind the key. tmux also says bash of a script that waits for an agent it
 /// started, so this is asked only where [`shell_reads`]; that is false off
@@ -613,7 +637,10 @@ impl Current {
         let mut steps = vec![
             (pid_command(pane), Step::Pid),
             (
-                format!("set-buffer -b {buffer} -- {}", control::quote(&self.text)),
+                format!(
+                    "set-buffer -b {buffer} -- {}",
+                    control::quote(&shown(&self.text))
+                ),
                 Step::Paste,
             ),
         ];
