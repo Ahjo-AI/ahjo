@@ -4498,7 +4498,9 @@ fn keys_typed_for_an_agent_that_quits_are_not_run(cx: &mut TestAppContext) {
             status.is_some_and(|s| s.failure && s.text.contains("did not get what you typed"))
         })
     });
-    // The shell itself still takes what is typed now, after all of it.
+    // The shell itself still takes what is typed once the typing for the
+    // agent has paused (the node's TYPING_PAUSE, 2 s).
+    std::thread::sleep(Duration::from_millis(2500));
     cx.simulate_input("touch after");
     cx.simulate_keystrokes("enter");
     until(cx, "the shell runs what is typed to it", |_| {

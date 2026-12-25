@@ -49,6 +49,11 @@ pub(crate) struct Terminal {
     first: VecDeque<Vec<u8>>,
     outbox: mpsc::Sender<Vec<u8>>,
     outgoing: mpsc::Receiver<Vec<u8>>,
+    /// The panes whose agent had quit when the client typed for it.
+    untaken: (
+        mpsc::UnboundedSender<PaneId>,
+        mpsc::UnboundedReceiver<PaneId>,
+    ),
     changes: watch::Receiver<u64>,
     launcher_changes: watch::Receiver<Arc<Config>>,
     subscriptions: HashMap<PaneId, Subscription>,
@@ -144,6 +149,7 @@ impl Terminal {
             hub,
             outbox,
             outgoing,
+            untaken: mpsc::unbounded_channel(),
             changes,
             launcher_changes,
             subscriptions: HashMap::new(),
@@ -172,7 +178,7 @@ impl Terminal {
                 }
             }
             Up::Input(pane, data) => {
-                if let Err(error) = hub.send_input(pane, data).await {
+                if let Err(error) = hub.type_input(pane, data, self.untaken.0.clone()).await {
                     eprintln!("ahjo: input to %{pane}: {error:#}");
                 }
             }
@@ -256,6 +262,7 @@ impl Channel for Terminal {
             }
             tokio::select! {
                 frame = self.outgoing.recv() => frame,
+                pane = self.untaken.1.recv() => pane.map(contract::input_untaken),
                 changed = self.changes.changed() => {
                     changed.ok()?;
                     Some(sessions(&self.hub, self.me))

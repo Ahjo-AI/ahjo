@@ -680,6 +680,99 @@ async fn a_text_for_a_harness_that_quit_is_not_run_by_its_shell() {
     engine.stop().await;
 }
 
+/// ahjo-z6xf: the shell a harness left is known by what read the terminal
+/// as the harness was started: one inside the pane's first shell, or one
+/// Ahjo has no name for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_that_quit_is_told_from_any_shell_it_was_started_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let other = server.dir().join("elvish");
+    std::fs::copy("/bin/bash", &other).unwrap();
+    let config = crate::launch::Config::parse("harness quits false").unwrap();
+    for (name, start) in [
+        ("inside", "/bin/bash".to_owned()),
+        ("unknown", format!("exec '{}'", other.display())),
+    ] {
+        let rc = server.dir().join("bashrc");
+        let startup = format!(
+            "PS1='$ '\nif [ -z \"$IN\" ]; then IN=1 {start} --noprofile --rcfile '{}' -i; fi\n",
+            rc.display()
+        );
+        if name == "inside" {
+            launched_shell(&server, &engine, &startup).await;
+        } else {
+            std::fs::write(&rc, &startup).unwrap();
+        }
+        let request = crate::launch::Launch {
+            harness: "quits".into(),
+            folder: server.dir().to_string_lossy().into_owned(),
+            name: name.into(),
+            flags: String::new(),
+            user: String::new(),
+            install_completion_hooks: false,
+            size: None,
+            issue: None,
+        };
+        let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+            .await
+            .unwrap();
+        assert_eq!(result.warning, None, "{name}");
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+        let marker = server.dir().join(format!("ran-{name}"));
+        let line = format!("touch '{}'", marker.display());
+        let sent = engine
+            .deliver_when_ready(pane, line, true, Duration::from_secs(20))
+            .await
+            .unwrap()
+            .await;
+        let error = sent.expect_err(name);
+        assert!(
+            error.is::<ahjo_term::engine::HarnessGone>(),
+            "{name}: {error:#}"
+        );
+        assert!(!marker.exists(), "{name}");
+    }
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: a session marked as a harness's before the engine has listed
+/// it, as a launch that did not attach marks it, is one all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    engine.ready().await;
+    let shell = "exec /bin/bash --noprofile --norc -i";
+    let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", shell]);
+    let id = id.trim();
+    let listed = |engine: &Engine| engine.snapshot().sessions.iter().any(|s| s.id == id);
+    assert!(!listed(&engine), "nobody looks, so it is not listed yet");
+    engine.runs_harness(id);
+    engine.fresh().await;
+    let pane = eventually("its pane", || {
+        let sessions = engine.snapshot().sessions;
+        Some(sessions.iter().find(|s| s.id == id)?.panes.first()?.id)
+    })
+    .await;
+    let marker = server.dir().join("ran");
+    let line = format!("touch '{}'", marker.display());
+    let error = engine
+        .deliver_when_ready(pane, line, true, Duration::from_secs(20))
+        .await
+        .unwrap()
+        .await
+        .unwrap_err();
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert!(!marker.exists());
+    engine.stop().await;
+}
+
 /// ahjo-6h05: a harness that never started leaves a shell that may read
 /// with bracketed paste off. It is told from a harness still to come.
 #[tokio::test(flavor = "multi_thread")]

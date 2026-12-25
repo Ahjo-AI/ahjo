@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CLAIM_REFUSED, DELIVERED, HISTORY, LAUNCHER, MATCH, OUTPUT, Outcome, PANE_GONE, PaneId, SCREEN,
-    SEARCHED, SESSIONS, THUMBNAIL,
+    CLAIM_REFUSED, DELIVERED, HISTORY, INPUT_UNTAKEN, LAUNCHER, MATCH, OUTPUT, Outcome, PANE_GONE,
+    PaneId, SCREEN, SEARCHED, SESSIONS, THUMBNAIL,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -213,6 +213,8 @@ pub enum Down {
         pane: PaneId,
         reason: String,
     },
+    /// What the client typed into the pane went nowhere: its agent has quit.
+    InputUntaken(PaneId),
 }
 
 impl SizingPane {
@@ -495,6 +497,7 @@ pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {
             pane: u32_at(b, 0)?,
             reason: text(b, 4),
         },
+        INPUT_UNTAKEN => Down::InputUntaken(u32_at(b, 0)?),
         _ => return None,
     })
 }

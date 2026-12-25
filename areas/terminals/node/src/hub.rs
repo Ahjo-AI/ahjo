@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::agent_events::hooks::Hooks;
@@ -24,7 +24,7 @@ use crate::private::PrivateWorkspaces;
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail};
+use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typist};
 use ahjo_terminals_contract::commands::UnlistedServer;
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
@@ -718,6 +718,19 @@ impl Hub {
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
         let (server, pane) = self.pane(pane).context("unknown pane")?;
         server.engine.send_input(pane, data).await
+    }
+
+    /// What a client typed into the pane, told to `untaken` with the pane's
+    /// id if it goes nowhere ([`Engine::type_input`]).
+    pub async fn type_input(
+        &self,
+        pane: PaneId,
+        data: Vec<u8>,
+        untaken: mpsc::UnboundedSender<PaneId>,
+    ) -> Result<()> {
+        let by = Typist { pane, untaken };
+        let (server, pane) = self.pane(pane).context("unknown pane")?;
+        server.engine.type_input(pane, data, by).await
     }
 
     /// Pastes `text` into the pane, then presses Enter if asked; text

@@ -21,7 +21,7 @@ pub use down::{
 /// 0x17, 0x18, 0x1e, 0x1f, 0x25 and 0x2b were a session's launch, kill,
 /// seen, rename, their answer and the mouse, which are commands now
 /// ([`commands`]); they stay the area's, unused.
-pub const KINDS: Kinds = &[0x01..=0x02, 0x10..=0x1a, 0x1e..=0x29, 0x2b..=0x2b];
+pub const KINDS: Kinds = &[0x01..=0x02, 0x10..=0x1a, 0x1e..=0x29, 0x2b..=0x2c];
 
 /// A harness option reported by its help output.
 #[derive(
@@ -95,6 +95,7 @@ pub const MATCH: u8 = 0x26;
 pub const SEARCHED: u8 = 0x27;
 pub const HISTORY: u8 = 0x28;
 pub const CLAIM_REFUSED: u8 = 0x29;
+pub const INPUT_UNTAKEN: u8 = 0x2c;
 
 /// The most text one send may deliver, by frame, command or MCP. Text
 /// longer than the send's threshold (Settings, or the node's
@@ -294,6 +295,12 @@ pub struct Launch {
     pub issue: Option<String>,
 }
 
+/// `0x2c`, pane: what the client typed there went nowhere, because the agent
+/// it was typed for has quit. Said once until its typing is taken again.
+pub fn input_untaken(pane: PaneId) -> Vec<u8> {
+    [&[INPUT_UNTAKEN][..], &pane.to_le_bytes()].concat()
+}
+
 /// A sizing claim was refused, with the pane id and an explanation.
 pub fn claim_refused(pane: PaneId, reason: &str) -> Vec<u8> {
     [&[CLAIM_REFUSED][..], &pane.to_le_bytes(), reason.as_bytes()].concat()
@@ -399,6 +406,7 @@ mod tests {
             SEARCHED,
             HISTORY,
             CLAIM_REFUSED,
+            INPUT_UNTAKEN,
         ] {
             assert!(ahjo_core::frame::owns(KINDS, kind), "{kind:#04x}");
         }

@@ -81,6 +81,8 @@ pub enum Notice {
         id: u32,
     },
     ClaimRefused(String),
+    /// What was typed into the pane went nowhere: its agent has quit.
+    InputUntaken(u32),
 }
 
 /// A session a launch started, with what did not go as asked: no
@@ -481,6 +483,7 @@ impl Remote {
             Down::ClaimRefused { reason, .. } => {
                 vec![Notice::ClaimRefused(reason)]
             }
+            Down::InputUntaken(pane) => vec![Notice::InputUntaken(pane)],
             Down::Screen { .. } | Down::Output { .. } => vec![],
         }
     }

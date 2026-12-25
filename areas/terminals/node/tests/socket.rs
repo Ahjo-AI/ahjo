@@ -1054,3 +1054,65 @@ async fn a_client_sees_and_uses_another_users_server() {
     drop(ws);
     node.stop().await;
 }
+
+/// Keys a client types for an agent that turns out to have quit go nowhere,
+/// and the client is told (ahjo-z6xf). A command's keys, answered as sent,
+/// still arrive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_is_told_that_its_keys_were_for_an_agent_that_quit() {
+    use ahjo_testkit::tmux::eventually;
+    let Some(tmux) = Tmux::start() else { return };
+    let shell = tmux.dir().join("shell");
+    ahjo_testkit::tmux::write_script(
+        &shell,
+        "#!/bin/sh\n[ \"$1\" = -c ] && exec /bin/bash \"$@\"\nexec /bin/bash --noprofile --norc -i\n",
+    );
+    tmux.new_session("keep", 80, 24);
+    tmux.run(&["set-option", "-g", "default-shell", shell.to_str().unwrap()]);
+    let node = node(&tmux, "harness quits false").await;
+    node.call(
+        "session_launch",
+        json!({"harness": "quits", "folder": tmux.dir(), "name": "left"}),
+    )
+    .await
+    .unwrap();
+    let sessions = listed(&node).await;
+    let left = sessions.iter().find(|s| s["name"] == "left").unwrap();
+    let pane = u32::try_from(left["panes"][0]["id"].as_u64().unwrap()).unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let frame = |up: Up| Message::Binary(protocol::encode_up(&up).into());
+    let text = Up::Send {
+        pane,
+        id: 7,
+        enter: true,
+        ready: true,
+        above: None,
+        text: "touch held".into(),
+    };
+    // Taken in the order one client sends them.
+    ws.send(frame(text)).await.unwrap();
+    let typed = Up::Input(pane, b"touch typed\r".to_vec());
+    ws.send(frame(typed)).await.unwrap();
+    let mut told = vec![
+        protocol::input_untaken(pane),
+        protocol::delivered(pane, 7, protocol::Outcome::Failed),
+    ];
+    until(&mut ws, "told that neither went in", |f| {
+        told.retain(|expected| expected != f);
+        told.is_empty()
+    })
+    .await;
+    node.call(
+        "session_send_keys",
+        json!({"session": "left", "keys": ["touch sent", "Enter"]}),
+    )
+    .await
+    .unwrap();
+    eventually("the command's keys", || {
+        tmux.dir().join("sent").exists().then_some(())
+    })
+    .await;
+    assert!(!tmux.dir().join("typed").exists());
+    assert!(!tmux.dir().join("held").exists());
+    node.stop().await;
+}

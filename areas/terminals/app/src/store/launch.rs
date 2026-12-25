@@ -118,6 +118,15 @@ pub fn untaken(outcome: Outcome, name: &str) -> Option<String> {
     }
 }
 
+/// What the user is told when keys typed into `name` went nowhere because
+/// its agent had quit: the rest of the line does too, until they pause.
+pub fn untyped(name: &str) -> String {
+    format!(
+        "{name} did not get what you typed: its agent quit. Its shell takes what you type after \
+         a pause."
+    )
+}
+
 /// What Notify promises for a harness's command, `None` if the node can't
 /// hook it (docs/protocol.md, Agent events): it knows Claude Code and Codex
 /// by the program's name.

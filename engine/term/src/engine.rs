@@ -46,7 +46,7 @@ use crate::utf8::Utf8Gate;
 
 mod delivery;
 use delivery::{Deliveries, Delivery, Readiness, Withheld};
-pub use delivery::{Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked};
+pub use delivery::{Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist};
 
 /// How long a delivery into a just-launched pane waits for the pane to get
 /// ready for a paste (#242): an agent harness can take seconds to start.
@@ -195,6 +195,9 @@ struct State {
     unlisted: Option<String>,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
+    /// Sessions launched to run a harness before a listing held them
+    /// ([`Engine::runs_harness`]).
+    launched: HashSet<String>,
 }
 
 /// A server whose last listing failed ([`Engine::unlisted`]).
@@ -460,7 +463,7 @@ pub struct Activity {
 }
 
 enum Request {
-    Input(PaneId, Vec<u8>),
+    Input(delivery::Input),
     Claim { cols: u16, rows: u16 },
     Release,
     RefreshFacts,
@@ -843,11 +846,27 @@ impl Engine {
 
     /// Types bytes into a pane, through the control client that owns it.
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
+        self.input(delivery::Input {
+            pane,
+            data,
+            by: None,
+        })
+        .await
+    }
+
+    /// As [`Engine::send_input`], what a person types at a client. Keys
+    /// typed for a harness that has gone go nowhere, and `by` is told.
+    pub async fn type_input(&self, pane: PaneId, data: Vec<u8>, by: Typist) -> Result<()> {
+        let by = Some(by);
+        self.input(delivery::Input { pane, data, by }).await
+    }
+
+    async fn input(&self, input: delivery::Input) -> Result<()> {
         let requests = {
             let mut state = self.shared.state.lock().unwrap();
             let owner = state
                 .panes
-                .get(&pane)
+                .get(&input.pane)
                 .context("unknown pane")?
                 .owner
                 .clone();
@@ -855,7 +874,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::Input(pane, data)).await
+        tell(&requests, Request::Input(input)).await
     }
 
     /// Reads a reason tmux will intercept or ignore input, without sending any.
@@ -915,8 +934,13 @@ impl Engine {
     /// Session `id` is being launched to run a harness: a text that waits
     /// for it is never for the shell the harness is started in.
     pub fn runs_harness(&self, id: &str) {
-        if let Some(session) = self.shared.state.lock().unwrap().sessions.get_mut(id) {
-            session.harness = true;
+        let mut state = self.shared.state.lock().unwrap();
+        match state.sessions.get_mut(id) {
+            Some(session) => session.harness = true,
+            // A launch may be ahead of the listing.
+            None => {
+                state.launched.insert(id.to_owned());
+            }
         }
     }
 
@@ -1225,7 +1249,9 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     }
                     let (requests, requests_rx) = mpsc::channel(64);
                     let follow = shared.lazy.then(|| Arc::new(Notify::new()));
-                    shared.state.lock().unwrap().sessions.insert(
+                    let mut state = shared.state.lock().unwrap();
+                    let harness = state.launched.remove(&id);
+                    state.sessions.insert(
                         id.clone(),
                         Session {
                             replace_invalid_utf8: false,
@@ -1238,9 +1264,10 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             follow: follow.clone(),
                             following: !shared.lazy,
                             read: None,
-                            harness: false,
+                            harness,
                         },
                     );
+                    drop(state);
                     shared.bump();
                     if let Some(discovered) = &discovered {
                         discover_unfollowed(&shared, &id, &name, discovered);
@@ -1779,6 +1806,46 @@ fn shell_reads(pid: &str) -> bool {
     }
 }
 
+/// What reads a pane's terminal while the command line of a launch goes in:
+/// the shell the harness is started from. It may be one [`shell_reads`] does
+/// not know by name, or run inside the pane's first shell (a `fish` in
+/// `.bashrc`).
+#[derive(PartialEq)]
+struct LineReader {
+    /// The pane's first process.
+    pane: String,
+    /// The foreground group of its terminal, and its leader's command line,
+    /// which `exec` changes.
+    front: u32,
+    line: Vec<u8>,
+}
+
+impl LineReader {
+    /// What has the terminal now of the pane whose first process is `pane`.
+    /// None where it cannot be read.
+    fn now(pane: &str) -> Option<LineReader> {
+        #[cfg(target_os = "linux")]
+        {
+            let (_, front) = groups(pane)?;
+            Some(LineReader {
+                pane: pane.to_owned(),
+                front,
+                line: std::fs::read(format!("/proc/{front}/cmdline")).ok()?,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pane;
+            None
+        }
+    }
+
+    /// Whether it has the terminal of the pane with that first process now.
+    fn reads(&self, pane: &str) -> bool {
+        LineReader::now(pane).as_ref() == Some(self)
+    }
+}
+
 /// Whether `after` shows text none of the screens `before` did. A redraw for a new size
 /// shows the same text laid out again: lines wrapped at other places, rules
 /// drawn longer or shorter, rulers moved, text cut with `…`. So each word
@@ -2239,7 +2306,7 @@ async fn follow_inner(
             () = &mut settle, if deliveries.due().is_some() => {
                 let withheld = deliveries
                     .submitting()
-                    .and_then(|(pane, shell)| withheld(shared, pane, shell));
+                    .and_then(|pane| withheld(shared, pane, deliveries.shell_reads()));
                 deliveries.settled(session, withheld, &mut out, &mut pending);
             }
             () = &mut ready, if ready_at.is_some() => {
@@ -2249,7 +2316,7 @@ async fn follow_inner(
                     let mut readiness = readiness(shared, pane);
                     // An old shell reads with bracketed paste off.
                     if matches!(readiness, Readiness::Ready | Readiness::NotYet)
-                        && deliveries.shell().is_some_and(shell_reads)
+                        && deliveries.shell_reads()
                     {
                         readiness = Readiness::Shell;
                     }
@@ -2257,11 +2324,12 @@ async fn follow_inner(
                 }
             }
             request = requests.recv() => match request {
-                Some(Request::Input(pane, data)) => {
+                Some(Request::Input(input)) => {
                     // What answers typing is news, however soon it comes.
                     layout_changed = None;
-                    input_at(shared, pane);
-                    deliveries.input(session, pane, data, &mut out, &mut pending);
+                    input_at(shared, input.pane);
+                    let now = tokio::time::Instant::now();
+                    deliveries.input(session, input, now, &mut out, &mut pending);
                 }
                 Some(Request::Claim { cols, rows }) => {
                     seat.claim(session, cols, rows, &mut out, &mut pending);
@@ -2464,8 +2532,8 @@ fn readiness(shared: &Shared, pane: PaneId) -> Readiness {
 }
 
 /// What the pane shows now that a waiting delivery's Enter must not meet.
-fn withheld(shared: &Shared, pane: PaneId, shell: Option<&str>) -> Option<Withheld> {
-    if shell.is_some_and(shell_reads) {
+fn withheld(shared: &Shared, pane: PaneId, shell_reads: bool) -> Option<Withheld> {
+    if shell_reads {
         return Some(Withheld::HarnessGone);
     }
     if readiness(shared, pane) != Readiness::Asking {
