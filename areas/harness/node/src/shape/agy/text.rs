@@ -42,12 +42,13 @@ pub fn marked(bytes: Vec<u8>) -> Option<String> {
 /// Those of servers and a plugin's manifest: with comments and a comma after
 /// the last entry, too.
 pub fn commented(bytes: Vec<u8>) -> Option<String> {
-    marked(bytes).map(|text| plain(&text))
+    marked(bytes).and_then(|text| plain(&text))
 }
 
 /// `text` with spaces for its comments and for a comma before a bracket
-/// that closes, so that lines and columns stay.
-fn plain(text: &str) -> String {
+/// that closes, so that lines and columns stay. None when a comment does not
+/// end: `agy` refuses the file, also for a `//` on a last line without a break.
+fn plain(text: &str) -> Option<String> {
     let mut out: Vec<char> = Vec::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut comma = None;
@@ -70,12 +71,14 @@ fn plain(text: &str) -> String {
                 while let Some(c) = chars.next_if(|c| *c != '\n') {
                     out.push(if c == '\r' { c } else { ' ' });
                 }
+                chars.peek()?;
             }
             ('/', Some('*')) => {
                 chars.next();
                 out.extend([' ', ' ']);
                 let mut before = ' ';
-                for c in chars.by_ref() {
+                loop {
+                    let c = chars.next()?;
                     out.push(if c == '\n' { c } else { ' ' });
                     if before == '*' && c == '/' {
                         break;
@@ -101,7 +104,7 @@ fn plain(text: &str) -> String {
             }
         }
     }
-    out.into_iter().collect()
+    Some(out.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -111,8 +114,16 @@ mod tests {
     #[test]
     fn comments_and_last_commas_go_and_texts_stay() {
         let text = "// a\n{\"a\": [1, /* , */ 2,], \"b\": \"//,]\\\"\",}";
-        let value: Value = serde_json::from_str(&plain(text)).unwrap();
+        let value: Value = serde_json::from_str(&plain(text).unwrap()).unwrap();
         assert_eq!(value, serde_json::json!({"a": [1, 2], "b": "//,]\""}));
-        assert_eq!(plain(text).len(), text.len());
+        assert_eq!(plain(text).unwrap().len(), text.len());
+    }
+
+    #[test]
+    fn a_comment_that_does_not_end_makes_the_file_unreadable() {
+        for bad in ["{} // a", "{} // a\r", "{} /* a", "{} /*/"] {
+            assert_eq!(plain(bad), None, "{bad:?}");
+        }
+        assert!(plain("{} // a\n").is_some() && plain("{} /* a */").is_some());
     }
 }

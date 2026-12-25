@@ -17,7 +17,13 @@
 //! project is trusted; later wins. Hooks come from `hooks.json` beside each
 //! of those and from their `[hooks]`; `[hooks.state]` in the user's file
 //! switches one off and holds the hash it was trusted at.
+//!
+//! Skills: every `SKILL.md` in the folders below, unless it is itself a link
+//! or its front matter gives Codex no description. This, and that a project's
+//! `hooks.json` needs no `config.toml` beside it, was seen in 0.179.0, by its
+//! app server's `skills/list` and `hooks/list` in a made-up home.
 
+use super::front::{LONG, Of, Unread, front};
 use super::{Roots, ancestors, edit, instruction, odd, shown, source, toml_file};
 use ahjo_core::Error;
 use ahjo_harness_contract::commands::HookEdited;
@@ -31,6 +37,8 @@ use std::path::{Path, PathBuf};
 
 const DOC_BUDGET: u64 = 32 * 1024;
 const SCAN_DEPTH: usize = 6;
+/// The characters a skill's name may have.
+const LONGEST_NAME: usize = 64;
 const DEFAULT_TIMEOUT: u64 = 600;
 const DEFAULT_CONTEXT_LIMIT: u64 = 2500;
 
@@ -144,7 +152,9 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         if d.join(".codex") == home {
             continue;
         }
-        if let Some(v) = toml_file(&f, &mut notes) {
+        let alone = !f.exists() && d.join(".codex/hooks.json").exists();
+        let value = toml_file(&f, &mut notes);
+        if let Some(v) = value.or_else(|| alone.then(|| json!({}))) {
             layers.push(Layer {
                 file: source(&f, Origin::Project, true),
                 value: v,
@@ -153,10 +163,14 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         }
     }
     for l in layers.iter().filter(|l| !l.on) {
+        let what = if l.file.present {
+            format!("{} and the hooks beside it", l.file.path)
+        } else {
+            format!("the hooks beside {}", l.file.path)
+        };
         notes.push(format!(
-            "The project is not trusted in {}: {} and the hooks beside it are not used",
+            "The project is not trusted in {}: {what} are not used",
             shown(&user_file),
-            l.file.path
         ));
     }
     // Where hooks and settings can go: the user's files, and the folder's
@@ -220,7 +234,11 @@ fn instructions(
     if let Some(mut i) = instruction(&over, Origin::User, Load::Start) {
         if blank(&over) {
             i.load = Load::Off;
-            i.why = Some("blank, so AGENTS.md is read".into());
+            i.why = Some(if main.is_file() {
+                "blank, so AGENTS.md is read".into()
+            } else {
+                "blank".into()
+            });
         }
         out.push(i);
     }
@@ -347,6 +365,55 @@ fn instructions(
     out
 }
 
+/// The skill in the folder `at`, off with the reason when Codex leaves it out.
+fn skill(at: &Path, origin: Origin) -> Option<SeenSkill> {
+    let file = at.join("SKILL.md");
+    let own = at.file_name().unwrap_or_default().to_string_lossy();
+    if !file.is_file() {
+        return None;
+    }
+    let text = match super::reading::text(&file) {
+        Ok(text) => text,
+        Err(why) => return super::unread_skill(&file, origin, &own, &why),
+    };
+    let front = front(&text, Of::CodexSkill);
+    let said = |key: &str| {
+        let value = front.as_ref().ok()?.get(key);
+        value.filter(|value| !value.is_empty()).cloned()
+    };
+    let name = said("name").unwrap_or_else(|| own.into_owned());
+    let why = if file.is_symlink() {
+        Some("its SKILL.md is a link, which Codex passes by".to_owned())
+    } else if front == Err(Unread::Long) {
+        Some(LONG.to_owned())
+    } else if front.is_err() {
+        Some("it has no front matter that Codex can read, so Codex leaves it out".to_owned())
+    } else if said("description").is_none() {
+        Some("it has no description, so Codex leaves it out".to_owned())
+    } else if name.chars().count() > LONGEST_NAME {
+        Some(format!(
+            "its name is over {LONGEST_NAME} characters, so Codex leaves it out"
+        ))
+    } else {
+        None
+    };
+    Some(SeenSkill {
+        name,
+        description: said("description").unwrap_or_default(),
+        path: shown(&file),
+        target: super::target(at).map(|path| shown(&path)),
+        origin,
+        load: if why.is_some() {
+            Load::Off
+        } else {
+            Load::Start
+        },
+        basis: (front == Err(Unread::Long)).then_some(Basis::Unknown),
+        why,
+        ..SeenSkill::default()
+    })
+}
+
 /// Every `SKILL.md` under `folder`, at most six folders down, leaving out
 /// hidden folders below it.
 fn scan(folder: &Path, origin: Origin, follow: bool) -> Vec<SeenSkill> {
@@ -373,24 +440,16 @@ fn scan(folder: &Path, origin: Origin, follow: bool) -> Vec<SeenSkill> {
                 dirs.push((e.path(), depth + 1));
             }
         }
-        if d != folder && d.join("SKILL.md").is_file() {
-            let parent = d.parent().map(Path::to_owned).unwrap_or_default();
-            if let Some(mut s) = super::skills_in(&parent, origin, "")
-                .into_iter()
-                .find(|s| Path::new(&s.path) == d.join("SKILL.md"))
+        if d != folder
+            && let Some(mut s) = skill(&d, origin)
+        {
+            if s.why.is_none()
+                && let Ok(rest) = d.strip_prefix(folder)
+                && rest.components().count() > 1
             {
-                let unread = s.basis == Some(Basis::Unknown);
-                if !unread {
-                    s.why = None;
-                }
-                if let Ok(rest) = d.strip_prefix(folder)
-                    && rest.components().count() > 1
-                    && !unread
-                {
-                    s.why = Some(format!("found in {}", rest.display()));
-                }
-                out.push(s);
+                s.why = Some(format!("found in {}", rest.display()));
             }
+            out.push(s);
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -432,7 +491,8 @@ fn skills(
     for d in project_dirs {
         all.extend(scan(&d.join(".agents/skills"), Origin::Project, true));
     }
-    // The same files reached two ways are one skill.
+    // The same files reached two ways are one skill, by one that Codex takes.
+    all.sort_by_key(|s| s.load == Load::Off);
     let mut real_seen: Vec<PathBuf> = vec![];
     all.retain(|s| {
         let real = Path::new(&s.path)

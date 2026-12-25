@@ -18,6 +18,10 @@
 //! The documentation does not say where the walk up stops; the user's
 //! own `claudeMdExcludes` leaves out `~/AGENTS.md`, which only matters if
 //! it reaches the home folder, so it is read to the root.
+//!
+//! Not told here: a user's skill that this node cannot read (not UTF-8, or
+//! over 16 MB) is off here and leaves its name to the project's, though Claude
+//! Code may load it.
 
 use super::{
     Roots, ancestors, below, git_root, glob, instruction, json_file, main_root, shadow, shown,

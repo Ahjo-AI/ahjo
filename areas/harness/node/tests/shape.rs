@@ -316,6 +316,64 @@ async fn each_harness_reads_its_own_files_in_its_own_order() {
     }
 }
 
+/// Each was seen in the lists of Codex 0.179.0's own app server.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
+    let w = world();
+    let skills = w.home.join(".agents/skills");
+    let put_skill = |name: &str, text: &str| put(&skills.join(name).join("SKILL.md"), text);
+    put_skill("bare", "---\nname: bare\n---\n");
+    put_skill("plain", "No front matter.\n");
+    let long = "n".repeat(65);
+    put_skill("long", &format!("---\nname: {long}\ndescription: d\n---\n"));
+    put_skill("named", "---\ndescription: d\n---\n");
+    let kept = w.srv.join("kept/linked");
+    put(
+        &kept.join("SKILL.md"),
+        "---\nname: linked\ndescription: d\n---\n",
+    );
+    std::os::unix::fs::symlink(&kept, skills.join("linked")).unwrap();
+    std::fs::create_dir_all(skills.join("file")).unwrap();
+    std::os::unix::fs::symlink(kept.join("SKILL.md"), skills.join("file/SKILL.md")).unwrap();
+    let alone = w.srv.join("kept/alone.md");
+    put(&alone, "---\nname: alone\ndescription: d\n---\n");
+    std::fs::create_dir_all(skills.join("alone")).unwrap();
+    std::os::unix::fs::symlink(&alone, skills.join("alone/SKILL.md")).unwrap();
+    put(
+        &w.project.join(".codex/hooks.json"),
+        &json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "theirs"}]}]}})
+            .to_string(),
+    );
+    std::fs::remove_file(w.home.join(".codex/AGENTS.md")).unwrap();
+    put(&w.home.join(".codex/AGENTS.override.md"), "\n");
+    let node = started(&w).await;
+    let ask = json!({"dir": w.project, "harness": "codex"});
+    let v = node.call("harness_show_shape", ask).await.unwrap();
+    let load = |folder: &str| {
+        let path = skills.join(folder).join("SKILL.md");
+        let mut all = v["skills"].as_array().unwrap().iter();
+        let found = all.find(|s| s["path"] == *path.to_string_lossy()).unwrap();
+        assert_eq!(found["load"] == "off", found["why"].is_string(), "{found}");
+        found["load"].as_str().unwrap()
+    };
+    for (folder, stands) in [
+        ("tidy", "start"),
+        ("named", "start"),
+        ("linked", "start"),
+        ("alone", "off"),
+        ("bare", "off"),
+        ("plain", "off"),
+        ("long", "off"),
+    ] {
+        assert_eq!(load(folder), stands, "{folder}");
+    }
+    let hooks = v["hooks"].as_array().unwrap();
+    assert!(hooks.iter().any(|h| h["run"] == "theirs"), "{hooks:#?}");
+    assert_eq!(v["instructions"][0]["why"], "blank");
+    ended(node, &w).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn edits_land_in_the_file_they_came_from() {
     let w = world();

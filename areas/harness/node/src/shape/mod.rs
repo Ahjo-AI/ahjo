@@ -180,6 +180,18 @@ pub fn folder(home: &Home, dir: &str) -> Result<PathBuf, Error> {
             format!("{dir:?} is not a full path; type one such as ~/project"),
         ));
     }
+    let clean = lexical(&path);
+    if !clean.is_dir() {
+        return Err(Error::new(
+            ahjo_harness_contract::shape::NOT_FOUND,
+            format!("{} is not a folder", clean.display()),
+        ));
+    }
+    Ok(clean)
+}
+
+/// `path` with its `.` and `..` worked out as written, links not followed.
+fn lexical(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -190,13 +202,7 @@ pub fn folder(home: &Home, dir: &str) -> Result<PathBuf, Error> {
             other => clean.push(other),
         }
     }
-    if !clean.is_dir() {
-        return Err(Error::new(
-            ahjo_harness_contract::shape::NOT_FOUND,
-            format!("{} is not a folder", clean.display()),
-        ));
-    }
-    Ok(clean)
+    clean
 }
 
 /// The folder and every folder above it, the top first.
