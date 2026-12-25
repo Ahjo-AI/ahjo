@@ -826,15 +826,18 @@ fn html_and_footnotes_are_edited_as_text() {
 /// A place below the last code or table.
 #[test]
 fn down_from_the_last_code_goes_below_it() {
-    let below = |from: &str, to: &str| {
+    let left = |from: &str| {
         let sheet = Sheet::new(from);
         let on = On {
             text: &sheet.text,
             blocks: &sheet.blocks,
             read: &see,
         };
+        on.left_below(sheet.at.end)
+    };
+    let below = |from: &str, to: &str| {
         let mut after = Sheet::new(from);
-        after.put(on.left_below(sheet.at.end).expect("a place below"));
+        after.put(left(from).expect("a place below"));
         assert_eq!(after.shown(), to);
     };
     below("```\nx|\n```", "```\nx\n```\n\n|");
@@ -842,6 +845,8 @@ fn down_from_the_last_code_goes_below_it() {
     below("```\nx|\n```\n\n", "```\nx\n```\n\n|");
     below("```\nx|", "```\nx\n```\n\n|");
     below("| a |\n|---|\n| b¦ |", "| a |\n|---|\n| b |\n\n¦");
+    assert!(left("```\nx|\n```\n\n---").is_none(), "it is not the last");
+    assert!(left("a|").is_none(), "it is no code");
 }
 
 #[test]
