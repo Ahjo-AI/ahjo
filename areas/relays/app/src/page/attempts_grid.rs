@@ -176,7 +176,12 @@ thread_local! {
 /// A gate's verdict as its gate: a small portcullis, down on a fail, up on
 /// a pass, half way while it is decided; a ring while the attempt works.
 fn glyph(o: Outcome, t: &Theme) -> AnyElement {
-    let c = hex(tone(o, t));
+    glyph_in(o, tone(o, t), GLYPH)
+}
+
+/// [`glyph`] in this colour, at this size.
+pub(super) fn glyph_in(o: Outcome, colour: Hsla, size: f32) -> AnyElement {
+    let c = hex(colour);
     let key = format!("{o:?}{c}");
     let image = GLYPHS.with(|g| {
         g.borrow_mut()
@@ -225,7 +230,7 @@ fn glyph(o: Outcome, t: &Theme) -> AnyElement {
             })
             .clone()
     });
-    img(image).size(px(GLYPH)).flex_none().into_any_element()
+    img(image).size(px(size)).flex_none().into_any_element()
 }
 
 /// Where a picture read is kept: made small for the columns, or whole.

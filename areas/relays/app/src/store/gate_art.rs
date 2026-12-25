@@ -1,8 +1,9 @@
 //! A gate drawn as a gate: a small gatehouse (two towers, a wall with
-//! battlements, a round arch with an iron grate) standing where the work
-//! arrives, its words beside it, so the line visibly goes into the arch and
-//! out the other side. Its fail drops from a postern at the foot of the near
-//! tower, and beside that drop stands the loop it starts ("up to 3 attempts").
+//! battlements, a round arch with an iron grate) and, joined to it, a card
+//! with its title, its condition and who decides. Wires meet it at ports
+//! that stand clear of both: the way in left of the gatehouse, the pass
+//! right of the card, and the fail under the postern at the foot of the near
+//! tower, beside the loop it starts ("up to 3 attempts").
 //!
 //! In a run the grate rises on a pass and the line runs through lit; on a
 //! fail the grate stays down in the fail colour and the work leaves by the
@@ -54,16 +55,19 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// A gate's card: its size, where its words and who decides stand, where
-/// the line runs through it, where its fail drops out at its foot, the row
-/// beside that drop for the loop it starts, and where its comment mark sits.
+/// A gate on the board: its size, the card its words and who decides stand
+/// in, the line its way in and its pass are on, where its fail drops out at
+/// its foot, the row beside that drop for the loop it starts, and where its
+/// comment mark sits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub w: f32,
     pub h: f32,
-    /// The title and the condition.
+    /// The card beside the gatehouse.
+    pub card: Rect,
+    /// The title and the condition, in the card.
     pub words: Rect,
-    /// The row naming who decides.
+    /// The row naming who decides, under them.
     pub who: Rect,
     /// The row beside the fail exit saying how often it may go round.
     pub tries: Rect,
@@ -82,7 +86,7 @@ pub const LINE_H: f32 = 17.;
 pub const WHO_H: f32 = 22.;
 pub const TRIES_H: f32 = 18.;
 /// How wide a condition's lines run.
-pub const WORDS_W: f32 = 184.;
+pub const WORDS_W: f32 = 172.;
 /// The width a condition is measured at to count its lines: a little
 /// under the room it has, so the guess never comes up a line short of how
 /// the app's type wraps.
@@ -93,46 +97,54 @@ pub const MEASURE_W: f32 = WORDS_W * 0.9;
 const HALF: f32 = 30.;
 const ABOVE: f32 = 46.;
 const BELOW: f32 = 15.;
-/// Between the words and the line.
+/// Between the foot of the words and the line, as if they stood on it: it
+/// keeps the line where boards placed by hand have it.
 const AIR: f32 = 10.;
+/// Between a port and what it stands clear of.
+const CLEAR: f32 = 14.;
+/// The card's inner padding, and how far it stands from the gatehouse.
+const PAD: f32 = 8.;
 
 fn words_h(lines: usize) -> f32 {
     TITLE_H + lines.max(1) as f32 * LINE_H
 }
 
-/// The card for a condition of `lines` lines: the gate where the work
-/// comes in, its words beside it, who decides under the way on and the
-/// loop's tries beside the fail's drop.
+/// The gate for a condition of `lines` lines.
 pub fn frame(lines: usize) -> Frame {
     let words = words_h(lines);
-    let gate_x = HALF + 8.;
-    let x = gate_x + HALF + 16.;
+    let gate_x = CLEAR + HALF;
     let line_y = (words + AIR).max(ABOVE + 2.);
-    let who = Rect {
-        x,
-        y: line_y + 8.,
-        w: WORDS_W,
-        h: WHO_H,
+    let card = Rect {
+        x: gate_x + HALF + PAD,
+        y: 0.,
+        w: WORDS_W + 2. * PAD,
+        h: words + WHO_H + 2. * PAD,
     };
     let fail_x = gate_x - 24.;
     // Its own words on the fail line's way down: the loop it starts
     // belongs to the gate.
     let tries = Rect {
-        x: fail_x + 8.,
-        y: who.y + WHO_H,
-        w: x + WORDS_W - fail_x - 8.,
+        x: fail_x + PAD,
+        y: card.h.max(line_y + BELOW) + 2.,
+        w: card.x + card.w - fail_x - PAD,
         h: TRIES_H,
     };
     Frame {
-        w: x + WORDS_W,
+        w: card.x + card.w + CLEAR,
         h: tries.y + TRIES_H + 4.,
+        card,
         words: Rect {
-            x,
-            y: line_y - AIR - words,
+            x: card.x + PAD,
+            y: PAD,
             w: WORDS_W,
             h: words,
         },
-        who,
+        who: Rect {
+            x: card.x + PAD,
+            y: PAD + words,
+            w: WORDS_W,
+            h: WHO_H,
+        },
         tries,
         line_y,
         fail_x,
@@ -240,7 +252,8 @@ pub fn svg(ink: Ink, f: &Frame, wiring: Wiring, moment: Moment, scale: f32) -> S
     );
     let (cx, y) = (f.gate_x, f.line_y);
     let (left, right) = (cx - HALF, cx + HALF);
-    // The way in, up to the near tower; the way on, from the far tower.
+    // Short of each port: from the way in to the near tower, and from the
+    // card, joined to the far tower, to the pass.
     let _ = write!(
         s,
         r#"<path d="M0 {y} H{left}" stroke="{}" stroke-width="{}" fill="none"/>"#,
@@ -248,8 +261,12 @@ pub fn svg(ink: Ink, f: &Frame, wiring: Wiring, moment: Moment, scale: f32) -> S
     );
     let _ = write!(
         s,
-        r#"<path d="M{right} {y} H{}" stroke="{}" stroke-width="{}" fill="none"/>"#,
-        f.w, w.pass, w.pass_w
+        r#"<path d="M{right} {y} H{} M{} {y} H{}" stroke="{}" stroke-width="{}" fill="none"/>"#,
+        f.card.x,
+        f.card.x + f.card.w,
+        f.w,
+        w.pass,
+        w.pass_w
     );
     if wiring.fail {
         let _ = write!(
@@ -443,15 +460,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_line_runs_level_and_the_fail_drops_inside_the_card() {
+    fn a_gates_words_stand_in_its_card_and_its_ports_clear_of_it() {
+        let holds = |out: Rect, r: Rect| {
+            r.x >= out.x && r.y >= out.y && r.x + r.w <= out.x + out.w && r.y + r.h <= out.y + out.h
+        };
+        let port = crate::store::canvas::PORT / 2.;
         for lines in [1, 4, 8] {
             let f = frame(lines);
-            assert!(f.line_y > 0. && f.line_y < f.h);
-            assert!(f.fail_x > 0. && f.fail_x < f.w);
-            assert!(f.words.y >= 0., "words above the card");
-            assert!(f.who.y + f.who.h <= f.h + 0.5, "who below it");
-            assert!(f.tries.y + f.tries.h <= f.h + 0.5, "tries below it");
-            assert!(f.tries.x + f.tries.w <= f.w + 0.5, "tries beside it");
+            assert!(holds(f.card, f.words) && holds(f.card, f.who));
+            assert!(f.words.y + f.words.h <= f.who.y);
+            assert!(f.card.x >= f.house.x + f.house.w, "beside the gatehouse");
+            // The way in and the pass are on one line, clear of both.
+            assert!(port < f.house.x, "the way in");
+            assert!(f.card.x + f.card.w + port < f.w, "the pass");
+            assert!(f.line_y < f.card.h, "the pass leaves the card's side");
+            // The fail drops clear of the gatehouse, left of the card.
+            assert!(f.house.y + f.house.h + port < f.h);
+            assert!(f.fail_x + port < f.card.x);
+            assert!(f.tries.y >= f.card.h && f.tries.y + f.tries.h <= f.h);
+            assert!(f.tries.x + f.tries.w <= f.w);
+        }
+    }
+
+    #[test]
+    fn the_line_stays_where_boards_placed_by_hand_have_it() {
+        for (lines, line_y) in [(1, 48.), (4, 97.), (8, 165.)] {
+            assert_eq!(frame(lines).line_y, line_y);
         }
     }
 }

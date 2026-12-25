@@ -1,5 +1,6 @@
 //! Relay canvas interaction, adapted from the original Relays page.
 use super::*;
+use crate::store::attempts::Outcome;
 use crate::store::gate_art;
 use crate::store::run_state::CardState;
 use ahjo_app_kit::menu::MenuRow;
@@ -912,8 +913,8 @@ impl RelaysPage {
             }
             _ => t.divider,
         };
-        // Only a step is drawn as a card; a gate is its gatehouse and
-        // words, the start is its play control and an end is its mark.
+        // A step is drawn as a card whole; a gate is its gatehouse and the
+        // card of its words, the start is its play control and an end is its mark.
         let boxed = card.kind == board::Kind::Step;
         let marked = self.reveal_card.as_deref() == Some(&id)
             || self.flow_focus.as_deref() == Some(&id)
@@ -2291,9 +2292,10 @@ fn rgb(c: Hsla) -> u32 {
     (b(c.r) << 16) | (b(c.g) << 8) | b(c.b)
 }
 
-/// A gate drawn as a gate: its picture, the question beside it, who
-/// answers under the way on and the loop's tries beside the fail's drop,
-/// shut, deciding, open or barred as the run has it.
+/// A gate drawn as a gate: its picture and, joined to it, the card with the
+/// question and who answers; its ports clear of both, and the loop's tries
+/// beside the fail's drop. It is shut, deciding, open or barred as the run
+/// has it.
 fn gate_face(
     t: &ahjo_app_kit::theme::Theme,
     relay: &Relay,
@@ -2303,7 +2305,22 @@ fn gate_face(
     (who, tries): (Div, Option<(String, Hsla)>),
 ) -> Div {
     let f = board::gate_frame(&g.criterion);
-    let moment = match run.flatten() {
+    let state = run.flatten();
+    let edge = match state {
+        Some(CardState::Done) => t.done,
+        Some(CardState::Failed | CardState::Blocked) => t.error,
+        Some(CardState::Running) => t.running,
+        Some(CardState::Waiting) => t.needs,
+        _ => t.divider,
+    };
+    // The gate's icon, as the attempts have it: shut until it has passed.
+    let icon = match state {
+        Some(CardState::Done) => Outcome::Pass,
+        Some(CardState::Running | CardState::Waiting) => Outcome::Judging,
+        _ => Outcome::Fail,
+    };
+    let icon_colour = if state.is_some() { edge } else { t.text2 };
+    let moment = match state {
         Some(CardState::Done) => gate_art::Moment::Passed,
         Some(CardState::Failed) => gate_art::Moment::Failed,
         Some(CardState::Running | CardState::Waiting) => gate_art::Moment::Deciding,
@@ -2341,11 +2358,57 @@ fn gate_face(
             })
             .clone()
     });
-    let (w, o) = (f.words, f.who);
+    let (w, o, c) = (f.words, f.who, f.card);
+    let arrives = relay.wires.iter().any(|c| c.to == format!("{}:in", g.id));
+    let taken = |is_taken: bool, colour: Hsla| if is_taken { colour } else { t.dim };
+    let ports = [
+        ("in", (0., f.line_y), arrives, t.wire),
+        (
+            "pass",
+            (f.w, f.line_y),
+            wiring.pass,
+            taken(moment != gate_art::Moment::Failed, t.pass),
+        ),
+        (
+            "fail",
+            (f.fail_x, f.h),
+            wiring.fail,
+            taken(moment != gate_art::Moment::Passed, t.fail),
+        ),
+    ]
+    .map(|(port, (x, y), is_wired, colour)| {
+        let selector = format!("gate-port-{}:{port}", g.id);
+        div()
+            .debug_selector(move || selector.clone())
+            .absolute()
+            .left(px((x - board::PORT / 2.) * z))
+            .top(px((y - board::PORT / 2.) * z))
+            .size(px(board::PORT * z))
+            .rounded_full()
+            .border_2()
+            .border_color(colour)
+            .bg(if is_wired { colour } else { t.surface })
+    });
+    let selector = format!("gate-content-{}", g.id);
     div()
         .size_full()
         .relative()
         .child(gpui::img(image).absolute().top_0().left_0().size_full())
+        .children(ports)
+        .child(
+            div()
+                .debug_selector(move || selector.clone())
+                .absolute()
+                .left(px(c.x * z))
+                .top(px(c.y * z))
+                .w(px(c.w * z))
+                .h(px(c.h * z))
+                .border_1()
+                .border_color(edge)
+                .bg(t.surface)
+                .shadow_sm()
+                .rounded(px(size::RADIUS * z)),
+        )
         .child(
             div()
                 .absolute()
@@ -2356,9 +2419,14 @@ fn gate_face(
                 .flex()
                 .flex_col()
                 .child(
-                    gate_title(t, relay, g, z)
+                    div()
                         .h(px(gate_art::TITLE_H * z))
-                        .flex_none(),
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(TAB_GAP * z))
+                        .child(attempts_grid::glyph_in(icon, icon_colour, CARD_TEXT * z))
+                        .child(gate_title(t, relay, g, z)),
                 )
                 .child(gate_criterion(t, g, gate_art::MEASURE_W, z)),
         )

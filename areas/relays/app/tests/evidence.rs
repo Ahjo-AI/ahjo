@@ -454,6 +454,17 @@ fn the_board_links_a_steps_brief_and_outputs_beside_it(cx: &mut TestAppContext) 
             && cx.debug_bounds("board-attempt-fmn_work-1").is_some()
             && cx.debug_bounds("board-link-fmn_work-1-0").is_some()
     });
+    // The gate's ports stand clear of its gatehouse and its card.
+    let at = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector}"))
+    };
+    let content = at(cx, "gate-content-gate_review");
+    let way_in = at(cx, "gate-port-gate_review:in");
+    let pass = at(cx, "gate-port-gate_review:pass");
+    let fail = at(cx, "gate-port-gate_review:fail");
+    assert!(way_in.right() < content.left() && pass.left() > content.right());
+    assert!(fail.top() > content.bottom() && fail.right() < content.left());
     let work = running.attempts["attempts"]["steps"]
         .as_array()
         .unwrap()
