@@ -1,7 +1,9 @@
 //! Force the orders tmux can give replies and notifications in against a
 //! real scratch tmux: output between a pause reseed's capture and cursor
-//! replies, or from after the capture but before its reply, and a claim's resize between a follower's first listing and
-//! its capture. The proxies gate or hold lines; they do not fake screens.
+//! replies, or from after the capture but before its reply, a claim's
+//! resize between a follower's first listing and its capture, and a pause
+//! told after the reply to the command that asked for it. The proxies gate,
+//! hold or move lines; they do not fake screens.
 #![cfg(unix)]
 
 use std::collections::VecDeque;
@@ -537,5 +539,161 @@ async fn a_claim_before_the_first_capture_seeds_its_size_and_leaves_the_session_
         "the redraw moved alpha's last output"
     );
     drop(looking);
+    engine.stop().await;
+}
+
+/// Tells of a pause the engine asked for as tmux does from 3.8: after the
+/// reply to the command, where 3.7 and before say it within. While armed,
+/// each reply also comes behind output of the pane and then of another, so a
+/// running pane's history is never certain and the engine pauses it.
+#[derive(Clone)]
+struct PauseAfterReply {
+    socket: Socket,
+    /// The pane to have written, once armed.
+    wrote: Arc<Mutex<Option<u32>>>,
+    /// The pauses and continues the engine asked for.
+    asked: Arc<Mutex<Vec<&'static str>>>,
+}
+
+/// `reply` with a `%pause` said within it put after it.
+fn pause_after(reply: &[u8]) -> Vec<u8> {
+    let (mut said, mut pauses) = (Vec::new(), Vec::new());
+    for line in reply.split_inclusive(|byte| *byte == b'\n') {
+        match line.starts_with(b"%pause ") {
+            true => pauses.extend_from_slice(line),
+            false => said.extend_from_slice(line),
+        }
+    }
+    said.append(&mut pauses);
+    said
+}
+
+impl Backend for PauseAfterReply {
+    fn create_session<'a>(
+        &'a self,
+        spec: &'a ahjo_term::SessionSpec,
+    ) -> Reply<'a, ahjo_term::SessionRef> {
+        self.socket.create_session(spec)
+    }
+    fn kill_session<'a>(&'a self, session: &'a ahjo_term::SessionRef) -> Reply<'a, ()> {
+        self.socket.kill_session(session)
+    }
+    fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        self.socket.command(args)
+    }
+    fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
+        self.socket.size(session, cols, rows)
+    }
+    fn stream<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, Stream> {
+        self.socket.stream(args)
+    }
+    fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
+        Box::pin(async move {
+            let ControlClient {
+                mut reader,
+                mut writer,
+                watcher,
+                parser,
+            } = self.socket.attach(session).await?;
+            let (app_read, mut proxy_write) = tokio::io::duplex(64 * 1024);
+            let (proxy_read, app_write) = tokio::io::duplex(64 * 1024);
+            let asked = self.asked.clone();
+            tokio::spawn(async move {
+                let mut input = BufReader::new(proxy_read);
+                let mut line = String::new();
+                while input.read_line(&mut line).await.unwrap() > 0 {
+                    for what in ["pause", "continue"] {
+                        if line.contains(&format!(":{what}'")) {
+                            asked.lock().unwrap().push(what);
+                        }
+                    }
+                    if writer.write_all(line.as_bytes()).await.is_err()
+                        || writer.flush().await.is_err()
+                    {
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = writer.shutdown().await;
+            });
+            let wrote = self.wrote.clone();
+            tokio::spawn(async move {
+                let mut parser = Parser::new();
+                let (mut line, mut block) = (Vec::new(), Vec::new());
+                while matches!(reader.read_until(b'\n', &mut line).await, Ok(read) if read > 0) {
+                    block.extend_from_slice(&line);
+                    let event = parser.line(line.strip_suffix(b"\n").unwrap_or(&line));
+                    line.clear();
+                    let Some(event) = event else { continue };
+                    let mut raw = std::mem::take(&mut block);
+                    if matches!(event, Event::Reply { .. }) {
+                        raw = pause_after(&raw);
+                        if let Some(pane) = *wrote.lock().unwrap() {
+                            let other = pane + 1;
+                            let mut late = format!("%output %{pane} \n%output %{other} \n");
+                            late.push_str(std::str::from_utf8(&raw).unwrap());
+                            raw = late.into_bytes();
+                        }
+                    }
+                    if proxy_write.write_all(&raw).await.is_err()
+                        || proxy_write.flush().await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            Ok(ControlClient {
+                reader: Box::pin(BufReader::new(app_read)),
+                writer: Box::pin(app_write),
+                watcher,
+                parser,
+            })
+        })
+    }
+}
+
+/// tmux 3.8 tells of a pause after the reply to the command that asked for
+/// it. Taken for a pause of tmux's own, it started the pane over while its
+/// history was read, again and again (ahjo-oee8).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_told_after_its_reply_is_answered_once() {
+    let Some(server) = Server::start_in("ahjo-pause-order") else {
+        return;
+    };
+    server.new_session("alpha", 80, 24);
+    let backend = PauseAfterReply {
+        socket: server.socket(),
+        wrote: Arc::default(),
+        asked: Arc::default(),
+    };
+    let (wrote, asked) = (backend.wrote.clone(), backend.asked.clone());
+    let engine = Engine::start(backend);
+    let pane = eventually("alpha's screen", || {
+        let snapshot = engine.snapshot();
+        let pane = snapshot.sessions.first()?.panes.first()?.clone();
+        (pane.synced && pane.text.contains('$')).then_some(pane.id)
+    })
+    .await;
+    let mut viewer = engine.subscribe(pane).unwrap();
+    asked.lock().unwrap().clear();
+    *wrote.lock().unwrap() = Some(pane);
+    // The second's replies come after all the first led to.
+    for read in 1..=2 {
+        engine.history(pane).await.unwrap();
+        let text = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let PaneUpdate::History(text) = viewer.updates.recv().await.unwrap() {
+                    break text;
+                }
+            }
+        });
+        let text = text.await.expect("the pane's history").expect("read");
+        assert!(text.contains('$'), "{text}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["pause", "continue"].repeat(read),
+            "each pause is continued once"
+        );
+    }
     engine.stop().await;
 }
