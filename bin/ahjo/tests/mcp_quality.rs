@@ -377,6 +377,67 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     );
 }
 
+/// Every tool a connector lists says that it takes no other argument, and
+/// refuses one with those it takes (ahjo-5p9l). A key to retry a change with
+/// is such an argument on a read: brain_ask has a `key` of its own, and ran
+/// without one when given the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_listed_tool_refuses_an_argument_it_does_not_name() {
+    let brain = Brain::start().await;
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-unknown", &brain.bridge()) else {
+        return;
+    };
+    let refused = async |tool: &str, arguments: Value| -> Value {
+        let call = json!({ "name": tool, "arguments": arguments });
+        let request = request("tools/call", call.clone());
+        let (_, refused) = post(node.address, "/mcp/assistant", request).await;
+        assert_eq!(refused["result"]["isError"], true, "{call}: {refused}");
+        let said = refused["result"]["content"][0]["text"].as_str().unwrap();
+        let said: Value = serde_json::from_str(said).unwrap();
+        assert_eq!(said["code"], "invalid_argument", "{call}: {said}");
+        said["message"].clone()
+    };
+    let list = request("tools/list", json!({}));
+    let (_, listed) = post(node.address, "/mcp/assistant", list).await;
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false, "{name}: {schema}");
+        let fields = schema["properties"].as_object().unwrap();
+        for stray in ["stray", "idempotency_key"] {
+            if fields.contains_key(stray) {
+                continue;
+            }
+            let why = refused(name, json!({ stray: "k1" })).await;
+            let why = why.as_str().unwrap();
+            let accepted = why
+                .strip_prefix(&format!("unknown arguments: {stray}; accepted fields: "))
+                .unwrap_or_else(|| panic!("{name}: {why}"));
+            let accepted: Vec<&str> = accepted.split(", ").collect();
+            for field in fields.keys().filter(|field| *field != "idempotency_key") {
+                assert!(accepted.contains(&&**field), "{name}, {field}: {why}");
+            }
+        }
+    }
+
+    // By its old name and through command_read too, a key beside the
+    // arguments or among them.
+    let keyed = json!({ "question": "Why oak?", "idempotency_key": "k1" });
+    let why = refused("brain_ask", keyed.clone()).await;
+    assert_eq!(refused("ask_context", keyed.clone()).await, why);
+    for tool in ["brain_ask", "ask_context"] {
+        let among = json!({ "command": tool, "arguments": keyed });
+        assert_eq!(refused("command_read", among).await, why);
+        let beside = json!({ "command": tool, "arguments": { "question": "Why oak?" },
+            "idempotency_key": "k1" });
+        let why = refused("command_read", beside).await;
+        assert!(
+            why.as_str().unwrap().contains("command, arguments"),
+            "{why}"
+        );
+    }
+}
+
 /// A client of the 2026-07-28 revision needs no `initialize`; a client of
 /// an older one still has it, on the same endpoint.
 #[tokio::test(flavor = "multi_thread")]

@@ -437,7 +437,7 @@ async fn relay(
     }
     let relays = mcp.relays(reach)?;
     let (upstream, _) = relays.forward.as_ref()?;
-    let mut given = relays.given(args)?;
+    let mut given = relays.given(relay.name, args)?;
     let started = super::notice::Started::now();
     let tools = match upstream.tools().await {
         Ok(tools) => tools,

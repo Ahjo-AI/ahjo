@@ -459,12 +459,15 @@ impl Relays {
         })
     }
 
-    /// What `args`, a relay's, ask for, if that is no command of this node:
+    /// What `args`, those of `relay`, ask for, if that is no command of this node:
     /// a tool of the forwarded server, or nothing there is. Arguments the
-    /// relay does not take are its own to refuse.
-    pub(super) fn given(&self, args: &Value) -> Option<Given> {
+    /// `relay` does not take are its own to refuse.
+    pub(super) fn given(&self, relay: &str, args: &Value) -> Option<Given> {
         let fields = args.as_object()?;
-        let taken = |field: &String| ["command", "arguments", super::once::KEY].contains(&&**field);
+        let taken = |field: &String| {
+            ["command", "arguments"].contains(&&**field)
+                || relay == CHANGE && field == super::once::KEY
+        };
         let arguments = fields.get("arguments");
         if !fields.keys().all(taken) || arguments.is_some_and(|a| !a.is_object() && !a.is_null()) {
             return None;
@@ -497,7 +500,10 @@ impl Relays {
             return Err(unknown(&given.command));
         };
         let mut args = args.clone();
-        super::once::hoist(&mut args);
+        // One among a read's arguments is the server's to refuse.
+        if relay.name == CHANGE {
+            super::once::hoist(&mut args);
+        }
         // A retry by the tool's other name is the same call to its key.
         args["command"] = given.command.clone().into();
         // A refusal goes back as the server gave it, past the key's keeper,

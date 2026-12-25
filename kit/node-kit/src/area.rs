@@ -214,12 +214,14 @@ impl Command {
             settings.inline_subschemas = true;
             settings.meta_schema = None;
         });
-        let input = Value::from(
+        let mut input = Value::from(
             settings
                 .clone()
                 .into_generator()
                 .into_root_schema_for::<Input>(),
         );
+        // As typed_arguments holds every command to, whatever its type says.
+        input["additionalProperties"] = false.into();
         let output = settings
             .for_serialize()
             .into_generator()

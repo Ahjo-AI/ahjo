@@ -571,6 +571,39 @@ fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {
     holds(&home.git(&["log", "-1", "--format=%s"]), &["(Muse)"]);
 }
 
+/// A key to retry a change with is no argument of a tool that reads: brain_ask
+/// has a `key` of its own, and ran without one when given the other.
+#[test]
+fn a_tool_that_reads_refuses_the_key_of_a_change() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    for (tool, asked, accepted) in [
+        (
+            "brain_ask",
+            json!({"question": "Why oak?"}),
+            "question, key",
+        ),
+        (
+            "ask_context",
+            json!({"question": "Why oak?"}),
+            "question, key",
+        ),
+        ("brain_map", json!({}), "facet"),
+    ] {
+        let mut asked = asked;
+        asked["idempotency_key"] = "one".into();
+        let (code, said) = agent.refused(tool, asked);
+        assert_eq!(code, "invalid_argument", "{tool}: {said}");
+        let why = format!("unknown arguments: idempotency_key; accepted fields: {accepted}");
+        assert_eq!(said, why, "{tool}");
+    }
+    // A change takes it.
+    let note = json!({"text": "Tar the ropes.", "idempotency_key": "one"});
+    let filed = agent.calls("brain_propose_context", note.clone());
+    assert_eq!(agent.calls("brain_propose_context", note), filed);
+}
+
 /// A client keeps the list it read last. An argument that no tool takes is
 /// refused by the tool itself, so the same refusal is of the same tool.
 #[test]

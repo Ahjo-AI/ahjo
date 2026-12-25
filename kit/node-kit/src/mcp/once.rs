@@ -87,7 +87,8 @@ impl Once {
 
     /// Runs `command` with `arguments`, at most once per key they name.
     /// `run` is how it runs (the node's own call path), given the
-    /// arguments without the key.
+    /// arguments without the key. A read takes no key: one is left in its
+    /// arguments, for it to refuse as any it does not know.
     pub(crate) async fn run<F, Fut>(
         &self,
         command: &Command,
@@ -98,6 +99,9 @@ impl Once {
         F: FnOnce(Value) -> Fut,
         Fut: Future<Output = Result<Value, Error>> + Send + 'static,
     {
+        if command.effect.reads() {
+            return run(arguments).await;
+        }
         let key = match arguments.as_object_mut().and_then(|a| a.remove(KEY)) {
             None | Some(Value::Null) => return run(arguments).await,
             Some(Value::String(key)) if !key.is_empty() && key.len() <= 200 => key,
@@ -108,9 +112,6 @@ impl Once {
                 ));
             }
         };
-        if command.effect.reads() {
-            return run(arguments).await;
-        }
         let namespace = super::connector_set();
         let hash = hashed(&arguments);
         let waiting = {
@@ -463,20 +464,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_ignores_its_key() {
+    async fn a_read_keeps_no_key_and_is_given_it_to_refuse() {
         let (once, runs) = (Once::default(), Arc::new(AtomicUsize::new(0)));
-        for _ in 0..2 {
-            light(
-                &once,
-                Effect::Reads,
-                json!({ KEY: "r" }),
-                &runs,
-                Duration::ZERO,
-            )
-            .await
-            .unwrap();
+        let asked = json!({ KEY: "r" });
+        for run in 1..=2 {
+            let answer = light(&once, Effect::Reads, asked.clone(), &runs, Duration::ZERO).await;
+            assert_eq!(answer.unwrap(), json!({ "run": run, "got": asked }));
         }
-        assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
     /// A keyed call runs on a task of its own; the files area's guards
