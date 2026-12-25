@@ -5,7 +5,7 @@
 
 use ahjo_app_kit::text::fuzzy;
 use ahjo_terminals_contract::commands::ProjectSummary;
-use ahjo_terminals_contract::{Outcome, Session};
+use ahjo_terminals_contract::{Outcome, Session, Untaken};
 
 /// What a launch types into the new session's shell. Empty for the shell.
 pub fn command_line(command: &str, flags: &str) -> String {
@@ -116,6 +116,17 @@ pub fn untaken(outcome: Outcome, name: &str) -> Option<String> {
              type that again."
         )),
     }
+}
+
+/// What the user is told when keys typed into `name` went nowhere.
+pub fn untyped(why: Untaken, name: &str) -> String {
+    let why = match why {
+        Untaken::AgentQuit => "its agent quit. Its shell takes what you type after a pause.",
+        Untaken::GivenUp => {
+            "it waited behind a text for the agent, and both were given up with Ctrl+C elsewhere."
+        }
+    };
+    format!("{name} did not get what you typed: {why}")
 }
 
 /// What Notify promises for a harness's command, `None` if the node can't

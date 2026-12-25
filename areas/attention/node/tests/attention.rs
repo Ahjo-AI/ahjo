@@ -89,12 +89,12 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
     tmux.new_session("alpha", 100, 30);
     tmux.new_session("beta", 100, 30);
     let store = ahjo_testkit::fresh_dir("attention-store");
-    std::fs::create_dir(store.join(".beads")).unwrap();
+    ahjo_testkit::beads::store(&store, "tst");
     std::fs::write(store.join(".beads/list.json"), BEADS).unwrap();
     let bd = store.join("fake-bd");
     ahjo_testkit::tmux::write_script(
         &bd,
-        "#!/bin/sh\ncase \"$2\" in config) printf '{\"value\":\"tst\"}';; list) cat .beads/list.json;; comments) printf '[]';; *) exit 1;; esac\n",
+        "#!/bin/sh\ncase \"$2\" in config) printf '{\"value\":\"tst\"}';; list) while [ -f .beads/hold ]; do sleep 0.05; done; cat .beads/list.json;; comments) printf '[]';; *) exit 1;; esac\n",
     );
     BD.set(bd.display().to_string()).unwrap();
     let config = format!(
@@ -259,6 +259,17 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         .await
         .unwrap_err();
     assert_eq!(refused.code, "invalid_argument");
+
+    // While bd still prints a store that changed, its issues are told as
+    // they were, and it is said that they are (ahjo-k1dq.18).
+    std::fs::write(store.join(".beads/hold"), "").unwrap();
+    ahjo_testkit::beads::write(&store, "list.json", "[]");
+    let behind = node.call("attention_show", json!({})).await.unwrap();
+    std::fs::remove_file(store.join(".beads/hold")).unwrap();
+    assert_eq!(behind["issues"]["projects"][0]["open"], 2, "{behind}");
+    let unavailable = &behind["unavailable"][0];
+    assert_eq!(unavailable["part"], "issues", "{behind}");
+    assert_eq!(unavailable["code"], "earlier", "{behind}");
     node.stop().await;
     std::fs::remove_dir_all(store).unwrap();
 }

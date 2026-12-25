@@ -1119,6 +1119,11 @@ impl Terminals {
             Notice::ClaimRefused(why) => {
                 self.report(&format!("tmux kept its size: {why}"), true, None)
             }
+            Notice::InputUntaken { pane, why } => {
+                let session = self.fleet.session_of_pane(node, pane);
+                let name = session.map_or("The session", |s| s.name.as_str());
+                self.report(&launch::untyped(why, name), true, None)
+            }
         }
     }
 

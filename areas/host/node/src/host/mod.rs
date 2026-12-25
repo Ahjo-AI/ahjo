@@ -47,9 +47,9 @@ use tokio::task::JoinHandle;
 
 use ahjo_host_contract::commands::HostShown;
 use ahjo_host_contract::record::WindowsMemory;
+use ahjo_node_kit::private::PrivateList;
 use facts::Facts;
 pub use history::History;
-use processes::private::PrivateList;
 
 pub use channel::{HOST, HOST_EVENT, HOST_READING, HOST_STATE, decode_on, encode_on, owns};
 pub use reading::{Probe, Reading};
