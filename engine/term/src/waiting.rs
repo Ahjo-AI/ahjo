@@ -15,7 +15,10 @@
 //! shape and its footer decide. Harness completion hooks (CHROTE
 //! 2's `needs-input` event) can become a second source later.
 
+mod choices;
 pub mod harness;
+
+pub use choices::{Choice, Choices, choices};
 
 /// The rows at the bottom of the screen that may hold the marked option.
 /// Below it come the other options, the footer, and maybe a status line.
@@ -180,25 +183,6 @@ fn unnumbered_option(row: &str, marks: &[char]) -> Option<usize> {
     (!rest.trim().is_empty() && option_text(rest).is_none()).then(|| row.len() - text.len())
 }
 
-/// The keys that choose option `n` (from 1) of a menu whose options are
-/// not numbered (Antigravity's, Claude Code's folder-trust question):
-/// arrows from the marked option to it, then Enter. `None` when the screen
-/// shows no such menu, or it has no option `n`; a numbered menu's key is
-/// its number.
-pub fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
-    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    let menu = unnumbered_menu(&rows)?;
-    let to = n.checked_sub(1).filter(|&to| to < menu.count)?;
-    let arrow: &[u8] = if to > menu.marked {
-        b"\x1b[B"
-    } else {
-        b"\x1b[A"
-    };
-    let mut keys = arrow.repeat(to.abs_diff(menu.marked));
-    keys.push(b'\r');
-    Some(keys)
-}
-
 /// A row without a box's side borders, trimmed.
 fn unframe(row: &str) -> &str {
     row.trim()
@@ -286,6 +270,13 @@ fn ends_sentence(row: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The keys of option `n` of a menu whose options carry no numbers.
+    fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
+        let told = choices(rows)?.told;
+        let chosen = told.into_iter().find(|choice| choice.number == n)?;
+        chosen.keys.ends_with(b"\r").then_some(chosen.keys)
+    }
 
     fn fixture(name: &str) -> Option<String> {
         let path = format!(

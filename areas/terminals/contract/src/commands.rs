@@ -39,7 +39,7 @@ impl SessionList {
     }
 }
 
-/// Read a pane's screen and input blocker. Use --lines or --all for scrollback.
+/// Read a pane's screen and input blocker, or with lines or all the scrollback too: an agent's whole answer, in parts for a chat.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRead {
@@ -51,6 +51,9 @@ pub struct SessionRead {
     pub lines: Option<usize>,
     /// Return the whole scrollback and screen.
     pub all: Option<bool>,
+    /// The next_cursor of the part before: goes on with the lines above it. Lines may come twice if the session writes meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// Paste text and normally press Enter. The receipt confirms transport only.
@@ -160,6 +163,9 @@ pub struct SessionEdit {
 pub struct SessionDelete {
     /// A session id or name.
     pub session: String,
+    /// End it only if it was made then, as session_list says, and not another that got its id when tmux started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     /// End it only while it is dedicated to this issue, its agent is not working and it runs nothing but an agent or a shell. Otherwise it stays, and the answer says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_to: Option<String>,
@@ -212,7 +218,7 @@ pub struct SessionShow {
     pub session: String,
     /// Wait up to this many seconds while the agent works. Defaults to zero and is capped at 90.
     pub wait: Option<u64>,
-    /// How many of the screen's bottom lines to return. Defaults to 40.
+    /// How many of the screen's bottom lines to return. Defaults to 40. session_read has the lines above.
     pub lines: Option<NonZeroUsize>,
 }
 
@@ -401,8 +407,12 @@ pub struct SessionReadout {
     pub node: NodeId,
     pub session: String,
     pub pane: u32,
+    /// Which lines these are, and what gives the others.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut: Option<String>,
+    /// Where the lines above these are; absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// An active tmux pane mode or input-disabled, sampled when read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_blocked: Option<String>,
@@ -639,6 +649,9 @@ pub struct SessionShown {
     pub state: AgentState,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub detail: Option<AgentDetail>,
+    /// How much more there is above `screen`, and what reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<String>,
     /// What to know of this answer: that the session has ended, or that its
     /// server could not be listed and how old what is told is.
     #[serde(skip_serializing_if = "Option::is_none")]

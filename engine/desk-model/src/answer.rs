@@ -91,6 +91,10 @@ impl Answer {
     }
 }
 
+/// What an answer that an agent records in a terminal for the user says it was
+/// given in: whoever recorded it tells the session that asked.
+pub const COMMAND_LINE: &str = "the command line";
+
 /// How every reader is told that an answer was not pressed on the desk
 /// itself: ` (on ChatGPT)`, or nothing where it was.
 pub fn given_on(via: Option<&str>) -> String {

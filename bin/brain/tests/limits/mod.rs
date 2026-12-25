@@ -192,6 +192,11 @@ fn a_large_brain_answers_within_its_limits() {
     home.git(&["config", "user.email", "robin@example.invalid"]);
     home.git(&["add", "-A"]);
     home.git(&["commit", "-q", "-m", "first"]);
+    // A file read within two seconds of its last write is read again at the
+    // next start, as a write in the same tick would not show. On a fast
+    // machine that was so of many pages, and the start below was not the one
+    // measured.
+    std::thread::sleep(Duration::from_millis(2100));
 
     let started = Instant::now();
     let serving = home.serve_at_once();
@@ -222,7 +227,8 @@ fn a_large_brain_answers_within_its_limits() {
         &limits.start,
         steps,
     );
-    assert!(!is_partial(&home), "a whole index was made again");
+    let partial = &home.json(&["search", "zzqx"])["partial"];
+    assert!(partial.is_null(), "pages were read again: {partial}");
     let (took, _) = timed(|| home.brain(&["map"]));
     measured.is("the map of all pages", took, limits.map);
 

@@ -35,7 +35,7 @@ const FILE: &str = "words.sqlite";
 /// What `PRAGMA user_version` says of a file this code made. Raise it with
 /// any change to what is in the index, [`Page`] and how one is read included:
 /// the old one is then made again.
-const FORMAT: i64 = 5;
+const FORMAT: i64 = 6;
 /// How soon a page that did not read is tried again, and an index that failed.
 const AGAIN: Duration = Duration::from_secs(1);
 const AFTER_FAILURE: Duration = Duration::from_secs(10);
@@ -1156,17 +1156,17 @@ mod tests {
 
     /// What an index of `FORMAT` keeps of this page. A build that reads it
     /// otherwise would go on from what the one before it kept.
-    const KEPT: &str = r#"{"slug":"keel","path":"notes/keel.md","collection":"notes","is_archived":false,"kind":"note","title":"Keel","summary":"A keel","facets":[],"aliases":["Backbone"],"origin":"","entity":"part","relations":[["SameAs","spine"]],"links":["mast"],"stored":null,"updated":null,"words":5,"expires":"2031-02-03","expired_on":null,"expired_from":null,"parts":[],"front_lines":8,"errors":[],"expiry_errors":[],"fault":null}"#;
+    const KEPT: &str = r#"{"slug":"keel","path":"notes/keel.md","collection":"notes","is_archived":false,"kind":"note","title":"Keel","summary":"A keel","facets":[],"aliases":["Backbone"],"origin":"","entity":"part","relations":[["SameAs","spine"]],"links":["mast"],"stored":null,"updated":null,"words":7,"expires":"2031-02-03","expired_on":null,"expired_from":null,"parts":[],"front_lines":8,"errors":[],"expiry_errors":[],"fault":null}"#;
 
     #[test]
     fn a_page_kept_otherwise_has_the_index_made_again() {
         let policy = Policy::read("[collections.notes]\n").unwrap();
         let text = "---\nkind: note\nsummary: A keel\naliases: [Backbone]\nentity: part\n\
-                    expires: 2031-02-03\nsame_as: [\"[[spine]]\"]\n---\n# Keel\n\nSee [[mast\\|the mast]].\n";
+                    expires: 2031-02-03\nsame_as: [\"[[spine]]\"]\n---\n# Keel\n\nSee [[ and [[mast\\|the mast]].\n";
         let page = Page::read("notes/keel.md", text, &policy);
         assert_eq!(
             (FORMAT, front(&page).as_str()),
-            (5, KEPT),
+            (6, KEPT),
             "raise FORMAT, then set both here"
         );
     }
@@ -1183,6 +1183,27 @@ mod tests {
         };
         std::fs::create_dir_all(&places.pages).unwrap();
         (dir, places)
+    }
+
+    /// Format 5 read a `[[` left open as a link: a page that has not changed
+    /// since would keep it.
+    #[test]
+    fn an_index_of_an_older_format_is_made_again() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n\nA [[ left open.\n").unwrap();
+        for (format, kept) in [(FORMAT, 1), (5, 0)] {
+            let (_index, mut writer, known) = Index::open(&places);
+            let folder = crate::folder::Folder::new(&places.pages, "", known);
+            assert_eq!(writer.follow(&places.pages, &folder.now().unwrap()), None);
+            drop(writer);
+            let db = Connection::open(places.index.join(FILE)).unwrap();
+            db.pragma_update(None, "user_version", format).unwrap();
+            drop(db);
+            let (_index, writer, _) = Index::open(&places);
+            let db = &writer.open.as_ref().unwrap().db;
+            let count = db.query_row("SELECT count(*) FROM item", [], |row| row.get::<_, i64>(0));
+            assert_eq!(count.unwrap(), kept, "{format}");
+        }
     }
 
     /// Else another's commit between what it reads and what it writes would

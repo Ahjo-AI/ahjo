@@ -515,19 +515,21 @@ async fn trust_decisions_and_mcp_servers() {
 async fn a_server_that_pi_refuses_takes_no_place() {
     let w = world();
     let agent = w.home.join(".pi/agent");
-    let bad = json!({
+    let mut bad = json!({
         "sse": {"type": "sse", "url": "https://example.invalid/mcp"},
         "camel": {"type": "streamableHttp", "url": "https://example.invalid/mcp"},
         "nourl": {"type": "http"},
         "args": {"command": "x", "args": "one"},
         "shown": {"command": "x", "exposure": "all"},
         "address": {"url": "not an address"},
+        "port": {"url": "https://example.invalid:${PORT}/mcp"},
+        "escape": {"url": "https://example%zz.invalid/mcp"},
         "sign": {"url": "https://example.invalid/mcp", "auth": {"provider": "p"}}
     });
-    let names: Vec<&String> = bad.as_object().unwrap().keys().collect();
+    let names: Vec<String> = bad.as_object().unwrap().keys().cloned().collect();
     let mut mine: serde_json::Map<String, Value> = names
         .iter()
-        .map(|name| ((*name).clone(), json!({"command": "mine"})))
+        .map(|name| (name.clone(), json!({"command": "mine"})))
         .collect();
     mine.insert("n-1".into(), json!({"command": "first"}));
     mine.insert("n_1".into(), json!({"command": "second"}));
@@ -535,6 +537,24 @@ async fn a_server_that_pi_refuses_takes_no_place() {
         "signed".into(),
         json!({"url": "https://example.invalid/mcp", "auth": {"provider": "p"}}),
     );
+    // What Pi 1.10.0's own `loadMcpConfig` took and refused of these.
+    let taken = json!({
+        "path-var": {"url": "https://example.invalid/${PORT}/mcp"},
+        "host-var": {"url": "https://${HOST}/mcp"},
+        "path-escape": {"url": "https://example.invalid/%zz"},
+        "auth-v6": {"url": "http://[::1]:80/mcp", "auth": {"provider": "p"}},
+        "auth-short": {"url": "http://127.1/mcp", "auth": {"provider": "p"}}
+    });
+    mine.extend(taken.as_object().unwrap().clone());
+    mine.insert(
+        "auth-plain".into(),
+        json!({"url": "http://example.invalid/mcp", "auth": {"provider": "p"}}),
+    );
+    mine.insert("off-1".into(), json!({"command": "x", "enabled": false}));
+    mine.insert("off_1".into(), json!({"command": "y"}));
+    mine.insert("quiet-1".into(), json!({"command": "x"}));
+    bad["quiet-1"] = json!({"enabled": false});
+    bad["quiet_1"] = json!({"command": "y"});
     put(
         &agent.join("mcp.json"),
         &json!({"mcpServers": mine}).to_string(),
@@ -555,7 +575,7 @@ async fn a_server_that_pi_refuses_takes_no_place() {
         assert!(found["on"] == true || found["why"].is_string(), "{found}");
         found["on"] == true
     };
-    for name in names {
+    for name in &names {
         assert!(
             on(name, "user") && !on(name, "project"),
             "{name}: {servers:#?}"
@@ -563,6 +583,19 @@ async fn a_server_that_pi_refuses_takes_no_place() {
     }
     assert!(on("signed", "user"));
     assert!(on("n-1", "user") && !on("n_1", "user"));
+    for name in taken.as_object().unwrap().keys() {
+        assert!(on(name, "user"), "{name}: {servers:#?}");
+    }
+    assert!(!on("auth-plain", "user"));
+    // A server that is switched off keeps its name.
+    for (name, origin, first) in [
+        ("off_1", "user", "off-1"),
+        ("quiet_1", "project", "quiet-1"),
+    ] {
+        assert!(!on(name, origin) && !on(first, "user"), "{name}");
+        let why = find(&v, "servers", "name", name)["why"].to_string();
+        assert!(why.contains(&format!("the same to Pi as {first}")), "{why}");
+    }
 
     // A saved decision that is none stops Pi itself.
     for broken in ["{", r#"{"/x": "yes"}"#] {

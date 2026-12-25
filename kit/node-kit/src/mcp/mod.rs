@@ -198,6 +198,8 @@ pub(crate) struct Group {
     pub commands: Vec<Command>,
     /// The MCP server whose tools a set may forward in its place.
     pub upstream: Option<std::sync::Arc<Upstream>>,
+    /// What a set that serves it says of it ([`crate::Area::hint`]).
+    pub hint: Option<&'static str>,
 }
 
 /// A tool set as served: its tools, found among the groups, and its own.
@@ -321,6 +323,11 @@ impl Mcp {
                     once: once.clone(),
                     forward: forward.clone(),
                 };
+                let mut instructions = (set.instructions)(told);
+                for hint in (groups.iter().filter(|g| !set.leaves(g.name))).filter_map(|g| g.hint) {
+                    instructions.push(' ');
+                    instructions.push_str(hint);
+                }
                 // A command of an area turned off is not there to serve.
                 let served = |names: &[&str]| {
                     let command = |name| reached.iter().find(|c| c.name == name).cloned();
@@ -331,7 +338,7 @@ impl Mcp {
                 Set {
                     name: set.name.into(),
                     files: None,
-                    instructions: (set.instructions)(told),
+                    instructions,
                     tools: served(set.tools),
                     unlisted: served(set.unlisted),
                     leaves: groups
