@@ -43,6 +43,8 @@ pub(super) struct Caller {
     pub set: Option<String>,
     /// Whether it came through the connectors' door (`[node] connectors`).
     pub connector: bool,
+    /// It is a test's, run on this machine ([`super::test_proof`]).
+    pub is_test: bool,
     /// Through the connectors' door, what the client said of where the call
     /// comes from: its MCP session and the message's `_meta`, kept in the
     /// record so a call can be traced back to its chat (ahjo-8zt8).

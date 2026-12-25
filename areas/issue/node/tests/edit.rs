@@ -15,7 +15,7 @@ static BD: OnceLock<String> = OnceLock::new();
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_issue::build_with(
         setup,
-        ahjo_issue::Bd::new(BD.get().unwrap()),
+        ahjo_issue::Bd::new(BD.get().unwrap()).waited_for(Duration::from_secs(30)),
         ahjo_issue::Gh::new("/nonexistent/gh-must-not-run"),
     )
 }
@@ -542,6 +542,7 @@ async fn a_change_answers_in_short_with_what_it_changed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_comment_reaches_the_watchers_of_a_store_without_a_manifest() {
     let (node, dir) = start("issue-comment-watched", "cw", 1).await;
+    std::fs::remove_dir_all(dir.join(".beads/embeddeddolt")).unwrap();
     let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
     ws.next().await.unwrap().unwrap();
     let watch = Message::Binary(vec![ahjo_issue_contract::WATCH, 1].into());
@@ -910,6 +911,11 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
     assert!(edited.contains("may have been made or not"), "{edited}");
     assert!(
         created.contains("issue_search a new item's title"),
+        "{created}"
+    );
+    // A search may answer from before the change (ahjo-k1dq.18).
+    assert!(
+        created.contains("with this store under earlier does not settle it"),
         "{created}"
     );
     assert!(shown.contains("try again in a minute"), "{shown}");

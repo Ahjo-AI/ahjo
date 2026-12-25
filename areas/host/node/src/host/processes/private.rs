@@ -1,21 +1,15 @@
 //! Private workspaces' units: they show by name, state and description,
 //! but their logs are never read for anyone. A description names no path
 //! of theirs, and a transient one's, which is its command line, is not
-//! said. The roots are those of the list `[host] private_workspaces`
-//! names, such as the one Context Citadel's transcript readers share,
-//! which the terminals area also reads to keep private sessions' screens
-//! out of reports:
-//!
-//! ```json
-//! {"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}
-//! ```
+//! said. Which folders are private is [`ahjo_node_kit::private`]'s to say,
+//! of the list `[host] private_workspaces` names; here is what of a unit,
+//! a path or words names one.
 //!
 //! A unit is private when its name holds a root's folder name as one of
 //! its words (`desk@retreat`, `tavern-backup`), or when what systemd says
 //! of it (its unit file and drop-ins, folders, environment files or
-//! commands) names a path at or below a root. With no list named no unit
-//! is private. A list that is named but is missing or does not read makes
-//! every unit private, so a broken list hides logs rather than shows them.
+//! commands) names a path at or below a root. While the list does not read
+//! every unit is.
 
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
@@ -23,49 +17,7 @@ use std::{collections::VecDeque, ffi::OsString, path::Component};
 
 #[cfg(target_os = "linux")]
 use ahjo_host_contract::record::PRIVATE_FOLDER;
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct List {
-    roots: Vec<Root>,
-}
-
-#[derive(Deserialize)]
-struct Root {
-    path: String,
-}
-
-/// The private roots `list` names, a leading `~/` under `home`; none when
-/// no list is named, and an error when the list named is missing or does
-/// not read, since then no unit can be told not to be private.
-pub fn roots(list: Option<&Path>, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
-    let Some(list) = list else {
-        return Ok(vec![]);
-    };
-    let text = std::fs::read_to_string(list).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => format!("{} is missing", list.display()),
-        _ => format!("{}: {e}", list.display()),
-    })?;
-    // serde's words may quote what it read, a root among it: only where.
-    let parsed: List = serde_json::from_str(&text).map_err(|e| {
-        format!(
-            "{} is no list of private workspaces (line {}, column {})",
-            list.display(),
-            e.line(),
-            e.column()
-        )
-    })?;
-    parsed
-        .roots
-        .into_iter()
-        .map(|r| match r.path.strip_prefix("~/") {
-            Some(rest) => home
-                .map(|h| h.join(rest))
-                .ok_or_else(|| format!("{} names ~ and no home is known", list.display())),
-            None => Ok(PathBuf::from(r.path)),
-        })
-        .collect()
-}
+use ahjo_node_kit::private::{PrivateList, PrivateRoots};
 
 /// Whether the unit `name`, of which systemd said `said`, belongs to a
 /// private workspace under `roots`. Each path in what systemd said counts:
@@ -73,14 +25,15 @@ pub fn roots(list: Option<&Path>, home: Option<&Path>) -> Result<Vec<PathBuf>, S
 /// `+/x`, `@/x`), after a flag letter (`-v/x`), `~/` read under `home`.
 /// A path not already under a root is also taken with its links resolved,
 /// as far as it exists; one under a root is never looked at on disk.
-/// `roots` come with their real paths ([`with_real`]), resolved once by
-/// the caller for every unit it asks of.
-pub fn holds(roots: &[PathBuf], home: Option<&Path>, name: &str, said: &str) -> bool {
+/// Every unit does while the roots are not known.
+pub fn holds(private: &PrivateRoots, home: Option<&Path>, name: &str, said: &str) -> bool {
+    let Ok(roots) = private.known() else {
+        return true;
+    };
     let words: Vec<&str> = name
         .split(['@', '-', '_', '.'])
         .filter(|w| !w.is_empty())
         .collect();
-    let under = |p: &Path| roots.iter().any(|r| p.starts_with(r));
     if roots.iter().any(|root| {
         let folder = root.file_name().and_then(|f| f.to_str());
         folder.is_some_and(|f| words.contains(&f))
@@ -93,10 +46,12 @@ pub fn holds(roots: &[PathBuf], home: Option<&Path>, name: &str, said: &str) -> 
         })
         .filter_map(|w| path_in(w, home))
         .collect();
-    if paths.iter().any(|p| under(p)) {
+    if paths.iter().any(|p| private.holds(p)) {
         return true;
     }
-    paths.iter().any(|p| resolved(p).is_some_and(|r| under(&r)))
+    paths
+        .iter()
+        .any(|p| resolved(p).is_some_and(|r| private.holds(&r)))
 }
 
 /// The path a word of a unit's settings names, if any: `/x`, `~/x` under
@@ -128,54 +83,19 @@ fn resolved(path: &Path) -> Option<PathBuf> {
 }
 
 /// What a path unit watches, each path at or below a private root (any
-/// path, when the roots are not known) said only as a private
+/// path, while the roots are not known) said only as a private
 /// workspace's: `PathChanged=/home/u/tavern/x` becomes
 /// `PathChanged=a private workspace's file`.
-pub fn hide_paths(triggers: &mut [String], roots: Option<&[PathBuf]>) {
+pub fn hide_paths(triggers: &mut [String], roots: &PrivateRoots) {
     for trigger in triggers {
         let Some((kind, path)) = trigger.split_once('=') else {
             continue;
         };
-        let private = path.starts_with('/')
-            && roots.is_none_or(|roots| roots.iter().any(|r| Path::new(path).starts_with(r)));
+        let private = path.starts_with('/') && roots.holds(Path::new(path));
         if private {
             *trigger = format!("{kind}=a private workspace's file");
         }
     }
-}
-
-/// Where the list of private workspaces is (`[host] private_workspaces`),
-/// none when not named, and the home a `~/` in it is read under.
-#[derive(Clone, Debug, Default)]
-pub struct PrivateList {
-    pub list: Option<PathBuf>,
-    pub home: Option<PathBuf>,
-}
-
-impl PrivateList {
-    /// The roots it names, with their real paths ([`with_real`]); none
-    /// while it does not read.
-    pub fn roots(&self) -> Option<Vec<PathBuf>> {
-        roots(self.list.as_deref(), self.home.as_deref())
-            .ok()
-            .map(with_real)
-    }
-}
-
-/// `roots` and, for each that is a link, its real path: a folder read
-/// from the machine is a real path. Only the roots themselves are looked
-/// at, never anything under one.
-pub fn with_real(roots: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut both = Vec::with_capacity(roots.len() * 2);
-    for root in roots {
-        if let Ok(real) = std::fs::canonicalize(&root)
-            && real != root
-        {
-            both.push(real);
-        }
-        both.push(root);
-    }
-    both
 }
 
 /// The project folder of a process working in `cwd`, as the records keep
@@ -186,7 +106,7 @@ pub fn with_real(roots: Vec<PathBuf>) -> Vec<PathBuf> {
 /// is looked at, and its path is not said.
 #[cfg(target_os = "linux")]
 pub(crate) fn project_folder(cwd: &Path, list: &PrivateList) -> Result<String, String> {
-    if under(list.roots().as_deref(), cwd) {
+    if list.read().holds(cwd) {
         return Ok(PRIVATE_FOLDER.into());
     }
     cwd.ancestors()
@@ -195,17 +115,11 @@ pub(crate) fn project_folder(cwd: &Path, list: &PrivateList) -> Result<String, S
         .ok_or_else(|| "its working folder is in no project".into())
 }
 
-/// Whether `path` is at or below one of `roots`, compared component by
-/// component; every path is, while the roots are not known.
-pub fn under(roots: Option<&[PathBuf]>, path: &Path) -> bool {
-    roots.is_none_or(|roots| roots.iter().any(|r| path.starts_with(r)))
-}
-
 /// `text`, a unit's description, with each word that names a path at or
-/// below a private root (any path, when `roots` is none) said only as a
-/// private workspace's: `Sweep /home/u/tavern/drop` becomes `Sweep a
-/// private workspace's file`.
-pub fn hide_paths_in(text: &str, roots: Option<&[PathBuf]>, home: Option<&Path>) -> String {
+/// below a private root (any path, while the roots are not known) said
+/// only as a private workspace's: `Sweep /home/u/tavern/drop` becomes
+/// `Sweep a private workspace's file`.
+pub fn hide_paths_in(text: &str, roots: &PrivateRoots, home: Option<&Path>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
@@ -214,8 +128,7 @@ pub fn hide_paths_in(text: &str, roots: Option<&[PathBuf]>, home: Option<&Path>)
         rest = &rest[space..];
         let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let word = &rest[..end];
-        let private = paths_in(word, home)
-            .any(|p| roots.is_none_or(|roots| roots.iter().any(|r| p.starts_with(r))));
+        let private = paths_in(word, home).any(|p| roots.holds(&p));
         out.push_str(match private {
             true => "a private workspace's file",
             false => word,
@@ -238,10 +151,9 @@ fn paths_in<'a>(word: &'a str, home: Option<&'a Path>) -> impl Iterator<Item = P
         .filter_map(move |w| path_in(w, home))
 }
 
-/// What is kept out of reads and words: the roots of the shared list,
-/// as [`roots`] reads it. A path in one is never looked at
-/// ([`Private::real`]), and words that name one say `[private]` in its
-/// place ([`Private::scrub`]).
+/// What is kept out of reads and words: the roots of the shared list. A
+/// path in one is never looked at ([`Private::real`]), and words that name
+/// one say `[private]` in its place ([`Private::scrub`]).
 ///
 /// A list that is missing or does not read fails closed: every path is
 /// taken as private, so nothing is looked at and every path in words is
@@ -253,7 +165,7 @@ fn paths_in<'a>(word: &'a str, home: Option<&'a Path>) -> impl Iterator<Item = P
 /// on disk.
 #[derive(Clone, Debug)]
 pub(crate) struct Private {
-    roots: Vec<PathBuf>,
+    roots: PrivateRoots,
     /// Each root as words may write it: as it is, and `~/…` and `~user/…`
     /// for one under the home.
     written: Vec<String>,
@@ -289,43 +201,39 @@ impl Private {
     /// when the list named does not read, every path. Only the list and
     /// the roots themselves are looked at.
     pub(crate) fn read(list: Option<&Path>, home: Option<&Path>) -> Private {
-        let Some(list) = list else {
-            return Private::of(vec![], home);
+        let named = PrivateList {
+            list: list.map(Path::to_owned),
+            home: home.map(Path::to_owned),
         };
-        match roots(Some(list), home) {
-            Ok(listed) => Private::of(with_real(listed), home),
-            // Only whether the list is there: what it holds, or a root it
-            // names that does not read, is not repeated.
-            Err(_) => Private {
-                roots: vec![],
-                written: vec![],
-                unread: Some(match list.exists() {
-                    true => format!("{} does not read as a list of roots", list.display()),
-                    false => format!("{} is missing", list.display()),
-                }),
-                sessions: Ok(vec![]),
-            },
-        }
+        let private = Private::of(named.read(), home);
+        // Only whether the list is there: why it does not read is not said.
+        let unread = list
+            .filter(|_| private.roots.unread().is_some())
+            .map(|list| match list.exists() {
+                true => format!("{} does not read as a list of roots", list.display()),
+                false => format!("{} is missing", list.display()),
+            });
+        Private { unread, ..private }
     }
 
     /// No root: words left as they are, for a caller that hides what
     /// needs hiding itself.
     #[cfg(unix)]
     pub(crate) fn none() -> Private {
-        Private::of(vec![], None)
+        Private::of(PrivateRoots::named(vec![]), None)
     }
 
     /// Just `roots`, for a test.
     #[cfg(test)]
     pub(crate) fn of_roots(roots: Vec<PathBuf>) -> Private {
-        Private::of(roots, None)
+        Private::of(PrivateRoots::named(roots), None)
     }
 
     /// `roots`, each also as words write it under `home`.
-    fn of(roots: Vec<PathBuf>, home: Option<&Path>) -> Private {
+    fn of(roots: PrivateRoots, home: Option<&Path>) -> Private {
         let mut written = vec![];
         let user = home.and_then(Path::file_name).and_then(|u| u.to_str());
-        for root in &roots {
+        for root in roots.known().unwrap_or_default() {
             let Some(text) = root.to_str() else { continue };
             written.push(text.to_owned());
             let Some(rest) = home
@@ -350,7 +258,7 @@ impl Private {
     /// Whether no workspace is private: the list reads and names none, or
     /// there is no list.
     pub(crate) fn is_empty(&self) -> bool {
-        self.unread.is_none() && self.roots.is_empty()
+        self.roots.is_empty()
     }
 
     /// The same, hiding the sessions `names` in a line a unit logged too;
@@ -391,14 +299,14 @@ impl Private {
     /// the list is unread.
     #[cfg(unix)]
     pub(crate) fn roots(&self) -> Option<&[PathBuf]> {
-        self.unread.is_none().then_some(self.roots.as_slice())
+        self.roots.known().ok()
     }
 
     /// Whether `path`, as written, is in a private folder: every path is
     /// while the list is unread.
     #[cfg(unix)]
     pub(crate) fn holds(&self, path: &Path) -> bool {
-        self.unread.is_some() || self.roots.iter().any(|root| path.starts_with(root))
+        self.roots.holds(path)
     }
 
     /// `path` with every link resolved, as `realpath` gives it, without
@@ -486,8 +394,8 @@ impl Private {
     /// [`Private::scrub_log`], hiding the names in `sessions`.
     fn scrub_words(&self, text: &str, sessions: &[String]) -> String {
         let text = self.scrub(text);
-        let mut names: Vec<String> = self
-            .roots
+        let roots = self.roots.known().unwrap_or_default();
+        let mut names: Vec<String> = roots
             .iter()
             .filter_map(|r| r.file_name()?.to_str())
             .map(plain)
@@ -618,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_private_root_is_found_by_name_or_by_path() {
-        let roots = vec![PathBuf::from("/home/u/tavern"), PathBuf::from("/retreat")];
+        let roots = PrivateRoots::named(vec!["/home/u/tavern".into(), "/retreat".into()]);
         let home = Some(Path::new("/home/u"));
         let holds = |name: &str, said: &str| holds(&roots, home, name, said);
         assert!(holds("desk@retreat.service", ""));
@@ -670,7 +578,7 @@ mod tests {
         std::os::unix::fs::symlink(&root, &link).unwrap();
         let said = format!("WorkingDirectory={}", link.display());
         assert!(holds(
-            &with_real(vec![root.clone()]),
+            &PrivateRoots::named(vec![root.clone()]),
             None,
             "quiet.service",
             &said
@@ -678,7 +586,7 @@ mod tests {
         // A link whose target is not there yet: its parent is resolved.
         let said = format!("ExecStartPost=/bin/x {}/later/out.log", link.display());
         assert!(holds(
-            &with_real(vec![root.clone()]),
+            &PrivateRoots::named(vec![root.clone()]),
             None,
             "quiet.service",
             &said
@@ -688,13 +596,13 @@ mod tests {
 
     #[test]
     fn a_watched_path_in_a_private_workspace_is_not_named() {
-        let roots = vec![PathBuf::from("/home/u/tavern")];
+        let roots = PrivateRoots::named(vec!["/home/u/tavern".into()]);
         let mut triggers = vec![
             "PathChanged=/home/u/tavern/desk/state.json".to_owned(),
             "PathChanged=/srv/data/desk/state.json".to_owned(),
             "OnCalendar=*-*-* 05:30:00".to_owned(),
         ];
-        hide_paths(&mut triggers, Some(&roots));
+        hide_paths(&mut triggers, &roots);
         assert_eq!(
             triggers,
             [
@@ -703,66 +611,31 @@ mod tests {
                 "OnCalendar=*-*-* 05:30:00"
             ]
         );
-        hide_paths(&mut triggers, None);
+        hide_paths(&mut triggers, &PrivateRoots::default());
         assert_eq!(triggers[1], "PathChanged=a private workspace's file");
         assert_eq!(triggers[2], "OnCalendar=*-*-* 05:30:00");
     }
 
     #[test]
     fn a_description_names_no_private_path() {
-        let roots = vec![PathBuf::from("/home/u/tavern"), PathBuf::from("/retreat")];
+        let roots = PrivateRoots::named(vec!["/home/u/tavern".into(), "/retreat".into()]);
         let home = Some(Path::new("/home/u"));
-        let hide = |text: &str, roots: Option<&[PathBuf]>| hide_paths_in(text, roots, home);
+        let hide = |text: &str, roots: &PrivateRoots| hide_paths_in(text, roots, home);
         assert_eq!(
             hide(
                 "Sweep  /retreat/drop --dir=~/tavern/x into /srv/out",
-                Some(&roots)
+                &roots
             ),
             "Sweep  a private workspace's file a private workspace's file into /srv/out"
         );
-        assert_eq!(hide("Nightly backup", Some(&roots)), "Nightly backup");
+        assert_eq!(hide("Nightly backup", &roots), "Nightly backup");
         assert_eq!(
-            hide("Copy /srv/a to /retreats", None),
+            hide("Copy /srv/a to /retreats", &PrivateRoots::default()),
             "Copy a private workspace's file to a private workspace's file"
         );
         assert!(names_a_path("/usr/bin/true", home));
         assert!(names_a_path("run x --in=~/notes", home));
         assert!(!names_a_path("Back up the desk", home));
-    }
-
-    #[test]
-    fn a_missing_or_broken_list_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("ahjo-private-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let list = dir.join("private-workspaces.json");
-        assert_eq!(roots(None, None), Ok(vec![]), "no list named, no root");
-        assert!(
-            roots(Some(&list), None)
-                .unwrap_err()
-                .ends_with("is missing")
-        );
-        std::fs::write(
-            &list,
-            r#"{"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            roots(Some(&list), Some(Path::new("/home/u"))),
-            Ok(vec![
-                PathBuf::from("/home/u/tavern"),
-                PathBuf::from("/retreat")
-            ])
-        );
-        // No error quotes a root: only the list's file is named.
-        let why = roots(Some(&list), None).unwrap_err();
-        assert!(!why.contains("tavern"), "{why}");
-        std::fs::write(&list, r#"{"roots": [{"path": 7, "x": "/retreat"}]}"#).unwrap();
-        let why = roots(Some(&list), Some(Path::new("/home/u"))).unwrap_err();
-        assert!(why.starts_with(&list.display().to_string()), "{why}");
-        std::fs::write(&list, r#"{"roots": [{"path": ["/retreat"]}]}"#).unwrap();
-        let why = roots(Some(&list), Some(Path::new("/home/u"))).unwrap_err();
-        assert!(!why.contains("retreat"), "{why}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -772,7 +645,7 @@ mod hidden_tests {
 
     fn private_in(dir: &Path) -> Private {
         Private::of(
-            vec![dir.join("tavern"), PathBuf::from("/retreat")],
+            PrivateRoots::named(vec![dir.join("tavern"), PathBuf::from("/retreat")]),
             Some(dir),
         )
     }
@@ -896,7 +769,10 @@ mod log_tests {
     #[test]
     fn a_log_line_names_no_private_workspace() {
         let private = Private::of(
-            vec![PathBuf::from("/home/u/tavern"), PathBuf::from("/retreat")],
+            PrivateRoots::named(vec![
+                PathBuf::from("/home/u/tavern"),
+                PathBuf::from("/retreat"),
+            ]),
             Some(Path::new("/home/u")),
         );
         assert_eq!(
@@ -940,7 +816,8 @@ mod log_tests {
         let named = |names: Result<Vec<&str>, &str>| {
             let names = names.map(|names| names.into_iter().map(String::from).collect());
             let names = names.map_err(String::from);
-            Private::of(vec![PathBuf::from("/retreat")], None).with_sessions(names)
+            Private::of(PrivateRoots::named(vec![PathBuf::from("/retreat")]), None)
+                .with_sessions(names)
         };
         let private = named(Ok(vec!["notes", "Quiet-Helper", "my  plan", "3"]));
         for (line, said) in [
@@ -967,7 +844,10 @@ mod log_tests {
     /// A root whose folder name has parts is found by them all together.
     #[test]
     fn a_hyphenated_root_is_found_however_it_is_written() {
-        let private = Private::of(vec![PathBuf::from("/srv/my-tavern")], None);
+        let private = Private::of(
+            PrivateRoots::named(vec![PathBuf::from("/srv/my-tavern")]),
+            None,
+        );
         for word in [
             "my-tavern",
             "My_Tavern",

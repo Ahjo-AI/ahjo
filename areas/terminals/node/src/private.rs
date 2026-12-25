@@ -1,173 +1,81 @@
-//! Private workspaces: folders whose sessions the node lists as private. A
-//! report the user files does not ask (ADR 0008). The node reads the list
-//! `[terminals] private_workspaces` names, such as the one Context
-//! Citadel's transcript readers share, not a copy of it, and reads it
-//! again whenever it changes:
-//!
-//! ```json
-//! {"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}
-//! ```
-//!
-//! A leading `~/` is the node's own user's home; with none known, every
-//! session is private. A session is private when
-//! its folder is a root or below one, and when its folder is not known yet
-//! while any root is named. With no list named no session is private; a
-//! list named that is missing or does not read makes every session
-//! private until it reads again, so a broken list hides screens rather
-//! than shows them.
+//! Which sessions are in a private workspace. A report the user files does
+//! not ask (ADR 0008). `[terminals] private_workspaces` names the list, and
+//! [`ahjo_node_kit::private`] reads it and says which folders it holds; a
+//! session whose folder is not known yet is private while any root is
+//! named. This keeps the last reading, to tell when it changed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
 
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct List {
-    roots: Vec<Root>,
-}
-
-#[derive(Deserialize)]
-struct Root {
-    path: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Roots {
-    Named(Vec<PathBuf>),
-    Unreadable,
-}
+use ahjo_node_kit::private::{PrivateList, PrivateRoots, Standing};
 
 pub struct PrivateWorkspaces {
-    list: PathBuf,
-    home: Option<PathBuf>,
-    /// The roots as last read, by the list's modification time.
-    read: Mutex<Option<(SystemTime, Roots)>>,
-    /// The list does not open, and that was said.
-    said_unopened: AtomicBool,
-    /// The roots as last answered by, and whether they have changed since
-    /// [`Self::has_changed`] was asked.
-    answered: Mutex<(Option<Roots>, bool)>,
+    list: PrivateList,
+    last: Mutex<Last>,
+}
+
+#[derive(Default)]
+struct Last {
+    /// The roots as last answered by.
+    roots: Option<PrivateRoots>,
+    /// They have changed since [`PrivateWorkspaces::has_changed`] was asked.
+    is_changed: bool,
 }
 
 impl PrivateWorkspaces {
-    pub fn new(list: PathBuf, home: Option<PathBuf>) -> Self {
+    pub fn new(list: PrivateList) -> Self {
         Self {
             list,
-            home,
-            read: Mutex::new(None),
-            said_unopened: AtomicBool::new(false),
-            answered: Mutex::default(),
+            last: Mutex::default(),
         }
     }
 
-    /// Whether a session in `folder` (`None` while not known) is in a
-    /// private workspace.
-    pub fn holds(&self, folder: Option<&str>) -> bool {
-        match (self.roots(), folder) {
-            (Roots::Unreadable, _) => true,
-            (Roots::Named(roots), None) => !roots.is_empty(),
-            (Roots::Named(roots), Some(folder)) => {
-                roots.iter().any(|root| Path::new(folder).starts_with(root))
+    /// The roots as the list names them now: one reading for all that is
+    /// asked about one session.
+    pub fn now(&self) -> PrivateRoots {
+        let roots = self.list.read();
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.roots.as_ref() != Some(&roots) {
+            if let Some(why) = roots.unread() {
+                eprintln!("ahjo: every session counts as private: {why}");
             }
+            last.is_changed |= last.roots.replace(roots.clone()).is_some();
         }
+        roots
     }
 
     /// Whether the list has changed since this was last asked, so what was
     /// said of sessions by it may no longer hold.
     pub fn has_changed(&self) -> bool {
-        self.roots();
-        let mut answered = self.answered.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut answered.1)
+        self.now();
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut last.is_changed)
     }
+}
 
-    fn roots(&self) -> Roots {
-        let roots = self.read_roots();
-        let mut answered = self.answered.lock().unwrap_or_else(|e| e.into_inner());
-        if answered.0.as_ref() != Some(&roots) {
-            let first = answered.0.replace(roots.clone()).is_none();
-            answered.1 |= !first;
-        }
-        roots
-    }
-
-    fn read_roots(&self) -> Roots {
-        // Opened each time: a list that may no longer be read keeps its
-        // modification time (ahjo-q7o8).
-        let file = match std::fs::File::open(&self.list) {
-            Ok(file) => file,
-            Err(e) => {
-                if !self.said_unopened.swap(true, Ordering::Relaxed) {
-                    eprintln!(
-                        "ahjo: every session counts as private: {}: {e}",
-                        self.list.display()
-                    );
-                }
-                return Roots::Unreadable;
-            }
-        };
-        self.said_unopened.store(false, Ordering::Relaxed);
-        let stamp = file.metadata().and_then(|meta| meta.modified()).ok();
-        let mut read = self.read.lock().unwrap_or_else(|e| e.into_inner());
-        if let (Some(stamp), Some((at, roots))) = (stamp, read.as_ref())
-            && *at == stamp
-        {
-            return roots.clone();
-        }
-        let roots = self.read_list(file);
-        if let Some(stamp) = stamp {
-            *read = Some((stamp, roots.clone()));
-        }
-        roots
-    }
-
-    /// Each root as written, and where it leads when that differs: tmux
-    /// names a session's folder with links resolved.
-    fn read_list(&self, file: std::fs::File) -> Roots {
-        let list = serde_json::from_reader::<_, List>(std::io::BufReader::new(file));
-        let list = match list {
-            Ok(list) => list,
-            Err(e) => {
-                eprintln!(
-                    "ahjo: every session counts as private: {}: {e}",
-                    self.list.display()
-                );
-                return Roots::Unreadable;
-            }
-        };
-        let mut roots = Vec::new();
-        for root in list.roots {
-            let path = match (root.path.strip_prefix("~/"), &self.home) {
-                (Some(rest), Some(home)) => home.join(rest),
-                (Some(_), None) => {
-                    eprintln!(
-                        "ahjo: every session counts as private: no home for {}",
-                        root.path
-                    );
-                    return Roots::Unreadable;
-                }
-                (None, _) => PathBuf::from(&root.path),
-            };
-            if let Ok(resolved) = path.canonicalize()
-                && resolved != path
-            {
-                roots.push(resolved);
-            }
-            roots.push(path);
-        }
-        Roots::Named(roots)
-    }
+/// Whether a session in `folder` (`None` while not known) is to be treated
+/// as private.
+pub fn holds(roots: &PrivateRoots, folder: Option<&str>) -> bool {
+    roots.standing(folder.map(Path::new)) != Standing::NotPrivate
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn list(dir: &Path, json: &str) -> PrivateWorkspaces {
         let file = dir.join("private-workspaces.json");
         std::fs::write(&file, json).unwrap();
-        PrivateWorkspaces::new(file, Some(PathBuf::from("/home/u")))
+        at(file, Some("/home/u".into()))
+    }
+
+    fn at(list: PathBuf, home: Option<PathBuf>) -> PrivateWorkspaces {
+        PrivateWorkspaces::new(PrivateList {
+            list: Some(list),
+            home,
+        })
     }
 
     #[test]
@@ -177,24 +85,24 @@ mod tests {
             &dir,
             r#"{"about":"x","roots":[{"path":"~/tavern","optIn":"t"},{"path":"/retreat","why":"y"}]}"#,
         );
-        assert!(private.holds(Some("/retreat")));
-        assert!(private.holds(Some("/retreat/notes/deep")));
-        assert!(private.holds(Some("/home/u/tavern/x")));
-        assert!(!private.holds(Some("/retreatment")));
-        assert!(!private.holds(Some("/srv/ahjo")));
-        assert!(!private.holds(Some("/home/u")));
+        assert!(holds(&private.now(), Some("/retreat")));
+        assert!(holds(&private.now(), Some("/retreat/notes/deep")));
+        assert!(holds(&private.now(), Some("/home/u/tavern/x")));
+        assert!(!holds(&private.now(), Some("/retreatment")));
+        assert!(!holds(&private.now(), Some("/srv/ahjo")));
+        assert!(!holds(&private.now(), Some("/home/u")));
         // Not known yet: private while any root is named.
-        assert!(private.holds(None));
+        assert!(holds(&private.now(), None));
     }
 
     #[test]
     fn a_missing_or_broken_list_hides_every_session() {
         let dir = ahjo_testkit::fresh_dir("ahjo-private-missing");
-        let missing = PrivateWorkspaces::new(dir.join("none.json"), None);
-        assert!(missing.holds(Some("/srv/ahjo")));
-        assert!(missing.holds(None));
+        let missing = at(dir.join("none.json"), None);
+        assert!(holds(&missing.now(), Some("/srv/ahjo")));
+        assert!(holds(&missing.now(), None));
         let broken = list(&dir, "{\"roots\": [");
-        assert!(broken.holds(Some("/srv/ahjo")));
+        assert!(holds(&broken.now(), Some("/srv/ahjo")));
     }
 
     #[test]
@@ -202,28 +110,20 @@ mod tests {
         let dir = ahjo_testkit::fresh_dir("ahjo-private-no-home");
         let file = dir.join("private-workspaces.json");
         std::fs::write(&file, r#"{"roots":[{"path":"~/tavern"}]}"#).unwrap();
-        let private = PrivateWorkspaces::new(file, None);
-        assert!(private.holds(Some("/srv/ahjo")));
+        let private = at(file, None);
+        assert!(holds(&private.now(), Some("/srv/ahjo")));
     }
 
     #[test]
     fn the_list_is_read_again_when_it_changes() {
         let dir = ahjo_testkit::fresh_dir("ahjo-private-changes");
         let private = list(&dir, r#"{"roots":[]}"#);
-        assert!(!private.holds(Some("/retreat")));
-        assert!(!private.holds(None));
+        assert!(!holds(&private.now(), Some("/retreat")));
+        assert!(!holds(&private.now(), None));
         assert!(!private.has_changed(), "the first reading is no change");
-        // A later write, with a later modification time.
         let file = dir.join("private-workspaces.json");
         std::fs::write(&file, r#"{"roots":[{"path":"/retreat"}]}"#).unwrap();
-        let later = SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::File::options()
-            .write(true)
-            .open(&file)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
-        assert!(private.holds(Some("/retreat")));
+        assert!(holds(&private.now(), Some("/retreat")));
         assert!(private.has_changed());
         assert!(!private.has_changed(), "a change is told once");
         std::fs::remove_file(&file).unwrap();
@@ -236,16 +136,16 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = ahjo_testkit::fresh_dir("ahjo-private-revoked");
         let private = list(&dir, r#"{"roots":[]}"#);
-        assert!(!private.holds(Some("/srv/ahjo")));
+        assert!(!holds(&private.now(), Some("/srv/ahjo")));
         let allow = |mode| {
             let file = dir.join("private-workspaces.json");
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         allow(0o000);
-        assert!(private.holds(Some("/srv/ahjo")));
+        assert!(holds(&private.now(), Some("/srv/ahjo")));
         assert!(private.has_changed());
         allow(0o600);
-        assert!(!private.holds(Some("/srv/ahjo")));
+        assert!(!holds(&private.now(), Some("/srv/ahjo")));
     }
 
     #[cfg(unix)]
@@ -258,6 +158,6 @@ mod tests {
         let json = format!(r#"{{"roots":[{{"path":{:?}}}]}}"#, dir.join("link"));
         let private = list(&dir, &json);
         let resolved = real.canonicalize().unwrap().join("x");
-        assert!(private.holds(Some(&resolved.display().to_string())));
+        assert!(holds(&private.now(), Some(&resolved.display().to_string())));
     }
 }

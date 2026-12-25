@@ -10,6 +10,7 @@
 
 use crate::connections::Connections;
 use crate::kept::{self, APP, Owner};
+use crate::settings_table::SettingTable;
 use crate::shortcuts;
 use ahjo_app_kit::ask::{Answers, Ask};
 use ahjo_app_kit::connections::{self, Connected};
@@ -67,6 +68,8 @@ pub struct SettingsPage {
     titles: Vec<(&'static str, &'static str)>,
     /// A field for each text setting.
     fields: HashMap<(Owner, &'static str), Entity<TextField>>,
+    /// The settings that are tables, each with its rows' fields.
+    tables: HashMap<(Owner, &'static str), Entity<SettingTable>>,
     /// What each field was last given: one that holds anything else is
     /// being typed in.
     given: HashMap<(Owner, &'static str), String>,
@@ -188,8 +191,14 @@ impl SettingsPage {
             .filter(|p| !p.settings.is_empty())
             .collect();
         let mut fields = HashMap::new();
+        let mut tables = HashMap::new();
         let mut subscriptions = vec![];
         for (owner, setting) in kept::declared(&pages) {
+            if let Control::Table { .. } = setting.control {
+                let hub = hub.clone();
+                let table = cx.new(|cx| SettingTable::new(hub, owner, setting, window, cx));
+                tables.insert((owner, setting.key), table);
+            }
             let Control::Text { default } = setting.control else {
                 continue;
             };
@@ -236,6 +245,7 @@ impl SettingsPage {
             pages,
             titles,
             fields,
+            tables,
             given: HashMap::new(),
             _fields: subscriptions,
             picker: None,
@@ -592,6 +602,9 @@ impl SettingsPage {
     /// Each field shows what is kept now; one being typed in only with
     /// `drafts`.
     fn refresh(&mut self, drafts: bool, cx: &mut Context<Self>) {
+        for table in self.tables.values() {
+            table.update(cx, |table, cx| table.refresh(drafts, cx));
+        }
         let all: Vec<_> = self.fields.keys().copied().collect();
         for at in all {
             let given = self.given.get(&at).map_or("", String::as_str);
@@ -725,6 +738,7 @@ impl SettingsPage {
                 }
                 row.into_any_element()
             }
+            Control::Table { .. } => self.tables[&(owner, key)].clone().into_any_element(),
             Control::Text { .. } => {
                 let field = self.fields[&(owner, key)].clone();
                 let selector = format!("{id}:{}", field.read(cx).text);
@@ -761,6 +775,16 @@ impl SettingsPage {
                 .when(!setting.note.is_empty(), |d| {
                     d.child(kit::note(t, setting.note, Some(t.dim)))
                 });
+            // A table takes the width, under its own name.
+            if let Control::Table { .. } = setting.control {
+                out.push(
+                    pane::section(t, setting.label)
+                        .child(kit::note(t, setting.note, Some(t.dim)))
+                        .child(self.control(owner, setting, t, cx))
+                        .into_any_element(),
+                );
+                continue;
+            }
             out.push(
                 pane::line(t, setting.label, value)
                     .items_start()

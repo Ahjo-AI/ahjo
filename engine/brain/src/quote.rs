@@ -47,7 +47,7 @@ impl Brain {
     }
 }
 
-fn says(text: &str, quote: &str, today: &str) -> Result<(), NotSaid> {
+pub(crate) fn says(text: &str, quote: &str, today: &str) -> Result<(), NotSaid> {
     let quote = plain(quote);
     if quote
         .chars()

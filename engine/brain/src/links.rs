@@ -6,8 +6,9 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+/// In a table the bar before the label is written `\|`.
 static WIKI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]").unwrap());
+    LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\\?\|[^\]]*)?\]\]").unwrap());
 static FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\]\(<?([^)>\s]+\.md)(?:#[^)>]*)?>?\)").unwrap());
 
@@ -31,18 +32,27 @@ pub fn links(body: &str, path: &str) -> Vec<String> {
 /// The slug each link in `body`, the page at `path`, is to, and its target as
 /// the text has it, without its part and its label.
 pub fn targets(body: &str, path: &str) -> Vec<(String, String)> {
-    let text = without_code(body);
-    let wiki = (WIKI.captures_iter(&text)).map(|link| {
+    (targets_at(&without_code(body), path).into_iter())
+        .map(|(_, slug, target)| (slug, target))
+        .collect()
+}
+
+/// [`targets`] of a text that has no code, each after the byte its link is
+/// at.
+pub fn targets_at(text: &str, path: &str) -> Vec<(usize, String, String)> {
+    let wiki = (WIKI.captures_iter(text)).map(|link| {
         let target = link[1].trim();
-        (slug_of_name(target).to_owned(), target.to_owned())
+        let at = link.get_match().start();
+        (at, slug_of_name(target).to_owned(), target.to_owned())
     });
-    let files = FILE.captures_iter(&text).filter_map(|link| {
+    let files = FILE.captures_iter(text).filter_map(|link| {
         let target = link.get(1)?.as_str();
         let slug = || slug_of_path(&beside(path, &decoded(target))).to_owned();
-        (!is_elsewhere(target)).then(|| (slug(), target.to_owned()))
+        let at = link.get_match().start();
+        (!is_elsewhere(target)).then(|| (at, slug(), target.to_owned()))
     });
     (wiki.chain(files))
-        .filter(|(slug, _)| !slug.is_empty())
+        .filter(|(_, slug, _)| !slug.is_empty())
         .collect()
 }
 
@@ -212,6 +222,18 @@ pub fn without_code(body: &str) -> String {
         .collect()
 }
 
+/// `body` without its fenced blocks and inline code, every other line where it
+/// was.
+pub fn blanked(body: &str) -> String {
+    let lines = |code: &str| "\n".repeat(code.matches('\n').count());
+    (pieces(body).into_iter())
+        .map(|piece| match piece {
+            Piece::Text(text) => Cow::Borrowed(text),
+            Piece::Fence(code) | Piece::Inline(code) => Cow::Owned(lines(code)),
+        })
+        .collect()
+}
+
 /// The slug a link or a command names: the last part of it, without `.md`.
 pub fn slug_of_name(name: &str) -> &str {
     let name = name.trim().trim_end_matches('/');
@@ -276,6 +298,7 @@ mod tests {
     #[test]
     fn a_page_links_by_slug_and_by_relative_file_outside_code() {
         let body = "[[tiling]] [[folder/Seams.md#cut|the seams]] [[tiling#again]]\n\
+                    | [[mast\\|the mast]] | [[keel#top\\|it]] |\n\
                     [part](part.md) [up](../bench/README.md#t) [spaced](<my%20notes.md>)\n\
                     [site](https://x.example/a.md) [host](/srv/x.md) [home](~/x.md) [pic](x.png)\n\
                     ```toml\n[[steps]]\n```\nInline `[[template]]`, a lone ` and [[last]].\n\
@@ -283,7 +306,7 @@ mod tests {
         assert_eq!(
             links(body, "knowledge/loops/study/README.md"),
             [
-                "tiling", "Seams", "last", "open", "part", "bench", "my notes"
+                "tiling", "Seams", "mast", "keel", "last", "open", "part", "bench", "my notes"
             ]
         );
     }

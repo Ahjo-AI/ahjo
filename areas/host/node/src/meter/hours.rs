@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ahjo_host_contract::record::{
     GroupAttribution, GroupEvent, GroupSample, HOURS_VERSION, HourLoad, LinuxMemory, LoadGroup,
@@ -57,42 +57,22 @@ pub const PRIVATE_JOB: &str = PRIVATE_FOLDER;
 /// The name a heavy job is told by when nothing else may name it.
 pub const HEAVY_JOB: &str = "heavy job";
 
-pub use crate::host::processes::private::PrivateList;
+pub use ahjo_node_kit::private::PrivateList;
+use ahjo_node_kit::private::PrivateRoots;
 
-/// What may name a heavy job by its project folder.
-#[derive(Clone, Debug)]
-pub enum Privacy {
-    /// The private roots: a job whose folder is at or below one is told
-    /// as [`PRIVATE_JOB`], and the others by their folder's name.
-    Roots(Vec<PathBuf>),
-    /// The list did not read, and why: no job is named by its folder.
-    Unread(String),
-}
-
-impl Default for Privacy {
-    fn default() -> Privacy {
-        Privacy::Unread("no list of private workspaces was given".into())
-    }
-}
+/// What may name a heavy job by its project folder, by one reading of the
+/// private roots. While they are not known no job is named.
+#[derive(Clone, Debug, Default)]
+pub struct Privacy(PrivateRoots);
 
 impl Privacy {
-    /// The roots `list` names, as the processes read them, each also as
-    /// its real path when it is a link: a job's folder is its real path.
-    /// Only the list and the roots themselves are looked at, never
-    /// anything under a root.
     pub fn read(list: &PrivateList) -> Privacy {
-        match crate::host::processes::private::roots(list.list.as_deref(), list.home.as_deref()) {
-            Ok(roots) => Privacy::Roots(crate::host::processes::private::with_real(roots)),
-            Err(why) => Privacy::Unread(why),
-        }
+        Privacy(list.read())
     }
 
     /// Why no heavy job is named by its folder, when none is.
     pub fn unread(&self) -> Option<&str> {
-        match self {
-            Privacy::Roots(_) => None,
-            Privacy::Unread(why) => Some(why),
-        }
+        self.0.unread()
     }
 
     /// Whether a job in `folder` may be named: the list reads, and the
@@ -100,44 +80,32 @@ impl Privacy {
     /// above one may be all that was found of a job inside the root. One
     /// recorded as [`PRIVATE_FOLDER`] never is, whatever the list says now.
     pub fn may_name(&self, folder: &str) -> bool {
-        if folder == PRIVATE_FOLDER {
-            return false;
-        }
-        let folder = Path::new(folder);
-        match self {
-            Privacy::Roots(roots) => !roots
-                .iter()
-                .any(|root| folder.starts_with(root) || root.starts_with(folder)),
-            Privacy::Unread(_) => false,
-        }
+        let path = Path::new(folder);
+        folder != PRIVATE_FOLDER && !self.0.holds(path) && !self.0.may_be_below(path)
     }
 
     /// Whether a session's name holds a private root's folder name as a
     /// word, or may, while the list does not read.
     pub fn in_session_name(&self, name: &str) -> bool {
-        match self {
-            Privacy::Roots(roots) => crate::host::processes::private::holds(roots, None, name, ""),
-            Privacy::Unread(_) => true,
-        }
+        crate::host::processes::private::holds(&self.0, None, name, "")
     }
 
     /// The name a heavy job in `folder` is told by: its folder's own name
-    /// when no private root holds it, compared component by component
-    /// and never by looking at the disk.
+    /// when the job may be named, else that it is a private workspace's
+    /// where that is known.
     pub fn job_name(&self, folder: Option<&str>, program: Option<&str>) -> String {
-        let Privacy::Roots(roots) = self else {
-            return HEAVY_JOB.into();
-        };
-        match folder {
-            Some(folder) if roots.iter().any(|root| Path::new(folder).starts_with(root)) => {
-                PRIVATE_JOB.into()
-            }
-            Some(folder) => Path::new(folder)
+        let name = match folder {
+            _ if self.unread().is_some() => None,
+            None => program.map(str::to_owned),
+            Some(folder) if self.may_name(folder) => Path::new(folder)
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| HEAVY_JOB.into()),
-            None => program.map_or_else(|| HEAVY_JOB.into(), str::to_owned),
-        }
+                .map(|name| name.to_string_lossy().into_owned()),
+            Some(folder) if folder == PRIVATE_FOLDER || self.0.holds(Path::new(folder)) => {
+                Some(PRIVATE_JOB.into())
+            }
+            Some(_) => None,
+        };
+        name.unwrap_or_else(|| HEAVY_JOB.into())
     }
 }
 
@@ -967,6 +935,29 @@ pub fn missing(dir: &Path, private: &PrivateList, before: u64) -> io::Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder above a private root may be all that was found of a job
+    /// inside it, so it names the job no more than one inside does.
+    #[test]
+    fn a_heavy_job_is_named_only_beside_the_private_roots() {
+        let privacy = Privacy(PrivateRoots::named(vec!["/home/u/tavern/inn".into()]));
+        for (folder, name) in [
+            ("/home/u/tavern/inn/book", PRIVATE_JOB),
+            (PRIVATE_FOLDER, PRIVATE_JOB),
+            ("/home/u/tavern", HEAVY_JOB),
+            ("/", HEAVY_JOB),
+            ("/home/u/taverns", "taverns"),
+        ] {
+            let told = privacy.job_name(Some(folder), Some("cargo"));
+            assert_eq!(told, name, "{folder}");
+            assert_eq!(privacy.may_name(folder), name == "taverns", "{folder}");
+        }
+        assert_eq!(privacy.job_name(None, Some("cargo")), "cargo");
+        let unread = Privacy::default();
+        for folder in [None, Some("/srv/ahjo"), Some(PRIVATE_FOLDER)] {
+            assert_eq!(unread.job_name(folder, Some("cargo")), HEAVY_JOB);
+        }
+    }
 
     #[test]
     fn a_unit_is_named_without_its_kind_and_run_numbers() {

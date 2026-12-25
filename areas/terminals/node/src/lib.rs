@@ -40,6 +40,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ahjo_node_kit::private::PrivateList;
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Listing, Setup};
 use ahjo_term::backend::tmux::Socket;
 use ahjo_term::{Engine, Sessions};
@@ -166,10 +167,10 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
         .with_projects(projects.clone());
     // No list named, no session is private.
     let hub = Arc::new(match &section.private_workspaces {
-        Some(path) => hub.with_private(private::PrivateWorkspaces::new(
-            setup.config.path(path),
-            setup.home.clone(),
-        )),
+        Some(path) => hub.with_private(private::PrivateWorkspaces::new(PrivateList {
+            list: Some(setup.config.path(path)),
+            home: setup.home.clone(),
+        })),
         None => hub,
     });
     setup

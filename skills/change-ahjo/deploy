@@ -207,7 +207,7 @@ fi
 # Desk's server and Brain's are installed here too (ahjo-ssz1.4.2, ahjo-ssz1.6.2),
 # and the upgrade takes their programs, and what Brain searches by meaning with,
 # from beside the new ahjo: without a program, it refuses.
-heavy run --memory 9 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk -p brain -p ahjo-app-brain 9>&-
+PKG_CONFIG=/usr/bin/pkg-config heavy run --memory 9 -- cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk -p brain -p ahjo-app-brain 9>&-
 scripts/brain-model target/release/brain-model 9>&-
 # Where Host gives out this machine's room, the new ahjo must know its ledger:
 # one that does not would leave every heavy job without room.

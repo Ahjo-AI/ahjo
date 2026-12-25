@@ -161,7 +161,7 @@ fn a_brain_that_does_not_hold_it_says_so_and_a_failure_is_told_apart() {
 
 /// An agent that never answers, and the file it writes the process id of a
 /// program it started to.
-fn never_answers(home: &Home) -> (Serving, PathBuf) {
+pub(super) fn never_answers(home: &Home) -> (Serving, PathBuf) {
     let at = home.dir.path().join("child");
     let script = format!(
         "stays &\necho $! > '{0}.new'; mv '{0}.new' '{0}'\nwait",
@@ -172,7 +172,7 @@ fn never_answers(home: &Home) -> (Serving, PathBuf) {
 
 /// Waits until the agent began, runs `then`, and waits until what the agent
 /// started has ended.
-fn ends_after(at: &Path, then: impl FnOnce()) {
+pub(super) fn ends_after(at: &Path, then: impl FnOnce()) {
     let started = Instant::now();
     while !at.exists() {
         assert!(started.elapsed() < PATIENCE, "the agent never began");

@@ -186,17 +186,20 @@ impl Area for WorkArea {
                     Some(written) => Some(work.project(written)?.name().to_owned()),
                     None => None,
                 };
-                let _watching = work.subscribe();
-                let requested = work.refresh();
                 let read = async {
-                    let (snapshot, live) =
-                        tokio::join!(work.refreshed(requested), live::read(&commands));
+                    let (reading, live) =
+                        tokio::join!(work.reading(args.cursor.is_some()), live::read(&commands));
+                    let issues::Reading {
+                        snapshot,
+                        mut earlier,
+                    } = reading;
                     let mut list = List::keeping(&snapshot, |_, status| match &args.status {
                         Some(wanted) => status == wanted,
                         None => args.all || !matches!(status, "closed" | "merged"),
                     });
                     if let Some(only) = &only {
                         list.projects.retain(|listed| &listed.project == only);
+                        earlier.retain(|project| project == only);
                     }
                     if let Some(who) = &args.assignee {
                         for listed in &mut list.projects {
@@ -218,6 +221,7 @@ impl Area for WorkArea {
                     Ok(IssuesListed {
                         node,
                         projects: list.projects,
+                        earlier,
                         none,
                         next_cursor,
                     })
@@ -239,10 +243,9 @@ impl Area for WorkArea {
                 };
                 let limit = page::limit(usual)?;
                 let terms = ahjo_issue_contract::text::terms(&args.query);
-                let _watching = work.subscribe();
-                let requested = work.refresh();
                 let read = async {
-                    let snapshot = work.refreshed(requested).await;
+                    let issues::Reading { snapshot, earlier } =
+                        work.reading(args.cursor.is_some()).await;
                     let found = snapshot.matching(&terms);
                     let mut list = List::keeping(&snapshot, |reference, _| {
                         found.iter().any(|f| f == reference)
@@ -268,6 +271,7 @@ impl Area for WorkArea {
                     Ok(IssuesFound {
                         node,
                         items,
+                        earlier,
                         total,
                         next_cursor,
                         shortened,
