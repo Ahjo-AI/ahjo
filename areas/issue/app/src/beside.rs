@@ -11,7 +11,10 @@ use ahjo_app_kit::Host;
 use ahjo_app_kit::theme::{FAMILY, theme};
 use ahjo_app_kit::widgets::pane;
 use ahjo_core::NodeId;
-use ahjo_issue_contract::{Item, ProjectView, Snapshot, StoreView, commands::ShowIssue};
+use ahjo_issue_contract::{
+    Item, ProjectView, Snapshot, StoreView,
+    commands::{IssueAnswer, ShowIssue},
+};
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement,
     Render, WeakEntity, Window, div, prelude::*,
@@ -486,10 +489,16 @@ impl Card {
         self.asked += 1;
         let asked = self.asked;
         let host: Host = self.work.read(cx).host.clone();
-        let task = host.call(node.clone(), ShowIssue { reference }, cx);
+        let asked_for = ShowIssue {
+            reference,
+            full: None,
+            limit: None,
+        };
+        let task = host.call(node.clone(), asked_for, cx);
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
+                .and_then(IssueAnswer::whole)
                 .map(|answer| (answer.shown, answer.standing))
                 .map(|(shown, standing)| (shown.item, shown.line, shown.family, standing))
                 .map_err(|error| (error.message, error.code == "not_found"));

@@ -23,7 +23,7 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Highlight, Pick, Rows};
 use ahjo_core::NodeId;
-use ahjo_issue_contract::commands::ShowIssue;
+use ahjo_issue_contract::commands::{IssueAnswer, ShowIssue};
 use ahjo_relays_contract::run_commands::{RunList, RunShow};
 use ahjo_scheduled_contract::commands::{ListedPrompt, ScheduledList};
 use gpui::{
@@ -133,10 +133,12 @@ impl Terminals {
     fn read_notice(&mut self, opening: u64, node: String, issue: String, cx: &mut Context<Self>) {
         let read = ShowIssue {
             reference: issue.clone(),
+            full: None,
+            limit: None,
         };
         let task = self.host.call(NodeId(node.clone()), read, cx);
         cx.spawn(async move |page, cx| {
-            let answer = task.await;
+            let answer = task.await.and_then(IssueAnswer::whole);
             let _ = page.update(cx, |p, cx| {
                 if opening != p.tidy_list.opening {
                     return;

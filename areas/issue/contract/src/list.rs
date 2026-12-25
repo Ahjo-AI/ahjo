@@ -184,7 +184,7 @@ fn pull_state(state: PullState) -> String {
 
 /// A family member as `issue_show` takes it, shortest: a Bead by its id, an
 /// issue as `owner/name#number`.
-fn short(reference: &str) -> String {
+pub fn short(reference: &str) -> String {
     match issue_ref::parse(reference) {
         Ok(Written::Ref(IssueRef::Bead { id, .. }) | Written::Bead(id)) => id,
         Ok(Written::Ref(IssueRef::Issue {

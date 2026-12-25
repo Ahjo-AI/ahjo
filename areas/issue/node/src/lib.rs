@@ -15,10 +15,12 @@ mod issues;
 mod live;
 mod page;
 mod reports;
+mod summary;
 
 use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::*;
 use ahjo_issue_contract::{Found, Item, List, Resolver, Resolving};
+use ahjo_node_kit::mcp;
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
 use anyhow::Result;
 pub use issues::{Bd, Gh};
@@ -223,7 +225,13 @@ impl Area for WorkArea {
         let search = Command::for_request(Effect::Reads, move |args: SearchIssues| {
             let (work, node) = (work.clone(), node.clone());
             async move {
-                let limit = page::limit(args.limit)?;
+                let is_summary = mcp::summary(args.full);
+                let usual = if is_summary && args.limit.is_none() {
+                    Some(summary::MATCHES)
+                } else {
+                    args.limit
+                };
+                let limit = page::limit(usual)?;
                 let terms = ahjo_issue_contract::text::terms(&args.query);
                 let _watching = work.subscribe();
                 let requested = work.refresh();
@@ -236,7 +244,7 @@ impl Area for WorkArea {
                     let next_cursor =
                         page::page(&mut list.projects, limit, args.cursor.as_deref())?;
                     let total = list.projects.iter().map(|listed| listed.total).sum();
-                    let items = list
+                    let mut items: Vec<IssueMatch> = list
                         .projects
                         .into_iter()
                         .flat_map(|listed| {
@@ -246,11 +254,17 @@ impl Area for WorkArea {
                             })
                         })
                         .collect();
+                    let shortened = if is_summary {
+                        summary::matches(&mut items, next_cursor.is_some())
+                    } else {
+                        None
+                    };
                     Ok(IssuesFound {
                         node,
                         items,
                         total,
                         next_cursor,
+                        shortened,
                     })
                 };
                 tokio::time::timeout(Duration::from_secs(30), read)
@@ -263,11 +277,18 @@ impl Area for WorkArea {
         let show = Command::for_request(Effect::Reads, move |args: ShowIssue| {
             let (work, node, commands) = (work.clone(), node.clone(), commands.clone());
             async move {
+                let is_summary = mcp::summary(args.full);
+                let limit = args.limit.map(|n| page::limit(Some(n))).transpose()?;
                 let reference = work.place(&args.reference).await?;
                 let (item, live) = tokio::join!(work.read(&reference), live::read(&commands));
                 let shown = shown(&work, node, item?).await?;
                 let standing = work.standing(&shown.item, &live);
-                Ok(IssueStands { shown, standing })
+                let stands = IssueStands { shown, standing };
+                Ok(if is_summary {
+                    IssueAnswer::Summary(Box::new(summary::issue(stands, limit)))
+                } else {
+                    IssueAnswer::Full(Box::new(stands))
+                })
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
