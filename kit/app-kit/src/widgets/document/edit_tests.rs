@@ -461,6 +461,7 @@ fn enter_in_a_list() {
     check("- a|", &[Enter, Type("b")], "- a\n- b|");
     check("- a|b\n- c", &[Enter], "- a\n- |b\n- c");
     check("- |a", &[Enter], "- \n- |a");
+    check("1. |a", &[Enter], "1. \n2. |a");
     check("* a|", &[Enter], "* a\n* |");
     check("- [x] a|", &[Enter], "- [x] a\n- [ ] |");
     check("> - a|", &[Enter], "> - a\n> - |");
@@ -610,6 +611,10 @@ fn a_style_over_part_of_another_keeps_both() {
         &[Em],
         "the *‹big x**red›*** **dog** ran",
     );
+    check("**a ‹b** [c› d](e)", &[Em], "**a** ***‹b** [c› d](e)*");
+    check("‹a [b› c](d)", &[Em], "*‹a [b› c](d)*");
+    check("x ‹y `co› de` b", &[Bold], "x **‹y `co› de`** b");
+    check("*a|b*", &[Paste("*c* d")], "*ac d|b*");
     check("a‹b**c›d**", &[Em], "a‹b**c›d**");
     check("‹**é**n›", &[Bold], "**‹én›**");
 }
@@ -821,6 +826,19 @@ fn down_from_the_last_code_goes_below_it() {
     below("```\nx|\n```\n\n", "```\nx\n```\n\n|");
     below("```\nx|", "```\nx\n```\n\n|");
     below("| a |\n|---|\n| b¦ |", "| a |\n|---|\n| b |\n\n¦");
+}
+
+#[test]
+fn what_stands_beside_a_table_or_a_list_is_told_apart() {
+    check(
+        "| a | b |\n|---|---|\n| c | d |\n\n‹---›\n\nx",
+        &[Delete],
+        "| a | b |\n|---|---|\n| c | d¦ |\n\nx",
+    );
+    check("a\n\n‹---›\n\n| b |\n|---|", &[Back], "a\n\n| ¦b |\n|---|");
+    check("| a¦ |\n|---|", &[Paste(" x")], "| a x¦ |\n|---|");
+    check("- a\n- ‹b\n\nc›", &[Tab], "- a\n  - ‹b›\n\nc");
+    check("- a\n\n  1\n- |b", &[Tab], "- a\n\n  1\n  - |b");
 }
 
 // ---- Hidden lines ----
