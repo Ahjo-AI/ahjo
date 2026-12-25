@@ -628,7 +628,7 @@ fn after_a_restart_the_relays_leave_a_run_that_is_gone(cx: &mut TestAppContext) 
         let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
         ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
     });
-    until(cx, "the panel at the list", |cx| {
+    until(cx, "the panel to leave the run", |cx| {
         let tab = left_now(&shell, cx).remove(0);
         tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.is_none()
     });

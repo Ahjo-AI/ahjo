@@ -882,7 +882,7 @@ fn the_foot_says_that_a_lock_stops_pulls(cx: &mut TestAppContext) {
     ahjo_app_kit::link::server::runtime()
         .block_on(foam)
         .unwrap();
-    until(cx, "the lock", |cx| {
+    until(cx, "the foot to say that Git's lock blocks pulls", |cx| {
         app.update(cx, |a, cx| a.look_again(cx));
         app.read_with(cx, |a, _| match &a.news.pushes {
             Pushes::Failed(text) | Pushes::Locked(text) => text.contains("main.lock"),
