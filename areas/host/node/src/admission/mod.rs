@@ -740,7 +740,7 @@ impl Admission {
     ) -> Answered {
         let now = here.now;
         let is_of_now = readings.is_of_now(ledger, &self.ages, now);
-        let is_windows_unasked = readings.is_windows_unasked;
+        let windows_asked = readings.windows_asked;
         let (readings, told) = readings.at(now, &self.ages, ledger);
         let request = ledger.waiting[at].for_decision();
         let mut answer = engine::decide(
@@ -762,14 +762,15 @@ impl Admission {
             Answer::Grant { card_shared } => {
                 let mut cards = ledger.granted.iter().map(|grant| grant.needs.card);
                 let sets_shared = card_shared.is_some() && !cards.any(|card| card.is_some());
-                !is_of_now.may_give(&asks)
+                windows_asked != AskWindows::Anew
+                    || !is_of_now.may_give(&asks)
                     || (sets_shared && !is_of_now.card)
                     || self.passes_one_at_the_front(ledger, &request, is_of_now, now)
             }
             Answer::Refuse(_, Refused::AboveMachine) => false,
             // What it waited for is there now, so Windows is to be asked.
             Answer::Wait { short, .. }
-                if short.limit == Limit::WindowsFloor && is_windows_unasked =>
+                if short.limit == Limit::WindowsFloor && windows_asked == AskWindows::No =>
             {
                 true
             }

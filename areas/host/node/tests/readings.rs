@@ -590,6 +590,38 @@ fn a_recent_answer_from_windows_does_unless_it_is_to_be_asked_anew() {
     assert_eq!(asked_after(AskWindows::Anew), 2);
 }
 
+#[test]
+fn a_recent_answer_from_windows_gives_nobody_room() {
+    let needs = Needs {
+        all_cores: true,
+        ..in_windows(1)
+    };
+    let mut machine = Machine::new("recent-room");
+    machine.host.limits.all_core_jobs = 1;
+    machine.programs.windows_recent_for = HOUR;
+    assert_eq!(machine.asks("first", needs.clone()), Outcome::Granted);
+
+    let (stop, mut stops) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut looks = 0;
+    let mut reader = machine.reader();
+    let read = Looks(|ledger: &Ledger, asks| {
+        looks += 1;
+        if looks == 10 {
+            let (total, free) = ((32 * GIB) >> 10, GIB >> 10);
+            machine.script("windows", &format!("printf '{total} {free}\\r\\n'"));
+            machine.host.give_up("first").unwrap();
+        }
+        if looks == 20 {
+            std::io::Write::write_all(&mut stops, b"x").unwrap();
+        }
+        reader.read(ledger, asks)
+    });
+    let told = machine
+        .host
+        .wait(ask("next", needs), read, Some(stop.as_fd()));
+    assert_eq!(told.unwrap(), Outcome::Stopped);
+}
+
 struct Looks<F>(F);
 
 impl<F: FnMut(&Ledger, Asks) -> Readings> Reads for Looks<F> {

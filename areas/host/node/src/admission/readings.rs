@@ -10,6 +10,7 @@ use ahjo_host_contract::claims;
 use ahjo_host_contract::record::Measured;
 
 use super::ledger::Ledger;
+use super::wait::AskWindows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken<T> {
@@ -25,8 +26,8 @@ pub struct Taken<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     pub windows: Option<Taken<Windows>>,
-    /// It was not asked, since something else kept the request waiting.
-    pub is_windows_unasked: bool,
+    /// How that was read: `UnlessRecent` where it is an earlier answer.
+    pub windows_asked: AskWindows,
     /// None too where nobody needs the card, and it was not asked.
     pub card: Option<Taken<Card>>,
     /// Why the card is not to be waited for: it has failed again and again.
@@ -163,7 +164,7 @@ impl Readings {
         ages: &Ages,
         ledger: &Ledger,
     ) -> (engine::Readings, claims::Readings) {
-        let windows = match self.is_windows_unasked {
+        let windows = match self.windows_asked == AskWindows::No {
             true => Err("was not asked".into()),
             false => fresh(&self.windows, ages.windows, now).copied(),
         };

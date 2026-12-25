@@ -189,7 +189,8 @@ pub enum Refused {
     /// It would not fit even with every other granted job gone. A new request
     /// is told so once it is old. The card the user reserved and main memory
     /// their Windows programs use are waited for. Card memory those programs
-    /// use is not: the asker is told, and can ask for less.
+    /// use is not: the asker is told, and can ask for less, also while Windows'
+    /// memory was not read.
     ///
     /// A change is told at once, since it keeps others from the room its job
     /// has, and of a reserved card too. Only for Windows' memory it waits.
