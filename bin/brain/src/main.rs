@@ -102,7 +102,8 @@ PAGE is a page's slug, its path in the brain, its title or an alias. Every comma
 mcp takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
 
 A program named as this brain's settings file but ending in .used, beside it, is handed a line of
-JSON for each search, show, ask, new page and commit. Without one, no record is kept of them.
+JSON for each search, show, ask, new page and commit. Without one, no record is kept of them;
+with BRAIN_READ_ONLY=1 it is told nothing.
 
 AHJO_BRAIN names the server's instance, or its file, where this machine has several.
 BRAIN_READ_ONLY=1 refuses every command that changes the brain. BRAIN_NO_SYNC=1 commits without
@@ -381,8 +382,11 @@ async fn show(args: Args) -> Result<ExitCode, Failed> {
     let brain = meant(None)?;
     let answer = brain.call(&PageShow { page: page.clone() }).await;
     let is_unknown = matches!(&answer, Err(error) if error.code == UNKNOWN_PAGE);
-    if is_unknown || answer.is_ok() {
-        let found = usize::from(!is_unknown);
+    let found = match &answer {
+        Ok(shown) => Some(1 + shown.others.len()),
+        Err(_) => is_unknown.then_some(0),
+    };
+    if let Some(found) = found {
         used::tell(&brain, json!({"cmd": "show", "slug": page, "found": found}));
     }
     if is_unknown {

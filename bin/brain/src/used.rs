@@ -7,12 +7,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use ahjo_node_kit::product::Instance;
+use jiff::Timestamp;
 use serde_json::Value;
 
-/// Hands the program `what` as one line of JSON on its input. It runs in the
+/// The longest text told, in characters: with it a line fits in a pipe, so a
+/// program that never reads holds nothing up.
+const LONGEST: usize = 1000;
+
+/// Hands the program `what`, and when, as one line of JSON on its input. It runs in the
 /// caller's folder and environment, and is not waited for: whatever becomes of
 /// it, the command has done its work. A caller that reads only is not told of.
-pub fn tell(brain: &Instance, what: Value) {
+pub fn tell(brain: &Instance, mut what: Value) {
     if std::env::var("BRAIN_READ_ONLY").is_ok_and(|set| set == "1") {
         return;
     }
@@ -20,7 +25,22 @@ pub fn tell(brain: &Instance, what: Value) {
     if !program.is_file() {
         return;
     }
-    let started = Command::new(&program)
+    for told in what
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|all| all.values_mut())
+    {
+        if let Value::String(text) = told {
+            *text = text.chars().take(LONGEST).collect();
+        }
+    }
+    // Programs that start at once can end in any order.
+    what["at"] = format!("{:.3}", Timestamp::now()).into();
+    let mut command = Command::new(&program);
+    // Whoever ends the caller's group once the command is done spares it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let started = command
         // One that asks the brain something is not told of that in turn.
         .env("BRAIN_READ_ONLY", "1")
         .stdin(Stdio::piped())

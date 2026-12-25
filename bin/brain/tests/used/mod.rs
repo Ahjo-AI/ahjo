@@ -16,6 +16,14 @@ printf '{"cwd":"%s","told":%s}' "$PWD" "$line" > "$HOME/told/$$.part"
 mv "$HOME/told/$$.part" "$HOME/told/$$.json"
 "#;
 
+/// Reads nothing for as long as the test may wait, or until its home is gone.
+const IDLES: &str = r#"#!/bin/sh
+n=0
+while [ -d "$HOME/told" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+"#;
+
+const TOPIC: &str = "---\nkind: topic\nsummary: \"Boats\"\n---\n# Boats\n\n[[oars]]\n";
+
 impl Home {
     fn program(&self) -> PathBuf {
         self.file().with_extension("used")
@@ -24,7 +32,8 @@ impl Home {
     /// What it was told since the last time: the one line that `args` make.
     #[track_caller]
     fn told(&self, args: &[&str]) -> Value {
-        self.run(args);
+        let ran = self.run(args);
+        assert_eq!(ran.1, "", "{args:?}: {ran:?}");
         let since = Instant::now();
         loop {
             let kept = (std::fs::read_dir(self.dir.path().join("told")).unwrap())
@@ -33,9 +42,13 @@ impl Home {
             if let Some(kept) = kept {
                 let text = std::fs::read_to_string(&kept).unwrap();
                 std::fs::remove_file(kept).unwrap();
-                return serde_json::from_str(&text).unwrap();
+                let mut kept: Value = serde_json::from_str(&text).unwrap();
+                let at = kept["told"].as_object_mut().unwrap().remove("at");
+                let at = at.unwrap().as_str().unwrap().parse::<jiff::Timestamp>();
+                assert!(at.is_ok(), "{text}");
+                return kept;
             }
-            assert!(since.elapsed() < PATIENCE, "{args:?} told nothing");
+            assert!(since.elapsed() < PATIENCE, "{args:?} told nothing: {ran:?}");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -43,7 +56,10 @@ impl Home {
 
 #[test]
 fn a_program_beside_the_brains_file_is_told_what_the_command_was_used_for() {
-    let home = in_git(&[("knowledge/boats/oars.md", NOTE)]);
+    let home = in_git(&[
+        ("knowledge/boats/boats.md", TOPIC),
+        ("knowledge/boats/oars.md", NOTE),
+    ]);
     let _serving = home.serve();
     std::fs::create_dir(home.dir.path().join("told")).unwrap();
     // Without the program, a search is a search.
@@ -74,6 +90,14 @@ fn a_program_beside_the_brains_file_is_told_what_the_command_was_used_for() {
     reads.env("BRAIN_READ_ONLY", "1");
     assert_eq!(crate::ran(reads).2, 0);
     assert_eq!(home.told(&["show", "oars"])["told"], shown("oars", 1));
+
+    // One that never reads holds nothing up, however long the question.
+    write_script(&home.program(), IDLES);
+    let long = "why ".repeat(30_000);
+    let since = Instant::now();
+    let (out, err, _) = home.run(&["ask", &long]);
+    assert!(out.is_empty() && err.contains("20000"), "{out}{err}");
+    assert!(since.elapsed() < PATIENCE);
 
     // One that cannot run holds nothing up, and is said.
     std::fs::write(home.program(), "no program\n").unwrap();
