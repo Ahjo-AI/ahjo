@@ -58,7 +58,7 @@ use commits::{Made, Turn};
 pub use expiry::Part;
 use folder::{Folder, Moment};
 use follow::Follower;
-pub use inbox::{Document, signed, signer};
+pub use inbox::{By, Document, signer};
 use index::Index;
 pub use instructions::{Act, Given, Instruction, Proposal, Standing, one_line};
 use meaning::Meaning;

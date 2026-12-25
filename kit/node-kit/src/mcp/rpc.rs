@@ -332,7 +332,9 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .and_then(Value::as_str)
         .ok_or_else(|| Failed::new(INVALID_PARAMS, "name is required"))?;
     let Some(command) = mcp.command(reach, name) else {
-        if let Some(answer) = forward(mcp, reach, caller, name, params).await {
+        let forwarded = forward(mcp, reach, caller, name, params);
+        let sender = mcp.sender(caller, params);
+        if let Some(answer) = crate::from::scope(sender, forwarded).await {
             return answer;
         }
         // An unknown name could be anything, so the log doesn't echo it; the
@@ -364,14 +366,15 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         ));
     };
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
-    if let Some(answer) = relay(mcp, reach, caller, name, command, &args).await {
+    let sender = mcp.sender(caller, params);
+    let relayed = relay(mcp, reach, caller, name, command, &args);
+    if let Some(answer) = crate::from::scope(sender.clone(), relayed).await {
         return answer;
     }
     let image = mcp
         .answering(reach, command, &args)
         .and_then(|answering| super::image_field(&answering.output_schema))
         .map(str::to_owned);
-    let sender = mcp.sender(caller, params);
     let run = mcp.invoke(caller, sender, name, command, args);
     let outcome = super::CHAT
         .scope(mcp.passed_on_for(caller, params), run)

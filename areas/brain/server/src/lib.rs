@@ -44,7 +44,7 @@ use ahjo_brain_contract::pages::{
     SourceAdd, SpanShow, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE,
     UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
-use ahjo_brain_engine::{Brain, From, Message, Settle};
+use ahjo_brain_engine::{Brain, By, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_node_kit::product::chat_names;
 use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup, mcp};
@@ -200,7 +200,8 @@ impl Area for Server {
                     }
                     (false, true) => return Err(unnamed(brain)),
                 };
-                let done = brain.commit(message(&asked.message, asked.local), paths)?;
+                let text = by().signs(&asked.message);
+                let done = brain.commit(message(&text, asked.local), paths)?;
                 Ok(PagesCommitted {
                     commit: done.commit,
                     files: done.files,
@@ -212,12 +213,14 @@ impl Area for Server {
             self.runs(Effect::Writes, write),
             self.runs(Effect::Writes, edit),
             self.runs(Effect::Writes, |brain, asked: PageDelete| {
-                let message = message(&asked.message, asked.local);
+                let text = by().signs(&asked.message);
+                let message = message(&text, asked.local);
                 let done = brain.delete(&asked.page, message, asked.base.as_deref())?;
                 Ok(wire::written(brain, done))
             }),
             self.runs(Effect::Writes, |brain, asked: PageMove| {
-                let (message, base) = (message(&asked.message, asked.local), asked.base.as_deref());
+                let text = by().signs(&asked.message);
+                let (message, base) = (message(&text, asked.local), asked.base.as_deref());
                 let done = brain.move_page(&asked.page, &asked.to, message, base)?;
                 Ok(wire::written(brain, done))
             }),
@@ -475,7 +478,8 @@ fn write(brain: &Brain, asked: PageWrite) -> Result<PageWritten, Error> {
             return Err(Error::new("bad_request", message));
         }
     };
-    let message = message(&asked.message, asked.local);
+    let text = by().signs(&asked.message);
+    let message = message(&text, asked.local);
     let done = brain.write(&asked.path, &asked.text, message, from)?;
     Ok(wire::written(brain, done))
 }
@@ -484,7 +488,8 @@ fn edit(brain: &Brain, asked: PageEdit) -> Result<PageWritten, Error> {
     let edits: Vec<_> = (asked.edits.into_iter())
         .map(|edit| (edit.old_text, edit.new_text))
         .collect();
-    let message = message(&asked.message, asked.local);
+    let text = by().signs(&asked.message);
+    let message = message(&text, asked.local);
     let done = brain.edit(&asked.page, &edits, message)?;
     Ok(wire::written(brain, done))
 }
@@ -495,6 +500,17 @@ fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {
         path,
         was_there,
     }
+}
+
+/// Who the current call is by: the chat of its token, the one Swarm says it
+/// passes on, or the agent's session that the call says it is from.
+fn by() -> By {
+    let chat = mcp::connector_set().or_else(mcp::chat);
+    let agent = match chat {
+        Some(_) => None,
+        None => ahjo_node_kit::from::sender().map(|session| session.label()),
+    };
+    By { chat, agent }
 }
 
 fn message(text: &str, is_local: bool) -> Message<'_> {

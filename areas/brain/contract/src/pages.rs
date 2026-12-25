@@ -903,9 +903,10 @@ pub struct SpannedCommit {
     /// Whose Git made it. The user's own also makes the commits of agents
     /// and chats.
     pub author: String,
-    /// The chat that signed it, or the co-authors it names. None when the
-    /// commit does not say, so whether the user or an agent made the change
-    /// is not known.
+    /// Who the commit says made the change, which nothing proves: the chat
+    /// that signed it, the agent's session, or the co-authors it names. None
+    /// when the commit does not say, so whether the user or an agent made the
+    /// change is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     pub message: String,

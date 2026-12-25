@@ -131,6 +131,8 @@ pub async fn blocking<R: Send + 'static>(
     let files = connector_files();
     let set = connector_set();
     let chat = chat();
+    let sender = crate::from::sender();
+    let work = move || crate::from::sync_scope(sender, work);
     tokio::task::spawn_blocking(move || {
         CONNECTOR_SET.sync_scope(set, || {
             CONNECTOR.sync_scope(connector, || {

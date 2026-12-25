@@ -166,6 +166,18 @@ impl Home {
         serde_json::from_str(&out).unwrap_or_else(|_| panic!("{args:?}: {out}{err}"))
     }
 
+    /// As [`Home::command`], run by an agent in the tmux session `lead`.
+    #[cfg(unix)]
+    fn by_an_agent(&self, args: &[&str]) -> Command {
+        use std::os::unix::fs::PermissionsExt;
+        let tmux = self.dir.path().join("tmux");
+        std::fs::write(&tmux, "#!/bin/sh\nprintf 'lead\\t$3\\tcodex\\n'\n").unwrap();
+        std::fs::set_permissions(&tmux, PermissionsExt::from_mode(0o755)).unwrap();
+        let mut command = self.command(args);
+        (command.env("AHJO_TMUX", tmux)).envs([("TMUX", "/none,1,0"), ("TMUX_PANE", "%1")]);
+        command
+    }
+
     /// What `check` says, a line each, with its exit code.
     fn check(&self, args: &[&str]) -> (Vec<String>, i32) {
         let (out, err, code) = self.run(&[&["check"], args].concat());

@@ -17,11 +17,16 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use axum::http::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 /// The key in a `tools/call` request's `_meta` that names the calling
 /// session.
 pub const META: &str = "ahjo/from";
+
+/// The header of a typed command that names the calling session, as JSON
+/// ([`Session::as_header`]). Only a product's server reads it.
+pub(crate) const HEADER: &str = "ahjo-from";
 
 /// What the sender line starts with.
 const OPENS: &str = "[from ";
@@ -62,6 +67,11 @@ pub(crate) async fn scope<F: std::future::Future>(sender: Option<Session>, work:
     SENDER.scope(sender, work).await
 }
 
+/// As [`scope`], for work on a thread that may block.
+pub(crate) fn sync_scope<R>(sender: Option<Session>, work: impl FnOnce() -> R) -> R {
+    SENDER.sync_scope(sender, work)
+}
+
 /// `work` under the current call's sender, for work moved to a task of its
 /// own, where task-locals do not follow.
 pub(crate) fn carry<F: std::future::Future>(
@@ -74,7 +84,14 @@ pub(crate) fn carry<F: std::future::Future>(
 impl Session {
     /// The line naming the session, with `issue` last when given.
     pub fn line(&self, issue: Option<&str>) -> String {
-        let mut fields = vec![self.who()];
+        let issue = (issue.map(one_line)).filter(|issue| !issue.is_empty());
+        let issue = issue.map_or_else(String::new, |issue| format!("{BETWEEN}{issue}"));
+        format!("{OPENS}{}{issue}]", self.label())
+    }
+
+    /// The session as its line names it: `lead ($3) · claude-code · Opus 5.5`.
+    pub fn label(&self) -> String {
+        let mut fields = vec![self.named()];
         fields.extend(
             [&self.harness, &self.model, &self.effort]
                 .into_iter()
@@ -82,18 +99,27 @@ impl Session {
                 .map(String::as_str)
                 .map(one_line),
         );
-        fields.extend(issue.map(one_line).filter(|i| !i.is_empty()));
-        format!("{}]", fields.join(BETWEEN))
+        fields.join(BETWEEN)
     }
 
-    /// The line's start up to the first field's end: `[from lead ($3)`.
-    fn who(&self) -> String {
-        format!("{OPENS}{} ({})", one_line(&self.name), one_line(&self.id))
+    /// The value of [`HEADER`]; none where a header cannot hold it.
+    pub(crate) fn as_header(&self) -> Option<HeaderValue> {
+        HeaderValue::from_bytes(&serde_json::to_vec(self).ok()?).ok()
+    }
+
+    /// The session that a request's [`HEADER`] names.
+    pub(crate) fn of_header(headers: &HeaderMap) -> Option<Session> {
+        serde_json::from_slice(headers.get(HEADER)?.as_bytes()).ok()
+    }
+
+    /// The first field: `lead ($3)`.
+    fn named(&self) -> String {
+        format!("{} ({})", one_line(&self.name), one_line(&self.id))
     }
 
     /// Whether `line` is this session's own sender line.
     fn owns(&self, line: &str) -> bool {
-        line.strip_prefix(&self.who())
+        line.strip_prefix(&format!("{OPENS}{}", self.named()))
             .is_some_and(|rest| rest.starts_with(']') || rest.starts_with(BETWEEN))
     }
 }
@@ -383,6 +409,8 @@ mod tests {
             session().line(Some("srv-umdj")),
             "[from srv-lead ($190) · claude-code · Opus 5.5 · medium · srv-umdj]"
         );
+        let label = session().label();
+        assert_eq!(label, "srv-lead ($190) · claude-code · Opus 5.5 · medium");
         let bare = Session {
             harness: Some("openai-codex".into()),
             model: None,
@@ -398,6 +426,23 @@ mod tests {
             "[from srv-lead ($190) · openai-codex · a  b]",
             "a field cannot end or break the line"
         );
+    }
+
+    #[test]
+    fn a_header_holds_a_session_whatever_its_name() {
+        let named = Session {
+            name: "työ \"1\"\n".into(),
+            ..session()
+        };
+        let headers = HeaderMap::from_iter([(
+            axum::http::HeaderName::from_static(HEADER),
+            named.as_header().unwrap(),
+        )]);
+        assert_eq!(Session::of_header(&headers), Some(named));
+        let strange = HeaderValue::from_static("lead");
+        let headers =
+            HeaderMap::from_iter([(axum::http::HeaderName::from_static(HEADER), strange)]);
+        assert_eq!(Session::of_header(&headers), None);
     }
 
     #[test]

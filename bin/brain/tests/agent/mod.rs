@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -57,7 +57,12 @@ impl Agent {
     }
 
     fn starts(home: &Home, args: &[&str]) -> Agent {
-        let mut child = (home.command(args))
+        Agent::of(home.command(args))
+    }
+
+    /// The client that `command` is.
+    pub(super) fn of(mut command: Command) -> Agent {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

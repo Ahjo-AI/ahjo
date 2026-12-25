@@ -66,8 +66,8 @@ usage:
   brain days [PAGE] [--from DAY] [--to DAY] [--zone ZONE]
                                           the pages made, changed, moved and deleted between two days,
                                           both included: the last 30 when not said, in this machine's
-                                          time zone or in ZONE; with a page, its commits and who made
-                                          them, and with --json its text at the two ends
+                                          time zone or in ZONE; with a page, its commits and who each
+                                          says made it, and with --json its text at the two ends
   brain kept                              the files that writes replaced, which are kept: an editor
                                           with a page open can still save into its old file. Lists
                                           such edits, and writes that wait to be settled

@@ -259,7 +259,7 @@ fn a_page_opens_on_what_changed_in_it(cx: &mut TestAppContext) {
         tides.says,
         [
             "Changed 2 times.",
-            "Changed by Alder once. Who made the other change was not recorded."
+            "Changed by Alder once, as the change itself says. Who made the other change was not recorded."
         ]
     );
     let heading = (Plain, "# Tides".to_owned());

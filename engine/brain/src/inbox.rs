@@ -30,9 +30,23 @@ pub struct Document {
     pub origin: Option<String>,
     /// What it is about.
     pub subject: Option<String>,
-    /// The chat that hands it over, where that is not the user's own agent.
-    pub by: Option<String>,
+    pub by: By,
 }
+
+/// Who makes a change, as its commit records it. An agent says itself who it
+/// is, and any program here can say the same, so its name is no proof.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct By {
+    /// The name of a chat outside this machine.
+    pub chat: Option<String>,
+    /// The label of an agent's session, such as `lead ($3) · claude-code`.
+    pub agent: Option<String>,
+}
+
+/// The trailer of a commit that has [`By::agent`].
+pub(crate) const AGENT: &str = "Ahjo-Agent";
+/// The most letters of a label that a commit keeps.
+const LABEL: usize = 200;
 
 /// A page for the inbox.
 struct Unplaced<'a> {
@@ -42,20 +56,20 @@ struct Unplaced<'a> {
     fields: Vec<(&'a str, String)>,
     body: &'a str,
     origin: Option<&'a str>,
-    by: Option<&'a str>,
+    by: &'a By,
 }
 
 impl Brain {
     /// Puts `text` in the inbox as a note called `title`, and says where that
-    /// is. The same note twice on a day is one. `by` is the chat it is from,
-    /// where that is not the user's own agent: the page and its commit say so.
+    /// is. The same note twice on a day is one. The page says which chat it
+    /// is from, and its commit whom `by`.
     pub fn propose(
         &self,
         title: &str,
         summary: &str,
         text: &str,
         origin: Option<&str>,
-        by: Option<&str>,
+        by: &By,
     ) -> Result<Written, Error> {
         self.unplaced(&Unplaced {
             kind: "note",
@@ -103,7 +117,7 @@ impl Brain {
             ],
             body: &described(&document.text),
             origin: document.origin.as_deref(),
-            by: document.by.as_deref(),
+            by: &document.by,
         })?;
         Ok((written, hash))
     }
@@ -117,7 +131,7 @@ impl Brain {
             ("summary", one(&cut(page.summary, SUMMARY))),
         ];
         fields.extend(page.fields.iter().map(|(name, value)| (*name, one(value))));
-        fields.extend(page.by.map(|by| ("origin", one(by))));
+        fields.extend(page.by.chat.iter().map(|chat| ("origin", one(chat))));
         fields.push(("updated", one(&day)));
         let origin = (page.origin.map(|origin| cut(origin, 500)))
             .filter(|origin| !origin.is_empty())
@@ -148,7 +162,7 @@ impl Brain {
             if of_slug.any(|other| other.path != path) {
                 continue;
             }
-            let message = signed(&format!("Inbox: {}", cut(&title, NAME)), page.by);
+            let message = (page.by).signs(&format!("Inbox: {}", cut(&title, NAME)));
             match self.write(&path, &text, message.as_str(), From::Nothing) {
                 Err(error) if error.code == "page_exists" => {}
                 done => return done,
@@ -165,8 +179,36 @@ pub fn signer<'a>(message: &'a str, is_chat: &dyn Fn(&str) -> bool) -> Option<&'
     is_chat(name).then_some(name)
 }
 
+impl By {
+    /// `message` as the commit has it: a chat's name ends its subject, and an
+    /// agent's label is a trailer.
+    pub fn signs(&self, message: &str) -> String {
+        let message = signed(message, self.chat.as_deref());
+        let agent = self.agent.as_deref().unwrap_or_default();
+        let agent = cut(&agent.replace(char::is_control, " "), LABEL);
+        // No message is refused as one.
+        if agent.is_empty() || message.trim().is_empty() {
+            return message;
+        }
+        let message = message.trim_end();
+        let lines: Vec<&str> = message.lines().collect();
+        let last = lines.rsplit(|line| line.trim().is_empty()).next();
+        let last = last.unwrap_or_default();
+        let is_trailer = |line: &&str| {
+            line.split_once(": ").is_some_and(|(name, _)| {
+                let is_part = |letter: char| letter.is_ascii_alphanumeric() || letter == '-';
+                !name.is_empty() && name.chars().all(is_part)
+            })
+        };
+        // One more to those that end it; a subject alone is none.
+        let has_trailers = last.len() < lines.len() && last.iter().all(is_trailer);
+        let between = if has_trailers { "\n" } else { "\n\n" };
+        format!("{message}{between}{AGENT}: {agent}")
+    }
+}
+
 /// The message of a commit by the chat `by`, whose name its subject ends in.
-pub fn signed(message: &str, by: Option<&str>) -> String {
+fn signed(message: &str, by: Option<&str>) -> String {
     let Some(by) = by else {
         return message.to_owned();
     };
@@ -248,6 +290,36 @@ mod tests {
             "Mend it as asked (oak) (pine)\n\nWhy.\nHow."
         );
         assert_eq!(signed("Mend\rit", Some("pine")), "Mend it (pine)");
+    }
+
+    #[test]
+    fn an_agents_commit_has_its_label_as_a_trailer() {
+        let lead = By {
+            chat: None,
+            agent: Some("lead ($3) · claude-code".into()),
+        };
+        let trailer = "Ahjo-Agent: lead ($3) · claude-code";
+        for (message, before) in [
+            ("Mend it\n", "Mend it\n\n"),
+            ("Boats: mend it", "Boats: mend it\n\n"),
+            ("Mend\n\nWhy: so.\nThen.", "Mend\n\nWhy: so.\nThen.\n\n"),
+            (
+                "Mend\n\nReviewed-By: A <a@b>",
+                "Mend\n\nReviewed-By: A <a@b>\n",
+            ),
+        ] {
+            assert_eq!(lead.signs(message), format!("{before}{trailer}"));
+        }
+        assert_eq!(lead.signs(" "), " ");
+        assert_eq!(By::default().signs("Mend it\n"), "Mend it\n");
+        let broken = By {
+            chat: None,
+            agent: Some("a\nCo-Authored-By: b".into()),
+        };
+        assert_eq!(
+            broken.signs("Mend"),
+            "Mend\n\nAhjo-Agent: a Co-Authored-By: b"
+        );
     }
 
     #[test]

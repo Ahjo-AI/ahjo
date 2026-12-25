@@ -229,7 +229,7 @@ pub fn span(span: Span, has_texts: bool, chats: &[String]) -> wire::SpanShown {
         }
     };
     let commit = |commit: Commit| wire::SpannedCommit {
-        by: by(&commit.message, &commit.co_authors, chats),
+        by: by(&commit, chats),
         commit: commit.commit,
         time: commit.time,
         day: commit.day,
@@ -279,12 +279,15 @@ pub fn citation(
 }
 
 /// Who a commit says made it: the chat whose name its subject ends in, as
-/// `ahjo_brain_engine::signed` writes it, or its co-authors. A subject may
-/// end in brackets for other reasons, so only a chat's name counts.
-fn by(message: &str, co_authors: &[String], chats: &[String]) -> Option<String> {
-    let signed = signer(message, &|name| is_chat(name, chats));
-    let co_authors = || Some(co_authors.join(", ")).filter(|names| !names.is_empty());
-    signed.map(str::to_owned).or_else(co_authors)
+/// `ahjo_brain_engine::By` writes it, the agent's session of its trailer, or
+/// its co-authors. A subject may end in brackets for other reasons, so only a
+/// chat's name counts.
+fn by(commit: &Commit, chats: &[String]) -> Option<String> {
+    let signed = signer(&commit.message, &|name| is_chat(name, chats));
+    let co_authors = || Some(commit.co_authors.join(", ")).filter(|names| !names.is_empty());
+    (signed.map(str::to_owned))
+        .or_else(|| commit.agent.clone())
+        .or_else(co_authors)
 }
 
 pub fn recent(recent: Recent) -> wire::CommitListed {

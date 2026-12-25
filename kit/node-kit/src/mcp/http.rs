@@ -20,6 +20,7 @@ use serde_json::Value;
 use super::rpc::{self, Caller};
 use super::{Mcp, Reach, call_log};
 use crate::Failure;
+use crate::from::Session;
 use crate::product;
 
 /// The path every area's tools answer on; one area's are under it.
@@ -180,6 +181,8 @@ async fn run(
     };
     let (parts, body) = request.into_parts();
     let caller = caller(&parts, "api");
+    // Swarm's app calls so too, and its text is the user's.
+    let sender = (is_products.then(|| Session::of_header(&parts.headers))).flatten();
     let reach = mcp.everything();
     let untooled = || mcp.untooled.iter().find(|command| command.name == name);
     let Some(command) = mcp.command(&reach, name).or_else(untooled) else {
@@ -215,7 +218,7 @@ async fn run(
     if is_products {
         (command.understands)(&args).map_err(|error| not_taken(status(&error), error))?;
     }
-    mcp.invoke(&caller, None, command.name, command, args)
+    mcp.invoke(&caller, sender, command.name, command, args)
         .await
         .map_err(|error| {
             let status = (command.error_status)(&error).unwrap_or_else(|| status(&error));

@@ -121,3 +121,69 @@ fn days_tell_what_came_of_the_pages_and_who_did_it_where_that_is_recorded() {
     assert_eq!(code, 2);
     holds(&err, &["Mars/Olympus is no time zone"]);
 }
+
+/// Whichever command makes it, and as a tool; a person's own says nothing.
+#[cfg(unix)]
+#[test]
+fn a_change_says_which_agents_session_made_it() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let agent = |args: &[&str]| {
+        let (out, err, code) = ran(home.by_an_agent(&[args, &["--json"]].concat()));
+        assert_eq!((err.as_str(), code), ("", 0), "{args:?}: {out}");
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    let (is, was) = ("knowledge/boats/oakum.md", "knowledge/boats/tow.md");
+    home.write("note", NOTE);
+    let note = home.pages().join("note");
+    let note = note.to_str().unwrap();
+    agent(&["write", was, "-m", "write", "--new", "--file", note]);
+    std::fs::remove_file(note).unwrap();
+    let edited = agent(&[
+        "edit", "tow", "-m", "edit", "--old", "# A note", "--new", "# Tow",
+    ]);
+    let base = edited["version"].as_str().unwrap();
+    let moved = agent(&["move", "tow", is, "-m", "move", "--base", base]);
+    let base = moved["version"].as_str().unwrap();
+    agent(&["delete", "oakum", "-m", "delete", "--base", base]);
+    home.write(is, NOTE);
+    agent(&["commit", "-m", "commit", is]);
+    let mut tools = agent::Agent::of(home.by_an_agent(&["mcp"]));
+    let edits = json!([{"old_text": "# A note", "new_text": "# Oakum"}]);
+    tools.calls(
+        "brain_edit_page",
+        json!({"slug": "oakum", "edits": edits, "message": "tool"}),
+    );
+    tools.calls("brain_propose_context", json!({"text": "Tar it."}));
+    home.brain(&[
+        "edit", "oakum", "-m", "own", "--old", "Oakum", "--new", "Rope",
+    ]);
+
+    let days = home.json(&["days"]);
+    let mut by: Vec<(&str, Option<&str>)> = (days["commits"].as_array().unwrap().iter())
+        .map(|it| (it["message"].as_str().unwrap(), it["by"].as_str()))
+        .collect();
+    by.sort_unstable();
+    let lead = Some("lead ($3) · openai-codex");
+    assert_eq!(
+        by,
+        [
+            ("Inbox: Tar it.", lead),
+            ("commit", lead),
+            ("delete", lead),
+            ("edit", lead),
+            ("first", None),
+            ("move", lead),
+            ("own", None),
+            ("tool", lead),
+            ("write", lead),
+        ]
+    );
+    holds(
+        &home.brain(&["days", "oakum"]),
+        &[
+            "by lead ($3) · openai-codex, in the name of Robin  tool",
+            "by whom is not known, in the name of Robin  own",
+        ],
+    );
+}

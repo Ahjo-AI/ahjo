@@ -9,6 +9,8 @@ use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::net::TcpStream;
 
+use crate::from::Session;
+
 /// An error returned by a node, retaining its code for CLI callers.
 #[derive(Debug)]
 pub struct NodeError {
@@ -348,6 +350,20 @@ impl Connection<'_> {
         body: Option<Value>,
     ) -> Result<Value> {
         let request = self.client.written(method, path, body, None)?;
+        Ok(self.send(request).await?.0)
+    }
+
+    /// Runs a typed command for the agent session `from`, where there is one.
+    pub(crate) async fn call(
+        &mut self,
+        path: &str,
+        arguments: Value,
+        from: Option<&Session>,
+    ) -> Result<Value> {
+        let mut request = (self.client).written(Method::POST, path, Some(arguments), None)?;
+        if let Some(from) = from.and_then(Session::as_header) {
+            request.headers_mut().insert(crate::from::HEADER, from);
+        }
         Ok(self.send(request).await?.0)
     }
 

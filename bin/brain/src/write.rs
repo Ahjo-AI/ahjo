@@ -10,6 +10,8 @@ use ahjo_brain_contract::pages::{
     PageNew, PagePull, PageVersionShow, PageWrite, PageWritten, Settling, SourceAdd, StatusShow,
     TendingJob, TendingRun, TendingShow, TextEdit, WriteSettle,
 };
+use ahjo_core::TypedCommand;
+use ahjo_node_kit::from::Session;
 use ahjo_node_kit::product::Args;
 use serde::Serialize;
 
@@ -63,6 +65,13 @@ fn done(
     })
 }
 
+/// Has the server make a change, whose commit then names the agent that this
+/// command ran for, where it ran for one.
+async fn change<C: TypedCommand>(request: &C) -> Result<C::Output, Failed> {
+    let from = Session::here().await;
+    Ok(meant(None)?.call_from(request, from.as_ref()).await?)
+}
+
 fn written(args: &Args, answer: &PageWritten, what: &str) -> Result<ExitCode, Failed> {
     let problems = answer.problems.iter().map(|problem| problem.text.as_str());
     let refused = "change; nothing was changed";
@@ -83,7 +92,7 @@ pub async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
         all: args.has("--all"),
         local: is_local(),
     };
-    let answer = meant(None)?.call(&request).await?;
+    let answer = change(&request).await?;
     let problems = answer.problems.iter().map(|problem| problem.text.as_str());
     let refused = "commit; fix and commit again (nothing was committed)";
     done(
@@ -120,7 +129,7 @@ pub async fn page(words: &[String]) -> Result<ExitCode, Failed> {
         replace: args.has("--replace"),
         local: is_local(),
     };
-    let answer = meant(None)?.call(&request).await?;
+    let answer = change(&request).await?;
     written(&args, &answer, "wrote")
 }
 
@@ -147,7 +156,7 @@ pub async fn edit(words: &[String]) -> Result<ExitCode, Failed> {
         message,
         local: is_local(),
     };
-    let answer = meant(None)?.call(&request).await?;
+    let answer = change(&request).await?;
     written(&args, &answer, "edited")
 }
 
@@ -160,7 +169,7 @@ pub async fn delete(words: &[String]) -> Result<ExitCode, Failed> {
         base: args.value("--base").map(str::to_owned),
         local: is_local(),
     };
-    let answer = meant(None)?.call(&request).await?;
+    let answer = change(&request).await?;
     written(&args, &answer, "deleted")
 }
 
@@ -174,7 +183,7 @@ pub async fn move_page(words: &[String]) -> Result<ExitCode, Failed> {
         base: args.value("--base").map(str::to_owned),
         local: is_local(),
     };
-    let answer = meant(None)?.call(&request).await?;
+    let answer = change(&request).await?;
     written(&args, &answer, "moved to")
 }
 

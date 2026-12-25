@@ -113,6 +113,8 @@ pub struct Commit {
     pub day: String,
     /// Whose Git made it.
     pub author: String,
+    /// The label of the agent's session that says it made it.
+    pub agent: Option<String>,
     /// Who else it says it is by.
     pub co_authors: Vec<String>,
     pub message: String,
@@ -167,6 +169,7 @@ struct Change {
     commit: String,
     seconds: i64,
     author: String,
+    agent: Option<String>,
     co_authors: Vec<String>,
     message: String,
     touched: Vec<Touched>,
@@ -359,6 +362,7 @@ impl Brain {
                     .filter(|touched| touched.is_moved() || touched.to.is_none())
                     .map(move |touched| (change, touched.from.as_str()))
             })
+                agent: change.agent.clone(),
             .filter(|(_, path)| now.policy.is_inbox(path) && is_page(path, &now.policy))
             .filter(|(_, path)| !path.contains('\n'))
             .collect();
@@ -490,7 +494,8 @@ fn history_of(brain: &Brain) -> Result<Option<Repo>, Error> {
     Ok(repo.commit("HEAD")?.map(|_| repo))
 }
 
-/// A commit as `git log` is to say it, before the files it touched.
+/// A commit as `git log` is to say it, before the files it touched. The first
+/// trailer is [`crate::inbox::AGENT`].
 const FORMAT: &str = "--format=%x01%H%x00%ct%x00%an%x00\
     %(trailers:key=Co-Authored-By,valueonly,separator=%x02)%x00%s%x00";
 
@@ -550,13 +555,18 @@ fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
         let seconds = next()
             .parse()
             .map_err(|_| failed(format!("git gave no time for the commit {commit}")))?;
-        let (author, co_authors, message) = (next(), next(), next());
+        let (author, agent, co_authors, message) = (next(), next(), next(), next());
+        // Who hands on another's message has its own below that one's.
+        let agent = (agent.split('\u{2}').next_back())
+            .map(|label| label.trim().to_owned())
+            .filter(|label| !label.is_empty());
         // Each is a name and an address.
         let co_authors = (co_authors.split('\u{2}'))
             .map(|one| one.split('<').next().unwrap_or_default().trim().to_owned())
             .filter(|name| !name.is_empty());
         let mut parts = parts.filter(|part| !part.is_empty());
         let mut next = || parts.next().unwrap_or_default();
+    %(trailers:key=Ahjo-Agent,valueonly,separator=%x02)%x00\
         let mut touched = Vec::new();
         while let Some(how) = Some(next()).filter(|how| !how.is_empty()) {
             let inside = |path: String| path.strip_prefix(&repo.prefix).map(str::to_owned);
@@ -654,6 +664,7 @@ fn follow<'a>(changes: &'a [Change], is_asked: &dyn Fn(&Change) -> bool) -> Trai
                 pages.push(Followed {
                     path,
                     touches: Vec::new(),
+            agent,
                 });
                 pages.len() - 1
             });

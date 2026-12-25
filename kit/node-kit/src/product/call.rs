@@ -27,6 +27,7 @@ use futures_util::StreamExt;
 use super::{Instance, Place};
 use crate::bytes;
 use crate::client::Connection;
+use crate::from::Session;
 use crate::mcp;
 use crate::{NodeClient, NodeError, Unreachable};
 
@@ -55,6 +56,17 @@ impl Instance {
     /// and [`OLDER_SERVER`]; on `timeout` no answer came to a command that
     /// may be done.
     pub async fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
+        self.call_from(request, None).await
+    }
+
+    /// As [`Instance::call`], for the agent session `from`, which the
+    /// command has as its [`crate::from::sender`]. A server from before that
+    /// does the same without it.
+    pub async fn call_from<C: TypedCommand>(
+        &self,
+        request: &C,
+        from: Option<&Session>,
+    ) -> Result<C::Output, Error> {
         let started = Instant::now();
         let who = self.who();
         let internal =
@@ -65,7 +77,7 @@ impl Instance {
         let (mut connection, server) = self.greet(&client, &at).await?;
 
         let path = format!("/api/call/{}", C::NAME);
-        let asked = connection.request(Method::POST, &path, Some(body));
+        let asked = connection.call(&path, body, from);
         let whole = C::TIMEOUT.unwrap_or(WAIT);
         let within = whole.saturating_sub(started.elapsed());
         let unsure = |why: String| {
