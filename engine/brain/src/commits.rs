@@ -1108,8 +1108,9 @@ impl Turn {
     /// Merges what the remote's branch has, whatever the user's settings
     /// would have Git do, and says how many commits that brought. Where an
     /// edited or staged file would be lost it is refused. A conflict stays as
-    /// Git left it, for a person to finish.
-    pub fn pull(&mut self) -> Result<usize, Error> {
+    /// Git left it, for a person to finish. Once `is_over` the remote is no
+    /// longer waited for.
+    pub fn pull(&mut self, is_over: impl Fn() -> bool) -> Result<usize, Error> {
         if let Some(busy) = self.under_way()? {
             return Err(Error::new(
                 "git_busy",
@@ -1131,7 +1132,7 @@ impl Turn {
             return Err(Error::new("no_remote", message));
         }
         at("to fetch");
-        let said = remote::run(remote::fetch(&self.repo, &remote), || false)?;
+        let said = remote::run(remote::fetch(&self.repo, &remote), is_over)?;
         if let Some(why) = said.failure() {
             let message = format!("nothing was pulled, as {remote} could not be read: {why}");
             return Err(Error::new("no_remote", message));

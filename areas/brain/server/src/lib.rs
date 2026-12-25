@@ -134,6 +134,10 @@ impl Area for Server {
         Some(agent::tools(self))
     }
 
+    fn stopping(&self) {
+        self.brain.close();
+    }
+
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(self.gardener.clone().stop())
     }
@@ -285,6 +289,7 @@ impl Area for Server {
                 Ok(BrainStatus {
                     unpushed: brain.unpushed().map(wire::unpushed),
                     kept: wire::kept(kept, stopped),
+                    lock_fault: brain.stuck_lock(),
                     meaning_fault: meaning_fault(brain),
                     tending_fault: gardener.fault(),
                 })

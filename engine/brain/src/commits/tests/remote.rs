@@ -481,3 +481,61 @@ pub fn until(what: &str, is_so: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// A killed Git leaves its lock on the remote's branch here. The push still
+/// arrives and Git calls it done, so nothing else tells.
+#[test]
+fn a_lock_that_stays_is_told_of_and_left() {
+    let mut pair = Pair::new();
+    let held = pair.home.top().join(".git/refs/remotes/origin/main.lock");
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    let lock = fs::File::create(&held).unwrap();
+    lock.set_modified(ago).unwrap();
+    // Also by one that has committed nothing yet.
+    let brain = pair.home.brain();
+    brain.remote.push_now();
+    assert!(brain.stuck_lock().is_some());
+    lock.set_modified(std::time::SystemTime::now()).unwrap();
+    pair.commits(&brain, "two", false);
+    brain.remote.push_now();
+    pair.all_is_pushed();
+    assert_eq!(brain.unpushed(), None);
+    assert_eq!(brain.stuck_lock(), None, "somebody may hold it still");
+    lock.set_modified(ago).unwrap();
+    let told = brain.stuck_lock().unwrap();
+    assert!(told.contains(held.to_str().unwrap()), "{told}");
+    // So does the next server, with nothing to push.
+    drop(brain);
+    let brain = pair.home.brain();
+    brain.remote.push_now();
+    assert_eq!(brain.stuck_lock(), Some(told));
+    assert!(brain.pull().is_err());
+    assert!(held.exists(), "it may be somebody's");
+    fs::remove_file(&held).unwrap();
+    assert_eq!(brain.stuck_lock(), None);
+    brain.pull().unwrap();
+}
+
+#[test]
+fn a_pull_ends_with_the_server_and_changes_nothing() {
+    let mut pair = Pair::new();
+    pair.other_pushes();
+    let asked = pair.home.dir.path().join("asked");
+    // A remote that never answers, for as long as the test's folder is there.
+    let silent = format!(
+        "touch '{0}'; while [ -e '{0}' ]; do sleep 0.1; done; :",
+        asked.display()
+    );
+    (pair.home).git(&["config", "remote.origin.uploadpack", &silent]);
+    let brain = pair.home.brain();
+    let before = pair.as_is();
+    let error = std::thread::scope(|all| {
+        let pull = all.spawn(|| brain.pull().unwrap_err());
+        until("the remote is asked", || asked.exists());
+        brain.close();
+        pull.join().unwrap()
+    });
+    assert_eq!(error.code, "no_remote");
+    assert!(error.message.contains("server stopped"), "{error}");
+    assert_eq!(pair.as_is(), before);
+}
