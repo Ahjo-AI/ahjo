@@ -4,16 +4,18 @@
 //! so an answer cites nothing that is not in the brain.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ahjo_brain_contract::pages::{
-    AGENT_FAILED, Citation, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
+    AGENT_FAILED, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
 };
 use ahjo_brain_engine::{Brain, NotSaid};
 use ahjo_core::Error;
 use ahjo_node_kit::agent::{Agent, Kind, Tools, is_here};
 use ahjo_node_kit::mcp;
+use ahjo_node_kit::product::chat_names;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -50,6 +52,8 @@ pub struct Asker {
     settings: Ask,
     /// The brain's tools that only read.
     tools: Tools,
+    /// The server's own folder.
+    data: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -71,8 +75,12 @@ struct Source {
 }
 
 impl Asker {
-    pub fn new(settings: Ask, tools: Tools) -> Asker {
-        Asker { settings, tools }
+    pub fn new(settings: Ask, tools: Tools, data: PathBuf) -> Asker {
+        Asker {
+            settings,
+            tools,
+            data,
+        }
     }
 
     pub async fn answer(
@@ -92,12 +100,13 @@ impl Asker {
             let message = format!("{}, or use brain search", error.message);
             Error::new(&error.code, message)
         })?;
+        let data = self.data.clone();
         let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
         let answer: Answer =
             (agent.ask(&prompt, &schema(), Some(&self.tools)).await).map_err(|why| {
                 Error::new(AGENT_FAILED, format!("{why}. brain search needs no agent"))
             })?;
-        tokio::task::spawn_blocking(move || checked(&brain, answer))
+        tokio::task::spawn_blocking(move || checked(&brain, answer, &chat_names(&data)?))
             .await
             .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
     }
@@ -171,7 +180,7 @@ fn schema() -> Value {
 }
 
 /// `answer` with only the sources that are in the brain.
-fn checked(brain: &Brain, answer: Answer) -> Result<QuestionAnswered, Error> {
+fn checked(brain: &Brain, answer: Answer, chats: &[String]) -> Result<QuestionAnswered, Error> {
     let mut answered = QuestionAnswered {
         missing: answer.missing.trim().to_owned(),
         ..QuestionAnswered::default()
@@ -182,10 +191,7 @@ fn checked(brain: &Brain, answer: Answer) -> Result<QuestionAnswered, Error> {
             // As a link names it.
             let page = page.trim().trim_start_matches("[[").trim_end_matches("]]");
             match brain.quoted(page, &quote)? {
-                Ok(page) => held.push(Citation {
-                    page: wire::line(&page),
-                    quote,
-                }),
+                Ok(page) => held.push(wire::citation(brain, &page, quote, chats)?),
                 Err(not) => why.push(told(page, not)),
             }
         }

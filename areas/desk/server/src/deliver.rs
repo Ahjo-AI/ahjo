@@ -287,7 +287,10 @@ impl Deliveries {
         let last = folder.rsplit('/').next().unwrap_or(folder);
         let path = format!("{folder}/desk-{last}-{}.md", id.to_lowercase());
         let user = &self.settings.user;
-        let message = format!("desk: {user}'s answers, {id} round {}", it.ask.now.round);
+        // The ask may have a newer round, which nobody has answered.
+        let answered = it.ask.rounds().find(|round| round.answer.is_some());
+        let number = answered.unwrap_or(&it.ask.now).round;
+        let message = format!("desk: {user}'s answers, {id} round {number}");
         let Some(root) = &section.root else {
             return self.write_to_connected(&path, &message, &text).await;
         };

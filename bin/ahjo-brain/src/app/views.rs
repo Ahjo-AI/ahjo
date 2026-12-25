@@ -1,10 +1,11 @@
 //! What stands over the sky and beside it: the search and its results,
-//! the replay bar, the actions, the inbox, the sheet a page is read in and
+//! what opens the timeline, the actions, the inbox, the sheet a page is read in and
 //! the note.
 
 use super::*;
 use ahjo_app_kit::widgets::cursor;
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
+use gpui::{Div, Stateful};
 
 // ---- Overlays over the sky.
 
@@ -308,219 +309,44 @@ impl BrainApp {
             )
     }
 
-    /// The replay's button, or the replay itself: the day it stands on, the
-    /// days worked on as a strip to pick from, and play and pause.
-    /// How far from the window's right Replay ends: beside the sheet while
-    /// a page is read.
-    pub(super) fn replay_right(&self) -> f32 {
-        if self.reading.is_some() {
-            reader::sheet_width(self.size.0, self.reader_k()) + chrome::INSET
-        } else {
-            chrome::INSET
-        }
+    /// How far from the window's right the timeline ends, and what opens it:
+    /// beside the sheet while there is one that leaves the sky room.
+    pub(super) fn timeline_right(&self) -> f32 {
+        self.size.0 - self.sky_width() + chrome::INSET
     }
 
-    /// Replay's button says `words`, or is left out when there is no room.
-    pub(super) fn replay_bar(
+    /// What opens the timeline, in the sky's corner.
+    pub(super) fn timeline_button(
         &self,
         t: &Theme,
-        words: Option<&'static str>,
+        words: &'static str,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let right = self.replay_right();
-        let button = |id: &'static str, words: String| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(px(chrome::SWITCH_PAD_X))
-                .h(px(chrome::SWITCH_HEIGHT))
-                .flex()
-                .items_center()
-                .rounded(px(chrome::RADIUS))
-                .cursor_pointer()
-                .text_size(px(chrome::TEXT))
-                .text_color(t.text2)
-                .hover(|s| s.text_color(t.text).bg(t.raised))
-                .child(words)
-        };
-        let Some(state) = &self.replay else {
-            let words = words?;
-            return Some(
-                div()
-                    .absolute()
-                    .right(px(right))
-                    .bottom(px(chrome::INSET - 6.))
-                    .rounded(px(chrome::RADIUS))
-                    .bg(veil(t, chrome::PANEL_ALPHA))
-                    .occlude()
-                    .child(
-                        button("replay", words.into())
-                            .when(words != REPLAY[0], |b| b.tooltip(kit::tip(REPLAY[0])))
-                            .on_click(cx.listener(|me, _, _, cx| me.toggle_replay(cx))),
-                    )
-                    .into_any_element(),
-            );
-        };
-        let close = kit::close(t, "end-replay", None)
-            .on_click(cx.listener(|me, _, _, cx| me.toggle_replay(cx)));
-        let bar = div()
+    ) -> impl IntoElement {
+        div()
             .absolute()
-            .left(px(chrome::INSET))
-            .right(px(right))
-            .bottom(px(chrome::INSET + chrome::FOOT))
-            .p(px(chrome::INSET))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
+            .right(px(self.timeline_right()))
+            .bottom(px(chrome::INSET - 6.))
             .rounded(px(chrome::RADIUS))
             .bg(veil(t, chrome::PANEL_ALPHA))
-            .occlude();
-        let r = match state {
-            Replaying::Reading => {
-                return Some(
-                    bar.child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .text_color(t.text2)
-                            .child("Reading the brain's history…")
-                            .child(close),
-                    )
-                    .into_any_element(),
-                );
-            }
-            Replaying::Failed(e) => {
-                return Some(
-                    bar.child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(px(12.))
-                            // However long the error, it wraps in the bar
-                            // and leaves the close control in reach.
-                            .child(div().flex_1().min_w_0().text_color(t.error).child(
-                                ahjo_app_kit::widgets::select::label(
-                                    "bar-error",
-                                    e.message.clone(),
-                                ),
-                            ))
-                            .child(close.flex_none()),
-                    )
-                    .into_any_element(),
-                );
-            }
-            Replaying::Ready(r) => r,
-        };
-        let Some(&(today, ref pages)) = r.days.get(r.at.floor() as usize) else {
-            return Some(
-                bar.child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .text_color(t.text2)
-                        .child("The brain's history names none of its pages.")
-                        .child(close),
-                )
-                .into_any_element(),
-            );
-        };
-        let most = r.days.iter().map(|d| d.1.len()).max().unwrap_or(1).max(1) as f32;
-        let now = r.at.floor() as usize;
-        let mut strip = div()
-            .h(px(tokens::replay::STRIP))
-            .flex()
-            .items_end()
-            .gap(px(tokens::replay::GAP));
-        for (i, (_, touched)) in r.days.iter().enumerate() {
-            let share = (touched.len() as f32).ln_1p() / most.ln_1p();
-            let color = match i.cmp(&now) {
-                std::cmp::Ordering::Less => alpha(t.text2, 0.7),
-                std::cmp::Ordering::Equal => t.accent,
-                std::cmp::Ordering::Greater => alpha(t.dim, 0.5),
-            };
-            strip = strip.child(
-                div()
-                    .id(("day", i))
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |me, _, _, cx| {
-                        if let Some(r) = me.replay_mut() {
-                            r.seek(i);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px((tokens::replay::STRIP * share).max(2.)))
-                            .bg(color),
-                    ),
-            );
-        }
-        let first = r.days.first().map(|d| d.0).unwrap_or(today);
-        let last = r.days.last().map(|d| d.0).unwrap_or(today);
-        let play = button(
-            "play",
-            if r.playing.is_some() { "Pause" } else { "Play" }.into(),
-        )
-        .on_click(cx.listener(|me, _, _, cx| {
-            if let Some(r) = me.replay_mut() {
-                r.play_pause();
-            }
-            cx.notify();
-        }));
-        let mut note = format!("{} worked on", self::pages(pages.len()));
-        if r.reshuffles > 0 {
-            note.push_str(&format!(
-                " · {} reorganisation{} left out",
-                r.reshuffles,
-                if r.reshuffles == 1 { "" } else { "s" }
-            ));
-        }
-        Some(
-            bar.child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .font_family(t.ty.display)
-                            .font_weight(t.ty.display_weight)
-                            .text_size(px(ty::GLANCE))
-                            .line_height(px(ty::GLANCE * 1.1))
-                            .text_color(t.text)
-                            .child(date(today)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .pb(px(4.))
-                            .text_size(px(chrome::TEXT))
-                            .text_color(t.text2)
-                            .child(note),
-                    )
-                    .child(play)
-                    .child(close),
-            )
-            .child(strip)
+            .occlude()
             .child(
                 div()
+                    .id("days")
+                    .debug_selector(|| "days".into())
+                    .flex_none()
+                    .px(px(chrome::SWITCH_PAD_X))
+                    .h(px(chrome::SWITCH_HEIGHT))
                     .flex()
-                    .justify_between()
+                    .items_center()
+                    .rounded(px(chrome::RADIUS))
+                    .cursor_pointer()
                     .text_size(px(chrome::TEXT))
-                    .text_color(t.dim)
-                    .child(date(first))
-                    .child(format!("{} days worked on", r.days.len()))
-                    .child(date(last)),
+                    .text_color(t.text2)
+                    .hover(|s| s.text_color(t.text).bg(t.raised))
+                    .child(words)
+                    .tooltip(kit::tip("The pages changed on days you choose (Ctrl+R)"))
+                    .on_click(cx.listener(|me, _, _, cx| me.toggle_timeline(cx))),
             )
-            .into_any_element(),
-        )
     }
 
     /// In a page's orbit, its evidence: how much there is, folded out of
@@ -1060,41 +886,6 @@ impl BrainApp {
     pub(super) fn sheet(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let w = reader::sheet_width(self.size.0, self.reader_k());
         let back = !self.back.is_empty();
-        // Back: a drawn arrow a pointer finds, on a target it can hit. The
-        // font's arrow draws at a third of its size. Close is the kit's.
-        let (ink, raised) = (t.text2, t.raised);
-        let back_arrow = move || {
-            div()
-                .id("back")
-                .size(px(size::CONTROL))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(size::RADIUS))
-                .cursor_pointer()
-                .hover(move |s| s.bg(raised))
-                .tooltip(kit::tip("Back (Alt+Left)"))
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |b: Bounds<Pixels>, _, window, _| {
-                            let o = b.origin;
-                            let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
-                            let g = chrome::GLYPH;
-                            let mut path = PathBuilder::stroke(px(chrome::GLYPH_LINE));
-                            path.move_to(at(g, g / 2.));
-                            path.line_to(at(0., g / 2.));
-                            path.move_to(at(g / 2.2, g * 0.08));
-                            path.line_to(at(0., g / 2.));
-                            path.line_to(at(g / 2.2, g * 0.92));
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, ink);
-                            }
-                        },
-                    )
-                    .size(px(chrome::GLYPH)),
-                )
-        };
         let bar = div()
             .absolute()
             .top(px(chrome::SHEET_BAR))
@@ -1114,36 +905,18 @@ impl BrainApp {
                 )
             })
             .when(back, |d| {
-                d.child(back_arrow().on_click(cx.listener(|me, _, _, cx| me.go_back(cx))))
+                d.child(
+                    back_arrow(t, "back", "Back (Alt+Left)")
+                        .on_click(cx.listener(|me, _, _, cx| me.go_back(cx))),
+                )
             })
             .child(
                 kit::close(t, "close", Some("Esc"))
                     .on_click(cx.listener(|me, _, _, cx| me.close(cx))),
             );
         let me = cx.entity().downgrade();
-        div()
-            .absolute()
-            .top(px(0.))
-            .right(px(0.))
-            .w(px(w))
+        side_sheet(t, w)
             .h_full()
-            .occlude()
-            .bg(veil(t, tokens::reader::SHEET_ALPHA))
-            .border_l_1()
-            .border_color(alpha(t.divider, 0.7))
-            .shadow(vec![gpui::BoxShadow {
-                color: t.shadow(),
-                offset: gpui::point(px(-8.), px(0.)),
-                blur_radius: px(tokens::reader::SHADOW),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            // A click on the page is the page's: the sky under it does not
-            // take it as a click on a star.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 AnyView::from(self.reader.clone()).cached(StyleRefinement::default().size_full()),
             )
@@ -1220,4 +993,68 @@ pub(super) fn inbox_child(rows: &[InboxRow]) -> impl Fn(usize) -> usize {
         .filter(|r| matches!(r, InboxRow::Waiting(_)))
         .count();
     move |i| i + usize::from(waiting > 0) + usize::from(i >= waiting && n > waiting)
+}
+
+/// The sheet at the window's right, `w` wide: what is read beside the sky.
+/// Its height is for the caller to say.
+pub(super) fn side_sheet(t: &Theme, w: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(0.))
+        .right(px(0.))
+        .w(px(w))
+        .occlude()
+        .bg(veil(t, tokens::reader::SHEET_ALPHA))
+        .border_l_1()
+        .border_color(alpha(t.divider, 0.7))
+        .shadow(vec![gpui::BoxShadow {
+            color: t.shadow(),
+            offset: gpui::point(px(-8.), px(0.)),
+            blur_radius: px(tokens::reader::SHADOW),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        // A click on the page is the page's: the sky under it does not
+        // take it as a click on a star.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Back: a drawn arrow a pointer finds, on a target it can hit. The font's
+/// arrow draws at a third of its size.
+pub(super) fn back_arrow(t: &Theme, id: &'static str, tip: &'static str) -> Stateful<Div> {
+    let (ink, raised) = (t.text2, t.raised);
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .size(px(size::CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size::RADIUS))
+        .cursor_pointer()
+        .hover(move |s| s.bg(raised))
+        .tooltip(kit::tip(tip))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b: Bounds<Pixels>, _, window, _| {
+                    let o = b.origin;
+                    let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
+                    let g = chrome::GLYPH;
+                    let mut path = PathBuilder::stroke(px(chrome::GLYPH_LINE));
+                    path.move_to(at(g, g / 2.));
+                    path.line_to(at(0., g / 2.));
+                    path.move_to(at(g / 2.2, g * 0.08));
+                    path.line_to(at(0., g / 2.));
+                    path.line_to(at(g / 2.2, g * 0.92));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, ink);
+                    }
+                },
+            )
+            .size(px(chrome::GLYPH)),
+        )
 }

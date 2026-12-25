@@ -4,7 +4,7 @@
 
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::http;
-use ahjo_app_kit::link::server::{NOT_RUNNING, Product, host, refused};
+use ahjo_app_kit::link::server::{NOT_RUNNING, OLDER, Product, host, refused};
 use ahjo_brain_contract::commands::{
     BrainListDays, BrainListFiled, BrainRead, BrainSearch, BrainSync, BrainWrite,
 };
@@ -171,6 +171,15 @@ async fn is_other(url: &str, path: &str, over: &Over) -> Result<bool, NotWritten
 
 pub async fn days(url: &str) -> Result<DaysListed, Error> {
     call(url, &BrainListDays {}).await
+}
+
+/// A node never could tell what came of the pages in some days.
+pub fn no_spans(url: &str) -> Error {
+    let host = host(url);
+    let why = format!(
+        "the brain on {host} is read through Ahjo Swarm's node, which does not tell how pages changed"
+    );
+    Error::new(OLDER, why)
 }
 
 pub async fn filed(url: &str) -> Result<FiledListed, Error> {

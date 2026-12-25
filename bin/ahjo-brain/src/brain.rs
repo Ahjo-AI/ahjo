@@ -23,7 +23,8 @@ use ahjo_app_kit::link::server::{self, host};
 use ahjo_app_kit::release::Greeting;
 use ahjo_brain_contract::NOT_FOUND;
 use ahjo_brain_contract::pages::{
-    DaysListed, FiledListed, PORT, PageMark, PagesSynced, PartialIndex, SyncedPage, UNKNOWN_PAGE,
+    DaySpan, DaysListed, FiledListed, PORT, PageMark, PagesSynced, PartialIndex, SpanShown,
+    SyncedPage, UNKNOWN_PAGE,
 };
 use futures_util::stream::{FuturesOrdered, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -345,9 +346,18 @@ impl Brain {
         home.write(path, text, message, over).await
     }
 
-    /// The days on which pages were worked on, the oldest first.
-    pub async fn days(&self) -> Result<DaysListed, Error> {
-        self.home().await?.days().await
+    /// What was done to the pages on each day of the time zone `zone`, the
+    /// oldest first. A home from before that could be asked lists only the
+    /// days pages were worked on, as they are in UTC.
+    pub async fn days(&self, zone: &str) -> Result<DaysListed, Error> {
+        self.home().await?.days(zone).await
+    }
+
+    /// What came of the pages in `span`; with `page`, of that one, with its
+    /// text at the two ends. A home that cannot tell yet refuses it as
+    /// [`server::OLDER`].
+    pub async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
+        self.home().await?.span(span, page).await
     }
 
     /// What became of the pages that were in the inbox, the last first.
@@ -477,10 +487,17 @@ impl Home {
         }
     }
 
-    async fn days(&self) -> Result<DaysListed, Error> {
+    async fn days(&self, zone: &str) -> Result<DaysListed, Error> {
         match &self.brain {
-            Some(said) => ahjo::At(&self.url, said).days().await,
+            Some(said) => ahjo::At(&self.url, said).days(zone).await,
             None => before::days(&self.url).await,
+        }
+    }
+
+    async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
+        match &self.brain {
+            Some(said) => ahjo::At(&self.url, said).span(span, page).await,
+            None => Err(before::no_spans(&self.url)),
         }
     }
 
