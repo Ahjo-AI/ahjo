@@ -237,7 +237,12 @@ tests are in `kit/node-kit/tests/areas.rs`.
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, raises a notice: this is
   what tells the user of a stolen connector credential used from another
-  client.
+  client. A test run on this machine is recorded but not told: it proves
+  itself with a secret file in the Ahjo settings folder of the user's account
+  on this machine (`~/.config/ahjo`). No chat is given that file when it asks
+  for it. An agent or a terminal that a chat has started could still read it,
+  but that chat is already in. An address on this machine proves nothing,
+  because every chat's calls arrive from one.
 - **Nothing else is told.** What a chat did is only recorded, whatever it
   was, starting an agent included. A call that could not be recorded is
   said in the node's log.
