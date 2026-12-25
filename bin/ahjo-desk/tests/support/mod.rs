@@ -455,6 +455,14 @@ pub fn centre(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point
         .map(|v| v * ui)
 }
 
+/// Puts the window in front, and then behind another: one that never was in
+/// front cannot go behind.
+pub fn put_behind(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.deactivate_window();
+}
+
 pub fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let at = centre(cx, selector);
     cx.simulate_click(at, Modifiers::none());

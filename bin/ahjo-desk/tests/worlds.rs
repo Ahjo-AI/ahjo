@@ -289,7 +289,7 @@ fn a_worlds_stage_moves_while_someone_is_there(cx: &mut gpui::TestAppContext) {
     come(cx);
     moves_until(cx, "it going on", |cx| is_moving(cx, Loop::Wide));
     // Behind another window it stops at the frame it had.
-    cx.deactivate_window();
+    put_behind(cx);
     moves_until(cx, "it standing still", stands);
     let stood = at(cx);
     cx.executor()

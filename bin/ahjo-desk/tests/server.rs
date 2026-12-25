@@ -720,7 +720,7 @@ fn a_session_is_told_while_the_desk_is_behind_another_window(cx: &mut gpui::Test
     let node = FakeNode::start(&["lamp-maker"], &[]);
     let (app, cx) = open(&server, Some(&node), &dir, cx);
     settled(&app, cx, 0);
-    cx.deactivate_window();
+    put_behind(cx);
     for (id, count) in [("L1", 1), ("L2", 2)] {
         if id == "L2" {
             server.post("lamps", None, from_the_maker("Which shade?", None));
