@@ -235,10 +235,7 @@ impl RelaysPage {
         let (Some(seat), Some(_)) = (seat, &self.state.relay_etag) else {
             self.staff_pending.clear();
             let lost = "The staffing picked meanwhile was not saved; pick it again.";
-            self.state.error = Some(match self.state.error.take() {
-                Some(error) => format!("{error} {lost}"),
-                None => lost.to_owned(),
-            });
+            self.say_refused(lost.into());
             cx.notify();
             return;
         };

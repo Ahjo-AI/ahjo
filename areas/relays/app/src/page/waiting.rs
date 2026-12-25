@@ -82,11 +82,19 @@ impl RelaysPage {
             }
         }
     }
-    /// The first of what waits to be written, by name.
+    /// The first of what is not known to be written, by name: what waits,
+    /// else the save under way, which may yet be refused.
     pub(super) fn not_written_yet(&self) -> Option<String> {
         let is_staffing = !self.staff_pending.is_empty();
         (is_staffing.then(|| "The staffing".to_owned()))
             .or_else(|| self.waiting.front().map(|(what, _)| what.clone()))
+            .or_else(|| {
+                self.is_saving().then(|| match &self.in_flight {
+                    Some(Waiting::Board { patch, .. }) => self.change_words(patch),
+                    Some(Waiting::Move { id, .. }) => self.move_words(id),
+                    _ => "The change being saved".into(),
+                })
+            })
     }
     /// Where cards were let go whose places are still to be saved, in turn.
     pub(super) fn places_unsaved(&self) -> impl Iterator<Item = (&str, (f32, f32))> {
@@ -97,13 +105,38 @@ impl RelaysPage {
                 _ => None,
             })
     }
-    /// Adds to what is said already: several can fail in a row.
     pub(super) fn say_not_saved(&mut self, what: &str, why: &str) {
-        let words = format!("{what} was not saved: {why}");
-        self.state.error = Some(match self.state.error.take() {
-            Some(error) => format!("{error} {words}"),
-            None => words,
+        self.say_refused(format!("{what} was not saved: {why}"));
+    }
+    /// Adds to what was refused already: several can be in a row. No other
+    /// message takes its place.
+    pub(super) fn say_refused(&mut self, words: String) {
+        if let Some(leaving) = &mut self.leaving {
+            leaving.is_refused = true;
+        }
+        match self.refused.iter_mut().find(|(said, _)| *said == words) {
+            Some((_, times)) => *times += 1,
+            None => self.refused.push((words, 1)),
+        }
+    }
+    /// The user makes a change: with nothing being saved, what was refused
+    /// before it is past.
+    pub(super) fn new_change(&mut self) {
+        if !self.is_saving() {
+            self.refused.clear();
+        }
+    }
+    /// What was refused, to read and copy as one.
+    pub(super) fn refused_words(&self) -> Option<String> {
+        let relay = self.state.relay.as_ref();
+        let each = self.refused.iter().map(|(words, times)| {
+            let words = crate::store::validation::plain_error(relay, words);
+            match times {
+                1 => words,
+                _ => format!("{words} ({times} times)"),
+            }
         });
+        (!self.refused.is_empty()).then(|| each.collect::<Vec<_>>().join(" "))
     }
     pub(super) fn move_words(&self, id: &str) -> String {
         format!("The move of “{}”", self.name_of(id))
