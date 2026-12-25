@@ -550,9 +550,8 @@ fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {
     let _serving = home.serve();
     let at = listens(&home);
     let writes = |slug: &str, meta: Value| {
-        let page = format!("---\nkind: note\nsummary: {slug}\n---\n# {slug}\n\nWords.\n");
-        let path = format!("notes/{slug}.md");
-        let arguments = json!({"path": path, "content": page, "message": "a note", "new": true});
+        let path = format!("knowledge/boats/{slug}.md");
+        let arguments = json!({"path": path, "content": NOTE, "message": "a note", "new": true});
         let call = json!({"name": "brain_write_page", "arguments": arguments, "_meta": meta});
         let (_, wrote) = posts(&at, &at, "", "tools/call", call);
         assert_ne!(wrote["result"]["isError"], true, "{wrote}");
