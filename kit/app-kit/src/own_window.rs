@@ -184,9 +184,8 @@ impl Render for OwnWindow {
                     .flex_1()
                     .min_h_0()
                     .child(self.content.clone())
-                    .children(frame::stack(&self.frame, Cover::Page, window, cx)),
+                    .children(frame::over_page(&self.frame, window, cx)),
             )
-            .children(frame::notices(&self.frame, cx))
             .children(frame::stack(&self.frame, Cover::Window, window, cx))
             .child(zoom::app_catch(self.wheel.clone(), move |n, window, cx| {
                 let _ = me.update(cx, |this, cx| {
