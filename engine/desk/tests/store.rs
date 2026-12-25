@@ -574,3 +574,71 @@ fn others_comments_are_no_part_of_the_answer() {
         assert!(text.contains(after) && text.contains(others), "{text}");
     }
 }
+
+/// An answer given in a chat or on the browser page waits for one Desk app
+/// to tell the session that asked; one a Desk app sends, or an agent records
+/// in a terminal, is told by whoever did (ahjo-gno1).
+#[test]
+fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let asked = |session: Option<&str>| Draft {
+        session: session.map(str::to_owned),
+        ..draft("Which wood?")
+    };
+    let on = |via: Option<&str>| DraftAnswer {
+        via: via.map(str::to_owned),
+        ..pick("Oak")
+    };
+    let cases = [
+        (Some("lamp-maker"), Some("the browser page"), true),
+        (Some("lamp-maker"), Some("ChatGPT"), true),
+        (Some("lamp-maker"), None, false),
+        (
+            Some("lamp-maker"),
+            Some(ahjo_desk_model::COMMAND_LINE),
+            false,
+        ),
+        (None, Some("ChatGPT"), false),
+    ];
+    let mut waits = Vec::new();
+    for (session, via, is_told) in cases {
+        let ask = store.post("lamps", asked(session), None).unwrap();
+        (store.answer("lamps", &ask.id, saw(&ask), on(via))).unwrap();
+        waits.extend(is_told.then_some(ask.id));
+    }
+    let untold = |store: &Store| -> Vec<String> {
+        let asks = store.untold("lamps").unwrap();
+        asks.into_iter().map(|ask| ask.id).collect()
+    };
+    assert_eq!(untold(&store), waits);
+    // It is no delivery of the server's, or given up as one: each ask has as
+    // many of those, whoever is to tell its session.
+    let theirs = store.undelivered(None).unwrap();
+    let of = |id: &str| theirs.iter().filter(|it| it.id == id).count();
+    for id in ["L1", "L2", "L3", "L4", "L5"] {
+        assert_eq!(of(id), of("L3"), "{id}: {theirs:?}");
+    }
+    store.give_up("lamps", &waits).unwrap();
+    drop(store);
+
+    let store = open(dir.path());
+    assert_eq!(untold(&store), waits, "kept");
+    let take = |round| store.take_telling("lamps", "L1", round).unwrap();
+    assert!(take(2).is_none(), "no such round");
+    // Another answer took the first one's place before it was told.
+    let first = store.ask("lamps", "L1").unwrap();
+    let other = DraftAnswer {
+        comment: "Ash after all".into(),
+        ..on(Some("ChatGPT"))
+    };
+    store.answer("lamps", "L1", saw(&first), other).unwrap();
+    let taken = take(1).expect("to be told");
+    assert_eq!(taken.now.answer.unwrap().comment, "Ash after all");
+    assert!(take(1).is_none(), "once");
+    // The agent has asked again: it has read the answer.
+    let mut next = asked(Some("lamp-maker"));
+    next.bead = None;
+    store.post("lamps", next, Some("L2")).unwrap();
+    assert!(untold(&store).is_empty());
+}

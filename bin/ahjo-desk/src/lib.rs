@@ -24,6 +24,7 @@ pub mod page;
 pub mod panel;
 pub mod paper;
 pub mod player;
+pub mod rest;
 pub mod sending;
 pub mod settings;
 pub mod sheet;

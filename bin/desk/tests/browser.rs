@@ -398,10 +398,11 @@ fn a_file_is_shown_before_its_answer_goes_and_a_world_by_its_paintings() {
         "{LAMPS}work = \"~/work\"\n[desk.desks.lamps.world]\nground = \"#0e1712\"\n\
          raised = \"#15211a\"\nline = \"#25362a\"\nink = \"#ede6d4\"\ndim = \"#9eaa92\"\n\
          painting = \"wall.png\"\n\
-         paintings = {{ stage = \"stage.png\" }}\n"
+         paintings = {{ stage = \"stage.png\", loop = \"stage.mp4\" }}\n"
     ));
     let wall = image::RgbaImage::from_pixel(2400, 1000, image::Rgba([20, 90, 40, 255]));
     home.file("work/readme", "");
+    home.file("work/stage.mp4", "a clip");
     home.file("secret.png", "not for the desk");
     let work = home.dir.path().join("work");
     #[cfg(unix)]
@@ -430,7 +431,11 @@ fn a_file_is_shown_before_its_answer_goes_and_a_world_by_its_paintings() {
         .unwrap();
     let anew = image::load_from_memory(&painting("tile").body).unwrap();
     assert_eq!((anew.width(), anew.height()), (600, 600));
-    for place in ["stage", "cellar", ".."] {
+    // Its stage as it moves is the clip itself, and no still stands for one.
+    let clip = painting("loop");
+    assert!(clip.head.contains("video/mp4"), "{}", clip.head);
+    assert_eq!(clip.body, b"a clip");
+    for place in ["stage", "loop-narrow", "cellar", ".."] {
         assert_eq!(painting(place).status, 404, "{place}");
     }
 }

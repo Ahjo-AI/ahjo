@@ -205,7 +205,7 @@ fn a_desk_gives_its_world() {
     };
     let desks = listed(&format!(
         "{colours}selection = \"#eee7d338\"\nair = \"mist\"\nread = 17.5\npaintings = {{ stage = \
-         \"art/stage.jpg\", band = \"art/band.jpg\" }}\n"
+         \"art/stage.jpg\", band = \"art/band.jpg\", loop = \"art/stage.mp4\" }}\n"
     ));
     let desks = desks.unwrap().desks;
     let keys: Vec<&str> = desks.iter().map(|desk| desk.key.as_str()).collect();
@@ -226,7 +226,7 @@ fn a_desk_gives_its_world() {
         (ground.as_str(), read, air.as_str()),
         ("#101820", Some(17.5), "mist")
     );
-    assert_eq!(paintings, ["band", "stage"]);
+    assert_eq!(paintings, ["band", "stage", "loop"]);
     assert_eq!(desks[1].world, None);
     for wrong in [
         "ink = \"white\"",

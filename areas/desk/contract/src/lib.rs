@@ -21,7 +21,7 @@ pub use ahjo_core::TypedCommand;
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub use world::{PLACES, World};
+pub use world::{LOOPS, PLACES, World};
 
 /// What the desk area gives the other areas of a node whose connectors have
 /// the Desk's tools (a provided interface).
@@ -144,7 +144,8 @@ pub const CLIPS: [&str; 7] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv", "avi"];
 /// it before the answer goes: a picture by that name is shown, and anything else downloaded.
 pub const ATTACHED_PATH: &str = "/api/desk/attached";
 
-/// The route of a world's paintings: `/<desk>/<place>`, a JPEG, the place one of [`PLACES`].
+/// The route of a world's paintings: `/<desk>/<place>`, a JPEG, the place one of [`PLACES`],
+/// or an MP4, one of [`LOOPS`].
 pub const PAINTING_PATH: &str = "/api/desk/painting";
 
 /// The most one attached file holds.
@@ -398,7 +399,7 @@ pub struct AskAnswer {
     /// Files sent to [`ATTACHED_PATH`] first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Copied>,
-    /// What the user answers in, such as `the command line`. It is shown with the answer.
+    /// What the user answers in, such as `the browser page`. It is shown with the answer, and a Desk app then tells the session that asked. Only the Desk app leaves it out, and tells the session itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
 }
@@ -594,6 +595,47 @@ pub struct AsksTaken {
     pub asks: Vec<AskLine>,
 }
 
+/// List the asks whose session is still to be told of an answer that was given in a chat or on the browser page. A Desk app tells it, once it has taken the telling with untold_take.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UntoldList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UntoldListed {
+    pub asks: Vec<Untold>,
+}
+
+/// An ask whose session is still to be told of its answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Untold {
+    pub id: String,
+    pub round: i64,
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<Tmux>,
+}
+
+/// Take it on to tell an ask's session of its answer. Only the first who asks is to tell it: whoever gets no ask tells nobody.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UntoldTake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The round whose answer it is.
+    pub round: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UntoldTaken {
+    /// The ask with the answer to tell, as they are now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+}
+
 /// List the asks that changed since a reader last marked what it had seen, the latest change last. Marks nothing: do that with inbox_mark_seen once they are read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -677,6 +719,8 @@ ahjo_core::typed_commands! {
     AskComment => "ask_comment", Ask;
     AskTake => "ask_take", AsksTaken;
     AskEnd => "ask_end", Ask;
+    UntoldList => "untold_list", UntoldListed;
+    UntoldTake => "untold_take", UntoldTaken;
     InboxList => "inbox_list", InboxListed;
     InboxMarkSeen => "inbox_mark_seen", InboxSeen;
 }
