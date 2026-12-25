@@ -373,6 +373,14 @@ fn keys_go_from_cell_to_cell(cx: &mut TestAppContext) {
     );
     t.keys("ctrl-home shift-tab");
     assert_eq!(t.told(), []);
+    // The cell left behind is drawn without the space.
+    t.keys("end");
+    t.types(" ");
+    t.keys("right");
+    t.d.read_with(t.cx, |d, _| {
+        let read = d.page.read(d.text(), d.typing.cursor());
+        assert!(d.blocks == read, "drawn as if the caret were there");
+    });
 }
 
 /// Every place in code is reached, a tab in one step, and Down leaves it at
@@ -423,6 +431,11 @@ fn a_unit_is_chosen_before_it_goes(cx: &mut TestAppContext) {
     assert_eq!(t.keys("delete"), "a|\n\nb");
     assert_eq!(t.told(), [DocumentEvent::Changed]);
     assert_eq!(t.keys("ctrl-z"), "a\n\n|---|\n\nb");
+    // To choose it is no step to undo.
+    let mut t = typist(text, true, t.cx);
+    t.types("x");
+    t.keys("end delete");
+    assert_eq!(t.keys("ctrl-z"), "|a\n\n---\n\nb");
 }
 
 /// A document that begins and ends with rules has its caret in words, and
