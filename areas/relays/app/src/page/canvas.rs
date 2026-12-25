@@ -1084,14 +1084,10 @@ impl RelaysPage {
                     .right(px(CARD_PAD * z))
                     .bottom(px(HEAD_PAD * z / 2.)),
             )
-        } else if running && let Some(count) = attempts.filter(|n| *n > 0) {
+        } else if running && let Some(count) = attempts.filter(|n| *n > 1) {
+            // Its attempts are not read yet: how many, where their numbers
+            // will stand. An only attempt goes without saying.
             let step = card.id.clone();
-            let offset = relay
-                .steps
-                .iter()
-                .find(|f| f.id == step)
-                .map(|_| board::STEP_H - size::CONTROL)
-                .unwrap_or(0.);
             rendered.child(
                 div()
                     .id(SharedString::from(format!("card-attempts-{step}")))
@@ -1100,18 +1096,15 @@ impl RelaysPage {
                         move || format!("card-attempts-{step}")
                     })
                     .absolute()
-                    .right(px(PAD * z))
-                    .top(px(offset * z))
+                    .right(px(CARD_PAD * z))
+                    .bottom(px(HEAD_PAD * z / 2.))
                     .px(px(GAP * z))
                     .rounded(px(size::RADIUS * z))
                     .bg(t.raised)
                     .text_color(t.text2)
                     .text_size(px(CARD_SMALL * z))
                     .cursor_pointer()
-                    .child(format!(
-                        "{count} attempt{}",
-                        if count == 1 { "" } else { "s" }
-                    ))
+                    .child(format!("{count} attempts"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();

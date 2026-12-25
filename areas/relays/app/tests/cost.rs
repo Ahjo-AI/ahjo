@@ -7,7 +7,7 @@ use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_relay_engine::{
     ExecutionEvent, ExecutionSink, Executor, LabExecutor, StepExecution, StepResult,
 };
-use ahjo_testkit::app::{Served, Started, serve, until};
+use ahjo_testkit::app::{Served, Started, click, serve, until};
 use ahjo_testkit::{node::Node, sessions};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -139,4 +139,11 @@ fn a_finished_runs_cost_follows_the_prices_kept(cx: &mut TestAppContext) {
     });
     price(cx, "gpt-6-luna");
     until(cx, "what the run cost", |cx| shows(cx, "run-cost-$3.00"));
+    // On its board a step's only attempt goes without saying: a chip for
+    // it stood over the seat's words (ahjo-0uph).
+    click(cx, "run-graph");
+    until(cx, "the run's board", |cx| {
+        shows(cx, "canvas-play-inp_hello")
+    });
+    assert!(!shows(cx, "card-attempts-fmn_work"));
 }
