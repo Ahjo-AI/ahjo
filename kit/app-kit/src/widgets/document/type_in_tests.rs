@@ -1,0 +1,339 @@
+//! Typing in a document on a page: its keys, its caret and what it tells.
+
+use super::view::{Document, DocumentEvent, Page};
+use gpui::{
+    ClipboardItem, Entity, EntityInputHandler, Focusable, Modifiers, MouseButton, Pixels, Point,
+    Render, ScrollHandle, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
+    size,
+};
+
+struct Sheet {
+    document: Entity<Document>,
+    scroll: ScrollHandle,
+    told: Vec<DocumentEvent>,
+}
+
+impl Render for Sheet {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        crate::widgets::pane::scroll("sheet")
+            .size_full()
+            .track_scroll(&self.scroll)
+            .child(div().flex_none().w(px(300.)).child(self.document.clone()))
+    }
+}
+
+struct Typist<'a> {
+    sheet: Entity<Sheet>,
+    d: Entity<Document>,
+    cx: &'a mut VisualTestContext,
+}
+
+fn typist<'a>(text: &str, may_type: bool, cx: &'a mut TestAppContext) -> Typist<'a> {
+    cx.update(|cx| {
+        cx.set_global(crate::theme::Theme::default());
+        crate::widgets::field::bind_keys(cx);
+    });
+    let (sheet, cx) = cx.add_window_view(|_, cx| {
+        let scroll = ScrollHandle::new();
+        let document = cx.new(|cx| Document::new(cx).in_scroll(&scroll));
+        cx.subscribe(&document, |me: &mut Sheet, _, e: &DocumentEvent, _| {
+            me.told.push(e.clone())
+        })
+        .detach();
+        let page = Page {
+            may_type,
+            ..Page::default()
+        };
+        document.update(cx, |d, cx| d.open(text.into(), page, cx));
+        Sheet {
+            document,
+            scroll,
+            told: vec![],
+        }
+    });
+    cx.simulate_resize(size(px(400.), px(300.)));
+    let d = sheet.read_with(cx, |s, _| s.document.clone());
+    cx.update(|window, cx| window.focus(&d.focus_handle(cx), cx));
+    cx.run_until_parked();
+    Typist { sheet, d, cx }
+}
+
+impl Typist<'_> {
+    /// The text with `|` where the caret is, or the choice between two.
+    fn shown(&self) -> String {
+        self.d.read_with(self.cx, |d, _| {
+            let mut text = d.text().to_string();
+            let chosen = d.typing.selected.clone();
+            text.insert(chosen.end, '|');
+            if !chosen.is_empty() {
+                text.insert(chosen.start, '|');
+            }
+            text
+        })
+    }
+
+    fn keys(&mut self, keys: &str) -> String {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+        self.shown()
+    }
+
+    fn types(&mut self, words: &str) -> String {
+        self.cx.simulate_input(words);
+        self.settle();
+        self.shown()
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3000 {
+            self.cx.run_until_parked();
+            let asked = (self.cx).update(|window, cx| window.simulate_next_frame(cx));
+            if asked == 0 {
+                return;
+            }
+        }
+        panic!("the document asks for frames without end");
+    }
+
+    fn click(&mut self, at: Point<Pixels>) {
+        let none = Modifiers::none();
+        self.cx.simulate_mouse_down(at, MouseButton::Left, none);
+        self.cx.simulate_mouse_up(at, MouseButton::Left, none);
+        self.settle();
+    }
+
+    fn told(&mut self) -> Vec<DocumentEvent> {
+        (self.sheet).update(self.cx, |s, _| std::mem::take(&mut s.told))
+    }
+
+    /// The caret is drawn, and inside the window.
+    #[track_caller]
+    fn caret(&self) -> gpui::Bounds<Pixels> {
+        let caret = self.d.read_with(self.cx, |d, _| d.caret());
+        let caret = caret.expect("the caret's text is in view");
+        assert!(
+            caret.top() >= px(0.) && caret.bottom() <= px(300.),
+            "{caret:?}"
+        );
+        caret
+    }
+}
+
+#[gpui::test]
+fn keys_write_and_undo_takes_back(cx: &mut TestAppContext) {
+    let mut t = typist("", true, cx);
+    assert_eq!(t.types("# Tides"), "# Tides|");
+    assert_eq!(t.keys("enter"), "# Tides\n\n|");
+    assert_eq!(t.types("so *big*"), "# Tides\n\nso *big|*");
+    assert_eq!(t.keys("ctrl-z"), "# Tides\n\nso *big\\*|");
+    assert_eq!(t.keys("ctrl-y"), "# Tides\n\nso *big|*");
+    // Typed marks end where they close: what follows is plain again.
+    t.keys("ctrl-z backspace");
+    t.types("*");
+    t.types(" ");
+    assert_eq!(t.keys("ctrl-b"), "# Tides\n\nso *big* |");
+    assert_eq!(t.types("one two"), "# Tides\n\nso *big* **one two|**");
+    assert_eq!(t.keys("ctrl-1"), "# Tides\n\n# so *big* **one two|**");
+    assert_eq!(t.keys("ctrl-backspace"), "# Tides\n\n# so *big* **one** |");
+    t.keys("ctrl-1 enter");
+    t.types("- a");
+    t.keys("enter tab");
+    assert_eq!(t.types("b"), "# Tides\n\nso *big* **one** \n\n- a\n  - b|");
+    assert_eq!(
+        t.keys("shift-tab"),
+        "# Tides\n\nso *big* **one** \n\n- a\n- b|"
+    );
+    let told = t.told();
+    assert!(
+        told.iter().all(|e| *e == DocumentEvent::Changed),
+        "{told:?}"
+    );
+    while t.d.read_with(t.cx, |d, _| d.typing.can_undo()) {
+        t.keys("ctrl-z");
+    }
+    assert_eq!(t.shown(), "|");
+}
+
+#[gpui::test]
+fn the_caret_goes_from_letter_to_letter_as_they_are_drawn(cx: &mut TestAppContext) {
+    let mut t = typist("a **b** c\n\n---\n\n- d\\*", true, cx);
+    assert_eq!(t.shown(), "|a **b** c\n\n---\n\n- d\\*");
+    assert_eq!(t.keys("right right right"), "a **b|** c\n\n---\n\n- d\\*");
+    assert_eq!(t.keys("right right right"), "a **b** c\n\n---\n\n- |d\\*");
+    assert_eq!(t.keys("right right"), "a **b** c\n\n---\n\n- d\\*|");
+    assert_eq!(t.keys("ctrl-left left left"), "a **b** c|\n\n---\n\n- d\\*");
+    assert_eq!(
+        t.keys("shift-left shift-left"),
+        "a **b|** c|\n\n---\n\n- d\\*"
+    );
+    assert_eq!(t.keys("left"), "a **b|** c\n\n---\n\n- d\\*");
+    t.keys("ctrl-a");
+    assert_eq!(t.keys("backspace"), "|");
+}
+
+/// Up, Down, Home and End go by the lines as they are wrapped, and keep to
+/// where across the page they began.
+#[gpui::test]
+fn the_caret_goes_by_lines(cx: &mut TestAppContext) {
+    let long = "ill ".repeat(60);
+    let text = format!("{}\n\nab\n\n{}", long.trim(), long.trim());
+    let mut t = typist(&text, true, cx);
+    let at = |t: &Typist| t.d.read_with(t.cx, |d, _| d.typing.cursor());
+    t.keys("end");
+    let (end, first) = (at(&t), t.caret());
+    assert!(end > 10 && end < text.len() / 2, "{end}");
+    assert!(first.left() > px(200.), "it stands at the end of its line");
+    // The same place is the next line's start.
+    t.keys("right left");
+    assert_eq!(at(&t), end);
+    assert!(t.caret().top() > first.top());
+    t.keys("home");
+    assert_eq!(at(&t), end);
+    t.keys("up end");
+    assert_eq!((at(&t), t.caret()), (end, first));
+    // Down through a short line and back out as far across.
+    t.keys("ctrl-home right right right right right right right");
+    let across = t.caret().left();
+    for _ in 0..20 {
+        t.keys("down");
+        if at(&t) > text.find("ab").expect("ab") + 4 {
+            break;
+        }
+    }
+    assert!((t.caret().left() - across).abs() < px(3.), "{across:?}");
+    t.keys("shift-end");
+    assert!(t.d.read_with(t.cx, |d, _| d.selection()).is_some());
+    t.keys("down down down down down down down down down");
+    assert_eq!(at(&t), text.len());
+}
+
+#[gpui::test]
+fn the_page_goes_to_the_caret(cx: &mut TestAppContext) {
+    let part =
+        |n| format!("## Part {n}\n\nWords of part {n}, and then some more.\n\n- one\n- two\n");
+    let text = (0..100).map(part).collect::<Vec<_>>().join("\n");
+    let mut t = typist(&text, true, cx);
+    t.caret();
+    t.keys("ctrl-end");
+    t.caret();
+    t.types("x");
+    t.caret();
+    assert!(t.d.read_with(t.cx, |d, _| d.text().ends_with("- twox\n")));
+    t.keys("ctrl-home");
+    t.caret();
+    // One line at a time, into blocks that were not built.
+    let mut last = 0;
+    for _ in 0..40 {
+        t.keys("down");
+        t.caret();
+        let at = t.d.read_with(t.cx, |d, _| d.typing.cursor());
+        assert!(at > last);
+        last = at;
+    }
+    // Typing brings back a caret scrolled away from.
+    t.sheet.update(t.cx, |s, cx| {
+        s.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    });
+    t.settle();
+    assert!(t.d.read_with(t.cx, |d, _| d.caret()).is_none());
+    t.types("y");
+    t.caret();
+    for _ in 0..12 {
+        t.keys("enter");
+        t.types("z");
+        t.caret();
+    }
+}
+
+#[gpui::test]
+fn what_is_composed_is_one_step(cx: &mut TestAppContext) {
+    let mut t = typist("a ", true, cx);
+    t.keys("ctrl-end");
+    let compose = |t: &mut Typist, text: &str, done: bool| {
+        (t.cx).update(|window, cx| {
+            t.d.update(cx, |d, cx| match done {
+                true => d.replace_text_in_range(None, text, window, cx),
+                false => d.replace_and_mark_text_in_range(None, text, None, window, cx),
+            })
+        });
+        t.settle();
+    };
+    compose(&mut t, "ni", false);
+    compose(&mut t, "你*", false);
+    let marked = t.d.read_with(t.cx, |d, _| d.typing.marked.clone());
+    assert_eq!(marked, Some(2..6));
+    assert_eq!(t.told(), []);
+    compose(&mut t, "你好", true);
+    assert_eq!(t.shown(), "a 你好|");
+    assert_eq!(t.told(), [DocumentEvent::Changed]);
+    assert_eq!(t.keys("ctrl-z"), "a |");
+
+    // One given up leaves nothing.
+    compose(&mut t, "ni", false);
+    compose(&mut t, "", false);
+    assert_eq!(t.shown(), "a |");
+    assert_eq!(t.d.read_with(t.cx, |d, _| d.typing.marked.clone()), None);
+}
+
+#[gpui::test]
+fn words_are_cut_and_pasted_as_markdown(cx: &mut TestAppContext) {
+    let mut t = typist("One **two** three", true, cx);
+    t.keys("ctrl-right right");
+    assert_eq!(t.keys("ctrl-shift-right ctrl-x"), "One | three");
+    let kept = t.cx.update(|_, cx| cx.read_from_clipboard());
+    assert_eq!(kept.and_then(|c| c.text()).as_deref(), Some("**two**"));
+    assert_eq!(t.keys("ctrl-end ctrl-v"), "One  three**two|**");
+    let list = ClipboardItem::new_string("- a\n- b".into());
+    t.cx.update(|_, cx| cx.write_to_clipboard(list));
+    assert_eq!(t.keys("ctrl-a ctrl-v"), "- a\n- b|");
+}
+
+#[gpui::test]
+fn a_blank_line_is_drawn_only_while_the_caret_is_on_it(cx: &mut TestAppContext) {
+    let mut t = typist("One\n\nTwo", true, cx);
+    t.keys("end enter");
+    let count = |t: &Typist| t.d.read_with(t.cx, |d, _| d.blocks().len());
+    assert_eq!((t.shown().as_str(), count(&t)), ("One\n\n|\n\nTwo", 3));
+    let line = t.caret();
+    let two = t.d.read_with(t.cx, |d, _| d.where_is("Two")).expect("Two");
+    assert!(line.bottom() <= two.0.y);
+    t.click(two.1 - point(px(1.), px(0.)));
+    assert_eq!((t.shown().as_str(), count(&t)), ("One\n\n\n\nTwo|", 2));
+}
+
+#[gpui::test]
+fn a_click_ticks_a_box(cx: &mut TestAppContext) {
+    let mut t = typist("- [ ] look\n- go", true, cx);
+    let (at, _) = t.d.read_with(t.cx, |d, _| d.where_is("look")).expect("it");
+    t.click(at - point(px(12.), px(0.)));
+    assert_eq!(t.shown(), "- [x] |look\n- go");
+    let (at, _) = t.d.read_with(t.cx, |d, _| d.where_is("go")).expect("it");
+    t.click(at - point(px(12.), px(0.)));
+    assert_eq!(t.shown(), "- [x] look\n- |go");
+}
+
+#[gpui::test]
+fn tab_outside_a_list_leaves_the_document(cx: &mut TestAppContext) {
+    let mut t = typist("One\n\n- a", true, cx);
+    t.keys("tab shift-tab");
+    let leaves = |back| DocumentEvent::Leaves { back };
+    assert_eq!(t.told(), [leaves(false), leaves(true)]);
+    t.keys("ctrl-end tab");
+    assert_eq!(t.told(), []);
+}
+
+/// Nothing a reader presses changes a page that is only read.
+#[gpui::test]
+fn a_document_only_read_takes_no_keys(cx: &mut TestAppContext) {
+    let mut t = typist("- [ ] One\n\nTwo", false, cx);
+    let (at, _) = t.d.read_with(t.cx, |d, _| d.where_is("One")).expect("it");
+    t.click(at - point(px(12.), px(0.)));
+    t.types("x");
+    t.keys("enter backspace delete tab ctrl-v ctrl-b ctrl-1 ctrl-z ctrl-x");
+    assert_eq!(
+        t.d.read_with(t.cx, |d, _| d.text().to_string()),
+        "- [ ] One\n\nTwo"
+    );
+    assert_eq!(t.told(), []);
+}

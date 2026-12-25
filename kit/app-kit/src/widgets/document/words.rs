@@ -808,7 +808,7 @@ impl Words {
             let mark = &self.marks[span];
             let is_code = mark.style == Style::Code;
             let is_named =
-                mark.open.starts_with("[[") && !mark.open.ends_with('|') && mark.close != "";
+                mark.open.starts_with("[[") && !mark.open.ends_with('|') && !mark.close.is_empty();
             if !(is_code || is_named) {
                 continue;
             }

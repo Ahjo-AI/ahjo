@@ -855,7 +855,7 @@ pub fn line_height(text: f32) -> Pixels {
     px((text * 1.5).round())
 }
 
-const CARET: Pixels = px(1.5);
+pub(super) const CARET: Pixels = px(1.5);
 
 /// Where the text of a scrolled text area was, to find again at another
 /// size.

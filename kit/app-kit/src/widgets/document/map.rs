@@ -182,6 +182,16 @@ impl Piece {
         }
     }
 
+    /// `i`, or if it is inside a unit the end of it that lies on, or back.
+    pub(super) fn past_unit(&self, i: usize, on: bool) -> usize {
+        let inside = |s: &&Stretch| s.is == Is::Unit && s.drawn.start < i && i < s.drawn.end;
+        match self.stretches.iter().find(inside) {
+            Some(s) if on => s.drawn.end,
+            Some(s) => s.drawn.start,
+            None => i,
+        }
+    }
+
     /// The text's byte for a caret at `i` in the words: straight after the
     /// letter before it, or before the first. Inside a unit it is the
     /// nearer end of it.
