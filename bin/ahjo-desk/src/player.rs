@@ -19,6 +19,8 @@ pub enum Want {
     Seek(usize),
     /// Decode from this frame on, a few ahead of the one shown.
     Play(usize),
+    /// Decode nothing until asked again.
+    Rest,
 }
 
 pub enum Out {
@@ -30,6 +32,8 @@ pub struct Player {
     pub clip: Arc<Clip>,
     frames: BTreeMap<usize, Arc<RenderImage>>,
     bytes: usize,
+    /// How many bytes of frames are kept.
+    pub cache: usize,
     /// The frame wanted on screen.
     pub at: usize,
     /// The frame last drawn, shown while the wanted one decodes.
@@ -62,6 +66,7 @@ impl Player {
             clip,
             frames: BTreeMap::new(),
             bytes: 0,
+            cache: tokens::VIDEO_CACHE,
             at: 0,
             drawn: None,
             playing: false,
@@ -105,7 +110,7 @@ impl Player {
         }
         self.bytes += size;
         let mut gone = Vec::new();
-        while self.bytes > tokens::VIDEO_CACHE && self.frames.len() > 1 {
+        while self.bytes > self.cache && self.frames.len() > 1 {
             // The frame farthest from the one shown goes first.
             let (first, last) = (
                 *self.frames.keys().next().unwrap_or(&0),
@@ -166,6 +171,29 @@ impl Player {
             s.pause();
         }
         let _ = self.want.send(Want::Seek(self.at));
+    }
+
+    /// Stops where it is, for [`Player::go_on`]: what is decoded ahead is
+    /// kept, and nothing more is.
+    pub fn rest(&mut self) {
+        self.playing = false;
+        let _ = self.want.send(Want::Rest);
+    }
+
+    /// Plays on from where it rested, decoding on from the frames it has.
+    pub fn go_on(&mut self) {
+        let ahead = (self.at..self.frames()).find(|i| !self.has(*i));
+        self.playing = true;
+        self.shown.store(self.at, Ordering::Relaxed);
+        if let Some(next) = ahead {
+            let _ = self.want.send(Want::Play(next));
+        }
+    }
+
+    /// The frame last drawn, or the wanted one once it is decoded.
+    pub fn seen(&self) -> Option<&Arc<RenderImage>> {
+        let drawn = || self.drawn.and_then(|d| self.frames.get(&d));
+        self.frames.get(&self.at).or_else(drawn)
     }
 
     /// A tick of the clock while playing. With sound, the frame of the
@@ -245,6 +273,11 @@ fn decode(
             Some(Want::Play(i)) => {
                 target = Some(i);
                 playing = true;
+                continue;
+            }
+            Some(Want::Rest) => {
+                target = None;
+                playing = false;
                 continue;
             }
             None if target.is_none() => return,
@@ -380,6 +413,26 @@ mod tests {
         assert_eq!(p.at, 12);
         // The decoder is told how far the sound has got.
         assert_eq!(p.shown.load(Ordering::Relaxed), 25);
+    }
+
+    #[test]
+    fn one_that_rested_plays_on_from_the_frames_it_has() {
+        let (mut p, _) = player([]);
+        p.sound = None;
+        let (want, wants) = mpsc::channel();
+        p.want = want;
+        for i in 5..9 {
+            let _ = p.keep(i, picture(1, 1, vec![0; 4]));
+        }
+        p.at = 5;
+        p.go_on();
+        p.tick();
+        assert_eq!(p.at, 6);
+        p.rest();
+        p.tick();
+        assert_eq!(p.at, 6, "it stands still");
+        let asked: Vec<Want> = wants.try_iter().collect();
+        assert!(matches!(asked[..], [Want::Play(9), Want::Rest]));
     }
 
     #[test]

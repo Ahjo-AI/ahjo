@@ -44,7 +44,8 @@
 //!
 //! [desk.desks.lamps.world]         # what the app wears around its asks
 //! ground = "#101820"               # with raised, line, ink and dim; the rest of
-//! paintings = { stage = "art/stage.jpg" }  # them in the contract's World
+//! paintings = { stage = "art/stage.jpg" }  # them in the contract's World. loop and
+//!                                  # loop-narrow are its stage as clips, moving
 //!
 //! [desk.backup]                    # backups made by whoever runs `desk backup`, such
 //! folder = "/mnt/big/desk-backup"  # as a timer: health says when the last failed,

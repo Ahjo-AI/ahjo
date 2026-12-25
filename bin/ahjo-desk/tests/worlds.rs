@@ -5,6 +5,7 @@
 mod support;
 
 use ahjo_app_desk::desk::Order;
+use ahjo_app_desk::world::Loop;
 use serde_json::Value;
 use support::*;
 
@@ -234,4 +235,71 @@ fn an_empty_window_on_desks_of_several_worlds_wears_the_theme(cx: &mut gpui::Tes
     assert_eq!(now, base, "no one world: the theme chosen");
     assert!(cx.debug_bounds("world-band").is_none());
     assert!(cx.debug_bounds("stage-rest").is_none());
+}
+
+/// Lets the clock of a moving stage run until `ok`, as its frames come.
+fn moves_until(
+    cx: &mut gpui::VisualTestContext,
+    what: &str,
+    mut ok: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+) {
+    until(cx, what, |cx| {
+        let turn = std::time::Duration::from_millis(50);
+        cx.executor().advance_clock(turn);
+        cx.run_until_parked();
+        ok(cx)
+    });
+}
+
+/// The stage at rest moves by the clip made for its room while someone is
+/// there, and stands still otherwise (ahjo-3ye4).
+#[gpui::test]
+fn a_worlds_stage_moves_while_someone_is_there(cx: &mut gpui::TestAppContext) {
+    let korpi = FakeDesk::in_world("Korpi", vec![words_ask("KQ1")]);
+    let korpi = korpi.moves(&["loop", "loop-narrow"]);
+    let dir = scratch("moving-stage");
+    let (app, cx) = open_desks(&[("Korpi", &korpi)], &dir, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1920.), gpui::px(1080.)));
+    until(cx, "Korpi's stage painting", |cx| {
+        app.read_with(cx, |a, _| {
+            a.world(0).is_some_and(|w| w.paintings.stage.is_some())
+        }) && cx.debug_bounds("stage-rest").is_some()
+    });
+    let at = |cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, _| a.stage_at_rest());
+    let come = |cx: &mut gpui::VisualTestContext| {
+        let stage = centre(cx, "stage-rest");
+        cx.simulate_mouse_move(stage, None, gpui::Modifiers::none());
+    };
+    let is_moving = |cx: &mut gpui::VisualTestContext, which: Loop| {
+        at(cx).is_some_and(|(it, frame, moves)| it == which && frame > 2 && moves)
+    };
+    // Under reduced motion the clip is not even fetched.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    come(cx);
+    cx.run_until_parked();
+    assert!(!app.read_with(cx, |a, _| a.stage_is_fetched()));
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+
+    come(cx);
+    moves_until(cx, "the wide clip", |cx| is_moving(cx, Loop::Wide));
+    let stands = |cx: &mut gpui::VisualTestContext| at(cx).is_some_and(|(.., moves)| !moves);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    moves_until(cx, "the still under reduced motion", stands);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    come(cx);
+    moves_until(cx, "it going on", |cx| is_moving(cx, Loop::Wide));
+    // Behind another window it stops at the frame it had.
+    cx.deactivate_window();
+    moves_until(cx, "it standing still", stands);
+    let stood = at(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(at(cx), stood);
+
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1080.)));
+    cx.run_until_parked();
+    come(cx);
+    moves_until(cx, "the narrow clip", |cx| is_moving(cx, Loop::Narrow));
 }

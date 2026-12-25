@@ -131,6 +131,16 @@ pub const REST_VEIL_AT: (f32, f32) = (0.14, 0.4);
 /// Under this width the stage at rest drops its painting first: a sliver
 /// of a painting is not a place.
 pub const REST_MIN: f32 = 480.;
+/// Narrower than this share of its height, the stage at rest moves by the
+/// clip made for a narrow room: midway between the two shapes they are made
+/// at (`worlds/README.md`).
+pub const REST_NARROW: f32 = 0.68;
+/// How long the moving stage takes to come up over the still.
+pub const REST_RISE_S: f64 = 2.;
+/// How long the moving stage goes on unseen before it stops.
+pub const REST_UNSEEN_S: f64 = 0.5;
+/// Frames of it kept: those decoded ahead, the one shown and a few to spare.
+pub const REST_FRAMES: usize = VIDEO_AHEAD + 4;
 /// The head over each desk's asks when the list is by project, and the
 /// world's painting at the head of the answer, with its name.
 pub const GROUP_HEAD: f32 = 52.;

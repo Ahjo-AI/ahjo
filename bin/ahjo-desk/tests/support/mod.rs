@@ -74,6 +74,15 @@ impl FakeDesk {
         desk
     }
 
+    /// Its world has clips of its stage too, by the names it gives them.
+    pub fn moves(self, clips: &[&str]) -> Self {
+        if let Some(world) = &mut self.state.lock().unwrap().world {
+            let paintings = world["paintings"].as_array_mut().unwrap();
+            paintings.extend(clips.iter().map(|clip| json!(clip)));
+        }
+        self
+    }
+
     pub fn posts(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().posts.clone()
     }
@@ -149,12 +158,16 @@ fn serve(mut stream: std::net::TcpStream, state: &Mutex<State>) {
         return;
     }
     if method == "GET" && path.starts_with("/api/world/painting/") {
+        let (kind, bytes) = match path.contains("/loop") {
+            true => ("video/mp4", RAMP),
+            false => ("image/jpeg", PAINTING),
+        };
         let _ = write!(
             stream,
-            "HTTP/1.1 200 OK\r\ncontent-type: image/jpeg\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            PAINTING.len()
+            "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            bytes.len()
         );
-        let _ = stream.write_all(PAINTING);
+        let _ = stream.write_all(bytes);
         return;
     }
     if method == "POST" {
@@ -243,6 +256,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'stat
 const SLATE: &[u8] = include_bytes!("../fixtures/slate.png");
 /// A world's painting, as the desk sends it: a JPEG.
 const PAINTING: &[u8] = include_bytes!("../fixtures/painting.jpg");
+/// A clip of 48 frames, for a stage that moves.
+const RAMP: &[u8] = include_bytes!("../fixtures/ramp.mp4");
 
 /// An ask about one picture, with two options.
 pub fn picture_ask(id: &str) -> Value {

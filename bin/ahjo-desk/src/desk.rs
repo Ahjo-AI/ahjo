@@ -1309,11 +1309,12 @@ pub fn attachment_url(base: &str, ask: &str, id: &str) -> String {
     }
 }
 
-/// Where the desk has its world's painting for `place`.
-pub fn painting_url(base: &str, place: crate::world::Place) -> String {
+/// Where the desk has its world's painting for `place`, as the desk names
+/// it, or the clip of its stage.
+pub fn painting_url(base: &str, place: &str) -> String {
     match At::of(base) {
-        Some(at) => at.painting_url(&place.key()),
-        None => format!("{base}/api/world/painting/{}", place.key()),
+        Some(at) => at.painting_url(place),
+        None => format!("{base}/api/world/painting/{place}"),
     }
 }
 

@@ -27,7 +27,8 @@ use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::select::{self, Selectable};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, MouseButton, ObjectFit,
-    Render, SharedString, Stateful, StyledImage, Window, div, img, prelude::*, px, relative,
+    Render, SharedString, Stateful, StyledImage, Window, canvas, div, img, prelude::*, px,
+    relative,
 };
 use std::rc::Rc;
 
@@ -78,69 +79,19 @@ impl Render for DeskApp {
                 .children(self.said_over(&t, tokens::TOOLS, cx))
                 .into_any_element()
         } else {
-            let main =
-                match shown {
-                    // Nothing waiting on desks of one world: the room of an
-                    // ask with nothing to look at, in that world, its name at
-                    // the head and its painting at rest where the pictures go.
-                    None => match self.one_world().and_then(|d| self.world(d)).cloned() {
-                        Some(world) => {
-                            let list_w = self.columns(wide).0;
-                            let stage_w = wide - list_w - talk_w - 1.;
-                            let clear = self.arriving_clear(moment, self.all_clear(&t, false, cx));
-                            let notices = self.notices(cx);
-                            let edge = self.talk_edge(&t, talk_w, wide, window, cx);
-                            div()
-                                .size_full()
-                                .flex()
-                                .child(
-                                    div()
-                                        .debug_selector(|| "answer-column".into())
-                                        .w(px(talk_w))
-                                        .flex_none()
-                                        .h_full()
-                                        .flex()
-                                        .flex_col()
-                                        .bg(t.surface)
-                                        .child(self.headed(&t, band(&t, &world), cx))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .child(with_notices(notices, clear)),
-                                        ),
-                                )
-                                .child(edge)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .relative()
-                                        .child(self.arriving(
-                                            moment,
-                                            self.at_rest(&t, stage_w, Some(&world)),
-                                        ))
-                                        .children(self.old_pictures(moment)),
-                                )
-                                .into_any_element()
-                        }
-                        None => {
-                            let clear = self.arriving_clear(moment, self.all_clear(&t, true, cx));
-                            let clear = self.headed(&t, div().size_full().child(clear), cx);
-                            with_notices(self.notices(cx), clear.into_any_element())
-                        }
-                    },
-                    // The answer and the reply stand where they stand for
-                    // every ask (AH58): one with nothing to look at shows its
-                    // world's painting where the pictures go.
-                    Some(ask) => {
+            let main = match shown {
+                // Nothing waiting on desks of one world: the room of an
+                // ask with nothing to look at, in that world, its name at
+                // the head and its painting at rest where the pictures go.
+                None => match self.one_world().and_then(|d| self.world(d)).cloned() {
+                    Some(world) => {
                         let list_w = self.columns(wide).0;
                         let stage_w = wide - list_w - talk_w - 1.;
+                        let clear = self.arriving_clear(moment, self.all_clear(&t, false, cx));
+                        let notices = self.notices(cx);
+                        let edge = self.talk_edge(&t, talk_w, wide, window, cx);
+                        let rest = self.at_rest(&t, stage_w, self.one_world(), cx);
                         div()
-                            .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
-                                app.drop_files(paths.paths(), cx)
-                            }))
                             .size_full()
                             .flex()
                             .child(
@@ -149,28 +100,75 @@ impl Render for DeskApp {
                                     .w(px(talk_w))
                                     .flex_none()
                                     .h_full()
-                                    .child(self.conversation(&t, &ask, moment, window, cx)),
+                                    .flex()
+                                    .flex_col()
+                                    .bg(t.surface)
+                                    .child(self.headed(&t, band(&t, &world), cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(with_notices(notices, clear)),
+                                    ),
                             )
-                            .child(self.talk_edge(&t, talk_w, wide, window, cx))
-                            .child({
-                                let pictures = if looked {
-                                    self.stage(moment, window, cx)
-                                } else {
-                                    let world = self.current.as_ref().and_then(|k| self.world(k.0));
-                                    let rest = self.at_rest(&t, stage_w, world);
-                                    self.arriving(moment, rest).into_any_element()
-                                };
+                            .child(edge)
+                            .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .relative()
-                                    .child(pictures)
-                                    .children(self.old_pictures(moment))
-                            })
+                                    .child(self.arriving(moment, rest))
+                                    .children(self.old_pictures(moment)),
+                            )
                             .into_any_element()
                     }
-                };
+                    None => {
+                        let clear = self.arriving_clear(moment, self.all_clear(&t, true, cx));
+                        let clear = self.headed(&t, div().size_full().child(clear), cx);
+                        with_notices(self.notices(cx), clear.into_any_element())
+                    }
+                },
+                // The answer and the reply stand where they stand for
+                // every ask (AH58): one with nothing to look at shows its
+                // world's painting where the pictures go.
+                Some(ask) => {
+                    let list_w = self.columns(wide).0;
+                    let stage_w = wide - list_w - talk_w - 1.;
+                    div()
+                        .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
+                            app.drop_files(paths.paths(), cx)
+                        }))
+                        .size_full()
+                        .flex()
+                        .child(
+                            div()
+                                .debug_selector(|| "answer-column".into())
+                                .w(px(talk_w))
+                                .flex_none()
+                                .h_full()
+                                .child(self.conversation(&t, &ask, moment, window, cx)),
+                        )
+                        .child(self.talk_edge(&t, talk_w, wide, window, cx))
+                        .child({
+                            let pictures = if looked {
+                                self.stage(moment, window, cx)
+                            } else {
+                                let d = self.current.as_ref().map(|k| k.0);
+                                let rest = self.at_rest(&t, stage_w, d, cx);
+                                self.arriving(moment, rest).into_any_element()
+                            };
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .relative()
+                                .child(pictures)
+                                .children(self.old_pictures(moment))
+                        })
+                        .into_any_element()
+                }
+            };
             div()
                 .size_full()
                 .flex()
@@ -1810,11 +1808,19 @@ impl DeskApp {
     }
 
     /// Where the pictures go, when the ask in front has none or there is
-    /// none: `world`'s room, the stage painting whole and centred, under the answer's
-    /// shadow at the left; a theme's own art outside a world. A stage
+    /// none: the room of desk `d`'s world, the stage painting whole and centred, under the answer's
+    /// shadow at the left, moving while someone is there where the world has
+    /// a clip of it (`rest`); a theme's own art outside a world. A stage
     /// narrower than [`tokens::REST_MIN`] drops it first and stays its
     /// ground, so the answer keeps its place and width.
-    fn at_rest(&self, t: &Theme, wide: f32, world: Option<&crate::world::World>) -> AnyElement {
+    fn at_rest(
+        &self,
+        t: &Theme,
+        wide: f32,
+        d: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let world = d.and_then(|d| self.world(d));
         let room = div().size_full().relative().overflow_hidden().bg(t.surface);
         if wide < tokens::REST_MIN {
             return room.into_any_element();
@@ -1829,13 +1835,23 @@ impl DeskApp {
                 ),
             ),
         };
-        // The world's air over its painting, under the answer's shadow.
+        let moving = d.and_then(|d| self.moving_stage(d, cx));
+        let moving = moving.map(|(frame, shows)| painting(&frame, shows));
+        // The world's air over its painting, under the answer's shadow. A
+        // stage that moves has its own.
         let air = world
+            .filter(|_| !cx.reduce_motion() && !d.is_some_and(|d| self.stage_moves(d)))
             .and_then(|w| w.air.zip(w.paintings.stage.as_ref()))
             .map(|(air, _)| crate::air::layer(air, self.air.clone()));
-        let clock = self.air.clone();
+        let seen = self.rest.seen.clone();
         room.debug_selector(|| "stage-rest".into())
+            .child(
+                canvas(move |b, _, _| seen.set(Some(b.size)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
             .children(art)
+            .children(moving)
             .children(air)
             .children(veil(
                 t.surface,
@@ -1843,11 +1859,14 @@ impl DeskApp {
                 tokens::REST_VEIL,
                 tokens::REST_VEIL_AT,
             ))
-            .on_mouse_move(move |_, window, _| {
-                if clock.stir() {
+            .on_mouse_move(cx.listener(move |app, _, window, cx| {
+                if app.air.stir() {
                     window.refresh();
                 }
-            })
+                if let Some(d) = d {
+                    app.wake_stage(d, cx);
+                }
+            }))
             .into_any_element()
     }
 }

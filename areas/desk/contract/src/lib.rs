@@ -21,7 +21,7 @@ pub use ahjo_core::TypedCommand;
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub use world::{PLACES, World};
+pub use world::{LOOPS, PLACES, World};
 
 /// What the desk area gives the other areas of a node whose connectors have
 /// the Desk's tools (a provided interface).
@@ -144,7 +144,8 @@ pub const CLIPS: [&str; 7] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv", "avi"];
 /// it before the answer goes: a picture by that name is shown, and anything else downloaded.
 pub const ATTACHED_PATH: &str = "/api/desk/attached";
 
-/// The route of a world's paintings: `/<desk>/<place>`, a JPEG, the place one of [`PLACES`].
+/// The route of a world's paintings: `/<desk>/<place>`, a JPEG, the place one of [`PLACES`],
+/// or an MP4, one of [`LOOPS`].
 pub const PAINTING_PATH: &str = "/api/desk/painting";
 
 /// The most one attached file holds.

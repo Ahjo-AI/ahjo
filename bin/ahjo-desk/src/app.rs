@@ -434,6 +434,8 @@ pub struct DeskApp {
     pub lens: Option<String>,
     /// When the world's air woke and was last stirred.
     pub air: Rc<crate::air::Clock>,
+    /// The stage at rest, moving.
+    pub(crate) rest: crate::rest::Rest,
     play_gen: u64,
     /// He has chosen an ask; until then the queue's first is in front.
     chosen: bool,
@@ -738,6 +740,7 @@ impl DeskApp {
             held: None,
             lens: None,
             air: Rc::default(),
+            rest: Default::default(),
             play_gen: 0,
             chosen: false,
             only: None,
@@ -2432,13 +2435,14 @@ impl DeskApp {
                 .unwrap_or_default();
             for place in places {
                 let svg = cx.update(|cx| cx.svg_renderer());
-                let got = match desk::off(desk::media(desk::painting_url(&base, place))).await {
-                    Ok(bytes) => decode(cx, ImageFormat::Jpeg, bytes, svg)
-                        .await
-                        .map(|(image, ..)| image)
-                        .ok_or_else(|| format!("its {} painting does not decode", place.key())),
-                    Err(e) => Err(e.message),
-                };
+                let got =
+                    match desk::off(desk::media(desk::painting_url(&base, &place.key()))).await {
+                        Ok(bytes) => decode(cx, ImageFormat::Jpeg, bytes, svg)
+                            .await
+                            .map(|(image, ..)| image)
+                            .ok_or_else(|| format!("its {} painting does not decode", place.key())),
+                        Err(e) => Err(e.message),
+                    };
                 let _ = this.update(cx, |app, cx| match got {
                     Ok(p) => {
                         if let Some(w) = app.desks[d].world.as_mut() {
