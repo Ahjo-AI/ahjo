@@ -60,31 +60,27 @@ Before a change goes to main it passes one full set of checks. Choose either
   when that run is green.
   All agents here share GitHub's 5,000 requests an hour, so any loop of yours
   that asks GitHub waits at least 60 seconds between requests.
-- **The local checks** below, quicker for a small crate when `heavy status`
-  shows a free slot.
+- **The local checks**, quicker for a small crate when `heavy status` shows a
+  free slot. Run this in your worktree as a background job, naming every
+  crate you changed; with none it takes every app crate, which a change to
+  `kit/` needs besides the crates it changed:
 
-Run the local checks one build at a time, through `heavy`. `<GiB>` is 9 when
-the build includes an app crate (named `ahjo-app*` or `ahjo-*-app`; `heavy`
-has killed those at 7.5), and 4 for the rest. `tmux`
-on `PATH` here is a wrapper that refuses `kill-server`, so give the tests the
-real one, and the app crates the system `pkg-config`. The last line runs the
-guards in `bin/ahjo/tests` (`layout.rs`: dependencies, kit interactions,
-literal sizes; `areas.rs`: command names, the `ahjo` skill, and the
-glossaries' _Avoid_ words in docs, skills, help, tool descriptions and app
-strings; `mcp_quality.rs`: what the MCP costs an agent to carry, and whether
-a search in its own words finds the right tool; `mcp.rs`: what connected
-apps such as ChatGPT can reach), which a page or area crate's own tests
-never run:
+  `skills/change-ahjo/check <crate>...`
 
-```sh
-export AHJO_REQUIRE_TMUX=1 AHJO_TMUX=/home/linuxbrew/.linuxbrew/bin/tmux PKG_CONFIG=/usr/bin/pkg-config
-cargo fmt --check
-heavy run --memory <GiB> -- cargo clippy -p <crate> --all-targets -- -D warnings
-heavy run --memory <GiB> -- cargo nextest run -p <crate>
-heavy run --memory 4 -- cargo nextest run -p ahjo --test layout --test areas --test mcp_quality --test mcp
-```
-
-Make style edits before the checks: a recheck waits for `heavy` again.
+  It is one `heavy` job of a size this machine carries, and passes when it
+  exits 0. Its last lines say how each part ended and name what failed:
+  `cargo fmt --check`, the guards, clippy, then the crates' tests. The guards
+  are in `bin/ahjo/tests`, and a page or area crate's own tests never run
+  them: `layout.rs` (dependencies, kit interactions, literal sizes),
+  `areas.rs` (command names, the `ahjo` skill, and the glossaries' _Avoid_
+  words in docs, skills, help, tool descriptions and app strings),
+  `mcp_quality.rs` (what the MCP costs an agent to carry, and whether a
+  search in its own words finds the right tool) and `mcp.rs` (what connected
+  apps such as ChatGPT can reach). Make style edits first: a recheck waits
+  for `heavy` again. A single build or test while you work goes through
+  `heavy run --memory <GiB>` too, with the variables the script exports: 9
+  when it includes an app crate (named `ahjo-app*` or `ahjo-*-app`), 4 for
+  the rest.
 
 When either set passes, push to main and bring the shared checkout up to it, which only
 moves `/srv/ahjo` when it is on `main` with no tracked file changed.
