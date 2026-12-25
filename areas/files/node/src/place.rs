@@ -17,13 +17,16 @@ use super::identity::{Identity, led_to};
 
 type Tell = fn(&Path) -> io::Result<Identity>;
 
+/// A folder that is there, and the names from it down to the path.
+type Above = (Identity, Vec<String>);
+
 /// A path, and once it is asked of, each folder it stands in.
 pub struct Place<'a> {
     path: &'a Path,
     tell: Tell,
     /// The path itself and the folders above it that are there, each with
     /// the names from it down to the path.
-    above: OnceCell<io::Result<Vec<(Identity, Vec<String>)>>>,
+    above: OnceCell<io::Result<Vec<Above>>>,
 }
 
 impl<'a> Place<'a> {
