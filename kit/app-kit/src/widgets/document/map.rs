@@ -702,6 +702,16 @@ pub fn read(text: &str, how: &Reading) -> Vec<Block> {
         from = end;
     }
     reader.blocks(&lines[from..], 0, 0);
+    // A text typed in has a line to type on, also when none of it is shown.
+    if reader.blocks.is_empty() && how.caret.is_some() {
+        reader.blocks.push(Block {
+            kind: Kind::Para,
+            bytes: text.len()..text.len(),
+            quotes: 0,
+            depth: 0,
+            pieces: vec![Piece::empty(text.len())],
+        });
+    }
     reader.blocks
 }
 

@@ -5,6 +5,7 @@ use super::look::Look;
 use super::map::{Block, Kind, Piece, Style};
 use crate::text::text_select::overlay;
 use crate::theme::alpha;
+use crate::widgets::code::FOUND_WASH;
 use gpui::{
     Div, FontStyle, FontWeight, HighlightStyle, Hsla, Pixels, SharedString, StrikethroughStyle,
     StyledText, TextLayout, UnderlineStyle, div, prelude::*, px,
@@ -18,6 +19,8 @@ pub(super) struct Set<'a> {
     pub link: &'a dyn Fn(&str) -> Hsla,
     /// The bytes chosen.
     pub chosen: Option<Range<usize>>,
+    /// The bytes a find found, in order.
+    pub found: &'a [Range<usize>],
     /// The bytes an input method is composing.
     pub composed: Option<Range<usize>>,
     pub width: Pixels,
@@ -180,6 +183,16 @@ impl Set<'_> {
     /// One text, at least a line high: an empty one is a line too.
     fn piece(&self, p: &Piece, line: f32, layouts: &mut Vec<TextLayout>) -> Div {
         let mut styles = self.styles(p);
+        let first = self.found.partition_point(|r| r.end <= p.bytes.start);
+        let here = self.found[first..].iter();
+        for r in here.take_while(|r| r.start < p.bytes.end) {
+            if let Some(drawn) = p.drawn(r) {
+                styles = overlay(&styles, drawn, |s| HighlightStyle {
+                    background_color: Some(alpha(self.look.caret, FOUND_WASH)),
+                    ..s
+                });
+            }
+        }
         if let Some(drawn) = self.chosen.as_ref().and_then(|r| p.drawn(r)) {
             styles = overlay(&styles, drawn, |s| HighlightStyle {
                 background_color: Some(self.look.selection),

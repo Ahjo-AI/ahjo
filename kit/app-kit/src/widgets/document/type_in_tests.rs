@@ -470,3 +470,75 @@ fn a_document_only_read_takes_no_keys(cx: &mut TestAppContext) {
     );
     assert_eq!(t.told(), []);
 }
+
+/// A page of which nothing is shown has a line to type on, and what is
+/// typed there is no part of what is hidden.
+#[gpui::test]
+fn a_page_all_hidden_has_a_place_to_type(cx: &mut TestAppContext) {
+    for head in ["---\nkind: a\n---", "---\nkind: a\n---\n"] {
+        let mut t = typist("", true, cx);
+        let page = Page {
+            may_type: true,
+            hides: Some(std::rc::Rc::new(move |_| {
+                std::iter::once(0..head.len()).collect()
+            })),
+            ..Page::default()
+        };
+        t.d.update(t.cx, |d, cx| d.open(head.into(), page, cx));
+        t.settle();
+        t.caret();
+        let head = head.trim_end();
+        // A key that changes nothing leaves every byte.
+        t.keys("backspace");
+        let left = t.keys("space");
+        assert_eq!(left.replace('|', "").trim_end(), head);
+        assert_eq!(t.types("Words"), format!("{head}\nWords|"));
+        t.keys("ctrl-a");
+        assert_eq!(t.keys("backspace"), format!("{head}\n|"));
+        assert_eq!(t.types("New"), format!("{head}\nNew|"));
+        t.caret();
+    }
+}
+
+/// What the page puts in place of what was typed is one step to undo, and
+/// what it keeps out of sight is none.
+#[gpui::test]
+fn the_page_changes_the_text_as_a_step_or_beside_them(cx: &mut TestAppContext) {
+    let mut t = typist("day: 1\n\nSee ", true, cx);
+    t.keys("ctrl-end");
+    t.types("[[ti");
+    let (words, at) = (t.d).read_with(t.cx, |d, _| {
+        let (words, at) = d.at_caret().unwrap();
+        (words.to_string(), at)
+    });
+    assert_eq!((&*words, at), ("See [[ti", 8));
+    t.told();
+    t.d.update(t.cx, |d, cx| d.put(4..8, "[[tides]]", cx));
+    assert_eq!(t.shown(), "day: 1\n\nSee [[tides]]|");
+    assert_eq!(t.told(), [DocumentEvent::Changed]);
+    t.d.update(t.cx, |d, cx| {
+        let text = d.text().replace("day: 1", "day: 22");
+        d.amend(&text, cx)
+    });
+    assert_eq!(t.shown(), "day: 22\n\nSee [[tides]]|");
+    assert_eq!(t.told(), []);
+    let undone = t.keys("ctrl-z");
+    assert!(undone.ends_with("ti|"), "{undone}");
+    assert!(t.keys("ctrl-y").ends_with("See [[tides]]|"));
+}
+
+/// Find looks in the words as they are drawn, over marks they do not show,
+/// and a place gone to is chosen and in view.
+#[gpui::test]
+fn find_reads_what_is_drawn(cx: &mut TestAppContext) {
+    let text = format!("A so**me**thing.\n\n{}Something", "Line.\n\n".repeat(60));
+    let mut t = typist(&text, true, cx);
+    let found = (t.d).update(t.cx, |d, cx| d.find("something", cx).to_vec());
+    let drawn: Vec<&str> = found.iter().map(|r| &text[r.clone()]).collect();
+    assert_eq!(drawn, ["so**me**thing", "Something"]);
+    t.d.update(t.cx, |d, cx| d.go_to(found[1].clone(), cx));
+    t.settle();
+    let seen = t.d.read_with(t.cx, |d, _| d.where_is("Something"));
+    assert!(seen.is_some_and(|(at, _)| at.y < px(300.)), "{seen:?}");
+    assert!(t.d.update(t.cx, |d, cx| d.find("", cx).is_empty()));
+}

@@ -4,12 +4,12 @@
 
 use super::edit::{Edit, On, Reach};
 use super::map::{Block, Item, Kind, Style};
-use super::view::{Document, DocumentEvent};
+use super::view::{Document, DocumentEvent, moved};
 use crate::menu::MenuRow;
 use crate::widgets::field::{self, CARET};
 use crate::widgets::select;
 use crate::widgets::typing::{next, previous, word_left, word_right};
-use crate::widgets::undo::TextEdit;
+use crate::widgets::undo::{TextEdit, same_ends};
 use gpui::{
     App, Bounds, Context, Div, ElementInputHandler, Entity, EntityInputHandler, KeyBinding, Pixels,
     Point, Stateful, TextLayout, UTF16Selection, Window, WrappedLineLayout, actions, fill, point,
@@ -153,12 +153,14 @@ impl Document {
         cx: &mut Context<Self>,
         edits: impl FnOnce(&On, &Range<usize>, Option<&[Style]>) -> Vec<Edit>,
     ) -> bool {
+        let line = self.begin_line();
         let edits = self.on(|on| edits(on, &self.typing.selected, self.next.as_deref()));
         let (any, changes) = (
             !edits.is_empty(),
             edits.iter().any(|e| !e.changes.is_empty()),
         );
         if !any {
+            self.end_line(line);
             return false;
         }
         let was = self.typing.text.clone();
@@ -185,6 +187,114 @@ impl Document {
             cx.emit(DocumentEvent::Changed);
         }
         true
+    }
+
+    /// Ends a last line that is not shown, so that what is typed after it
+    /// is not in it; answers where the text ended, if it was so, for
+    /// [`end_line`](Self::end_line).
+    fn begin_line(&mut self) -> Option<usize> {
+        let end = self.typing.text.len();
+        let only = matches!(&self.blocks[..], [only] if only.bytes == (end..end));
+        if !only || end == 0 || self.typing.text.ends_with('\n') {
+            return None;
+        }
+        // The undo ring holds whole texts, and brings back the one without.
+        let eol = self.on(|on| on.eol());
+        self.typing.text.push_str(eol);
+        let at = self.typing.text.len();
+        self.typing.move_to(at);
+        self.blocks = self.page.read(&self.typing.text, at);
+        Some(end)
+    }
+
+    /// Takes the line begun away again, if nothing was typed on it.
+    fn end_line(&mut self, begun: Option<usize>) {
+        let is_bare = |end: &usize| self.typing.text[*end..].trim().is_empty();
+        if let Some(end) = begun.filter(is_bare) {
+            self.typing.text.truncate(end);
+            self.typing.move_to(end);
+            self.blocks = self.page.read(&self.typing.text, end);
+        }
+    }
+
+    /// The words of the text the caret is in, and its place in them. None
+    /// in code, and while something is chosen.
+    pub fn at_caret(&self) -> Option<(&str, usize)> {
+        let (n, piece, at) = self.drawn_at(self.typing.cursor())?;
+        let b = &self.blocks[n];
+        let is_words = self.selection().is_none() && !matches!(b.kind, Kind::Code(_));
+        is_words.then(|| (&*b.pieces[piece].text, at))
+    }
+
+    /// Puts `markdown` in place of the words `drawn` of the text the caret
+    /// is in, as one step to undo, and the caret after it.
+    pub fn put(&mut self, drawn: Range<usize>, markdown: &str, cx: &mut Context<Self>) {
+        let Some((n, piece, _)) = self.drawn_at(self.typing.cursor()) else {
+            return;
+        };
+        let p = &self.blocks[n].pieces[piece];
+        let at = p.place(drawn.start);
+        let start = p.own(drawn.start).map_or(at, |own| own.start);
+        let bytes = start..p.place(drawn.end).max(start);
+        let mut text = self.typing.text.clone();
+        text.replace_range(bytes, markdown);
+        self.change_to(&text, Some(start + markdown.len()), cx);
+    }
+
+    /// Makes the text `text`, as one step to undo, the caret at `at` or
+    /// where it was in the words.
+    pub fn change_to(&mut self, text: &str, at: Option<usize>, cx: &mut Context<Self>) {
+        if self.become_text(text, at, true, cx) {
+            self.after(cx);
+            cx.emit(DocumentEvent::Changed);
+        }
+    }
+
+    /// Makes the text `text`, beside the steps to undo: for what the page
+    /// itself keeps in it out of sight, such as the day it was saved.
+    pub fn amend(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.become_text(text, None, false, cx);
+    }
+
+    fn become_text(
+        &mut self,
+        text: &str,
+        at: Option<usize>,
+        step: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let was = self.typing.text.clone();
+        if was == text {
+            return false;
+        }
+        let moved = moved(&was, text);
+        let (chosen, reversed) = (self.typing.selected.clone(), self.typing.reversed);
+        let selected = match at {
+            Some(at) => at..at,
+            None => moved(chosen.start)..moved(chosen.end),
+        };
+        match step {
+            true => {
+                let (head, tail) = same_ends(&was, text);
+                let with = text[head..text.len() - tail].to_string();
+                let change = (head..was.len() - tail, with);
+                (self.typing).replace_ranges(&[change], selected, TextEdit::Whole);
+            }
+            false => {
+                self.typing.text = text.to_string();
+                self.typing.selected = selected;
+                self.typing.reversed = reversed;
+            }
+        }
+        self.next = None;
+        let blocks = self.page.read(text, self.typing.cursor());
+        self.show(&was, blocks, cx);
+        true
+    }
+
+    /// Puts the caret after the last words.
+    pub fn go_to_end(&mut self, cx: &mut Context<Self>) {
+        self.ends(false, false, cx);
     }
 
     fn after(&mut self, cx: &mut Context<Self>) {
@@ -726,7 +836,8 @@ impl EntityInputHandler for Document {
         cx: &mut Context<Self>,
     ) {
         let composing = self.typing.marked.is_some();
-        let r = self.typed_over(r);
+        let line = self.begin_line();
+        let r = self.typed_over(r.filter(|_| line.is_none()));
         let was = self.typing.text.clone();
         self.change(cx, |on, _, next| match text.contains(['\n', '\r']) {
             true => on.pasted(&r, text).into_iter().collect(),
@@ -739,6 +850,7 @@ impl EntityInputHandler for Document {
             }
         });
         self.typing.marked = None;
+        self.end_line(line);
         // What stays as it was composed was not told of yet.
         if composing && self.typing.text == was {
             cx.emit(DocumentEvent::Changed);
@@ -757,8 +869,10 @@ impl EntityInputHandler for Document {
             true => TextEdit::Join,
             false => TextEdit::Whole,
         };
-        let r = self.typed_over(r);
+        let line = self.begin_line();
+        let r = self.typed_over(r.filter(|_| line.is_none()));
         self.compose(&r, text, selected, step, cx);
+        self.end_line(line);
     }
 
     fn bounds_for_range(

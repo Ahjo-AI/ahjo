@@ -15,6 +15,7 @@ use super::map::{self, Block, Kind, Piece, Reading, Style};
 use super::type_in::Turn;
 use crate::menu::MenuRow;
 use crate::popup;
+use crate::text::find_all;
 use crate::text::text_select::word_at;
 use crate::widgets::select;
 use crate::widgets::typing::Typing;
@@ -110,6 +111,17 @@ pub(super) struct Laid {
     pub layout: TextLayout,
 }
 
+/// Where a place of the text `was` is in the text it became.
+pub(super) fn moved(was: &str, now: &str) -> impl Fn(usize) -> usize + use<> {
+    let (head, tail) = same_ends(was, now);
+    let (was, now) = (was.len(), now.len());
+    move |at| match at {
+        at if at <= head => at,
+        at if at + tail >= was => at + now - was,
+        _ => head,
+    }
+}
+
 /// A press whose button is still down.
 pub(super) struct Press {
     at: Point<Pixels>,
@@ -149,6 +161,8 @@ pub struct Document {
     hold: Option<(usize, f32)>,
     scroll: Option<ScrollHandle>,
     pub(super) press: Option<Press>,
+    /// The places a find found, washed.
+    found: Vec<Range<usize>>,
     /// The link under the pointer: block, piece and span.
     over: Option<(usize, usize, usize)>,
     pub(super) focus: FocusHandle,
@@ -183,6 +197,7 @@ impl Document {
             hold: None,
             scroll: None,
             press: None,
+            found: vec![],
             over: None,
             focus: cx.focus_handle(),
         }
@@ -235,13 +250,8 @@ impl Document {
     /// view, stay. The steps to undo are of the text before it, and go.
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
         let was = std::mem::take(&mut self.typing.text);
-        let (head, tail) = same_ends(&was, &text);
         // What was chosen goes on being chosen while its words stay.
-        let moved = |at: usize| match at {
-            at if at <= head => at,
-            at if at + tail >= was.len() => at + text.len() - was.len(),
-            _ => text.floor_char_boundary(head),
-        };
+        let moved = moved(&was, &text);
         let (chosen, caret) = (self.typing.selected.clone(), self.typing.cursor());
         let to = moved(chosen.start)..moved(chosen.end);
         let stays = was.as_bytes()[chosen.clone()] == text.as_bytes()[to.clone()];
@@ -377,6 +387,14 @@ impl Document {
 
     fn take(&mut self, blocks: Vec<Block>, cx: &mut Context<Self>) {
         self.blocks = blocks;
+        // With nothing else shown, the caret is on the line there is to
+        // type on.
+        if self.page.may_type
+            && let [only] = &self.blocks[..]
+            && only.bytes.is_empty()
+        {
+            self.typing.move_to(only.bytes.start);
+        }
         self.read_at = self.typing.cursor();
         self.laid.clear();
         // A link pointed at is another now, or none.
@@ -450,6 +468,7 @@ impl Document {
             look: &self.look,
             link: &link,
             chosen: self.selection(),
+            found: &self.found,
             composed: self.typing.marked.clone(),
             width: px(self.width),
         };
@@ -635,6 +654,32 @@ impl Document {
         self.typing.move_to(from);
         self.typing.select_to(to);
         self.next = None;
+    }
+
+    /// Chooses the text's `bytes` and brings them into view.
+    pub fn go_to(&mut self, bytes: Range<usize>, cx: &mut Context<Self>) {
+        self.select(bytes, cx);
+        self.reveal = 3;
+    }
+
+    /// Washes the places where the drawn words hold `words`, the case of
+    /// Latin letters aside, and answers them; none for no words.
+    pub fn find(&mut self, words: &str, cx: &mut Context<Self>) -> &[Range<usize>] {
+        let pieces = self.blocks.iter().flat_map(|b| &b.pieces);
+        let found = pieces.flat_map(|p| {
+            find_all(&p.text, words).into_iter().filter_map(|r| {
+                let last = p.text.floor_char_boundary(r.end - 1);
+                Some(p.own(r.start)?.start..p.own(last)?.end)
+            })
+        });
+        let mut found: Vec<Range<usize>> = found.collect();
+        // A link's name that holds them twice is one place.
+        found.dedup();
+        if self.found != found {
+            self.found = found;
+            cx.notify();
+        }
+        &self.found
     }
 
     /// Nothing is chosen any more.

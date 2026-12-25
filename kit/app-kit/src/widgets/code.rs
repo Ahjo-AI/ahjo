@@ -42,7 +42,7 @@ const MARK_WASH: f32 = 0.07;
 /// glance and a click away, beside the scroll thumb.
 const RULER_W: f32 = 10.;
 /// A found stretch's wash, in the terminal's yellow as finds are elsewhere.
-const FOUND_WASH: f32 = 0.22;
+pub(super) const FOUND_WASH: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeEvent {

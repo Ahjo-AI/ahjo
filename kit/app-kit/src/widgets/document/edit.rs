@@ -81,7 +81,7 @@ struct Spot {
 }
 
 impl<'a> On<'a> {
-    fn eol(&self) -> &'static str {
+    pub fn eol(&self) -> &'static str {
         match self.text.find('\n') {
             Some(n) if self.text[..n].ends_with('\r') => "\r\n",
             _ => "\n",
