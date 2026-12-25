@@ -6617,6 +6617,41 @@ fn save_and_close_during_a_save_saves_what_was_typed_since(cx: &mut TestAppConte
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// So it does when another file is shown before the earlier save lands,
+/// and that file stays shown (ahjo-143l).
+#[gpui::test]
+fn save_and_close_finishes_after_another_file_is_shown(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-close-typed-left");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::holding(&running.url, "PUT", Holds::Answer);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let note = key_of(&running, &root, "note.txt");
+    let other = key_of(&running, &root, "other.txt");
+    late.armed.store(true, SeqCst);
+    page.update(cx, |p, cx| p.save(cx));
+    late.holds(cx, 1);
+    press(cx, "x");
+    page.update_in(cx, |p, w, cx| {
+        p.close_tab(note.clone(), w, cx);
+        p.close_saving(true, w, cx);
+        p.show_tab(other.clone(), w, cx);
+    });
+    late.release.store(1, SeqCst);
+    until(cx, "closed", |cx| {
+        page.read_with(cx, |p, _| p.tabs.at(&note).is_none())
+    });
+    assert_eq!(on_disk(&root), "editedx");
+    page.read_with(cx, |p, _| {
+        assert!(p.drafts.is_empty());
+        assert_eq!(p.opened.as_ref().unwrap().key(), other);
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Save in an editor with nothing typed in it, over a file that changed,
 /// asks nothing: there is no edit to keep, and the file shows as it is now.
 #[gpui::test]
@@ -6788,6 +6823,42 @@ fn an_edit_is_saved_back_with_the_folder_that_went(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Saved back with its folder though another file is shown before the
+/// folder is made again (ahjo-63oi).
+#[gpui::test]
+fn saving_back_with_the_folder_goes_on_with_another_file_shown(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-folder-went-left");
+    let folder = root.join("sub/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.txt"), "before").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::holding(&running.url, "POST", Holds::Answer);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-sub");
+    let note = folder.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    begin_edit(cx, &page, "note.txt");
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-restore");
+    // The first try is refused, its folder being gone, once another shows.
+    late.armed.store(true, SeqCst);
+    click(cx, "conflict-restore");
+    late.holds(cx, 1);
+    click(cx, "file-row-other.txt");
+    until(cx, "the other", |cx| text_of(cx, &page) == "other");
+    late.release.store(1, SeqCst);
+    until(cx, "saved back", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    assert_eq!(std::fs::read(folder.join("note.txt")).unwrap(), b"edited");
+    assert_eq!(text_of(cx, &page), "other");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// What was said of a name refused goes once another is accepted, and when
 /// the naming is given up (ahjo-e8o5).
 #[gpui::test]
@@ -6830,6 +6901,7 @@ fn a_file_renamed_during_its_save_does_not_conflict_with_it(cx: &mut TestAppCont
         (Holds::Answer, false),
         (Holds::Answer, true),
         (Holds::Request, false),
+        (Holds::Request, true),
     ] {
         let mut cx = cx.clone();
         let root = ahjo_testkit::fresh_dir("files-renamed-saving");
