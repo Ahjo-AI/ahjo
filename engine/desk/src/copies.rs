@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -69,6 +70,8 @@ pub struct Copies {
     wanted: Wanted,
     /// One move at a time.
     moving: Mutex<()>,
+    /// The server stops: what still waits is moved after the next start.
+    ending: AtomicBool,
 }
 
 /// What [`Copies::move_waiting`] left.
@@ -99,7 +102,14 @@ impl Copies {
             sound: Mutex::default(),
             wanted: Wanted::default(),
             moving: Mutex::default(),
+            ending: AtomicBool::new(false),
         })
+    }
+
+    /// Has a move end after the copy it is at, as a server that stops waits
+    /// for it, and hundreds may be on their way to a slow disk.
+    pub fn end(&self) {
+        self.ending.store(true, Ordering::Relaxed);
     }
 
     /// Which of these are not held, or no longer what they were: to be sent.
@@ -181,6 +191,11 @@ impl Copies {
         let (mut copies, mut why) = (0, String::new());
         for copy in all(&self.near) {
             let copy = copy.map_err(failed)?;
+            if self.ending.load(Ordering::Relaxed) {
+                copies += 1;
+                "the desk is stopping".clone_into(&mut why);
+                continue;
+            }
             let moved = (self.claim()).and_then(|far| self.move_one(&copy, &far));
             if let Err(error) = moved {
                 copies += 1;
@@ -509,6 +524,27 @@ mod tests {
         fs::write(data.path().join("media/.part-x"), "el").unwrap();
         let copies = Copies::open(data.path(), None).unwrap();
         assert_eq!((files(data.path()), held(&copies, &oak)), (1, "oak".into()));
+    }
+
+    #[test]
+    fn a_server_that_stops_leaves_what_waits_for_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, drive) = (dir.path().join("data"), dir.path().join("drive"));
+        fs::create_dir(&drive).unwrap();
+        let open = || Copies::open(&data, Some(drive.clone())).unwrap();
+        let copies = open();
+        let oak = post(&copies, "oak");
+        post(&copies, "elm");
+        copies.end();
+        assert_eq!(copies.move_waiting().unwrap().copies, 2);
+        assert_eq!(held(&copies, &oak), "oak");
+
+        let copies = open();
+        assert_eq!(copies.move_waiting().unwrap(), Waiting::default());
+        assert_eq!(
+            (files(&data.join(NEAR)), held(&copies, &oak)),
+            (0, "oak".into())
+        );
     }
 
     #[test]

@@ -362,6 +362,7 @@ impl Area for Desk {
 
     /// Ends the checks that run: the next start says so on their asks.
     fn stop(&self) -> BoxFuture<'_, ()> {
+        self.media.copies.end();
         let mut checks = std::mem::take(&mut *self.tasks());
         Box::pin(async move { checks.shutdown().await })
     }
