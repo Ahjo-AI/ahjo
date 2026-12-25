@@ -519,43 +519,23 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
     let (session, pane) = target(&ctx, &args.session, args.pane).await?;
     let (server, own) = ctx.hub.pane(pane).context("the pane went")?;
     let input_blocked = server.engine.input_blocked(own).await?;
-    let (cut, next_cursor, text) = if all || args.lines.is_some() || args.cursor.is_some() {
+    let of_answer = (args.cursor.as_deref()).filter(|cursor| cursor.starts_with(ANSWER));
+    let (cut, next_cursor, text) = if let Some(cursor) = of_answer {
+        let answer = ctx.hub.answer(&session.id).with_context(|| {
+            format!(
+                "no whole answer of {} is kept: {NO_ANSWER}; read its screen without cursor",
+                session.name
+            )
+        })?;
+        let lines: Vec<_> = answer.trim_end().lines().collect();
+        let cursor = Some(cursor).filter(|cursor| *cursor != ANSWER);
+        portion(&lines, &session, ANSWER, cursor, args.lines)?
+    } else if all || args.lines.is_some() || args.cursor.is_some() {
         let capture = search::capture(server.backend(), own).await?;
         let plain = strip_escapes(&capture);
         let lines: Vec<_> = plain.trim_end().lines().collect();
-        let of = lines.len();
-        let whole = Place { line: of, byte: 0 };
-        let end = match &args.cursor {
-            None => whole,
-            Some(cursor) => Place::read(cursor, &session.id, pane, &lines).with_context(|| {
-                format!(
-                    "cursor {cursor:?} fits nothing {} shows now: it is of another session or \
-                     pane, or the lines have changed; start again without cursor",
-                    session.name
-                )
-            })?,
-        };
-        let is_chat = ahjo_node_kit::mcp::summary(None);
-        let most = if is_chat { CHAT_PART } else { usize::MAX };
-        let (start, text) = part(&lines, end, args.lines.unwrap_or(usize::MAX), most);
-        let next = (start > Place::default()).then(|| start.cursor(&session.id, pane, &lines));
-        let last = end.line + usize::from(end.byte > 0);
-        let cut = (next.is_some() || end < whole).then(|| match (&next, &args.cursor) {
-            (_, None) if !is_chat => format!(
-                "the newest {} of {of} lines; --lines <n> or --all for more",
-                last - start.line
-            ),
-            (None, _) => format!("lines 1 to {last} of {of}: the first there are"),
-            (Some(next), _) => format!(
-                "lines {} to {last} of {of}{}; for what is above, the same call with cursor {next}",
-                start.line + 1,
-                match start.byte {
-                    0 => "",
-                    _ => ", the first of them from within: it begins in the part above",
-                }
-            ),
-        });
-        (cut, next, text)
+        let of = pane.to_string();
+        portion(&lines, &session, &of, args.cursor.as_deref(), args.lines)?
     } else {
         (None, None, visible(&ctx, pane).await?.trim_end().into())
     };
@@ -568,6 +548,62 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
         input_blocked,
         text,
     })
+}
+
+/// The cursor of an agent's whole last answer, and what begins those of its
+/// parts.
+pub(crate) const ANSWER: &str = "answer";
+
+/// Why an agent's answer may not be kept.
+pub(crate) const NO_ANSWER: &str = "this node keeps one from the agent's own notice, until its \
+                                    next turn or a restart of the node";
+
+/// The part of `lines` that ends at `cursor`, or at their end: what it leaves
+/// out, the cursor of the lines above it, and its text. `of` says what the
+/// lines are: a pane, or [`ANSWER`].
+pub(crate) fn portion(
+    lines: &[&str],
+    session: &SessionInfo,
+    of: &str,
+    cursor: Option<&str>,
+    count: Option<usize>,
+) -> Result<(Option<String>, Option<String>, String)> {
+    let total = lines.len();
+    let whole = Place {
+        line: total,
+        byte: 0,
+    };
+    let end = match cursor {
+        None => whole,
+        Some(cursor) => Place::read(cursor, &session.id, of, lines).with_context(|| {
+            format!(
+                "cursor {cursor:?} fits nothing {} shows now: it is of another session or \
+                 pane, or the lines have changed; start again without cursor",
+                session.name
+            )
+        })?,
+    };
+    let is_chat = ahjo_node_kit::mcp::summary(None);
+    let most = if is_chat { CHAT_PART } else { usize::MAX };
+    let (start, text) = part(lines, end, count.unwrap_or(usize::MAX), most);
+    let next = (start > Place::default()).then(|| start.cursor(&session.id, of, lines));
+    let last = end.line + usize::from(end.byte > 0);
+    let cut = (next.is_some() || end < whole).then(|| match (&next, cursor) {
+        (_, None) if !is_chat => format!(
+            "the newest {} of {total} lines; --lines <n> or --all for more",
+            last - start.line
+        ),
+        (None, _) => format!("lines 1 to {last} of {total}: the first there are"),
+        (Some(next), _) => format!(
+            "lines {} to {last} of {total}{}; for what is above, the same call with cursor {next}",
+            start.line + 1,
+            match start.byte {
+                0 => "",
+                _ => ", the first of them from within: it begins in the part above",
+            }
+        ),
+    });
+    Ok((cut, next, text))
 }
 
 /// The most bytes of lines that a chat gets in one answer of `session read`:
@@ -584,20 +620,20 @@ struct Place {
 }
 
 impl Place {
-    /// The cursor of this place: the pane, the place, and a hash of the
+    /// The cursor of this place: what the lines are of, the place, and a hash of the
     /// session and every line above, by which [`Place::read`] knows
     /// whether they still stand there.
-    fn cursor(self, session: &str, pane: PaneId, lines: &[&str]) -> String {
+    fn cursor(self, session: &str, of: &str, lines: &[&str]) -> String {
         let above = &lines[..self.line];
         let within = lines.get(self.line).map_or("", |line| &line[..self.byte]);
         let mut hasher = DefaultHasher::new();
         (session, above, within).hash(&mut hasher);
         let hash = hasher.finish() as u32;
-        format!("{pane}.{}.{}.{hash:08x}", self.line, self.byte)
+        format!("{of}.{}.{}.{hash:08x}", self.line, self.byte)
     }
 
     /// The place of `cursor`, if it is one of these lines as they are now.
-    fn read(cursor: &str, session: &str, pane: PaneId, lines: &[&str]) -> Option<Place> {
+    fn read(cursor: &str, session: &str, of: &str, lines: &[&str]) -> Option<Place> {
         let mut fields = cursor.trim().split('.').skip(1);
         let mut number = || fields.next()?.parse().ok();
         let (line, byte) = (number()?, number()?);
@@ -606,7 +642,7 @@ impl Place {
             Some(line) => line.is_char_boundary(byte),
             None => line == lines.len() && byte == 0,
         };
-        (is_in && place.cursor(session, pane, lines) == cursor.trim()).then_some(place)
+        (is_in && place.cursor(session, of, lines) == cursor.trim()).then_some(place)
     }
 }
 
@@ -952,8 +988,8 @@ mod tests {
         while end > Place::default() {
             let (start, text) = part(lines, end, usize::MAX, most);
             assert!(start < end, "{start:?} is not above {end:?}");
-            let cursor = start.cursor("$1", 7, lines);
-            assert_eq!(Place::read(&cursor, "$1", 7, lines), Some(start));
+            let cursor = start.cursor("$1", "7", lines);
+            assert_eq!(Place::read(&cursor, "$1", "7", lines), Some(start));
             parts.push((start, text));
             end = start;
         }
@@ -983,21 +1019,21 @@ mod tests {
         let lines: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         let place = Place { line: 20, byte: 3 };
-        let cursor = place.cursor("$1", 7, &lines);
-        assert_eq!(Place::read(&cursor, "$1", 7, &lines), Some(place));
-        assert_eq!(Place::read(&cursor, "$2", 7, &lines), None);
-        assert_eq!(Place::read(&cursor, "$1", 8, &lines), None);
+        let cursor = place.cursor("$1", "7", &lines);
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines), Some(place));
+        assert_eq!(Place::read(&cursor, "$2", "7", &lines), None);
+        assert_eq!(Place::read(&cursor, "$1", "8", &lines), None);
         // The oldest lines went, or new ones stand there.
-        assert_eq!(Place::read(&cursor, "$1", 7, &lines[4..]), None);
-        assert_eq!(Place::read(&cursor, "$1", 7, &lines[..10]), None);
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines[4..]), None);
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines[..10]), None);
         // One far above was drawn anew, those right above were not.
         let mut redrawn = lines.clone();
         redrawn[2] = "another";
-        assert_eq!(Place::read(&cursor, "$1", 7, &redrawn), None);
+        assert_eq!(Place::read(&cursor, "$1", "7", &redrawn), None);
         // Lines written below change nothing above it.
-        assert_eq!(Place::read(&cursor, "$1", 7, &lines[..30]), Some(place));
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines[..30]), Some(place));
         for bad in ["", "20", "7.20", "7.20.3", "7.99.0.00000000", "x.y.z.w"] {
-            assert_eq!(Place::read(bad, "$1", 7, &lines), None, "{bad}");
+            assert_eq!(Place::read(bad, "$1", "7", &lines), None, "{bad}");
         }
     }
 

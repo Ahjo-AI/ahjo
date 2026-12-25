@@ -513,11 +513,17 @@ impl Hub {
 
     /// Keeps a hook's report as the session's last event and tells every
     /// client. Refused for a session the hub doesn't list.
-    pub fn record_event(&self, session: &str, kind: Kind, summary: String) -> Result<()> {
+    pub fn record_event(
+        &self,
+        session: &str,
+        kind: Kind,
+        summary: String,
+        answer: Option<String>,
+    ) -> Result<()> {
         if !self.sessions().iter().any(|s| s.id == session) {
             bail!("no session {session:?}");
         }
-        self.events.record(session, kind, summary);
+        self.events.record(session, kind, summary, answer);
         self.generation.send_modify(|n| *n += 1);
         Ok(())
     }
@@ -531,6 +537,25 @@ impl Hub {
             self.generation.send_modify(|n| *n += 1);
         }
         marked
+    }
+
+    /// The whole last answer of the session's agent, while it is kept.
+    pub fn answer(&self, session: &str) -> Option<Arc<str>> {
+        self.events.answer(session)
+    }
+
+    /// The session's agent was seen at work, or at rest.
+    pub fn observed(&self, session: &str, is_working: bool) {
+        self.events.observed(session, is_working);
+    }
+
+    /// Enter goes into `pane`: its agent's last answer is over.
+    fn entered(&self, pane: PaneId) {
+        let sessions = self.sessions();
+        let mut of = (sessions.iter()).filter(|s| s.panes.iter().any(|p| p.id == pane));
+        if let Some(session) = of.next() {
+            self.events.new_turn(&session.id);
+        }
     }
 
     /// The last event of each listed session that has one.
@@ -721,6 +746,9 @@ impl Hub {
     }
 
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
+        if data.contains(&b'\r') {
+            self.entered(pane);
+        }
         let (server, pane) = self.pane(pane).context("unknown pane")?;
         server.engine.send_input(pane, data).await
     }
@@ -733,6 +761,9 @@ impl Hub {
         data: Vec<u8>,
         untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
     ) -> Result<()> {
+        if data.contains(&b'\r') {
+            self.entered(pane);
+        }
         let by = Typist { pane, untaken };
         let (server, pane) = self.pane(pane).context("unknown pane")?;
         server.engine.type_input(pane, data, by).await
@@ -777,8 +808,12 @@ impl Hub {
         ready: bool,
         above: Option<usize>,
     ) -> Result<Delivering> {
-        let (server, pane) = self.pane(pane).context("unknown pane")?;
+        let (server, own) = self.pane(pane).context("unknown pane")?;
         let text = self.pasted(server, text, above).await?;
+        if enter {
+            self.entered(pane);
+        }
+        let pane = own;
         match ready {
             true => {
                 (server.engine)

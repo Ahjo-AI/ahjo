@@ -29,13 +29,19 @@ fn fresh_node_with(label: &str, more: &str) -> Option<(Server, Node)> {
 }
 
 /// A node on `tmux`, its scratch folder the one files root and the place of
-/// `launch.conf`, if the test writes one, with `more` config after its own.
+/// `launch.conf` and of `private.json`, the private workspaces, if the test
+/// writes them, with `more` config after its own.
 fn node_on(tmux: Server, more: &str) -> (Server, Node) {
     let config = tmux.dir().join("config.toml");
+    let list = tmux.dir().join("private.json");
+    let private = match list.exists() {
+        true => format!("private_workspaces = {list:?}\n"),
+        false => String::new(),
+    };
     std::fs::write(
         &config,
         format!(
-            "[terminals]\nsocket = {:?}\nlaunch = \"launch.conf\"\n\
+            "[terminals]\nsocket = {:?}\nlaunch = \"launch.conf\"\n{private}\
              [files]\nroots = [{:?}]\n{more}",
             tmux.socket_path(),
             tmux.dir()
@@ -2796,6 +2802,188 @@ async fn a_chat_reads_a_long_answer_whole_in_parts() {
     let gone = error_of(&chat("command_read", read).await);
     let gone = gone["message"].as_str().unwrap();
     assert!(gone.contains("start again without cursor"), "{gone}");
+}
+
+/// Reports that the agent in `session` finished with `answer`, as Codex
+/// does: the payload is an argument, or with `stdin` what Claude Code gives.
+fn finish(node: std::net::SocketAddr, session: &str, answer: &str, stdin: bool) {
+    let url = format!(
+        "http://{node}/api/agent/event?session=%24{}&event=finished",
+        &session[1..]
+    );
+    let key = match stdin {
+        true => "last_assistant_message",
+        false => "last-assistant-message",
+    };
+    let payload = json!({ "type": "agent-turn-complete", key: answer }).to_string();
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_ahjo"));
+    hook.args(["hook", &url])
+        .stdin(std::process::Stdio::piped());
+    if !stdin {
+        hook.arg(&payload);
+    }
+    let mut hook = hook.spawn().unwrap();
+    let mut pipe = hook.stdin.take().unwrap();
+    if stdin {
+        // The hook stops reading what is over the limit.
+        let _ = std::io::Write::write_all(&mut pipe, payload.as_bytes());
+    }
+    drop(pipe);
+    assert!(hook.wait().unwrap().success());
+}
+
+/// Of an agent on the alternate screen, as Codex is, the terminal keeps one
+/// screen: a chat gets its whole answer from the agent's own notice, until
+/// the next turn (ahjo-xc4x). A session in a private workspace is treated as
+/// its report is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_reads_a_whole_answer_that_the_terminal_does_not_keep() {
+    let Some(tmux) = Server::start_in("ahjo-kept-answer") else {
+        return;
+    };
+    let dir = tmux.dir().canonicalize().unwrap();
+    std::fs::create_dir(dir.join("secret")).unwrap();
+    std::fs::create_dir(dir.join("open")).unwrap();
+    let private = json!({ "roots": [{ "path": dir.join("secret") }] });
+    std::fs::write(dir.join("private.json"), private.to_string()).unwrap();
+    let agent = dir.join("codex");
+    ahjo_testkit::tmux::compile_program(
+        &agent,
+        r#"
+use std::io::{self, BufRead, Write};
+
+fn main() {
+    let show = |words: &str| {
+        print!("\x1b[?1049h\x1b[2J\x1b[H{words}\r\n\r\n› ");
+        io::stdout().flush().unwrap();
+    };
+    show("its last screen");
+    for said in io::stdin().lock().lines() {
+        let said = said.unwrap();
+        if said == "work" {
+            show("• Working (1s • esc to interrupt)");
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        show(&format!("heard {said}: its last screen"));
+    }
+}
+"#,
+    );
+    for name in ["open", "secret"] {
+        let folder = dir.join(name);
+        let folder = folder.to_str().unwrap();
+        let new = ["new-session", "-d", "-s", name, "-c", folder];
+        tmux.run(&[&new[..], &[agent.to_str().unwrap()]].concat());
+    }
+    let (tmux, node) = node_on(tmux, DOOR);
+    let (door, address) = (node.door(), node.address);
+    let chat =
+        async |tool: &str, arguments: Value| call(door, "/mcp/assistant", tool, arguments).await;
+    let show = async |name: &str, state: &str| {
+        ahjo_testkit::tmux::eventually_async(&format!("{name} is {state}"), async || {
+            let shown = chat("session_show", json!({ "session": name })).await;
+            let shown = shown["structuredContent"].clone();
+            let is_drawn = shown["screen"].as_str()?.contains("its last screen");
+            (is_drawn && shown["state"] == state).then_some(shown)
+        })
+        .await
+    };
+    // Every part of the answer, from the end that session_show gives.
+    let whole = async |shown: &Value| {
+        let mut whole = shown["answer"]["text"].as_str().expect("answer").to_owned();
+        let mut cut = shown["answer"]["cut"].as_str().map(str::to_owned);
+        while let Some(said) = cut {
+            let (_, read) = said.split_once("command_read ").expect(&said);
+            let read = serde_json::from_str::<Value>(read).unwrap();
+            let part = chat("command_read", read.clone()).await;
+            assert_eq!(part["isError"], false, "{part}");
+            let part = &part["structuredContent"];
+            assert!(part.to_string().len() < 11_000, "{part}");
+            whole = format!("{}\n{whole}", part["text"].as_str().unwrap());
+            cut = part["next_cursor"].as_str().map(|next| {
+                let mut read = read;
+                read["arguments"]["cursor"] = json!(next);
+                format!("command_read {read}")
+            });
+        }
+        whole
+    };
+    let lines = |count: usize, words: &str| -> String {
+        let lines: Vec<_> = (1..=count).map(|n| format!("line {n}{words}")).collect();
+        lines.join("\n")
+    };
+    let short = lines(400, " of what it found");
+    let long = lines(
+        400,
+        " of what the agent found, in words that take some more room",
+    );
+    assert!(short.len() < 16 * 1024 && long.len() > 16 * 1024);
+
+    let bare = show("open", "idle").await;
+    assert!(bare.get("answer").is_none(), "{bare}");
+    let above = bare["above"].as_str().unwrap();
+    assert!(above.contains("only the screen can be read"), "{above}");
+    let session = bare["session"].as_str().unwrap();
+    for answer in [&short, &long] {
+        finish(address, session, answer, false);
+        let shown = show("open", "finished").await;
+        assert!(shown["report"]["summary"].as_str().unwrap().chars().count() < 210);
+        assert_eq!(whole(&shown).await, *answer);
+    }
+
+    // A private one's is given as its report is.
+    let secret = show("secret", "idle").await;
+    finish(address, secret["session"].as_str().unwrap(), &short, false);
+    let secret = show("secret", "finished").await;
+    let open = show("open", "finished").await;
+    for (name, private) in [("open", false), ("secret", true)] {
+        let arguments = json!({ "session": name });
+        let windows = call(address, "/mcp", "session_list_windows", arguments).await;
+        assert_eq!(
+            windows["structuredContent"]["private"], private,
+            "{windows}"
+        );
+    }
+    for shown in [&open, &secret] {
+        assert_eq!(
+            shown["report"].is_null(),
+            shown["answer"].is_null(),
+            "{shown}"
+        );
+    }
+    assert_eq!(whole(&secret).await, short);
+
+    // The next turn drops it, whether Ahjo sent it or it was seen to begin.
+    let read = async |name: &str| {
+        let arguments = json!({ "session": name, "cursor": "answer" });
+        let read = json!({ "command": "session_read", "arguments": arguments });
+        chat("command_read", read).await
+    };
+    for name in ["open", "secret"] {
+        assert_eq!(read(name).await["isError"], false, "{name}");
+    }
+    let send = json!({ "session": "secret", "text": "hello" });
+    let sent = call(address, "/mcp", "session_send", send).await;
+    assert_eq!(sent["isError"], false, "{sent}");
+    tmux.run(&["send-keys", "-t", "open", "work", "Enter"]);
+    ahjo_testkit::tmux::eventually_async("open works", async || {
+        let shown = chat("session_show", json!({ "session": "open" })).await;
+        (shown["structuredContent"]["state"] == "working").then_some(())
+    })
+    .await;
+    for name in ["open", "secret"] {
+        let gone = error_of(&read(name).await);
+        let gone = gone["message"].as_str().unwrap();
+        assert!(gone.contains("no whole answer"), "{gone}");
+    }
+
+    // Too long to be read whole: it still says that the agent finished.
+    finish(address, session, &"x".repeat(200 * 1024), true);
+    let shown = show("open", "finished").await;
+    let summary = shown["report"]["summary"].as_str().unwrap();
+    assert!(summary.contains("too long to be read whole"), "{shown}");
+    assert!(shown.get("answer").is_none(), "{shown}");
+    drop(tmux);
 }
 
 /// Where a menu's options cannot be told apart, the call a chat is given to

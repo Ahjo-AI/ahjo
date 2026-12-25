@@ -29,7 +29,7 @@ use serde_json::json;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::agent_events::{Event, Kind};
-use crate::commands::{Ctx, find, target, visible};
+use crate::commands::{ANSWER, Ctx, NO_ANSWER, find, portion, target, visible};
 use crate::launch::{Launch, SHELL, check_name};
 use crate::projects;
 
@@ -139,6 +139,10 @@ fn look(ctx: &Ctx, session: &str, pane: PaneId, kind: Option<Harness>) -> Look {
         kind.or_else(|| session_harness(info)),
         ctx.hub.text(pane),
     );
+    // Without a harness, work is only output, which a redraw is too.
+    if kind.or_else(|| session_harness(info)).is_some() {
+        ctx.hub.observed(session, state == SessionState::Working);
+    }
     let state = agent_state(state, report.as_ref());
     Look {
         state,
@@ -333,7 +337,69 @@ fn detail(look: &Look, lines: usize) -> AgentDetail {
         report: look.report.as_ref().map(report_summary),
         last_output_seconds_ago: look.last_output,
         screen: look.screen.as_deref().map(|screen| tail(screen, lines)),
+        answer: None,
     }
+}
+
+/// [`detail`], and for a chat the agent's finished answer when its program
+/// keeps nothing above the screen (ahjo-xc4x): whole, or the end of a long
+/// one with the call that reads the part above.
+async fn detail_with_answer(
+    ctx: &Ctx,
+    info: &SessionInfo,
+    pane: PaneId,
+    look: &Look,
+    lines: usize,
+) -> AgentDetail {
+    let mut detail = detail(look, lines);
+    let is_chat = ahjo_node_kit::mcp::summary(None);
+    let kept = finished_answer(ctx, &info.id, look);
+    if let Some(answer) = kept.filter(|_| is_chat)
+        && history(ctx, pane)
+            .await
+            .is_none_or(|(on_alternate, _)| on_alternate)
+    {
+        let rows: Vec<&str> = answer.trim_end().lines().collect();
+        if let Ok((_, next, text)) = portion(&rows, info, ANSWER, None, None) {
+            let cut = next.map(|next| {
+                format!(
+                    "the end of an answer of {} lines; what is above it: {}",
+                    rows.len(),
+                    read_call(json!({ "session": info.name, "cursor": next }))
+                )
+            });
+            detail.answer = Some(SessionAnswer { cut, text });
+        }
+    }
+    detail
+}
+
+/// The whole answer the agent's last turn finished with, while it is kept.
+fn finished_answer(ctx: &Ctx, session: &str, look: &Look) -> Option<Arc<str>> {
+    (look.state == State::Finished).then(|| ctx.hub.answer(session))?
+}
+
+/// The `session_read` call as whoever asks makes it.
+fn read_call(arguments: serde_json::Value) -> String {
+    match ahjo_node_kit::mcp::summary(None) {
+        true => format!(
+            "command_read {}",
+            json!({ "command": "session_read", "arguments": arguments })
+        ),
+        false => format!("session_read {arguments}"),
+    }
+}
+
+/// Whether `pane` is on the alternate screen, and how many lines are above
+/// it; `None` where the terminals' server does not say (the Windows holder).
+async fn history(ctx: &Ctx, pane: PaneId) -> Option<(bool, usize)> {
+    let (server, own) = ctx.hub.pane(pane)?;
+    let target = format!("%{own}");
+    let format = "#{alternate_on} #{history_size}";
+    let asked = ["display-message", "-p", "-t", &target, format];
+    let told = server.backend().command(&asked).await.ok()?;
+    let (alternate, history) = told.trim().split_once(' ')?;
+    Some((alternate == "1", history.parse().ok()?))
 }
 
 /// `project search`: the project folders a fragment names.
@@ -787,8 +853,8 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     }
     Ok(SessionShown {
         node: ctx.node.clone(),
-        above: above(&ctx, &info.name, pane, &now, lines).await,
-        detail: Some(detail(&now, lines)),
+        above: above(&ctx, &info, pane, &now, lines).await,
+        detail: Some(detail_with_answer(&ctx, &info, pane, &now, lines).await),
         say: asks(&now, &info.name),
         name: Some(info.name.clone()),
         session: info.id,
@@ -803,45 +869,47 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
 /// terminals' server does not count them (the Windows holder).
 async fn above(
     ctx: &Ctx,
-    session: &str,
+    info: &SessionInfo,
     pane: PaneId,
     look: &Look,
     lines: usize,
 ) -> Option<String> {
+    let session = &info.name;
     let screen = look.screen.as_deref()?.lines().count();
-    let (server, own) = ctx.hub.pane(pane)?;
-    let target = format!("%{own}");
-    let format = "#{alternate_on} #{history_size}";
-    let asked = ["display-message", "-p", "-t", &target, format];
-    let told = server.backend().command(&asked).await.ok()?;
-    let (alternate, history) = told.trim().split_once(' ')?;
+    let (is_alternate, history) = history(ctx, pane).await?;
     let left_out = screen.saturating_sub(lines);
     // A program on the alternate screen, as Codex is, keeps what it showed
     // before to itself; the history is the shell's from before it.
-    let is_alternate = alternate == "1";
     let (rows, read) = match is_alternate {
         true => (left_out, json!({ "session": session })),
         false => (
-            history.parse::<usize>().ok()? + left_out,
+            history + left_out,
             json!({ "session": session, "all": true }),
         ),
     };
-    let call = match ahjo_node_kit::mcp::summary(None) {
-        true => format!(
-            "command_read {}",
-            json!({ "command": "session_read", "arguments": read })
+    let call = read_call(read);
+    let answer = match finished_answer(ctx, &info.id, look) {
+        _ if look.state == State::Working || session_harness(info).is_none() => String::new(),
+        Some(_) if ahjo_node_kit::mcp::summary(None) => "; its last answer is in answer".into(),
+        Some(_) => format!(
+            "; its whole last answer: {}",
+            read_call(json!({ "session": session, "cursor": ANSWER }))
         ),
-        false => format!("session_read {read}"),
+        None => {
+            format!("; no whole answer of it is kept ({NO_ANSWER}), so only the screen can be read")
+        }
     };
     match (rows, is_alternate) {
         (0, false) => None,
-        (0, true) => Some("nothing: its program keeps only this screen in the terminal".into()),
+        (0, true) => Some(format!(
+            "nothing: its program keeps only this screen in the terminal{answer}"
+        )),
         (_, false) => Some(format!(
             "{rows} more lines: {call}; next_cursor in its answer gives the ones above it"
         )),
         (_, true) => Some(format!(
             "{rows} more lines of this screen: {call}; its program keeps nothing above the screen \
-             in the terminal"
+             in the terminal{answer}"
         )),
     }
 }
@@ -1004,7 +1072,7 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     }
     Ok(SessionReplied {
         node: ctx.node.clone(),
-        detail: detail(&now, TAIL),
+        detail: detail_with_answer(&ctx, &info, pane, &now, TAIL).await,
         name: info.name.clone(),
         session: info.id,
         state: now.state,

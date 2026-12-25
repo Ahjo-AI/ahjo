@@ -7,6 +7,11 @@
 //! `ahjo hook`, which posts to [`routes`] with the session's hub id and
 //! the event in the address. The node keeps the report in memory: a restart forgets,
 //! which is what a notice should do. A report is dropped with its session.
+//!
+//! With the report of a finished turn the agent's whole answer is kept, for
+//! a program that keeps nothing above its screen, as Codex does
+//! (ahjo-xc4x): in memory too, until the next turn or the session's end, and
+//! the oldest go first when all together pass [`MAX_ANSWERS`].
 
 pub mod hooks;
 
@@ -29,6 +34,13 @@ use ahjo_term::engine::SessionInfo;
 
 /// The most a summary says: a hint for a toast, not a transcript.
 const SUMMARY_CHARS: usize = 200;
+
+/// The most bytes of whole answers kept, of all sessions together.
+const MAX_ANSWERS: usize = 4 * 1024 * 1024;
+
+/// What a report says of itself when its payload is over [`MAX_PAYLOAD`].
+const TOO_LONG: &str =
+    "The agent's message is too long to be read whole here; its screen has the end.";
 
 /// The most of a hook's payload that is read.
 pub use ahjo_node_kit::hook::MAX_PAYLOAD;
@@ -74,17 +86,29 @@ pub struct Event {
     pub seen: bool,
 }
 
+/// An agent's whole last answer.
+struct Answer {
+    text: Arc<str>,
+    /// When its report was heard.
+    at: u64,
+    /// The agent was seen at rest since: its hook runs while the turn is
+    /// still ending, so only after this is work a new turn.
+    is_settled: bool,
+}
+
 /// The last report of every session that has made one.
 #[derive(Default)]
 pub struct Events {
     by_session: Mutex<HashMap<String, Event>>,
+    answers: Mutex<HashMap<String, Answer>>,
 }
 
 impl Events {
     /// Replaces the session's last report. A new one is unseen, whatever
     /// became of the one before: it is news again. Its `at` is later than
     /// the one before's, even within a millisecond, so it names the report.
-    pub fn record(&self, session: &str, kind: Kind, summary: String) {
+    /// `answer` is the whole of what it says, kept if a turn finished.
+    pub fn record(&self, session: &str, kind: Kind, summary: String, answer: Option<String>) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -99,6 +123,55 @@ impl Events {
                 seen: false,
             },
         );
+        if kind == Kind::Finished {
+            self.keep(session, at, answer);
+        }
+    }
+
+    /// Keeps `answer` in place of the session's last, and as many others as
+    /// [`MAX_ANSWERS`] has room for, the newest first.
+    fn keep(&self, session: &str, at: u64, answer: Option<String>) {
+        let mut answers = self.answers.lock().unwrap();
+        answers.remove(session);
+        let Some(text) = answer else { return };
+        let answer = Answer {
+            text: text.into(),
+            at,
+            is_settled: false,
+        };
+        answers.insert(session.to_owned(), answer);
+        while answers.values().map(|a| a.text.len()).sum::<usize>() > MAX_ANSWERS {
+            let oldest = answers.iter().min_by_key(|(_, answer)| answer.at);
+            let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {
+                return;
+            };
+            answers.remove(&oldest);
+        }
+    }
+
+    /// The session's whole last answer, if it is kept.
+    pub fn answer(&self, session: &str) -> Option<Arc<str>> {
+        let answers = self.answers.lock().unwrap();
+        answers.get(session).map(|answer| answer.text.clone())
+    }
+
+    /// The session's agent was sent something: its last answer is over.
+    pub fn new_turn(&self, session: &str) {
+        self.answers.lock().unwrap().remove(session);
+    }
+
+    /// The session's agent was seen at work or at rest: work after rest is a
+    /// new turn, whoever started it.
+    pub fn observed(&self, session: &str, is_working: bool) {
+        let mut answers = self.answers.lock().unwrap();
+        let Some(answer) = answers.get_mut(session) else {
+            return;
+        };
+        if !is_working {
+            answer.is_settled = true;
+        } else if answer.is_settled {
+            answers.remove(session);
+        }
     }
 
     /// Marks the session's report heard at `at` seen; a newer one stays
@@ -119,7 +192,9 @@ impl Events {
     /// kept to it.
     pub fn of(&self, sessions: &[SessionInfo]) -> HashMap<String, Event> {
         let mut map = self.by_session.lock().unwrap();
-        map.retain(|id, _| sessions.iter().any(|s| &s.id == id));
+        let is_live = |id: &String| sessions.iter().any(|s| &s.id == id);
+        map.retain(|id, _| is_live(id));
+        self.answers.lock().unwrap().retain(|id, _| is_live(id));
         map.clone()
     }
 }
@@ -128,17 +203,12 @@ impl Events {
 /// [`SUMMARY_CHARS`]. Claude Code's Notification says `message`; its Stop and
 /// Codex's notify carry the last assistant message.
 pub fn summary(payload: &[u8]) -> String {
-    let Ok(doc) = serde_json::from_slice::<Value>(payload) else {
-        return String::new();
-    };
-    let text = [
+    let keys = [
         "message",
         "last-assistant-message",
         "last_assistant_message",
-    ]
-    .iter()
-    .find_map(|key| doc.get(key)?.as_str())
-    .unwrap_or_default();
+    ];
+    let text = text_of(payload, &keys).unwrap_or_default();
     let mut out = String::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {
@@ -150,6 +220,22 @@ pub fn summary(payload: &[u8]) -> String {
         Some((cut, _)) => format!("{}…", &out[..cut]),
         None => out,
     }
+}
+
+/// The whole answer a finished turn's payload carries, as the agent wrote it.
+fn answer(payload: &[u8]) -> Option<String> {
+    let text = text_of(
+        payload,
+        &["last-assistant-message", "last_assistant_message"],
+    )?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The text under the first of `keys` that the payload has.
+fn text_of(payload: &[u8], keys: &[&str]) -> Option<String> {
+    let doc = serde_json::from_slice::<Value>(payload).ok()?;
+    let text = keys.iter().find_map(|key| doc.get(key)?.as_str());
+    text.map(str::to_owned)
 }
 
 /// Whether a payload reports Codex's side task that names the thread, not
@@ -207,11 +293,15 @@ async fn report(
             Error::new("bad_event", "event is finished or needs-input"),
         ));
     };
-    let body = &body[..body.len().min(MAX_PAYLOAD)];
-    if names_the_thread(body) || (kind == Kind::NeedsInput && only_idle(body)) {
+    // Cut, it says nothing: the report still does.
+    let (summary, answer) = match body.len() > MAX_PAYLOAD {
+        true => (TOO_LONG.to_owned(), None),
+        false => (summary(&body), answer(&body)),
+    };
+    if names_the_thread(&body) || (kind == Kind::NeedsInput && only_idle(&body)) {
         return Ok(StatusCode::NO_CONTENT);
     }
-    match hub.record_event(&report.session, kind, summary(body)) {
+    match hub.record_event(&report.session, kind, summary, answer) {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) => Err(Failure(
             StatusCode::NOT_FOUND,
@@ -286,11 +376,11 @@ mod tests {
                 })
                 .collect()
         };
-        events.record("$1", Kind::Finished, "Done.".into());
+        events.record("$1", Kind::Finished, "Done.".into(), None);
         let first = events.of(&live(&["$1"]))["$1"].at;
         assert!(events.seen("$1", first));
         assert!(!events.seen("$1", first), "seen once");
-        events.record("$1", Kind::NeedsInput, String::new());
+        events.record("$1", Kind::NeedsInput, String::new(), None);
         let second = events.of(&live(&["$1"]))["$1"].at;
         assert!(
             second > first,
@@ -308,5 +398,45 @@ mod tests {
             events.of(&live(&["$1"])).is_empty(),
             "forgotten, not hidden"
         );
+    }
+
+    #[test]
+    fn an_answer_ends_with_a_new_turn_and_not_with_the_one_it_ends() {
+        let events = Events::default();
+        let finish = |session: &str, text: &str| {
+            events.record(session, Kind::Finished, String::new(), Some(text.into()));
+        };
+        finish("$1", "one");
+        // The hook runs before the agent stops.
+        events.observed("$1", true);
+        assert_eq!(events.answer("$1").as_deref(), Some("one"));
+        events.observed("$1", false);
+        assert_eq!(events.answer("$1").as_deref(), Some("one"));
+        events.observed("$1", true);
+        assert_eq!(events.answer("$1"), None);
+
+        finish("$1", "two");
+        events.record("$1", Kind::NeedsInput, "May I?".into(), None);
+        assert_eq!(events.answer("$1").as_deref(), Some("two"));
+        events.new_turn("$1");
+        assert_eq!(events.answer("$1"), None);
+        finish("$1", "three");
+        events.record("$1", Kind::Finished, TOO_LONG.into(), None);
+        assert_eq!(events.answer("$1"), None, "not the answer before it");
+        finish("$1", "four");
+        events.of(&[]);
+        assert_eq!(events.answer("$1"), None, "gone with its session");
+    }
+
+    #[test]
+    fn all_answers_together_are_bounded_and_the_oldest_goes() {
+        let events = Events::default();
+        let long = "x".repeat(MAX_ANSWERS / 2);
+        for session in ["$1", "$2", "$3"] {
+            events.record(session, Kind::Finished, String::new(), Some(long.clone()));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(events.answer("$1").is_none());
+        assert!(events.answer("$2").is_some() && events.answer("$3").is_some());
     }
 }
