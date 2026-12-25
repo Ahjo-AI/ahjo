@@ -407,6 +407,48 @@ fn what_is_empty_has_its_place() {
     assert_eq!(places, [2..3, 6..6, 20..20, 22..23]);
 }
 
+/// What a text shows while the caret stands at its `|`.
+fn at_caret(text: &str) -> Vec<(Kind, usize, usize, String)> {
+    let at = text.find('|').expect("a caret");
+    let text = text.replacen('|', "", 1);
+    let how = Reading {
+        caret: Some(at),
+        ..Reading::default()
+    };
+    let blocks = read(&text, &how);
+    sound(&text, &blocks);
+    let shown = |b: &Block| (b.kind.clone(), b.quotes, b.depth, b.pieces[0].text.clone());
+    blocks.iter().map(shown).collect()
+}
+
+#[test]
+fn a_blank_line_is_drawn_while_the_caret_stands_on_it() {
+    let empty = |quotes, depth| (Kind::Para, quotes, depth, String::new());
+    assert_eq!(at_caret("|"), [empty(0, 0)]);
+    assert_eq!(at_caret("One\n\n|\n\nTwo")[1], empty(0, 0));
+    assert_eq!(at_caret("One\n\n|\n\nTwo").len(), 3);
+    assert_eq!(at_caret("> One\n>\n> |")[1], empty(1, 0));
+    assert_eq!(at_caret("- One\n\n  |")[1], empty(0, 1));
+    assert_eq!(at_caret("- One\n\n|")[1], empty(0, 0));
+    assert_eq!(at_caret("One|\n\n\n\nTwo").len(), 2);
+    // The line a break the writer asked for leads to.
+    assert_eq!(at_caret("One  \n|")[0].3, "One\n");
+    assert_eq!(at_caret("> One  \n> |")[0].3, "One\n");
+    assert_eq!(at_caret("One\n|").len(), 2);
+}
+
+#[test]
+fn every_space_is_drawn_in_the_carets_words() {
+    let shown = |text: &str| at_caret(text).remove(0).3;
+    assert_eq!(shown("One   two |"), "One   two ");
+    assert_eq!(shown("# One  |"), "One  ");
+    assert_eq!(shown("# One | #"), "One ");
+    assert_eq!(shown("# C#  |"), "C#  ");
+    assert_eq!(shown("a \nb|"), "a  b");
+    assert_eq!(shown("a  \nb|"), "a\nb");
+    assert_eq!(shown("a   b\n\n|c"), "a b");
+}
+
 #[test]
 fn a_quote_holds_blocks_of_its_own() {
     let text = "> One\n>\n> - two\n>> deep\n\nOut";
@@ -635,6 +677,13 @@ fn whatever_the_marks_every_letter_has_its_bytes() {
             lays: Some(&lays),
             ..Reading::default()
         };
+        let caret = Reading {
+            caret: Some(text.floor_char_boundary(a)),
+            names: Some(&names),
+            keeps_breaks: b % 2 == 0,
+            ..Reading::default()
+        };
+        sound(&text, &read(&text, &caret));
         let blocks = read(&text, &how);
         sound(&text, &blocks);
         for s in blocks

@@ -92,8 +92,13 @@ pub(super) fn read(text: &str, lines: &[Range<usize>], how: &Reading, cell: bool
     };
     scan.run();
     let (cuts, spans, code) = (scan.cuts, scan.spans, scan.code);
-    let mut piece = flat.draw(cuts, spans, &code, how.keeps_breaks);
-    piece.bytes = first..lines[lines.len() - 1].end;
+    let bytes = first..lines[lines.len() - 1].end;
+    let spaces = Spaces {
+        keeps_breaks: how.keeps_breaks,
+        every: how.holds_caret(bytes.clone()),
+    };
+    let mut piece = flat.draw(cuts, spans, &code, spaces);
+    piece.bytes = bytes;
     if let Some(lays) = how.lays {
         let links = lays(&piece.text);
         lay(&mut piece, links);
@@ -139,6 +144,15 @@ fn sort(spans: &mut [Span]) {
     spans.sort_by_key(|s| (s.whole.start, std::cmp::Reverse(s.whole.end)));
 }
 
+/// How the space between a piece's words is drawn.
+#[derive(Clone, Copy)]
+struct Spaces {
+    /// A line broken in the text stays broken.
+    keeps_breaks: bool,
+    /// Each one is, not one for all that stand beside each other.
+    every: bool,
+}
+
 /// A piece's lines as one string, and where each is in the text.
 #[derive(Default)]
 struct Flat {
@@ -165,7 +179,7 @@ impl Flat {
         mut cuts: Vec<Cut>,
         found: Vec<Found>,
         code: &[Range<usize>],
-        keeps_breaks: bool,
+        spaces: Spaces,
     ) -> Piece {
         cuts.sort_by_key(|c| c.at.start);
         let mut piece = Piece::default();
@@ -177,7 +191,7 @@ impl Flat {
             let end = cut.map_or(self.text.len(), |c| c.at.start);
             while code.next_if(|c| c.end <= i).is_some() {}
             let in_code = code.peek().is_some_and(|c| c.start <= i && i < c.end);
-            self.letters(i..end, in_code, keeps_breaks, &mut piece, &mut drawn);
+            self.letters(i..end, in_code, spaces, &mut piece, &mut drawn);
             let Some(cut) = cut else { break };
             drawn[cut.at.clone()].fill(piece.text.len());
             let bytes = self.bytes(&cut.at);
@@ -217,12 +231,12 @@ impl Flat {
         piece
     }
 
-    /// Draws letters no mark is among, spaces beside each other as one.
+    /// Draws letters no mark is among.
     fn letters(
         &self,
         r: Range<usize>,
         code: bool,
-        keeps_breaks: bool,
+        spaces: Spaces,
         piece: &mut Piece,
         drawn: &mut [usize],
     ) {
@@ -244,10 +258,16 @@ impl Flat {
                 i += 1;
                 continue;
             }
-            let run = match code {
+            let mut run = match code {
                 true => i + 1,
                 false => (i..r.end).find(|k| !space(*k)).unwrap_or(r.end),
             };
+            let line = self.text[i..run].find('\n');
+            let asked = !code && line.is_some_and(|n| self.text[i..i + n].ends_with("  "));
+            let mut breaks = line.is_some();
+            if spaces.every && b[i] != b'\n' && !asked {
+                (run, breaks) = (i + 1, false);
+            }
             let starts = piece.text.is_empty() && from == i && !code;
             if b[i] == b' ' && run == i + 1 && !starts {
                 i = run;
@@ -255,9 +275,7 @@ impl Flat {
             }
             flush(piece, drawn, from, i);
             drawn[i..run].fill(piece.text.len());
-            let line = self.text[i..run].find('\n');
-            let hard =
-                !code && line.is_some_and(|n| keeps_breaks || self.text[i..i + n].ends_with("  "));
+            let hard = asked || (breaks && spaces.keeps_breaks && !code);
             // A break before the first word is not drawn.
             if !starts {
                 let words = if hard { "\n" } else { " " };

@@ -3,12 +3,16 @@
 
 mod copy;
 mod draw;
+mod edit;
+#[cfg(test)]
+mod edit_tests;
 mod inline;
 mod look;
 mod map;
 #[cfg(test)]
 pub(super) mod tests;
 mod view;
+mod words;
 
 pub use copy::copied;
 pub use inline::wiki_len;
