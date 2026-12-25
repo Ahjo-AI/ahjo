@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use ahjo_desk_contract::{PLACES, World};
+use ahjo_desk_contract::{LOOPS, PLACES, World};
 use serde::Deserialize;
 
 /// What may move over a painting.
@@ -39,7 +39,7 @@ pub(super) struct WorldSection {
 
 impl WorldSection {
     /// The file of its painting for `place`: the one made for that, else its
-    /// one for every place.
+    /// one for every place. A clip has only its own.
     pub fn painting(&self, place: &str) -> Option<&Path> {
         let made_for_it = self.paintings.get(place);
         let any = self.painting.as_ref().filter(|_| PLACES.contains(&place));
@@ -82,8 +82,9 @@ impl WorldSection {
         if (self.display.iter().chain(&self.reading)).any(String::is_empty) {
             return Err("display and reading are lists of font families".into());
         }
-        if let Some(place) = (self.paintings.keys()).find(|it| !PLACES.contains(&it.as_str())) {
-            let places = PLACES.join(", ");
+        let places = || PLACES.iter().chain(&LOOPS);
+        if let Some(place) = (self.paintings.keys()).find(|it| !places().any(|place| place == it)) {
+            let places = places().copied().collect::<Vec<_>>().join(", ");
             return Err(format!("paintings are for {places}, not {place}"));
         }
         let is_inside = |file: &Path| {
@@ -112,7 +113,7 @@ impl WorldSection {
             name_track: self.name_track,
             name_upper: self.name_upper,
             air: self.air.clone(),
-            paintings: (PLACES.iter().filter(|place| self.painting(place).is_some()))
+            paintings: (places().filter(|place| self.painting(place).is_some()))
                 .map(|place| (*place).to_owned())
                 .collect(),
         })

@@ -272,6 +272,7 @@ pub async fn start_with_config_commit(
         name: mcp::NODE,
         commands: own::commands(&own),
         upstream: None,
+        hint: None,
     });
     let here = format!("{} · {}", node.device, node.environment.name());
     events.record(
@@ -455,6 +456,7 @@ pub(crate) fn groups(areas: &[(Listing, Arc<dyn Area>)]) -> Result<Vec<Group>, E
             name: listed.name,
             commands,
             upstream: area.upstream(),
+            hint: area.hint(),
         });
     }
     Ok(all)

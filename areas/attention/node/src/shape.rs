@@ -103,6 +103,8 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
         _ => true,
     };
     let mut attention = Vec::new();
+    // The agents that stand still until somebody answers.
+    let mut asking = Vec::new();
 
     let mut sessions = AttentionSessions::default();
     if let Some(listed) = read.sessions {
@@ -115,7 +117,10 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
                 SessionState::Idle => sessions.idle += 1,
             }
             if let Some(found) = session_attention(&session) {
-                attention.push(found);
+                match is_asking(&session) {
+                    true => asking.push(found),
+                    false => attention.push(found),
+                }
             }
             if matches!(session.state, SessionState::Working)
                 && !matches!(session.harness, SessionHarness::None)
@@ -291,13 +296,14 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
     }
 
     attention.retain(|found| changed(found.at));
-    // Standing states first, then the newest.
-    attention.sort_by(|a, b| match (a.at, b.at) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(a), Some(b)) => b.cmp(&a),
-    });
+    asking.retain(|found| changed(found.at));
+    newest_first(&mut asking);
+    // Standing states first, then the agents that ask, which newer reports
+    // would otherwise push out of the list unanswered, then the newest.
+    attention.sort_by_key(|found| (found.at.is_some(), std::cmp::Reverse(found.at)));
+    let standing = attention.iter().take_while(|found| found.at.is_none());
+    let standing = standing.count();
+    attention.splice(standing..standing, asking);
     AttentionShown {
         node: String::new(),
         at: now.to_string(),
@@ -371,6 +377,14 @@ pub fn shorten(shown: &mut AttentionShown) {
         .into_iter()
         .flatten(),
     );
+}
+
+/// Whether a session's agent waits for an answer, by its screen or by a report
+/// nobody has seen.
+fn is_asking(session: &SessionSummary) -> bool {
+    let report = session.report.as_ref().filter(|report| !report.seen);
+    matches!(session.state, SessionState::NeedsInput)
+        || report.is_some_and(|report| matches!(report.report.kind, ReportKind::NeedsInput))
 }
 
 /// Why a session needs attention: its agent asks something, or reported

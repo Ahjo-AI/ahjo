@@ -171,6 +171,26 @@ fn a_busy_node_fits_in_eight_kilobytes_with_what_was_left_out_counted() {
     );
 }
 
+/// A launch left at a start-up question stays in sight however many agents
+/// finish after it (ahjo-8zt8.11).
+#[test]
+fn an_unanswered_question_is_not_pushed_out_by_newer_reports() {
+    let finished = |i: usize| {
+        let at = now().as_millisecond() as u64 - i as u64;
+        let report = json!({"kind": "finished", "summary": "Done.", "at": at, "seen": false});
+        session(i, "idle", "claude-code", report)
+    };
+    let mut sessions: Vec<Value> = (0..12).map(finished).collect();
+    sessions.push(session(500, "needs-input", "claude-code", Value::Null));
+    let read = Read {
+        sessions: Some(from(json!({"node": "n", "sessions": sessions}))),
+        ..Read::default()
+    };
+    let shown = shape(read, now(), None, &SHORT);
+    assert_eq!(refs(&shown.attention)[..2], ["$500", "$0"]);
+    assert_eq!(shown.attention.left_out, 3);
+}
+
 #[test]
 fn since_keeps_only_lines_changed_after_it_and_whole_counts() {
     let since = "2026-12-03T11:30:00Z".parse().unwrap();

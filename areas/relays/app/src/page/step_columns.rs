@@ -65,7 +65,7 @@ impl RelaysPage {
         id: &str,
         step: &StepAttempts,
         shown: i64,
-        waiting: &HashSet<String>,
+        deciding: &crate::store::attempts::Deciding,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut row = div()
@@ -78,7 +78,7 @@ impl RelaysPage {
             let number = attempt.attempt;
             let selector = format!("run-attempt-choose-{number}");
             let word = crate::store::attempts::outcome_word(crate::store::attempts::outcome(
-                attempt, waiting,
+                attempt, deciding,
             ));
             let step_id = id.to_owned();
             row = row.child(
@@ -104,7 +104,7 @@ impl RelaysPage {
         t: &Theme,
         step: &str,
         attempt: &StepAttempt,
-        waiting: &HashSet<String>,
+        deciding: &crate::store::attempts::Deciding,
         cx: &mut Context<Self>,
     ) -> Div {
         let Some(relay) = self.run_relay() else {
@@ -138,7 +138,7 @@ impl RelaysPage {
         }
         // Each gate's verdict on what it gave, which opens the gate.
         for (index, verdict) in attempt.verdicts.iter().enumerate() {
-            gave = gave.child(self.verdict_card(t, &at, index, verdict, waiting, cx));
+            gave = gave.child(self.verdict_card(t, &at, index, verdict, deciding, cx));
         }
         if attempt.outputs.is_empty() {
             gave = gave.child(
@@ -169,10 +169,10 @@ impl RelaysPage {
         at: &str,
         index: usize,
         verdict: &ahjo_relays_contract::AttemptVerdict,
-        waiting: &HashSet<String>,
+        deciding: &crate::store::attempts::Deciding,
         cx: &mut Context<Self>,
     ) -> Div {
-        let headline = crate::store::attempts::verdict_headline(verdict, waiting);
+        let headline = crate::store::attempts::verdict_headline(verdict, deciding);
         let (gate, word) = headline
             .split_once(" · ")
             .map_or((headline.as_str(), ""), |(g, w)| (g, w));

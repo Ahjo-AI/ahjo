@@ -1,11 +1,12 @@
-//! The paintings of a desk's world, each as the JPEG the app shows.
+//! The paintings of a desk's world, each as the JPEG the app shows, and
+//! the clips of its stage as they are.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use ahjo_core::Error;
-use ahjo_desk_contract::PAINTING_PATH;
+use ahjo_desk_contract::{LOOPS, PAINTING_PATH};
 use ahjo_node_kit::{Failure, bytes};
 use axum::Router;
 use axum::extract::{Path as At, State};
@@ -43,17 +44,20 @@ async fn shown(
     At((desk, place)): At<(String, String)>,
 ) -> Response {
     let name = format!("{desk}'s painting for {place}");
+    let kind = match LOOPS.contains(&place.as_str()) {
+        true => "video/mp4",
+        false => "image/jpeg",
+    };
     let found = blocking(move || paintings.find(&desk, &place)).await;
     match found {
-        Ok(jpeg) => {
+        Ok((file, length)) => {
             let headers: HeaderMap = [
-                (CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+                (CONTENT_TYPE, HeaderValue::from_static(kind)),
                 (CACHE_CONTROL, HeaderValue::from_static("no-cache")),
             ]
             .into_iter()
             .collect();
-            let length = jpeg.1;
-            bytes::answer(jpeg.0, &name, length, None, headers)
+            bytes::answer(file, &name, length, None, headers)
         }
         Err(error) => Failure(StatusCode::NOT_FOUND, error).into_response(),
     }
@@ -61,7 +65,7 @@ async fn shown(
 
 impl Paintings {
     /// The JPEG of a desk's painting for `place`, made anew when its file
-    /// has changed, and how long it is.
+    /// has changed, or its clip as it is, and how long that is.
     fn find(&self, desk: &str, place: &str) -> Result<(std::fs::File, u64), Error> {
         let none = |why: String| Error::new("no_painting", why);
         let (work, name) = (self.settings.painting_of(desk, place))
@@ -75,6 +79,10 @@ impl Paintings {
         };
         let (file, path) = inside(work, name).ok_or_else(gone)?;
         let failed = |error: std::io::Error| none(format!("{}: {error}", path.display()));
+        if LOOPS.contains(&place) {
+            let length = file.metadata().map_err(failed)?.len();
+            return Ok((file, length));
+        }
         let made = self.made.join(made_name(&path, &file).map_err(failed)?);
         if !made.exists() {
             drawn::small(file, WIDE, &made)?;

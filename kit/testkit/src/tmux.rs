@@ -484,9 +484,14 @@ pub async fn window_becomes(server: &Server, session: &str, size: &str) {
 /// Polls `check` until it returns `Some`, or panics after ten seconds
 /// ([`crate::timeout`]).
 pub async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    eventually_async(what, async || check()).await
+}
+
+/// [`eventually`], for a check that itself waits, as a call to a node does.
+pub async fn eventually_async<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + crate::timeout(Duration::from_secs(10));
     loop {
-        if let Some(value) = check() {
+        if let Some(value) = check().await {
             return value;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");

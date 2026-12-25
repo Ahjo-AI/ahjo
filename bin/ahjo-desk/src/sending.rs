@@ -435,7 +435,7 @@ impl DeskApp {
         self.frame.update(cx, |f, cx| f.report(said, cx));
         // A check of his work is heard to come out with the window behind,
         // one that came out before he left too.
-        self.follow(true, cx);
+        self.follow(cx);
         self.refresh_all(cx);
         false
     }
@@ -458,7 +458,7 @@ impl DeskApp {
         if let Some(leaving) = self.outgoing.leaving.take() {
             self.frame.update(cx, |f, cx| f.withdraw(leaving.said, cx));
             if self.behind {
-                self.follow(false, cx);
+                self.follow(cx);
             }
         }
     }

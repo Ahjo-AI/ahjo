@@ -231,7 +231,7 @@ impl Brain {
         })
     }
 
-    fn archive_parts(
+    pub(crate) fn archive_parts(
         &self,
         path: &str,
         today: &str,
@@ -245,8 +245,10 @@ impl Brain {
         let mut count = 0;
         let written = self.change(message, |now| {
             let (page, old, text) = self.read_now(now, path)?;
-            if page.is_record(&now.policy) {
-                return Err(stays("a part of it expired, and a Record stays whole"));
+            if (now.policy).stays_whole(path, &page.kind, &page.origin) {
+                return Err(stays(
+                    "a part of it expired, and what is kept as it was received stays whole",
+                ));
             }
             let split = front::split(&text);
             let past = expiry::past(split.body, today);

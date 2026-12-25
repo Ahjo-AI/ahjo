@@ -16,17 +16,23 @@ use crate::theme::{Theme, alpha, fade, size};
 use crate::widgets::kit::{self, Kind as Button};
 use crate::widgets::pane;
 use gpui::{
-    AnyElement, App, Div, ElementId, IntoElement, RenderOnce, SharedString, StyledText, Window,
-    div, prelude::*, px,
+    AnyElement, App, Div, ElementId, HighlightStyle, IntoElement, RenderOnce, ScrollHandle,
+    SharedString, StyledText, TextLayout, UnderlineStyle, Window, canvas, combine_highlights, div,
+    point, prelude::*, px,
 };
 use rows::{WASH, line, line_box, number};
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The unchanged lines that stay in view beside a change in prose.
 const AROUND: usize = 2;
 /// The words that changed, over their line's wash.
 const WORDS: f32 = 0.24;
+/// The line under words that are pointed out.
+const POINTED: f32 = 2.;
 
 /// What the user chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +180,18 @@ pub struct Prose {
     kinds: Vec<Kind>,
     place: &'static str,
     on: OnChoice,
+    pointed: Option<Pointed>,
+}
+
+/// Words of the text that a reader came for.
+#[derive(Clone)]
+pub struct Pointed {
+    /// Each a row of [`Merge::rows`] and bytes of its text, in their order.
+    pub words: Arc<[(usize, Range<usize>)]>,
+    /// What the text scrolls in.
+    pub scroll: ScrollHandle,
+    /// Brings them into view when next drawn, and is unset then.
+    pub reveal: Rc<Cell<bool>>,
 }
 
 pub fn prose(id: impl Into<ElementId>, merge: &Merge, place: &'static str, on: &OnChoice) -> Prose {
@@ -183,6 +201,15 @@ pub fn prose(id: impl Into<ElementId>, merge: &Merge, place: &'static str, on: &
         kinds: merge.pieces.iter().map(|p| p.kind).collect(),
         place,
         on: on.clone(),
+        pointed: None,
+    }
+}
+
+impl Prose {
+    /// Underlines the words `pointed` out. Their lines never fold.
+    pub fn pointing(mut self, pointed: Option<Pointed>) -> Self {
+        self.pointed = pointed.filter(|it| !it.words.is_empty());
+        self
     }
 }
 
@@ -212,10 +239,13 @@ impl RenderOnce for Prose {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = crate::theme::theme(cx).clone();
         let open = window.use_keyed_state(self.id.clone(), cx, |_, _| HashSet::<usize>::new());
-        let kept: Vec<bool> = self
-            .rows
-            .iter()
-            .map(|r| self.kinds[r.piece] == Kind::Kept)
+        let mut pointed: HashMap<usize, Range<usize>> = HashMap::new();
+        for (row, words) in self.pointed.iter().flat_map(|it| it.words.iter()) {
+            pointed.insert(*row, words.clone());
+        }
+        let first = (self.pointed.as_ref()).map(|it| (it.words[0].0, it));
+        let kept: Vec<bool> = (self.rows.iter().enumerate())
+            .map(|(i, r)| self.kinds[r.piece] == Kind::Kept && !pointed.contains_key(&i))
             .collect();
         let mut column = div()
             .debug_selector(|| "merge-prose".into())
@@ -246,29 +276,79 @@ impl RenderOnce for Prose {
                 );
                 continue;
             }
-            for row in &self.rows[run] {
-                column = column.child(prose_row(&t, row, self.place, &self.on));
+            for i in run {
+                let words = pointed.get(&i).cloned().unwrap_or_default();
+                let to = first.filter(|(row, _)| *row == i).map(|(_, it)| it);
+                let row = &self.rows[i];
+                column = column.child(prose_row(&t, row, self.place, &self.on, words, to));
             }
         }
         column
     }
 }
 
-fn prose_row(t: &Theme, row: &Row, place: &str, on: &OnChoice) -> Div {
+/// Brings the words at `at` of the text laid out as `text` a third down the
+/// view, when that is asked for: the rest of what they stand in shows too.
+fn bring(text: TextLayout, at: usize, to: &Pointed) -> impl IntoElement {
+    let (scroll, reveal) = (to.scroll.clone(), to.reveal.clone());
+    canvas(
+        move |_, window, cx| {
+            let Some(words) = text.position_for_index(at).filter(|_| reveal.get()) else {
+                return;
+            };
+            reveal.set(false);
+            let view = scroll.bounds();
+            let by = words.y - (view.top() + view.size.height / 3.);
+            let at = scroll.offset();
+            let y = (at.y - by).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(point(at.x, y));
+            window.defer(cx, |window, _| window.refresh());
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// A line of the text, with a line under its words `pointed` out, and
+/// `first` where those are the first of them.
+fn prose_row(
+    t: &Theme,
+    row: &Row,
+    place: &str,
+    on: &OnChoice,
+    pointed: Range<usize>,
+    first: Option<&Pointed>,
+) -> Div {
     let (sign, wash) = sign_of(t, row);
     let words = match nothing(row, place) {
         Some(words) => div().text_color(t.dim).child(words),
         // An empty line keeps its height.
         None if row.text.is_empty() => div().child("\u{a0}"),
         None => {
-            let mark = gpui::HighlightStyle {
+            let mark = HighlightStyle {
                 background_color: Some(alpha(wash.unwrap_or(t.accent), WORDS)),
                 ..Default::default()
             };
-            let marks = Some((row.changed.clone(), mark)).filter(|(r, _)| !r.is_empty());
+            let line = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(POINTED),
+                    color: Some(t.accent),
+                    wavy: false,
+                }),
+                ..Default::default()
+            };
+            let some = |words: &Range<usize>, style| {
+                Some((words.clone(), style)).filter(|(words, _)| !words.is_empty())
+            };
+            let marks = combine_highlights(some(&row.changed, mark), some(&pointed, line));
             let text = SharedString::from(row.text.clone());
+            let text = StyledText::new(text).with_highlights(marks);
+            let bring = first.map(|to| bring(text.layout().clone(), pointed.start, to));
             div()
-                .child(StyledText::new(text).with_highlights(marks))
+                .relative()
+                .child(text)
+                .children(bring)
                 .when(row.sign == Sign::Left, |d| d.opacity(fade::IDLE))
         }
     };
@@ -320,6 +400,50 @@ mod tests {
                 .w(px(320.))
                 .child(prose("under-test", &self.merge, "", &self.on))
         }
+    }
+
+    struct Long {
+        merge: Merge,
+        pointed: Pointed,
+    }
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let on: OnChoice = Rc::new(|_, _, _| {});
+            pane::scroll("long")
+                .w(px(320.))
+                .h(px(200.))
+                .track_scroll(&self.pointed.scroll)
+                .child(
+                    prose("under-test", &self.merge, "", &on).pointing(Some(self.pointed.clone())),
+                )
+        }
+    }
+
+    /// Also far from any change, and deep in a line that wraps.
+    #[gpui::test]
+    fn words_pointed_out_come_into_view_once(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let long = "a paragraph of many words that runs on ".repeat(40);
+        let was = format!("{}{long}\n{}", "one\n".repeat(30), "two\n".repeat(30));
+        let merge = Merge::of(&was, &was, &format!("first\n{was}"));
+        let row = merge.rows().iter().position(|it| it.text == long).unwrap();
+        let pointed = Pointed {
+            words: Arc::new([(row, long.len() / 2..long.len() / 2 + 9)]),
+            scroll: ScrollHandle::new(),
+            reveal: Rc::new(Cell::new(true)),
+        };
+        let (scroll, reveal) = (pointed.scroll.clone(), pointed.reveal.clone());
+        let (view, cx) = cx.add_window_view(move |_, _| Long { merge, pointed });
+        cx.run_until_parked();
+        assert!(!reveal.get());
+        let (at, line) = (-scroll.offset().y, scroll.max_offset().y / 2.);
+        assert!(at > line * 0.6 && at < line * 1.4, "{at} beside {line}");
+        // The hand that scrolls on is not pulled back.
+        scroll.set_offset(point(px(0.), px(0.)));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.));
     }
 
     #[gpui::test]
