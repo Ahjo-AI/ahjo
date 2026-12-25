@@ -23,6 +23,19 @@ pub struct Made {
 
 impl Made {
     pub fn of(pages: &[(&str, &str)]) -> Made {
+        let made = Made::begun(pages);
+        made.commit("First pages");
+        made
+    }
+
+    /// Its pages, committed on `day`, such as 2031-02-03.
+    pub fn of_day(day: &str, pages: &[(&str, &str)]) -> Made {
+        let made = Made::begun(pages);
+        made.commit_on(day, "First pages");
+        made
+    }
+
+    fn begun(pages: &[(&str, &str)]) -> Made {
         let made = Made {
             dir: ahjo_testkit::fresh_dir("ahjo-app-brain"),
         };
@@ -34,8 +47,33 @@ impl Made {
         for (path, text) in pages {
             made.write(path, text);
         }
-        made.commit("First pages");
         made
+    }
+
+    /// Commits all there is as if on `day`, at noon in UTC.
+    fn commit_on(&self, day: &str, message: &str) {
+        self.git(&["add", "-A"]);
+        let time = format!("{day}T12:00:00Z");
+        let ran = ahjo_testkit::git()
+            .arg("-C")
+            .arg(self.pages())
+            .args(["commit", "-qm", message, "--date", &time])
+            .env("GIT_COMMITTER_DATE", &time)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+
+    /// Someone else writes the page at `path` on `day`, saying `message`.
+    pub fn put_on(&self, day: &str, path: &str, text: &str, message: &str) {
+        self.write(path, text);
+        self.commit_on(day, message);
+    }
+
+    /// Someone else takes the page at `path` out on `day`.
+    pub fn take_on(&self, day: &str, path: &str) {
+        std::fs::remove_file(self.pages().join(path)).unwrap();
+        self.commit_on(day, &format!("Remove {path}"));
     }
 
     pub fn pages(&self) -> PathBuf {

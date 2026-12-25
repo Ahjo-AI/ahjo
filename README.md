@@ -78,8 +78,8 @@ agent to use them.
 
 A map and a reader for notes kept as Markdown pages. Each page is a star,
 grouped with the others on its subject. Open one to read it, with the pages
-it links to and the pages that link to it. You can also search, edit and
-replay how the notes grew.
+it links to and the pages that link to it. You can also search and edit,
+and see what changed on the days you choose.
 
 **From the first release after 0.1.0**, this installs Brain on Linux or WSL,
 with or without Swarm. It needs Git, but neither tmux nor Beads:

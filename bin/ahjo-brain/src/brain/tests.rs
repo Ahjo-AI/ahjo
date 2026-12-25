@@ -108,7 +108,7 @@ fn works(made: &Made, brain: &Brain) {
     assert!(!made.pages().join("sea/foam.md").exists());
     made.put("sea/foam.md", "# Foam\n");
 
-    let days = now(brain.days()).unwrap().days;
+    let days = now(brain.days("UTC")).unwrap().days;
     assert!(
         (days.iter().flat_map(|day| &day.pages)).any(|page| page == "sea/foam.md"),
         "{days:?}"

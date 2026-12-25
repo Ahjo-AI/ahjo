@@ -33,7 +33,7 @@ fn sea_and_wood() -> (Made, Server) {
 
 /// Brain in a test window `w` wide, on the brain of `made` served at `at`,
 /// reading `read` once it has come.
-fn open<'a>(
+pub(super) fn open<'a>(
     (made, at): (&Made, &str),
     w: f32,
     read: Option<&str>,
@@ -68,7 +68,7 @@ fn open<'a>(
     (app, cx)
 }
 
-fn shown(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<Pixels> {
+pub(super) fn shown(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<Pixels> {
     let mut at = None;
     until(cx, &format!("{selector} on screen"), |cx| {
         at = bounds(cx, selector);
@@ -77,7 +77,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<Pixels> {
     at.unwrap()
 }
 
-fn gone(cx: &mut VisualTestContext, selector: &str) {
+pub(super) fn gone(cx: &mut VisualTestContext, selector: &str) {
     until(cx, &format!("{selector} gone"), |cx| {
         bounds(cx, selector).is_none()
     });

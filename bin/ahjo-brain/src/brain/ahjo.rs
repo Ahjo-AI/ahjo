@@ -1,12 +1,13 @@
 //! Ahjo Brain's own server.
 
 use ahjo_app_kit::Error;
-use ahjo_app_kit::link::server::Product;
+use ahjo_app_kit::link::server::{Product, is_away};
 use ahjo_app_kit::release::Greeting;
 use ahjo_brain_contract::TypedCommand;
 use ahjo_brain_contract::pages::{
-    DayList, DaysListed, FiledList, FiledListed, Finding, PAGE_CHANGED, PAGE_EXISTS, PageMark,
-    PageSearch, PageShow, PageSync, PageWrite, PagesSynced, StatusShow, UNKNOWN_PAGE,
+    DayList, DaySpan, DaysListed, FiledList, FiledListed, Finding, PAGE_CHANGED, PAGE_EXISTS,
+    PageMark, PageSearch, PageShow, PageSync, PageWrite, PagesSynced, SpanShow, SpanShown,
+    StatusShow, UNKNOWN_PAGE,
 };
 
 use super::{Hit, NotWritten, Over, Pushes, Shown, Written};
@@ -114,8 +115,24 @@ impl At<'_> {
         }
     }
 
-    pub async fn days(&self) -> Result<DaysListed, Error> {
-        self.call(&DayList::default()).await
+    pub async fn days(&self, zone: &str) -> Result<DaysListed, Error> {
+        let span = Some(DaySpan {
+            zone: zone.to_owned(),
+            ..DaySpan::default()
+        });
+        match self.call(&DayList { span }).await {
+            Err(error) if !is_away(&error) => {
+                // One from before spans refuses to be asked for one, having
+                // done nothing, and lists its days in UTC.
+                log::warn!("the days are read as UTC's: {}", error.message);
+                self.call(&DayList::default()).await
+            }
+            listed => listed,
+        }
+    }
+
+    pub async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
+        self.call(&SpanShow { span, page }).await
     }
 
     pub async fn filed(&self) -> Result<FiledListed, Error> {

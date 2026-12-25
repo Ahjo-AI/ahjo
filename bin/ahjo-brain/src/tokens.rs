@@ -269,8 +269,8 @@ pub mod sky {
     /// in its middle, up to this.
     pub const FIT_MOST: f32 = 3.;
     pub const FIT_PAD: f32 = 48.;
-    /// In the replay, a page not touched lately keeps this much of its light,
-    /// and the most pages it names on a day.
+    /// With days chosen, a page that did not change on them keeps this much
+    /// of its light; and the most pages ringed, or named as a day plays.
     pub const REPLAY_BASE: f32 = 0.16;
     pub const REPLAY_NAMES: usize = 12;
 }
@@ -298,7 +298,7 @@ pub mod motion {
     pub const FRESH_DAYS: i32 = 2;
     /// How long typing rests before it is searched.
     pub const SEARCH_WAIT: u64 = 110;
-    /// The replay: how long a day worked on lasts, and how much of its
+    /// Playing the days: how long a day worked on lasts, and how much of its
     /// warmth a page keeps a day later.
     pub const REPLAY_DAY: f32 = 700.;
     pub const REPLAY_COOL: f32 = 0.72;
@@ -388,12 +388,48 @@ pub mod orbit {
     pub const ARC_GAP: f32 = 0.16;
 }
 
-/// The replay's strip of days.
-pub mod replay {
-    pub const STRIP: f32 = 34.;
-    pub const GAP: f32 = 2.;
-    /// The room its bar takes from the sky's foot.
-    pub const ROOM: f32 = 150.;
+/// The timeline: the strip of days along the sky's foot, and the list of
+/// what changed on those chosen.
+pub mod days {
+    /// How many days, up to today, it opens on.
+    pub const OPENING: i64 = 7;
+    /// The bars' room, and over them the chosen days' wash; the least a day
+    /// something was done stands, and one nothing was.
+    pub const BARS: f32 = 50.;
+    pub const RISE: f32 = 6.;
+    pub const LEAST: f32 = 3.;
+    pub const EMPTY: f32 = 2.;
+    /// Between two bars, and the widest one grows.
+    pub const GAP: f32 = 3.;
+    pub const BAR_MOST: f32 = 24.;
+    /// How much ink a day outside the chosen ones keeps.
+    pub const OUTSIDE: f32 = 0.45;
+    /// The words under the bars: their room and line, their sizes, and how
+    /// far apart they stand.
+    pub const LABELS: f32 = 30.;
+    pub const LINE: f32 = 20.;
+    pub const LABEL: f32 = super::size::NOTE;
+    pub const CHOSEN: f32 = super::size::TEXT;
+    pub const APART: f32 = 16.;
+    /// The bar's own padding, Play's room beside the strip, and the room
+    /// the whole takes from the sky's foot.
+    pub const PAD: f32 = 8.;
+    pub const PLAY: f32 = 64.;
+    pub const ROOM: f32 = 120.;
+    /// How much higher it stands over what the foot still offers.
+    pub const OVER_FOOT: f32 = super::chrome::SWITCH_HEIGHT;
+    /// How many pages the list shows at first, and more at a time.
+    pub const ROWS: usize = 11;
+    pub const MORE: usize = 100;
+    /// What stands over the rows in the list: the title, the heading, and
+    /// why the changes are not counted.
+    pub const OVER_ROWS: usize = 3;
+    pub const ROW: f32 = 15.;
+    pub const ROW_LINE: f32 = 24.;
+    pub const ROW_PAD: f32 = 7.;
+    pub const COUNT: f32 = super::size::NOTE;
+    /// The share of what is seen that a page key moves.
+    pub const PAGE: f32 = 0.9;
 }
 
 /// The reader.
@@ -455,7 +491,7 @@ pub mod chrome {
     pub const FOOT: f32 = 22.;
     /// Between the things along the bottom.
     pub const FOOT_GAP: f32 = 8.;
-    /// The chrome's words (counts, the theme, the replay, notices): at
+    /// The chrome's words (counts, the theme, the timeline, notices): at
     /// the theme's title size, as the reader is read from a distance.
     pub const TEXT: f32 = super::ty::TITLE;
     pub const SWITCH_PAD_X: f32 = 12.;
