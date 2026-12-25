@@ -259,6 +259,23 @@ impl Scopes for FakeScopes {
     }
 }
 
+/// What the descriptors of this process that a program it becomes keeps lead
+/// to, a line each.
+fn passed_on() -> String {
+    let mut all = String::new();
+    for open in std::fs::read_dir("/proc/self/fd").unwrap() {
+        let open = open.unwrap();
+        let number = open.file_name().to_str().unwrap().parse().unwrap();
+        // SAFETY: it only asks, of a descriptor that is open or is not.
+        let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+            let to = std::fs::read_link(open.path()).unwrap();
+            all.push_str(&format!("{}\n", to.display()));
+        }
+    }
+    all
+}
+
 /// The process that starts a job.
 fn starter(job: impl Iterator<Item = OsString>) {
     // SAFETY: this process has no other thread.
@@ -270,6 +287,7 @@ fn starter(job: impl Iterator<Item = OsString>) {
         may_be_followed();
         std::env::remove_var(TRACED);
     }
+    let given = passed_on();
     let signals = Signals::take().unwrap();
     let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
     let asks: Asks = serde_json::from_str(&std::env::var(ASK).unwrap()).unwrap();
@@ -289,6 +307,7 @@ fn starter(job: impl Iterator<Item = OsString>) {
         command: job.collect(),
         own_group: std::env::var_os(GROUP).map(PathBuf::from),
     };
+    write_whole(&dir.join(format!("given-{}", asks.claim)), &given);
     let mut reader = Reader::new(&starter.admission, NO_PROGRAMS, None);
     let read = |ledger: &Ledger| readings(&mut reader, ledger);
     let JobEnd { exit, peak } = starter.run(job, read, &signals);
@@ -358,6 +377,7 @@ fn scope(mut args: impl Iterator<Item = OsString>) {
     // SAFETY: the descriptor is open.
     let pipe = unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_DUPFD, 100) };
     assert!(pipe >= 0, "{}", std::io::Error::last_os_error());
+    write_whole(&dir.join("with-pipe"), &passed_on());
     let mut command = command(args.collect());
     command.env(GROUP, path).env(GROUP_PIPE, pipe.to_string());
     panic!("{}", command.exec());
@@ -1125,7 +1145,7 @@ fn ctrl_c_reaches_a_daemon_left_behind() {
 }
 
 #[test]
-fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_socket() {
+fn a_job_has_its_callers_input_output_and_folder_and_nothing_open_of_its_starters() {
     let machine = Machine::new("given");
     let folder = machine.dir.join("folder");
     std::fs::create_dir(&folder).unwrap();
@@ -1152,6 +1172,20 @@ fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_socket() {
     let (gate, open) = (machine.text("gate"), machine.text("open"));
     assert!(gate.starts_with("socket:") && open.contains("pipe:"));
     assert!(!open.lines().any(|open| open == gate), "{gate}: {open}");
+    // Nor any other of the starter's: its signals, its end of the socket, the
+    // ledger. What its caller left open for it is the job's too, as with any
+    // program that becomes another, and so is the pipe that stands for the
+    // group here, the one the stand-in for `systemd-run` has beside those.
+    let (given, scope) = (machine.text("given-job"), machine.text("with-pipe"));
+    let is_given = |open: &str| given.lines().any(|given| given == open);
+    let list = machine.dir.join("open");
+    let others: BTreeSet<&str> = (open.lines())
+        .filter(|open| !is_given(open) && Path::new(open) != list)
+        .collect();
+    let pipes = others.iter().filter(|open| open.starts_with("pipe:"));
+    assert_eq!(pipes.count(), 1, "{others:?} beside {given}");
+    assert_eq!(others.len(), 1, "{others:?} beside {given}");
+    assert!(others.iter().all(|open| scope.contains(open)), "{scope}");
     assert_eq!(
         machine.asked("job").within.as_deref(),
         Some("someone-elses")
