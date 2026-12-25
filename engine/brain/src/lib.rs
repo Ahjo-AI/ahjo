@@ -66,7 +66,7 @@ use memory::Busy;
 use model::Model;
 pub use page::Page;
 use pages::Edge;
-pub use past::{Day, Filed, Recent, Worked};
+pub use past::{Commit, Day, Days, Filed, Recent, Span, Spanned, Then, Worked};
 pub use policy::FILE as POLICY_FILE;
 pub use quote::NotSaid;
 pub use relation::Relation;

@@ -381,6 +381,7 @@ dependencies = [
  "ahjo-core",
  "schemars",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1863,6 +1864,7 @@ dependencies = [
  "ahjo-core",
  "ahjo-node-kit",
  "ahjo-testkit",
+ "jiff",
  "serde",
  "serde_json",
  "tempfile",

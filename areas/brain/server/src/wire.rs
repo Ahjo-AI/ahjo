@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
-    Brain, Changed, Changes, Direction, Entity, Filed, Finding, Kept, Link, Mark, New, NotReady,
-    Page, Partial, Recent, Results, Search, Shown, Step, Stopped, Unpushed, Version, Worked,
-    Written,
+    Brain, Changed, Changes, Commit, Days, Direction, Entity, Filed, Finding, Kept, Link, Mark,
+    New, NotReady, Page, Partial, Recent, Results, Search, Shown, Span, Spanned, Step, Stopped,
+    Then, Unpushed, Version, Worked, Written,
 };
+use ahjo_node_kit::mcp::is_chat_name;
 
 pub fn line(page: &Page) -> wire::PageLine {
     wire::PageLine {
@@ -178,15 +179,87 @@ pub fn found(results: Results) -> wire::PagesFound {
     }
 }
 
-pub fn worked(worked: Worked) -> wire::DaysListed {
+pub fn worked(zone: String, worked: Worked) -> wire::DaysListed {
     let days = worked.days.into_iter().map(|day| wire::DayWorked {
         day: day.day,
         pages: day.pages,
+        gone: day.gone,
     });
     wire::DaysListed {
+        zone,
         days: days.collect(),
         reordered: worked.reordered,
     }
+}
+
+pub fn days(span: &wire::DaySpan) -> Days<'_> {
+    Days {
+        from: span.from.as_deref(),
+        to: span.to.as_deref(),
+        zone: &span.zone,
+    }
+}
+
+/// `span` with the pages' texts if `has_texts`; `chats` are the names a
+/// commit may be signed with.
+pub fn span(span: Span, has_texts: bool, chats: &[String]) -> wire::SpanShown {
+    let page = |page: Spanned| {
+        let (before, after) = (page.before, page.after);
+        let was = before.as_ref().map(|then| &then.path);
+        let is = after.as_ref().map(|then| &then.path);
+        let moved_from = was.filter(|was| is.is_some_and(|is| is != *was)).cloned();
+        let became = match (&before, &after) {
+            (_, None) => wire::Became::Deleted,
+            (None, _) => wire::Became::Made,
+            _ if moved_from.is_some() => wire::Became::Moved,
+            _ => wire::Became::Changed,
+        };
+        let last = after.as_ref().or(before.as_ref());
+        let text = |then: Option<Then>| then.filter(|_| has_texts).map(|then| then.text);
+        wire::SpannedPage {
+            path: page.path,
+            title: last.map(|then| then.title.clone()).unwrap_or_default(),
+            became,
+            moved_from,
+            is_desk: last.is_some_and(|then| then.origin == DESK),
+            commits: page.commits,
+            before: text(before),
+            after: text(after),
+        }
+    };
+    let commit = |commit: Commit| wire::SpannedCommit {
+        by: by(&commit.message, &commit.co_authors, chats),
+        commit: commit.commit,
+        time: commit.time,
+        day: commit.day,
+        author: commit.author,
+        message: commit.message,
+    };
+    wire::SpanShown {
+        span: wire::DaySpan {
+            from: Some(span.from),
+            to: Some(span.to),
+            zone: span.zone,
+        },
+        pages: span.pages.into_iter().map(page).collect(),
+        commits: span.commits.into_iter().map(commit).collect(),
+        reordered: span.reordered,
+    }
+}
+
+/// What a page that Ahjo Desk wrote has as its origin.
+pub const DESK: &str = "desk";
+
+/// Who a commit says made it: the chat whose name its subject ends in, as
+/// `ahjo_brain_engine::signed` writes it, or its co-authors. A subject may
+/// end in brackets for other reasons, so only a chat's name counts.
+fn by(message: &str, co_authors: &[String], chats: &[String]) -> Option<String> {
+    let signed = (message.strip_suffix(')'))
+        .and_then(|rest| rest.rsplit_once('('))
+        .map(|(_, name)| name)
+        .filter(|name| is_chat_name(name) || chats.iter().any(|chat| chat == name));
+    let co_authors = || Some(co_authors.join(", ")).filter(|names| !names.is_empty());
+    signed.map(str::to_owned).or_else(co_authors)
 }
 
 pub fn recent(recent: Recent) -> wire::CommitListed {

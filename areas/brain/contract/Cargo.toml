@@ -12,3 +12,6 @@ workspace = true
 ahjo-core = { path = "../../../kit/core" }
 schemars.workspace = true
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

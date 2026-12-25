@@ -799,6 +799,13 @@ fn load(path: &Path) -> Result<Vec<Kept>, String> {
     Ok(file.connectors)
 }
 
+/// The names of the chats that were ever let use the server whose data is in
+/// `data`, also of those that no longer may: what they changed stays signed.
+pub fn chat_names(data: &Path) -> Result<Vec<String>, Error> {
+    let kept = load(&data.join(LIST)).map_err(|why| Error::new("connectors_unread", why))?;
+    Ok(kept.into_iter().map(|one| one.name).collect())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

@@ -208,7 +208,7 @@ impl Server {
     }
 
     pub async fn worked(&self) -> Result<DaysListed, Refusal> {
-        self.ask(&DayList {}).await
+        self.ask(&DayList::default()).await
     }
 
     pub async fn filed(&self) -> Result<FiledListed, Refusal> {

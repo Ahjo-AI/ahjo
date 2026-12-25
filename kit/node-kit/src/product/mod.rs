@@ -19,6 +19,7 @@ mod server;
 
 pub use args::{Args, BadWords};
 pub use call::OLDER_SERVER;
+pub use chats::chat_names;
 #[cfg(test)]
 pub(crate) use instance::find_in;
 pub(crate) use instance::well_named;

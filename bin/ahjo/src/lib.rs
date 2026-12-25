@@ -509,6 +509,19 @@ mod tests {
     use ahjo_node_kit::mcp::Arrival;
     use serde_json::json;
 
+    #[test]
+    fn a_change_is_signed_with_a_name_that_is_known_as_a_chats() {
+        for client in CLIENTS {
+            assert!(
+                ahjo_node_kit::mcp::is_chat_name(client.name),
+                "{}",
+                client.name
+            );
+        }
+        let nameless = chat_name(CLIENTS, "curl", "assistant");
+        assert!(ahjo_node_kit::mcp::is_chat_name(&nameless));
+    }
+
     fn arrival(tool: &str) -> Arrival<'_> {
         Arrival {
             tool,
