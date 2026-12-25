@@ -3,7 +3,9 @@
 //! head. Close and Escape put it away once its draft is
 //! saved, and a click on the page beside it saves the draft and puts it away.
 use super::RelaysPage;
-use gpui::{AnyElement, Context, Render, Subscription, WeakEntity, Window, div, prelude::*};
+use gpui::{
+    AnyElement, Context, KeyDownEvent, Render, Subscription, WeakEntity, Window, div, prelude::*,
+};
 
 /// The open card's content in the window's panel.
 pub(crate) const CARD: &str = "card";
@@ -60,6 +62,20 @@ impl Render for CardPanel {
             .id("card-panel")
             .debug_selector(|| "card-panel".into())
             .size_full()
+            // A field with nothing of its own to undo lets the key go on.
+            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                let is_undo = (key.modifiers.control || key.modifiers.platform)
+                    && !key.modifiers.shift
+                    && key.key == "z";
+                if is_undo
+                    && (panel.page)
+                        .update(cx, |page, cx| page.undo_added(cx))
+                        .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .children(column)
     }
 }

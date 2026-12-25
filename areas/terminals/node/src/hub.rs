@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::watch;
@@ -19,12 +19,13 @@ use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
-use crate::place::{Place, Places};
+use crate::place::{Found, Place, Places};
 use crate::private::PrivateWorkspaces;
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail};
+use ahjo_terminals_contract::commands::UnlistedServer;
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
 const PANE_BITS: u32 = 24;
@@ -166,16 +167,19 @@ impl Hub {
     }
 
     /// Where a session stands. It is private when the folder it was started
-    /// in (as given, with links resolved, or in its worktree's main
-    /// checkout), its active pane's or its project's is in a private
-    /// workspace, or while any of them is not known yet and there are some.
+    /// in, any that one stands for ([`ahjo_node_kit::copied::origins`]), its
+    /// active pane's or its project's is in a private workspace, or while any
+    /// of them is not known and there are some.
     pub fn place(&self, session: &SessionInfo) -> Place {
         let launch_folder = launch_folder(session);
         let facts = session.facts.as_ref();
         let now = facts.map(|f| f.path.as_str()).filter(|f| !f.is_empty());
         let found = match (&self.places, &launch_folder) {
             (Some(places), Some(folder)) => places.of(&session.id, folder),
-            _ => Some((Vec::new(), None)),
+            _ => Some(Found {
+                ways: Some(Vec::new()),
+                project: None,
+            }),
         };
         let private = self.private.as_ref().is_some_and(|private| {
             let below = |path: &std::path::Path| private.holds(Some(&path.to_string_lossy()));
@@ -183,16 +187,18 @@ impl Hub {
                 || private.holds(now)
                 || match &found {
                     None => private.holds(None),
-                    Some((ways, project)) => {
-                        ways.iter().any(|way| below(way))
-                            || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
+                    Some(Found { ways, project }) => {
+                        (ways.as_ref()).map_or_else(
+                            || private.holds(None),
+                            |ways| ways.iter().any(|way| below(way)),
+                        ) || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
                     }
                 }
         });
         Place {
             private,
             launch_folder,
-            project: found.and_then(|(_, project)| project),
+            project: found.and_then(|found| found.project),
         }
     }
 
@@ -446,6 +452,32 @@ impl Hub {
         tokio::time::timeout(LISTED_WITHIN, all)
             .await
             .context("the sessions were not listed in time")
+    }
+
+    /// Refuses when a server's last listing failed: its sessions here are
+    /// then not known to be those it holds now ([`Engine::unlisted`]).
+    pub fn all_listed(&self) -> Result<()> {
+        match self.servers.iter().find_map(|s| s.engine.unlisted()) {
+            Some(failed) => bail!("the sessions could not be listed: {}", failed.why),
+            None => Ok(()),
+        }
+    }
+
+    /// The servers whose last listing failed: what is said of their sessions
+    /// is from an earlier one.
+    pub fn unlisted(&self) -> Vec<UnlistedServer> {
+        (self.servers.iter())
+            .filter_map(|server| {
+                let failed = server.engine.unlisted()?;
+                let listed = failed.listed_at;
+                let listed = listed.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+                Some(UnlistedServer {
+                    user: server.user.clone(),
+                    why: failed.why,
+                    last_listed: listed.map(|since| since.as_secs()),
+                })
+            })
+            .collect()
     }
 
     /// Every server's sessions, with hub ids.

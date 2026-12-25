@@ -217,6 +217,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'stat
                     let closed = payload["verdict"] == "close work";
                     ask["status"] = json!(if closed { "closed" } else { "answered" });
                 }
+                // Its check starts; a test says how it comes out.
+                "done" => ask["check"] = json!({"running": true}),
                 // As desk-whq: dropped, unanswered, his words kept.
                 "drop" => {
                     ask["status"] = json!("dropped");

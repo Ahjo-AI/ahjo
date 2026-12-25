@@ -1314,7 +1314,14 @@ impl FilesPage {
             .opened
             .as_ref()
             .is_some_and(|o| o.on_disk == OnDisk::Deleted);
+        // How to save it is asked once it is known whether the file changed
+        // or went: each has its own buttons.
+        let is_known = |q: &Question| {
+            let o = self.opened.as_ref();
+            *q != Question::Conflict || o.is_some_and(|o| o.see_due.is_none())
+        };
         let asks = self.opened.as_ref().and_then(|o| o.asks);
+        let asks = asks.filter(is_known);
         if asks == Some(Question::Conflict) && deleted {
             return Some(line(
                 "It was deleted on disk since you began. Your edit is kept.".into(),

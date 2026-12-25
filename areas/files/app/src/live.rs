@@ -346,7 +346,18 @@ video{width:100%;height:100%;object-fit:contain}audio{width:min(90%,640px)}</sty
         x: e.clientX, y: e.clientY
       }));
     };
-    media.addEventListener("dblclick", e => gesture("expand", e));
+    // The view's own controls fill the page with the video on the same double
+    // click, a moment after the page hears of it, whatever it prevents. The
+    // app's larger view is the one asked for: with both, the first Escape
+    // would leave only the page's.
+    let expanded = -Infinity;
+    const leave = () => {
+      if (!document.fullscreenElement || performance.now() - expanded > 1000) return;
+      expanded = -Infinity;
+      document.exitFullscreen().catch(() => {});
+    };
+    document.addEventListener("fullscreenchange", leave);
+    media.addEventListener("dblclick", e => { gesture("expand", e); expanded = performance.now(); leave(); });
     media.addEventListener("contextmenu", e => gesture("menu", e));
   }
   let told = false;

@@ -14,6 +14,7 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::arguments::{typed_arguments, understood};
 use crate::{Provided, Setup};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -132,6 +133,7 @@ pub trait Channel: Send {
 }
 
 type Call = dyn Fn(Value) -> BoxFuture<'static, Result<Value, Error>> + Send + Sync;
+type Understands = dyn Fn(&Value) -> Result<(), Error> + Send + Sync;
 
 /// What running a command does to the node and what it reaches, declared
 /// with the command: an MCP client reads it as the tool's annotations
@@ -184,7 +186,7 @@ pub struct Command {
     pub output_schema: Arc<Value>,
     pub call: Arc<Call>,
     /// Refuses arguments it would not take whole, running nothing.
-    pub(crate) understands: fn(&Value) -> Result<(), Error>,
+    pub(crate) understands: Arc<Understands>,
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `command_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
@@ -214,12 +216,14 @@ impl Command {
             settings.inline_subschemas = true;
             settings.meta_schema = None;
         });
-        let input = Value::from(
+        let mut input = Value::from(
             settings
                 .clone()
                 .into_generator()
                 .into_root_schema_for::<Input>(),
         );
+        // As typed_arguments holds every command to, whatever its type says.
+        input["additionalProperties"] = false.into();
         let output = settings
             .for_serialize()
             .into_generator()
@@ -231,11 +235,8 @@ impl Command {
             .and_then(|doc| doc.split("\n\n").next())
             .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let fields: Vec<String> = input["properties"]
-            .as_object()
-            .into_iter()
-            .flat_map(|properties| properties.keys().cloned())
-            .collect();
+        let taken = Arc::new(input.clone());
+        let known = taken.clone();
         let output_schema: Arc<Value> = Arc::new(output.into());
         #[cfg(feature = "check-outputs")]
         let published = output_schema.clone();
@@ -247,7 +248,7 @@ impl Command {
             schema: Arc::new(move || input.clone()),
             output_schema,
             call: Arc::new(move |args| {
-                let pending = typed_arguments(args, &fields).map(&handler);
+                let pending = typed_arguments(args, &taken).map(&handler);
                 #[cfg(feature = "check-outputs")]
                 let published = published.clone();
                 Box::pin(async move {
@@ -259,7 +260,7 @@ impl Command {
                     Ok(answer)
                 })
             }),
-            understands: understood::<Input>,
+            understands: Arc::new(move |args| understood::<Input>(args, &known)),
             error_status: |_| None,
             unsearched: false,
             cancelled: None,
@@ -363,55 +364,4 @@ fn check_output(name: &str, published: &Value, answer: &Value) {
         );
         std::process::abort();
     }
-}
-
-/// Whether `args` read as an `Input` with no field left over, at any depth.
-/// (serde buffers a flattened or untagged type, and hides what is left over
-/// inside one.)
-fn understood<Input: DeserializeOwned>(args: &Value) -> Result<(), Error> {
-    let mut unknown = Vec::new();
-    let read: Result<Input, _> = serde_ignored::deserialize(args, |path| {
-        // It writes the step into an `Option` as `?`.
-        unknown.push(path.to_string().replace("?.", ""));
-    });
-    let why = match read {
-        Err(error) => error.to_string(),
-        Ok(_) if unknown.is_empty() => return Ok(()),
-        Ok(_) => format!("unknown arguments: {}", unknown.join(", ")),
-    };
-    Err(Error::new("invalid_argument", why))
-}
-
-/// Check the keys before deserializing so an unknown key is always named,
-/// even when a required argument is missing too.
-fn typed_arguments<Input: DeserializeOwned>(
-    args: Value,
-    fields: &[String],
-) -> Result<Input, Error> {
-    let invalid = |why: String| {
-        let accepted = if fields.is_empty() {
-            "none".to_owned()
-        } else {
-            fields.join(", ")
-        };
-        Error::new(
-            "invalid_argument",
-            format!("{why}; accepted fields: {accepted}"),
-        )
-    };
-    let object = args
-        .as_object()
-        .ok_or_else(|| invalid("arguments must be an object".into()))?;
-    let unknown: Vec<_> = object
-        .keys()
-        .filter(|key| !fields.contains(key))
-        .cloned()
-        .collect();
-    if !unknown.is_empty() {
-        return Err(invalid(format!(
-            "unknown arguments: {}",
-            unknown.join(", ")
-        )));
-    }
-    serde_json::from_value(args).map_err(|error| invalid(error.to_string()))
 }

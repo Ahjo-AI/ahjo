@@ -747,6 +747,10 @@ fn help(noun: &str, verb: &str, tool: &Value) -> String {
         if let Some(d) = spec["description"].as_str() {
             line.push_str(&format!(": {d}"));
         }
+        // What only the command line needs said (an MCP client has the schema).
+        if let Some(more) = spec["x-ahjo-cli-help"].as_str() {
+            line.push_str(&format!(" {more}"));
+        }
         if let Some(values) = spec["enum"].as_array() {
             let choices: Vec<_> = values
                 .iter()
@@ -1622,7 +1626,8 @@ mod tests {
         let tool = json!({"name": "session_send", "description": "Type text.", "inputSchema": {
             "type": "object",
             "properties": {
-                "text": {"type": "string"},
+                "text": {"type": "string", "description": "What to type.",
+                         "x-ahjo-cli-help": "Quote it."},
                 "enter": {"type": "boolean", "default": true},
                 "session": {"type": "string", "description": "A session id or name."},
             },
@@ -1634,7 +1639,7 @@ mod tests {
                 "usage: ahjo session send <session> <text> [--enter|--no-enter] [--json] [--node id|url]\n",
                 "Type text.\n\n",
                 "  <session>  string: A session id or name.\n",
-                "  <text>     string\n",
+                "  <text>     string: What to type. Quote it.\n",
                 "  --enter    boolean (default true)",
             )
         );

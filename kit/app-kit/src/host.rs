@@ -400,6 +400,11 @@ impl Host {
         self.update_frame(cx, |f, cx| f.withdraw(at, cx));
     }
 
+    /// When what the status line shows now was said (its `Status::at`).
+    pub fn said_at(&self, cx: &App) -> Option<SystemTime> {
+        self.read_frame(cx, |f| f.status_shown().map(|s| s.at))?
+    }
+
     /// A moment's word in the status line.
     pub fn toast(&self, text: &str, cx: &mut App) {
         self.update_frame(cx, |f, cx| f.toast(text, cx));
@@ -704,6 +709,21 @@ impl Host {
     /// Whether a web view should reserve its panel shortcut.
     pub fn shortcuts_on(&self, cx: &App) -> bool {
         self.read(cx, |h| h.settings.keys).unwrap_or(false)
+    }
+
+    /// This page's contents that have a tab since a restart and were not
+    /// shown yet, each by the name its page opens it again by
+    /// ([`crate::panel::Kept::name`]).
+    pub fn waiting_panels(&self, cx: &App) -> Vec<String> {
+        let names = |h: &crate::hub::Hub| {
+            let parts = h.panels.all().iter().flat_map(|p| p.parts().parts());
+            let mine = parts
+                .flat_map(|part| part.contents())
+                .filter(|c| c.page == self.page);
+            mine.filter_map(|c| Some(c.waiting.as_ref()?.read(cx).tab.name.clone()))
+                .collect()
+        };
+        self.read(cx, names).unwrap_or_default()
     }
 
     /// This page's content `name` shows in the open panel.

@@ -331,6 +331,18 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| Failed::new(INVALID_PARAMS, "name is required"))?;
+    // MCP lets a request carry fields that a server does not know. One of
+    // these in place of the arguments would run the tool without any.
+    if params.get("arguments").is_none_or(Value::is_null)
+        && let Some(sent) = ["args", "input"]
+            .iter()
+            .find(|at| params.get(**at).is_some())
+    {
+        return Err(Failed::new(
+            INVALID_PARAMS,
+            format!("{name} was not run: send its arguments as arguments, not {sent}"),
+        ));
+    }
     let Some(command) = mcp.command(reach, name) else {
         let forwarded = forward(mcp, reach, caller, name, params);
         let sender = mcp.sender(caller, params);
@@ -382,10 +394,10 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
     Ok(content(outcome, image.as_deref()))
 }
 
-/// A call of `name` that the set `reach` forwards, if it is one of the
+/// A call of `name` that the set `reach` forwards, if it is one of a
 /// forwarded server's tools, or was called so: the server's own result, or its own JSON-RPC
-/// error. When the server does not answer, and has never listed its tools,
-/// that is the tool's error.
+/// error. When no server says it has it, and one does not answer and has never
+/// listed its tools, that is the tool's error.
 async fn forward(
     mcp: &Mcp,
     reach: &Reach,
@@ -393,13 +405,14 @@ async fn forward(
     name: &str,
     params: &Value,
 ) -> Option<Answer> {
-    let upstream = mcp.forward(reach)?;
+    let servers = mcp.forward(reach);
     let started = super::notice::Started::now();
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     let sent = caller.connector.then(|| arguments.clone());
     // Only a name the server listed is logged; any other could be anything.
-    let (logged, changes, outcome) = match upstream.tools().await {
-        Ok(tools) => {
+    let (logged, changes, outcome) = match sets::serving(servers, name).await {
+        Ok(found) => {
+            let (upstream, tools) = found?;
             let (name, tool) = tools.tool(name)?;
             let changes = !sets::effect(tool).reads();
             (
@@ -423,7 +436,7 @@ async fn forward(
 }
 
 /// A call of `command_read` or `command_change`, made as `called`, that names
-/// a tool of the server the set `reach` forwards: run there, if its hints say
+/// a tool of a server the set `reach` forwards: run there, if its hints say
 /// it does what the relay runs, and answered as a direct call of it is. A
 /// key makes a change through `command_change` happen once, as it does for
 /// Swarm's commands. None when it names no such tool: the relay answers.
@@ -439,11 +452,10 @@ async fn relay(
         return None;
     }
     let relays = mcp.relays(reach)?;
-    let (upstream, _) = relays.forward.as_ref()?;
-    let mut given = relays.given(args)?;
+    let mut given = relays.given(relay.name, args)?;
     let started = super::notice::Started::now();
-    let tools = match upstream.tools().await {
-        Ok(tools) => tools,
+    let (upstream, tools) = match sets::serving(&relays.forward, &given.command).await {
+        Ok(found) => found?,
         // The name may be one of its tools, so what stands in the way is said.
         Err(error) => {
             let call = Forwarded {
@@ -464,7 +476,7 @@ async fn relay(
         // A key is kept apart for each connector, as Mcp::invoke keeps it.
         Ok(()) => {
             let set = caller.connector.then(|| caller.set.clone()).flatten();
-            let run = relays.forwarded(relay, given, args);
+            let run = relays.forwarded(upstream, relay, given, args);
             super::CONNECTOR_SET
                 .scope(set, super::CHAT.scope(mcp.chat(caller), run))
                 .await
@@ -487,7 +499,7 @@ async fn relay(
     Some(ended(mcp, caller, call, outcome))
 }
 
-/// A call that went to the forwarded server, for the log and the record.
+/// A call that went to a forwarded server, for the log and the record.
 struct Forwarded<'a> {
     /// The tool the caller named.
     called: &'a str,

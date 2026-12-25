@@ -380,6 +380,107 @@ async fn a_terminal_stays_open_until_its_shell_has_dealt_with_the_hangup() {
     engine.stop().await;
 }
 
+/// The windows of a session that ends close together, though their shells
+/// exit one by one: before 3.8 tmux may crash when they do not, with every
+/// session on it (ahjo-w1e9). `kill-session` is held until the shells have
+/// gone, and finds every window still there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sessions_windows_stay_until_they_all_close() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    bash_session(&server, "keep");
+    let shell = SessionSpec {
+        command: BASH.map(Into::into).into(),
+        ..spec("owned")
+    };
+    let owned = engine.create_session(shell).await.unwrap();
+    bash_session(&server, "theirs");
+    let theirs = server.display("=theirs:", "#{session_id}");
+    let socket = server.socket();
+    for name in ["owned", "theirs"] {
+        let _ = std::fs::remove_file(server.dir().join("release"));
+        let target = format!("={name}:");
+        let bash = BASH.join(" ");
+        server.run(&["new-window", "-d", "-t", &target, &bash]);
+        server.run(&["split-window", "-d", "-t", &target, &bash]);
+        eventually("the engine to follow the session", || {
+            (server.display(&target, "#{session_attached}") != "0").then_some(())
+        })
+        .await;
+        let pids = server.run(&["list-panes", "-s", "-t", &target, "-F", "#{pane_pid}"]);
+        assert_eq!(pids.lines().count(), 3);
+        let held = Held::new(&server);
+        let ending = async {
+            match name {
+                "owned" => engine.kill_session(&owned).await,
+                _ => socket.end_session(&theirs).await,
+            }
+        };
+        let released = async {
+            eventually("the shells to exit", || {
+                (!pids.lines().any(runs)).then_some(())
+            })
+            .await;
+            // What closes a window comes to tmux a moment after its shell.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let left = server.run(&["list-panes", "-a", "-F", "#{session_name}"]);
+            drop(held);
+            left
+        };
+        let (ended, left) = tokio::join!(ending, released);
+        assert_eq!(left.lines().filter(|l| *l == name).count(), 3, "{left}");
+        ended.unwrap();
+        let left = server.run(&["list-sessions", "-F", "#{session_name}"]);
+        assert!(!left.lines().any(|left| left == name), "{left}");
+    }
+    engine.stop().await;
+}
+
+/// A session whose ending fails on the way is left as it was: its windows
+/// close again when what runs in them exits. One nobody waits for any more
+/// still ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ending_is_finished_or_taken_back() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    bash_session(&server, "keep");
+    let ready = server.dir().join("ready");
+    let deaf = format!("trap '' HUP; : > {}; exec sleep 20", ready.display());
+    let shell = SessionSpec {
+        command: vec!["sh".into(), "-c".into(), deaf],
+        ..spec("owned")
+    };
+    let owned = engine.create_session(shell).await.unwrap();
+    eventually("the shell to be ready", || ready.exists().then_some(())).await;
+    let socket = server.socket();
+
+    let refuse = "kill-session=has-session -t =none ; display-message";
+    server.run(&["set-option", "-s", "command-alias[100]", refuse]);
+    let keeps = || {
+        let args = ["show-options", "-p", "-t", "=owned:", "remain-on-exit"];
+        server.run(&args).trim().to_owned()
+    };
+    assert!(engine.kill_session(&owned).await.is_err());
+    assert_eq!(keeps(), "");
+    assert!(socket.end_session(&owned.session_id).await.is_err());
+    assert_eq!(keeps(), "");
+    server.run(&["set-option", "-s", "-u", "command-alias[100]"]);
+
+    let ending = socket.end_session(&owned.session_id);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(300), ending).await;
+    assert!(waited.is_err(), "it is still waiting for the shell");
+    eventually("the session to end", || {
+        let left = server.run(&["list-sessions", "-F", "#{session_name}"]);
+        (!left.lines().any(|name| name == "owned")).then_some(())
+    })
+    .await;
+    engine.stop().await;
+}
+
 /// Ending a session closes no window that is in another session too, and
 /// ending the server's last session is no failure.
 #[tokio::test(flavor = "multi_thread")]
@@ -403,6 +504,8 @@ async fn a_window_shared_with_another_session_outlives_the_one_that_ends() {
     })
     .await;
     assert!(runs(&job));
+    let keeps = ["show-options", "-p", "-t", "=other:5", "remain-on-exit"];
+    assert_eq!(server.run(&keeps).trim(), "", "it closes with its shell");
     socket.end_session(&other).await.unwrap();
     eventually("the shared window's job ends with its last session", || {
         (!runs(&job)).then_some(())

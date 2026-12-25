@@ -98,13 +98,15 @@ async fn a_connected_node_reads_searches_and_writes_through_the_brains_server() 
         .unwrap();
     let node = Asked(NodeClient::new(Some(&node.url())).unwrap());
 
-    // The brain has just started: its words may still be read.
+    // The brain has just started: until it has read its words, each answer
+    // says that it is not all.
     let started = Instant::now();
     let found = loop {
         let found = node.ok("brain_search", json!({"query": "steeped"})).await;
-        if !paths(&found["results"]).is_empty() || started.elapsed() > PATIENCE {
+        if found["partial"].is_null() {
             break found;
         }
+        assert!(started.elapsed() < PATIENCE, "{found}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert_eq!(paths(&found["results"]), ["tea/oolong.md"]);

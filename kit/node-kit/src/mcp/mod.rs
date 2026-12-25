@@ -16,12 +16,14 @@ pub(crate) use once::{CONFLICT as IDEMPOTENCY_CONFLICT, Once};
 mod rpc;
 mod sets;
 mod stdio;
+mod summary;
 mod upstream;
 
 use ahjo_core::{Error, NodeId};
 use axum::Router;
 use axum::http::request::Parts;
 use axum::response::Response;
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use crate::{AgentTools, Command, Effect};
@@ -32,11 +34,12 @@ pub(crate) use http::{called, status};
 pub use notice::CALLS;
 pub(crate) use notice::{Door, call_id};
 pub use sets::{
-    Arrival, CHATS, Client, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name, check,
-    is_chat_name,
+    Arrival, CHATS, Client, Forward, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name,
+    check, is_chat_name,
 };
 pub use stdio::stdio;
 pub(crate) use stdio::{Relay, relay};
+pub use summary::{cut, cut_markdown, fit, open_block, shortened, size, summary};
 pub use upstream::Upstream;
 
 /// Which door a command call came in by: MCP, which agents and the `ahjo`
@@ -177,12 +180,10 @@ struct Set {
     tools: Vec<Command>,
     /// Tools it answers and does not list ([`ToolSet::unlisted`]).
     unlisted: Vec<Command>,
-    /// Which tools of `forward` it lists ([`ToolSet::forwarded`]).
-    forwarded: Option<&'static [&'static str]>,
     /// The areas it leaves ([`ToolSet::leaves`]).
     leaves: Vec<&'static str>,
-    /// The server whose tools it lists after its own and calls through.
-    forward: Option<std::sync::Arc<Upstream>>,
+    /// The servers whose tools it lists after its own and calls through.
+    forward: Vec<sets::Forwarded>,
     /// What its search and its two relays reach; none for a set without them.
     relays: Option<sets::Relays>,
     /// What marks a call through the connectors' door ([`ToolSet::mark`]).
@@ -271,13 +272,17 @@ impl Mcp {
                     .filter(|g| !set.leaves(g.name))
                     .flat_map(|g| g.commands.iter().cloned())
                     .collect();
-                let forward = set.forward.and_then(|area| {
-                    // None where the user has no such server: nothing to say.
-                    groups
-                        .iter()
-                        .find(|g| g.name == area)
-                        .and_then(|g| g.upstream.clone())
-                });
+                // None where the user has no such server: nothing to say.
+                let served = |&sets::Forward { area, lists }: &sets::Forward| {
+                    let group = groups.iter().find(|g| g.name == area)?;
+                    let upstream = group.upstream.clone()?;
+                    Some(sets::Forwarded {
+                        upstream,
+                        area,
+                        lists,
+                    })
+                };
+                let forward: Vec<_> = set.forward.iter().filter_map(served).collect();
                 let relays = sets::Relays {
                     every: reached.clone(),
                     node: node.clone(),
@@ -285,7 +290,7 @@ impl Mcp {
                     runs: sets::Runs::of(set),
                     renamed: set.renamed,
                     once: once.clone(),
-                    forward: forward.clone().zip(set.forward),
+                    forward: forward.clone(),
                 };
                 // A command of an area turned off is not there to serve.
                 let served = |names: &[&str]| {
@@ -300,7 +305,6 @@ impl Mcp {
                     instructions: (set.instructions)(told),
                     tools: served(set.tools),
                     unlisted: served(set.unlisted),
-                    forwarded: set.forwarded,
                     leaves: groups
                         .iter()
                         .map(|g| g.name)
@@ -358,11 +362,16 @@ impl Mcp {
                 None => instructions,
             };
             let forward = match (&set.forward, &set.forward_token_file) {
-                (Some(url), Some(token_file)) => Some(std::sync::Arc::new(
-                    Upstream::new(url, format!("connector {name} bridge"))?
-                        .with_token(&crate::config::private_text(&config.path(token_file))?)?,
-                )),
-                (None, None) => None,
+                (Some(url), Some(token_file)) => vec![sets::Forwarded {
+                    upstream: std::sync::Arc::new(
+                        Upstream::new(url, format!("connector {name} bridge"))?
+                            .with_token(&crate::config::private_text(&config.path(token_file))?)?,
+                    ),
+                    area: FORWARDED,
+                    // The base names none of them.
+                    lists: None,
+                }],
+                (None, None) => Vec::new(),
                 _ => anyhow::bail!("connector {name} requires both forward and forward_token_file"),
             };
             let mut files = set.files.clone();
@@ -394,9 +403,9 @@ impl Mcp {
                     base.name
                 );
                 // Its search finds the tools of the server it forwards, never
-                // the base's.
+                // of the base's.
                 let relays = base.relays.clone().map(|relays| sets::Relays {
-                    forward: forward.clone().map(|server| (server, FORWARDED)),
+                    forward: forward.clone(),
                     ..relays
                 });
                 let tools = (base.tools.iter())
@@ -410,9 +419,6 @@ impl Mcp {
                     name: name.clone(),
                     instructions,
                     forward,
-                    // Its own server's tools are all listed: the base names
-                    // none of them.
-                    forwarded: None,
                     relays,
                     tools,
                     files: Some(std::sync::Arc::new(files)),
@@ -445,7 +451,6 @@ impl Mcp {
                 instructions,
                 tools,
                 unlisted: Vec::new(),
-                forwarded: None,
                 leaves: self.groups.iter().map(|g| g.name).collect(),
                 forward,
                 relays: None,
@@ -496,9 +501,8 @@ impl Mcp {
             instructions,
             tools,
             unlisted: Vec::new(),
-            forwarded: None,
             leaves: Vec::new(),
-            forward: None,
+            forward: Vec::new(),
             relays: None,
             mark: None,
             renamed,
@@ -664,8 +668,8 @@ impl Mcp {
     /// ([`OUTPUTS`]).
     /// A set's schemas are light ([`light`]); the command line reads the
     /// areas' own, whole.
-    /// A set that forwards another server lists that server's tools after
-    /// its own, those it names ([`ToolSet::forwarded`]), as the server lists
+    /// A set that forwards other servers lists their tools after its own,
+    /// those it names ([`sets::Forward::lists`]), as each server lists
     /// them; one whose name a tool of the set
     /// already has is left out, and logged. Their output schemas come when
     /// asked for too: a tool that lists one must answer `structuredContent`,
@@ -675,18 +679,20 @@ impl Mcp {
     async fn list(&self, reach: &Reach, meta: &Value) -> Value {
         let asked = meta[OUTPUTS] == true;
         let mut tools: Vec<Value> = self.commands(reach).map(|c| tool(c, asked)).collect();
-        let mut named = None;
-        if let Reach::Set(at) = reach {
-            named = self.sets[*at].forwarded;
+        if let Reach::Set(_) = reach {
             for tool in &mut tools {
                 light::lighten(&mut tool["inputSchema"]);
             }
         }
-        if let Some(upstream) = self.forward(reach) {
-            match upstream.tools().await {
+        // One of which it lists nothing need not be asked.
+        let servers = self.forward(reach).iter();
+        let servers: Vec<_> = (servers.filter(|it| it.lists != Some(&[]))).collect();
+        let answers = join_all(servers.iter().map(|it| it.upstream.tools())).await;
+        for (server, answer) in servers.into_iter().zip(answers) {
+            match answer {
                 Ok(theirs) => {
                     // A name the set gives may be the tool's old one.
-                    let named: Option<Vec<String>> = named.map(|named| {
+                    let named: Option<Vec<String>> = server.lists.map(|named| {
                         let now = named.iter().filter_map(|name| theirs.tool(name));
                         now.map(|(name, _)| name.to_owned()).collect()
                     });
@@ -744,11 +750,11 @@ impl Mcp {
         Some(sets::chat_name(set.clients, product, &set.name))
     }
 
-    /// The server whose tools the set `reach` forwards, if it does.
-    fn forward(&self, reach: &Reach) -> Option<&Upstream> {
+    /// The servers whose tools the set `reach` forwards.
+    fn forward(&self, reach: &Reach) -> &[sets::Forwarded] {
         match reach {
-            Reach::Set(at) => self.sets[*at].forward.as_deref(),
-            Reach::Groups(_) => None,
+            Reach::Set(at) => &self.sets[*at].forward,
+            Reach::Groups(_) => &[],
         }
     }
 
@@ -842,6 +848,12 @@ impl Mcp {
             // One server, one instance: there is no other to name.
             Server::Product { .. } => Ok(()),
         };
+        // A key among command_change's arguments is kept by this call,
+        // before the mark, as one given to command_change itself.
+        let here = here.and_then(|()| match command.name {
+            sets::CHANGE => once::hoist(&mut args),
+            _ => Ok(()),
+        });
         let outcome = match here {
             Ok(()) => {
                 let transport = match caller.transport {
@@ -855,11 +867,6 @@ impl Mcp {
                 // keeps its transport.
                 let connector =
                     caller.connector || (caller.transport == "area" && through_connectors());
-                // A key among command_change's arguments is kept by this call,
-                // before the mark, as one given to command_change itself.
-                if command.name == sets::CHANGE {
-                    once::hoist(&mut args);
-                }
                 // Marked once the guard has kept the arguments as sent, so a
                 // retry with the same key is the same call.
                 let run = |mut args| {

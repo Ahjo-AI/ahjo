@@ -99,6 +99,7 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
     let quotas = node.call("harness_show_quota", json!({})).await.unwrap();
     let error = quotas["harnesses"][0]["error"].as_str().unwrap();
     assert!(error.contains("no Claude sign-in"), "{error}");
+    assert!(error.contains("start claude"), "{error}");
     assert_eq!(quotas["harnesses"][3]["error"], "grok: not signed in");
 }
 
@@ -230,7 +231,11 @@ async fn plans_are_read_at_the_same_time_and_keep_their_order() {
     assert!(error.contains("sign-in has expired"), "{error}");
     assert!(!read.to_string().contains("secret-token"), "{read}");
     let error = h[2]["error"].as_str().unwrap();
-    assert!(error.contains("No OpenAI plan sign-in"), "{error}");
+    assert!(
+        error.contains("no OpenAI sign-in at ~/.codex/auth.json"),
+        "{error}"
+    );
+    assert!(error.contains("run codex login"), "{error}");
     for garbled in ["{", r#"{"tokens":{}}"#] {
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::write(home.join(".codex/auth.json"), garbled).unwrap();
@@ -239,14 +244,75 @@ async fn plans_are_read_at_the_same_time_and_keep_their_order() {
             .await
             .unwrap();
         let error = read["harnesses"][0]["error"].as_str().unwrap();
-        assert!(error.contains("sign-in required"), "{error}");
+        assert!(error.contains("holds no OpenAI plan sign-in"), "{error}");
+        assert!(error.contains("run codex login"), "{error}");
     }
-    let quoted = r#"{"tokens":{"access_token":"a\"b","account_id":"plan"}}"#;
-    std::fs::write(home.join(".codex/auth.json"), quoted).unwrap();
-    let read = node
-        .call("harness_show_quota", json!({"refresh":"openai"}))
+    // A character that would end curl's config line, or start another.
+    std::fs::remove_file(&asked).unwrap();
+    for token in ["a\"b", "a\\b", "a\nb", "a\rb", ""] {
+        let sign_in = json!({"tokens": {"access_token": token, "account_id": "plan"}});
+        std::fs::write(home.join(".codex/auth.json"), sign_in.to_string()).unwrap();
+        let read = node
+            .call("harness_show_quota", json!({"refresh":"openai"}))
+            .await
+            .unwrap();
+        let error = read["harnesses"][0]["error"].as_str().unwrap();
+        assert!(error.contains("cannot be used"), "{token:?}: {error}");
+        assert!(error.contains("run codex login"), "{token:?}: {error}");
+        assert!(!asked.exists(), "{token:?} reached curl");
+    }
+}
+
+/// After a 429 only a person's press reaches the provider before the time
+/// it gave (ahjo-ijqw), and the names alone ask nobody (ahjo-2ig7).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_asked_too_often_rests_for_every_caller_but_a_press() {
+    let home = fresh_dir("ahjo-quota-rests");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/.credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"secret-token"}}"#,
+    )
+    .unwrap();
+    let (asked, well) = (home.join("asked"), home.join("well"));
+    program(
+        &bin,
+        "curl",
+        &format!(
+            "while IFS= read -r l; do :; done\necho x >> '{}'\n\
+             [ -e '{}' ] || {{ printf '{{}}\\n429 1800'; exit; }}\n\
+             printf '%s\\n200 ' '{{\"seven_day\":{{\"utilization\":92.0}}}}'",
+            asked.display(),
+            well.display()
+        ),
+    );
+    let config = format!("[harness]\nhome = {home:?}\npath = [{bin:?}]\nquota = [\"claude\"]\n");
+    let node = Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
         .await
         .unwrap();
-    let error = read["harnesses"][0]["error"].as_str().unwrap();
-    assert_eq!(error, "Invalid usage credentials");
+    let times = || std::fs::read_to_string(&asked).map_or(0, |s| s.lines().count());
+    let read = async |ask: serde_json::Value| {
+        let all = node.call("harness_show_quota", ask).await.unwrap();
+        all["harnesses"][0].clone()
+    };
+
+    assert_eq!(
+        read(json!({"names": true})).await,
+        json!({"harness": "claude"})
+    );
+    assert_eq!(times(), 0, "the names ask nobody");
+    for ask in [json!({}), json!({}), json!({"refresh": "claude"})] {
+        let row = read(ask).await;
+        let error = row["error"].as_str().unwrap();
+        assert!(error.contains("try again in 30 min"), "{error}");
+        assert_eq!(times(), 1, "it rests for every caller");
+    }
+    std::fs::write(&well, "").unwrap();
+    let pressed = json!({"refresh": "claude", "pressed": true});
+    assert_eq!(read(pressed).await["week"]["left"], 8.0);
+    assert_eq!(times(), 2);
+    assert_eq!(read(json!({})).await["week"]["left"], 8.0);
+    assert_eq!(times(), 3, "an answer ends the rest");
 }

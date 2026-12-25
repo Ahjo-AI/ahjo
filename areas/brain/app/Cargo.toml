@@ -22,6 +22,7 @@ ahjo-terminals-app = { path = "../../terminals/app" }
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
 ahjo-app-shell = { path = "../../../kit/app-shell" }
 ahjo-brain = { path = "../node" }
+ahjo-node-kit = { path = "../../../kit/node-kit" }
 ahjo-testkit = { path = "../../../kit/testkit", features = ["app"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 tokio = { version = "1", features = ["full"] }

@@ -9,9 +9,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionShow {
-    /// Only lines that changed after this time (RFC 3339, such as an earlier answer's at). Counts stay whole, and a line with no time of its own, such as a held prompt, stays.
+    /// Only what changed after this RFC 3339 time, such as an earlier at, or has no time. Counts stay whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
+    /// Lines per list, to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -28,6 +34,9 @@ pub struct AttentionShown {
     /// The parts that could not be read, and why: their area is off, failed or did not answer in time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable: Vec<Unavailable>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortened: Option<String>,
 }
 
 /// Some of the lines of one kind, with how many more there were.
@@ -53,7 +62,8 @@ pub struct AttentionLine {
     /// When it last changed (RFC 3339), when that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
-    /// The command that shows it, from which the commands that act on it follow.
+    /// The command that shows it, from which the commands that act on it follow. A summary gives it under attention alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub next: String,
 }
 
@@ -120,7 +130,7 @@ pub struct Unavailable {
     pub part: String,
     /// The command that was run for it.
     pub command: String,
-    /// The error's code: area_off when its area is turned off, timeout when it did not answer in time.
+    /// The error's code: area_off when its area is turned off, timeout when it did not answer in time, unlisted when a tmux server could not be listed and its sessions are told as they were.
     pub code: String,
     pub message: String,
 }

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# check: the local set of checks a change passes before it goes to main, in one
+# `heavy` job of a size this machine can carry. The quick source guards run
+# first, so what they refuse is known before the long test run.
+set -euo pipefail
+
+# How many crates compile at once. At cargo's default, one for each of 24
+# threads, the app crates outgrew the memory declared and were killed.
+JOBS=6
+
+usage() {
+  cat <<'USAGE'
+usage: check [<crate>...]
+
+Checks the checkout you are in: cargo fmt, the source guards in
+bin/ahjo/tests (layout, areas, mcp_quality, mcp), then clippy and the tests of
+the crates given. A crate may be a pattern, 'ahjo-*-app'; none is every app
+crate, which a change to kit/ needs. It goes on past a part that fails, ends
+with one line for each part, what failed named under it, and exits 1 unless
+all passed. It waits for its turn in `heavy`: run it as a background job.
+USAGE
+}
+
+# Runs part $1, the command after it, its output shown and kept in $OUT/$1.log
+# and how it ended in $OUT/$1.
+part() {
+  local name=$1 code=0 start=$SECONDS
+  shift
+  printf '\n== %s: %s\n' "$name" "$*"
+  "$@" 2>&1 | tee "$OUT/$name.log" || code=${PIPESTATUS[0]}
+  echo "$code $((SECONDS - start))" > "$OUT/$name"
+}
+
+# What failed in log $1: the places cargo fmt would change, nextest's failed
+# tests, and the compiler's errors with the place each names.
+failures() {
+  { sed -n 's/^Diff in \(.*\):$/\1/p' "$1"
+    grep -E '^ +(FAIL|TIMEOUT|ABORT|SIG[A-Z]+|LEAK-FAIL) +\[' "$1" |
+      sed -E 's/^ +([A-Z-]+) +\[[^]]*\] +(\([^)]*\) +)?/\1 /' || true
+    awk '/^error/ { if (e) print e; e = $0; next }
+      /^ +--> / && e { print e " (" $2 ")"; e = "" }
+      END { if (e) print e }' "$1"; } | awk '!seen[$0]++ && ++n <= 20'
+}
+
+if [ "${1:-}" = --parts ]; then
+  # Inside `heavy`, started by the lines below.
+  OUT=$2
+  shift 2
+  part guards cargo nextest run --no-fail-fast -p ahjo \
+    --test layout --test areas --test mcp_quality --test mcp
+  part clippy cargo clippy --keep-going "$@" --all-targets -- -D warnings
+  # A contract may have no tests; a crate that is not there fails in clippy.
+  part tests cargo nextest run --no-fail-fast --no-tests=pass "$@"
+  exit
+fi
+case ${1:-} in
+  -h | --help) usage; exit ;;
+  -*) usage >&2; exit 2 ;;
+esac
+[ $# -gt 0 ] || set -- 'ahjo-app*' 'ahjo-*-app'
+
+SELF=$(realpath "$0")
+cd "$(git rev-parse --show-toplevel)"
+export AHJO_REQUIRE_TMUX=1 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=$JOBS
+# `tmux` on PATH here refuses kill-server, and pkg-config is not the system's.
+export AHJO_TMUX=${AHJO_TMUX:-/home/linuxbrew/.linuxbrew/bin/tmux}
+export PKG_CONFIG=${PKG_CONFIG:-/usr/bin/pkg-config}
+
+# Measured peaks in GiB: with an app crate, and without.
+MEMORY=4
+CRATES=()
+for crate; do
+  case $crate in ahjo-app* | ahjo-*-app | *'*'*) MEMORY=9 ;; esac
+  CRATES+=(-p "$crate")
+done
+
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/ahjo-check.XXXXXX")
+part fmt cargo fmt --check
+heavy run --memory "$MEMORY" -- "$SELF" --parts "$OUT" "${CRATES[@]}" ||
+  echo "check: the job in heavy ended early" >&2
+
+failed=0
+printf '\n== %s, logs in %s\n' "${*}" "$OUT"
+for name in fmt guards clippy tests; do
+  # A part the job did not live to finish left no word of how it ended.
+  read -r code seconds 2>/dev/null < "$OUT/$name" || code=none
+  case $code in
+    0) echo "$name: passed in $seconds s" ;;
+    none) failed=1; echo "$name: did not finish" ;;
+    *) failed=1; echo "$name: FAILED (exit $code)"
+      failures "$OUT/$name.log" | sed 's/^/  /' ;;
+  esac
+done
+exit $failed

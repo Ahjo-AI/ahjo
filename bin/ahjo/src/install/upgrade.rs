@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::halfway::{self, Journal, Phase, Stops, step};
-use super::placed::{Record, ahjo_for, app_beside, has_node};
+use super::placed::{Record, ahjo_beside_a_node, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
 use super::{
     Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, model,
@@ -366,13 +366,19 @@ pub(super) async fn upgrade(
                             installed.push((found.product.app, app));
                         }
                     }
-                    follow::fetch(follows, &installed, &beside, false).await?
+                    let searches =
+                        (products.iter()).any(|it| searches_here(it.product, &it.instances));
+                    let model = match searches {
+                        true => model::wanted()?,
+                        false => model::Wanted::default(),
+                    };
+                    follow::fetch(follows, &installed, &model, &beside, false).await?
                 }
                 (None, None) => unreachable!("matched above"),
             };
             match fetched {
                 release::Fetched::Ready(release) => Some(release),
-                release::Fetched::Current { release } => {
+                release::Fetched::Current { release, left } => {
                     let what = match &node {
                         Some(_) => service.clone(),
                         None => "this machine".into(),
@@ -387,8 +393,10 @@ pub(super) async fn upgrade(
                              Name the version to put it in again."
                         ),
                     };
+                    let mut lines = vec![summary];
+                    lines.extend(left);
                     return Ok(json!({
-                        "summary": summary,
+                        "summary": lines.join("\n"),
                         "changed": false,
                         "version": release,
                         "release": follows.is_none().then_some(&release),
@@ -451,38 +459,58 @@ pub(super) async fn upgrade(
         )?);
     }
     // `ahjo` goes with the first of them where no node has it: once, for
-    // however many products are here.
-    if !has_node(&units)
-        && let Some(part) = parts.first_mut()
-    {
+    // however many products are here. So does the one install put there
+    // before a node came in another folder; the machines that follow this
+    // one are handed the node's.
+    let node_here = has_node(&units);
+    let is_products = match node_here {
+        true => ahjo_beside_a_node(&units)?,
+        false => true,
+    };
+    if is_products && let Some(part) = parts.first_mut() {
         let running = || {
             std::env::current_exe()
                 .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))
         };
-        let new = match (&release, scope, &flags.from) {
-            (Some(release), ..) => release.ahjo.clone(),
-            // Beside the program `--from` names, when it is of its build.
-            (None, Scope::Product(_), Some(program)) => {
-                let beside = program.with_file_name("ahjo");
-                match version_of(&beside).is_ok_and(|version| version == part.version) {
-                    true => beside,
-                    false => running()?,
-                }
-            }
-            (None, _, Some(ahjo)) => ahjo.clone(),
-            (None, _, None) => running()?,
-        };
-        // `--from` may name another program: nothing else is `ahjo`.
-        version_of(&new)?;
         let (record, to) = ahjo_for(&part.program)?;
-        go_along(
-            Some("ahjo"),
-            new,
-            to,
-            record,
-            &mut part.swaps,
-            &mut part.left,
-        );
+        let new = match (&release, scope, &flags.from) {
+            (Some(release), ..) => Some(release.ahjo.clone()),
+            // Beside the program `--from` names, or the one running, when it
+            // is of its build: any other may be older than the one there.
+            (None, Scope::Product(_), Some(program)) => {
+                let is_its =
+                    |ahjo: &PathBuf| version_of(ahjo).is_ok_and(|version| version == part.version);
+                [program.with_file_name("ahjo"), running()?]
+                    .into_iter()
+                    .find(is_its)
+            }
+            (None, _, Some(ahjo)) => Some(ahjo.clone()),
+            (None, _, None) => Some(running()?),
+        };
+        match new {
+            Some(new) => {
+                // `--from` may name another program: nothing else is `ahjo`.
+                version_of(&new)?;
+                go_along(
+                    (!node_here).then_some("ahjo"),
+                    new,
+                    to,
+                    record,
+                    &mut part.swaps,
+                    &mut part.left,
+                );
+            }
+            None => {
+                let why = format!(
+                    "no ahjo of {} is beside the program --from names",
+                    part.version
+                );
+                part.left.push(match to.exists() {
+                    true => format!("Left {} as it was: {why}.", to.display()),
+                    false => format!("No ahjo was installed: {why}."),
+                });
+            }
+        }
     }
     let mut swarm = None;
     let mut windows_apps = None;
@@ -757,6 +785,11 @@ fn installed(product: Product) -> Result<Option<Installed>, Error> {
     }))
 }
 
+/// Whether a brain is served, and so searched, on this machine.
+fn searches_here(product: Product, instances: &[Instance]) -> bool {
+    product.name == "brain" && instances.iter().any(|it| it.here().is_ok())
+}
+
 /// A product's part: its new program from the release, from `--from`, or
 /// beside the new `ahjo`, and its instances that run here.
 fn product_part(
@@ -872,8 +905,9 @@ fn product_part(
         );
     }
     // What a brain served here searches with goes along too. It is no
-    // program, so a machine that follows this one is not handed it.
-    if product.name == "brain" && instances.iter().any(|it| it.here().is_ok()) {
+    // program: the machines that follow this one are handed it apart
+    // (`apps::hand_out`).
+    if searches_here(product, &instances) {
         for file in model::beside(&from)? {
             let model::File { from, to, record } = file;
             go_along(None, from, to, record, &mut swaps, &mut left);
@@ -938,10 +972,7 @@ fn go_along(
     }
     match record.may_replace(&to) {
         true => swaps.push(Swap::new(name, new, to, Some(record))),
-        false => left.push(format!(
-            "Left {}: ahjo install did not put it there.",
-            to.display()
-        )),
+        false => left.push(format!("Left {}: {}.", to.display(), record.why_left(&to))),
     }
 }
 
@@ -1077,6 +1108,7 @@ async fn finish(
         )),
         None => {}
     }
+    lines.extend(release.into_iter().flat_map(|release| release.left.clone()));
     let mut products = Vec::new();
     // The new builds are healthy, so nothing can need the old ones again.
     // What is in place is recorded as install's own first: a record left

@@ -5,7 +5,8 @@
 use ahjo_brain_contract::pages::{
     BASE_REQUIRED, ChangeList, DayList, DaysListed, FiledList, FiledListed, PAGE_CHANGED,
     PAGE_EDITED, PAGE_EXISTS, PageDelete, PageHistory, PageLine, PageMark, PageSearch, PageShow,
-    PageShown, PageSync, PageVersion, PageWrite, PageWritten, PagesSynced, UNKNOWN_PAGE,
+    PageShown, PageSync, PageVersion, PageWrite, PageWritten, PagesFound, PagesSynced,
+    UNKNOWN_PAGE,
 };
 use ahjo_brain_contract::{
     BAD_REQUEST, CHECK_REFUSED, Change, Collection, Commit, Found, Link, Listed, NO_SERVER, Page,
@@ -17,7 +18,7 @@ use axum::http::StatusCode;
 use std::collections::BTreeMap;
 
 use super::refusal::Refusal;
-use super::{Precondition, Saved};
+use super::{Precondition, Saved, Searched};
 
 /// How many pages a search asks for, and how many versions a page tells of.
 const RESULTS: usize = 50;
@@ -30,23 +31,13 @@ impl Server {
         self.0.call(asked).await.map_err(Refusal::from)
     }
 
-    pub async fn search(&self, query: &str) -> Result<(Vec<Found>, bool), Refusal> {
+    pub async fn search(&self, query: &str) -> Result<Searched, Refusal> {
         let asked = PageSearch {
             words: query.to_owned(),
             limit: Some(RESULTS),
             ..PageSearch::default()
         };
-        let found = self.ask(&asked).await?.found;
-        let is_cut = found.len() == RESULTS;
-        let found = found.into_iter().map(|found| Found {
-            snippet: found.excerpt.replace(['»', '«'], ""),
-            path: found.page.path,
-            title: found.page.title,
-            kind: found.page.kind,
-            collection: found.page.collection,
-            summary: found.page.summary,
-        });
-        Ok((found.collect(), is_cut))
+        Ok(searched(self.ask(&asked).await?))
     }
 
     async fn show(&self, path: &str) -> Result<PageShown, Refusal> {
@@ -327,5 +318,40 @@ impl From<Error> for Refusal {
             _ => StatusCode::BAD_GATEWAY,
         };
         Refusal::new(status, error.message)
+    }
+}
+
+/// What the brain's server found, as this node's commands say it.
+fn searched(answer: PagesFound) -> Searched {
+    let is_cut = answer.found.len() == RESULTS;
+    let found = answer.found.into_iter().map(|found| Found {
+        snippet: found.excerpt.replace(['»', '«'], ""),
+        path: found.page.path,
+        title: found.page.title,
+        kind: found.page.kind,
+        collection: found.page.collection,
+        summary: found.page.summary,
+    });
+    Searched {
+        found: found.collect(),
+        is_cut,
+        partial: answer.partial,
+        unmended: answer.unmended,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing found for a misspelt word is not the whole truth while the
+    /// brain cannot check spellings (ahjo-olvo).
+    #[test]
+    fn words_whose_spelling_could_not_be_checked_are_passed_on() {
+        let answer = PagesFound {
+            unmended: vec!["keell".into()],
+            ..PagesFound::default()
+        };
+        assert_eq!(searched(answer).unmended, ["keell"]);
     }
 }

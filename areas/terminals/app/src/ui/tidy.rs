@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use super::page::{Act, Terminals, now_ms};
 use super::surface::{Surface, TIDY};
-use crate::store::sessions::{Key, ago};
+use crate::store::sessions::{HeldBy, Key, ago};
 use crate::store::tidy::{self, Notice, Row, Scheduled, Seat, Senders, Tidy};
 use crate::store::workspace::{Binding, TileState};
 use crate::theme::{size, theme};
@@ -23,7 +23,7 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Highlight, Pick, Rows};
 use ahjo_core::NodeId;
-use ahjo_issue_contract::commands::ShowIssue;
+use ahjo_issue_contract::commands::{IssueAnswer, ShowIssue};
 use ahjo_relays_contract::run_commands::{RunList, RunShow};
 use ahjo_scheduled_contract::commands::{ListedPrompt, ScheduledList};
 use gpui::{
@@ -133,10 +133,12 @@ impl Terminals {
     fn read_notice(&mut self, opening: u64, node: String, issue: String, cx: &mut Context<Self>) {
         let read = ShowIssue {
             reference: issue.clone(),
+            full: None,
+            limit: None,
         };
         let task = self.host.call(NodeId(node.clone()), read, cx);
         cx.spawn(async move |page, cx| {
-            let answer = task.await;
+            let answer = task.await.and_then(IssueAnswer::whole);
             let _ = page.update(cx, |p, cx| {
                 if opening != p.tidy_list.opening {
                     return;
@@ -206,9 +208,8 @@ impl Terminals {
 
     fn read_relays(&mut self, opening: u64, node: String, cx: &mut Context<Self>) {
         let read = RunList {
-            relay: None,
             from: Some(now_ms()),
-            until: None,
+            ..RunList::default()
         };
         let task = self.host.call(NodeId(node.clone()), read, cx);
         cx.spawn(async move |page, cx| {
@@ -348,22 +349,30 @@ impl Terminals {
     /// Asks, beside Kill at `at`, before killing the selected sessions,
     /// naming them.
     fn confirm_tidy(&mut self, at: Spot, cx: &mut Context<Self>) {
-        let keys = self.tidy_listed().to_end(&self.tidy_list.selection);
-        if keys.is_empty() || self.tidy_list.reads > 0 {
+        let asked = self.tidy_listed().to_end(&self.tidy_list.selection);
+        if asked.is_empty() || self.tidy_list.reads > 0 {
             return;
         }
         let page = cx.entity().downgrade();
+        let keys: Vec<Key> = asked.iter().map(|(key, _)| key.clone()).collect();
         let row = MenuRow::new(kill_words(keys.len()), move |_, cx| {
-            let _ = page.update(cx, |p, cx| p.end_tidy(cx));
+            let _ = page.update(cx, |p, cx| p.end_tidy(&asked, cx));
         })
         .hint(names(&keys));
         self.host.confirm(at, row, cx);
     }
 
-    /// Kills the selected sessions, as they are now, and closes the list.
-    pub fn end_tidy(&mut self, cx: &mut Context<Self>) {
-        let keys = self.tidy_listed().to_end(&self.tidy_list.selection);
-        self.kill_sessions(&keys, true);
+    /// Kills the sessions the user was `asked` about and closes the list.
+    /// One no longer selected, as it is now, is left alone and named.
+    pub fn end_tidy(&mut self, asked: &[(Key, HeldBy)], cx: &mut Context<Self>) {
+        let now = self.tidy_listed().to_end(&self.tidy_list.selection);
+        let is_now = |(key, held): &(Key, HeldBy)| {
+            (now.iter()).any(|(k, listed)| k == key && held.may_be(listed))
+        };
+        let (kill, left): (Vec<_>, Vec<_>) = asked.iter().cloned().partition(is_now);
+        let left = left.into_iter();
+        let left = left.map(|(key, _)| (key.name, "it changed meanwhile".into()));
+        self.kill_sessions(&kill, left.collect(), true);
         self.host.close_layer(TIDY, cx);
     }
 

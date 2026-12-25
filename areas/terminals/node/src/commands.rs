@@ -84,6 +84,8 @@ pub(crate) fn commands(ctx: &Arc<Ctx>) -> Vec<Command> {
         command(ctx, Effect::Reads, list_sessions),
         command(ctx, Effect::Reads, read),
         command(ctx, Effect::Writes, send_text),
+        // It adds a session and overwrites nothing. That the agent may then
+        // do anything is not what an effect says (SECURITY.md).
         command(ctx, Effect::Writes, agent::launch),
         command(ctx, Effect::Writes, copy),
         command(ctx, Effect::Reads, search),
@@ -370,19 +372,75 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
             (total, more)
         }
     };
-    let last = sessions.last().map(|session| session.id.clone());
+    let is_summary = ahjo_node_kit::mcp::summary(args.full);
+    let mut sessions: Vec<ListedSession> = (sessions.into_iter())
+        .map(|session| match is_summary {
+            true => ListedSession::Line(line(session)),
+            false => ListedSession::Full(Box::new(session)),
+        })
+        .collect();
+    let is_cut =
+        is_summary && args.limit.is_none() && ahjo_node_kit::mcp::fit(&mut sessions, CHAT_BYTES);
+    let more = more || is_cut;
+    let last = sessions.last().map(|session| match session {
+        ListedSession::Line(session) => session.id.clone(),
+        ListedSession::Full(session) => session.id.clone(),
+    });
+    let left_out = [
+        (is_summary && more).then(|| "more sessions: next_cursor as cursor, or limit".to_owned()),
+        (is_summary && !sessions.is_empty()).then(|| {
+            "panes, folders, created, active, dedicated, reports already seen and the ends of \
+                 long ones: full"
+                .to_owned()
+        }),
+    ];
     Ok(SessionsListed {
         node: ctx.node.clone(),
         sessions,
         total,
         next_cursor: last.filter(|_| more),
+        unlisted: ctx.hub.unlisted(),
+        shortened: ahjo_node_kit::mcp::shortened(left_out.into_iter().flatten()),
     })
 }
+
+/// A session in short, for a chat: 20 of them whole were 8 KB
+/// (ahjo-k1dq.14).
+fn line(session: SessionSummary) -> SessionLine {
+    let unseen = session.report.filter(|report| !report.seen);
+    SessionLine {
+        id: session.id,
+        name: session.name,
+        user: session.user,
+        harness: session.harness,
+        state: session.state,
+        last_output: session.last_output,
+        project: session.project.map(|project| project.name),
+        issue: (session.issue).map(|issue| ahjo_issue_contract::list::short(&issue)),
+        report: unseen.map(|SessionReport { report, .. }| {
+            let kind = match report.kind {
+                ReportKind::Finished => "finished",
+                ReportKind::NeedsInput => "needs input",
+            };
+            format!(
+                "{kind}: {}",
+                ahjo_node_kit::mcp::cut(&report.summary, REPORT)
+            )
+        }),
+    }
+}
+
+/// The most characters of a report that a session's line gives.
+const REPORT: usize = 80;
 
 /// How many sessions a chat's connector gives at a time when the call names
 /// no limit: a whole list was 27 KB to say whether anything runs
 /// (ahjo-k1dq.10).
 const CHAT_PAGE: usize = 20;
+
+/// The most bytes they take in its answer, so that long names and reports
+/// make a shorter page and no longer answer.
+const CHAT_BYTES: usize = 4_700;
 
 async fn session_summary(
     ctx: &Ctx,
@@ -549,6 +607,7 @@ async fn search(ctx: Arc<Ctx>, args: SessionSearch) -> Result<SessionsSearched> 
         matches,
         panes: summary.panes,
         truncated: summary.truncated,
+        unlisted: ctx.hub.unlisted(),
     })
 }
 
@@ -754,7 +813,14 @@ pub(crate) fn find(ctx: &Ctx, wanted: &str) -> Result<SessionInfo> {
         (Some(_), Some(_)) => {
             bail!("several sessions are named {wanted}; give its id, as ahjo session list shows it")
         }
-        (None, _) => bail!("no session named {wanted}; ahjo session list shows them"),
+        (None, _) => {
+            let unlisted = ctx.hub.unlisted();
+            let unlisted = unlisted.iter().map(|server| format!("; {server}"));
+            bail!(
+                "no session named {wanted}; ahjo session list shows them{}",
+                unlisted.collect::<String>()
+            )
+        }
     }
 }
 

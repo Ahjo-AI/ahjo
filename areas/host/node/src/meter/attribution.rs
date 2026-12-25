@@ -6,7 +6,8 @@
 //! Only named fields are read. heavy's reservation carries a `note` (by
 //! default the command line) and gpu-lock's claim a `purpose`; neither is
 //! copied. From the process's environment only the keys in [`KEYS`] are
-//! kept, and from its folder only the project folder above it.
+//! kept, and from its folder only the project folder above it, which in a
+//! private workspace is not said.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -255,31 +256,11 @@ fn user(process: &Path, passwd: &Path) -> Result<UserRef, String> {
     Ok(UserRef { uid, name })
 }
 
-/// The nearest folder at or above the process's working folder that holds
-/// a Beads store (`.beads/metadata.json`; a bare `.beads` folder is no
-/// store): the project it works in. In a private workspace it is the
-/// workspace's root, and nothing under the root is looked at; while the
-/// private workspaces are not known it is the working folder itself,
-/// looked at no further, so a reader that knows them later can tell.
+/// The project the process works in ([`crate::host::processes::private::project_folder`]).
 fn project_folder(process: &Path, private: &super::hours::PrivateList) -> Result<String, String> {
     let cwd = std::fs::read_link(process.join("cwd"))
         .map_err(|error| format!("its working folder: {error}"))?;
-    let roots =
-        crate::host::processes::private::roots(private.list.as_deref(), private.home.as_deref());
-    let Ok(roots) = roots.map(crate::host::processes::private::with_real) else {
-        return Ok(cwd.to_string_lossy().into_owned());
-    };
-    if let Some(root) = roots
-        .iter()
-        .filter(|r| cwd.starts_with(r))
-        .max_by_key(|r| r.as_os_str().len())
-    {
-        return Ok(root.to_string_lossy().into_owned());
-    }
-    cwd.ancestors()
-        .find(|folder| folder.join(".beads/metadata.json").is_file())
-        .map(|folder| folder.to_string_lossy().into_owned())
-        .ok_or_else(|| "its working folder is in no project".into())
+    crate::host::processes::private::project_folder(&cwd, private)
 }
 
 /// The process's environment, [`KEYS`] only.
@@ -334,6 +315,7 @@ async fn session(environment: &HashMap<String, String>) -> Result<SessionRef, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahjo_host_contract::record::PRIVATE_FOLDER;
 
     #[tokio::test]
     async fn a_heavy_job_is_attributed_from_its_reservation_and_process_without_its_note() {
@@ -496,9 +478,9 @@ mod tests {
             attribution.gpu.value().cloned().flatten().unwrap().lane,
             None
         );
-        // A job in a private workspace has the workspace as its folder,
-        // whatever store lies under it, which is never looked for; while
-        // the workspaces are not known, its working folder.
+        // A job in a private workspace is recorded without its path,
+        // whatever store lies under it, which is never looked for; and so
+        // is every job while the workspaces are not known.
         let inner = hideaway.join("deep/src");
         std::fs::create_dir_all(hideaway.join("deep/.beads")).unwrap();
         std::fs::write(hideaway.join("deep/.beads/metadata.json"), "{}").unwrap();
@@ -506,13 +488,25 @@ mod tests {
         std::os::unix::fs::symlink(&inner, process.join("cwd")).unwrap();
         assert_eq!(
             project_folder(&process, &private),
-            Ok(hideaway.to_string_lossy().into_owned())
+            Ok(PRIVATE_FOLDER.into())
         );
         std::fs::remove_file(&list).unwrap();
         assert_eq!(
             project_folder(&process, &private),
-            Ok(inner.to_string_lossy().into_owned())
+            Ok(PRIVATE_FOLDER.into())
         );
+        let written = attribute(
+            &sources,
+            &root,
+            &private,
+            &group,
+            "heavy-abc.scope",
+            "b:1",
+            11,
+        )
+        .await;
+        let written = serde_json::to_string(&written).unwrap();
+        assert!(!written.contains("hideaway"), "{written}");
         // A file the meter cannot read is said; no file means no gpu-lock.
         std::fs::write(&claims, r#"{"claims": []}"#).unwrap();
         assert!(gpu_claim(&claims, 4242).is_err());

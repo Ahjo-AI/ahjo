@@ -9,7 +9,7 @@
 //! goes on to the page, and the tap marks its place in the pane's output.
 
 use crate::remote::{Match, Notice, Remote, Screens, SharedScreen, feed};
-use crate::store::sessions::{self, Key};
+use crate::store::sessions::{self, HeldBy, Key, Lost};
 use crate::store::workspace::{Binding, LinkState, TileState, tile_state};
 use ahjo_app_kit::link::socket::Tap;
 use ahjo_terminals_contract::{
@@ -93,6 +93,8 @@ impl Remotes {
         let notices = match state {
             None => {
                 self.fed.lock().remove(node);
+                // Another was chosen, and has not said which it is yet.
+                self.here.take_if(|here| here == node);
                 let mut gone = vec![];
                 if let Some(i) = self.list.iter().position(|c| c.node == node) {
                     gone = self.list.remove(i).closed();
@@ -171,6 +173,19 @@ impl Remotes {
 
     pub fn session(&self, key: &Key) -> Option<&Session> {
         sessions::find(&self.all, key)
+    }
+
+    /// The session of `node` that was `held`, whatever its name is now.
+    pub fn held(&self, node: &str, held: &HeldBy) -> Option<&Session> {
+        let mut all = self.all.iter();
+        all.find(|s| s.node == node && held.is(s) != Some(false))
+    }
+
+    /// The session of `node` that was `held`, for what must not reach
+    /// another: only one known to be it.
+    pub fn surely(&self, node: &str, held: &HeldBy) -> Result<&Session, Lost> {
+        let s = self.held(node, held).ok_or(Lost::Gone)?;
+        held.is(s).map(|_| s).ok_or(Lost::Unsure)
     }
 
     /// What a window bound to this session shows.
@@ -346,4 +361,23 @@ pub type Found<'a> = (Vec<&'a Match>, Option<(u32, u32, bool)>);
 pub struct PaneAt {
     pub node: String,
     pub pane: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session started before the newly chosen node answered was meant
+    /// for the old one (ahjo-ju9m).
+    #[test]
+    fn a_node_no_longer_followed_is_not_the_one_here() {
+        let mut remotes = Remotes::default();
+        remotes.link("wsl", Some(LinkState::Open), Some("wsl"));
+        remotes.link("vps", Some(LinkState::Open), Some("wsl"));
+        remotes.link("vps", None, Some("wsl"));
+        remotes.link("wsl", Some(LinkState::Lost), None);
+        assert_eq!(remotes.here_id(), Some("wsl"), "away, it is still here");
+        remotes.link("wsl", None, None);
+        assert_eq!(remotes.here_id(), None);
+    }
 }

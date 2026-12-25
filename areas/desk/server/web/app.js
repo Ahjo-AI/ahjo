@@ -160,6 +160,9 @@ function answerLine(a) {
   return v;
 }
 
+// Where an answer was given when it was not in the app or here, such as on ChatGPT.
+const givenOn = answer => answer?.via ? ` (on ${answer.via})` : '';
+
 // ---- Drafts ----
 const draftKey = (id = state.id, round = state.round) => 'ahjo-desk-draft-' + DESK + '-' + id + '-r' + (round || 1);
 function saveDraft() {
@@ -329,7 +332,7 @@ function renderDetail(a, text = '') {
   <h1>${esc(a.title)}</h1>
   ${a.question && a.question !== a.title ? `<p class="question">${esc(a.question)}</p>` : ''}
   ${a.recommend ? `<p class="rec"><b>The agent recommends</b>${esc(a.recommend)}</p>` : ''}
-  ${answered && !doc ? `<div class="answered"><b>${esc(answerLine(a))}</b>${a.answer?.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}${cameHTML(a)}</div>` : ''}
+  ${answered && !doc ? `<div class="answered"><b>${esc(answerLine(a) + givenOn(a.answer))}</b>${a.answer?.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}${cameHTML(a)}</div>` : ''}
   ${doc ? paperShell(a, text) : ''}
   ${a.kind === 'hands' ? `<div id="hands">${handsHTML(a)}</div>` : ''}
   ${a.kind === 'completion' ? `<p class="question outcome">${esc(a.outcome)}</p>` : ''}
@@ -543,18 +546,18 @@ function followedUp(a, q) {
   const prev = previousGrill(a);
   if (!prev) return null;
   const old = q.was ? prev.questions.find(x => x.id === q.was) : prev.questions.find(x => x.title.trim() === q.title.trim());
-  return old ? {round: prev.round || 1, question: old, answer: prev.answer?.answers?.[old.id] || null} : null;
+  return old ? {round: prev.round || 1, question: old, answer: prev.answer?.answers?.[old.id] || null, on: givenOn(prev.answer)} : null;
 }
-function grillAnswerText(q, g) {
+function grillAnswerText(q, g, on) {
   if (!g || !(g.pick || (g.comment || '').trim())) return 'You skipped it.';
   const o = (q.options || []).find(x => x.name === g.pick);
-  return (o ? `You ${g.rec ? 'took the recommendation' : 'picked'} ${letter(q, o)}: ${label(q, o)}.` : 'You wrote:') + (g.comment ? ` “${g.comment}”` : '');
+  return (o ? `You ${g.rec ? 'took the recommendation' : 'picked'} ${letter(q, o)}: ${label(q, o)}${on}.` : `You wrote${on}:`) + (g.comment ? ` “${g.comment}”` : '');
 }
 function prevHTML(a, q) {
   const f = followedUp(a, q);
   if (!f) return '';
   const same = JSON.stringify([f.question.question, f.question.recommend, (f.question.options || []).map(o => [o.name, o.why])]) === JSON.stringify([q.question, q.recommend, (q.options || []).map(o => [o.name, o.why])]);
-  return `<div class="gprev"><small>Round ${f.round}${f.question.title.trim() !== q.title.trim() ? ' · ' + esc(f.question.title) : ''} · ${same ? 'asked again as it was' : 'revised since'}</small>${esc(grillAnswerText(f.question, f.answer))}</div>`;
+  return `<div class="gprev"><small>Round ${f.round}${f.question.title.trim() !== q.title.trim() ? ' · ' + esc(f.question.title) : ''} · ${same ? 'asked again as it was' : 'revised since'}</small>${esc(grillAnswerText(f.question, f.answer, f.on))}</div>`;
 }
 function grillDock(a, dock) {
   state.written = written();
@@ -652,7 +655,7 @@ function roundHistory(a) {
       const marks = (r.marks || []).filter(mark => mark.media === m.id);
       return mediaKind(m) === 'image' ? `<div class="old-shot"><img loading="lazy" src="${esc(u)}" alt=""><svg viewBox="0 0 1000 1000" preserveAspectRatio="none">${marks.map(mark => svgMark(mark, 1, imageMarks(r.marks || []))).join('')}</svg></div>` : `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(m.path)}</a>`;
     }).join('');
-    return `<details class="round-history"><summary>Round ${r.round || 1} · ${esc(r.title)} · ${esc(r.status)}</summary><p class="question">${esc(r.question || r.title)}</p>${r.recommend ? `<p class="quiet">Recommended: ${esc(r.recommend)}</p>` : ''}${(r.options || []).map(o => `<p class="quiet">${esc(o.name)}: ${esc(o.why)}</p>`).join('')}${media}${r.answer ? `<div class="answered"><b>${esc(verdictWord(r, r.answer.verdict))} ${esc((r.answer.options || []).join(', '))}</b><p>${esc(r.answer.comment)}</p></div>` : ''}${r.doc ? `<p class="quiet">${esc(r.doc.name)}, as posted in round ${r.round || 1}</p>` : ''}${(r.marks || []).map(m => isTextMark(m) ? `<p class="quiet">${esc(MARK_NAME[m.kind])}: “${esc(clip(m.quote || '', 140))}”${m.text ? (m.kind === 'rewrite' ? ' → ' : ' · ') + esc(m.text) : ''}</p>` : `<p class="quiet">${esc(m.media)} · ${esc(m.kind)}${m.time !== undefined ? ' at ' + time(m.time) : ''}: ${esc(m.text)}</p>`).join('')}${(r.comments || []).map(c => `<div class="comment"><b>${esc(speaker(c))}</b><p>${esc(c.text)}</p></div>`).join('')}</details>`;
+    return `<details class="round-history"><summary>Round ${r.round || 1} · ${esc(r.title)} · ${esc(r.status)}</summary><p class="question">${esc(r.question || r.title)}</p>${r.recommend ? `<p class="quiet">Recommended: ${esc(r.recommend)}</p>` : ''}${(r.options || []).map(o => `<p class="quiet">${esc(o.name)}: ${esc(o.why)}</p>`).join('')}${media}${r.answer ? `<div class="answered"><b>${esc(verdictWord(r, r.answer.verdict))} ${esc((r.answer.options || []).join(', ') + givenOn(r.answer))}</b><p>${esc(r.answer.comment)}</p></div>` : ''}${r.doc ? `<p class="quiet">${esc(r.doc.name)}, as posted in round ${r.round || 1}</p>` : ''}${(r.marks || []).map(m => isTextMark(m) ? `<p class="quiet">${esc(MARK_NAME[m.kind])}: “${esc(clip(m.quote || '', 140))}”${m.text ? (m.kind === 'rewrite' ? ' → ' : ' · ') + esc(m.text) : ''}</p>` : `<p class="quiet">${esc(m.media)} · ${esc(m.kind)}${m.time !== undefined ? ' at ' + time(m.time) : ''}: ${esc(m.text)}</p>`).join('')}${(r.comments || []).map(c => `<div class="comment"><b>${esc(speaker(c))}</b><p>${esc(c.text)}</p></div>`).join('')}</details>`;
   }).join('');
 }
 
@@ -1421,7 +1424,7 @@ function gradeHTML(a) {
   if (!a.answer) return '';
   const v = a.answer.verdict, pass = ['accept', 'acknowledge', 'pick'].includes(v);
   const word = v === 'pick' ? answerLine(a) : verdictWord(a, v);
-  return `<div class="grade ${pass ? 'pass' : 'again'}"><span class="grade-word">${pass ? '<svg viewBox="0 0 40 34" aria-hidden="true"><path d="M3 18c4 3 7 7 10 12C18 18 26 8 37 3"/></svg>' : ''}${esc(word)}</span>${a.answer.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}<small>${esc(a.answer.by || USER)} · ${esc(formatDate(a.answer.at))}</small>${cameHTML(a)}</div>`;
+  return `<div class="grade ${pass ? 'pass' : 'again'}"><span class="grade-word">${pass ? '<svg viewBox="0 0 40 34" aria-hidden="true"><path d="M3 18c4 3 7 7 10 12C18 18 26 8 37 3"/></svg>' : ''}${esc(word)}</span>${a.answer.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}<small>${esc((a.answer.by || USER) + givenOn(a.answer))} · ${esc(formatDate(a.answer.at))}</small>${cameHTML(a)}</div>`;
 }
 function paperShell(a, text) {
   const prev = previousDoc(a);

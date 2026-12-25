@@ -44,6 +44,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         node: String::new(),
         id: "$3".into(),
         name: "work \"a\"".into(),
+        created: Some(1_755_600_000),
         user: Some("alice".into()),
         panes: vec![terminals::Pane {
             id: 7,
@@ -473,6 +474,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                             body: "left out".into(),
                             parts: vec![(TextPart::Description, 0..8)],
                             comment_count: 2,
+                            is_uncounted: false,
                             family: Family {
                                 parent: Some("a-0".into()),
                                 children: strings("a-2"),
@@ -491,6 +493,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                     }),
                 ],
                 refreshed: 2,
+                waits_on_user: Some("needs-anna".into()),
             })
         }),
         ("issue watch", channel(ahjo_issue_contract::WATCH, true)),

@@ -1123,6 +1123,14 @@ fn grade(_t: &Theme, k: &Inks, ask: &Ask) -> Option<Div> {
                         .line_height(px(P::HAND_TEXT * 1.2))
                         .child(answer.comment.trim().to_string()),
                 )
+            })
+            .when(answer.via.is_some(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(P::HAND_TEXT))
+                        .line_height(px(P::HAND_TEXT * 1.2))
+                        .child(answer.given_on().trim().to_string()),
+                )
             }),
     )
 }

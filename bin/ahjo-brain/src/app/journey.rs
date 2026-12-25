@@ -124,6 +124,47 @@ fn the_picker_closed_keeps_the_theme_asked_for(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| theme(cx).direction), asked);
 }
 
+/// The note of a zoom says that Ctrl+0 resets it: while it shows, the key
+/// does, though the pointer went to what else it would zoom (ahjo-el6b).
+#[gpui::test]
+fn ctrl_0_resets_what_the_note_says_wherever_the_pointer_is(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let sizes = |cx: &mut VisualTestContext| app.read_with(cx, |a, _| (a.reader_text, a.app_size));
+    let point_at = |x: f32, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(gpui::point(px(x), px(400.)), None, Default::default());
+    };
+    let (sky, page) = (200., 1300.);
+    cx.update(|window, cx| {
+        app.update(cx, |a, cx| a.zoom_app(Zoom::Reset, 1, window, cx));
+    });
+    let usual = tokens::reader::BODY;
+
+    point_at(page, cx);
+    cx.simulate_keystrokes("ctrl-=");
+    assert_eq!(sizes(cx), (usual + 1., 100));
+    point_at(sky, cx);
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert_eq!(sizes(cx), (usual, 100), "the page's, which the note named");
+
+    // Both are zoomed, the app last.
+    point_at(page, cx);
+    cx.simulate_keystrokes("ctrl-=");
+    point_at(sky, cx);
+    cx.simulate_keystrokes("ctrl-=");
+    assert_eq!(sizes(cx), (usual + 1., 105));
+    point_at(page, cx);
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert_eq!(sizes(cx), (usual + 1., 100), "the app's, named last");
+    // That note names nothing to reset, so the key is the pointer's again.
+    point_at(page, cx);
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert_eq!(sizes(cx), (usual, 100));
+}
+
 /// However wide the window, with a page read or not, the actions at the
 /// top and what they open stand clear of the search.
 #[gpui::test]

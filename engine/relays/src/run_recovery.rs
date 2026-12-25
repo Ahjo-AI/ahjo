@@ -179,7 +179,7 @@ impl Coordinator {
                 let reason = match (&recovery_error, &command) {
                     (Some(error), _) => error.clone(),
                     (None, Some(step)) => format!(
-                        "Ahjo stopped while step {:?} ran its command, which stopped with it; resume to run it again",
+                        "Ahjo stopped before it kept the result of step {:?}'s command, which may have done some or all of its work. Check what it did before you resume: that runs it again from the start",
                         relay.card_name(step)
                     ),
                     (None, None) if open.is_empty() => {

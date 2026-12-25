@@ -54,6 +54,8 @@ struct HarnessArea {
     /// The harnesses whose quota the node reads, in order; `None` reads
     /// those installed here ([`quota::installed`]), looked up at each read.
     quota: Option<Vec<String>>,
+    /// The providers that said they were asked too often.
+    quota_rests: Arc<quota::Rests>,
 }
 
 struct SyncState {
@@ -175,6 +177,7 @@ pub fn build(setup: &Setup) -> Result<Built> {
     Built::then(move |provided| {
         Ok(Arc::new(HarnessArea {
             quota,
+            quota_rests: Arc::default(),
             shapes,
             files,
             home,
@@ -260,8 +263,10 @@ impl Area for HarnessArea {
             }
         });
         let (home, harnesses) = (self.home.clone(), self.quota.clone());
+        let rests = self.quota_rests.clone();
         let quota = Command::for_request(Effect::Reads, move |request: ShowQuota| {
             let (home, harnesses) = (home.clone(), harnesses.clone());
+            let rests = rests.clone();
             async move {
                 let home =
                     home.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
@@ -276,7 +281,11 @@ impl Area for HarnessArea {
                     }
                     None => &harnesses[..],
                 };
-                Ok(quota::read(&home, selected, request.refresh.is_some()).await)
+                if request.names {
+                    return Ok(quota::names(selected));
+                }
+                let fresh = request.refresh.is_some();
+                Ok(quota::read(&home, selected, fresh, request.pressed, &rests).await)
             }
         });
         // A sync fetches the checkout's remote; Claude's quota is read

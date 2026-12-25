@@ -51,8 +51,11 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
         })
         .collect();
     let bottom = rows.len().saturating_sub(MARK_WITHIN);
-    let Some(marked) = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i])) else {
-        let menu = unnumbered_menu(&drawn)?;
+    let numbered = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i]));
+    let menu = unnumbered_menu(&drawn)
+        .filter(|menu| numbered.is_none() || is_below_numbered(&drawn, menu));
+    let Some(marked) = numbered.filter(|_| menu.is_none()) else {
+        let menu = menu?;
         let above: Vec<&str> = (drawn[..menu.first].iter().copied())
             .map(unframe)
             .filter(|row| !row.is_empty())
@@ -135,6 +138,15 @@ fn unnumbered_menu(rows: &[&str]) -> Option<Menu> {
     })
 }
 
+/// Whether `menu` is drawn below any marked numbered row, so that it has the
+/// keys: that row is then a composer holding a message that starts `1. `, or
+/// an answered menu.
+fn is_below_numbered(rows: &[&str], menu: &Menu) -> bool {
+    !rows[menu.first..]
+        .iter()
+        .any(|row| marked_option(unframe(row)))
+}
+
 /// The marks a chosen option may carry over this footer of a menu whose
 /// options carry no numbers, or `None` if the row is no such footer.
 /// Antigravity marks it `>` over `↑/↓ Navigate · enter Confirm`; Claude
@@ -202,9 +214,15 @@ fn marked_option(row: &str) -> bool {
 }
 
 /// The text of the numbered option marked at the bottom of `rows`, which a
-/// composer holding a message that starts `1. ` also looks like.
-pub(crate) fn marked<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> Option<&'a str> {
-    rows.map(unframe)
+/// composer holding a message that starts `1. ` also looks like. `None` when
+/// a menu without numbers is below it, which is what Enter would answer.
+pub(crate) fn marked<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
+    if unnumbered_menu(&rows).is_some_and(|menu| is_below_numbered(&rows, &menu)) {
+        return None;
+    }
+    rows.into_iter()
+        .map(unframe)
         .rev()
         .filter(|row| !row.is_empty())
         .take(MARK_WITHIN)
@@ -364,6 +382,38 @@ mod tests {
             assert_eq!(waiting(rows.iter().copied()), None, "{rows:?}");
             assert_eq!(menu_keys(rows.iter().copied(), 1), None, "{rows:?}");
         }
+    }
+
+    /// A composer still showing a message that starts `1. ` over a menu
+    /// without numbers: the menu asks, and the composer's row is not its
+    /// marked option (ahjo-nsb6).
+    #[test]
+    fn a_menu_without_numbers_below_a_numbered_message_is_what_asks() {
+        let message = [
+            "────────────────────",
+            "❯ 1. Tidy the island",
+            "────────────────────",
+        ];
+        let menu = [
+            "Is this a project you trust?",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " Enter to confirm · Esc to cancel",
+        ];
+        let both = || message.into_iter().chain(menu);
+        assert_eq!(marked(message), Some("Tidy the island"));
+        assert_eq!(marked(both()), None);
+        assert_eq!(
+            waiting(both()).as_deref(),
+            Some("Is this a project you trust?")
+        );
+        // A numbered menu below it still asks as itself.
+        let numbered = ["Proceed?", "❯ 1. Yes", "  2. No", "Esc to cancel"];
+        let both = || message.into_iter().chain(numbered);
+        assert_eq!(marked(both()), Some("Yes"));
+        assert_eq!(waiting(both()).as_deref(), Some("Proceed?"));
     }
 
     #[test]

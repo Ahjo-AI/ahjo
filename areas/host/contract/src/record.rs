@@ -272,6 +272,10 @@ impl GroupSample {
     }
 }
 
+/// What a record holds in place of the folder of a process in a private
+/// workspace, or in one that could not be told not to be: no path.
+pub const PRIVATE_FOLDER: &str = "private workspace";
+
 /// Who a group belongs to, from the files of the tool that gave it room
 /// (Host's ledger, or heavy's and gpu-lock's while they still admit work)
 /// and the group's process. Read once, a second after the group appears.
@@ -289,12 +293,11 @@ pub struct GroupAttribution {
     pub program: Measured<String>,
     pub user: Measured<UserRef>,
     /// The project folder the process works in: the nearest folder above
-    /// its working folder that holds a Beads store. In a private workspace
-    /// it is the workspace's root, with nothing under it looked at; while
-    /// the private list does not read, the working folder itself. Read
-    /// only through the meter's `Privacy::job_name`, which says no more of
-    /// a folder under a private root than "private workspace", and of any
-    /// folder while the list does not read than "heavy job".
+    /// its working folder that holds a Beads store. In a private workspace,
+    /// and in any folder while the private list does not read, it is
+    /// [`PRIVATE_FOLDER`], and nothing is looked at. Lines written before
+    /// 2026-12-25 may hold a private path, so it is read only through the
+    /// meter's `Privacy`, which names no private folder.
     pub project_folder: Measured<String>,
     /// The session whose environment the process carries: the one it was
     /// started from. A daemon a session's command started (a build cache,

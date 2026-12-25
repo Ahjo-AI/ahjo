@@ -184,7 +184,7 @@ fn pull_state(state: PullState) -> String {
 
 /// A family member as `issue_show` takes it, shortest: a Bead by its id, an
 /// issue as `owner/name#number`.
-fn short(reference: &str) -> String {
+pub fn short(reference: &str) -> String {
     match issue_ref::parse(reference) {
         Ok(Written::Ref(IssueRef::Bead { id, .. }) | Written::Bead(id)) => id,
         Ok(Written::Ref(IssueRef::Issue {
@@ -236,6 +236,7 @@ mod tests {
                 ..StoreView::default()
             })],
             refreshed: 4,
+            waits_on_user: None,
         };
         let open = serde_json::to_value(List::of(&snapshot, false)).unwrap();
         assert_eq!(
@@ -293,6 +294,7 @@ mod tests {
                 ..RepoView::default()
             })],
             refreshed: 0,
+            waits_on_user: None,
         };
         let listed = List::of(&snapshot, false);
         let items: Vec<(&str, &str, Option<&str>)> = listed.projects[0]

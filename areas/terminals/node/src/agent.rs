@@ -532,7 +532,8 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
     // The brief goes in once the agent is ready for a paste. A question on
     // its screen meanwhile (trusting the folder, a sign-in) is the
     // user's to answer, so the brief waits for that, and is withdrawn
-    // unsent if it stays.
+    // unsent if it stays. Once it is going in, what is on the screen may be
+    // the brief itself, and only its delivery says what became of it.
     let mut changed = ctx.hub.watch();
     let delivering = ctx.hub.deliver_brief(pane, brief).await?;
     tokio::pin!(delivering);
@@ -559,15 +560,19 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
                 match (now.state, asked_since) {
                     (State::Gone, _) => break Err("the session ended before it took the brief".into()),
                     (State::NeedsInput, Some(since)) if since.elapsed() >= ctx.timings.agent.asks_for => {
-                        break Err("the agent asks something before it can take the brief".into());
+                        if delivering.withdraw() {
+                            break Err("the agent asks something before it can take the brief".into());
+                        }
                     }
                     (State::NeedsInput, None) => asked_since = Some(Instant::now()),
                     (State::NeedsInput, Some(_)) => {}
                     _ => asked_since = None,
                 }
             }
-            () = sleep_until(deadline) => {
-                break Err("the agent was not ready for its brief in time".into());
+            () = sleep_until(deadline), if !delivering.started() => {
+                if delivering.withdraw() {
+                    break Err("the agent was not ready for its brief in time".into());
+                }
             }
         }
     };
@@ -750,6 +755,7 @@ pub async fn wait(ctx: Arc<Ctx>, args: SessionWait) -> Result<SessionsWaited> {
         sessions: now,
         changed: args.since.as_ref() != Some(&cursor),
         cursor,
+        unlisted: ctx.hub.unlisted(),
     })
 }
 

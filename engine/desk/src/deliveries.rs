@@ -92,7 +92,7 @@ fn told(ask: &Ask) -> String {
     let id = &ask.id;
     format!(
         "{id} {}: {words}{comment}{files} (desk show {id})",
-        answer.by
+        answer.signed()
     )
 }
 

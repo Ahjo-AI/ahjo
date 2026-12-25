@@ -6,7 +6,7 @@
 //! launch, kill, rename, mouse and look wait in `actions` until the page
 //! calls their commands.
 
-use crate::store::sessions;
+use crate::store::sessions::{self, HeldBy};
 use crate::store::workspace::LinkState;
 use crate::term::screen::Screen;
 use ahjo_terminals_contract::{
@@ -76,6 +76,10 @@ pub enum Notice {
         pane: u32,
         text: Option<String>,
     },
+    /// The link went before the history came: it will not.
+    HistoryLost {
+        id: u32,
+    },
     ClaimRefused(String),
 }
 
@@ -95,9 +99,12 @@ pub struct Match {
     pub pane: u32,
     pub line: u32,
     pub context: [String; 3],
-    /// The session it was found in, by tmux's id and its name now. `None`
-    /// until a session list holds its pane.
-    pub of: Option<(String, String)>,
+    /// The session it was found in, or, once that one is gone, another that
+    /// held the pane with it. `None` until a session list holds its pane.
+    pub of: Option<HeldBy>,
+    /// Every session that held its pane as last listed: grouped sessions
+    /// share their panes.
+    beside: Vec<HeldBy>,
     /// Its pane ended, and its output with it. For good: a later pane may
     /// take the same number.
     pub ended: bool,
@@ -110,16 +117,31 @@ impl Match {
         if self.ended {
             return;
         }
-        // Grouped sessions share their panes: its own comes first.
-        let holds = |s: &&Session| s.panes.iter().any(|p| p.id == self.pane);
-        let own = |s: &&Session| self.of.as_ref().is_some_and(|(id, _)| *id == s.id);
-        let now =
-            (sessions.iter().find(|s| holds(s) && own(s))).or_else(|| sessions.iter().find(holds));
-        match (&mut self.of, now) {
-            (Some((id, name)), Some(s)) if *id == s.id => name.clone_from(&s.name),
-            (None, Some(s)) => self.of = Some((s.id.clone(), s.name.clone())),
-            (Some(_), _) => self.ended = true,
-            (None, None) => {}
+        let holding: Vec<&Session> = (sessions.iter())
+            .filter(|s| s.panes.iter().any(|p| p.id == self.pane))
+            .collect();
+        let now = match &self.of {
+            None => holding.first().copied(),
+            Some(own) => {
+                // Its own comes first.
+                let known = std::iter::once(own).chain(&self.beside);
+                let still = known
+                    .flat_map(|k| holding.iter().map(move |s| (k.is(s), *s)))
+                    .find(|(is, _)| *is != Some(false));
+                match still {
+                    // The list to come says whether it is.
+                    Some((None, _)) => return,
+                    Some((_, s)) => Some(s),
+                    None => {
+                        self.ended = true;
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(s) = now {
+            self.of = Some(HeldBy::of(s));
+            self.beside = holding.into_iter().map(HeldBy::of).collect();
         }
     }
 }
@@ -252,13 +274,15 @@ impl Remote {
     /// The link went. Pending requests will not be answered on a new
     /// socket; a send may have gone in before it went: unknown.
     pub fn closed(&mut self) -> Vec<Notice> {
-        let unknown: Vec<Notice> = self
+        let unanswered: Vec<Notice> = self
             .pending
             .drain()
-            .filter(|(_, r)| matches!(r, Request::Send))
-            .map(|(id, _)| Notice::Delivered {
-                id,
-                outcome: Outcome::Unknown,
+            .map(|(id, r)| match r {
+                Request::Send => Notice::Delivered {
+                    id,
+                    outcome: Outcome::Unknown,
+                },
+                Request::History => Notice::HistoryLost { id },
             })
             .collect();
         if let Some(s) = &mut self.search
@@ -269,7 +293,7 @@ impl Remote {
         self.out.clear();
         self.subscribed.clear();
         self.claimed.clear();
-        unknown
+        unanswered
     }
 
     pub fn frame(&mut self, down: Down) -> Vec<Notice> {
@@ -396,6 +420,7 @@ impl Remote {
                         line,
                         context,
                         of: None,
+                        beside: vec![],
                         ended: false,
                     };
                     found.follow(&self.sessions);
@@ -768,34 +793,68 @@ mod tests {
 
     /// A match stays with the session it was found in: through a rename and
     /// beside a session grouped with it, which lists the same pane, and ends
-    /// for good once that session is gone (ahjo-p678).
+    /// for good once its pane is gone (ahjo-p678): with the last session that
+    /// held it, or with the tmux it was in, whose numbers the next one gives
+    /// out again (ahjo-ziox).
     #[test]
     fn a_match_follows_its_own_session() {
-        let session = |id: &str, name: &str| Session {
+        let made = |id: &str, name: &str, created: Option<i64>| Session {
             id: id.into(),
             name: name.into(),
+            created,
             panes: vec![ahjo_terminals_contract::Pane {
                 id: 7,
                 ..Default::default()
             }],
             ..Default::default()
         };
-        let mut found = Match {
+        let session = |id: &str, name: &str| made(id, name, Some(100));
+        let new = Match {
             node: "node".into(),
             pane: 7,
             line: 0,
             context: Default::default(),
             of: None,
+            beside: vec![],
             ended: false,
         };
+        let name = |found: &Match| found.of.as_ref().unwrap().name.clone();
+        let mut found = new.clone();
         found.follow(&[session("$2", "agent")]);
         found.follow(&[session("$10", "grouped"), session("$2", "renamed")]);
-        assert_eq!(found.of, Some(("$2".into(), "renamed".into())));
+        assert_eq!(name(&found), "renamed");
         assert!(!found.ended);
+        let mut grouped = found.clone();
         found.follow(&[session("$3", "renamed")]);
         assert!(found.ended);
         found.follow(&[session("$2", "renamed")]);
         assert!(found.ended, "for good");
+
+        // Its own session is gone, the pane is not.
+        grouped.follow(&[session("$10", "grouped")]);
+        assert!(!grouped.ended);
+        assert_eq!(name(&grouped), "grouped");
+
+        // The first list after the link was away: the same tmux, or another.
+        let mut found = new.clone();
+        found.follow(&[session("$2", "agent")]);
+        found.follow(&[session("$2", "agent")]);
+        assert!(!found.ended, "a plain reconnect ends nothing");
+        let unread = made("$2", "other", None);
+        found.follow(std::slice::from_ref(&unread));
+        assert!(!found.ended, "not known yet");
+        assert_eq!(name(&found), "agent");
+        assert_eq!(found.of.as_ref().unwrap().is(&unread), None);
+        found.follow(&[made("$2", "other", Some(200))]);
+        assert!(found.ended);
+        assert_eq!(name(&found), "agent");
+
+        // A node that never says goes by the number.
+        let mut found = new;
+        found.follow(&[made("$2", "agent", None)]);
+        found.follow(&[made("$2", "renamed", None)]);
+        assert!(!found.ended);
+        assert_eq!(name(&found), "renamed");
     }
 
     #[test]

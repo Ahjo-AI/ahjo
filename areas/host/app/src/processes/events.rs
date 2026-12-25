@@ -496,9 +496,13 @@ impl ProcessesPage {
                             return;
                         }
                         page.events.lines = Some(match answer {
-                            Ok(logged) => {
+                            Ok(logged) if logged.log.errors.is_empty() => {
                                 Ok(logged.log.lines.into_iter().map(|l| l.text).collect())
                             }
+                            Ok(logged) => Err(format!(
+                                "Its log was not read: {}",
+                                logged.log.errors.join("; ")
+                            )),
                             Err(e) => Err(format!("Its log was not read: {}", e.message)),
                         });
                         cx.notify();
@@ -1010,6 +1014,7 @@ mod tests {
                     events,
                     left_out: 0,
                     sources: vec![],
+                    shortened: None,
                 }),
                 ..NodeEvents::default()
             },

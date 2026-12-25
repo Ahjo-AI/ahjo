@@ -43,6 +43,7 @@ gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] 
 ahjo-app-shell = { path = "../../../kit/app-shell" }
 ahjo-terminals = { path = "../node" }
 ahjo-files = { path = "../../files/node" }
+ahjo-harness = { path = "../../harness/node" }
 ahjo-files-app = { path = "../../files/app" }
 ahjo-issue-app = { path = "../../issue/app" }
 ahjo-testkit = { path = "../../../kit/testkit", features = ["app"] }

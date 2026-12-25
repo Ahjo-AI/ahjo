@@ -17,7 +17,7 @@ mod server;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ahjo_brain_contract::pages::{DaysListed, FiledListed, PageMark, PagesSynced};
+use ahjo_brain_contract::pages::{DaysListed, FiledListed, PageMark, PagesSynced, PartialIndex};
 use ahjo_core::commands::Unset;
 use ahjo_node_kit::{connection, product};
 
@@ -41,6 +41,18 @@ pub enum Precondition {
     Replace,
     /// Nothing given: only text the page already holds passes.
     None,
+}
+
+/// What a search found, best first.
+#[derive(Debug, Default)]
+pub struct Searched {
+    pub found: Vec<Found>,
+    /// There were more.
+    pub is_cut: bool,
+    /// The brain's server does not hold every page yet.
+    pub partial: Option<PartialIndex>,
+    /// Words whose spelling the brain's server could not check yet.
+    pub unmended: Vec<String>,
 }
 
 /// A write Citadel answered.
@@ -98,11 +110,11 @@ impl Brain {
         Ok(peer.map(server::Server))
     }
 
-    /// The pages matching `query`, best first, and whether there were more.
-    pub async fn search(&self, query: &str) -> Result<(Vec<Found>, bool), Refusal> {
+    /// The pages matching `query`.
+    pub async fn search(&self, query: &str) -> Result<Searched, Refusal> {
         if let Some(server) = self.server()? {
             return match query.trim() {
-                "" => Ok((Vec::new(), false)),
+                "" => Ok(Searched::default()),
                 query => server.search(query).await,
             };
         }
@@ -110,9 +122,15 @@ impl Brain {
             return Err(self.without("No Citadel is configured for search ([brain].citadel)"));
         };
         if query.trim().is_empty() {
-            return Ok((Vec::new(), false));
+            return Ok(Searched::default());
         }
-        citadel.search(query.trim()).await
+        let (found, is_cut) = citadel.search(query.trim()).await?;
+        Ok(Searched {
+            found,
+            is_cut,
+            partial: None,
+            unmended: Vec::new(),
+        })
     }
 
     /// One page of the corpus, as the Brain tab's reader shows it, with its

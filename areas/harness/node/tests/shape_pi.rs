@@ -510,6 +510,108 @@ async fn trust_decisions_and_mcp_servers() {
     }
 }
 
+/// An entry Pi refuses is off, and leaves the user's of its name on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_pi_refuses_takes_no_place() {
+    let w = world();
+    let agent = w.home.join(".pi/agent");
+    let bad = json!({
+        "sse": {"type": "sse", "url": "https://example.invalid/mcp"},
+        "camel": {"type": "streamableHttp", "url": "https://example.invalid/mcp"},
+        "nourl": {"type": "http"},
+        "args": {"command": "x", "args": "one"},
+        "shown": {"command": "x", "exposure": "all"},
+        "address": {"url": "not an address"},
+        "sign": {"url": "https://example.invalid/mcp", "auth": {"provider": "p"}}
+    });
+    let names: Vec<&String> = bad.as_object().unwrap().keys().collect();
+    let mut mine: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|name| ((*name).clone(), json!({"command": "mine"})))
+        .collect();
+    mine.insert("n-1".into(), json!({"command": "first"}));
+    mine.insert("n_1".into(), json!({"command": "second"}));
+    mine.insert(
+        "signed".into(),
+        json!({"url": "https://example.invalid/mcp", "auth": {"provider": "p"}}),
+    );
+    put(
+        &agent.join("mcp.json"),
+        &json!({"mcpServers": mine}).to_string(),
+    );
+    put(
+        &w.project.join(".pi/mcp.json"),
+        &json!({"mcpServers": bad}).to_string(),
+    );
+    let trusted = json!({canon(&w.project): true}).to_string();
+    put(&agent.join("trust.json"), &trusted);
+    let node = start(&w.home).await;
+    let v = shape(&node, &w.project).await;
+    let servers = v["servers"].as_array().unwrap();
+    let on = |name: &str, origin: &str| {
+        let mut all = servers.iter();
+        let found = all.find(|s| s["name"] == name && s["origin"] == origin);
+        let found = found.unwrap_or_else(|| panic!("no {name}: {servers:#?}"));
+        assert!(found["on"] == true || found["why"].is_string(), "{found}");
+        found["on"] == true
+    };
+    for name in names {
+        assert!(
+            on(name, "user") && !on(name, "project"),
+            "{name}: {servers:#?}"
+        );
+    }
+    assert!(on("signed", "user"));
+    assert!(on("n-1", "user") && !on("n_1", "user"));
+
+    // A saved decision that is none stops Pi itself.
+    for broken in ["{", r#"{"/x": "yes"}"#] {
+        put(&agent.join("trust.json"), broken);
+        let v = shape(&node, &w.project).await;
+        let notes = v["notes"].to_string();
+        assert!(notes.contains("Pi stops with an error here"), "{notes}");
+    }
+    node.stop().await;
+    for d in [&w.home, &w.srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// In a package's manifest braces alone make no pattern, and `./` is left
+/// out of the path shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manifests_plain_path_is_taken_as_written() {
+    let w = world();
+    let package = w.srv.join("pkg");
+    let text = |name: &str| format!("---\nname: {name}\ndescription: d\n---\n");
+    put(&package.join("{a,b}/braces/SKILL.md"), &text("braces"));
+    put(&package.join("a/not/SKILL.md"), &text("not"));
+    put(&package.join("more/dotted/SKILL.md"), &text("dotted"));
+    let manifest = json!({"name": "p", "pi": {"skills": ["{a,b}", "./more"]}});
+    put(&package.join("package.json"), &manifest.to_string());
+    put(
+        &w.home.join(".pi/agent/settings.json"),
+        &json!({"packages": [package]}).to_string(),
+    );
+    let node = start(&w.home).await;
+    let v = shape(&node, &w.dir).await;
+    let all = v["skills"].as_array().unwrap();
+    let names: Vec<&str> = all.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert!(
+        names.contains(&"braces") && !names.contains(&"not"),
+        "{names:?}"
+    );
+    let dotted = skill(&v, "dotted")["path"].as_str().unwrap();
+    assert!(
+        !dotted.contains("/./") && dotted.ends_with("pkg/more/dotted/SKILL.md"),
+        "{dotted}"
+    );
+    node.stop().await;
+    for d in [&w.home, &w.srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
 /// Pi's order of precedence, and its settings patterns: a skill's
 /// folder matches, `+`/`-` are exact, `.agents` patterns measure from
 /// `.agents`, and a glob entry filters the plain entries.

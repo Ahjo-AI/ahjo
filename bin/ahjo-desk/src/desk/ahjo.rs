@@ -654,6 +654,7 @@ fn answer(it: wire::Answer) -> model::Answer {
         comment: it.comment,
         answers: answers.collect(),
         at: it.at,
+        via: it.via,
         attachments: (it.attachments.iter())
             .map(|file| model::Attached {
                 id: attached_id(file),
@@ -676,6 +677,16 @@ mod tests {
         for url in ["http://home:8774", "http://home:8774/", "home:8774"] {
             assert!(At::of(url).is_none(), "{url}");
         }
+    }
+
+    /// Else a chat's answer would look like one he sent in the app.
+    #[test]
+    fn an_answer_keeps_what_it_was_given_on() {
+        let given = serde_json::json!({ "by": "Robin", "via": "ChatGPT", "verdict": "accept",
+            "options": [], "comment": "",
+            "at": "2026-12-25T10:00:00Z" });
+        let read = answer(serde_json::from_value(given).unwrap());
+        assert_eq!(read.via.as_deref(), Some("ChatGPT"));
     }
 
     #[test]

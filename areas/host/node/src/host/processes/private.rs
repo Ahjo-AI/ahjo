@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{collections::VecDeque, ffi::OsString, path::Component};
 
+#[cfg(target_os = "linux")]
+use ahjo_host_contract::record::PRIVATE_FOLDER;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -176,6 +178,23 @@ pub fn with_real(roots: Vec<PathBuf>) -> Vec<PathBuf> {
     both
 }
 
+/// The project folder of a process working in `cwd`, as the records keep
+/// it: the nearest folder at or above it that holds a Beads store
+/// (`.beads/metadata.json`; a bare `.beads` folder is no store). In a
+/// private workspace, or in any folder while `list` does not read, it is
+/// [`PRIVATE_FOLDER`], told by comparing paths: nothing at or above `cwd`
+/// is looked at, and its path is not said.
+#[cfg(target_os = "linux")]
+pub(crate) fn project_folder(cwd: &Path, list: &PrivateList) -> Result<String, String> {
+    if under(list.roots().as_deref(), cwd) {
+        return Ok(PRIVATE_FOLDER.into());
+    }
+    cwd.ancestors()
+        .find(|folder| folder.join(".beads/metadata.json").is_file())
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .ok_or_else(|| "its working folder is in no project".into())
+}
+
 /// Whether `path` is at or below one of `roots`, compared component by
 /// component; every path is, while the roots are not known.
 pub fn under(roots: Option<&[PathBuf]>, path: &Path) -> bool {
@@ -240,6 +259,9 @@ pub(crate) struct Private {
     written: Vec<String>,
     /// Why the list did not read: then every path is private.
     unread: Option<String>,
+    /// The names of the sessions in a private workspace, as [`decoded`]
+    /// gives them; or why they could not be listed.
+    sessions: Result<Vec<String>, String>,
 }
 
 /// Why a path has no real path to give.
@@ -281,6 +303,7 @@ impl Private {
                     true => format!("{} does not read as a list of roots", list.display()),
                     false => format!("{} is missing", list.display()),
                 }),
+                sessions: Ok(vec![]),
             },
         }
     }
@@ -320,7 +343,41 @@ impl Private {
             roots,
             written,
             unread: None,
+            sessions: Ok(vec![]),
         }
+    }
+
+    /// Whether no workspace is private: the list reads and names none, or
+    /// there is no list.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.unread.is_none() && self.roots.is_empty()
+    }
+
+    /// The same, hiding the sessions `names` in a line a unit logged too;
+    /// with why they could not be listed instead, every such line is hidden
+    /// whole ([`Private::sessions_unread`]). A name of digits alone, as tmux
+    /// gives by itself, says nothing of a workspace and stands.
+    pub(crate) fn with_sessions(mut self, names: Result<Vec<String>, String>) -> Private {
+        self.sessions = names.map(|names| {
+            let names = names.iter().map(|name| {
+                let words: Vec<&str> = name.split_whitespace().collect();
+                decoded(&words.join(" "))
+            });
+            names
+                .filter(|name| name.chars().any(char::is_alphabetic))
+                .collect()
+        });
+        self
+    }
+
+    /// Why every line a unit logged is hidden whole, when the sessions could
+    /// not be listed: to be said beside those lines, naming no private path.
+    pub(crate) fn sessions_unread(&self) -> Option<String> {
+        let why = self.sessions.as_ref().err()?;
+        Some(format!(
+            "every line is hidden, since which sessions are private is not known: {}",
+            self.scrub_words(why, &[])
+        ))
     }
 
     /// Why the list did not read, when it did not: its path, never what
@@ -416,7 +473,18 @@ impl Private {
     /// does (`retreat-grok`, `"desk@tavern"`). Both are compared as
     /// [`plain`] gives them, so neither case, escapes nor punctuation
     /// hide a name; a word that only holds one (`retreats`) goes too.
+    /// A private session's name ([`Private::with_sessions`]) can be any
+    /// word, so it is hidden only where it stands whole: `notes` hides
+    /// `"notes":`, not `footnotes`.
     pub(crate) fn scrub_log(&self, text: &str) -> String {
+        match &self.sessions {
+            Ok(sessions) => self.scrub_words(text, sessions),
+            Err(_) => SAID.into(),
+        }
+    }
+
+    /// [`Private::scrub_log`], hiding the names in `sessions`.
+    fn scrub_words(&self, text: &str, sessions: &[String]) -> String {
         let text = self.scrub(text);
         let mut names: Vec<String> = self
             .roots
@@ -426,14 +494,35 @@ impl Private {
             .filter(|n| !n.is_empty())
             .collect();
         names.dedup();
-        if names.is_empty() {
+        if names.is_empty() && sessions.is_empty() {
             return text;
         }
+        let pieces: Vec<&str> = text.split_inclusive(char::is_whitespace).collect();
+        let words: Vec<&str> = pieces
+            .iter()
+            .map(|piece| piece.trim_end_matches(char::is_whitespace))
+            .collect();
+        let mut hidden: Vec<bool> = words
+            .iter()
+            .map(|word| {
+                let word = plain(word);
+                names.iter().any(|name| word.contains(name.as_str()))
+            })
+            .collect();
+        let said: Vec<String> = words.iter().map(|word| decoded(word)).collect();
+        for name in sessions {
+            // A name of several words stands over as many.
+            for many in 1..=name.split(' ').count() {
+                for (at, window) in said.windows(many).enumerate() {
+                    if stands_in(&window.join(" "), name) {
+                        hidden[at..at + many].fill(true);
+                    }
+                }
+            }
+        }
         let mut out = String::with_capacity(text.len());
-        for piece in text.split_inclusive(char::is_whitespace) {
-            let word = piece.trim_end_matches(char::is_whitespace);
-            let word_plain = plain(word);
-            match names.iter().any(|n| word_plain.contains(n.as_str())) {
+        for ((piece, word), hidden) in pieces.iter().zip(&words).zip(hidden) {
+            match hidden {
                 true => {
                     out.push_str(SAID);
                     out.push_str(&piece[word.len()..]);
@@ -462,10 +551,26 @@ impl Private {
     }
 }
 
-/// `word` as a name is compared: `\xNN` and `%NN` escapes decoded,
-/// lowercase, and only its letters and digits kept. `Retreat\x2dGrok`,
-/// `retreat%2Dgrok` and `"retreat-grok"` are all `retreatgrok`.
+/// Whether `name` is in `text` with no letter or digit against it.
+fn stands_in(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// `word` as a name is compared: [`decoded`], and only its letters and
+/// digits kept. `Retreat\x2dGrok`, `retreat%2Dgrok` and `"retreat-grok"`
+/// are all `retreatgrok`.
 fn plain(word: &str) -> String {
+    let mut word = decoded(word);
+    word.retain(char::is_alphanumeric);
+    word
+}
+
+/// `word` with its `\xNN` and `%NN` escapes decoded, in lowercase.
+fn decoded(word: &str) -> String {
     let bytes = word.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -490,11 +595,7 @@ fn plain(word: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&decoded)
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect()
+    String::from_utf8_lossy(&decoded).to_lowercase()
 }
 
 /// A path's parts as [`Private::real`] walks them: `/` for the root, and
@@ -830,6 +931,37 @@ mod log_tests {
             private.scrub_log("wrote '/retreat/a b' and /srv/x; trees stay"),
             "wrote '[private]' and /srv/x; trees stay"
         );
+    }
+
+    /// A private session's name is hidden though it holds no root's folder
+    /// name, and words that only hold it stand.
+    #[test]
+    fn a_log_line_names_no_private_session() {
+        let named = |names: Result<Vec<&str>, &str>| {
+            let names = names.map(|names| names.into_iter().map(String::from).collect());
+            let names = names.map_err(String::from);
+            Private::of(vec![PathBuf::from("/retreat")], None).with_sessions(names)
+        };
+        let private = named(Ok(vec!["notes", "Quiet-Helper", "my  plan", "3"]));
+        for (line, said) in [
+            (
+                "TOTEM-02 quiet-helper: working",
+                "TOTEM-02 [private] working",
+            ),
+            ("{\"session\":\"Quiet\\x2dHelper\"} now", "[private] now"),
+            ("Notes footnotes notes", "[private] footnotes [private]"),
+            ("on my plan, my planet", "on [private] [private] my planet"),
+            ("exit status 3", "exit status 3"),
+        ] {
+            assert_eq!(private.scrub_log(line), said);
+        }
+        assert_eq!(private.sessions_unread(), None);
+        // Not known, every line is hidden, and why names nothing private.
+        let unknown = named(Err("no answer from '/retreat/tmux.sock' of retreat-grok"));
+        assert_eq!(unknown.scrub_log("quiet-helper works"), "[private]");
+        let why = unknown.sessions_unread().unwrap();
+        let said = "not known: no answer from '[private]' of [private]";
+        assert!(why.ends_with(said), "{why}");
     }
 
     /// A root whose folder name has parts is found by them all together.

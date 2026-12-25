@@ -62,6 +62,7 @@ pub fn parse(json: &str, owner: &str, repo: &str) -> Result<Item> {
             0..raw.body.len(),
         )],
         comment_count: 0,
+        is_uncounted: false,
         body: raw.body,
         family: Family {
             parent: raw.parent.as_ref().map(reference),

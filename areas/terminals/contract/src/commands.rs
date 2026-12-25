@@ -10,26 +10,30 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionList {
-    /// Only the sessions of this project: its folder, or a fragment of its name as project search takes it.
+    /// Only this project's: its folder, or a part of its name as project search takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Only the sessions in this state.
+    /// Only those in this state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SessionState>,
-    /// At most this many sessions. A chat's connector gives 20 when none is named; elsewhere all come.
+    /// At most this many: all, for a chat 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
     /// The next_cursor of the page before, with the same project and state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 
 impl SessionList {
-    /// Every session, for an area that asks as part of another call: a
-    /// chat's call would otherwise get a chat's page.
+    /// Every session whole, for an area that asks as part of another call: a
+    /// chat's call would otherwise get a chat's page of lines.
     pub fn every() -> SessionList {
         SessionList {
             limit: Some(u32::MAX),
+            full: Some(true),
             ..SessionList::default()
         }
     }
@@ -241,13 +245,85 @@ pub struct SessionReply {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SessionsListed {
     pub node: NodeId,
-    pub sessions: Vec<SessionSummary>,
+    pub sessions: Vec<ListedSession>,
     /// How many sessions there are in all, on this page and the others.
     #[serde(default)]
     pub total: usize,
     /// Where the next page starts; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The tmux servers that could not be listed now: their sessions are told
+    /// as an earlier listing found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedServer>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortened: Option<String>,
+}
+
+/// A tmux server that could not be listed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct UnlistedServer {
+    /// Whose it is; absent for the node's own user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    pub why: String,
+    /// When it last was, in seconds since the Unix epoch; absent when never,
+    /// and none of its sessions are then told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_listed: Option<u64>,
+}
+
+impl std::fmt::Display for UnlistedServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.user {
+            Some(user) => write!(f, "the sessions of {user} could not be listed")?,
+            None => write!(f, "the node's own sessions could not be listed")?,
+        }
+        write!(f, " ({})", self.why)
+    }
+}
+
+impl SessionsListed {
+    /// The sessions listed whole, as all are to a caller that is no chat.
+    pub fn whole(self) -> impl Iterator<Item = SessionSummary> {
+        self.sessions.into_iter().filter_map(|listed| match listed {
+            ListedSession::Full(session) => Some(*session),
+            ListedSession::Line(_) => None,
+        })
+    }
+}
+
+/// A session as a list gives it: whole, or for a chat in a line.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ListedSession {
+    Full(Box<SessionSummary>),
+    Line(SessionLine),
+}
+
+/// A session in short: what tells it apart and says how it is.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SessionLine {
+    /// What session_show takes.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    pub harness: SessionHarness,
+    pub state: SessionState,
+    /// Seconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output: Option<u64>,
+    /// The name of its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The issue it works on, as issue_show takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    /// What its agent reported last, while nobody has seen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -356,6 +432,10 @@ pub struct SessionsSearched {
     pub matches: Vec<SessionMatch>,
     pub panes: u32,
     pub truncated: bool,
+    /// The tmux servers that could not be listed now: their sessions are told
+    /// as an earlier listing found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedServer>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -568,6 +648,10 @@ pub struct SessionsWaited {
     pub cursor: String,
     /// Something differs from `since`; false when the wait ended first.
     pub changed: bool,
+    /// The tmux servers that could not be listed now: their sessions are told
+    /// as an earlier listing found them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<UnlistedServer>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

@@ -345,9 +345,8 @@ async fn a_connector_reaches_every_command() {
                 "command_change"
             };
             let relayed = json!({ "command": name, "arguments": wrong });
-            let forwarded = set
-                .forward
-                .is_some_and(|area| name.starts_with(&format!("{area}_")));
+            let forwarded =
+                (set.forward.iter()).any(|it| name.starts_with(&format!("{}_", it.area)));
             if forwarded {
                 let refused = error_of(&call(node.address, &path, run_with, relayed).await);
                 if refused["code"] != "unknown_command" {
@@ -404,6 +403,23 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
     let message = refused["message"].as_str().unwrap();
     assert!(message.contains("unknown arguments: depth"), "{message}");
     assert!(message.contains("accepted fields: path"), "{message}");
+    // Arguments sent under another name are not dropped; what a request
+    // carries besides them is let be, as MCP has it.
+    for at in ["args", "input"] {
+        let params = json!({ "name": "host_show", at: {} });
+        let refused = rpc(address, "/mcp", "tools/call", params).await;
+        assert_eq!(refused["error"]["code"], -32602, "{at}: {refused}");
+        let params = json!({ "name": "host_show", "arguments": {}, at: {} });
+        let taken = rpc(address, "/mcp", "tools/call", params).await;
+        assert_eq!(taken["result"]["isError"], false, "{at}: {taken}");
+    }
+    let mark = json!({ "after": { "index": "", "change": 0, "depth": 2 } });
+    let refused_mark = error_of(&call(address, "/mcp", "brain_sync", mark).await);
+    let message = refused_mark["message"].as_str().unwrap();
+    assert!(
+        message.contains("unknown arguments: after.depth"),
+        "{message}"
+    );
     let read = json!({ "command": "file_list", "arguments": wrong });
     let relayed = error_of(&call(address, "/mcp/assistant", "command_read", read).await);
     assert_eq!(relayed, refused);
@@ -692,7 +708,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     // `show`, as the brain's tools are after their rename; the others by search.
     let listed_of_theirs = || {
         let mut theirs = bridge_tools();
-        let named = ahjo::ASSISTANT.forwarded.unwrap();
+        let named = ahjo::ASSISTANT.forward[0].lists.unwrap();
         (theirs.as_array_mut().unwrap())
             .retain(|tool| tool["name"] == "guide" || named.iter().any(|&n| tool["name"] == n));
         assert_eq!(theirs.as_array().unwrap().len(), 2);
@@ -1738,11 +1754,16 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
                        "every": 60, "paused": true, "idempotency_key": "probe-2" } });
     let first = call(door, set, "command_change", both.clone()).await;
     assert_eq!(first["isError"], false, "{first}");
-    let retried = call(door, set, "command_change", both).await;
+    let retried = call(door, set, "command_change", both.clone()).await;
     assert_eq!(
         retried["structuredContent"], first["structuredContent"],
         "{retried}"
     );
+    // Two that differ are refused: which of them is meant is the chat's to say.
+    let mut differ = both;
+    differ["idempotency_key"] = "probe-3".into();
+    let refused = error_of(&call(door, set, "command_change", differ).await);
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
     let shown = call(
         door,
         set,
@@ -2241,8 +2262,7 @@ async fn a_bead_a_chat_changes_names_the_chat() {
         return;
     };
     let store = tmux.dir().join("work");
-    std::fs::create_dir_all(store.join(".beads")).unwrap();
-    std::fs::write(store.join(".beads/prefix"), "wk").unwrap();
+    ahjo_testkit::beads::store(&store, "wk");
     std::fs::create_dir(tmux.dir().join("bin")).unwrap();
     ahjo_testkit::tmux::write_script(
         &tmux.dir().join("bin/bd"),
@@ -2375,6 +2395,27 @@ async fn a_chat_gets_the_session_list_in_pages() {
     let first = call(door, set, "command_read", read(json!({}))).await["structuredContent"].clone();
     assert_eq!(ids(&first).len(), 20, "{first}");
     assert_eq!(first["total"], every["total"]);
+    // A chat gets a line of each, and each whole when it asks (ahjo-k1dq.14).
+    let (line, whole) = (&first["sessions"][0], &every["sessions"][0]);
+    assert_eq!(line["state"], whole["state"]);
+    assert!(line.get("panes").is_none(), "{line}");
+    let said = first["shortened"].as_str().unwrap();
+    for argument in [
+        "cursor",
+        "limit",
+        "full",
+        "created",
+        "active",
+        "dedicated",
+        "ends of long",
+    ] {
+        assert!(said.contains(argument), "{argument}: {said}");
+    }
+    let full = read(json!({ "full": true }));
+    let full = call(door, set, "command_read", full).await["structuredContent"].clone();
+    assert_eq!(full["sessions"][0]["panes"], whole["panes"], "{full}");
+    assert!(full.get("shortened").is_none(), "{full}");
+
     let next = read(json!({ "cursor": first["next_cursor"] }));
     let last = call(door, set, "command_read", next).await["structuredContent"].clone();
     assert!(last.get("next_cursor").is_none(), "{last}");

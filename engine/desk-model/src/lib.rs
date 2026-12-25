@@ -12,9 +12,10 @@ mod delivery;
 mod draft;
 mod found;
 mod mark;
+mod option;
 mod text;
 
-pub use answer::{Answer, GrillAnswer, Verdict, marks_counted, option_text};
+pub use answer::{Answer, GrillAnswer, Verdict, given_on, marks_counted, option_text};
 pub use ask::{
     Ask, AskLine, CheckLine, Choice, Comment, Compare, Copied, Doc, Dropped, Ending, JobCheck,
     KINDS, Links, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
@@ -23,6 +24,8 @@ pub use delivery::{Target, Undelivered};
 pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply};
 pub use found::AskFound;
 pub use mark::{Mark, MarkKind, Stamp};
+pub use option::{label, letter, recommended};
+pub use text::ReadBy;
 
 /// Every word of `text`, on one line.
 pub fn one_line(text: &str) -> String {

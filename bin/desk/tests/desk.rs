@@ -912,7 +912,7 @@ fn a_notice_says_how_the_work_ended_and_only_the_user_closes_it() {
     home.desk(&["answer", "Q1", "--verdict", "close work"]);
     assert_eq!(
         home.desk(&["list"]),
-        "Q1 completion lamps-1 closed: closed the work · 0 comments · 0 marks\n"
+        "Q1 completion lamps-1 closed: closed the work (on the command line) · 0 comments · 0 marks\n"
     );
     refuses(&["withdraw", "Q1"], "The work on Q1 is closed");
     refuses(

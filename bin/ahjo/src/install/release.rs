@@ -73,6 +73,8 @@ pub struct Release {
     /// Each product's program and app it carries, by name.
     pub programs: Vec<(String, PathBuf)>,
     pub origin: Origin,
+    /// What it carries that stays as it is here, and why.
+    pub left: Vec<String>,
 }
 
 /// Where a [`Release`] came from.
@@ -98,8 +100,9 @@ impl Release {
 pub enum Fetched {
     /// Checked and ready to put in place.
     Ready(Release),
-    /// The latest release is the installed build's own version.
-    Current { release: String },
+    /// The latest release is the installed build's own version; `left` is as
+    /// a [`Release`]'s.
+    Current { release: String, left: Vec<String> },
 }
 
 /// Fetches the `wanted` release into a folder in `beside` (the installed
@@ -161,7 +164,10 @@ pub fn fetch(
             }
         }
         if current {
-            return Ok(Fetched::Current { release: version });
+            return Ok(Fetched::Current {
+                release: version,
+                left: Vec::new(),
+            });
         }
     }
     let archive_file = dir.path().join(&archive);
@@ -193,6 +199,7 @@ pub fn fetch(
         app,
         programs,
         origin: Origin::Published,
+        left: Vec::new(),
     }))
 }
 

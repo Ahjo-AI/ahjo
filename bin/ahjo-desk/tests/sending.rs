@@ -401,3 +401,57 @@ fn with_the_list_away_what_is_said_moves_nothing(cx: &mut gpui::TestAppContext) 
     assert_eq!(front(&app, cx).as_deref(), Some("AH1"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A read while Done is on its way still has the last check: that is no
+/// word on the new one.
+#[gpui::test]
+fn the_last_failed_check_is_not_taken_for_the_one_he_started(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("done-held");
+    let mut job = picture_ask("AH1");
+    job["kind"] = "hands".into();
+    job["session"] = "cc-lamps".into();
+    job["check"] = serde_json::json!({"ok": false, "summary": "no lamp in out/"});
+    let desk = FakeDesk::start(vec![job]);
+    let node = FakeNode::start(&["cc-lamps"], &[]);
+    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    desk.hold(true);
+    click(cx, "done");
+    until(cx, "Done to be on its way", |_| !desk.came().is_empty());
+    // A second press while it is starts nothing more.
+    click(cx, "done");
+
+    desk.state.lock().unwrap().asks[0]["title"] = "Read meanwhile".into();
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    until(cx, "the read", |cx| {
+        app.read_with(cx, |a, _| {
+            a.current_ask()
+                .is_some_and(|ask| ask.title == "Read meanwhile")
+        })
+    });
+    assert_eq!(failure(&app, cx), None);
+
+    desk.hold(false);
+    until(cx, "the check to run", |cx| {
+        app.read_with(cx, |a, _| {
+            let check = a.current_ask().and_then(|ask| ask.check.as_ref());
+            check.is_some_and(|check| check.running)
+        })
+    });
+    assert_eq!(desk.came(), ["/api/asks/AH1/done"]);
+    {
+        let ask = &mut desk.state.lock().unwrap().asks[0];
+        ask["check"] = serde_json::json!({"ok": true, "summary": "1 lamp"});
+        ask["status"] = "answered".into();
+        ask["answer"] = serde_json::json!({"verdict": "acknowledge"});
+    }
+    for _ in 0..2 {
+        let read = desk.read();
+        app.update(cx, |a, cx| a.refresh_all(cx));
+        until(cx, "the desk read again", |_| desk.read() > read);
+        until(cx, "the agent told", |_| !node.sent().is_empty());
+    }
+    settle(cx);
+    assert_eq!(node.sent().len(), 1);
+    assert_eq!(failure(&app, cx), None);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -315,6 +315,13 @@ fn what_a_chat_writes_has_its_name_in_the_history() {
     assert_eq!(code, "idempotency_conflict");
     holds(&said, &["use a new key"]);
 
+    // A tool that reads has no such key, and says what it takes.
+    let reader = Chat::new(&home, "elm", "read");
+    let asked = json!({"slug": "hull", "idempotency_key": "one-key"});
+    let (code, said) = reader.calls("brain_show", asked).unwrap_err();
+    assert_eq!(code, "invalid_argument");
+    holds(&said, &["idempotency_key", "slug", "revision", "offset"]);
+
     let ended = calls(&home);
     assert_eq!(ended[0]["connector"], "pine");
     assert_eq!(ended[0]["tool"], "brain_write_page");

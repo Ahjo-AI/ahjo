@@ -1082,12 +1082,14 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
 }
 
 /// A clock: one command that reads, one that writes and one that destroys.
-struct Clock;
+/// Each node has its own, as tests in one process run at the same time.
+#[derive(Default)]
+struct Clock {
+    /// How often `clock_wind` has run, which it answers.
+    wound: Arc<AtomicU32>,
+}
 
-/// How often `clock_wind` has run.
-static WOUND: AtomicU32 = AtomicU32::new(0);
-
-/// The note the last `clock_wind` was given.
+/// The last note a `clock_wind` was given; only one test gives any.
 static NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 impl Area for Clock {
@@ -1107,21 +1109,27 @@ impl Area for Clock {
             note: Option<String>,
         }
 
+        let wound = self.wound.clone();
         vec![
             Command::named("clock_read", Effect::Reads, |_: Read| async { Ok("noon") }),
             Command::named("clock_reset", Effect::Destroys, |_: Reset| async {
                 Ok("reset")
             }),
-            Command::named("clock_wind", Effect::Writes, |wind: Wind| async move {
-                *NOTE.lock().unwrap() = wind.note;
-                Ok(WOUND.fetch_add(1, Ordering::SeqCst) + 1)
+            Command::named("clock_wind", Effect::Writes, move |wind: Wind| {
+                let wound = wound.clone();
+                async move {
+                    if wind.note.is_some() {
+                        *NOTE.lock().unwrap() = wind.note;
+                    }
+                    Ok(wound.fetch_add(1, Ordering::SeqCst) + 1)
+                }
             }),
         ]
     }
 }
 
 fn clock(_: &Setup) -> anyhow::Result<Built> {
-    Built::now(Clock)
+    Built::now(Clock::default())
 }
 
 const CLOCK_LISTED: Listing = listed(
@@ -1142,11 +1150,10 @@ const HOME: ToolSet = ToolSet {
     ],
     instructions: |_| "The home: read the clock, find the rest.".into(),
     vocabulary: &[],
-    forward: None,
+    forward: &[],
     changes: None,
     mark: None,
     unlisted: &[],
-    forwarded: None,
     renamed: &[],
     clients: &[],
 };
@@ -1325,9 +1332,10 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
             json!({ "idempotency_key": "w1" }),
         )
     };
-    let first = wound().await.unwrap();
-    assert_eq!(wound().await.unwrap(), first);
-    assert_eq!(WOUND.load(Ordering::SeqCst), 1);
+    assert_eq!(wound().await, Ok(json!({ "result": 1 })));
+    assert_eq!(wound().await, Ok(json!({ "result": 1 })));
+    let next = read("command_change", "clock_wind", json!({})).await;
+    assert_eq!(next, Ok(json!({ "result": 2 })), "the retry wound it again");
     node.stop().await.unwrap();
 }
 
@@ -1374,9 +1382,10 @@ async fn a_bounded_change_runs_only_what_its_set_lists() {
         )
         .await
     };
-    let before = WOUND.load(Ordering::SeqCst);
-    assert!(change("clock_wind", json!({})).await.is_ok());
-    assert_eq!(WOUND.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        change("clock_wind", json!({})).await,
+        Ok(json!({ "result": 1 }))
+    );
     assert_eq!(
         change("clock_reset", json!({})).await,
         Err("not_offered".into())
@@ -1983,11 +1992,10 @@ const HOME_CAMERA: ToolSet = ToolSet {
     tools: &["command_read", "camera_snap"],
     instructions: |_| "The home.".into(),
     vocabulary: &[],
-    forward: None,
+    forward: &[],
     changes: None,
     mark: None,
     unlisted: &[],
-    forwarded: None,
     renamed: &[
         Renamed {
             was: "swarm_read",
@@ -2042,11 +2050,10 @@ async fn a_command_knows_its_calls_transport() {
         tools: &["command_change"],
         instructions: |_| "Doors.".into(),
         vocabulary: &[],
-        forward: None,
+        forward: &[],
         changes: None,
         mark: None,
         unlisted: &[],
-        forwarded: None,
         renamed: &[],
         clients: &[],
     };
@@ -2086,11 +2093,10 @@ const DOOR: ToolSet = ToolSet {
     ],
     instructions: |_| "The door.".into(),
     vocabulary: &[],
-    forward: None,
+    forward: &[],
     changes: None,
     mark: Some(mark_note),
     unlisted: &[],
-    forwarded: None,
     renamed: &[],
     clients: &[],
 };
@@ -2508,11 +2514,10 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
         tools: &["note_send"],
         instructions: |_| "Chat.".into(),
         vocabulary: &[],
-        forward: None,
+        forward: &[],
         changes: None,
         mark: Some(mark_chat),
         unlisted: &[],
-        forwarded: None,
         renamed: &[],
         clients: &[],
     };
@@ -2569,11 +2574,10 @@ async fn a_sets_instructions_read_the_nodes_brief() {
             None => "No brief.".into(),
         },
         vocabulary: &[],
-        forward: None,
+        forward: &[],
         changes: None,
         mark: None,
         unlisted: &[],
-        forwarded: None,
         renamed: &[],
         clients: &[],
     };

@@ -91,6 +91,9 @@ pub struct Processes {
     /// and the home its `~/` names; none named, no unit is private.
     private: Option<PathBuf>,
     home: Option<PathBuf>,
+    /// What the node's other areas provide, the sessions among it, whose
+    /// private ones no log names; none, this node follows no session.
+    provided: Option<ahjo_node_kit::Provided>,
     /// That the private list could not be read was said.
     said_unknown: std::sync::atomic::AtomicBool,
     /// Where the cgroup tree is mounted: which processes run in a unit.
@@ -118,6 +121,7 @@ impl Processes {
             acting: Mutex::new(()),
             private: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
+            provided: None,
             said_unknown: std::sync::atomic::AtomicBool::new(false),
             cgroups: PathBuf::from(CGROUPS),
         }
@@ -136,6 +140,36 @@ impl Processes {
         self.private = list;
         self.home = home;
         self
+    }
+
+    /// The same, reading which sessions are private from the area that
+    /// provides them.
+    pub fn with_provided(mut self, provided: ahjo_node_kit::Provided) -> Processes {
+        self.provided = Some(provided);
+        self
+    }
+
+    /// What is hidden in a public unit's log: the private workspaces, and
+    /// the sessions in them now.
+    pub(crate) async fn hidden_in_logs(&self) -> private::Private {
+        let private = private::Private::read(self.private.as_deref(), self.home.as_deref());
+        if private.is_empty() {
+            return private;
+        }
+        let Some(provided) = &self.provided else {
+            return private;
+        };
+        match provided.get::<dyn ahjo_term::Sessions>() {
+            Ok(sessions) => {
+                let names = sessions.private_names().await;
+                private.with_sessions(names.map_err(|why| format!("{why:#}")))
+            }
+            // A node without the terminals area knows of no session, so only
+            // paths and folders' names are hidden there: a session named
+            // unlike its folder shows.
+            Err(error) if error.code == "not_provided" => private,
+            Err(error) => private.with_sessions(Err(error.message)),
+        }
     }
 
     /// Every process, and what could not be read.
@@ -439,7 +473,8 @@ impl Processes {
     /// timer's or path unit's is its service's, which may be asked for by
     /// its own id. A private workspace's is refused, the timer's name and
     /// the service's both asked of; another's has what names a private
-    /// workspace hidden ([`private::Private::scrub_log`]).
+    /// workspace hidden ([`private::Private::scrub_log`]), and with every
+    /// line hidden the answer says why.
     pub async fn log(
         &self,
         id: &str,
@@ -474,25 +509,27 @@ impl Processes {
         // A unit that is no private workspace's can still name one in what
         // it logs: those words are hidden, and every path while the list
         // does not read.
-        let private = private::Private::read(self.private.as_deref(), self.home.as_deref());
-        Ok(
-            match units::journal::log(&manager, &unit, lines, invocation).await {
-                Ok(lines) => ServiceLog {
-                    lines: lines
-                        .into_iter()
-                        .map(|line| LogLine {
-                            text: private.scrub_log(&line.text),
-                            ..line
-                        })
-                        .collect(),
-                    errors: vec![],
-                },
-                Err(e) => ServiceLog {
-                    lines: vec![],
-                    errors: vec![private.scrub_log(&e)],
-                },
+        let private = self.hidden_in_logs().await;
+        let mut log = match units::journal::log(&manager, &unit, lines, invocation).await {
+            Ok(lines) => ServiceLog {
+                lines: lines
+                    .into_iter()
+                    .map(|line| LogLine {
+                        text: private.scrub_log(&line.text),
+                        ..line
+                    })
+                    .collect(),
+                errors: vec![],
             },
-        )
+            Err(e) => ServiceLog {
+                lines: vec![],
+                errors: vec![private.scrub_log(&e)],
+            },
+        };
+        if !(log.lines.is_empty() && log.errors.is_empty()) {
+            log.errors.extend(private.sessions_unread());
+        }
+        Ok(log)
     }
 }
 

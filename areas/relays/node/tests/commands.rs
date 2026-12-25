@@ -1,6 +1,6 @@
 use ahjo_node_kit::{Built, Listing, NodeClient, Setup};
 use ahjo_testkit::{node::Node, sessions};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn lab(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_relays::build_with_executor(setup, Some(Box::new(ahjo_relay_engine::LabExecutor)))
@@ -101,7 +101,8 @@ async fn cli_updates_step_environment_and_home_clears_it() {
         .await
         .unwrap_err();
     assert_eq!(error.code, "invalid_argument");
-    assert!(error.message.contains("unknown field `device`"), "{error}");
+    let place = "unknown arguments: changes.0.update_step.device;";
+    assert!(error.message.starts_with(place), "{error}");
     node.stop().await;
 }
 
@@ -508,8 +509,21 @@ async fn relay_edit_rejects_an_unknown_agent_and_uses_work_in_both_brief_operati
     assert_eq!(error.code, "invalid_argument");
     assert_eq!(
         error.message,
-        "change at index 0: unknown field `role`, expected one of `step_id`, `seat_id`, `agent`, `harness`, `model`, `effort`; accepted fields: relay, rev, changes, updated_by, etag",
+        "unknown arguments: changes.0.staff_seat.role; accepted fields in changes.0.staff_seat: step_id, seat_id, agent, harness, model, effort",
     );
+    // A step has a title, and a seat in it has none.
+    let change = json!({"restore_card":{"step":{"id":"back","title":"Back",
+        "seat":[{"id":"s","label":"Agent","title":"Planner"}]}}});
+    let error = node
+        .call(
+            "relay_edit",
+            json!({"relay":"pair","rev":rev(&node, "pair").await,"changes":[change]}),
+        )
+        .await
+        .unwrap_err();
+    let place = "unknown arguments: changes.0.restore_card.step.seat.0.title; \
+                 accepted fields in changes.0.restore_card.step.seat.0: id, label,";
+    assert!(error.message.starts_with(place), "{}", error.message);
     let args = vec![
         "edit".into(),
         "pair".into(),
@@ -1566,12 +1580,12 @@ async fn relay_edit_batches_commit_once_or_leave_the_relay_and_layout_untouched(
         (
             json!({"create_end":{"outcome":"invalid"}}),
             "invalid_argument",
-            "unknown variant `invalid`, expected one of ``, `done`, `desk`, `rejected`",
+            "change at index 1: unknown variant `invalid`, expected one of ``, `done`, `desk`, `rejected`; accepted fields: relay, rev, changes, updated_by, etag",
         ),
         (
             json!({"create_end":{"unexpected":null}}),
             "invalid_argument",
-            "unknown field `unexpected`, expected one of `title`, `outcome`, `x`, `y`",
+            "unknown arguments: changes.1.create_end.unexpected; accepted fields in changes.1.create_end: title, outcome, x, y",
         ),
     ] {
         let error = node
@@ -1579,15 +1593,7 @@ async fn relay_edit_batches_commit_once_or_leave_the_relay_and_layout_untouched(
             .await
             .unwrap_err();
         assert_eq!(error.code, code);
-        let message = format!("change at index 1: {message}");
-        if code == "invalid_argument" {
-            assert_eq!(
-                error.message,
-                format!("{message}; accepted fields: relay, rev, changes, updated_by, etag")
-            );
-        } else {
-            assert_eq!(error.message, message);
-        }
+        assert_eq!(error.message, message);
         assert_eq!(inspect().await.unwrap(), before);
         assert_eq!(layout().await.unwrap(), before_layout);
     }
@@ -1766,5 +1772,48 @@ async fn relay_show_resolves_seat_settings_and_names_the_session() {
     assert_eq!(step["seats"][0]["harness"], "openai-codex");
     assert_eq!(step["seats"][0]["effort"], "ultra");
     assert_eq!(step["seats"][0]["session"], "seatdemo-write-<run>");
+    node.stop().await;
+}
+
+/// Pages of the newest first, when asked for them; without a limit all, the
+/// oldest first, as before there were pages (ahjo-90yz).
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_are_listed_in_pages_when_asked() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
+        .await
+        .unwrap();
+    let folder = node.dir().join("relays/runs");
+    std::fs::create_dir_all(&folder).unwrap();
+    for n in 0..5 {
+        let started = json!({
+            "ts": format!("2026-12-0{}T00:00:00Z", n + 1), "run_id": format!("run_{n}"), "seq": 1,
+            "type": "run_started", "actor": "user", "relay_id": "rly_a", "data": {"relay_slug": "a"},
+        });
+        std::fs::write(
+            folder.join(format!("run_{n}.ndjson")),
+            format!("{started}\n"),
+        )
+        .unwrap();
+    }
+    let list = async |args: Value| {
+        let listed = node.call("run_list", args).await.unwrap();
+        let runs = listed["runs"].as_array().unwrap().iter();
+        let ids: Vec<String> = runs
+            .map(|run| run["run_id"].as_str().unwrap().replace("run_", ""))
+            .collect();
+        assert_eq!(listed["total"], 5, "{listed}");
+        (ids.concat(), listed["next_cursor"].clone())
+    };
+    assert_eq!(list(json!({})).await, ("01234".into(), Value::Null));
+    let (page, next) = list(json!({"limit": 2})).await;
+    assert_eq!(page, "43");
+    let (page, next) = list(json!({"limit": 2, "cursor": next})).await;
+    assert_eq!(page, "21");
+    let last = list(json!({"limit": 2, "cursor": next})).await;
+    assert_eq!(last, ("0".into(), Value::Null));
+    for wrong in [json!({"limit": 0}), json!({"cursor": "run_9"})] {
+        let error = node.call("run_list", wrong).await.unwrap_err();
+        assert_eq!(error.code, "bad_request", "{error}");
+    }
     node.stop().await;
 }

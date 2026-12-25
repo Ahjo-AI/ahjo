@@ -1,5 +1,5 @@
 //! Typed issue commands shared by the node and clients.
-use crate::{Item, Line, Listed, TextPart};
+use crate::{Item, Line, Listed, Relation, TextPart};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -54,13 +54,15 @@ pub struct IssuesListed {
 #[serde(deny_unknown_fields)]
 pub struct SearchIssues {
     pub query: String,
-    /// At most this many items, 1 to 500; 100 when not given.
+    /// At most this many, 1 to 500: 100, for a chat 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// The next_cursor of the page before, given back as it came, with the
-    /// same query.
+    /// The next_cursor of the page before, with the same query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct IssueMatch {
@@ -79,6 +81,9 @@ pub struct IssuesFound {
     /// Where the next page starts; absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortened: Option<String>,
 }
 /// Show an issue and its family.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +91,12 @@ pub struct IssuesFound {
 pub struct ShowIssue {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
+    /// Family and comments, each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct IssueShown {
@@ -111,6 +122,90 @@ pub struct IssueStands {
     /// How a Bead stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<crate::Standing>,
+}
+/// What `issue_show` answers: all of it, or for a chat a summary.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum IssueAnswer {
+    Full(Box<IssueStands>),
+    Summary(Box<IssueSummary>),
+}
+impl IssueAnswer {
+    /// All of it, for a caller that is no chat and so is given that.
+    pub fn whole(self) -> Result<IssueStands, ahjo_core::Error> {
+        match self {
+            IssueAnswer::Full(shown) => Ok(*shown),
+            IssueAnswer::Summary(_) => Err(ahjo_core::Error::new(
+                crate::BAD_REQUEST,
+                "the node answered with a summary of the issue",
+            )),
+        }
+    }
+}
+/// What a command that changes an issue answers: all of it, or for a chat a
+/// summary.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum IssueChanged {
+    Full(Box<IssueShown>),
+    Summary(Box<IssueSummary>),
+}
+/// An issue in short. Its fields read as those of the whole answer do.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct IssueSummary {
+    pub node: String,
+    /// The fields that an issue_edit gave; they are below as they stand now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
+    pub item: ItemSummary,
+    /// What was just linked to it, its parent, then what is not closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub family: Vec<Relative>,
+    /// A Bead's latest comments, the newest last, each cut short: with limit,
+    /// or one just added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<IssueComment>,
+    /// How many earlier comments there are beyond those shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub earlier_comments: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<crate::Standing>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortened: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ItemSummary {
+    pub reference: String,
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignees: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    pub updated: String,
+    /// Markdown, as in the whole answer; a long text in it is cut, with its
+    /// size said where it was.
+    pub body: String,
+}
+/// One of an issue's family, in a line.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Relative {
+    /// What issue_show takes.
+    pub id: String,
+    pub relation: Relation,
+    /// Left out, as its status is, when this node does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 fn is_zero(n: &usize) -> bool {
     *n == 0
@@ -310,6 +405,9 @@ pub struct EditIssue {
     /// Why it closes; only with status closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Claim a Bead for yourself: assigns it and sets it in_progress, refused as
 /// claimed when someone else holds it and not_claimable when it is closed.
@@ -324,6 +422,9 @@ pub struct ClaimIssue {
     /// changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Give a Bead back: unassigns it, and sets it open again if it was
 /// in_progress, whoever held it. Answers the item and its family as
@@ -333,6 +434,9 @@ pub struct ClaimIssue {
 pub struct ReleaseIssue {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Add a comment to a Bead, such as a progress note, leaving its
 /// description as it is; a repeated call adds it again. Answers the item,
@@ -349,6 +453,9 @@ pub struct CommentIssue {
     /// names them when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Link two Beads in one store, read as "ref <type> to": supersedes and
 /// duplicates also close the replaced item. Answers ref and its family as
@@ -361,6 +468,9 @@ pub struct LinkIssue {
     pub to: String,
     #[serde(rename = "type")]
     pub kind: IssueLinkKind,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// Remove a link made as issue_link makes it, named the same way ("ref
 /// <type> to"); refused as not_linked when there is none. An item a
@@ -374,6 +484,9 @@ pub struct UnlinkIssue {
     pub to: String,
     #[serde(rename = "type")]
     pub kind: IssueLinkKind,
+    /// In full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<bool>,
 }
 /// How ref stands to `to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -515,18 +628,18 @@ ahjo_core::typed_commands! {
     names NAMES;
     ListIssues => "issue_list", IssuesListed, timeout Duration::from_secs(35);
     SearchIssues => "issue_search", IssuesFound, timeout Duration::from_secs(35);
-    ShowIssue => "issue_show", IssueStands, timeout Duration::from_secs(95);
+    ShowIssue => "issue_show", IssueAnswer, timeout Duration::from_secs(95);
     CreateIssue => "issue_create", IssueCreated, timeout Duration::from_secs(95);
     FileReport => "report_create", Report, timeout Duration::from_secs(95);
     ListReports => "report_list", ReportsListed, timeout Duration::from_secs(30);
     SortReport => "report_move", Report, timeout Duration::from_secs(95);
-    EditIssue => "issue_edit", IssueShown, timeout Duration::from_secs(185);
-    ClaimIssue => "issue_claim", IssueShown, timeout Duration::from_secs(95);
-    ReleaseIssue => "issue_release", IssueShown, timeout Duration::from_secs(95);
+    EditIssue => "issue_edit", IssueChanged, timeout Duration::from_secs(185);
+    ClaimIssue => "issue_claim", IssueChanged, timeout Duration::from_secs(95);
+    ReleaseIssue => "issue_release", IssueChanged, timeout Duration::from_secs(95);
     EndWork => "issue_end_work", WorkEnded, timeout Duration::from_secs(95);
-    CommentIssue => "issue_comment", IssueShown, timeout Duration::from_secs(95);
-    LinkIssue => "issue_link", IssueShown, timeout Duration::from_secs(95);
-    UnlinkIssue => "issue_unlink", IssueShown, timeout Duration::from_secs(95);
+    CommentIssue => "issue_comment", IssueChanged, timeout Duration::from_secs(95);
+    LinkIssue => "issue_link", IssueChanged, timeout Duration::from_secs(95);
+    UnlinkIssue => "issue_unlink", IssueChanged, timeout Duration::from_secs(95);
     ReadSnapshot => "issue_read_snapshot", SnapshotTextRead, timeout Duration::from_secs(30);
     WriteIssue => "issue_write", IssueWritten, timeout Duration::from_secs(95);
     ListComments => "issue_list_comments", CommentsListed, timeout Duration::from_secs(35);

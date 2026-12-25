@@ -71,7 +71,8 @@
 //! project's. Claude's servers are the top level of `~/.claude.json`
 //! and the launch folder's own entry under its `projects`, and the
 //! project's `.mcp.json` files. When `[claude_compat] imported` is
-//! true, as `/import-claude` writes it, Grok no longer reads Claude's
+//! true in `$GROK_HOME/config.toml`, the one file Grok takes it from and
+//! where `/import-claude` writes it, Grok no longer reads Claude's
 //! servers, the hooks in Claude's `settings.json` and
 //! `settings.local.json` files, or the `allow` rules and
 //! `defaultMode` in them; `deny` and `ask` still hold, and Claude's
@@ -83,6 +84,13 @@
 //! names, the snake_case names and `SubagentEnd` are Grok's own events
 //! under other spellings (10-hooks); the name as written stays in the
 //! hook's place in its file.
+//!
+//! Not told here: a requirements entry for a server with only a timeout
+//! is shown in place of the user's, though Grok merges the two and runs
+//! the user's command; a skill or hook found through `[skills] paths` or
+//! `hooks-paths` does not say which file named its folder; a `!AGENTS.md`
+//! in a subfolder's `.gitignore` is taken to undo the root's, which it
+//! does not in Grok.
 //!
 //! Checking this reader against Grok itself needs no sign-in: make a
 //! scratch home and project, run `grok inspect --json` in the project
@@ -103,7 +111,7 @@
 
 use super::{
     Recorder, Roots, ancestors, below, canonical, front_matter, git_root, ignored_by, instruction,
-    leaves, main_root, shown, target,
+    leaves, main_root, odd, shown, target,
 };
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
@@ -126,6 +134,9 @@ const NAMED: &[&str] = &[
     "AGENT.md",
     "AGENTS.md",
 ];
+
+/// How the reason ends for a hook of the user's in a folder not trusted.
+const HEADLESS: &str = "; a headless run runs it";
 
 fn grok_home(roots: &Roots) -> PathBuf {
     match roots.env.get("GROK_HOME") {
@@ -232,14 +243,12 @@ fn compat_note(
     }
 }
 
-/// The file that sets `[claude_compat] imported = true`, when one does:
+/// The user's file when it sets `[claude_compat] imported = true`:
 /// Grok then reads no Claude servers or hooks and drops Claude's
 /// `allow` rules and `defaultMode` (see the module note).
 fn claude_imported(layers: &[Layer]) -> Option<String> {
-    match decided(layers, &["claude_compat", "imported"]) {
-        Some((Value::Bool(true), file)) => Some(file),
-        _ => None,
-    }
+    let user = layers.iter().find(|l| l.file.origin == Origin::User)?;
+    (user.value["claude_compat"]["imported"] == Value::Bool(true)).then(|| user.file.path.clone())
 }
 
 /// How the folder stands with folder trust, and what decided it.
@@ -628,7 +637,12 @@ fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: B
 /// The rule files directly in a folder, alphabetical. Cursor's `*.md`
 /// and `*.mdc` sort together; a `*.mdc` loads by its frontmatter
 /// (12-project-rules).
-fn rule_instructions(folder: &Path, origin: Origin, cursor: bool) -> Vec<Instruction> {
+fn rule_instructions(
+    folder: &Path,
+    origin: Origin,
+    cursor: bool,
+    notes: &mut Vec<String>,
+) -> Vec<Instruction> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return vec![];
     };
@@ -636,9 +650,12 @@ fn rule_instructions(folder: &Path, origin: Origin, cursor: bool) -> Vec<Instruc
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x == "md" || (cursor && x == "mdc"))
+        })
+        .filter(|p| {
+            notes.extend(odd(p));
             p.is_file()
-                && (p.extension().is_some_and(|x| x == "md")
-                    || (cursor && p.extension().is_some_and(|x| x == "mdc")))
         })
         .collect();
     paths.sort();
@@ -736,7 +753,9 @@ fn instructions(
             }
         }
         if rules_on {
-            for rule in rule_instructions(&folder.join("rules"), Origin::User, vendor == "cursor") {
+            let cursor = vendor == "cursor";
+            let rules = folder.join("rules");
+            for rule in rule_instructions(&rules, Origin::User, cursor, &mut rec.notes) {
                 push_instruction(&mut user, Some(rule), *basis);
             }
         }
@@ -748,7 +767,8 @@ fn instructions(
             if !written.starts_with('/') && !written.starts_with("~/") {
                 continue;
             }
-            for rule in rule_instructions(&expand(roots, &written), Origin::User, false) {
+            let folder = expand(roots, &written);
+            for rule in rule_instructions(&folder, Origin::User, false, &mut rec.notes) {
                 let mut rule = rule;
                 rule.from = Some(from.clone());
                 push_instruction(&mut user, Some(rule), Basis::Inferred);
@@ -823,7 +843,7 @@ fn instructions(
             ),
         ] {
             if on {
-                for rule in rule_instructions(&folder, Origin::Project, cursor) {
+                for rule in rule_instructions(&folder, Origin::Project, cursor, &mut rec.notes) {
                     here.push((rule, d.clone()));
                 }
             }
@@ -1010,7 +1030,9 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
     } else {
         name
     };
-    let by_paths = front.get("paths").is_some_and(|p| p != "[]");
+    let by_paths = front
+        .get("paths")
+        .is_some_and(|p| !p.is_empty() && p != "[]");
     Some(SeenSkill {
         name,
         description,
@@ -1034,7 +1056,7 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
 /// The slash commands in a `commands` folder: each `*.md` directly in it
 /// (08-skills).
 fn commands_in(folder: &Path, origin: Origin) -> Vec<SeenSkill> {
-    rule_instructions(folder, origin, false)
+    rule_instructions(folder, origin, false, &mut vec![])
         .into_iter()
         .filter_map(|command| {
             let path = PathBuf::from(&command.path);
@@ -1441,31 +1463,30 @@ fn imported_hooks(mut hooks: Vec<PendingHook>, imported: bool) -> Vec<PendingHoo
 /// Cursor's camelCase names, the snake_case names and `SubagentEnd`
 /// (10-hooks). `None` is a name Grok skips.
 fn grok_event(written: &str) -> Option<&'static str> {
-    let flat: String = written
-        .chars()
-        .filter(|c| *c != '_' && *c != '-')
-        .flat_map(char::to_lowercase)
-        .collect();
-    // Cursor's names that are no spelling of a Grok event.
-    let alias = match flat.as_str() {
-        "subagentend" => Some("SubagentStop"),
-        "beforeshellexecution" | "beforemcpexecution" | "beforereadfile" => Some("PreToolUse"),
-        "aftershellexecution" | "aftermcpexecution" | "afterfileedit" => Some("PostToolUse"),
-        "afteragentresponse" => Some("Stop"),
-        "afteragentthought" => Some("PostToolUse"),
-        "beforesubmitprompt" => Some("UserPromptSubmit"),
+    // Cursor's names that are no spelling of a Grok event, in Cursor's
+    // own spelling only.
+    let alias = match written {
+        "SubagentEnd" | "subagentEnd" | "subagent_end" => Some("SubagentStop"),
+        "beforeShellExecution" | "beforeMCPExecution" | "beforeReadFile" => Some("PreToolUse"),
+        "afterShellExecution" | "afterMCPExecution" | "afterFileEdit" | "afterAgentThought" => {
+            Some("PostToolUse")
+        }
+        "afterAgentResponse" => Some("Stop"),
+        "beforeSubmitPrompt" => Some("UserPromptSubmit"),
         _ => None,
     };
-    if alias.is_some() {
-        return alias;
-    }
-    events("grok").iter().copied().find(|known| {
-        known
-            .chars()
-            .filter(|c| *c != '_')
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-            == flat
+    alias.or_else(|| {
+        events("grok").iter().copied().find(|known| {
+            let mut snake = String::new();
+            for c in known.chars() {
+                if c.is_ascii_uppercase() && !snake.is_empty() {
+                    snake.push('_');
+                }
+                snake.push(c.to_ascii_lowercase());
+            }
+            let camel = known[..1].to_ascii_lowercase() + &known[1..];
+            written == *known || written == camel || written == snake
+        })
     })
 }
 
@@ -1790,7 +1811,7 @@ fn hooks(
             h.on = false;
             h.modes = vec![Mode::Interactive];
             h.note = Some(format!(
-                "waits for folder trust interactively, as no grant is in {}; a headless run runs it",
+                "waits for folder trust interactively, as no grant is in {}{HEADLESS}",
                 shown(&trust.store)
             ));
         }
@@ -1839,9 +1860,10 @@ fn hooks(
                 let pin_note = format!(
                     "hooks outside managed policy are disabled by the allow_managed_hooks_only pin in {by}"
                 );
+                // In place of the words that a headless run runs it.
                 h.note = Some(match h.note.take() {
-                    Some(n) => format!("{n}; {pin_note}"),
-                    None => pin_note,
+                    Some(n) if !n.ends_with(HEADLESS) => format!("{n}; {pin_note}"),
+                    _ => pin_note,
                 });
             }
         }
@@ -1930,6 +1952,19 @@ fn settings(
     // (22-permissions-and-safety). After a Claude import both file
     // names count alike: only `deny` and `ask` apply.
     let imported = claude_imported(layers);
+    let mut unread = vec![roots.claude_managed.join("managed-settings.json")];
+    if let Some(root) = &scope.repo {
+        let main = main_root(root);
+        if main != *root {
+            unread.push(main.join(".claude/settings.local.json"));
+        }
+    }
+    for file in unread.iter().filter(|file| file.is_file()) {
+        rec.notes.push(format!(
+            "Grok also follows permission rules in {}; they are not shown here",
+            shown(file)
+        ));
+    }
     let mut permission_files: Vec<(PathBuf, Origin, bool)> = vec![
         (
             roots.home.dir.join(".claude/settings.json"),

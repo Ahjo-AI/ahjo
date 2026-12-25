@@ -147,11 +147,7 @@ impl Deliveries {
             Ok(()) => store.delivered(&it),
             Err(why) => store.put_off(&it, now(), &why),
         });
-        let settled = match settled.await {
-            Ok(()) => self.see_parked().await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = settled {
+        if let Err(error) = settled.await {
             eprintln!("desk: deliveries: {}", error.message);
             // It is still due, and not at once.
             tokio::time::sleep(AGAIN).await;
@@ -192,7 +188,27 @@ impl Deliveries {
         }
     }
 
-    /// Keeps what `needs` says of the parked ones.
+    /// Keeps `needs` as the records are, whoever changes them: one that is
+    /// tried again, or a page replaced by a newer, is parked no more.
+    pub async fn keep_seeing_parked(self: Arc<Self>) {
+        let mut changes = self.store.changes();
+        loop {
+            changes.borrow_and_update();
+            let seen = self.see_parked().await;
+            if let Err(error) = &seen {
+                eprintln!("desk: deliveries: {}", error.message);
+            }
+            tokio::select! {
+                () = tokio::time::sleep(AGAIN), if seen.is_err() => {}
+                changed = changes.changed() => if changed.is_err() {
+                    return;
+                },
+            }
+        }
+    }
+
+    /// Keeps what `needs` says of the parked ones: at once, for a command
+    /// that must agree with it when it answers.
     pub async fn see_parked(&self) -> Result<(), Error> {
         let _seeing = self.seeing.lock().await;
         let store = self.store.clone();

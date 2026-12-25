@@ -129,7 +129,11 @@ version = "0.1.0"
 dependencies = [
  "ahjo-attention",
  "ahjo-brain",
+ "ahjo-brain-server",
  "ahjo-core",
+ "ahjo-desk",
+ "ahjo-desk-contract",
+ "ahjo-desk-server",
  "ahjo-files",
  "ahjo-harness",
  "ahjo-harness-contract",
@@ -362,6 +366,7 @@ dependencies = [
  "ahjo-brain",
  "ahjo-brain-contract",
  "ahjo-core",
+ "ahjo-node-kit",
  "ahjo-terminals",
  "ahjo-terminals-app",
  "ahjo-testkit",
@@ -436,6 +441,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-desk"
+version = "0.1.0"
+dependencies = [
+ "ahjo-core",
+ "ahjo-desk-contract",
+ "ahjo-node-kit",
+ "anyhow",
+ "serde",
+]
+
+[[package]]
 name = "ahjo-desk-contract"
 version = "0.1.0"
 dependencies = [
@@ -484,6 +500,8 @@ dependencies = [
  "futures-util",
  "image",
  "jiff",
+ "percent-encoding",
+ "pulldown-cmark",
  "regex",
  "resvg",
  "rquickjs",
@@ -500,6 +518,7 @@ name = "ahjo-files"
 version = "0.1.0"
 dependencies = [
  "ahjo-core",
+ "ahjo-desk-contract",
  "ahjo-files-contract",
  "ahjo-node-kit",
  "ahjo-term",
@@ -634,6 +653,7 @@ dependencies = [
  "ahjo-core",
  "ahjo-host-contract",
  "ahjo-node-kit",
+ "ahjo-term",
  "ahjo-testkit",
  "anyhow",
  "axum",
@@ -798,11 +818,13 @@ dependencies = [
  "hyper-util",
  "jiff",
  "libc",
+ "pulldown-cmark",
  "rustix",
  "schemars",
  "serde",
  "serde_ignored",
  "serde_json",
+ "serde_path_to_error",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
@@ -1069,6 +1091,7 @@ dependencies = [
  "ahjo-files",
  "ahjo-files-app",
  "ahjo-files-contract",
+ "ahjo-harness",
  "ahjo-harness-contract",
  "ahjo-issue-app",
  "ahjo-issue-contract",

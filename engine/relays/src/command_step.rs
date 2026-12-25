@@ -21,7 +21,8 @@
 //! stop of the node kills the group. A crash of the node kills only the
 //! group's leader, the shell (on Linux, by the parent-death signal), and
 //! what it started lives on: `command_started` records the group and when
-//! its leader started, and the next node kills what is left of that group
+//! its leader started, before the command runs its first word ([`held`]),
+//! and the next node kills what is left of that group
 //! before it blocks the run ([`stop_left_running`]), so a resumed attempt
 //! never overlaps the one cut short. Elsewhere than Linux the next node
 //! cannot tell the group is still the command's, and leaves it. A command a
@@ -366,9 +367,25 @@ fn wait_closed(closed: &[mpsc::Receiver<()>], reported: &mut [bool], until: Inst
     reported.iter().all(|reported| *reported)
 }
 
-/// Runs the command. `announce` records its start once it runs and says
-/// whether the run still wants it; the outer error is the ledger's or the
-/// system's, the inner one says the command could not start.
+/// The shell for `command`, held until a line comes on its stdin; what
+/// follows that line is the command's own stdin. A node that crashes before
+/// it has recorded the start closes the pipe instead, and the shell leaves
+/// without running anything, so a start nobody recorded did nothing and may
+/// be made again.
+#[cfg(unix)]
+fn held(command: &str) -> std::process::Command {
+    // The line is read in a shell of its own, so no variable is set in the
+    // command's environment. `read` takes no byte past the line's end.
+    const HOLD: &str = r#"(read -r _) && exec /bin/sh -c "$1""#;
+    let mut shell = std::process::Command::new("/bin/sh");
+    shell.args(["-c", HOLD, "/bin/sh", command]);
+    shell
+}
+
+/// Runs the command. `announce` records its start while the command is
+/// still [`held`] and says whether the run still wants it; the outer error is
+/// the ledger's or the system's, the inner one says the command could not
+/// start.
 #[cfg(unix)]
 fn execute(
     call: &StepExecution,
@@ -377,13 +394,11 @@ fn execute(
     announce: impl FnOnce(&Leader) -> io::Result<bool>,
 ) -> io::Result<io::Result<Ran>> {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::atomic::Ordering;
 
-    let mut command = Command::new("/bin/sh");
+    let mut command = held(&call.step.command);
     command
-        .arg("-c")
-        .arg(&call.step.command)
         .current_dir(&call.cwd)
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::piped())
@@ -429,7 +444,10 @@ fn execute(
     // A command that never reads its stdin closes it unread.
     std::thread::spawn(move || {
         use std::io::Write;
-        let _ = input.write_all(text.as_bytes());
+        // Its start is recorded: the line that lets it run.
+        let _ = input
+            .write_all(b"\n")
+            .and_then(|()| input.write_all(text.as_bytes()));
     });
     let deadline = Instant::now() + timeout;
     let mut stopped = None;
@@ -675,6 +693,84 @@ mod tests {
         ));
         assert!(began.elapsed() >= Duration::from_millis(150));
         late.join().unwrap();
+    }
+
+    fn call(folder: &std::path::Path, command: &str) -> StepExecution {
+        StepExecution {
+            run_id: "run_1".into(),
+            prefix: String::new(),
+            keep_sessions: false,
+            step: Step {
+                id: "stp_run".into(),
+                command: command.into(),
+                ..Default::default()
+            },
+            bindings: crate::BindingsSnapshot {
+                schema: 1,
+                run_id: "run_1".into(),
+                relay_id: String::new(),
+                relay_slug: String::new(),
+                relay_rev: 1,
+                input_card_id: String::new(),
+                bindings: Vec::new(),
+                gate_bindings: Vec::new(),
+            },
+            cwd: folder.into(),
+            turn: None,
+            artifact_dir: folder.into(),
+            context_paths: Vec::new(),
+            issue: String::new(),
+            inputs: Vec::new(),
+            input_text: "first\nsecond\n".into(),
+            placed: Vec::new(),
+            attempt: 1,
+            judge: false,
+            pick_attempts: Vec::new(),
+            pick_steps: Vec::new(),
+            canceled: Default::default(),
+            stopping: Default::default(),
+            limits: Default::default(),
+        }
+    }
+
+    /// Long enough for a command that is not held to have run.
+    const WOULD_HAVE_RUN: Duration = Duration::from_millis(500);
+
+    #[test]
+    fn a_command_does_nothing_until_its_start_is_recorded() {
+        let folder = ahjo_testkit::fresh_dir("cmd-held");
+        let call = call(&folder, "echo ran > ran; cat");
+        let ran = folder.join("ran");
+        let lost = execute(&call, &[], Duration::from_secs(20), |_| {
+            std::thread::sleep(WOULD_HAVE_RUN);
+            assert!(!ran.exists(), "it ran before its start was recorded");
+            Err(io::Error::other("the ledger could not be written"))
+        });
+        assert!(lost.is_err());
+        assert!(!ran.exists());
+
+        let done = execute(&call, &[], Duration::from_secs(20), |_| Ok(true))
+            .unwrap()
+            .unwrap();
+        assert!(ran.exists());
+        assert_eq!(
+            (done.code, done.stdout.text().as_str()),
+            (0, "first\nsecond\n")
+        );
+    }
+
+    /// What a crash of the node leaves a held command: a stdin that closed
+    /// without its line.
+    #[test]
+    fn a_held_command_whose_node_is_gone_never_runs() {
+        let folder = ahjo_testkit::fresh_dir("cmd-orphan");
+        let left = held("echo ran > ran")
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!left.success());
+        assert!(!folder.join("ran").exists());
     }
 
     #[cfg(target_os = "linux")]

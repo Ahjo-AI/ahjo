@@ -48,7 +48,7 @@ impl NodeLive {
                     .last_output
                     .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok()),
             };
-            listed.sessions.into_iter().map(worker).collect()
+            listed.whole().map(worker).collect()
         });
         let mut run_ids = HashMap::new();
         let runs = match runs {

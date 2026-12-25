@@ -41,13 +41,20 @@ pub struct ShapeView {
     pub harness: String,
     pub shape: Option<Shape>,
     pub error: Option<String>,
-    /// A read of `dir` on its way.
-    pub asking: Option<(String, String)>,
+    /// The read of `dir` on its way: the last one asked for.
+    pub asking: Option<u64>,
+    /// The read of a file on its way, likewise.
+    pub reading_file: Option<u64>,
+    /// How many reads were asked for.
+    pub asked: u64,
     pub pick: Pick,
     /// The opened file's text, as read.
     pub file: Option<Text>,
     pub editing: bool,
+    /// The file being edited is on its way to the node.
     pub saving: bool,
+    /// A hook's or a setting's form is.
+    pub sending: bool,
     /// The editor leaves editing at the next draw, after a save.
     pub close_editor: bool,
     /// The skills list shows only those the agent does not see.
@@ -58,6 +65,12 @@ pub struct ShapeView {
 }
 
 impl ShapeView {
+    /// A number for a read, by which its answer is told from an earlier one's.
+    pub fn next_read(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
     /// The harness shown: Claude Code until another is chosen.
     pub fn harness_id(&self) -> &str {
         match self.harness.as_str() {
@@ -141,7 +154,8 @@ pub fn about(tokens: u64) -> String {
 }
 
 /// About how many tokens of instruction files an agent reads at the start:
-/// whole files, the memory index at most 25 KB. It is no count of all the
+/// whole files, or what it reads of one it cuts, the memory index at most
+/// 25 KB. It is no count of all the
 /// harness sends: its own prompt, its tools, the list of skills and what
 /// hooks print are in no file listed here.
 pub fn start_tokens(shape: &Shape) -> u64 {
@@ -150,10 +164,11 @@ pub fn start_tokens(shape: &Shape) -> u64 {
         .iter()
         .filter(|i| i.load == Load::Start && certain(i.basis))
         .map(|i| {
+            let read = i.reads.unwrap_or(i.bytes);
             let bytes = if i.origin == Origin::Memory {
-                i.bytes.min(25 * 1024)
+                read.min(25 * 1024)
             } else {
-                i.bytes
+                read
             };
             tokens(bytes)
         })
@@ -431,6 +446,12 @@ mod tests {
         // Of the memory index no more is read than its first 25 KB.
         shape.instructions = vec![file(Load::Start, Origin::Memory, 100 * 1024)];
         assert_eq!(about(start_tokens(&shape)), "~6.4k");
+        // Of a file the harness cuts, what is left.
+        shape.instructions = vec![Instruction {
+            reads: Some(32 * 1024),
+            ..file(Load::Start, Origin::Project, 100 * 1024)
+        }];
+        assert_eq!(about(start_tokens(&shape)), "~8.2k");
     }
 
     #[test]
@@ -536,6 +557,10 @@ mod tests {
         };
         assert!(view.stays_open(&shape("a")));
         assert!(!view.stays_open(&shape("b")));
+        // Its form would go on showing the timeout it was opened with.
+        let mut timed = shape("a");
+        timed.hooks[0].timeout = Some(9);
+        assert!(!view.stays_open(&timed));
         // A read that failed left nothing to compare with.
         view.shape = None;
         assert!(!view.stays_open(&shape("a")));

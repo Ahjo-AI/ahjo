@@ -357,6 +357,7 @@ fn scope(mut args: impl Iterator<Item = OsString>) {
     // Above any number a shell or the harness uses, and open in the job.
     // SAFETY: the descriptor is open.
     let pipe = unsafe { libc::fcntl(ours.as_raw_fd(), libc::F_DUPFD, 100) };
+    assert!(pipe >= 0, "{}", std::io::Error::last_os_error());
     let mut command = command(args.collect());
     command.env(GROUP, path).env(GROUP_PIPE, pipe.to_string());
     panic!("{}", command.exec());
@@ -442,7 +443,11 @@ impl Machine {
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             command.pre_exec(move || {
-                libc::fcntl(fd, libc::F_SETFD, 0);
+                // Above any number a shell uses: the keepers' own takes 3, and
+                // one that lost this pipe to it would not be waited for.
+                if libc::fcntl(fd, libc::F_DUPFD, 100) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 Ok(())
             });
@@ -886,15 +891,18 @@ fn a_starter_begun_with_hangups_ignored_waits_on_after_one() {
 /// A shell with a terminal, that runs `script` with what a test starts in its
 /// foreground.
 fn in_terminal(machine: &Machine, script: &str, job: &str) -> (Run, File) {
-    let (mut ours, mut theirs) = (0, 0);
-    let null = std::ptr::null_mut();
-    // SAFETY: the two are there for the call, and new.
+    // Closed on exec from the first: a process another test starts meanwhile
+    // would keep the terminal from closing.
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: each is new, and nothing else has it.
     let (ours, theirs) = unsafe {
-        let opened = libc::openpty(&mut ours, &mut theirs, null, null.cast(), null.cast());
-        assert_eq!(opened, 0);
-        libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(theirs, libc::F_SETFD, libc::FD_CLOEXEC);
-        (File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
+        let ours = libc::posix_openpt(flags);
+        assert!(ours >= 0, "{}", std::io::Error::last_os_error());
+        let ours = File::from_raw_fd(ours);
+        assert_eq!(libc::unlockpt(ours.as_raw_fd()), 0);
+        let theirs = libc::ioctl(ours.as_raw_fd(), libc::TIOCGPTPEER, flags);
+        assert!(theirs >= 0, "{}", std::io::Error::last_os_error());
+        (ours, OwnedFd::from_raw_fd(theirs))
     };
     let mut command = Command::new("sh");
     command
@@ -1123,7 +1131,10 @@ fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_socket() {
     std::fs::create_dir(&folder).unwrap();
     let script = r#"
         read -r line; echo "$line in $(pwd -P)"
-        for open in /proc/$$/fd/*; do readlink "$open"; done > "$D/open""#;
+        # The one the shell lists them by is among them, and gone by then.
+        for open in /proc/$$/fd/*; do
+            [ ! -L "$open" ] || readlink "$open"
+        done > "$D/open""#;
     let script = format!("{PRELUDE}{script}");
     let mut command = machine.command(&asks("job", 4), &["sh", "-c", &script]);
     command
@@ -1291,13 +1302,19 @@ fn the_most_a_job_held_is_seen_though_it_let_go_of_it() {
 }
 
 /// What a job's script says of its own group, as the kernel would.
+/// `holds` returns once its starter has read the figures, or a job that ends
+/// at once could be gone unread. Its `memory.events`, which a starter reads
+/// last, is a pipe for two readings: the second began after the first ended.
 const HOLDS: &str = r#"
 G="$D/cgroup/$AHJO_STARTER_GROUP"
 holds() {
     printf 'anon %s\nshmem 0\nkernel 0\nfile_mapped %s\n' "$1" "$2" > "$G/stat.new"
     echo "$3" > "$G/peak.new"
     mv "$G/peak.new" "$G/memory.peak"; mv "$G/stat.new" "$G/memory.stat"
+    mkfifo "$G/one" "$G/two"; : > "$G/none"; mv "$G/one" "$G/memory.events"
+    read_then two; read_then none
 }
+read_then() { exec 4> "$G/memory.events"; mv "$G/$1" "$G/memory.events"; exec 4>&-; }
 "#;
 
 const PROJECT: &str = "/w/x";
@@ -1470,19 +1487,39 @@ fn sccache_is_started_before_the_job_and_outside_it() {
         [ -e "$AHJO_STARTER_DIR/described" ] && job=after || job=before
         echo "$UNIT $1 $job ${HOST_CLAIM-none}" >> "$AHJO_STARTER_DIR/served""#;
     ahjo_testkit::tmux::write_script(&program, script);
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let (held, port) = held_port();
     let asks = |claim| Asks {
         sccache: Some((program.clone(), port)),
         ..asks(claim, 4)
     };
-    machine.start(&asks("served"), "exit 0").ends_with(0);
-    assert_eq!(machine.text("served"), "", "one answers already");
-    std::fs::remove_file(machine.dir.join("described")).unwrap();
-    drop(listener);
     machine.start(&asks("job"), "exit 0").ends_with(0);
     let served = format!("sccache-{port}.scope --start-server before none\n");
     assert_eq!(machine.text("served"), served);
+
+    // SAFETY: the socket is open.
+    assert_eq!(unsafe { libc::listen(held.as_raw_fd(), 8) }, 0);
+    machine.start(&asks("served"), "exit 0").ends_with(0);
+    assert_eq!(machine.text("served"), served, "one answers already");
+}
+
+/// A port of this machine that nobody else can take and that answers nobody
+/// until its socket is told to listen.
+fn held_port() -> (OwnedFd, u16) {
+    // SAFETY: the socket is new, and the address is there for the calls.
+    unsafe {
+        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+        let socket = libc::socket(libc::AF_INET, kind, 0);
+        assert!(socket >= 0, "{}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(socket);
+        let mut address: libc::sockaddr_in = std::mem::zeroed();
+        address.sin_family = libc::AF_INET as libc::sa_family_t;
+        address.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let mut size = std::mem::size_of_val(&address) as libc::socklen_t;
+        let at = (&raw mut address).cast::<libc::sockaddr>();
+        assert_eq!(libc::bind(socket.as_raw_fd(), at, size), 0);
+        assert_eq!(libc::getsockname(socket.as_raw_fd(), at, &mut size), 0);
+        (socket, u16::from_be(address.sin_port))
+    }
 }
 
 /// Runs a job and kills its starter before its `step`th system call from its

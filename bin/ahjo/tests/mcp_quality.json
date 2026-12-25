@@ -2,15 +2,15 @@
   "sets": {
     "muse": {
       "tools": 15,
-      "list_bytes": 13450,
-      "instructions_bytes": 1574,
-      "tokens_estimate": 3756
+      "list_bytes": 12555,
+      "instructions_bytes": 1634,
+      "tokens_estimate": 3547
     },
     "assistant": {
       "tools": 15,
-      "list_bytes": 13450,
-      "instructions_bytes": 1574,
-      "tokens_estimate": 3756
+      "list_bytes": 12555,
+      "instructions_bytes": 1634,
+      "tokens_estimate": 3547
     }
   },
   "discovery": {
@@ -18,15 +18,51 @@
       "queries": 58,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.77,
-      "mean_answer_bytes": 588
+      "precision_at_3": 0.86,
+      "mean_answer_bytes": 490
     },
     "held_out": {
       "queries": 37,
-      "recall_at_1": 0.89,
+      "recall_at_1": 0.95,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.62,
-      "mean_answer_bytes": 649
+      "precision_at_3": 0.7,
+      "mean_answer_bytes": 537
+    },
+    "word_forms": {
+      "queries": 2,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.5,
+      "mean_answer_bytes": 623
+    },
+    "desk": {
+      "queries": 7,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.69,
+      "mean_answer_bytes": 635
+    },
+    "desk_held_out": {
+      "queries": 6,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.81,
+      "mean_answer_bytes": 548
     }
+  },
+  "answers": {
+    "attention_show": 4600,
+    "attention_show, ordinary": 3100,
+    "session_list, ordinary": 3700,
+    "session_list": 5200,
+    "issue_show": 6300,
+    "issue_search": 4900,
+    "issue_edit": 6400,
+    "issue_comment": 6700,
+    "issue_link": 6400,
+    "run_list": 6300,
+    "event_list": 6300,
+    "brain_search": 4300,
+    "brain_show": 10200
   }
 }

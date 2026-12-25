@@ -3,7 +3,7 @@ use ahjo_testkit::app::{Gesture, Served, Started, click, held_still, in_one_turn
 use ahjo_testkit::node::Node;
 use gpui::{Modifiers, ParentElement, TestAppContext, VisualTestContext};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 thread_local! {
@@ -2992,17 +2992,31 @@ fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestApp
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Stands between the app and its node, and holds back what the node
-/// answers to the first read of a file asked for once it is `armed`.
+/// What [`Late`] holds back of a request for note.txt.
+#[derive(Clone, Copy, PartialEq)]
+enum Holds {
+    /// The request: the node has not heard it.
+    Request,
+    /// The node's answer: it did what was asked.
+    Answer,
+}
+
+/// Stands between the app and its node, and holds back the first request
+/// for note.txt made each time it is `armed`.
 struct Late {
     url: String,
     armed: Arc<AtomicBool>,
-    /// The node's answer has come, and waits.
-    held: Arc<AtomicBool>,
-    release: Arc<AtomicBool>,
+    /// How many it has held back so far.
+    held: Arc<AtomicUsize>,
+    /// How many of those, in their order, it lets go on.
+    release: Arc<AtomicUsize>,
 }
 impl Late {
+    /// Holds the answers to reads.
     fn before(node: &str) -> Self {
+        Self::holding(node, "GET", Holds::Answer)
+    }
+    fn holding(node: &str, method: &'static str, holds: Holds) -> Self {
         use std::io::{Read, Write};
         use std::net::{Shutdown, TcpListener, TcpStream};
         let node = node.trim_start_matches("http://").to_owned();
@@ -3015,21 +3029,40 @@ impl Late {
         };
         let (armed, held) = (late.armed.clone(), late.held.clone());
         let release = late.release.clone();
+        let waits = move |place: usize| {
+            held.fetch_max(place, SeqCst);
+            while release.load(SeqCst) < place {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let count = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             for app in listener.incoming() {
                 let (Ok(mut app), Ok(mut to)) = (app, TcpStream::connect(&node)) else {
                     return;
                 };
                 let (mut from, mut back) = (to.try_clone().unwrap(), app.try_clone().unwrap());
-                let slow = Arc::new(AtomicBool::new(false));
-                let (armed, slows) = (armed.clone(), slow.clone());
+                // The place in the order of what is held on this connection;
+                // 0 is let through.
+                let place = Arc::new(AtomicUsize::new(0));
+                let (armed, count) = (armed.clone(), count.clone());
+                let (places, waits_too) = (place.clone(), waits.clone());
                 std::thread::spawn(move || {
                     let mut buf = [0; 16384];
                     while let Ok(n @ 1..) = app.read(&mut buf) {
                         let asked = String::from_utf8_lossy(&buf[..n]);
                         let line = asked.lines().next().unwrap_or_default();
-                        if line.starts_with("GET") && line.contains("note.txt") {
-                            slows.store(armed.swap(false, SeqCst), SeqCst);
+                        if line.starts_with(method) && line.contains("note.txt") {
+                            let is_held = armed.swap(false, SeqCst);
+                            let at = if is_held {
+                                count.fetch_add(1, SeqCst) + 1
+                            } else {
+                                0
+                            };
+                            match holds {
+                                Holds::Request => waits_too(at),
+                                Holds::Answer => places.store(at, SeqCst),
+                            }
                         }
                         if to.write_all(&buf[..n]).is_err() {
                             break;
@@ -3037,14 +3070,11 @@ impl Late {
                     }
                     let _ = to.shutdown(Shutdown::Both);
                 });
-                let (held, release) = (held.clone(), release.clone());
+                let waits = waits.clone();
                 std::thread::spawn(move || {
                     let mut buf = [0; 16384];
                     while let Ok(n @ 1..) = from.read(&mut buf) {
-                        while slow.load(SeqCst) && !release.load(SeqCst) {
-                            held.store(true, SeqCst);
-                            std::thread::sleep(std::time::Duration::from_millis(2));
-                        }
+                        waits(place.load(SeqCst));
                         if back.write_all(&buf[..n]).is_err() {
                             break;
                         }
@@ -3054,6 +3084,18 @@ impl Late {
             }
         });
         late
+    }
+    /// Waits until it has held back `count`.
+    fn holds(&self, cx: &mut VisualTestContext, count: usize) {
+        until(cx, "held back", |_| self.held.load(SeqCst) == count);
+    }
+}
+
+/// Gives what was let go time to reach the app.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
     }
 }
 
@@ -3073,7 +3115,7 @@ fn a_read_answered_late_does_not_put_the_old_text_back(cx: &mut TestAppContext) 
         p.opened = None;
         p.open(note, w, cx);
     });
-    until(cx, "the first read held", |_| late.held.load(SeqCst));
+    late.holds(cx, 1);
     page.update(cx, |p, cx| p.save(cx));
     until(cx, "saved and read again", |cx| {
         page.read_with(cx, |p, _| {
@@ -3081,7 +3123,7 @@ fn a_read_answered_late_does_not_put_the_old_text_back(cx: &mut TestAppContext) 
         })
     });
     assert_eq!(text_of(cx, &page), "edited");
-    late.release.store(true, SeqCst);
+    late.release.store(1, SeqCst);
     for _ in 0..50 {
         std::thread::sleep(std::time::Duration::from_millis(10));
         cx.run_until_parked();
@@ -6108,7 +6150,7 @@ fn a_file_renamed_while_it_is_read_shows_its_text(cx: &mut TestAppContext) {
     let note = root.join("note.txt").to_string_lossy().into_owned();
     late.armed.store(true, SeqCst);
     page.update_in(cx, |p, w, cx| p.open(note, w, cx));
-    until(cx, "the read held", |_| late.held.load(SeqCst));
+    late.holds(cx, 1);
     menu_on(cx, "file-row-note.txt");
     menu(cx, "Rename");
     shows(cx, "files-name");
@@ -6116,7 +6158,7 @@ fn a_file_renamed_while_it_is_read_shows_its_text(cx: &mut TestAppContext) {
     cx.simulate_input("new.txt");
     cx.simulate_keystrokes("enter");
     until(cx, "its text", |cx| text_of(cx, &page) == "before");
-    late.release.store(true, SeqCst);
+    late.release.store(1, SeqCst);
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -6512,6 +6554,500 @@ fn what_the_panel_had_comes_back_unasked(cx: &mut TestAppContext) {
         cx.debug_bounds("file-row-inner.txt").is_some()
     });
     assert_eq!(left_now(&shell, cx)[2], ("Files".into(), Some(folder)));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A read from before a refused save, answered after it, says nothing of the
+/// file that refused it: the question stays (ahjo-kquw).
+#[gpui::test]
+fn a_read_from_before_a_refused_save_leaves_its_question(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-question-late");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let mut running = start(root.clone());
+    let late = Late::before(&running.url);
+    running.url = late.url.clone();
+    let (page, cx) = with_mine(cx, &running);
+    let note = root.join("note.txt").to_string_lossy().into_owned();
+    late.armed.store(true, SeqCst);
+    page.update_in(cx, |p, w, cx| {
+        p.opened = None;
+        p.open(note, w, cx);
+    });
+    late.holds(cx, 1);
+    std::fs::write(root.join("note.txt"), "one\ntwo\ntheirs\n").unwrap();
+    late.armed.store(true, SeqCst);
+    page.update(cx, |p, cx| p.save(cx));
+    // Refused: the question's own read is on its way too.
+    late.holds(cx, 2);
+    late.release.store(1, SeqCst);
+    settle(cx);
+    late.release.store(2, SeqCst);
+    shows(cx, "conflict-both");
+    click(cx, "conflict-both");
+    until(cx, "both saved", |_| {
+        on_disk(&root) == "my one\ntwo\ntheirs\n"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Save on the closing question, pressed while an earlier save is on its
+/// way, saves what was typed after that one too, and closes (ahjo-143l).
+#[gpui::test]
+fn save_and_close_during_a_save_saves_what_was_typed_since(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-close-typed");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let note = key_of(&running, &root, "note.txt");
+    page.update(cx, |p, cx| p.save(cx));
+    press(cx, "x");
+    page.update_in(cx, |p, w, cx| {
+        assert!(p.opened.as_ref().unwrap().saving.is_some());
+        p.close_tab(note, w, cx);
+        p.close_saving(true, w, cx);
+    });
+    until(cx, "closed", |cx| {
+        page.read_with(cx, |p, _| p.opened.is_none())
+    });
+    assert_eq!(on_disk(&root), "editedx");
+    assert!(page.read_with(cx, |p, _| p.drafts.is_empty()));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// So it does when another file is shown before the earlier save lands,
+/// and that file stays shown (ahjo-143l).
+#[gpui::test]
+fn save_and_close_finishes_after_another_file_is_shown(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-close-typed-left");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::holding(&running.url, "PUT", Holds::Answer);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let note = key_of(&running, &root, "note.txt");
+    let other = key_of(&running, &root, "other.txt");
+    late.armed.store(true, SeqCst);
+    page.update(cx, |p, cx| p.save(cx));
+    late.holds(cx, 1);
+    press(cx, "x");
+    page.update_in(cx, |p, w, cx| {
+        p.close_tab(note.clone(), w, cx);
+        p.close_saving(true, w, cx);
+        p.show_tab(other.clone(), w, cx);
+    });
+    late.release.store(1, SeqCst);
+    until(cx, "closed", |cx| {
+        page.read_with(cx, |p, _| p.tabs.at(&note).is_none())
+    });
+    assert_eq!(on_disk(&root), "editedx");
+    page.read_with(cx, |p, _| {
+        assert!(p.drafts.is_empty());
+        assert_eq!(p.opened.as_ref().unwrap().key(), other);
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Save in an editor with nothing typed in it, over a file that changed,
+/// asks nothing: there is no edit to keep, and the file shows as it is now.
+#[gpui::test]
+fn saving_with_nothing_typed_shows_what_changed_on_disk(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-save-nothing");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("backspace");
+    }
+    assert!(page.read_with(cx, |p, _| p.drafts.is_empty()));
+    std::fs::write(root.join("note.txt"), "theirs\n").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "theirs", |cx| text_of(cx, &page) == "theirs\n");
+    assert!(page.read_with(cx, |p, _| p.opened.as_ref().unwrap().asks.is_none()));
+    assert_eq!(on_disk(&root), "theirs\n");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// What git says is of one node's files: another with the same paths does
+/// not take its marks, and coming back reads them again (ahjo-143l).
+#[gpui::test]
+fn what_git_says_stays_with_its_node(cx: &mut TestAppContext) {
+    let root = repository(
+        "files-status-node",
+        &[("note.txt", "before\n")],
+        &[("note.txt", "after\n")],
+    );
+    // The repository is in a folder closed in the list, which asks nothing.
+    let outer = ahjo_testkit::fresh_dir("files-status-node-outer");
+    let inner = outer.join("repo");
+    std::fs::rename(&root, &inner).unwrap();
+    let running = start(outer.clone());
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-repo");
+    let here = key_of(&running, &inner, "note.txt");
+    let marked = |cx: &mut VisualTestContext| {
+        until(cx, "marked as changed", |cx| {
+            page.read_with(cx, |p, _| p.states.contains_key(&here.1))
+        });
+    };
+    page.update_in(cx, |p, w, cx| p.open(here.1.clone(), w, cx));
+    until(cx, "read", |cx| text_of(cx, &page) == "after\n");
+    marked(cx);
+    let there = ("elsewhere".to_owned(), here.1.clone());
+    page.update_in(cx, |p, w, cx| {
+        p.show_tab(there.clone(), w, cx);
+        assert!(p.states.is_empty(), "another node's file");
+        p.show_tab(here.clone(), w, cx);
+    });
+    marked(cx);
+    drop(running);
+    std::fs::remove_dir_all(outer).unwrap();
+}
+
+/// A file named from `~`, where home is no root but a folder in it is, has
+/// the one tab its full path has (ahjo-58kq).
+#[gpui::test]
+fn a_file_named_from_a_home_that_is_no_root_has_one_tab(cx: &mut TestAppContext) {
+    let home = ahjo_testkit::fresh_dir("files-home-no-root");
+    let root = home.join("work");
+    std::fs::create_dir(&root).unwrap();
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(root.join(name), "text").unwrap();
+    }
+    let running = start_with_terminal(root.clone(), None, Some(home.clone()));
+    let (shell, page, cx) = in_panel(cx, &running);
+    let host = shell.read_with(cx, |s, _| {
+        ahjo_app_kit::Host::new(s.hub()).for_page("toy", &[])
+    });
+    let whole = |name: &str| root.join(name).to_string_lossy().into_owned();
+    let from_home = |name: &str| format!("~/work/{name}");
+    for (name, paths) in [
+        ("one.txt", [from_home("one.txt"), whole("one.txt")]),
+        ("two.txt", [whole("two.txt"), from_home("two.txt")]),
+    ] {
+        for path in paths {
+            let ask = ahjo_app_kit::Ask::OpenPath {
+                node: ahjo_core::NodeId(running.id.clone()),
+                path,
+                beside: true,
+            };
+            cx.update(|_, cx| host.ask(ask, cx).unwrap());
+            settle(cx);
+            tree(cx, leak(format!("file-view-{name}")));
+            assert_eq!(panel_labels(&shell, cx), ["Files", name]);
+            let open = page.read_with(cx, |p, cx| {
+                let tab = p.panel_tabs()[0].read(cx);
+                tab.opened.as_ref().unwrap().path.clone()
+            });
+            assert_eq!(open, whole(name));
+        }
+    }
+    drop(running);
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+/// Renames note.txt in the list to new.txt.
+fn rename_note(cx: &mut VisualTestContext) {
+    menu_on(cx, "file-row-note.txt");
+    menu(cx, "Rename");
+    shows(cx, "files-name");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("new.txt");
+    cx.simulate_keystrokes("enter");
+    shows(cx, "file-row-new.txt");
+}
+
+/// Back goes to a file by the name it was given since (ahjo-58kq).
+#[gpui::test]
+fn back_goes_to_a_renamed_file_by_its_new_name(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-back-renamed");
+    std::fs::write(root.join("note.txt"), "the note").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &[]);
+    for (row, text) in [
+        ("file-row-note.txt", "the note"),
+        ("file-row-other.txt", "other"),
+    ] {
+        tree(cx, row);
+        click(cx, row);
+        until(cx, "read", |cx| text_of(cx, &page) == text);
+    }
+    rename_note(cx);
+    page.update_in(cx, |p, w, cx| p.travel(true, w, cx));
+    until(cx, "the note", |cx| text_of(cx, &page) == "the note");
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.opened.as_ref().unwrap().name, "new.txt");
+        assert_eq!(p.tabs.open.len(), 2);
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// An edit whose file went with its folder is saved back, the folders made
+/// again; and it is asked only once it is known that the file went, not
+/// first as if it had changed (ahjo-63oi).
+#[gpui::test]
+fn an_edit_is_saved_back_with_the_folder_that_went(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-folder-went");
+    let folder = root.join("sub/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.txt"), "before").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::before(&running.url);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-sub");
+    let note = folder.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    begin_edit(cx, &page, "note.txt");
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    late.armed.store(true, SeqCst);
+    cx.simulate_keystrokes("ctrl-s");
+    late.holds(cx, 1);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("conflict-copy").is_none(), "not known yet");
+    late.release.store(1, SeqCst);
+    shows(cx, "conflict-restore");
+    click(cx, "conflict-restore");
+    until(cx, "saved back", |cx| {
+        std::fs::read(folder.join("note.txt")).is_ok_and(|b| b == b"edited")
+            && page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Saved back with its folder though another file is shown before the
+/// folder is made again (ahjo-63oi).
+#[gpui::test]
+fn saving_back_with_the_folder_goes_on_with_another_file_shown(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-folder-went-left");
+    let folder = root.join("sub/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.txt"), "before").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::holding(&running.url, "POST", Holds::Answer);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-sub");
+    let note = folder.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    begin_edit(cx, &page, "note.txt");
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-restore");
+    // The first try is refused, its folder being gone, once another shows.
+    late.armed.store(true, SeqCst);
+    click(cx, "conflict-restore");
+    late.holds(cx, 1);
+    click(cx, "file-row-other.txt");
+    until(cx, "the other", |cx| text_of(cx, &page) == "other");
+    late.release.store(1, SeqCst);
+    until(cx, "saved back", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    assert_eq!(std::fs::read(folder.join("note.txt")).unwrap(), b"edited");
+    assert_eq!(text_of(cx, &page), "other");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Undone to the text the file had, before the first try to save it back is
+/// refused: that text is on no disk, so it is saved back all the same
+/// (ahjo-qwe0).
+#[gpui::test]
+fn an_edit_undone_while_it_is_saved_back_is_still_saved_back(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-folder-went-undone");
+    let folder = root.join("sub/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.txt"), "before").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::holding(&running.url, "POST", Holds::Answer);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-sub");
+    let note = folder.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    begin_edit(cx, &page, "note.txt");
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-restore");
+    late.armed.store(true, SeqCst);
+    click(cx, "conflict-restore");
+    late.holds(cx, 1);
+    page.update_in(cx, |p, w, cx| {
+        ahjo_app_kit::widgets::code::Code::focus(&p.code, w, cx)
+    });
+    until(cx, "undone", |cx| {
+        cx.simulate_keystrokes("ctrl-z");
+        text_of(cx, &page) == "before"
+    });
+    late.release.store(1, SeqCst);
+    until(cx, "saved back", |cx| {
+        std::fs::read(folder.join("note.txt")).is_ok_and(|b| b == b"before")
+            && page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Discarded while it is being saved back where its folder went too, an edit
+/// writes nothing: neither the folder nor the text it began from (ahjo-qwe0,
+/// from its review).
+#[gpui::test]
+fn an_edit_discarded_while_it_is_saved_back_writes_nothing(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-folder-went-discarded");
+    let folder = root.join("sub/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("note.txt"), "before").unwrap();
+    let mut running = start(root.clone());
+    let late = Late::holding(&running.url, "POST", Holds::Answer);
+    running.url = late.url.clone();
+    let (page, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-sub");
+    let note = folder.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    begin_edit(cx, &page, "note.txt");
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-restore");
+    late.armed.store(true, SeqCst);
+    click(cx, "conflict-restore");
+    late.holds(cx, 1);
+    page.update_in(cx, |p, w, cx| p.discard(w, cx));
+    late.release.store(1, SeqCst);
+    until(cx, "the save is over", |cx| {
+        page.read_with(cx, |p, _| {
+            p.opened.as_ref().is_none_or(|o| o.saving.is_none()) && p.drafts.is_empty()
+        })
+    });
+    assert!(!root.join("sub").exists(), "nothing was written");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// What was said of a name refused goes once another is accepted, and when
+/// the naming is given up (ahjo-e8o5).
+#[gpui::test]
+fn a_refused_names_message_goes_with_the_naming(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-name-refused");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (_, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-note.txt");
+    let shell = cx.update(|w, _| w.root::<ahjo_app_shell::Shell>().flatten().unwrap());
+    let refused = |cx: &mut VisualTestContext| {
+        click(cx, "files-new");
+        menu(cx, "New file");
+        cx.simulate_input("note.txt");
+        cx.simulate_keystrokes("enter");
+        until(cx, "refused", |cx| {
+            status(&shell, cx).contains("already has that name")
+        });
+    };
+    refused(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("new.txt");
+    cx.simulate_keystrokes("enter");
+    shows(cx, "file-view-new.txt");
+    assert_eq!(status(&shell, cx), "");
+    refused(cx);
+    cx.simulate_keystrokes("escape");
+    until(cx, "given up", |cx| cx.debug_bounds("files-name").is_none());
+    assert_eq!(status(&shell, cx), "");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A file renamed while its save is on its way takes that save as its own,
+/// whichever the node did first and whether it is shown: the next save asks
+/// nothing (ahjo-uvur).
+#[gpui::test]
+fn a_file_renamed_during_its_save_does_not_conflict_with_it(cx: &mut TestAppContext) {
+    for (holds, is_left) in [
+        (Holds::Answer, false),
+        (Holds::Answer, true),
+        (Holds::Request, false),
+        (Holds::Request, true),
+    ] {
+        let mut cx = cx.clone();
+        let root = ahjo_testkit::fresh_dir("files-renamed-saving");
+        std::fs::write(root.join("note.txt"), "before").unwrap();
+        std::fs::write(root.join("other.txt"), "other").unwrap();
+        let mut running = start(root.clone());
+        let late = Late::holding(&running.url, "PUT", holds);
+        running.url = late.url.clone();
+        let (page, cx) = with_edits(&mut cx, &running, &["note.txt"]);
+        late.armed.store(true, SeqCst);
+        page.update(cx, |p, cx| p.save(cx));
+        late.holds(cx, 1);
+        if is_left {
+            click(cx, "file-row-other.txt");
+            until(cx, "the other", |cx| text_of(cx, &page) == "other");
+        }
+        rename_note(cx);
+        late.release.store(1, SeqCst);
+        until(cx, "saved", |cx| {
+            page.read_with(cx, |p, _| p.drafts.is_empty())
+        });
+        let new = root.join("new.txt");
+        assert_eq!(std::fs::read(&new).unwrap(), b"edited");
+        assert!(!root.join("note.txt").exists());
+        let key = key_of(&running, &root, "new.txt");
+        page.update_in(cx, |p, w, cx| {
+            p.show_tab(key, w, cx);
+            p.edit(w, cx);
+        });
+        until(cx, "its text", |cx| text_of(cx, &page) == "edited");
+        let code = page.read_with(cx, |p, _| p.code.clone());
+        cx.update(|w, cx| ahjo_app_kit::widgets::code::Code::focus(&code, w, cx));
+        cx.simulate_input("x");
+        page.update(cx, |p, cx| p.save(cx));
+        until(cx, "saved again", |cx| {
+            page.read_with(cx, |p, _| {
+                assert!(p.opened.as_ref().unwrap().asks.is_none());
+                p.drafts.is_empty()
+            })
+        });
+        assert!(std::fs::read(&new).unwrap().contains(&b'x'));
+        drop(running);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// After a restart the tab shown says what tells its file from one of the
+/// same name whose tab still waits to be shown (ahjo-xbgn).
+#[gpui::test]
+fn a_file_brought_back_is_told_from_one_still_waiting(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-twins-back");
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("same.txt"), folder).unwrap();
+    }
+    let running = start(root.clone());
+    let settings = ahjo_testkit::fresh_dir("files-twins-back-settings");
+    let file = |name: &str| {
+        let name = format!("file/{}/{}", running.id, root.join(name).display());
+        serde_json::json!({ "page": "files", "name": name, "node": *running.id })
+    };
+    let tabs = vec![file("a/same.txt"), file("b/same.txt")];
+    let path = ahjo_testkit::app::left_open(&settings, tabs, 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), Some(path), w, cx)
+    });
+    shows(cx, "file-view-same.txt");
+    let waiting = ahjo_testkit::app::LEFT_TAB;
+    assert_eq!(panel_labels(&shell, cx), ["a/same.txt", waiting]);
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -218,7 +218,16 @@ pub(super) fn tab_menu(acts: &Acts, ws: &Workspace, i: usize) -> Vec<MenuRow> {
 impl Terminals {
     /// Whether session `key`'s name is being edited `at` this place.
     pub(super) fn renaming_at(&self, key: &Key, at: NameAt) -> bool {
-        matches!(&self.naming, Some(Naming::Session(k, a)) if k == key && *a == at)
+        let Some(Naming::Session(k, place, held)) = &self.naming else {
+            return false;
+        };
+        // The list has the new name before or after the page hears that the
+        // rename was done.
+        let is_it = || {
+            let listed = self.fleet.session(key);
+            key.node == k.node && listed.is_some_and(|s| s.id == held.id)
+        };
+        *place == at && (k == key || is_it())
     }
 
     /// The field a session's name is edited in, where the name was. A
@@ -233,6 +242,23 @@ impl Terminals {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.name_edit.clone())
+    }
+
+    /// Brings the rail's name field into view as it is first drawn, once
+    /// [`Act::RenameAgain`] opened it there.
+    pub(super) fn name_field_revealer(&self) -> impl IntoElement + use<> {
+        let (reveal, scroll) = (self.reveal_name.clone(), self.rail_scroll.clone());
+        gpui::canvas(
+            move |bounds, window, cx| {
+                if reveal.replace(false) {
+                    ahjo_app_kit::widgets::pane::reveal(&scroll, bounds, cx);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     pub(super) fn render_overview(
@@ -550,7 +576,7 @@ impl Terminals {
             .keeps(&self.find_query.read(cx).focus_handle(cx));
             for (i, m) in matches.iter().enumerate().take(500) {
                 let name = match &m.of {
-                    Some((_, name)) => name.clone(),
+                    Some(of) => of.name.clone(),
                     None => format!("pane {}", m.pane),
                 };
                 let device = self.where_is(&m.node).map(|p| p.device).unwrap_or_default();

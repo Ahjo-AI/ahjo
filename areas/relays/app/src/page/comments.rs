@@ -359,6 +359,9 @@ impl RelaysPage {
         }
         cx.notify();
     }
+    /// The cards' comment marks, and the comments opened from one, which go
+    /// over everything else on the board, ports and other cards' marks
+    /// included.
     pub(super) fn canvas_comments(
         &self,
         t: &Theme,
@@ -366,7 +369,7 @@ impl RelaysPage {
         board: &board::Board,
         view: &View,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let Some(comments) = self.comments.as_ref() else {
             let notice = if let Some(error) = &self.comments_ui.error {
                 div()
@@ -393,18 +396,15 @@ impl RelaysPage {
             } else {
                 div().text_color(t.dim).child("Reading comments…")
             };
-            return vec![
-                div()
-                    .absolute()
-                    .left(px(PAD))
-                    .bottom(px(PAD))
-                    .child(notice)
-                    .into_any_element(),
-            ];
+            let notice = div()
+                .absolute()
+                .left(px(PAD))
+                .bottom(px(PAD))
+                .child(notice)
+                .into_any_element();
+            return (vec![notice], vec![]);
         };
         let mut out = Vec::new();
-        // Comments opened lie over everything else on the board, other
-        // cards' marks included, so it goes last.
         let mut opened = Vec::new();
         for card in &board.cards {
             let replies = card_replies(comments, &card.id);
@@ -425,6 +425,7 @@ impl RelaysPage {
                     relay.card_name(&card.id),
                     &replies,
                     (card.x + card.w + GAP, card.y),
+                    Some(card.x - GAP),
                     view,
                     cx,
                 ));
@@ -446,13 +447,13 @@ impl RelaysPage {
                     &name,
                     &card_replies(comments, &wire.id),
                     (middle.0, middle.1 + PIN),
+                    None,
                     view,
                     cx,
                 ));
             }
         }
-        out.extend(opened);
-        out
+        (out, opened)
     }
     /// A card's comment mark astride its top-right corner: how many replies
     /// its comments hold, or, under the pointer, a plus to begin one.
@@ -510,6 +511,8 @@ impl RelaysPage {
             }))
             .into_any_element()
     }
+    /// The comments open at `at`, or left of `before` where the board has no
+    /// room there; all of them are in the board's view wherever `at` is.
     #[allow(clippy::too_many_arguments)]
     fn canvas_sticky(
         &self,
@@ -518,11 +521,21 @@ impl RelaysPage {
         title: &str,
         replies: &[Reply],
         at: (f32, f32),
+        before: Option<f32>,
         view: &View,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let z = view.zoom();
         let (x, y) = view.position(at.0, at.1);
+        let wide = OPEN_W * z;
+        let x = match view.width() {
+            Some(room) if x + wide > room - GAP => before
+                .map(|before| view.position(before, at.1).0 - wide)
+                .filter(|left| *left >= GAP)
+                .unwrap_or(room - GAP - wide)
+                .max(GAP),
+            _ => x.max(GAP),
+        };
         let latest = replies.last();
         let done = resolved(self.comments.as_ref(), target);
         let look = paper(t, latest.is_some_and(|reply| author(&reply.author).0), done);
@@ -530,10 +543,9 @@ impl RelaysPage {
         let base = div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(OPEN_W * z))
+            .w_full()
+            .flex_none()
+            .max_h_full()
             .p(px(GAP * z))
             .flex()
             .flex_col()
@@ -546,9 +558,14 @@ impl RelaysPage {
             .text_color(look.text)
             .shadow_sm()
             .text_size(px(CARD_TEXT * z))
+            // Nothing under it hears the pointer; the wheel still moves the
+            // board.
+            .block_mouse_except_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut list = pane::scroll(SharedString::from(format!("canvas-comments-list-{target}")))
             .gap(px(GAP * z))
+            // What gives when the board is too low for all of it.
+            .min_h_0()
             .max_h(px(size::NOTICE * z));
         for reply in replies {
             let (_, name) = author(&reply.author);
@@ -589,49 +606,63 @@ impl RelaysPage {
         } else {
             "Reply"
         };
-        base.child(
-            div()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .font_weight(FontWeight::BOLD)
-                        .child(title.to_owned()),
-                )
-                .child(
-                    kit::close(t, close_selector, None)
-                        .on_click(cx.listener(|page, _, _, cx| page.close_comments(cx))),
-                ),
-        )
-        .child(list)
-        .child({
-            let written =
-                self.reply_id.is_some() || self.comment_draft.read(cx).text != self.comment_base;
-            comment::comment("canvas-comment-field", &self.comment_draft, COMMENT_KEYS)
-                .gap(GAP * z)
-                .saving(self.comment_saving)
-                .when(written, |c| {
-                    c.discard(
-                        "canvas-comment-discard",
-                        "",
-                        cx.listener(|page, _, _, cx| page.discard_comment_draft(cx)),
-                    )
-                })
-                .add(
-                    save_selector,
-                    label,
-                    cx.listener(|page, _, _, cx| page.send_comment_draft(false, cx)),
-                )
-        })
-        .when_some(self.state.error.clone(), |d, error| {
-            d.child(
+        let open = base
+            .child(
                 div()
-                    .debug_selector(|| "canvas-comment-error".into())
-                    .text_color(t.error)
-                    .child(ahjo_app_kit::widgets::select::label("comment-error", error)),
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::BOLD)
+                            .child(title.to_owned()),
+                    )
+                    .child(
+                        kit::close(t, close_selector, None)
+                            .on_click(cx.listener(|page, _, _, cx| page.close_comments(cx))),
+                    ),
             )
-        })
-        .into_any_element()
+            .child(list)
+            .child({
+                let written = self.reply_id.is_some()
+                    || self.comment_draft.read(cx).text != self.comment_base;
+                comment::comment("canvas-comment-field", &self.comment_draft, COMMENT_KEYS)
+                    .gap(GAP * z)
+                    .saving(self.comment_saving)
+                    .when(written, |c| {
+                        c.discard(
+                            "canvas-comment-discard",
+                            "",
+                            cx.listener(|page, _, _, cx| page.discard_comment_draft(cx)),
+                        )
+                    })
+                    .add(
+                        save_selector,
+                        label,
+                        cx.listener(|page, _, _, cx| page.send_comment_draft(false, cx)),
+                    )
+            })
+            .when_some(self.state.error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .debug_selector(|| "canvas-comment-error".into())
+                        .text_color(t.error)
+                        .child(ahjo_app_kit::widgets::select::label("comment-error", error)),
+                )
+            });
+        // As far down as `at`, less what they need to end in view: what is
+        // above them gives way.
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(GAP))
+            .bottom(px(GAP))
+            .w(px(wide))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_shrink(1.).min_h_0().h(px((y - GAP).max(0.))))
+            .child(open)
+            .into_any_element()
     }
 }

@@ -48,11 +48,13 @@ pub fn commands(
     });
     vec![
         command(&ctx, Effect::Reads, |ctx, args: BrainSearch| async move {
-            let (results, truncated) = ctx.brain.search(&args.query).await.map_err(refused)?;
+            let searched = ctx.brain.search(&args.query).await.map_err(refused)?;
             Ok(BrainSearchResults {
                 node: ctx.node.clone(),
-                results,
-                truncated,
+                results: searched.found,
+                truncated: searched.is_cut,
+                partial: searched.partial,
+                unmended: searched.unmended,
             })
         })
         .with_error_status(|error| {

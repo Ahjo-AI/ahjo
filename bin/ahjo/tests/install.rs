@@ -888,10 +888,10 @@ async fn install_names_another_node_on_its_port_however_slowly_it_answers() {
     );
 }
 
-/// Install and upgrade of Swarm take turns: while one holds the machine, the
-/// other changes nothing and says so (ahjo-03oo).
+/// Install, upgrade and uninstall of Swarm take turns: while one holds the
+/// machine, another changes nothing and says so (ahjo-03oo, ahjo-d5je).
 #[tokio::test(flavor = "multi_thread")]
-async fn install_changes_nothing_while_an_upgrade_runs() {
+async fn install_and_uninstall_change_nothing_while_an_upgrade_runs() {
     let Some(tmux) = Server::start_in("ahjo-install-busy") else {
         return;
     };
@@ -915,6 +915,17 @@ async fn install_changes_nothing_while_an_upgrade_runs() {
     machine.refused(&gone, "upgrade_busy");
     drop(running);
     machine.succeeded(&machine.install(&first));
+    let node = machine.node_pid();
+
+    let running = std::fs::File::create(settings.join("follow.lock")).unwrap();
+    running.lock().unwrap();
+    machine.refused(&machine.ahjo(&first, "uninstall", &[]), "upgrade_busy");
+    assert!(machine.unit_file().exists());
+    assert!(machine.installed().exists());
+    assert!(node.is_some() && machine.node_pid() == node);
+    drop(running);
+    machine.succeeded(&machine.ahjo(&first, "uninstall", &[]));
+    assert!(!machine.unit_file().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2581,6 +2592,25 @@ async fn a_node_elsewhere_leaves_desks_ahjo() {
     machine.succeeded(&machine.install(&build));
     let desks = other.join("bin/ahjo");
     assert!(desks.exists() && machine.installed().exists());
+
+    // An upgrade replaces both (ahjo-vud0), and hands out the node's.
+    let second = machine.desk_build("second");
+    machine.succeeded(&machine.ahjo(&second, "upgrade", &[]));
+    assert!(same_bytes(&machine.installed(), &second));
+    assert!(same_bytes(&desks, &second));
+    assert!(same_bytes(&machine.handed_out("ahjo"), &second));
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    // One the user has changed since stays, and that is said.
+    std::fs::write(&desks, "theirs").unwrap();
+    let third = machine.desk_build("third");
+    let upgraded = machine.succeeded(&machine.ahjo(&third, "upgrade", &[]));
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(
+        summary.contains(&format!("Left {}", desks.display())),
+        "{summary}"
+    );
+    assert_eq!(std::fs::read(&desks).unwrap(), b"theirs");
+    std::fs::copy(&second, &desks).unwrap();
     machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
     assert!(!desks.exists());
     assert!(machine.installed().exists());
@@ -4397,8 +4427,14 @@ async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itse
         )),
         "{summary}"
     );
-    // Uninstall takes the following away with the rest.
-    follower.succeeded(&follower.ahjo(&follower.installed(), "uninstall", &[]));
+    // Uninstall takes the following away with the rest, once the watch has
+    // let go of a look at its node.
+    within(60, "the watch to let go", || {
+        let out = follower.ahjo(&follower.installed(), "uninstall", &[]);
+        let busy = String::from_utf8_lossy(&out.stderr).contains("upgrade_busy");
+        (!busy).then(|| follower.succeeded(&out))
+    })
+    .await;
     assert!(follower.watch_pid().is_none());
     assert!(!follower.dir.join("xdg/ahjo/follow.json").exists());
     assert!(!units.join(format!("{UNIT}-follow.service")).exists());
@@ -4695,6 +4731,169 @@ async fn a_follower_that_was_off_catches_up_when_it_starts() {
     })
     .await;
     assert_eq!(current["changed"], false, "{current}");
+}
+
+/// ahjo-g8x0: a follower that serves a brain takes the model its node
+/// searches with, whole, and only where a brain is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_serves_a_brain_takes_its_nodes_model() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-model") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-model") else {
+        return;
+    };
+    let (home, follower) = (Machine::new(&home_tmux), Machine::new(&tmux));
+    let first = home.brain_build("first", 1);
+    home.succeeded(&home.install_brain_build(&first, &["--listen", &another_address()]));
+    home.succeeded(&home.install(&first.ahjo));
+    // An older follower refuses a build whose `files` name one it does not
+    // know, and reads past what else the manifest says.
+    let manifest = std::fs::read(home.handed_out("manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+    let names = |list: &str| -> Vec<&str> {
+        let files = manifest[list].as_array().unwrap();
+        files.iter().map(|f| f["name"].as_str().unwrap()).collect()
+    };
+    assert_eq!(names("model"), MODEL);
+    let known = ahjo_core::apps::LINUX;
+    assert!(names("files").iter().all(|name| known.contains(name)));
+
+    follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    let off = ["--automatic", "off"];
+    follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &off));
+    assert_eq!(follower.model_says(), vec![], "no brain is served there");
+    let old = follower.brain_build("old", 1);
+    let at = another_address();
+    follower.succeeded(&follower.install_brain_build(&old, &["--listen", &at]));
+    assert_eq!(follower.model_says(), model_of("old"));
+
+    // A new model, but for one file that the follower has already.
+    let kept = follower.model().join("tokenizer.json");
+    let second = home.brain_build("second", 2);
+    std::fs::write(
+        second.brain.with_file_name("brain-model/tokenizer.json"),
+        "old",
+    )
+    .unwrap();
+    home.succeeded(&home.ahjo(&second.ahjo, "upgrade", &[]));
+    let upgraded = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(upgraded["changed"], true, "{upgraded}");
+    assert_eq!(follower.model_says(), home.model_says());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"old");
+    let model = follower.model().join("model.onnx");
+    assert_eq!(std::fs::read(&model).unwrap(), b"second");
+    let again = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(again["changed"], false, "{again}");
+
+    // One of the user's own stays, and is no reason to upgrade again.
+    std::fs::write(&model, "theirs").unwrap();
+    let again = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(std::fs::read(&model).unwrap(), b"theirs");
+    let said = |upgraded: &Value, what: &str| {
+        let summary = upgraded["summary"].as_str().unwrap();
+        assert!(summary.contains(what), "{summary}");
+    };
+    said(&again, &format!("{} is not replaced", model.display()));
+
+    // Nor is one whose files this ahjo does not know, while the programs are.
+    std::fs::write(&model, "second").unwrap();
+    let third = home.brain_build("third", 2);
+    home.succeeded(&home.ahjo(&third.ahjo, "upgrade", &[]));
+    let manifest = home.handed_out("manifest.json");
+    let known = std::fs::read_to_string(&manifest).unwrap();
+    let other = known.replace("\"model.onnx\"", "\"model-3.onnx\"");
+    std::fs::write(&manifest, other).unwrap();
+    let upgraded = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(upgraded["changed"], true, "{upgraded}");
+    said(&upgraded, "of other files than this ahjo knows");
+    assert_eq!(std::fs::read(&model).unwrap(), b"second");
+
+    // The node's model written into is not what it hands out: its manifest
+    // would be wrong, and no follower would take its programs.
+    std::fs::write(home.model().join("model.onnx"), "edited").unwrap();
+    assert_eq!(
+        std::fs::read(home.handed_out("model.onnx")).unwrap(),
+        b"third"
+    );
+}
+
+/// `upgrade brain --from` a program with no `ahjo` of its build at hand
+/// leaves the one the products have, which may be newer than the one running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_products_upgrade_leaves_ahjo_when_none_of_its_build_is_there() {
+    let Some(tmux) = Server::start_in("ahjo-none-beside") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    machine.succeeded(&machine.install_brain_build(&first, &["--listen", &another_address()]));
+    let second = machine.brain_build("second", 2);
+    std::fs::remove_file(&second.ahjo).unwrap();
+    let running = machine.build("running");
+    let from = ["upgrade", "brain", "--timeout", HEALTHY_WITHIN, "--from"];
+    let from = [&from[..], &[second.brain.to_str().unwrap()]].concat();
+    let upgraded = machine.succeeded(&machine.product(&running, &from));
+    assert!(same_bytes(&machine.placed("brain"), &second.brain));
+    let ahjo = machine.placed("ahjo");
+    assert!(same_bytes(&ahjo, &first.ahjo));
+    let summary = upgraded["summary"].as_str().unwrap();
+    let left = format!("Left {} as it was", ahjo.display());
+    assert!(summary.contains(&left), "{summary}");
+
+    // Where none is there, that is what it says.
+    std::fs::remove_file(&ahjo).unwrap();
+    let third = machine.brain_build("third", 1);
+    std::fs::remove_file(&third.ahjo).unwrap();
+    let from = [&from[..5], &[third.brain.to_str().unwrap()]].concat();
+    let upgraded = machine.succeeded(&machine.product(&running, &from));
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(summary.contains("No ahjo was installed"), "{summary}");
+    assert!(!ahjo.exists());
+}
+
+/// The one `ahjo` of the products stays the one install recorded when the
+/// user changed it, whatever folder the first product is in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_ahjo_is_left_and_no_other_is_put_elsewhere() {
+    let Some(tmux) = Server::start_in("ahjo-changed-elsewhere") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    let brain_file = machine.dir.join("xdg/ahjo/brain/main.toml");
+    std::fs::create_dir_all(brain_file.parent().unwrap()).unwrap();
+    std::fs::write(&brain_file, "[lamps]\nroom = \"hall\"\n").unwrap();
+    let install = |product: &str, program: &Path, root: &str| {
+        let (root, at) = (machine.dir.join(root), another_address());
+        let mut args = vec!["install", product, "main", "--timeout", HEALTHY_WITHIN];
+        args.extend(["--root", root.to_str().unwrap(), "--listen", &at]);
+        args.extend(["--from", program.to_str().unwrap()]);
+        machine.succeeded(&machine.product(&first.ahjo, &args))
+    };
+    // The product an upgrade takes first is the one apart from `ahjo`.
+    let mut programs = [("brain", &first.brain), ("desk", &first.desk)];
+    if ahjo_node_kit::product::PRODUCTS[0].name == "brain" {
+        programs.reverse();
+    }
+    install(programs[0].0, programs[0].1, "root");
+    let ahjo = machine.placed("ahjo");
+    std::fs::write(&ahjo, "theirs").unwrap();
+    install(programs[1].0, programs[1].1, "root-2");
+    let elsewhere = machine.dir.join("root-2/bin/ahjo");
+    assert!(!elsewhere.exists(), "install put another");
+
+    let second = machine.brain_build("second", 2);
+    let upgraded = machine.succeeded(&machine.ahjo(&second.ahjo, "upgrade", &[]));
+    let summary = upgraded["summary"].as_str().unwrap();
+    let left = format!("Left {}: it changed since", ahjo.display());
+    assert!(summary.contains(&left), "{summary}");
+    assert!(!elsewhere.exists(), "the upgrade put another");
+    assert_eq!(std::fs::read(&ahjo).unwrap(), b"theirs");
+    let record = std::fs::read_to_string(machine.dir.join("xdg/ahjo/installed-ahjo.json"));
+    assert!(record.unwrap().contains(ahjo.to_str().unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

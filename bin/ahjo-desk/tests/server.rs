@@ -512,8 +512,8 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut gpui
         until(cx, "it on", |_| is_on());
         until(cx, "it said to work", |cx| {
             app.read_with(cx, |a, _| {
-                let home = a.connections.values().next().unwrap();
-                home.listed.as_ref().unwrap().as_ref().unwrap()[0].working
+                let (_, listed) = a.connections.iter().next().unwrap();
+                listed.unwrap().as_ref().unwrap()[0].working
             })
         });
         assert_eq!(status(&app, cx), None, "no news to who turned it on");
@@ -526,7 +526,7 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut gpui
     let (app, cx) = open_at(places(), None, &dir, true, cx);
     until(cx, "its connections", |cx| {
         app.read_with(cx, |a, _| {
-            a.connections.values().any(|home| home.listed.is_some())
+            a.connections.iter().any(|(_, listed)| listed.is_some())
         })
     });
     assert_eq!(status(&app, cx), None, "said once");

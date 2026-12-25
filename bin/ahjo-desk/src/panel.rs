@@ -347,22 +347,11 @@ impl DeskApp {
                             )))
                         },
                     )
-                    .children(ask.followed_up(q).map(|(round, old, answer)| {
-                        let was = answer
-                            .map(|a| {
-                                let pick = a.pick.clone().unwrap_or_default();
-                                match (pick.is_empty(), a.comment.trim().is_empty()) {
-                                    (false, true) => pick,
-                                    (true, false) => format!("“{}”", a.comment.trim()),
-                                    (false, false) => format!("{pick} — “{}”", a.comment.trim()),
-                                    _ => "nothing".into(),
-                                }
-                            })
-                            .unwrap_or_else(|| "nothing".into());
+                    .children(ask.said_before(q).map(|said| {
                         div().text_size(px(META)).text_color(t.dim).child(readable(
                             &self.prose,
                             t,
-                            format!("Round {round} asked “{}”; you said {was}", old.title.trim()),
+                            said,
                             LINE,
                         ))
                     })),
@@ -603,6 +592,7 @@ impl DeskApp {
                 ),
                 t,
             )
+            .debug_selector(|| "done".into())
             .when(running, |b| b.opacity(0.6))
             .tooltip(kit::tip(
                 "The desk checks what you put in out/; a pass answers the job",

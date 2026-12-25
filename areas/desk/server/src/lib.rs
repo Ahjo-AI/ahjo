@@ -7,6 +7,8 @@
 //! url = "https://desk.example/"    # where the user opens it; else its address
 //! media = "/mnt/big/desk"          # keeps the copies of what was shown, such as on
 //!                                  # another drive; it must be there. Else with the rest
+//! chats_answer = true              # false: a chat reads and comments, and submits no
+//!                                  # answer the user gave there
 //!
 //! [desk.desks.lamps]               # one for each project with a desk
 //! name = "Lamps"                   # else its key
@@ -68,6 +70,7 @@
 //!
 //! A file that lists no desks has one, `desk`, whose asks are Q1, Q2, ...
 
+mod agent;
 mod backup;
 mod browser;
 mod check;
@@ -76,6 +79,7 @@ mod drawn;
 mod job;
 mod media;
 mod paintings;
+mod pictures;
 mod records;
 mod settings;
 mod wire;
@@ -94,11 +98,11 @@ use ahjo_desk_contract::{
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
     InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, Round, Status, Target, Undelivered, Verdict, WorkShow,
+    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
-use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
+use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::Router;
 use axum::http::StatusCode;
 use tokio::sync::Notify;
@@ -222,12 +226,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let settings = Arc::new(settings);
     let deliveries = Deliveries::new(store.clone(), settings.clone(), setup.dir.clone());
     let deliveries = Arc::new(deliveries);
-    let look = deliveries.clone();
-    tasks.spawn(async move {
-        if let Err(error) = look.see_parked().await {
-            eprintln!("desk: deliveries: {}", error.message);
-        }
-    });
+    tasks.spawn(deliveries.clone().keep_seeing_parked());
     tasks.spawn(deliveries.clone().keep_delivering(Target::Bead));
     tasks.spawn(deliveries.clone().keep_delivering(Target::Brain));
     tasks.spawn(deliveries.clone().keep_saying_answered());
@@ -296,7 +295,7 @@ impl Area for Desk {
             }),
             self.command(Effect::Reads, |store, desk, asked: AskRead| {
                 let ask = store.ask(desk, &asked.id)?;
-                let text = ask.text(round_of(&ask, asked.round)?);
+                let text = ask.text(round_of(&ask, asked.round)?, ReadBy::CommandLine);
                 Ok(AskText { text })
             }),
             self.wait(),
@@ -358,6 +357,10 @@ impl Area for Desk {
                 Ok(InboxSeen {})
             }),
         ]
+    }
+
+    fn agent_tools(&self) -> Option<AgentTools> {
+        Some(agent::tools(self))
     }
 
     /// Ends the checks that run: the next start says so on their asks.

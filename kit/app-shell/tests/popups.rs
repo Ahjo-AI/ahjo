@@ -7,6 +7,7 @@
 //! it draws a popup's, closes that layer alone in the same way. A toy page,
 //! made here, with a stand-in terminal.
 
+use ahjo_app_kit::frame::{Cover, Layer, Status};
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
 use ahjo_app_kit::{Build, Host, Mounted, Page, mount};
 use ahjo_app_shell::Shell;
@@ -518,6 +519,24 @@ fn the_theme_picker_is_a_popup_beside_its_control(cx: &mut TestAppContext) {
     assert_eq!(theme(cx), tried, "Enter kept it");
 }
 
+/// A theme picked in the app ends what was said of an unknown one
+/// (ahjo-k5ig, from its review).
+#[gpui::test]
+fn a_theme_picked_ends_what_was_said_of_an_unknown_one(cx: &mut TestAppContext) {
+    let (shell, cx, _) = start(cx);
+    let hub = shell.read_with(cx, |s, _| s.hub().clone());
+    hub.update(cx, |h, cx| {
+        h.settings.theme = "no-such-theme".into();
+        h.apply_theme(cx);
+    });
+    assert!(drawn(cx, "status").is_some(), "the unknown theme is said");
+    click(cx, "tab-settings");
+    click(cx, "setting-app-theme");
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    assert!(drawn(cx, "status").is_none(), "a known one was picked");
+}
+
 #[gpui::test]
 fn a_form_taller_than_the_window_keeps_its_actions_in_view(cx: &mut TestAppContext) {
     let (_, cx, _) = start(cx);
@@ -648,6 +667,114 @@ fn a_layers_close_control_closes_that_layer_only_and_the_keys_go_back(cx: &mut T
         "the next key reaches the terminal"
     );
     assert!(cx.update(|window, _| term.is_focused(window)));
+}
+
+/// A failure said while a layer covers the page was under it until it
+/// closed (ahjo-kb7g). It stands under the layer, which gives way to it, and
+/// so on none of its buttons; the page beneath keeps its size.
+#[gpui::test]
+fn a_failure_is_in_sight_while_a_layer_covers_the_page(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let clear = |cx: &mut VisualTestContext| {
+        frame.update(cx, |f, cx| {
+            f.status = None;
+            cx.notify();
+        })
+    };
+    clear(cx);
+    let page = drawn(cx, "term").expect("the page");
+    let pressed = Rc::new(Cell::new(0));
+    let view = cx.new(|_| Covering {
+        pressed: pressed.clone(),
+    });
+    pad.update(cx, |p, cx| p.host.layer(Layer::new("covering", view), cx));
+    let whole = drawn(cx, "covering").expect("the layer");
+    assert_eq!(whole.bottom(), page.bottom(), "it covers the page");
+
+    frame.update(cx, |f, cx| f.report(Status::failure("Not sent"), cx));
+    let status = drawn(cx, "status").expect("the failure");
+    let layer = drawn(cx, "covering").expect("the layer");
+    let act = drawn(cx, "covering-act").expect("its button");
+    assert!(layer.bottom() <= status.top(), "{layer:?} over {status:?}");
+    assert!(status.bottom() <= page.bottom() && act.bottom() <= layer.bottom());
+    assert_eq!(drawn(cx, "term"), Some(page), "the page keeps its size");
+    press(cx, act.center());
+    assert_eq!(pressed.get(), 1, "its button is still pressed");
+    // On top, it takes its own press: under the layer it could not.
+    click(cx, "status-close");
+    assert!(drawn(cx, "status").is_none(), "closed");
+    assert_eq!(drawn(cx, "covering"), Some(whole), "the layer has its room");
+    assert_eq!(pressed.get(), 1);
+}
+
+/// The same of a layer over the whole window, filling it or a card in its
+/// middle: the failure is said once, clear of the layer, and closing it
+/// closes nothing else (ahjo-o622).
+#[gpui::test]
+fn a_failure_is_in_sight_while_a_layer_covers_the_window(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let page = drawn(cx, "term").expect("the page");
+    for is_card in [false, true] {
+        frame.update(cx, |f, cx| {
+            f.status = None;
+            cx.notify();
+        });
+        let view = cx.new(|_| Covering {
+            pressed: Rc::default(),
+        });
+        let layer = Layer::new("covering", view).cover(Cover::Window);
+        let layer = match is_card {
+            true => layer.card().middle().closes_outside(),
+            false => layer,
+        };
+        pad.update(cx, |p, cx| p.host.layer(layer, cx));
+        let whole = drawn(cx, "covering").expect("the layer");
+        frame.update(cx, |f, cx| f.report(Status::failure("Not sent"), cx));
+        let status = drawn(cx, "status").expect("the failure");
+        let layer = drawn(cx, "covering").expect("the layer");
+        assert!(layer.bottom() <= status.top(), "{layer:?} over {status:?}");
+        assert!(status.bottom() <= px(768.));
+        assert_eq!(drawn(cx, "term"), Some(page), "the page keeps its size");
+        click(cx, "status-close");
+        assert!(drawn(cx, "status").is_none(), "closed");
+        assert_eq!(drawn(cx, "covering"), Some(whole), "the layer stays");
+        // Beside the card closes it still, with the failure said.
+        if is_card {
+            frame.update(cx, |f, cx| f.report(Status::failure("Not sent"), cx));
+            press(cx, point(px(6.), px(700.)));
+            assert!(drawn(cx, "covering").is_none(), "closed from outside");
+            assert!(drawn(cx, "status").is_some(), "back over the page");
+        } else {
+            pad.update(cx, |p, cx| p.host.close_layer("covering", cx));
+        }
+    }
+}
+
+/// A layer that is one button to its foot, where notices stand.
+struct Covering {
+    pressed: Rc<Cell<usize>>,
+}
+
+impl Render for Covering {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pressed = self.pressed.clone();
+        div()
+            .debug_selector(|| "covering".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(
+                div()
+                    .id("covering-act")
+                    .debug_selector(|| "covering-act".into())
+                    .w_full()
+                    .h(px(40.))
+                    .on_click(move |_, _, _| pressed.set(pressed.get() + 1)),
+            )
+    }
 }
 
 /// A file dropped anywhere over the path picker's room is picked, beside

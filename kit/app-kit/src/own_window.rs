@@ -1,7 +1,7 @@
 //! A content view in its own window, with the same frame as the app.
 
 use crate::{
-    frame::{self, AppFrame, Cover, FrameEvent},
+    frame::{self, AppFrame, FrameEvent},
     theme::{self, size},
     zoom::{self, Zoom},
 };
@@ -184,10 +184,9 @@ impl Render for OwnWindow {
                     .flex_1()
                     .min_h_0()
                     .child(self.content.clone())
-                    .children(frame::stack(&self.frame, Cover::Page, window, cx)),
+                    .children(frame::over_page(&self.frame, window, cx)),
             )
-            .children(frame::notices(&self.frame, cx))
-            .children(frame::stack(&self.frame, Cover::Window, window, cx))
+            .children(frame::over_window(&self.frame, window, cx))
             .child(zoom::app_catch(self.wheel.clone(), move |n, window, cx| {
                 let _ = me.update(cx, |this, cx| {
                     this.zoom(

@@ -211,8 +211,7 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     let busy = dir.join("busy");
     write_script(&busy, BUSY);
     let folder = dir.join("store");
-    std::fs::create_dir_all(folder.join(".beads")).unwrap();
-    std::fs::write(folder.join(".beads/prefix"), "es").unwrap();
+    ahjo_testkit::beads::store(&folder, "es");
     // A listed project whose folder was deleted: it stops nothing.
     let deleted = dir.join("deleted");
     // A list that is named and cannot be read hides every session.
@@ -286,6 +285,11 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     work.call("scheduled_create", prompt).await;
     work.runs("runs", "sleep 1000");
     work.runs("busy", &busy.display().to_string());
+    // A session with several windows ends without tmux crashing (ahjo-w1e9).
+    for name in ["root", "child"] {
+        work.tmux
+            .run(&["new-window", "-d", "-t", &format!("={name}:")]);
+    }
     // A process left in each session that ends, which ends with it.
     let mut inside = Vec::new();
     for name in ["root", "child"] {
@@ -320,6 +324,19 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     assert_eq!(error.code, "not_read", "{}", error.message);
     assert!(error.message.contains("relay runs"), "{}", error.message);
     *SEAT.lock().unwrap() = seat;
+    // So do sessions that could not be listed now (ahjo-uruy).
+    let socket = work.tmux.socket_path().to_owned();
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&socket, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let args = json!({ "ref": work.reference("es-1") });
+    let error = work.node.call("issue_end_work", args).await;
+    mode(0o700);
+    let error = error.unwrap_err();
+    assert_eq!(error.code, "not_read", "{}", error.message);
+    assert!(error.message.contains("the sessions"), "{}", error.message);
     // So does a listed store that is there and cannot be read; it is named.
     std::fs::create_dir_all(deleted.join(".beads")).unwrap();
     let args = json!({ "ref": work.reference("es-1") });

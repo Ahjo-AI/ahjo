@@ -413,6 +413,7 @@ impl Brain {
             ..Written::default()
         };
         if is_done {
+            turn.mark_settled()?;
             written.version = version();
             return Ok(written);
         }
@@ -435,7 +436,10 @@ impl Brain {
             return Ok(written);
         }
         let made = turn.write(message.text, &plan.writes)?;
+        let marked = turn.mark_settled();
+        // The commit stands, so it is pushed and followed all the same.
         written.committed = self.finish(turn, made, settled, checked, Vec::new());
+        marked?;
         written.relinked = plan.relinked;
         Ok(written)
     }
@@ -558,7 +562,8 @@ impl Brain {
         };
         turn.plan(&self.folder.root, &writes, true)?;
         let is_done = writes.is_empty();
-        let written = self.apply(
+        turn.settles = Some(id.to_owned());
+        self.apply(
             turn,
             Message {
                 text: &message,
@@ -575,11 +580,7 @@ impl Brain {
                 refused: None,
             },
             is_done,
-        )?;
-        if written.committed.checked.problems.is_empty() {
-            Turn::take(&self.folder.root, Instant::now() + WAIT)?.settled(id, false)?;
-        }
-        Ok(written)
+        )
     }
 
     /// Makes a page for its writer to fill in. It is theirs to commit then:

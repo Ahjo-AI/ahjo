@@ -7,6 +7,8 @@ use crate::open::{Question, Show};
 use crate::store::{drafts, tabs::Key};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::panel::Kept;
+use ahjo_core::NodeId;
+use ahjo_files_contract::commands::{FileList, ListContent};
 use gpui::{App, AppContext, Context, Entity, SharedString, WeakEntity, Window};
 
 /// A file to open in the panel; merely clicked, unless said otherwise.
@@ -31,6 +33,12 @@ pub(crate) struct ToOpen {
 /// The name in the panel of the file at `path` on `node`.
 fn content(node: &str, path: &str) -> String {
     format!("file/{node}/{path}")
+}
+
+/// The file whose [`content`] is called `name`.
+fn file_of(name: &str) -> Option<Key> {
+    let (node, path) = name.strip_prefix("file/")?.split_once('/')?;
+    Some((node.to_owned(), path.to_owned()))
 }
 
 /// What a file's tab asks of the list it goes with.
@@ -90,6 +98,37 @@ impl FilesPage {
         cx: &mut Context<Self>,
     ) {
         to.path = self.written_whole(&to.node, to.path, cx);
+        // What a restart brings back has to stand in its tab at once.
+        if to.path.starts_with("~/") && !to.unasked {
+            return self.open_once_placed(to, window, cx);
+        }
+        self.show_panel_tab(to, window, cx);
+    }
+
+    /// Opens a file written `~/…` whose node has not said where its home is:
+    /// by the path the node gives its folder, so it has one tab however it
+    /// was named; as written when the node does not list that folder.
+    fn open_once_placed(&mut self, mut to: ToOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = FileList {
+            path: Some(paths::parent(&to.path)),
+            limit: Some(1),
+            ..FileList::default()
+        };
+        let answer = self.host.call(NodeId(to.node.clone()), folder, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.map(|a| a.content);
+            let _ = this.update_in(cx, |p, window, cx| {
+                if let Ok(ListContent::Folder(folder)) = answer {
+                    to.path = paths::join(&folder.path, paths::base_name(&to.path));
+                }
+                p.show_panel_tab(to, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Shows a file, its path written whole, in the tab it has or a new one.
+    fn show_panel_tab(&mut self, to: ToOpen, window: &mut Window, cx: &mut Context<Self>) {
         self.file_tabs.retain(|t| t.upgrade().is_some());
         let key: Key = (to.node.clone(), to.path.clone());
         let mut open = self.panel_tabs().into_iter();
@@ -129,8 +168,8 @@ impl FilesPage {
         self.tell_panel_tabs_apart(cx);
     }
 
-    /// A path written `~/…` as the list has it, so that a file has one tab
-    /// however it was named; as it is while home is no root known here.
+    /// A path written `~/…` as the list has it; as it is while home is no
+    /// root known here.
     fn written_whole(&self, node: &str, path: String, cx: &App) -> String {
         let Some(rest) = path.strip_prefix("~/") else {
             return path;
@@ -215,14 +254,10 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let file = content
-            .name
-            .strip_prefix("file/")
-            .and_then(|f| f.split_once('/'));
-        if let Some((node, path)) = file {
+        if let Some((node, path)) = file_of(&content.name) {
             let to = ToOpen {
-                node: node.to_owned(),
-                path: path.to_owned(),
+                node,
+                path,
                 unasked: true,
                 ..Default::default()
             };
@@ -251,19 +286,23 @@ impl FilesPage {
         tab.unwrap_or_else(|| super::PANEL.to_owned())
     }
 
-    /// Open files of one name say what tells them apart.
+    /// Open files of one name say what tells them apart, also from those
+    /// that wait to be shown since a restart.
     pub(super) fn tell_panel_tabs_apart(&self, cx: &mut Context<Self>) {
         let open = self.panel_tabs();
         let keys: Vec<Option<Key>> = open
             .iter()
             .map(|t| t.read(cx).opened.as_ref().map(|o| o.key()))
             .collect();
+        let waiting = self.host.waiting_panels(cx);
+        let waiting: Vec<Key> = waiting.iter().filter_map(|name| file_of(name)).collect();
         for (at, view) in open.iter().enumerate() {
             let Some(key) = &keys[at] else {
                 continue;
             };
             let others = keys.iter().enumerate().filter(|(n, _)| *n != at);
-            let others: Vec<&Key> = others.filter_map(|(_, k)| k.as_ref()).collect();
+            let others = others.filter_map(|(_, k)| k.as_ref());
+            let others: Vec<&Key> = others.chain(waiting.iter().filter(|k| *k != key)).collect();
             let beside = told_apart(key, &others, |node| device(&self.host, node, cx));
             view.update(cx, |p, cx| {
                 if let Some(tab) = &mut p.panel_tab
@@ -292,25 +331,28 @@ impl FilesPage {
     /// the tabs and the edits follow it.
     pub(super) fn moved(&mut self, node: &str, from: &str, to: &str, cx: &mut Context<Self>) {
         drafts::move_drafts(&mut self.drafts, node, from, to);
+        self.spots_moved(node, from, to);
         for k in self.tabs_under(node, from) {
-            self.tab_kept.remove(&k);
-            let path = format!("{to}{}", &k.1[from.len()..]);
-            self.tabs.moved(&k, (node.to_owned(), path));
+            let now: Key = (node.to_owned(), drafts::moved(&k.1, from, to));
+            // One not shown is read again by its new name, unless a save on
+            // its way has yet to tell it the version it has.
+            let kept = self.tab_kept.remove(&k);
+            if let Some(mut kept) = kept.filter(|k| k.opened().saving.is_some()) {
+                kept.opened_mut().go_to(now.1.clone());
+                self.tab_kept.insert(now.clone(), kept);
+            }
+            self.tabs.moved(&k, now);
         }
         if let Some(opened) = self
             .opened
             .as_mut()
             .filter(|o| o.node == node && paths::inside(from, &o.path))
         {
-            opened.path = format!("{to}{}", &opened.path[from.len()..]);
-            opened.name = paths::base_name(&opened.path).to_owned();
-            // A save on its way answers for the old name: it must not hold
-            // back the next.
-            opened.saving = None;
-            // So does a read.
-            if matches!(opened.show, Show::Reading) {
+            opened.go_to(drafts::moved(&opened.path, from, to));
+            // A read on its way answers for the old name.
+            if matches!(opened.show, Show::Reading) || opened.see_due.is_some() {
                 let path = opened.path.clone();
-                self.read(node.to_owned(), path, false, cx);
+                self.read(node.to_owned(), path, true, cx);
             }
         }
         if self.tree.node == node && self.tree.open.remove(from) {

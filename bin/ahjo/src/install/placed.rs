@@ -65,6 +65,14 @@ impl Record {
         std::fs::symlink_metadata(file).is_err() || self.is_ours(file)
     }
 
+    /// Why install may not replace `file`.
+    pub fn why_left(&self, file: &Path) -> &'static str {
+        match self.file().as_deref() == Some(file) {
+            true => "it changed since ahjo install put it there",
+            false => "ahjo install did not put it there",
+        }
+    }
+
     /// Records that `from` is about to be put in `file`'s place, so that one
     /// cut off before [`Record::keep`] is known as install's own, whichever
     /// is there.
@@ -101,8 +109,9 @@ impl Record {
         }
         if !self.may_replace(to) {
             return Ok(Offered::Left(format!(
-                "Left {}: ahjo install did not put it there. The new one is {}.",
+                "Left {}: {}. The new one is {}.",
                 to.display(),
+                self.why_left(to),
                 from.display()
             )));
         }
@@ -182,13 +191,14 @@ impl Removed {
     }
 }
 
-/// Where a product's install or upgrade puts `ahjo`: where one of
-/// install's own already is, or beside `program`. There is one for the
-/// machine, whatever folders the products are in.
+/// Where a product's install or upgrade puts `ahjo`: where install already
+/// put one that is still there, or beside `program`. There is one for the
+/// machine, whatever folders the products are in; one that changed since
+/// is named, and left, rather than another put elsewhere.
 pub(super) fn ahjo_for(program: &Path) -> Result<(Record, PathBuf), Error> {
     let record = Record::ahjo()?;
     let to = (record.file())
-        .filter(|file| record.is_ours(file))
+        .filter(|file| file.exists())
         .unwrap_or_else(|| program.with_file_name("ahjo"));
     Ok((record, to))
 }
@@ -213,6 +223,13 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 /// Whether a node here may run `file`.
 pub(super) fn a_node_runs(units: &Path, file: &Path) -> bool {
     (nodes(units).iter()).any(|binary| (binary.as_deref()).is_none_or(|it| same_file(it, file)))
+}
+
+/// Whether an `ahjo` install put in place for the products is there beside
+/// the one a node here runs, as when the node came later in another folder.
+pub(super) fn ahjo_beside_a_node(units: &Path) -> Result<bool, Error> {
+    let there = Record::ahjo()?.file().filter(|file| file.exists());
+    Ok(there.is_some_and(|file| !a_node_runs(units, &file)))
 }
 
 /// The version of the `ahjo` a node here runs, when it is older than this

@@ -13,8 +13,10 @@
 # update or a comment is made.
 # A test holds back a create, an update or a close with .beads/held, until it takes it away, and
 # has a create, an update or a comment refused with .beads/refuses.
-# Where a test made the store a Dolt manifest, a write changes it, as real bd's
-# does, so a node that watches the store reads it again.
+# With .beads/no-counts it says of no Bead how many comments it has.
+# A write changes the store's Dolt manifest, as real bd's does, so a node that
+# watches the store reads it again; ahjo_testkit::beads makes the store with
+# one, and changes it for what a test writes by itself.
 set -eu
 actor=node-user
 while :; do
@@ -71,7 +73,7 @@ show() {
   [ -n "$(field "$id" parent)" ] && printf ',"parent":"%s"' "$(field "$id" parent)"
   [ -n "$(field "$id" reason)" ] && printf ',"close_reason":"%s"' "$(written "$id" reason)"
   comments=$(ls ".beads/$id/comments" 2>/dev/null | wc -l)
-  [ "$comments" -eq 0 ] || printf ',"comment_count":%d' "$comments"
+  [ -f .beads/no-counts ] || printf ',"comment_count":%d' "$comments"
   printf ',"labels":['
   sep=''
   while IFS= read -r label; do
@@ -316,6 +318,4 @@ case "$asked" in
   'comments add') ;;
   config*|list*|comments*|'dep list') exit 0 ;;
 esac
-for manifest in .beads/embeddeddolt/*/.dolt/noms/manifest; do
-  [ ! -f "$manifest" ] || printf '%s\n' "$asked" >> "$manifest"
-done
+printf '%s\n' "$asked" >> ".beads/embeddeddolt/$prefix/.dolt/noms/manifest"

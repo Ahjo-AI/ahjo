@@ -11,7 +11,7 @@ set -euo pipefail
 usage() {
   cat <<'EOT'
 usage: deploy --notes <file> [--commit <commit>]
-       deploy --draft
+       deploy --draft [--commit <commit>]
        deploy --check <commit>
 
   --notes  tag the commit as the next version v<N> with the notes in file
@@ -19,15 +19,18 @@ usage: deploy --notes <file> [--commit <commit>]
            build it (node, Swarm, Desk and Brain in the deploy worktree, the
            Windows apps in ahjo-build), upgrade the node, check, push the tag. A commit
            already tagged is deployed again as its own version, notes unused.
+           The tag's tagger is the session that made the version. One deploy
+           runs at a time: another stops at once and names the first.
   --commit with --notes: deploy this commit instead of origin/main's newest,
            such as the one that was tried while main moved on. It must be on
            origin/main and hold everything the last version does; a version
            whose upgrade failed does not count while the commit holds
-           everything the node runs. --draft lists up to origin/main, so
-           leave what is newer out of the notes.
+           everything the node runs. Draft its notes with --draft --commit.
   --draft  print the commits since the last version that change what runs
            (not docs or tests only), material for writing the notes, never
-           the notes themselves; fetches tags and changes nothing else
+           the notes themselves; fetches tags and changes nothing else. With
+           --commit: what that commit brings in, since the last version it
+           holds, whatever versions there are after it
   --check  only the check: fail unless the running node's version ends
            in +<the first 7 characters of commit>; changes nothing
 EOT
@@ -71,21 +74,71 @@ holds_node() {
   git merge-base --is-ancestor "${version##*+}^{commit}" "$1" 2>/dev/null
 }
 
-# The commits since the last version whose files are not all docs or tests,
-# each subject without the trailing (bead, ask) it names for agents.
+# What --commit was given, when it is a hash. A name such as HEAD would be the
+# deploy worktree's own.
+hash_only() {
+  [[ $1 =~ ^[0-9a-f]{7,40}$ ]] ||
+    { echo "deploy: --commit takes a commit's hash, not '$1'" >&2; return 2; }
+}
+
+# The commit $1 names, which must be on origin/main.
+on_main() {
+  local commit
+  commit=$(git -C "$DEPLOY" rev-parse --verify -q "$1^{commit}") ||
+    { echo "deploy: no commit $1" >&2; return 2; }
+  git -C "$DEPLOY" merge-base --is-ancestor "$commit" origin/main ||
+    { echo "deploy: $1 is not on origin/main" >&2; return 2; }
+  echo "$commit"
+}
+
+# What tmux says format $1 is for the pane this runs in; nothing outside tmux.
+# Asked of the pane's own server: another one may have a pane of that id.
+pane() {
+  [ -z "${TMUX:-}" ] || [ -z "${TMUX_PANE:-}" ] ||
+    tmux -S "${TMUX%%,*}" display -p -t "$TMUX_PANE" "$1" 2>/dev/null || true
+}
+
+# The session that runs this, for whoever meets its deploy.
+session() {
+  local name
+  name=$(pane '#S')
+  echo "${name:-a shell outside tmux}"
+}
+
+# The same for a tag, which is public: a session started outside Ahjo's own
+# folders may be named after private work, so its name stays here. Folder and
+# name are asked at once: a window in two sessions could answer with one
+# session's folder and then the other's name. A name holds no colon.
+public_session() {
+  local at
+  at=$(pane '#{session_path}:#S')
+  case ${at%:*}/ in
+    */../*) echo "a session outside Ahjo" ;;
+    /srv/ahjo/* | /srv/ahjo-worktrees/*) echo "${at##*:}" ;;
+    *) echo "a session outside Ahjo" ;;
+  esac
+}
+
+# The commits that commit $1 brings in since the last version it holds, whose
+# files are not all docs or tests, each subject without the trailing (bead,
+# ask) it names for agents.
 draft() {
   git -C "$DEPLOY" fetch -q --tags origin
-  local last range
-  last=$(last_version origin/main)
+  local to last
+  local range=()
+  to=$(on_main "$1") || return
+  last=$(last_version "$to")
   if [ -n "$last" ]; then
-    range="v$last..origin/main"
+    # Every version it holds, not the highest alone: one that went in on a
+    # second try may have a lower number and be the newer commit.
+    mapfile -t range < <(git -C "$DEPLOY" tag -l 'v[0-9]*' --merged "$to" | grep -E '^v[0-9]+$')
+    range=("$to" --not "${range[@]}")
     echo "# since Ahjo $last"
   else
-    range="-40 origin/main"
+    range=(-40 "$to")
     echo "# no version yet: the last 40 commits"
   fi
-  # shellcheck disable=SC2086
-  git -C "$DEPLOY" log --format=%h $range | while read -r h; do
+  git -C "$DEPLOY" log --format=%h "${range[@]}" | while read -r h; do
     git -C "$DEPLOY" diff-tree --no-commit-id --name-only -r "$h" |
       grep -qvE '(\.md$|^docs/|^skills/|/tests/|^kit/testkit/|^\.github/)' || continue
     git -C "$DEPLOY" log -1 --format=%s "$h" |
@@ -97,23 +150,32 @@ draft() {
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
   --check) [ $# -eq 2 ] || { usage >&2; exit 2; }; check "$2"; exit ;;
-  --draft) [ $# -eq 1 ] || { usage >&2; exit 2; }; draft; exit ;;
+  --draft)
+    [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --commit ]; } || { usage >&2; exit 2; }
+    [ $# -eq 1 ] || hash_only "$3" || exit
+    draft "${3-origin/main}"; exit ;;
   --notes)
     [ $# -eq 2 ] || { [ $# -eq 4 ] && [ "$3" = --commit ]; } || { usage >&2; exit 2; }
     WANT=${4-origin/main}
-    # A hash alone: a name such as HEAD would be the deploy worktree's own.
-    [ $# -eq 2 ] || [[ $WANT =~ ^[0-9a-f]{7,40}$ ]] ||
-      { echo "deploy: --commit takes a commit's hash, not '$WANT'" >&2; exit 2; }
+    [ $# -eq 2 ] || hash_only "$WANT" || exit
     NOTES=$(realpath -e -- "$2") || { echo "deploy: no notes file $2" >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
 
 cd "$DEPLOY"
-git fetch origin
-git fetch --tags origin
-C=$(git rev-parse --verify "$WANT^{commit}") || { echo "deploy: no commit $WANT" >&2; exit 2; }
-git merge-base --is-ancestor "$C" origin/main ||
-  { echo "deploy: $WANT is not on origin/main" >&2; exit 2; }
+# One deploy at a time: two would share this worktree and the node. The lock is
+# this process's and ends with it, however it ends, so what outlives it (the
+# build's compiler cache, a fetch's upkeep) is not given it: 9>&-. A build or
+# upgrade that goes on after its deploy was killed has cargo's lock or the
+# upgrade's own.
+LOCK=$(git rev-parse --absolute-git-dir)/deploying
+DEPLOYING="$(session) is deploying $WANT since $(date '+%F %H:%M')"
+exec 9>>"$LOCK"
+flock -n 9 || { echo "deploy: $(cat "$LOCK"); nothing was changed" >&2; exit 1; }
+echo "$DEPLOYING" > "$LOCK"
+git fetch origin 9>&-
+git fetch --tags origin 9>&-
+C=$(on_main "$WANT") || exit
 # The versions the commit leaves out, newest first. One whose upgrade failed
 # keeps its tag (below) and stands in the way only of a commit older than what
 # the node runs.
@@ -135,7 +197,7 @@ if [ -z "$TAG" ]; then
   # After every version there is, one the commit leaves out too.
   LAST=$(last_version origin/main)
   TAG=v$(( ${LAST:-0} + 1 ))
-  git tag -a "$TAG" -F "$NOTES" "$C"
+  GIT_COMMITTER_NAME=$(public_session) git tag -a "$TAG" -F "$NOTES" "$C"
   MADE=$TAG
   # A deploy that stops before the upgrade leaves no version behind.
   trap '[ -n "$MADE" ] && git -C "$DEPLOY" tag -d "$MADE" >/dev/null' EXIT
@@ -145,8 +207,8 @@ fi
 # Desk's server and Brain's are installed here too (ahjo-ssz1.4.2, ahjo-ssz1.6.2),
 # and the upgrade takes their programs, and what Brain searches by meaning with,
 # from beside the new ahjo: without a program, it refuses.
-heavy run --memory 9 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk -p brain -p ahjo-app-brain
-scripts/brain-model target/release/brain-model
+heavy run --memory 9 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk -p brain -p ahjo-app-brain 9>&-
+scripts/brain-model target/release/brain-model 9>&-
 # Where Host gives out this machine's room, the new ahjo must know its ledger:
 # one that does not would leave every heavy job without room.
 HOST_STATE_DIR=/srv/data/host
@@ -156,28 +218,30 @@ knows_hosts_ledger() {
 }
 knows_hosts_ledger
 # A Windows clone of its own, made again if it was removed.
-[ -d "$WIN/.git" ] || git clone -q "$(git remote get-url origin)" "$WIN"
-git -C "$WIN" fetch origin
+[ -d "$WIN/.git" ] || git clone -q "$(git remote get-url origin)" "$WIN" 9>&-
+# Git tidies the clone before a fetch ends, not behind it: the next command
+# would find pack files gone.
+fetch_win() { git -C "$WIN" -c maintenance.autoDetach=false fetch "$@" 9>&-; }
+fetch_win origin
 # Every version the deploy worktree has, an earlier one whose push failed too,
 # so the apps' notes leave none out.
-git -C "$WIN" fetch -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
+fetch_win -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
 # Checked out, not merged: a clone already past $C would stay on its newer commit.
 git -C "$WIN" checkout -q --detach "$C"
-(cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo)
+(cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo) 9>&-
 # Host may have been put in charge since.
 knows_hosts_ledger
 # From the upgrade on, the node may run this version, so its tag stays even
 # if what follows fails: removing it would give its number to another commit.
-PUSH=$MADE MADE=
-fail() { echo "deploy: $1" >&2; [ -n "$PUSH" ] && echo "deploy: $TAG is kept here; once the node runs it: git -C $DEPLOY push origin $TAG" >&2; exit 1; }
-target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" || {
+MADE=
+fail() { echo "deploy: $1" >&2; echo "deploy: $TAG is kept here; once the node runs it: git -C $DEPLOY push origin $TAG" >&2; exit 1; }
+target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" 9>&- || {
   # For the next deploy, which may be of an earlier commit.
   git update-ref "refs/upgrade-failed/$TAG" "$C"
   fail "the upgrade failed"
 }
 git update-ref -d "refs/upgrade-failed/$TAG"
 done_line=$(check "$C") || fail "the check failed"
-if [ -n "$PUSH" ]; then
-  git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"
-fi
+# A tag kept from a deploy that failed is not there yet; one that is stays.
+git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"
 echo "${done_line} as Ahjo ${TAG#v}"

@@ -603,6 +603,240 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, "other.tail1.ts.net", ""), 403);
 }
 
+/// A chat reads the start of a long page and short results, and is told what
+/// gives the rest. Neither a part nor the refusal of a write tells it the
+/// page's version, with which it could write the part back over the whole page
+/// (ahjo-k1dq.14).
+#[test]
+fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
+    let home = in_git(GOOD);
+    let long = format!("{NOTE}\n[[hull]]\n{}", "höyläys ".repeat(2_000));
+    home.write(CARE, &long);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "long"]);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let at = listens(&home);
+    let sends = |tool: &str, arguments: Value| {
+        let call = json!({"name": tool, "arguments": arguments, "_meta": {"ahjo/chat": "Muse"}});
+        posts(&at, &at, "", "tools/call", call).1["result"].clone()
+    };
+    let asks = |tool: &str, arguments: Value| {
+        let answer = sends(tool, arguments);
+        assert_ne!(answer["isError"], true, "{answer}");
+        answer["structuredContent"].clone()
+    };
+    let refused = |tool: &str, arguments: Value| {
+        let answer = sends(tool, arguments);
+        assert_eq!(answer["isError"], true, "{answer}");
+        answer["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let part = asks("brain_show", json!({"slug": "boat-care"}));
+    assert_eq!(part["content"].as_str().unwrap().chars().count(), 6_000);
+    assert!(part.get("version").is_none(), "{part}");
+    let length = long.chars().count().to_string();
+    let said = part["shortened"].as_str().unwrap();
+    holds(said, &[&length, "next_offset", "full", "part_of"]);
+
+    let version = agent.calls("brain_show", json!({"slug": "boat-care"}))["version"].clone();
+    let version = version.as_str().unwrap();
+    let write = |guard: Value| {
+        let mut asked = json!({"path": CARE, "content": part["content"], "message": "a part"});
+        let guard = guard.as_object().unwrap().clone();
+        asked.as_object_mut().unwrap().extend(guard);
+        refused("brain_write_page", asked)
+    };
+    let mark = part["part_of"].as_str().unwrap();
+    assert!(!mark.contains(version), "{mark}");
+    for (guard, code, way) in [
+        (json!({}), "base_required", "full"),
+        (json!({"new": true}), "page_exists", "full"),
+        (json!({"base": "0123456789ab"}), "page_changed", "full"),
+        (json!({"base": mark}), "bad_request", "whole"),
+    ] {
+        let said = write(guard);
+        holds(&said, &[code, way]);
+        assert!(!said.contains(version), "{code}: {said}");
+    }
+    let kept = std::fs::read_to_string(home.pages().join(CARE)).unwrap();
+    assert!(kept == long, "the page was written over");
+    let next = json!({"slug": "boat-care", "offset": part["next_offset"], "limit": 100_000});
+    let rest = asks("brain_show", next);
+    let read = [&part, &rest].map(|part| part["content"].as_str().unwrap());
+    assert!(read.concat() == long, "the parts are not the page");
+    assert_eq!(rest["part_of"], part["part_of"]);
+    assert_ne!(part["related"], json!([]), "{part}");
+    assert_eq!(rest["related"], json!([]), "a later part is text: {rest}");
+    let past = refused(
+        "brain_show",
+        json!({"slug": "boat-care", "offset": long.chars().count()}),
+    );
+    holds(&past, &["nothing more", &length]);
+    let mut whole = asks("brain_show", json!({"slug": "boat-care", "full": true}));
+    assert_eq!(
+        whole,
+        agent.calls("brain_show", json!({"slug": "boat-care"}))
+    );
+    whole = asks("brain_show", json!({"slug": "hull"}));
+    assert!(
+        whole["version"].is_string(),
+        "a short page is whole: {whole}"
+    );
+    assert!(whole.get("shortened").is_none(), "{whole}");
+
+    // The next part of a page changed since says so.
+    home.write(CARE, &format!("{long}More.\n"));
+    let next = json!({"slug": "boat-care", "offset": part["next_offset"]});
+    assert_ne!(asks("brain_show", next)["part_of"], part["part_of"]);
+    // A revision neither gives a version nor changes, so its parts say neither.
+    let first = home.git(&["log", "--format=%H", "-1", "--", CARE]);
+    let old = json!({"slug": "boat-care", "revision": first.trim()});
+    let old = asks("brain_show", old);
+    let said = old["shortened"].as_str().unwrap();
+    holds(said, &["next_offset", "full without offset"]);
+    assert!(
+        !said.contains("version") && !said.contains("changed"),
+        "{said}"
+    );
+    // Full stops at 100,000 characters, a limit at 200,000, and what is said
+    // to give the rest does.
+    let said = |length: usize, asked: Value| {
+        home.write(CARE, &format!("{NOTE}{}", "y".repeat(length - NOTE.len())));
+        let read = asks("brain_show", asked);
+        assert!(read.get("version").is_none(), "{length}");
+        read["shortened"].as_str().unwrap().to_owned()
+    };
+    let full = json!({"slug": "boat-care", "full": true});
+    holds(
+        &said(150_000, full.clone()),
+        &["limit 150000 without offset"],
+    );
+    let whole_by = json!({"slug": "boat-care", "limit": 150_000});
+    assert!(asks("brain_show", whole_by)["version"].is_string());
+    let told = said(250_000, full);
+    holds(&told, &["next_offset as offset", "too long to give whole"]);
+
+    // A code block is given whole in the next part, and one longer than a part
+    // is said to be cut; the parts are the page.
+    let code = |lines: usize| format!("```sh\n{}```\n", "echo oak\n".repeat(lines));
+    let coded = format!(
+        "{NOTE}\n{}\n{}\n{}",
+        "Tar. ".repeat(1_150),
+        code(100),
+        code(1_000)
+    );
+    home.write(CARE, &coded);
+    let (mut read, mut cut, mut next) = (String::new(), Vec::new(), json!(0));
+    while !next.is_null() {
+        let part = asks("brain_show", json!({"slug": "boat-care", "offset": next}));
+        read.push_str(part["content"].as_str().unwrap());
+        cut.push(
+            part["shortened"]
+                .to_string()
+                .contains("inside a code block"),
+        );
+        let is_open = read.lines().filter(|line| line.starts_with("```")).count() % 2 == 1;
+        let ends = part["shortened"]
+            .to_string()
+            .contains("ends inside a code block");
+        assert_eq!(is_open, ends, "{}", part["shortened"]);
+        next = part["next_offset"].clone();
+    }
+    assert!(read == coded, "the parts are not the page");
+    assert_eq!(cut, [false, false, true, true]);
+
+    // A section is a part too, however short.
+    home.write(CARE, &format!("{NOTE}\n## Tar\n\nWarm it.\n\n## Oil\n"));
+    let tar = asks("brain_show", json!({"slug": "boat-care", "section": "Tar"}));
+    assert_eq!(tar["content"], "## Tar\n\nWarm it.\n\n");
+    assert!(tar.get("version").is_none(), "{tar}");
+    assert!(tar["part_of"].is_string(), "{tar}");
+    holds(
+        tar["shortened"].as_str().unwrap(),
+        &["full without section"],
+    );
+
+    let query = json!({"query": "boats"});
+    let every = agent.calls("brain_search", query.clone());
+    assert_eq!(
+        asks("brain_search", json!({"query": "boats", "full": true})),
+        every
+    );
+    let slugs = |found: &Value| -> Vec<String> {
+        let results = found["results"].as_array().unwrap().iter();
+        results
+            .map(|found| found["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let short = asks("brain_search", json!({"query": "boats", "limit": 1}));
+    assert!(short["results"][0].get("path").is_none(), "{short}");
+    assert!(short["results"][0]["changed_on"].is_string(), "{short}");
+    holds(
+        short["shortened"].as_str().unwrap(),
+        &["cursor", "limit", "full", "expires"],
+    );
+    let next = json!({"query": "boats", "limit": 49, "cursor": short["next_cursor"]});
+    let rest = asks("brain_search", next);
+    assert!(rest.get("next_cursor").is_none(), "{rest}");
+    let paged = [slugs(&short), slugs(&rest)].concat();
+    assert_eq!(paged[..slugs(&every).len()], slugs(&every));
+}
+
+/// A cursor goes on in its own search alone, and what changed before it since
+/// is said: a page more or less there moves all that follows (ahjo-rq6w).
+#[test]
+fn a_cursor_holds_to_its_search_and_says_when_the_results_changed() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let first = json!({"query": "oak", "limit": 1, "collection": "all"});
+    let first = agent.calls("brain_search", first);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let next = |more: Value| {
+        let mut asked = json!({"query": "oak", "limit": 1, "cursor": cursor});
+        for (key, value) in more.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        asked
+    };
+    for other in [json!({"query": "tar"}), json!({"kind": "source"})] {
+        let (code, said) = agent.refused("brain_search", next(other));
+        assert_eq!(code, "bad_request");
+        assert!(said.contains("is of another search"), "{said}");
+        assert!(said.contains("search again without a cursor"), "{said}");
+    }
+    for made_up in ["1", "1.2", "x.1.1", "1.1.1.1"] {
+        let (code, said) = agent.refused("brain_search", next(json!({"cursor": made_up})));
+        assert_eq!(code, "bad_request");
+        assert!(said.contains("is not a cursor"), "{said}");
+        assert!(said.contains("search again without a cursor"), "{said}");
+    }
+    let changed = |answer: &Value| {
+        let said = answer["message"].as_str().unwrap_or_default();
+        said.contains("has changed since")
+    };
+    // `collection: all` is no other search than one that names none.
+    let second = agent.calls("brain_search", next(json!({})));
+    assert_ne!(second["results"][0]["id"], first["results"][0]["id"]);
+    assert!(!changed(&second), "{second}");
+
+    // One that comes first now moves the first result to the second page.
+    let text = format!(
+        "{}\n\nOak oak oak.\n",
+        NOTE.replacen("title: ", "title: Oak, ", 1)
+    );
+    let made = json!({"path": "knowledge/boats/oak.md", "content": text, "message": "Oak.",
+        "new": true});
+    agent.calls("brain_write_page", made);
+    let now = agent.calls("brain_search", json!({"query": "oak", "limit": 1}));
+    assert_ne!(now["results"][0]["id"], first["results"][0]["id"], "{now}");
+    let second = agent.calls("brain_search", next(json!({})));
+    assert!(changed(&second), "{second}");
+    let fresh = json!({"query": "oak", "limit": 1, "cursor": now["next_cursor"]});
+    let second = agent.calls("brain_search", fresh);
+    assert!(!changed(&second), "{second}");
+}
+
 /// SECURITY.md: Swarm says which chat a call is for, and a write has its name.
 #[test]
 fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {
@@ -629,6 +863,58 @@ fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {
         json!({"name": "brain_propose_context", "arguments": idea, "_meta": {"ahjo/chat": "Muse"}});
     posts(&at, &at, "", "tools/call", call);
     holds(&home.git(&["log", "-1", "--format=%s"]), &["(Muse)"]);
+}
+
+/// A key to retry a change with is no argument of a tool that reads: brain_ask
+/// has a `key` of its own, and ran without one when given the other.
+#[test]
+fn a_tool_that_reads_refuses_the_key_of_a_change() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    for (tool, asked, accepted) in [
+        (
+            "brain_ask",
+            json!({"question": "Why oak?"}),
+            "question, key",
+        ),
+        (
+            "ask_context",
+            json!({"question": "Why oak?"}),
+            "question, key",
+        ),
+        ("brain_map", json!({}), "facet"),
+    ] {
+        let mut asked = asked;
+        asked["idempotency_key"] = "one".into();
+        let (code, said) = agent.refused(tool, asked);
+        assert_eq!(code, "invalid_argument", "{tool}: {said}");
+        let why = format!("unknown arguments: idempotency_key; accepted fields: {accepted}");
+        assert_eq!(said, why, "{tool}");
+    }
+    // A change takes it.
+    let note = json!({"text": "Tar the ropes.", "idempotency_key": "one"});
+    let filed = agent.calls("brain_propose_context", note.clone());
+    assert_eq!(agent.calls("brain_propose_context", note), filed);
+}
+
+/// An edit says all it does: a word in it that means nothing here, such as one
+/// for every place, is refused and the page stays as it was.
+#[test]
+fn an_unknown_field_within_an_argument_is_refused() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let slug = agent.calls("brain_search", json!({"query": "oak"}))["results"][0]["id"].clone();
+    let page = agent.calls("brain_show", json!({"slug": slug}));
+    let word = page["content"].as_str().unwrap().split_whitespace().last();
+    let edit = json!({"slug": slug, "message": "Try.",
+        "edits": [{"old_text": word, "new_text": "Tar", "all": true}]});
+    let (code, said) = agent.refused("brain_edit_page", edit);
+    assert_eq!(code, "invalid_argument", "{said}");
+    let place = "unknown arguments: edits.0.all; accepted fields in edits.0: old_text, new_text";
+    assert_eq!(said, place);
+    assert_eq!(agent.calls("brain_show", json!({"slug": slug})), page);
 }
 
 /// A client keeps the list it read last. An argument that no tool takes is

@@ -9,16 +9,20 @@
 //! [issue]
 //! projects = ["beads /srv/games/korpi", "beads ~/notes"]
 //! repositories = ["github owner/name /srv/name"]
+//! waits_on_user = "needs-user"  # the label of work that waits on the user;
+//!                               # this one when not named
 //! ```
 mod end;
 mod issues;
 mod live;
 mod page;
 mod reports;
+mod summary;
 
 use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::*;
 use ahjo_issue_contract::{Found, Item, List, Resolver, Resolving};
+use ahjo_node_kit::mcp;
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
 use anyhow::Result;
 pub use issues::{Bd, Gh};
@@ -41,6 +45,9 @@ struct Section {
     projects: Vec<String>,
     /// GitHub repositories: `github <owner>/<name> [checkout folder]` lines.
     repositories: Vec<String>,
+    /// The label of a Bead that waits on the user, where it is not
+    /// [`ahjo_issue_contract::WAITS_ON_USER`].
+    waits_on_user: Option<String>,
 }
 
 pub fn build(setup: &Setup) -> Result<Built> {
@@ -50,7 +57,8 @@ pub fn build(setup: &Setup) -> Result<Built> {
 /// Build with tracker programs supplied by a test or embedding node.
 pub fn build_with(setup: &Setup, bd: Bd, gh: Gh) -> Result<Built> {
     let section: Section = setup.config.section("issue")?;
-    let config = Config::parse(&section.projects, &section.repositories)?;
+    let config = Config::parse(&section.projects, &section.repositories)?
+        .with_waits_on_user(section.waits_on_user)?;
     let reads = migrate_reads(&setup.dir)?;
     let work = Issues::keeping(config, setup.node.id.as_str(), gh, bd, Some(reads));
     setup
@@ -223,7 +231,13 @@ impl Area for WorkArea {
         let search = Command::for_request(Effect::Reads, move |args: SearchIssues| {
             let (work, node) = (work.clone(), node.clone());
             async move {
-                let limit = page::limit(args.limit)?;
+                let is_summary = mcp::summary(args.full);
+                let usual = if is_summary && args.limit.is_none() {
+                    Some(summary::MATCHES)
+                } else {
+                    args.limit
+                };
+                let limit = page::limit(usual)?;
                 let terms = ahjo_issue_contract::text::terms(&args.query);
                 let _watching = work.subscribe();
                 let requested = work.refresh();
@@ -236,7 +250,7 @@ impl Area for WorkArea {
                     let next_cursor =
                         page::page(&mut list.projects, limit, args.cursor.as_deref())?;
                     let total = list.projects.iter().map(|listed| listed.total).sum();
-                    let items = list
+                    let mut items: Vec<IssueMatch> = list
                         .projects
                         .into_iter()
                         .flat_map(|listed| {
@@ -246,11 +260,17 @@ impl Area for WorkArea {
                             })
                         })
                         .collect();
+                    let shortened = if is_summary {
+                        summary::matches(&mut items, next_cursor.is_some())
+                    } else {
+                        None
+                    };
                     Ok(IssuesFound {
                         node,
                         items,
                         total,
                         next_cursor,
+                        shortened,
                     })
                 };
                 tokio::time::timeout(Duration::from_secs(30), read)
@@ -263,11 +283,27 @@ impl Area for WorkArea {
         let show = Command::for_request(Effect::Reads, move |args: ShowIssue| {
             let (work, node, commands) = (work.clone(), node.clone(), commands.clone());
             async move {
+                // Only a summary has a limit, so naming one asks for it.
+                let is_summary = mcp::summary(args.full.or(args.limit.map(|_| false)));
+                let limit = args.limit.map(|n| page::limit(Some(n))).transpose()?;
                 let reference = work.place(&args.reference).await?;
                 let (item, live) = tokio::join!(work.read(&reference), live::read(&commands));
-                let shown = shown(&work, node, item?).await?;
+                let item = item?;
+                // bd takes as long to read them as to read the store, and
+                // the store has their count.
+                let comments = if is_summary && limit.is_none() {
+                    (Vec::new(), item.comment_count as usize)
+                } else {
+                    work.comments(&item).await?
+                };
+                let shown = shown(&work, node, item, comments).await;
                 let standing = work.standing(&shown.item, &live);
-                Ok(IssueStands { shown, standing })
+                let stands = IssueStands { shown, standing };
+                Ok(if is_summary {
+                    IssueAnswer::Summary(Box::new(summary::issue(stands, limit)))
+                } else {
+                    IssueAnswer::Full(Box::new(stands))
+                })
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -275,7 +311,11 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.edit(&args).await?;
-                shown_changed(&work, node, item).await
+                let change = summary::Change {
+                    edited: edited(&args),
+                    ..Default::default()
+                };
+                shown_changed(&work, node, item, args.full, change).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -285,7 +325,7 @@ impl Area for WorkArea {
                 let item = work
                     .claim(&args.reference, args.assignee.as_deref())
                     .await?;
-                shown_changed(&work, node, item).await
+                shown_changed(&work, node, item, args.full, Default::default()).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -293,7 +333,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.release(&args.reference).await?;
-                shown_changed(&work, node, item).await
+                shown_changed(&work, node, item, args.full, Default::default()).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -309,7 +349,11 @@ impl Area for WorkArea {
                 let item = work
                     .comment(&args.reference, &args.text, args.author.as_deref())
                     .await?;
-                shown_changed(&work, node, item).await
+                let change = summary::Change {
+                    is_comment: true,
+                    ..Default::default()
+                };
+                shown_changed(&work, node, item, args.full, change).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -317,7 +361,11 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.link(&args.reference, &args.to, args.kind).await?;
-                shown_changed(&work, node, item).await
+                let change = summary::Change {
+                    linked: Some(args.to),
+                    ..Default::default()
+                };
+                shown_changed(&work, node, item, args.full, change).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -325,7 +373,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.unlink(&args.reference, &args.to, args.kind).await?;
-                shown_changed(&work, node, item).await
+                shown_changed(&work, node, item, args.full, Default::default()).await
             }
         });
         let work = self.work.clone();
@@ -466,27 +514,57 @@ impl Area for WorkArea {
 }
 /// What `issue_show` answers for `item`: also the line that names it to an
 /// agent, the items its family names and a Bead's latest comments.
-async fn shown(work: &Issues, node: String, item: Item) -> Result<IssueShown, Error> {
-    let (comments, earlier_comments) = work.comments(&item).await?;
+async fn shown(
+    work: &Issues,
+    node: String,
+    item: Item,
+    (comments, earlier_comments): (Vec<IssueComment>, usize),
+) -> IssueShown {
     let line = work.reference_line(&item).await;
     let family = work.family(&item);
-    Ok(IssueShown {
+    IssueShown {
         node,
         item,
         line,
         family,
         comments,
         earlier_comments,
+    }
+}
+/// As [`shown`], for an item just changed, and in short for a chat that does
+/// not ask for it in `full`: a failure here leaves the change made, and says so.
+async fn shown_changed(
+    work: &Issues,
+    node: String,
+    item: Item,
+    full: Option<bool>,
+    change: summary::Change,
+) -> Result<IssueChanged, Error> {
+    let is_summary = mcp::summary(full);
+    let comments = if is_summary && !change.is_comment {
+        (Vec::new(), item.comment_count as usize)
+    } else {
+        (work.comments(&item).await)
+            .map_err(|error| issues::change_stands(&item.reference, &error))?
+    };
+    let shown = shown(work, node, item, comments).await;
+    Ok(if is_summary {
+        IssueChanged::Summary(Box::new(summary::changed(shown, change)))
+    } else {
+        IssueChanged::Full(Box::new(shown))
     })
 }
-/// As [`shown`], for an item just changed: a failure here leaves the change
-/// made, and says so.
-async fn shown_changed(work: &Issues, node: String, item: Item) -> Result<IssueShown, Error> {
-    let reference = item.reference.clone();
-    shown(work, node, item)
-        .await
-        .map_err(|error| issues::change_stands(&reference, &error))
+
+/// The fields that `edit` gives, by the names its caller gave them.
+fn edited(edit: &EditIssue) -> Vec<String> {
+    let Ok(serde_json::Value::Object(given)) = serde_json::to_value(edit) else {
+        return Vec::new();
+    };
+    (given.into_iter().map(|(field, _)| field))
+        .filter(|field| !matches!(field.as_str(), "ref" | "full"))
+        .collect()
 }
+
 struct Socket(issues::Channel);
 impl Channel for Socket {
     fn receive(&mut self, frame: Vec<u8>) -> BoxFuture<'_, ()> {

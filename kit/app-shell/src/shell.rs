@@ -18,7 +18,7 @@ use ahjo_app_kit::panel::{Panel, PartId};
 use ahjo_app_kit::panels::PanelId;
 use ahjo_app_kit::theme::size;
 use ahjo_app_kit::widgets::inline_edit::InlineEdit;
-use ahjo_app_kit::zoom::{self, Zoom};
+use ahjo_app_kit::zoom;
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
 use ahjo_core::frame::{overlap, reserved};
 use gpui::{
@@ -907,19 +907,9 @@ impl Shell {
             cx.notify();
             return;
         }
-        // The note of a zoom says the reset key puts it back: while it
-        // shows, the key does, wherever the keyboard is. One press resets
-        // one thing: held, it does not go on to what has the keyboard.
-        if zoom::from_key(&e.keystroke, window, cx) == Some(Zoom::Reset) {
-            if e.is_held {
-                cx.stop_propagation();
-                return;
-            }
-            if let Some(reset) = frame.read(cx).zoom_reset() {
-                cx.stop_propagation();
-                window.defer(cx, move |window, cx| reset(window, cx));
-                return;
-            }
+        if frame::reset_key(&frame, e, window, cx) {
+            cx.stop_propagation();
+            return;
         }
         // Handed on by the keys panel: no chord's, whatever carries it.
         if zoom::asked() {

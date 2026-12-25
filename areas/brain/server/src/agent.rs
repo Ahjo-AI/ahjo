@@ -24,9 +24,25 @@ use crate::{Server, by, changed_on, one_section, wire};
 /// How many results a tool gives when not told, and at most.
 const RESULTS: usize = 12;
 const MOST_RESULTS: usize = 50;
+/// How far into what a search found a cursor may point.
+const MOST_FOUND: usize = 1_000;
 /// How many letters of a text a tool gives when not told, and at most.
 const LETTERS: usize = 100_000;
 const MOST_LETTERS: usize = 200_000;
+/// What a chat gets of a search and of a page when it names no limit: a search
+/// was 8 KB and a page 10 KB, before the chat could tell whether it is the
+/// one it wants (ahjo-k1dq.14). Of 207 pages found, 55% fit whole, and of the
+/// rest the start says whether to go on; of each line, enough to choose by.
+const CHAT_RESULTS: usize = 8;
+const CHAT_LETTERS: usize = 6_000;
+/// The most bytes that such an answer of a page takes, but for its own words
+/// on what it left out: quotes, new lines and letters outside ASCII take more
+/// than one each, and what is said of the page goes with its text.
+const CHAT_BYTES: usize = 9_600;
+/// The least of a page's text that is given, whatever else there is.
+const LEAST_LETTERS: usize = 1_000;
+const CHAT_RELATED: usize = 8;
+const CHAT_LINE: usize = 120;
 /// How many topics the map names at most.
 const TOPICS: usize = 500;
 
@@ -38,10 +54,9 @@ const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as 
     brain_ingest_source a whole document. Each write is a Git commit, so brain_page_history \
     shows it and it can be undone.";
 
-/// Ask the Brain a question that needs several pages put together. The user's own coding agent
-/// reads them, which takes a minute or more: brain_search is faster when a page or two would do.
-/// Each claim comes with the words of the page it rests on; open that with brain_show. `missing` is
-/// what the Brain does not hold.
+/// Ask the Brain a question that needs several pages. An agent reads them, which takes a minute or
+/// more: brain_search is faster when a page would do. Each claim quotes the page it rests on.
+/// `missing` is what the Brain does not hold.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct AskContext {
     /// A specific question to answer from the Brain.
@@ -81,12 +96,9 @@ impl From<QuestionAnswered> for AskAnswer {
     }
 }
 
-/// Search the Brain: what is known across projects and domains (methods, research, lessons) and the
-/// original records behind it. Returns pages ranked best first. Each result has its slug (use it
-/// with brain_show), kind, collection, one-line summary and matching snippet. A section match names
-/// its heading. Each result reports term coverage and whether it is weak. If has_match is false,
-/// only weak leads or no results were returned. Searches every current collection by default; name
-/// one to search only that.
+/// Search what is known across projects and domains (methods, research, lessons) and the records
+/// behind it. Gives pages best first, each with a summary and the slug that brain_show takes. If
+/// has_match is false, there are weak leads at most.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Search {
     /// Words to search for. Try aliases and plain synonyms if the first words find nothing.
@@ -97,29 +109,32 @@ struct Search {
     kind: Option<String>,
     /// Omit for every current collection, or name one.
     collection: Option<String>,
-    /// Maximum results: 12 when omitted.
+    /// Maximum results: 12, for a chat 8.
     #[schemars(range(min = 1, max = 50))]
     limit: Option<usize>,
+    /// An answer's next_cursor.
+    cursor: Option<String>,
+    /// In full.
+    full: Option<bool>,
 }
 
-/// Read one brain page by slug (or title or alias), with one-line summaries of the pages it links
-/// to and the pages that link to it, so you can follow a topic to its evidence. Typed relationships
-/// come first, by their type (about, part_of, supports, contradicts, supersedes, derived_from,
-/// same_as) or, on the page they name, by the inverse (subject_of, has_part, supported_by,
-/// contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has superseded_by and
-/// a notice: read the newer page. truncated says when a very long page was cut, and next_offset
-/// where to go on. With a section from brain_search, content is that section alone, and related and
-/// version are left out. With a revision from brain_page_history, shows the page as it was then.
+/// Read one brain page by slug, title or alias, with one-line summaries of the pages it links to
+/// and those that link to it. If it has superseded_by, read the newer page. A very long page is
+/// cut: go on from next_offset.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Show {
     /// Page slug from brain_search or brain_map, such as a [[slug]] link target.
     slug: String,
-    /// A commit from brain_page_history: show the page as it stood at that commit.
+    /// A commit from brain_page_history, to show the page as of then.
     revision: Option<String>,
-    /// Character offset into a very long page, as next_offset gives it.
+    /// Where to go on, as next_offset gives it.
     offset: Option<usize>,
     /// Only the section of this name, as brain_search gives it.
     section: Option<String>,
+    /// Maximum characters: 100000, for a chat 6000.
+    limit: Option<usize>,
+    /// In full.
+    full: Option<bool>,
 }
 
 /// Find the one canonical page for a person, organization, project, product, system, place or
@@ -179,10 +194,9 @@ struct EditPage {
 /// Create a page, or replace a whole page, at a path in the brain ending in .md. See an existing
 /// page with brain_show for the frontmatter this brain asks of its pages, such as kind and summary.
 /// Prefer brain_edit_page for a correction. Pass exactly one guard: new: true to create a page
-/// where there is none; base, the page's version from brain_show or its newest commit from
-/// brain_page_history, to change it from what you read; or replace: true to overwrite it whatever
-/// it holds. Without one, an existing page is refused as base_required, naming the version to write
-/// from. Text the page already holds is no change. Every write is a Git commit and can be undone.
+/// where there is none; base, to change it from what you read; or replace: true to overwrite it
+/// whatever it holds. Without one, an existing page is refused as base_required: read it with full.
+/// Text the page already holds is no change. Every write is a Git commit and can be undone.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct WritePage {
     /// Page path from the top of the brain, such as sailing/boat-maintenance.md.
@@ -193,7 +207,7 @@ struct WritePage {
     message: String,
     /// Create the page; refused if it exists.
     new: Option<bool>,
-    /// The page as you read it: the version brain_show gave, or brain_page_history's first revision. The write is refused if the page has changed since.
+    /// The page as you read it whole: brain_show's version, not a part's part_of. The write is refused if the page has changed since.
     base: Option<String>,
     /// Overwrite the page whatever it holds now.
     replace: Option<bool>,
@@ -268,12 +282,45 @@ struct Card {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct SearchResults {
-    results: Vec<SearchResult>,
-    /// There are more: search again with other words or a larger limit.
+    results: Vec<Found>,
+    /// There are more: search again with other words, a larger limit or next_cursor.
     truncated: bool,
+    /// Where the next results start; absent at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
     has_match: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortened: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum Found {
+    Full(SearchResult),
+    Line(FoundLine),
+}
+
+/// A result in short.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct FoundLine {
+    /// Its slug, which brain_show takes.
+    id: String,
+    title: String,
+    kind: String,
+    collection: String,
+    summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    superseded_by: Vec<String>,
+    weak: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<String>,
+    snippet: String,
+    /// The day the page last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed_on: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -307,10 +354,17 @@ struct PageRead {
     /// The part of the page that content is, where a section was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<PagePart>,
+    /// What a part is of, in place of the version: another one on the next part says that the page
+    /// changed in between, so read it again from the start. brain_write_page takes none as base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part_of: Option<String>,
     content: String,
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_offset: Option<usize>,
+    /// What this summary leaves out, and what gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortened: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -524,6 +578,12 @@ pub fn tools(server: &Server) -> AgentTools {
                     let message = "pass exactly one of new, base and replace";
                     return Err(Error::new("bad_request", message));
                 }
+                if asked.base.as_deref().is_some_and(is_part) {
+                    let message = "base is the version of a page read whole, and this is the \
+                                   part_of of a part: read the page whole";
+                    return Err(Error::new("bad_request", message));
+                }
+                let path = asked.path.clone();
                 let request = PageWrite {
                     path: asked.path,
                     text: asked.content,
@@ -534,7 +594,8 @@ pub fn tools(server: &Server) -> AgentTools {
                     local: false,
                 };
                 let did = if request.new { "Created" } else { "Updated" };
-                written(crate::write(brain, request)?, did)
+                let done = crate::write(brain, request);
+                written(done.map_err(|error| unnamed(error, &path))?, did)
             }),
             server.reads(|brain, asked: PageHistory| {
                 let limit = limit(asked.limit, RESULTS)?;
@@ -584,6 +645,25 @@ pub fn tools(server: &Server) -> AgentTools {
         ],
         renamed: RENAMED,
     }
+}
+
+/// `error`, which refused to write over the page at `path`, without the page's
+/// version when a chat asked: one that has read a part, and is told the
+/// version, could write the part back over the whole page.
+fn unnamed(error: Error, path: &str) -> Error {
+    if !mcp::summary(None) {
+        return error;
+    }
+    let why = match error.code.as_str() {
+        "base_required" | "page_exists" => "exists",
+        "page_changed" => "has changed since the version you gave",
+        _ => return error,
+    };
+    let message = format!(
+        "{path} {why}. Read it with brain_show and full, and write with the version that gives \
+         as base; brain_edit_page changes a few words without it"
+    );
+    Error::new(error.code, message)
 }
 
 /// Answers a question; one with a key goes on when its caller leaves
@@ -680,6 +760,67 @@ fn window(text: &str, offset: usize, most: usize) -> (String, Option<usize>) {
     (part, next)
 }
 
+/// What a chat gets of `text` from its letter `offset`, as [`window`], but
+/// the part ends before a code block that it would cut, and only a block that
+/// it starts in, or with, is cut. Says of the part how it stands to one.
+fn chat_window(text: &str, offset: usize, most: usize) -> (String, Option<usize>, CutBlock) {
+    let from = letter(text, offset);
+    let mut cut = CutBlock {
+        is_at_start: mcp::open_block(&text[..from]).is_some(),
+        is_at_end: false,
+    };
+    let (mut part, mut next) = window(text, offset, most);
+    if next.is_some()
+        && let Some(open) = mcp::open_block(&text[..from + part.len()])
+    {
+        if open.start > from {
+            part.truncate(open.start - from);
+            next = Some(offset + part.chars().count());
+        } else {
+            cut.is_at_end = true;
+        }
+    }
+    (part, next, cut)
+}
+
+/// Whether a part of a page starts and ends inside a code block.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct CutBlock {
+    is_at_start: bool,
+    is_at_end: bool,
+}
+
+impl CutBlock {
+    fn told(self) -> Option<String> {
+        let place = match (self.is_at_start, self.is_at_end) {
+            (false, false) => return None,
+            (true, false) => "starts",
+            (false, true) => "ends",
+            (true, true) => "starts and ends",
+        };
+        Some(format!("this part {place} inside a code block"))
+    }
+}
+
+/// Where the letter `offset` of `text` starts, in bytes.
+fn letter(text: &str, offset: usize) -> usize {
+    (text.char_indices().nth(offset)).map_or(text.len(), |(at, _)| at)
+}
+
+/// How many letters `text` starts with that take at most `bytes` in JSON.
+fn letters_in(text: &str, bytes: usize) -> usize {
+    let mut taken = 0;
+    let fit = text.chars().take_while(|letter| {
+        taken += match letter {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            letter if letter.is_control() => 6,
+            letter => letter.len_utf8(),
+        };
+        taken <= bytes
+    });
+    fit.count()
+}
+
 /// Its first `most`, and whether there were more.
 fn first<T>(mut items: Vec<T>, most: usize) -> (Vec<T>, bool) {
     let is_cut = items.len() > most;
@@ -716,8 +857,79 @@ fn related(page: &Page, relation: Option<&str>) -> Related {
     }
 }
 
+/// Where a search goes on: after how many results, of which search, and
+/// which pages those were.
+struct Cursor {
+    start: usize,
+    search: u64,
+    before: u64,
+}
+
+impl Cursor {
+    /// `found` is what the search finds now, from its first result on.
+    fn new(start: usize, search: u64, found: &[ahjo_brain_engine::Found]) -> Self {
+        let before = &found[..start.min(found.len())];
+        let mut before: Vec<&str> = before.iter().map(|one| &*one.page.slug).collect();
+        // Another order among them moves nothing after them.
+        before.sort_unstable();
+        Cursor {
+            start,
+            search,
+            before: hashed(&before),
+        }
+    }
+
+    fn read(told: &str) -> Option<Self> {
+        let mut parts = told.split('.');
+        let start = parts.next()?.parse().ok()?;
+        let mut hash = || u64::from_str_radix(parts.next()?, 16).ok();
+        let (search, before) = (hash()?, hash()?);
+        (parts.next().is_none() && start <= MOST_FOUND).then_some(Cursor {
+            start,
+            search,
+            before,
+        })
+    }
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{:x}.{:x}", self.start, self.search, self.before)
+    }
+}
+
+fn hashed(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
-    let limit = limit(asked.limit, RESULTS)?;
+    let is_summary = mcp::summary(asked.full);
+    let limit = limit(asked.limit, if is_summary { CHAT_RESULTS } else { RESULTS })?;
+    // What agents were told to say for every collection.
+    let collection = asked.collection.filter(|name| name != "all");
+    let search = hashed(&(&asked.query, &asked.kind, &asked.facet, &collection));
+    let cursor = match &asked.cursor {
+        None => None,
+        Some(told) => {
+            let cursor = Cursor::read(told).ok_or_else(|| {
+                bad(format!(
+                    "{told:?} is not a cursor a search gave: search again without a cursor"
+                ))
+            })?;
+            if cursor.search != search {
+                return Err(bad(
+                    "this cursor is of another search: give it with the query, kind, facet and \
+                     collection that search had, or search again without a cursor"
+                        .into(),
+                ));
+            }
+            Some(cursor)
+        }
+    };
+    let start = cursor.as_ref().map_or(0, |cursor| cursor.start);
     let Results {
         found,
         renamed,
@@ -728,17 +940,26 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         words: asked.query,
         kind: asked.kind,
         facet: asked.facet,
-        // What agents were told to say for every collection.
-        collection: asked.collection.filter(|name| name != "all"),
+        collection,
         is_archive: false,
-        limit: Some(limit + 1),
+        limit: Some(start + limit + 1),
     })?;
-    let (found, truncated) = first(found, limit);
     let has_match = found.iter().any(|found| !found.is_weak);
+    let has_changed =
+        (cursor.as_ref()).is_some_and(|c| c.before != Cursor::new(start, search, &found).before);
+    let next = Cursor::new(start + limit, search, &found);
+    let (found, truncated) = first(found.into_iter().skip(start).collect(), limit);
     let changed_on = changed_on(brain, &found);
     let mut told: Vec<String> = (renamed.iter())
         .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
         .collect();
+    if has_changed {
+        told.push(
+            "What this search finds has changed since the answer before, so a result may be \
+             missing here or come twice. Search without cursor for all of it as it is now."
+                .into(),
+        );
+    }
     if !unmended.is_empty() {
         told.push(format!(
             "The spelling of {} could not be checked yet. Search again in a moment.",
@@ -761,65 +982,134 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     if !has_match {
         told.push("Nothing matches closely. Try other words or an alias.".into());
     }
+    let left_out = [
+        (is_summary && truncated).then_some("more results: next_cursor as cursor, or limit"),
+        (is_summary && !found.is_empty()).then_some(
+            "paths, when a page expires, term coverage and the ends of long summaries and \
+                 snippets: full",
+        ),
+    ];
+    let result = |(found, changed_on): (ahjo_brain_engine::Found, _)| match is_summary {
+        true => Found::Line(FoundLine {
+            id: found.page.slug.clone(),
+            title: found.page.title.clone(),
+            kind: found.page.kind.clone(),
+            collection: found.page.collection.clone(),
+            summary: mcp::cut(&found.page.summary, CHAT_LINE),
+            superseded_by: found.superseded_by,
+            weak: found.is_weak,
+            section: found.section,
+            snippet: mcp::cut(&found.excerpt, CHAT_LINE),
+            changed_on,
+        }),
+        false => Found::Full(SearchResult {
+            id: found.page.slug.clone(),
+            card: card(&found.page),
+            superseded_by: found.superseded_by,
+            weak: found.is_weak,
+            term_coverage: found.coverage,
+            section: found.section,
+            snippet: found.excerpt,
+            changed_on,
+        }),
+    };
     Ok(SearchResults {
-        results: (found.into_iter().zip(changed_on))
-            .map(|(found, changed_on)| SearchResult {
-                id: found.page.slug.clone(),
-                card: card(&found.page),
-                superseded_by: found.superseded_by,
-                weak: found.is_weak,
-                term_coverage: found.coverage,
-                section: found.section,
-                snippet: found.excerpt,
-                changed_on,
-            })
-            .collect(),
+        results: (found.into_iter().zip(changed_on)).map(result).collect(),
         truncated,
+        next_cursor: truncated.then(|| next.to_string()),
         has_match,
         message: (!told.is_empty()).then(|| told.join(" ")),
+        shortened: mcp::shortened(left_out.into_iter().flatten().map(str::to_owned)),
     })
 }
 
 fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
-    let (offset, name) = (asked.offset.unwrap_or(0), asked.section.as_deref());
-    if asked.offset.is_some() && name.is_some() {
+    if asked.offset.is_some() && asked.section.is_some() {
         return Err(bad("pass offset or section, not both".into()));
     }
+    let is_summary = mcp::summary(asked.full);
+    let is_chats = is_summary || mcp::summary(None);
+    let most = match asked.limit {
+        None if is_summary => CHAT_LETTERS,
+        None => LETTERS,
+        Some(most @ 1..=MOST_LETTERS) => most,
+        Some(_) => return Err(bad(format!("limit is from 1 to {MOST_LETTERS}"))),
+    };
     let read = |now: Option<PageNow>, revision, version, text: &str| -> Result<PageRead, Error> {
-        let Some(name) = name else {
-            let (content, next_offset) = window(text, offset, LETTERS);
-            return Ok(PageRead {
-                now,
-                revision,
-                version,
-                section: None,
-                content,
-                truncated: next_offset.is_some(),
-                next_offset,
-            });
+        let letters = |text: &str| text.chars().count();
+        let length = letters(text);
+        let part = (asked.section.as_deref())
+            .map(|name| one_section(text, name, |before| format!("offset {}", letters(before))))
+            .transpose()?;
+        // A section is read as if the page ended with it.
+        let (offset, within) = match &part {
+            Some(part) => (
+                letters(&text[..part.at]),
+                &text[..part.at + part.text.len()],
+            ),
+            None => (asked.offset.unwrap_or(0), text),
         };
-        let length = |text: &str| text.chars().count();
-        let part = one_section(text, name, |before| format!("offset {}", length(before)))?;
-        let offset = length(&text[..part.at]);
-        let (content, next) = window(part.text, 0, LETTERS);
-        Ok(PageRead {
-            now: now.map(|now| PageNow {
-                related_truncated: now.related_truncated || !now.related.is_empty(),
-                related: Vec::new(),
-                ..now
-            }),
+        if part.is_none() && offset > 0 && offset >= length {
+            return Err(bad(format!(
+                "there is nothing more: the page has {length} characters, and offset {offset} is \
+                 at or past its end"
+            )));
+        }
+        let mut read = PageRead {
+            now,
             revision,
-            version: None,
-            section: Some(PagePart {
+            version,
+            section: part.as_ref().map(|part| PagePart {
                 name: part.name.to_owned(),
                 offset,
-                characters: length(part.text),
-                of: length(text),
+                characters: letters(part.text),
+                of: length,
             }),
-            content,
-            truncated: next.is_some(),
-            next_offset: next.map(|next| offset + next),
-        })
+            part_of: None,
+            content: String::new(),
+            truncated: false,
+            next_offset: None,
+            shortened: None,
+        };
+        let mut less_said = Vec::new();
+        if let Some(now) = &mut read.now {
+            if is_summary {
+                shorten(now, offset, &mut less_said);
+            }
+            // The rest of the page names them.
+            if part.is_some() {
+                now.related_truncated |= !now.related.is_empty();
+                now.related.clear();
+            }
+        }
+        let mut most = most;
+        if is_summary && asked.limit.is_none() {
+            let bytes = CHAT_BYTES.saturating_sub(mcp::size(&read));
+            let fits = letters_in(&within[letter(within, offset)..], bytes);
+            most = most.min(fits.max(LEAST_LETTERS));
+        }
+        let cut;
+        (read.content, read.next_offset, cut) = match is_chats {
+            true => chat_window(within, offset, most),
+            false => {
+                let (part, next) = window(within, offset, most);
+                (part, next, CutBlock::default())
+            }
+        };
+        read.truncated = read.next_offset.is_some();
+        let mut left_out = Vec::new();
+        if part.is_some() {
+            read.version = None;
+        }
+        if is_chats && (read.truncated || offset > 0 || part.is_some()) {
+            read.version = None;
+            read.part_of = Some(part_of(text));
+            left_out.push(rest(&read, offset, letters(within), length));
+            left_out.extend(cut.told());
+        }
+        left_out.extend(less_said);
+        read.shortened = mcp::shortened(left_out);
+        Ok(read)
     };
     if let Some(revision) = asked.revision {
         let (_, text) = brain.version(&asked.slug, &revision)?;
@@ -833,6 +1123,84 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
     let shown = brain.show(&asked.slug)?;
     let now = Some(page_now(&shown));
     read(now, None, Some(shown.version), &shown.text)
+}
+
+/// What the `part_of` of a part starts with, as no version does.
+const PART: &str = "part-";
+
+/// Names the page that a part is of. It is no version, and does not give the
+/// version away: with that, a chat could write the part back over the page.
+fn part_of(text: &str) -> String {
+    let version = ahjo_brain_engine::version(format!("a part of\n{text}").as_bytes());
+    format!("{PART}{version}")
+}
+
+fn is_part(base: &str) -> bool {
+    base.trim().starts_with(PART)
+}
+
+/// Which part of a page of `length` letters `read` is, whose text it had to
+/// `end`, and what gives the rest.
+fn rest(read: &PageRead, offset: usize, end: usize, length: usize) -> String {
+    let end = read.next_offset.unwrap_or(end);
+    let part = match read.section {
+        Some(_) => "section",
+        None => "offset",
+    };
+    let next = match read.next_offset {
+        Some(_) => "next_offset as offset, or ",
+        None => "",
+    };
+    // A revision stays as it was, and is no base to write on.
+    let (version, changed) = match read.revision {
+        Some(_) => ("", ""),
+        None => (
+            ", which also gives the version",
+            "; if part_of differs on the next part, the page has changed",
+        ),
+    };
+    let whole = if length <= LETTERS {
+        format!("{next}full without {part}{version}")
+    } else if length <= MOST_LETTERS {
+        format!("{next}limit {length} without {part}{version}")
+    } else if next.is_empty() {
+        "the parts before".to_owned()
+    } else {
+        "next_offset as offset; it is too long to give whole".to_owned()
+    };
+    format!("characters {offset} to {end} of {length}: {whole}{changed}")
+}
+
+/// Leaves of `now` what a chat gets. A later part has only what says which
+/// page it is: the first gave the rest.
+fn shorten(now: &mut PageNow, offset: usize, left_out: &mut Vec<String>) {
+    if offset > 0 {
+        now.facets.clear();
+        now.entity.clear();
+        now.also.clear();
+        now.related_truncated |= !now.related.is_empty();
+        now.related.clear();
+        left_out.push("facets and related pages: the part without offset".to_owned());
+        return;
+    }
+    let all = now.related.len();
+    now.related.truncate(CHAT_RELATED);
+    if all > CHAT_RELATED {
+        now.related_truncated = true;
+        left_out.push(format!(
+            "{} of {all} related pages: full",
+            all - CHAT_RELATED
+        ));
+    }
+    let mut is_cut = false;
+    for page in &mut now.related {
+        let line = mcp::cut(&page.summary, CHAT_LINE);
+        is_cut |= line != page.summary;
+        page.summary = line;
+    }
+    if is_cut {
+        left_out.push("the ends of related summaries: full".to_owned());
+    }
 }
 
 fn page_now(shown: &Shown) -> PageNow {
@@ -1086,6 +1454,47 @@ mod tests {
         assert_eq!(window(text, 0, 3), ("höy".into(), Some(3)));
         assert_eq!(window(text, 3, 9), ("läys".into(), None));
         assert_eq!(window(text, 9, 9), (String::new(), None));
+    }
+
+    #[test]
+    fn a_chats_parts_keep_code_blocks_whole_and_join_up() {
+        let text = "Näin:\n\n```sh\nls -l\n```\n\nand\n\n~~~\na long block of code\n~~~\nEnd.";
+        let cut = |is_at_start, is_at_end| CutBlock {
+            is_at_start,
+            is_at_end,
+        };
+        // It ends before the block, though more would fit.
+        let (part, next, how) = chat_window(text, 0, 15);
+        assert_eq!((part.as_str(), next), ("Näin:\n\n", Some(7)));
+        assert_eq!(how, cut(false, false));
+        // One longer than a part is cut, and each part says so.
+        let long = text.find("~~~").map(|at| text[..at].chars().count());
+        let (part, next, how) = chat_window(text, long.unwrap(), 10);
+        assert_eq!((part.as_str(), how), ("~~~\na long", cut(false, true)));
+        let (part, _, how) = chat_window(text, next.unwrap(), 5);
+        assert_eq!((part.as_str(), how), (" bloc", cut(true, true)));
+        for most in 1..80 {
+            let (mut whole, mut at) = (String::new(), Some(0));
+            while let Some(offset) = at {
+                let (part, next, how) = chat_window(text, offset, most);
+                let is_open = mcp::open_block(&format!("{whole}{part}")).is_some();
+                assert_eq!(is_open, how.is_at_end, "{most}: {part}");
+                whole.push_str(&part);
+                at = next;
+            }
+            assert_eq!(whole, text, "{most}");
+        }
+    }
+
+    #[test]
+    fn letters_are_counted_by_what_json_makes_of_them() {
+        let text = "a\"\n\\ä–\u{1}\u{8}b";
+        for bytes in 0..40 {
+            let fit = letters_in(text, bytes);
+            let part: String = text.chars().take(fit).collect();
+            assert!(mcp::size(&part) - 2 <= bytes, "{bytes}: {part:?}");
+        }
+        assert_eq!(letters_in(text, 40), text.chars().count());
     }
 
     #[test]

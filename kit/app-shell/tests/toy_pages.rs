@@ -952,6 +952,26 @@ fn an_agents_edit_to_app_json_reaches_the_page_and_the_apps_own_writes_do_not(
     );
     assert!(status(&shell, cx).starts_with("Settings read again from "));
 
+    // A theme that does not exist is said by name, and stays said when
+    // something else in the file changes (ahjo-k5ig).
+    let known = edited.theme.clone();
+    edited.theme = "no-such-theme".into();
+    for loud in [false, true] {
+        let heard = a.read_with(cx, |a, _| a.changed);
+        edited.set_value("toy-a", "loud", serde_json::json!(loud));
+        std::fs::write(&settings, ahjo_app_kit::settings_file::text(&edited)).unwrap();
+        until(cx, "the edit heard", |cx| {
+            a.read_with(cx, |a, _| a.changed > heard)
+        });
+        assert!(status(&shell, cx).contains("\"no-such-theme\""));
+    }
+    edited.theme = known;
+    std::fs::write(&settings, ahjo_app_kit::settings_file::text(&edited)).unwrap();
+    until(cx, "read again", |cx| {
+        status(&shell, cx).starts_with("Settings read again from ")
+    });
+    a.update(cx, |a, _| a.changed = 1);
+
     // Turned off on the Settings page: one write, and Alpha hears it once.
     click(cx, "tab-settings");
     click(cx, "settings-group-toy-a");

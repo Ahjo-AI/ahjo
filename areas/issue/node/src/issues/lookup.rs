@@ -203,7 +203,10 @@ impl Issues {
         matches!(reference, Ok(IssueRef::Bead { .. })).then(|| {
             let stores = self.0.read_stores();
             let beads = stores.iter().flat_map(|items| items.iter());
-            ahjo_issue_contract::Board::of(beads, live, jiff::Timestamp::now()).standing(item)
+            let label = self.0.config.waits_on_user.as_deref();
+            let label = label.unwrap_or(ahjo_issue_contract::WAITS_ON_USER);
+            let now = jiff::Timestamp::now();
+            ahjo_issue_contract::Board::of(beads, label, live, now).standing(item)
         })
     }
 }
@@ -268,6 +271,7 @@ mod tests {
             Issues::keeping(
                 super::super::config::Config {
                     projects: projects.clone(),
+                    ..Default::default()
                 },
                 "n1",
                 super::super::github::Gh::new(fake.dir.join("gh").display().to_string()),

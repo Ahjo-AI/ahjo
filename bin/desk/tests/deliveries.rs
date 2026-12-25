@@ -98,7 +98,7 @@ fn a_bead_is_told_once_of_an_answer_also_when_the_desk_ends_meanwhile() {
     });
     assert_eq!(
         read(&home, "beads/lamps-1/comments"),
-        "L1 Robin: picked Oak — \"Not \"Ash\"\n-f\" (desk show L1) [desk:L1:3]\n"
+        "L1 Robin (on the command line): picked Oak — \"Not \"Ash\"\n-f\" (desk show L1) [desk:L1:3]\n"
     );
     // The other is still to be answered.
     assert!(has(&home, "beads/lamps-1/needs-robin"));
@@ -186,10 +186,42 @@ fn an_answer_is_stored_whatever_bd_does_and_what_is_parked_is_said_and_tried_on_
         "1 delivery given up.\n"
     );
     assert_eq!(home.desk(&["sync"]), "Everything is delivered.\n");
-    assert!(read(&home, "beads/lamps-1/comments").starts_with("L1 Robin: picked Oak"));
+    assert!(
+        read(&home, "beads/lamps-1/comments")
+            .starts_with("L1 Robin (on the command line): picked Oak")
+    );
     assert_eq!(read(&home, "beads/lamps-2/comments"), "");
     assert!(!health(&home).contains("no longer tried"));
     drop(server);
+}
+
+/// Health names what needs the user, not what is under way.
+#[test]
+fn a_parked_delivery_that_is_tried_again_is_not_said_to_be_given_up() {
+    let home = lamps("");
+    let server = home.serve();
+    ask(&home, "lamps-1", &[]);
+    home.until("it is marked", || has(&home, "beads/lamps-1/ask-L1"));
+    home.file("bd-fails", "the database is locked\n");
+    home.desk(&["answer", "L1", "--pick", "Oak"]);
+    park(&home, server);
+    let _server = home.serve();
+    let is_parked = || health(&home).contains("no longer tried");
+    home.until("it says so", is_parked);
+
+    std::fs::remove_file(home.dir.path().join("bd-fails")).unwrap();
+    home.file("bd-hangs", "");
+    std::thread::scope(|scope| {
+        scope.spawn(|| home.run(&["sync"]));
+        home.until("it is tried", || has(&home, "bd-hung"));
+        // Before this try ends by itself, after 30 seconds.
+        let tried = std::time::Instant::now();
+        while is_parked() {
+            assert!(tried.elapsed().as_secs() < 20, "health still says so");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::remove_file(home.dir.path().join("bd-hangs")).unwrap();
+    });
 }
 
 /// A `brain` that keeps what it is given, and how it was run. It refuses a
@@ -249,12 +281,12 @@ fn an_answered_ask_is_a_page_of_the_brain_the_desk_is_connected_to() {
     let page = read(&home, "page");
     for part in [
         "---\nkind: note\nsummary: \"Lamps decision desk L1 (lamps-1), round 1, ",
-        "Which wood? Robin picked A. Oak: \\\"It lasts.\\\"\"\nfacets: [lamps]\n\
+        "Which wood? Robin (on the command line) picked A. Oak: \\\"It lasts.\\\"\"\nfacets: [lamps]\n\
          aliases: [L1, \"Lamps L1\"]\norigin: desk\nupdated: ",
         "\nlevel: 2\n---\n\n# L1: Which wood?\n",
         "**Question:** See \\[\\[woods]] and [redacted]?\n",
         "- A. Oak: it lasts\n- B. Ash\n",
-        "**Robin:** picked **A. Oak**: \"It lasts.\"\n",
+        "**Robin (on the command line):** picked **A. Oak**: \"It lasts.\"\n",
     ] {
         assert!(page.contains(part), "{part}\nis not in\n{page}");
     }
@@ -295,7 +327,10 @@ fn a_page_for_another_programs_brain_is_a_file_there_that_is_committed() {
     );
     assert_eq!(runs, wanted);
     let page = read(&home, "notes/desk/lamps/desk-lamps-l1.md");
-    assert!(page.contains("**Robin:** picked **B. Ash**"), "{page}");
+    assert!(
+        page.contains("**Robin (on the command line):** picked **B. Ash**"),
+        "{page}"
+    );
 }
 
 #[test]

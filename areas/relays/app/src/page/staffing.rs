@@ -211,10 +211,12 @@ impl RelaysPage {
     }
 
     /// Every write's end calls this once `writing` is false: the picks made
-    /// for a seat while it was in flight go on that seat, then a card being
-    /// left saves the rest of its edits and closes.
+    /// for a seat while it was in flight go on that seat, then what else was
+    /// done meanwhile is written, then a card being left saves the rest of
+    /// its edits and closes.
     pub(super) fn staff_picked_meanwhile(&mut self, cx: &mut Context<Self>) {
         self.write_staff_picked(cx);
+        self.write_waiting(cx);
         self.go_on_leaving(cx);
     }
     /// The next pick made for a seat goes on it as the last write left it.
@@ -233,10 +235,7 @@ impl RelaysPage {
         let (Some(seat), Some(_)) = (seat, &self.state.relay_etag) else {
             self.staff_pending.clear();
             let lost = "The staffing picked meanwhile was not saved; pick it again.";
-            self.state.error = Some(match self.state.error.take() {
-                Some(error) => format!("{error} {lost}"),
-                None => lost.to_owned(),
-            });
+            self.say_refused(lost.into());
             cx.notify();
             return;
         };

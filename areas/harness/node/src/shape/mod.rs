@@ -39,7 +39,7 @@ use ahjo_harness_contract::shape::{
     Basis, HARNESSES, Harness, INVALID, Instruction, Load, Origin, SeenSkill, Shape, Source,
     harness,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use super::Home;
@@ -180,6 +180,18 @@ pub fn folder(home: &Home, dir: &str) -> Result<PathBuf, Error> {
             format!("{dir:?} is not a full path; type one such as ~/project"),
         ));
     }
+    let clean = lexical(&path);
+    if !clean.is_dir() {
+        return Err(Error::new(
+            ahjo_harness_contract::shape::NOT_FOUND,
+            format!("{} is not a folder", clean.display()),
+        ));
+    }
+    Ok(clean)
+}
+
+/// `path` with its `.` and `..` worked out as written, links not followed.
+fn lexical(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -190,13 +202,7 @@ pub fn folder(home: &Home, dir: &str) -> Result<PathBuf, Error> {
             other => clean.push(other),
         }
     }
-    if !clean.is_dir() {
-        return Err(Error::new(
-            ahjo_harness_contract::shape::NOT_FOUND,
-            format!("{} is not a folder", clean.display()),
-        ));
-    }
-    Ok(clean)
+    clean
 }
 
 /// The folder and every folder above it, the top first.
@@ -281,6 +287,16 @@ pub fn source(path: &Path, origin: Origin, hooks: bool) -> Source {
         present: path.is_file(),
         hooks,
     }
+}
+
+/// Each file once, under the first name it has: with the home folder shown,
+/// the user's settings are also where a project's would be.
+pub fn once(files: Vec<Source>) -> Vec<Source> {
+    let mut seen = BTreeSet::new();
+    let new = |f: &Source| seen.insert(canonical(Path::new(&f.path)));
+    let mut files = files;
+    files.retain(new);
+    files
 }
 
 /// The front matter of a `SKILL.md`: its `key: value` lines, a folded or

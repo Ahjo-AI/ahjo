@@ -193,10 +193,17 @@ impl Panel {
         let note = |words: String, colour| pane::label(t, words).text_color(colour);
         if !b.query.is_empty() {
             if let Some(e) = &b.search_error {
-                out.push(note(e.clone(), t.error).into_any_element());
+                let error = note(e.clone(), t.error).debug_selector(|| "brain-search-error".into());
+                out.push(error.into_any_element());
             } else if b.results.is_empty() && !b.searching {
+                let nothing = pane::empty(t, b.nothing(), None);
+                let nothing_id = match b.may_find_more() {
+                    true => "brain-nothing-yet",
+                    false => "brain-nothing",
+                };
                 out.push(
-                    pane::empty(t, format!("Nothing found for “{}”.", b.query), None)
+                    nothing
+                        .debug_selector(move || nothing_id.into())
                         .into_any_element(),
                 );
             }

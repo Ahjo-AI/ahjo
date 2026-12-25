@@ -17,8 +17,8 @@
 //! names: `command_search` finds the writes among those, each with its own
 //! tool to run it, and no other.
 //!
-//! In a set that forwards another server ([`ToolSet::forward`]) the three find
-//! and run that server's tools too, from the list it gives, by its own hints
+//! In a set that forwards other servers ([`ToolSet::forward`]) the three find
+//! and run those servers' tools too, from the list each gives, by its own hints
 //! of what each does.
 //!
 //! Both run a command the way `tools/call` does: the same `node` check,
@@ -30,10 +30,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::once::Once;
-use super::upstream::{Answer, Upstream};
+use super::upstream::{Answer, Listed, Upstream};
 use crate::config::NodeSection;
 use crate::{Command, Effect, Listing};
 use ahjo_core::{Error, NodeId};
+use futures_util::StreamExt;
+use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -56,18 +59,8 @@ pub struct ToolSet {
     pub instructions: fn(&NodeSection) -> String,
     /// What `command_search` knows people call the commands' words.
     pub vocabulary: Vocabulary,
-    /// An area whose upstream MCP server ([`super::Upstream`], from
-    /// [`crate::Area::upstream`]) the set forwards: it lists that server's
-    /// tools after its own, as the server lists them, and calls them
-    /// through it. The set leaves the area's own commands: it names none of
-    /// them, and `command_search`, `command_read` and `command_change` find
-    /// and run the server's tools in their place.
-    pub forward: Option<&'static str>,
-    /// Which of the forwarded server's tools the set lists, by name or by an
-    /// old name the server says still answers; `None` lists all.
-    /// `command_search` finds the others, and each still answers to its
-    /// name.
-    pub forwarded: Option<&'static [&'static str]>,
+    /// The areas whose own MCP servers the set forwards.
+    pub forward: &'static [Forward],
     /// The changes `command_change` runs, by command name, if the set names
     /// it: `None` runs every change the set reaches, a list only those.
     /// `command_search` finds the others without a tool to run them, and
@@ -85,6 +78,62 @@ pub struct ToolSet {
     pub renamed: &'static [Renamed],
     /// The clients known to call through the connectors' door ([`Client`]).
     pub clients: &'static [Client],
+}
+
+/// An area whose upstream MCP server ([`super::Upstream`], from
+/// [`crate::Area::upstream`]) a set forwards: it lists that server's tools
+/// after its own, as the server lists them, and calls them through it. The
+/// set leaves the area's own commands: it names none of them, and
+/// `command_search`, `command_read` and `command_change` find and run the
+/// server's tools in their place.
+#[derive(Clone, Copy)]
+pub struct Forward {
+    pub area: &'static str,
+    /// Which of the server's tools the set lists, by name or by an old name
+    /// the server says still answers; `None` lists all. `command_search`
+    /// finds the others, and each still answers to its name.
+    pub lists: Option<&'static [&'static str]>,
+}
+
+/// A server a set forwards, as the node reaches it.
+#[derive(Clone)]
+pub(super) struct Forwarded {
+    pub upstream: Arc<Upstream>,
+    /// What its tools are found under.
+    pub area: &'static str,
+    /// [`Forward::lists`].
+    pub lists: Option<&'static [&'static str]>,
+}
+
+/// The server of `servers` that has a tool called `name`, with the tools it
+/// lists: the first to say so, so that one which does not answer holds up no
+/// other's. An error only when none has it and some did not say.
+pub(super) async fn serving(
+    servers: &[Forwarded],
+    name: &str,
+) -> Result<Option<(Arc<Upstream>, Listed)>, Error> {
+    let mut asked: FuturesUnordered<_> = (servers.iter())
+        .map(|server| async { (&server.upstream, server.upstream.tools().await) })
+        .collect();
+    let mut silent: Option<Error> = None;
+    while let Some((upstream, listed)) = asked.next().await {
+        match listed {
+            Ok(tools) if tools.tool(name).is_some() => {
+                return Ok(Some((upstream.clone(), tools)));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                silent = Some(match silent {
+                    Some(other) => {
+                        let both = format!("{}; {}", other.message, error.message);
+                        Error::new(other.code, both)
+                    }
+                    None => error,
+                });
+            }
+        }
+    }
+    silent.map_or(Ok(None), Err)
 }
 
 /// A client of a connector, such as ChatGPT.
@@ -170,10 +219,10 @@ pub struct Arrival<'a> {
 }
 
 impl ToolSet {
-    /// Whether the set leaves the area `name` to the server it forwards
-    /// ([`ToolSet::forward`]).
+    /// Whether the set leaves the area `name` to the server of it that it
+    /// forwards ([`ToolSet::forward`]).
     pub fn leaves(&self, name: &str) -> bool {
-        self.forward == Some(name)
+        self.forward.iter().any(|forward| forward.area == name)
     }
 }
 
@@ -207,9 +256,8 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                 set.name
             )));
         }
-        if let Some(area) = set.forward
-            && !areas.iter().any(|a| a.name == area)
-        {
+        let is_area = |area: &str| areas.iter().any(|a| a.name == area);
+        if let Some(Forward { area, .. }) = set.forward.iter().find(|f| !is_area(f.area)) {
             return Err(conflict(format!(
                 "the tool set {} forwards {area}, which is no area",
                 set.name
@@ -320,7 +368,7 @@ struct CommandsFound {
     hint: Option<String>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 struct CommandMatch {
     name: String,
     /// reads, writes, sets or destroys.
@@ -332,11 +380,12 @@ struct CommandMatch {
     run_with: Option<String>,
     /// Cut short with … where it is long; the input schema then holds it whole.
     description: String,
-    /// Its arguments in one line: required ones first, optional ones with ?, choices with |.
-    arguments: String,
+    /// Its arguments in one line: required ones first, optional ones with ?, choices with |. Absent beside the input schema, which holds them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arguments: Option<String>,
     /// Which of your words matched which part of the command.
     why: String,
-    /// Given for a command asked for by its exact name, and for a clear match.
+    /// Given for a command asked for by its exact name, and for a clear match whose schema is short.
     #[serde(skip_serializing_if = "Option::is_none")]
     input_schema: Option<Value>,
 }
@@ -399,7 +448,7 @@ impl Runs {
         }
     }
 
-    /// The tool that runs `name`, a tool of the forwarded server that does
+    /// The tool that runs `name`, a tool of a forwarded server that does
     /// `effect`: a relay where the set has one for it, else its own.
     fn with_forwarded(self, name: &str, effect: Effect) -> &str {
         if effect.reads() && self.direct.contains(&READ) {
@@ -438,12 +487,11 @@ pub(super) struct Relays {
     pub runs: Runs,
     pub renamed: &'static [Renamed],
     pub once: Arc<Once>,
-    /// The server whose tools the set forwards, and the area its tools are
-    /// found under.
-    pub forward: Option<(Arc<Upstream>, &'static str)>,
+    /// The servers whose tools the set forwards.
+    pub forward: Vec<Forwarded>,
 }
 
-/// A call of a relay that may be for a tool of the forwarded server.
+/// A call of a relay that may be for a tool of a forwarded server.
 pub(super) struct Given {
     pub command: String,
 }
@@ -469,12 +517,15 @@ impl Relays {
         })
     }
 
-    /// What `args`, a relay's, ask for, if that is no command of this node:
-    /// a tool of the forwarded server, or nothing there is. Arguments the
-    /// relay does not take are its own to refuse.
-    pub(super) fn given(&self, args: &Value) -> Option<Given> {
+    /// What `args`, those of `relay`, ask for, if that is no command of this node:
+    /// a tool of a forwarded server, or nothing there is. Arguments the
+    /// `relay` does not take are its own to refuse.
+    pub(super) fn given(&self, relay: &str, args: &Value) -> Option<Given> {
         let fields = args.as_object()?;
-        let taken = |field: &String| ["command", "arguments", super::once::KEY].contains(&&**field);
+        let taken = |field: &String| {
+            ["command", "arguments"].contains(&&**field)
+                || relay == CHANGE && field == super::once::KEY
+        };
         let arguments = fields.get("arguments");
         if !fields.keys().all(taken) || arguments.is_some_and(|a| !a.is_object() && !a.is_null()) {
             return None;
@@ -487,27 +538,28 @@ impl Relays {
         })
     }
 
-    /// Whether `relay` runs `name`, a tool of the forwarded server that does
+    /// Whether `relay` runs `name`, a tool of a forwarded server that does
     /// `effect`; else why not.
     pub(super) fn admits(&self, relay: &str, name: &str, effect: Effect) -> Result<(), Error> {
         let with = self.runs.with_forwarded(name, effect);
         admits(relay, name, effect, self.runs, Some(with))
     }
 
-    /// Runs the forwarded server's tool that `args`, those of `relay`, name.
+    /// Runs the tool of `upstream` that `args`, those of `relay`, name.
     /// The answer to a key is kept as [`run`](Relays::run)'s is; only one
     /// that went well, so that a failed change can be sent again.
     pub(super) async fn forwarded(
         &self,
+        upstream: Arc<Upstream>,
         relay: &Command,
         given: Given,
         args: &Value,
     ) -> Result<Answer, Error> {
-        let Some((upstream, _)) = self.forward.clone() else {
-            return Err(unknown(&given.command));
-        };
         let mut args = args.clone();
-        super::once::hoist(&mut args);
+        // One among a read's arguments is the server's to refuse.
+        if relay.name == CHANGE {
+            super::once::hoist(&mut args)?;
+        }
         // A retry by the tool's other name is the same call to its key.
         args["command"] = given.command.clone().into();
         // A refusal goes back as the server gave it, past the key's keeper,
@@ -570,31 +622,36 @@ impl Relays {
         })
     }
 
-    /// `command_search`, over this node's commands and the forwarded server's
-    /// tools. When that server does not answer, the rest is searched and the
+    /// `command_search`, over this node's commands and the forwarded servers'
+    /// tools. When one of those does not answer, the rest is searched and the
     /// answer says so.
     async fn search(&self, args: SearchCommands) -> Result<CommandsFound, Error> {
-        let mut silent = None;
-        let theirs = match &self.forward {
-            None => Vec::new(),
-            Some((upstream, area)) => match upstream.tools_within(SEARCH_WAITS).await {
-                Ok(listed) => listed.tools,
+        let asked = (self.forward.iter()).map(|it| it.upstream.tools_within(SEARCH_WAITS));
+        let answers = join_all(asked).await;
+        let (mut theirs, mut silent) = (Vec::new(), Vec::new());
+        for (server, answer) in self.forward.iter().zip(answers) {
+            match answer {
+                Ok(listed) => theirs.push((server.area, listed.tools)),
                 Err(error) => {
                     eprintln!("ahjo: {error}; its tools are not searched");
-                    silent = Some(*area);
-                    Vec::new()
+                    silent.push(server.area);
                 }
-            },
-        };
+            }
+        }
         let own = Entry::commands(&self.every, self.runs);
-        let area = self.forward.as_ref().map_or("", |(_, area)| area);
         let forwarded = (theirs.iter())
-            .filter(|tool| !self.every.iter().any(|c| tool["name"] == c.name))
-            .filter_map(|tool| Entry::forwarded(tool, area, self.runs));
+            .flat_map(|(area, tools)| tools.iter().map(move |tool| (*area, tool)))
+            .filter(|(_, tool)| !self.every.iter().any(|c| tool["name"] == c.name))
+            .filter_map(|(area, tool)| Entry::forwarded(tool, area, self.runs));
         let every: Vec<Entry> = own.chain(forwarded).collect();
-        let missing = silent.map(|area| format!("The {area} tools could not be searched now."));
-        let most = MOST_BYTES - missing.as_ref().map_or(0, |said| said.len() + 20);
-        let mut found = find(&every, self.vocabulary, args, most)?;
+        let missing = (!silent.is_empty()).then(|| {
+            format!(
+                "The {} tools could not be searched now.",
+                silent.join(" and ")
+            )
+        });
+        let room = missing.as_ref().map_or(0, |said| said.len() + 20);
+        let mut found = find(&every, self.vocabulary, args, room)?;
         if let Some(missing) = missing {
             found.hint = Some(match found.hint {
                 Some(hint) => format!("{hint} {missing}"),
@@ -656,11 +713,16 @@ fn admits(
     }
 }
 
-/// How long a search waits for the forwarded server's list.
+/// How long a search waits for the forwarded servers' lists.
 const SEARCH_WAITS: Duration = Duration::from_secs(2);
 
 /// The most bytes an answer of `command_search` takes, a schema aside.
 const MOST_BYTES: usize = 1_000;
+
+/// The most bytes an answer takes with the schema of a clear match. A longer
+/// schema is given by the command's exact name, whole however long it is: who
+/// asks for it so means to run it.
+const MOST_WITH_SCHEMA: usize = 2_000;
 
 /// The longest name a forwarded tool is found by, in bytes, as MCP has it.
 const LONGEST_NAME: usize = 128;
@@ -691,7 +753,7 @@ struct Term {
     word: Option<String>,
 }
 
-/// What `command_search` finds: a command of this node, or a tool of the
+/// What `command_search` finds: a command of this node, or a tool of a
 /// server the set forwards.
 struct Entry<'a> {
     name: &'a str,
@@ -787,7 +849,7 @@ impl<'a> Entry<'a> {
             does: self.effect.word(),
             run_with: self.run_with.map(str::to_owned),
             description,
-            arguments: short(&arguments, most_arguments),
+            arguments: (!whole).then(|| short(&arguments, most_arguments)),
             why: short(why, most_why),
             input_schema: whole.then_some(schema),
         }
@@ -835,13 +897,15 @@ fn short(text: &str, most: usize) -> String {
 /// the vocabulary says they mean, best first, as many as [`MOST_BYTES`]
 /// hold at a time, the best with its schema when it is the clear one; else
 /// the names nearest to the query and the areas, so a caller always has a
-/// next step.
+/// next step. A name among other words comes first with its schema, and what
+/// the words find after it. `room` is left free for what the caller adds.
 fn find(
     every: &[Entry],
     vocabulary: Vocabulary,
     args: SearchCommands,
-    most: usize,
+    room: usize,
 ) -> Result<CommandsFound, Error> {
+    let (most, most_with_schema) = (MOST_BYTES - room, MOST_WITH_SCHEMA - room);
     let offset = match args.cursor.as_deref() {
         None => 0,
         Some(cursor) => cursor.parse::<usize>().map_err(|_| {
@@ -860,28 +924,35 @@ fn find(
                 && area.as_deref().is_none_or(|area| c.area == area)
         })
         .collect();
-    let query = args
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
+    let asked = args.query.as_deref().unwrap_or_default().trim();
+    let query = asked.to_lowercase();
     // A command's exact name, as `issue_edit`, `issue edit` or `issue-edit`.
-    let exact = query.replace([' ', '-'], "_");
-    if let Some(command) = candidates.iter().find(|c| c.name == exact) {
+    let named = |said: &str| {
+        let form = one_form(said);
+        let same = |c: &&&Entry| one_form(c.name) == form;
+        (candidates.iter().find(|c| c.name == said)).or_else(|| candidates.iter().find(same))
+    };
+    if let Some(command) = named(asked) {
         return Ok(CommandsFound {
             commands: vec![command.matched("its name", true)],
             total: 1,
             ..CommandsFound::default()
         });
     }
+    // Or the one name among its words, as in `schema of issue_edit`.
+    let mut among = asked
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.chars().all(char::is_alphanumeric))
+        .filter_map(named);
+    let named = among.next().filter(|_| among.next().is_none()).copied();
     let terms = terms(&query, vocabulary);
     // How many matches are near the best; the first page shows only those.
     let mut strong = usize::MAX;
     // Whether the best is the one meant: each word met it, and no other is
     // near.
     let mut clear = false;
-    let ranked: Vec<(&Entry, String)> = if terms.is_empty() {
+    let mut ranked: Vec<(&Entry, String)> = if terms.is_empty() {
         if area.is_none() && args.effect.is_none() {
             return Ok(CommandsFound {
                 areas: areas(every),
@@ -912,12 +983,12 @@ fn find(
                 1.0 + (candidates.len().max(1) as f64 / named as f64).ln()
             })
             .collect();
-        let mut scored: Vec<(f64, usize, &Entry, Vec<String>)> = candidates
+        let mut scored: Vec<(f64, usize, &Entry, Vec<String>, usize)> = candidates
             .iter()
             .enumerate()
             .filter_map(|(at, command)| {
-                let (score, why) = score(command, &terms, &weights);
-                (score > 0.0).then_some((score, at, *command, why))
+                let (score, why, met) = score(command, &terms, &weights);
+                (score > 0.0).then_some((score, at, *command, why, met))
             })
             .collect();
         // Of two that match equally well, the one whose name says less that
@@ -930,18 +1001,35 @@ fn find(
                 .then_with(|| a.2.words.len().cmp(&b.2.words.len()))
                 .then(a.1.cmp(&b.1))
         });
-        // A match much weaker than the best is noise on the first page:
-        // once a noun and a verb matched, the noun alone is not enough.
-        // It is still a match, on the pages after.
-        if let Some(best) = scored.first() {
-            strong = scored.iter().filter(|s| s.0 * 3.0 >= best.0 * 2.0).count();
-            clear = strong == 1 && best.3.len() == terms.len();
+        // A match much weaker than the best is noise on the first page. So
+        // is one by a single word of its name once two of the best's were
+        // meant, a noun and a verb: the noun alone is not enough, nor the
+        // verb, however rare the words are among all the commands. They are
+        // still matches, on the pages after.
+        if let Some((most, _, _, why, met)) = scored.first() {
+            let (most, meets_all, met) = (*most, why.len() == terms.len(), *met);
+            let is_weak = |met_too: usize| met >= 2 && met_too < 2;
+            scored.sort_by_key(|s| is_weak(s.4));
+            strong = (scored.iter())
+                .filter(|s| s.0 * 3.0 >= most * 2.0 && !is_weak(s.4))
+                .count();
+            clear = strong == 1 && meets_all;
         }
         scored
             .into_iter()
-            .map(|(_, _, c, why)| (c, why.join(", ")))
+            .map(|(_, _, c, why, _)| (c, why.join(", ")))
             .collect()
     };
+    if let Some(named) = named {
+        let at = ranked.iter().position(|(c, _)| c.name == named.name);
+        if let Some(at) = at {
+            ranked.remove(at);
+        }
+        ranked.insert(0, (named, "its name".to_owned()));
+        if at.is_none_or(|at| at >= strong) {
+            strong = strong.saturating_add(1);
+        }
+    }
     if ranked.is_empty() {
         let within = match &area {
             Some(area) if candidates.is_empty() => {
@@ -970,36 +1058,67 @@ fn find(
         ));
     }
     let page = if offset == 0 { PAGE.min(strong) } else { PAGE };
-    let mut commands: Vec<CommandMatch> = ranked
+    let first = ranked
+        .get(offset)
+        .map(|(command, why)| (*command, why.clone()));
+    let whole = first
+        .filter(|_| offset == 0 && (clear || named.is_some()))
+        .map(|(command, why)| command.matched(&why, true));
+    let commands: Vec<CommandMatch> = ranked
         .into_iter()
         .skip(offset)
         .take(page)
         .map(|(command, why)| command.matched(&why, false))
         .collect();
-    let schema = (clear && offset == 0).then(|| {
-        let best = &commands[0].name;
-        let best = every.iter().find(|c| c.name == *best);
-        best.map(|best| best.matched("", true).input_schema)
-    });
-    loop {
-        let next = offset + commands.len();
-        let mut found = CommandsFound {
+    let answer = |count: usize| {
+        let next = offset + count;
+        CommandsFound {
+            commands: commands[..count].to_vec(),
             total,
             next_cursor: (next < total).then(|| next.to_string()),
-            hint: (offset == 0 && strong < PAGE.min(total) && commands.len() == strong)
+            hint: (offset == 0 && strong < PAGE.min(total) && count == strong)
                 .then(|| "Weaker matches follow under next_cursor.".to_owned()),
-            commands,
             ..CommandsFound::default()
-        };
-        if bytes(&found) <= most || found.commands.len() < 2 {
-            if let Some(schema) = schema.flatten() {
-                found.commands[0].input_schema = schema;
+        }
+    };
+    // As many as fit, and one always.
+    for count in (2..=commands.len()).rev() {
+        let mut found = answer(count);
+        let fits = bytes(&found) <= most;
+        if let Some(whole) = &whole {
+            found.commands[0] = whole.clone();
+            if fits && bytes(&found) <= most_with_schema {
+                return Ok(found);
             }
+        } else if fits {
             return Ok(found);
         }
-        commands = found.commands;
-        commands.pop();
     }
+    let mut found = answer(commands.len().min(1));
+    if let Some(whole) = whole {
+        let without = std::mem::replace(&mut found.commands[0], whole);
+        if bytes(&found) > most_with_schema {
+            // The cursor says as much.
+            found.hint = None;
+        }
+        if named.is_none() && bytes(&found) > most_with_schema {
+            let ask = format!(
+                "Search for {} by its exact name for its input schema.",
+                without.name
+            );
+            found.hint = Some(match found.hint {
+                Some(hint) => format!("{hint} {ask}"),
+                None => ask,
+            });
+            found.commands[0] = without;
+        }
+    }
+    Ok(found)
+}
+
+/// `name` in the one form that names are compared in.
+fn one_form(name: &str) -> String {
+    name.to_lowercase().replace([' ', '-'], "_")
 }
 
 /// How many bytes `found` is as it is sent.
@@ -1074,29 +1193,36 @@ fn noun(name: &str) -> &str {
     name.split('_').next().unwrap_or(name)
 }
 
-/// How well `command` answers `terms`, each weighed as given; and which
-/// word matched where.
-fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>) {
+/// How well `command` answers `terms`, each weighed as given; which word
+/// matched where; and how many words of its name they met.
+fn score(command: &Entry, terms: &[Term], weights: &[f64]) -> (f64, Vec<String>, usize) {
     let mut total = 0.0;
     let mut why = Vec::new();
+    let mut met = Vec::new();
     for (term, weight) in terms.iter().zip(weights) {
         let Some((points, part)) = hit(command, term) else {
             continue;
         };
         total += points as f64 * weight;
+        if command.words.contains(&&*part) && !met.contains(&part) {
+            met.push(part.clone());
+        }
         why.push(if part == term.said {
             part
         } else {
             format!("{} → {part}", term.said)
         });
     }
-    (total, why)
+    (total, why, met.len())
 }
 
 /// Where `term` meets `command`, best first: a noun (the name's first
 /// word, or the thing a longer name ends with, as `quota` of
 /// `harness_show_quota`) counts 4, the verb 3, another word of the name 2,
-/// a word of its description 1.
+/// a word of its description 1. A thing the query says in another form counts
+/// as a verb: `comment` is what issue_comment does as much as it is among the
+/// comments of issue_list_comments. The form of a word that the vocabulary
+/// gives says nothing, as the query did not choose it.
 fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
     let matches = |word: &str| {
         term.means.iter().any(|m| same(m, word))
@@ -1105,7 +1231,13 @@ fn hit(command: &Entry, term: &Term) -> Option<(usize, String)> {
     let words = &command.words;
     let object = (words.len() > 2).then(|| words[words.len() - 1]);
     if let Some(noun) = std::iter::once(words[0]).chain(object).find(|w| matches(w)) {
-        return Some((4, noun.to_owned()));
+        let meant = term.means.iter().any(|means| same(means, noun));
+        let points = if noun == words[0] || meant || term.said == *noun {
+            4
+        } else {
+            3
+        };
+        return Some((points, noun.to_owned()));
     }
     // The verb is the name's second word; one further in (`launch` in
     // session_list_launch_flags) qualifies the object and counts for less.
@@ -1278,15 +1410,7 @@ mod tests {
 
     fn search(every: &[Command], args: Value) -> Value {
         let every: Vec<Entry> = Entry::commands(every, ALL).collect();
-        json!(
-            find(
-                &every,
-                WORDS,
-                serde_json::from_value(args).unwrap(),
-                MOST_BYTES
-            )
-            .unwrap()
-        )
+        json!(find(&every, WORDS, serde_json::from_value(args).unwrap(), 0).unwrap())
     }
 
     fn names(found: &Value) -> Vec<&str> {
@@ -1315,6 +1439,21 @@ mod tests {
                 "Start an agent on a brief.",
             ),
         ]
+    }
+
+    /// Once a command answers both the noun and the verb, one that has the
+    /// verb alone is not beside it, though the verb is a rare word.
+    #[test]
+    fn a_verb_alone_is_weak_beside_a_noun_and_a_verb() {
+        let mut every = every();
+        every.push(command("ask_approve", Effect::Writes, "Approve an ask."));
+        // Runs are common, so that approving weighs far more.
+        every.extend([(); 60].map(|()| command("run_stop", Effect::Writes, "Stop a run.")));
+        let both = search(&every, json!({ "query": "approve run" }));
+        assert_eq!(names(&both)[0], "run_approve", "{both}");
+        assert!(!names(&both).contains(&"ask_approve"), "{both}");
+        let alone = search(&every, json!({ "query": "approve" }));
+        assert!(names(&alone).contains(&"ask_approve"), "{alone}");
     }
 
     /// Of two commands a query matches equally well, the one whose name
@@ -1357,7 +1496,8 @@ mod tests {
         // meant, and its schema comes with it.
         assert_eq!(found["commands"][0]["input_schema"]["type"], "object");
         // A change that would happen again on a repeat says it takes a key.
-        assert_eq!(found["commands"][0]["arguments"], "idempotency_key?");
+        let fields = &found["commands"][0]["input_schema"]["properties"];
+        assert_eq!(fields["idempotency_key"]["type"], "string", "{found}");
         // The weaker match, the run alone, is on the next page.
         assert_eq!(found["total"], 2, "{found}");
         let rest = search(
@@ -1439,7 +1579,7 @@ mod tests {
         let exact = every[3].name;
         for query in ["lamp", exact, &name, &odd] {
             let args = serde_json::from_value(json!({ "query": query })).unwrap();
-            let mut found = json!(find(&every, &[], args, MOST_BYTES).unwrap());
+            let mut found = json!(find(&every, &[], args, 0).unwrap());
             for one in found["commands"].as_array_mut().unwrap() {
                 one.as_object_mut().unwrap().remove("input_schema");
             }
@@ -1466,6 +1606,91 @@ mod tests {
             assert_eq!(names(&found), ["issue_edit"], "{query}");
             assert_eq!(found["commands"][0]["input_schema"]["type"], "object");
         }
+    }
+
+    /// A name among other words comes first with its schema; what the words
+    /// find besides is not hidden, and is counted.
+    #[test]
+    fn a_name_among_words_comes_before_what_they_find() {
+        for query in ["schema of issue_edit", "`issue-edit`, not issues"] {
+            let found = search(&every(), json!({ "query": query }));
+            assert_eq!(names(&found)[0], "issue_edit", "{found}");
+            let one = &found["commands"][0];
+            assert_eq!(one["why"], "its name");
+            assert_eq!(one["input_schema"]["type"], "object");
+            assert_eq!(found["total"], 2, "{found}");
+            let cursor = json!({ "query": query, "cursor": found["next_cursor"] });
+            let rest = match found["next_cursor"].is_string() {
+                true => names(&search(&every(), cursor)) == ["issue_list"],
+                false => names(&found)[1..] == ["issue_list"],
+            };
+            assert!(rest, "{found}");
+        }
+    }
+
+    /// A forwarded server names its tools as it likes: each is found by its
+    /// name as it was given.
+    #[test]
+    fn a_name_is_found_in_whatever_form_it_has() {
+        for name in ["make-image", "Make_Image", "makeImage"] {
+            let tools = [name, "image_show"]
+                .map(|name| json!({ "name": name, "description": "Of an image." }));
+            let every: Vec<Entry> = (tools.iter())
+                .filter_map(|tool| Entry::forwarded(tool, "lamp", ALL))
+                .collect();
+            let args = serde_json::from_value(json!({ "query": name })).unwrap();
+            let found = json!(find(&every, &[], args, 0).unwrap());
+            assert_eq!(names(&found), [name], "{found}");
+            assert!(found["commands"][0]["input_schema"].is_object(), "{found}");
+        }
+    }
+
+    /// What the caller adds to an answer has room within its most.
+    #[test]
+    fn room_is_left_for_what_is_added() {
+        let size = |length: usize, room: usize| {
+            let tool = json!({
+                "name": "lamp_light", "description": "Light a lamp.",
+                "inputSchema": { "type": "object", "properties": {
+                    "how": { "type": "string", "description": "x".repeat(length) } } },
+            });
+            let every = [Entry::forwarded(&tool, "lamp", ALL).unwrap()];
+            let args = serde_json::from_value(json!({ "query": "light the lamp" })).unwrap();
+            bytes(&find(&every, &[], args, room).unwrap())
+        };
+        // The longest schema that is given when nothing is added.
+        let length = (1..MOST_WITH_SCHEMA)
+            .rfind(|length| size(*length, 0) > MOST_BYTES)
+            .unwrap();
+        assert!(size(length, 0) <= MOST_WITH_SCHEMA);
+        assert!(size(length, 80) + 80 <= MOST_WITH_SCHEMA);
+    }
+
+    /// A clear match in words comes without a schema that would make the
+    /// answer long, and says how to have it.
+    #[test]
+    fn a_long_schema_is_given_by_name_only() {
+        let tool = json!({
+            "name": "lamp_light", "description": "Light a lamp.",
+            "inputSchema": { "type": "object", "properties": {
+                "how": { "type": "string", "description": "x".repeat(MOST_WITH_SCHEMA) } } },
+        });
+        let every = [Entry::forwarded(&tool, "lamp", ALL).unwrap()];
+        let search = |query: &str| {
+            let args = serde_json::from_value(json!({ "query": query })).unwrap();
+            json!(find(&every, &[], args, 0).unwrap())
+        };
+        let clear = search("light the lamp");
+        let one = &clear["commands"][0];
+        assert_eq!(one["arguments"], "how?, idempotency_key?");
+        assert!(one.get("input_schema").is_none(), "{clear}");
+        assert!(clear.to_string().len() <= MOST_BYTES, "{clear}");
+        let hint = clear["hint"].as_str().unwrap();
+        assert!(hint.contains("lamp_light by its exact name"), "{hint}");
+        let named = search("lamp_light");
+        let one = &named["commands"][0];
+        assert_eq!(one["input_schema"]["type"], "object");
+        assert!(one.get("arguments").is_none(), "{named}");
     }
 
     #[test]
@@ -1535,7 +1760,7 @@ mod tests {
             &every,
             WORDS,
             serde_json::from_value(json!({ "query": "lamps", "cursor": "x" })).unwrap(),
-            MOST_BYTES,
+            0,
         );
         assert_eq!(wrong.err().unwrap().code, "invalid_argument");
     }

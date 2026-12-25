@@ -12,10 +12,11 @@ use ahjo_brain_contract::pages::{
 };
 use ahjo_core::TypedCommand;
 use ahjo_node_kit::from::Session;
-use ahjo_node_kit::product::Args;
+use ahjo_node_kit::product::{Args, Instance};
 use serde::Serialize;
+use serde_json::json;
 
-use crate::{COMMON, Failed, NOT_SO, meant, print, show};
+use crate::{COMMON, Failed, NOT_SO, meant, print, show, used};
 
 /// Reads `words` with `-m` as Git has it.
 fn read(
@@ -67,12 +68,25 @@ fn done(
 
 /// Has the server make a change, whose commit then names the agent that this
 /// command ran for, where it ran for one.
-async fn change<C: TypedCommand>(request: &C) -> Result<C::Output, Failed> {
+async fn change<C: TypedCommand>(brain: &Instance, request: &C) -> Result<C::Output, Failed> {
     let from = Session::here().await;
-    Ok(meant(None)?.call_from(request, from.as_ref()).await?)
+    Ok(brain.call_from(request, from.as_ref()).await?)
 }
 
-fn written(args: &Args, answer: &PageWritten, what: &str) -> Result<ExitCode, Failed> {
+/// Whichever command made it, a commit is told of as one.
+fn committed(brain: &Instance, commit: Option<&str>, files: &[String]) {
+    if commit.is_some() {
+        used::tell(brain, json!({"cmd": "commit", "files": files.len()}));
+    }
+}
+
+fn written(
+    brain: &Instance,
+    args: &Args,
+    answer: &PageWritten,
+    what: &str,
+) -> Result<ExitCode, Failed> {
+    committed(brain, answer.commit.as_deref(), &answer.files);
     let problems = answer.problems.iter().map(|problem| problem.text.as_str());
     let refused = "change; nothing was changed";
     done(
@@ -92,7 +106,9 @@ pub async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
         all: args.has("--all"),
         local: is_local(),
     };
-    let answer = change(&request).await?;
+    let brain = meant(None)?;
+    let answer = change(&brain, &request).await?;
+    committed(&brain, answer.commit.as_deref(), &answer.files);
     let problems = answer.problems.iter().map(|problem| problem.text.as_str());
     let refused = "commit; fix and commit again (nothing was committed)";
     done(
@@ -129,8 +145,9 @@ pub async fn page(words: &[String]) -> Result<ExitCode, Failed> {
         replace: args.has("--replace"),
         local: is_local(),
     };
-    let answer = change(&request).await?;
-    written(&args, &answer, "wrote")
+    let brain = meant(None)?;
+    let answer = change(&brain, &request).await?;
+    written(&brain, &args, &answer, "wrote")
 }
 
 pub async fn edit(words: &[String]) -> Result<ExitCode, Failed> {
@@ -156,8 +173,9 @@ pub async fn edit(words: &[String]) -> Result<ExitCode, Failed> {
         message,
         local: is_local(),
     };
-    let answer = change(&request).await?;
-    written(&args, &answer, "edited")
+    let brain = meant(None)?;
+    let answer = change(&brain, &request).await?;
+    written(&brain, &args, &answer, "edited")
 }
 
 pub async fn delete(words: &[String]) -> Result<ExitCode, Failed> {
@@ -169,8 +187,9 @@ pub async fn delete(words: &[String]) -> Result<ExitCode, Failed> {
         base: args.value("--base").map(str::to_owned),
         local: is_local(),
     };
-    let answer = change(&request).await?;
-    written(&args, &answer, "deleted")
+    let brain = meant(None)?;
+    let answer = change(&brain, &request).await?;
+    written(&brain, &args, &answer, "deleted")
 }
 
 pub async fn move_page(words: &[String]) -> Result<ExitCode, Failed> {
@@ -183,8 +202,9 @@ pub async fn move_page(words: &[String]) -> Result<ExitCode, Failed> {
         base: args.value("--base").map(str::to_owned),
         local: is_local(),
     };
-    let answer = change(&request).await?;
-    written(&args, &answer, "moved to")
+    let brain = meant(None)?;
+    let answer = change(&brain, &request).await?;
+    written(&brain, &args, &answer, "moved to")
 }
 
 /// What a new page can say of itself.
@@ -222,7 +242,13 @@ pub async fn new(words: &[String]) -> Result<ExitCode, Failed> {
         title: args.named()[2..].join(" "),
         about: about(&args),
     };
-    let made = meant(None)?.call(&request).await?;
+    let brain = meant(None)?;
+    let made = brain.call(&request).await?;
+    let (kind, subject) = (&request.kind, &request.subject);
+    used::tell(
+        &brain,
+        json!({"cmd": "new", "kind": kind, "subject": subject}),
+    );
     print(&args, &made, made.file.clone())?;
     Ok(ExitCode::SUCCESS)
 }
@@ -351,12 +377,13 @@ pub async fn settle(words: &[String]) -> Result<ExitCode, Failed> {
         _ => return Err(Failed::usage(USAGE)),
     };
     let id = args.named()[0].clone();
-    let answer = meant(None)?
+    let brain = meant(None)?;
+    let answer = brain
         .call(&WriteSettle {
             id,
             how,
             local: is_local(),
         })
         .await?;
-    written(&args, &answer, "settled")
+    written(&brain, &args, &answer, "settled")
 }

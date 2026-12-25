@@ -1297,7 +1297,7 @@ impl Terminals {
                 acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
                     .key("d"),
             );
-            items.push(acts.row("Peek", Act::Peek(key.clone())));
+            items.push(acts.row("Peek", self.peek_offer(key.clone()).1));
         } else if matches!(
             self.fleet.tile(Some(&Binding {
                 key: key.clone(),
@@ -1325,7 +1325,7 @@ impl Terminals {
         items.push(acts.row("Remove from window", Act::Remove(i, key.clone())));
         if live {
             items.push(MenuRow::rule());
-            items.push(acts.row("Kill session", Act::Kill(key.clone())).danger());
+            items.extend(self.kill_row(key));
         }
         items
     }
@@ -1337,7 +1337,7 @@ impl Terminals {
                 .runs_on("sessions.send"),
             acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
                 .key("d"),
-            acts.row("Peek", Act::Peek(key.clone())),
+            acts.row("Peek", self.peek_offer(key.clone()).1),
             acts.row("Scroll back", Act::History(i)),
         ];
         let session = self.fleet.session(key);
@@ -1374,7 +1374,7 @@ impl Terminals {
         ));
         items.push(acts.row("Remove from window", Act::Remove(i, key.clone())));
         items.push(MenuRow::rule());
-        items.push(acts.row("Kill session", Act::Kill(key.clone())).danger());
+        items.extend(self.kill_row(key));
         items
     }
 
@@ -1581,6 +1581,7 @@ impl Terminals {
             top,
         } = src;
         let history = live.is_some() || self.histories.contains_key(&i);
+        let gone = top.is_some_and(|top| screen.lock().is_gone(top));
         let place = self.slot_pane(i).map(|at| pictures::Place {
             home: self.home_of(&at.node),
             node: at.node,
@@ -1809,6 +1810,14 @@ impl Terminals {
                         cx.stop_propagation();
                     }),
                 )
+                .when(gone, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("lines-gone-{i}"))
+                            .text_color(t.text)
+                            .child("The lines you were reading are gone \u{b7}\u{a0}"),
+                    )
+                })
                 .child("Back to live \u{2193}")
         });
         div()

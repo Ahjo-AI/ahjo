@@ -107,7 +107,7 @@ impl FilesPage {
             Some(o) if o.asks == Some(Question::Discard) => self.keep_editing(w, cx),
             Some(o) if dirty => match o.saving.as_mut() {
                 // The edit is on its way to disk: nothing to ask about yet.
-                Some(after) if *after == After::Nothing => {
+                Some(after) if matches!(after, After::Nothing | After::Discarded) => {
                     *after = After::StopEditing(w.window_handle())
                 }
                 Some(_) => {}
@@ -161,19 +161,33 @@ impl FilesPage {
     }
 
     pub fn write(&mut self, mode: open::Write, cx: &mut Context<Self>) {
-        let Some(opened) = self.opened.as_mut().filter(|o| o.saving.is_none()) else {
-            return;
-        };
+        if let Some(key) = self.opened.as_ref().map(|o| o.key()) {
+            self.write_file(&key, mode, After::Nothing, cx);
+        }
+    }
+
+    /// Writes the open file `key`, shown or in its tab, then does `after`.
+    fn write_file(
+        &mut self,
+        key: &store::tabs::Key,
+        mode: open::Write,
+        after: After,
+        cx: &mut Context<Self>,
+    ) {
         // The text shown is the file's own once it is read whole; before,
-        // or when it cannot be shown, its edit is in its draft alone.
-        let (sent, base) = if opened.whole() {
-            (self.code.read(cx).text().to_owned(), opened.base.clone())
-        } else if let Some(d) = self.drafts.get(&opened.key()) {
+        // or when it is not shown, its edit is in its draft alone.
+        let shown = self.opened.as_ref().filter(|o| o.key() == *key);
+        let (sent, base) = if let Some(o) = shown.filter(|o| o.whole()) {
+            (self.code.read(cx).text().to_owned(), o.base.clone())
+        } else if let Some(d) = self.drafts.get(key) {
             (d.text.clone(), d.base.clone())
         } else {
             return;
         };
-        opened.saving = Some(After::Nothing);
+        let Some(opened) = self.file_mut(key).filter(|o| o.saving.is_none()) else {
+            return;
+        };
+        opened.saving = Some(after);
         // A save answers what was asked about the unsaved edit.
         opened.asks = None;
         opened.seeing = None;
@@ -181,6 +195,7 @@ impl FilesPage {
         // Over what the user was shown, and only that.
         let seen = opened.theirs.as_ref().map(|t| t.version.clone());
         let node = opened.node.clone();
+        let id = opened.open_id;
         let path = opened.path.clone();
         let name = opened.name.clone();
         let folder = paths::parent(&path);
@@ -220,38 +235,61 @@ impl FilesPage {
         self.request(
             request,
             move |p, status, body, cx| {
+                // By the name it has now: it may have been renamed since.
+                let (_, now) = p.key_now(id, (node.clone(), path.clone()));
+                let is_renamed = now != path;
+                let (path, folder) = (now.clone(), paths::parent(&now));
+                let target = match mode {
+                    open::Write::Copy => paths::join(&folder, paths::base_name(&target)),
+                    _ => now,
+                };
                 let key = (node.clone(), path.clone());
                 // The answer belongs to the file it was sent for, shown or not.
                 let here = p.opened.as_ref().is_some_and(|o| o.key() == key);
                 if status != success {
-                    if !here {
-                        p.not_saved_away(&key, status, &body, cx);
-                    } else {
-                        let o = p.opened.as_mut().unwrap();
-                        let after = o.saving.take();
-                        // Back at the text the file still has.
-                        if o.whole() && p.drafts.get(&key).is_some_and(|d| d.text == o.saved) {
+                    let mut after = After::Nothing;
+                    if let Some(o) = p.file_mut(&key) {
+                        after = o.saving.take().unwrap_or(after);
+                        let saved = o.whole().then(|| o.saved.clone());
+                        // Back at the text the file still has, unless the
+                        // file is gone: then no file has it. An edit
+                        // discarded is not wanted there either.
+                        let is_gone = mode == open::Write::Restore
+                            && status != 409
+                            && after != After::Discarded;
+                        if !is_gone
+                            && p.drafts
+                                .get(&key)
+                                .is_some_and(|d| Some(&d.text) == saved.as_ref())
+                        {
                             p.drafts.remove(&key);
                             p.drop_answered();
                         }
-                        let conflict =
-                            status == 412 || (status == 409 && mode == open::Write::Restore);
-                        if conflict && !p.drafts.contains_key(&key) {
-                            // No edit, or it was discarded meanwhile: theirs
-                            // shows.
-                            p.read(node, path, true, cx);
-                        } else if conflict {
-                            p.ask_conflict(sent, cx);
-                        } else if status == 409 && mode == open::Write::Copy {
-                            p.copy_ordinal = ordinal + 1;
-                            p.write(mode, cx);
-                            // The same save under another name.
-                            if let Some(o) = p.opened.as_mut().filter(|o| o.saving.is_some()) {
-                                o.saving = after;
-                            }
-                        } else {
-                            p.fail(message(status, &body), cx)
-                        }
+                    }
+                    let conflict = status == 412 || (status == 409 && mode == open::Write::Restore);
+                    let is_edited = p.drafts.contains_key(&key);
+                    if is_renamed && is_edited && matches!(status, 404 | 412) {
+                        // Nothing had the old name any more.
+                        p.write_file(&key, mode, after, cx);
+                    } else if status == 404 && mode == open::Write::Restore && is_edited {
+                        // Its folder went too.
+                        p.restore_with_folder(key, after, cx);
+                    } else if !here {
+                        p.not_saved_away(&key, status, &body, cx);
+                    } else if conflict && !is_edited {
+                        // No edit, or it was discarded meanwhile: theirs
+                        // shows.
+                        p.read(node, path, true, cx);
+                    } else if conflict {
+                        p.ask_conflict(sent, cx);
+                    } else if after == After::Discarded && !is_edited {
+                        // Nothing is left to save, or to say of it.
+                    } else if status == 409 && mode == open::Write::Copy {
+                        p.copy_ordinal = ordinal + 1;
+                        // The same save under another name.
+                        p.write_file(&key, mode, after, cx);
+                    } else {
+                        p.fail(message(status, &body), cx)
                     }
                     cx.notify();
                     return;
@@ -331,6 +369,11 @@ impl FilesPage {
                 // since, if anything was.
                 p.drop_answered();
                 if p.drafts.contains_key(&new_key) {
+                    // Saved to be closed, with more to save by now: that
+                    // first.
+                    if let After::CloseTab(_) = after {
+                        p.write_file(&new_key, open::Write::Save, after, cx);
+                    }
                     after = After::Nothing;
                 }
                 // Our own write is not a change to show.
@@ -390,8 +433,83 @@ impl FilesPage {
         )
     }
 
+    /// The open file `key`, shown or in its tab.
+    fn file_mut(&mut self, key: &store::tabs::Key) -> Option<&mut Opened> {
+        let shown = self.opened.as_mut().filter(|o| o.key() == *key);
+        shown.or_else(|| self.tab_kept.get_mut(key).map(|k| k.opened_mut()))
+    }
+
+    /// Where the file of open `id` is now, which was `key`: it may have
+    /// been renamed since.
+    fn key_now(&self, id: u64, key: store::tabs::Key) -> store::tabs::Key {
+        let kept = self.tab_kept.values().map(|k| k.opened());
+        let mut open = self.opened.iter().chain(kept);
+        open.find(|o| o.open_id == id).map_or(key, |o| o.key())
+    }
+
+    /// Saves the open file `key` back where it was deleted together with
+    /// its folder: makes the folder again first, and those above it that
+    /// went.
+    fn restore_with_folder(&mut self, key: store::tabs::Key, after: After, cx: &mut Context<Self>) {
+        let Some(o) = self.file_mut(&key) else {
+            return;
+        };
+        // Still being saved, as far as anyone can tell.
+        o.saving = Some(after);
+        let id = o.open_id;
+        cx.spawn(async move |this, cx| {
+            let mut due = vec![paths::parent(&key.1)];
+            let mut made = Ok(());
+            while let Some(path) = due.last().cloned() {
+                let is_over = this.update(cx, |p, cx| p.is_restore_over(id, &key, cx));
+                if is_over.unwrap_or(true) {
+                    return;
+                }
+                let above = paths::parent(&path);
+                let (node, folder) = (NodeId(key.0.clone()), FileCreateFolder { path });
+                let Ok(answer) = this.update(cx, |p, cx| p.host.call(node, folder, cx)) else {
+                    return;
+                };
+                match answer.await {
+                    Ok(_) => {
+                        due.pop();
+                    }
+                    Err(error)
+                        if error.code == ahjo_files_contract::NOT_FOUND
+                            && !due.contains(&above) =>
+                    {
+                        due.push(above)
+                    }
+                    Err(error) => {
+                        made = Err(error);
+                        break;
+                    }
+                }
+            }
+            let _ = this.update(cx, |p, cx| {
+                if p.is_restore_over(id, &key, cx) {
+                    return;
+                }
+                let key = p.key_now(id, key);
+                let after = p.file_mut(&key).and_then(|o| o.saving.take());
+                match made {
+                    Ok(()) => {
+                        let after = after.unwrap_or(After::Nothing);
+                        p.write_file(&key, open::Write::Restore, after, cx)
+                    }
+                    Err(error) => {
+                        let name = paths::base_name(&key.1);
+                        p.fail(format!("{name} was not saved: {}", error.message), cx)
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A save that failed after another file was shown: said with the
-    /// file's name, its edit kept, and its tab knowing it is not saving.
+    /// file's name, its edit kept.
     fn not_saved_away(
         &mut self,
         key: &store::tabs::Key,
@@ -399,18 +517,12 @@ impl FilesPage {
         body: &[u8],
         cx: &mut Context<Self>,
     ) {
-        if let Some(kept) = self.tab_kept.get_mut(key) {
-            let o = kept.opened_mut();
-            o.saving = None;
-            // Back at the text the file still has.
-            if self.drafts.get(key).is_some_and(|d| d.text == o.saved) {
-                self.drafts.remove(key);
-            }
-            if status == 412 && o.on_disk == OnDisk::Same {
-                o.on_disk = OnDisk::Changed;
-            }
+        if status == 412
+            && let Some(kept) = self.tab_kept.get_mut(key)
+            && kept.opened_mut().on_disk == OnDisk::Same
+        {
+            kept.opened_mut().on_disk = OnDisk::Changed;
         }
-        self.drop_answered();
         let name = paths::base_name(&key.1);
         self.fail(
             if status == 412 {
@@ -424,11 +536,34 @@ impl FilesPage {
         );
     }
 
+    /// Whether the edit being saved back was discarded, with nothing typed
+    /// since, or its tab closed without it: the save is then given up.
+    fn is_restore_over(&mut self, id: u64, key: &store::tabs::Key, cx: &mut Context<Self>) -> bool {
+        let key = self.key_now(id, key.clone());
+        let Some(o) = self.file_mut(&key) else {
+            return !self.drafts.contains_key(&key);
+        };
+        let saved = o.saved.clone();
+        if o.saving != Some(After::Discarded)
+            || self.drafts.get(&key).is_some_and(|d| d.text != saved)
+        {
+            return false;
+        }
+        if let Some(o) = self.file_mut(&key) {
+            o.saving = None;
+        }
+        self.drafts.remove(&key);
+        self.drop_answered();
+        cx.notify();
+        true
+    }
+
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(opened) = self.opened.as_mut() {
             let saved = opened.saved.clone();
             opened.asks = None;
-            if opened.saving.is_some() {
+            if let Some(after) = opened.saving.as_mut() {
+                *after = After::Discarded;
                 // The save on its way will land: the text gone back to is
                 // unsaved then.
                 let (text, base) = (saved.clone(), opened.base.clone());

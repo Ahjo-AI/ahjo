@@ -48,6 +48,8 @@ pub fn dial(t: &Theme, share: Option<f32>, figure: impl Into<SharedString>, fail
         .relative()
         .w_full()
         .max_w(px(WIDEST))
+        // Held too: else its row is as tall as the whole place is wide.
+        .max_h(px(WIDEST))
         .aspect_square()
         .child(
             canvas(
@@ -162,5 +164,53 @@ fn glow(b: Bounds<Pixels>, r: f32, ink: Hsla, window: &mut Window) {
             )
             .corner_radii(Corners::all(r)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render};
+
+    /// Dials side by side in a row, each over its name, as the Machine page
+    /// lays them.
+    struct Row;
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::default();
+            let place = |i: usize| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        dial(&t, Some(0.5), "50%", false)
+                            .debug_selector(move || format!("dial-{i}")),
+                    )
+                    .child(div().w_full().h(px(20.)))
+            };
+            div().size_full().flex().flex_col().child(
+                div()
+                    .debug_selector(|| "row".into())
+                    .flex()
+                    .children((0..4).map(place)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_of_dials_is_as_tall_as_they_are(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        for (width, side) in [(1600., WIDEST), (240., 60.)] {
+            cx.simulate_resize(sz(px(width), px(900.)));
+            cx.run_until_parked();
+            let dial = cx.debug_bounds("dial-0").unwrap();
+            assert_eq!(dial.size, sz(px(side), px(side)), "at {width}");
+            let row = cx.debug_bounds("row").unwrap();
+            assert_eq!(row.size.height, px(side + 20.), "at {width}");
+        }
     }
 }

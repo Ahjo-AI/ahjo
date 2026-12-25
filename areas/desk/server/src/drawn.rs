@@ -3,10 +3,11 @@
 //! its words under the picture. A clip has one frame for each moment marked.
 //! They are made when asked for and kept in a folder that may be emptied.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -67,24 +68,30 @@ pub(crate) async fn draw(
             continue;
         }
         let copy = find(copies, media).await;
-        let file = folder.join(name(id, media, copy.is_some(), &marks)?);
+        let mut file = folder.join(name(id, media, copy.is_some(), &marks)?);
         let turn = DRAWING.lock().await;
         if !file.exists() {
             let mut shown = frames(media, copy, &marks).await;
             // ffmpeg is given where a clip is, and it may have been moved to
             // the user's folder before that was read: once for all.
-            let is_blank = |frame: &Frame| frame.picture.as_ref().is_ok_and(Vec::is_empty);
-            if shown.iter().any(is_blank)
+            let is_unread = |frame: &Frame| matches!(frame.picture, Picture::Unread);
+            if shown.iter().any(is_unread)
                 && let Some(copy) = find(copies, media).await
             {
                 shown = frames(media, Some(copy), &marks).await;
             }
-            let file = file.clone();
+            // One that could not be read is drawn as one that is not there,
+            // under that name: the next call finds none for the copy, and
+            // draws it again.
+            let without = folder.join(name(id, media, false, &marks)?);
             let draw = move || {
                 let _turn = turn;
-                keep(&file, &sheet(&marks, shown)?)
+                let (sheet, is_read) = sheet(&marks, shown)?;
+                let file = if is_read { file } else { without };
+                keep(&file, &sheet)?;
+                Ok(file)
             };
-            blocking(draw).await?;
+            file = blocking(draw).await?;
         }
         drawn.push(DrawnPicture {
             media: media.id.clone(),
@@ -132,8 +139,7 @@ fn written(file: &Path, write: impl FnOnce(&mut File) -> Result<(), Error>) -> R
 /// Makes `file`, a JPEG of the picture in `from` no more than `wide` across.
 pub(crate) fn small(from: File, wide: u32, file: &Path) -> Result<(), Error> {
     let _turn = DRAWING.blocking_lock();
-    let picture =
-        decoded(std::io::BufReader::new(Patient(from))).ok_or_else(|| failed("no picture"))?;
+    let picture = decoded(BufReader::new(Patient(from))).ok_or_else(|| failed("no picture"))?;
     let picture = match picture.width() > wide {
         true => picture.thumbnail(wide, wide * 4),
         false => picture,
@@ -153,8 +159,46 @@ struct Frame {
     title: String,
     /// When in the clip it is.
     at: Option<f64>,
-    /// The frame itself, or the picture's file if there is one.
-    picture: Result<Vec<u8>, Option<File>>,
+    picture: Picture,
+}
+
+enum Picture {
+    File(File),
+    /// A clip's frame; empty when the clip shows nothing then.
+    Frame(Vec<u8>),
+    /// There is no copy, or ffmpeg failed: whether it could not read the
+    /// clip or make it out, it does not say.
+    Unread,
+}
+
+/// Reads as what is in it does, and notes when that failed: a decoder's own
+/// error does not tell a failed read from a broken picture.
+struct Noting<'a, R> {
+    from: R,
+    has_failed: &'a Cell<bool>,
+}
+
+impl<R> Noting<'_, R> {
+    fn noted<T>(&self, done: std::io::Result<T>) -> std::io::Result<T> {
+        if done.is_err() {
+            self.has_failed.set(true);
+        }
+        done
+    }
+}
+
+impl<R: Read> Read for Noting<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.from.read(into);
+        self.noted(read)
+    }
+}
+
+impl<R: Seek> Seek for Noting<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let sought = self.from.seek(to);
+        self.noted(sought)
+    }
 }
 
 /// The picture, or the frames of a clip that have marks on them.
@@ -170,7 +214,7 @@ async fn frames(media: &Media, copy: Option<(PathBuf, File)>, marks: &[Mark]) ->
         return vec![Frame {
             title: name.into_owned(),
             at: None,
-            picture: Err(open),
+            picture: open.map_or(Picture::Unread, Picture::File),
         }];
     }
     let mut times: Vec<f64> = marks.iter().map(moment).collect();
@@ -187,7 +231,7 @@ async fn frames(media: &Media, copy: Option<(PathBuf, File)>, marks: &[Mark]) ->
         frames.push(Frame {
             title,
             at: Some(at),
-            picture: Ok(frame(&copy, at).await.unwrap_or_default()),
+            picture: (frame(&copy, at).await).map_or(Picture::Unread, Picture::Frame),
         });
     }
     frames
@@ -198,7 +242,7 @@ fn moment(mark: &Mark) -> f64 {
     mark.time.unwrap_or_default()
 }
 
-/// What `file`'s clip shows at this moment, as a PNG.
+/// What `file`'s clip shows at this moment, as a PNG, unless ffmpeg failed.
 async fn frame(file: &Path, at: f64) -> Option<Vec<u8>> {
     let mut command = tokio::process::Command::new("ffmpeg");
     command.args(["-v", "error", "-ss", &at.to_string()]);
@@ -218,10 +262,16 @@ async fn frame(file: &Path, at: f64) -> Option<Vec<u8>> {
     ran.status.success().then_some(ran.said)
 }
 
-/// The frames under each other, each with its marks and their words.
-fn sheet(marks: &[Mark], frames: Vec<Frame>) -> Result<Pixmap, Error> {
+/// The frames under each other, each with its marks and their words, and
+/// whether all of them could be read.
+fn sheet(marks: &[Mark], frames: Vec<Frame>) -> Result<(Pixmap, bool), Error> {
+    let mut is_read = true;
     let panels = (frames.into_iter())
-        .map(|frame| panel(marks, frame))
+        .map(|frame| {
+            let (panel, is_its_read) = panel(marks, frame)?;
+            is_read &= is_its_read;
+            Ok(panel)
+        })
         .collect::<Result<Vec<_>, Error>>()?;
     let wide = panels.iter().map(Pixmap::width).max().unwrap_or(1);
     let tall = panels.iter().map(Pixmap::height).sum::<u32>();
@@ -234,7 +284,7 @@ fn sheet(marks: &[Mark], frames: Vec<Frame>) -> Result<Pixmap, Error> {
         sheet.draw_pixmap(0, top, panel.as_ref(), &paint, Transform::identity(), None);
         top += panel.height().cast_signed();
     }
-    Ok(sheet)
+    Ok((sheet, is_read))
 }
 
 /// The picture in `from`, by what is in it, whatever it is called.
@@ -246,10 +296,20 @@ fn decoded(from: impl std::io::BufRead + std::io::Seek) -> Option<image::Dynamic
     picture.decode().ok()
 }
 
-fn panel(marks: &[Mark], frame: Frame) -> Result<Pixmap, Error> {
+/// One frame with its marks and their words, and whether it could be read:
+/// what is no picture was.
+fn panel(marks: &[Mark], frame: Frame) -> Result<(Pixmap, bool), Error> {
+    let has_failed = Cell::new(false);
     let picture = match frame.picture {
-        Ok(frame) => decoded(std::io::Cursor::new(frame)),
-        Err(file) => file.and_then(|file| decoded(std::io::BufReader::new(Patient(file)))),
+        Picture::Frame(frame) => decoded(std::io::Cursor::new(frame)),
+        Picture::File(file) => decoded(BufReader::new(Noting {
+            from: Patient(file),
+            has_failed: &has_failed,
+        })),
+        Picture::Unread => {
+            has_failed.set(true);
+            None
+        }
     };
     let is_there = picture.is_some();
     let picture = match picture {
@@ -317,7 +377,7 @@ fn panel(marks: &[Mark], frame: Frame) -> Result<Pixmap, Error> {
         .and_then(|size| Pixmap::from_vec(page.into_raw(), size))
         .ok_or_else(|| failed("it has no size"))?;
     resvg::render(&drawing, Transform::identity(), &mut pixmap.as_mut());
-    Ok(pixmap)
+    Ok((pixmap, !has_failed.get()))
 }
 
 /// Draws a mark on a picture of this size, with its number.
@@ -448,6 +508,28 @@ fn letters() -> &'static usvg::Options<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_read_is_told_from_what_is_no_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("page.html");
+        std::fs::write(&text, "<p>Oak</p>").unwrap();
+        let is_read = |picture| {
+            let title = "oak.png".into();
+            let frame = Frame {
+                title,
+                at: None,
+                picture,
+            };
+            sheet(&[], vec![frame]).unwrap().1
+        };
+        assert!(is_read(Picture::File(File::open(&text).unwrap())));
+        // A folder opens, and every read of it fails.
+        assert!(!is_read(Picture::File(File::open(dir.path()).unwrap())));
+        assert!(!is_read(Picture::Unread));
+        assert!(is_read(Picture::Frame(Vec::new())));
+    }
 
     #[test]
     fn words_are_broken_to_fit_and_none_is_lost() {

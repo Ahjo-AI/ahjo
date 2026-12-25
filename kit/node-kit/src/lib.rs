@@ -6,6 +6,7 @@
 pub mod address;
 pub mod agent;
 mod area;
+mod arguments;
 pub mod bytes;
 pub mod checkout;
 pub mod cli;
@@ -14,6 +15,7 @@ pub mod config;
 #[cfg(any(test, feature = "check-outputs"))]
 pub mod conforms;
 pub mod connection;
+pub mod copied;
 pub mod drops;
 pub mod events;
 pub mod from;
