@@ -107,7 +107,7 @@ impl FilesPage {
             Some(o) if o.asks == Some(Question::Discard) => self.keep_editing(w, cx),
             Some(o) if dirty => match o.saving.as_mut() {
                 // The edit is on its way to disk: nothing to ask about yet.
-                Some(after) if *after == After::Nothing => {
+                Some(after) if matches!(after, After::Nothing | After::Discarded) => {
                     *after = After::StopEditing(w.window_handle())
                 }
                 Some(_) => {}
@@ -252,8 +252,11 @@ impl FilesPage {
                         after = o.saving.take().unwrap_or(after);
                         let saved = o.whole().then(|| o.saved.clone());
                         // Back at the text the file still has, unless the
-                        // file is gone: then no file has it.
-                        let is_gone = mode == open::Write::Restore && status != 409;
+                        // file is gone: then no file has it. An edit
+                        // discarded is not wanted there either.
+                        let is_gone = mode == open::Write::Restore
+                            && status != 409
+                            && after != After::Discarded;
                         if !is_gone
                             && p.drafts
                                 .get(&key)
@@ -279,6 +282,8 @@ impl FilesPage {
                         p.read(node, path, true, cx);
                     } else if conflict {
                         p.ask_conflict(sent, cx);
+                    } else if after == After::Discarded && !is_edited {
+                        // Nothing is left to save, or to say of it.
                     } else if status == 409 && mode == open::Write::Copy {
                         p.copy_ordinal = ordinal + 1;
                         // The same save under another name.
@@ -456,6 +461,10 @@ impl FilesPage {
             let mut due = vec![paths::parent(&key.1)];
             let mut made = Ok(());
             while let Some(path) = due.last().cloned() {
+                let is_over = this.update(cx, |p, cx| p.is_restore_over(id, &key, cx));
+                if is_over.unwrap_or(true) {
+                    return;
+                }
                 let above = paths::parent(&path);
                 let (node, folder) = (NodeId(key.0.clone()), FileCreateFolder { path });
                 let Ok(answer) = this.update(cx, |p, cx| p.host.call(node, folder, cx)) else {
@@ -478,6 +487,9 @@ impl FilesPage {
                 }
             }
             let _ = this.update(cx, |p, cx| {
+                if p.is_restore_over(id, &key, cx) {
+                    return;
+                }
                 let key = p.key_now(id, key);
                 let after = p.file_mut(&key).and_then(|o| o.saving.take());
                 match made {
@@ -524,11 +536,34 @@ impl FilesPage {
         );
     }
 
+    /// Whether the edit being saved back was discarded, with nothing typed
+    /// since, or its tab closed without it: the save is then given up.
+    fn is_restore_over(&mut self, id: u64, key: &store::tabs::Key, cx: &mut Context<Self>) -> bool {
+        let key = self.key_now(id, key.clone());
+        let Some(o) = self.file_mut(&key) else {
+            return !self.drafts.contains_key(&key);
+        };
+        let saved = o.saved.clone();
+        if o.saving != Some(After::Discarded)
+            || self.drafts.get(&key).is_some_and(|d| d.text != saved)
+        {
+            return false;
+        }
+        if let Some(o) = self.file_mut(&key) {
+            o.saving = None;
+        }
+        self.drafts.remove(&key);
+        self.drop_answered();
+        cx.notify();
+        true
+    }
+
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(opened) = self.opened.as_mut() {
             let saved = opened.saved.clone();
             opened.asks = None;
-            if opened.saving.is_some() {
+            if let Some(after) = opened.saving.as_mut() {
+                *after = After::Discarded;
                 // The save on its way will land: the text gone back to is
                 // unsaved then.
                 let (text, base) = (saved.clone(), opened.base.clone());
