@@ -3,23 +3,14 @@
 
 use super::*;
 use crate::app::views::{back_arrow, side_sheet};
+use ahjo_app_kit::widgets::pick::{Pick, Rows};
 use ahjo_app_kit::widgets::{boundary, select};
 use gpui::{Div, ElementId, Hitbox, TextAlign, fill};
 
-impl Slider {
-    /// The child of the list's scroll that a row is: under the title, the
-    /// heading and what the brain says of its answer; the desk's records
-    /// under the line that shows more and a heading of their own.
-    pub(super) fn child_of(&self, at: usize) -> usize {
-        let pages = self.list.pages.len().min(self.most);
-        d::OVER_ROWS + at + if at >= pages { 2 } else { 0 }
-    }
-}
-
 /// What one frame of the strip shows.
-struct Strip {
-    counts: Rc<Vec<usize>>,
-    strip: day_range::Strip,
+struct Shown {
+    counts: Vec<usize>,
+    strip: Strip,
     range: Range,
     playing: Option<Day>,
     /// Under the strip: its first day, the days chosen, and its last.
@@ -37,21 +28,28 @@ fn plot_of(b: Bounds<Pixels>) -> Bounds<Pixels> {
     )
 }
 
-impl Strip {
+/// How high the bar of each day stands. On a scale of logarithms, so that a
+/// day with one change shows beside one with a thousand, and is higher than
+/// one with none.
+pub(super) fn heights(counts: &[usize]) -> Vec<f32> {
+    let most = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let high = |&n: &usize| match n {
+        0 => d::EMPTY,
+        n => (d::BARS * (n as f32).ln_1p() / most.ln_1p()).max(d::LEAST),
+    };
+    counts.iter().map(high).collect()
+}
+
+impl Shown {
     fn paint(&self, t: &Theme, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let plot = plot_of(b);
         let rise = px(d::RISE);
         day_range::paint_wash(t, self.strip, plot, rise, self.range, window);
-        let most = self.counts.iter().copied().max().unwrap_or(1).max(1) as f32;
         let wide = self.strip.day_width(plot);
         let bar = (wide - px(d::GAP).min(wide * 0.3)).min(px(d::BAR_MOST));
         let floor = plot.bottom();
-        for (i, &n) in self.counts.iter().enumerate() {
+        for (i, high) in heights(&self.counts).into_iter().enumerate() {
             let day = self.strip.first + i as Day;
-            let high = match n {
-                0 => d::EMPTY,
-                n => (d::BARS * n as f32 / most).max(d::LEAST),
-            };
             let ink = if self.playing == Some(day) {
                 t.text
             } else if self.range.holds(day) {
@@ -178,26 +176,32 @@ impl BrainApp {
                     .into_any_element();
             }
         };
-        let strip = slider.history.strip();
+        let strip = slider.strip();
         let playing = slider.playing.as_ref();
-        let day = playing
-            .and_then(Playing::day)
-            .map(|i| strip.first + i as Day);
+        let day = playing.and_then(Playing::day);
         let last = match strip.last() {
             day if day == slider.today => "Today".to_owned(),
             day => history::day_words(day, slider.today),
         };
-        let shown = Strip {
-            counts: Rc::new(slider.history.days.iter().map(|it| it.count()).collect()),
+        // Days chosen that are out of sight are named on their side.
+        let chosen = match slider.range {
+            range if range.to < strip.first => format!("← {}", slider.title()),
+            range if range.from > strip.last() => format!("{} →", slider.title()),
+            _ => slider.title(),
+        };
+        let in_sight = slider
+            .history
+            .within(Range::between(strip.first, strip.last()));
+        let shown = Shown {
+            counts: (slider.history.days[in_sight].iter())
+                .map(|it| it.count())
+                .collect(),
             strip,
             range: slider.range,
             playing: day,
             labels: [
                 history::day_words(strip.first, slider.today),
-                day.map_or_else(
-                    || slider.title(),
-                    |day| history::day_words(day, slider.today),
-                ),
+                day.map_or(chosen, |day| history::day_words(day, slider.today)),
                 last,
             ],
         };
@@ -229,7 +233,8 @@ impl BrainApp {
         )
         .size_full();
         // One day has nothing to play from one to the next.
-        let can_play = playing.is_some() || slider.worked().len() > 1;
+        let worked = slider.worked().len();
+        let can_play = playing.is_some() || worked > 1;
         let is_running = playing.is_some_and(|it| it.since.is_some());
         let play = div()
             .id("play")
@@ -254,18 +259,38 @@ impl BrainApp {
                 .on_click(cx.listener(|me, _, _, cx| me.play_pause(cx))),
             false => play
                 .text_color(alpha(t.dim, 0.6))
-                .tooltip(kit::tip("Choose days with more than one day of changes")),
+                .tooltip(kit::tip(match worked {
+                    0 => "No page changed on these days. Choose more days to play them.",
+                    _ => "Pages changed on only one of these days. Choose more days to play them.",
+                })),
         };
-        bar.child(
-            div()
-                .debug_selector(|| "timeline-strip".into())
-                .flex_1()
-                .min_w_0()
-                .h(px(d::RISE + d::BARS + d::LABELS))
-                .child(drawn),
-        )
-        .when(strip.count > 1, |bar| bar.child(play))
-        .into_any_element()
+        // Their room stays where there is nothing more on a side, so that
+        // the strip does not move under the hand.
+        let whole = slider.history.whole();
+        let turn = |id: &'static str, words: &'static str, by: Day, is_more: bool| {
+            let link = is_more.then(|| {
+                kit::link(t, id, words, t.text2)
+                    .debug_selector(move || id.into())
+                    .on_click(cx.listener(move |me, _, _, cx| me.turn_strip(by, cx)))
+            });
+            let side = div().flex_none().w(px(d::TURN_WIDE)).flex();
+            let side = if by < 0 { side } else { side.justify_end() };
+            (whole.days() > d::SHOWN).then(|| side.children(link))
+        };
+        let earlier = turn("earlier", "Earlier", -d::TURN, strip.first > whole.from);
+        let later = turn("later", "Later", d::TURN, strip.last() < whole.to);
+        bar.children(earlier)
+            .child(
+                div()
+                    .debug_selector(|| "timeline-strip".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(d::RISE + d::BARS + d::LABELS))
+                    .child(drawn),
+            )
+            .children(later)
+            .when(strip.count > 1, |bar| bar.child(play))
+            .into_any_element()
     }
 
     /// The pages changed on the days chosen, or one of them, at the right.
@@ -312,35 +337,7 @@ impl BrainApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let list = &slider.list;
-        let quiet = |words: String| {
-            div()
-                .flex_none()
-                .font_family(FAMILY)
-                .text_size(px(d::COUNT * k))
-                .text_color(t.dim)
-                .child(words)
-        };
         let is_nothing = list.pages.is_empty() && list.desk.is_empty();
-        let heading = |words: String| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_family(t.ty.display)
-                .font_weight(t.ty.display_weight)
-                .text_size(px(r::H2 * k))
-                .line_height(px(r::BODY_LINE * k))
-                .text_color(t.text)
-                .child(words)
-        };
-        let headed = |words: String| {
-            div()
-                .flex_none()
-                .pb(px(d::ROW_PAD))
-                .flex()
-                .items_center()
-                .gap(px(chrome::INSET))
-                .child(heading(words))
-        };
         let head = match (is_nothing, list.pages.len()) {
             (true, _) => div()
                 .flex_none()
@@ -351,45 +348,107 @@ impl BrainApp {
                     1 => "No page changed on this day.",
                     _ => "No page changed on these days.",
                 }),
-            (_, n) => headed(format!("{} changed", pages(n))).when(slider.told.is_none(), |head| {
-                head.child(quiet("Counting changes…".into()))
-            }),
+            (_, n) => div()
+                .flex_none()
+                .pb(px(d::ROW_PAD))
+                .flex()
+                .items_center()
+                .gap(px(chrome::INSET))
+                .child(heading(t, k, format!("{} changed", pages(n))))
+                .when(slider.told.is_none(), |head| {
+                    head.child(quiet(t, k, "Counting changes…".into()))
+                }),
         };
-        let mut col = pane::scroll("changed")
-            .debug_selector(|| "changed".into())
-            .size_full()
-            .track_scroll(&slider.scroll)
+        let lines: Rc<[Line]> = slider.lines().into();
+        let above = div()
+            .flex_none()
             .px(px(r::PAD_X))
-            .pt(px(r::PAD_TOP))
-            .pb(px(r::FOOT))
-            .font_family(t.ty.reading)
             .child(self.sheet_title(t, k, slider.title()).pb(px(r::HEAD_GAP)))
             .child(head)
-            // The child the rows come after, there or not.
-            .child(self.not_told(t, k, slider, cx));
-        let shown = list.pages.len().min(slider.most);
-        for (at, row) in list.pages.iter().take(shown).enumerate() {
-            col = col.child(self.changed_row(t, k, at, row, cx));
-        }
-        let left = list.pages.len() - shown;
-        col = col.child(div().flex_none().when(left > 0, |it| {
-            it.pt(px(d::ROW_PAD)).flex().child(
-                kit::link(t, "more-pages", format!("{left} more"), t.text2)
-                    .debug_selector(|| "more-pages".into())
-                    .font_family(FAMILY)
-                    .text_size(px(ty::TITLE * k))
-                    .on_click(cx.listener(|me, _, _, cx| {
-                        if let Some(slider) = me.slider_mut() {
-                            slider.most += d::MORE;
-                            cx.notify();
+            .children(self.not_told(t, k, slider, cx));
+        let below = pane::long_list(
+            "changed-rows",
+            lines.len(),
+            &slider.scroll,
+            cx.processor(move |me, shown: std::ops::Range<usize>, _, cx| {
+                let t = theme(cx).clone();
+                let Some(slider) = me.slider() else {
+                    return vec![];
+                };
+                let rows = Rows::new(
+                    "changed-row",
+                    slider.lit.lit().cloned(),
+                    cx,
+                    cx.listener(|me, pick: &Pick<String>, _, cx| match pick {
+                        Pick::Point(path) => {
+                            if me.slider_mut().is_some_and(|it| it.lit.point(path.clone())) {
+                                cx.notify();
+                            }
                         }
-                    })),
-            )
-        }));
-        if !list.desk.is_empty() {
-            let words = format!("{} of your desk answers", count(list.desk.len(), "record"));
-            col = col.child(
-                headed(words).pt(px(r::HEAD_GAP)).child(
+                        Pick::Take(path) => me.open_row(path, cx),
+                        Pick::Act(_) => {}
+                    }),
+                );
+                (lines.get(shown).into_iter().flatten())
+                    .map(|line| {
+                        div()
+                            .w_full()
+                            .h(px(d::ROW_LINE * k + d::ROW_PAD * 2.))
+                            .px(px(r::PAD_X - d::ROW_PAD))
+                            .child(me.changed_line(&t, k, slider, *line, &rows, cx))
+                    })
+                    .collect()
+            }),
+        );
+        div()
+            .debug_selector(|| "changed".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(px(r::PAD_TOP))
+            .pb(px(chrome::INSET))
+            .font_family(t.ty.reading)
+            .child(above)
+            .child(below.flex_1().min_h_0())
+            .into_any_element()
+    }
+
+    /// A line of the list.
+    fn changed_line(
+        &self,
+        t: &Theme,
+        k: f32,
+        slider: &Slider,
+        line: Line,
+        rows: &Rows<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list = &slider.list;
+        let flat = || {
+            div()
+                .size_full()
+                .px(px(d::ROW_PAD))
+                .flex()
+                .items_center()
+                .gap(px(chrome::INSET))
+        };
+        match line {
+            Line::Gap => div().into_any_element(),
+            Line::Page(at) => match list.pages.get(at) {
+                Some(row) => self.changed_row(t, k, ("changed", at), row, rows),
+                None => div().into_any_element(),
+            },
+            Line::Record(at) => match list.desk.get(at) {
+                Some(row) => self.changed_row(t, k, ("record", at), row, rows),
+                None => div().into_any_element(),
+            },
+            Line::Desk => flat()
+                .child(heading(
+                    t,
+                    k,
+                    format!("{} of your desk answers", count(list.desk.len(), "record")),
+                ))
+                .child(
                     kit::fold(t, "desk-records", slider.is_desk_open)
                         .debug_selector(|| "desk-records".into())
                         .flex_none()
@@ -398,28 +457,22 @@ impl BrainApp {
                         .on_click(cx.listener(|me, _, _, cx| {
                             if let Some(slider) = me.slider_mut() {
                                 slider.is_desk_open = !slider.is_desk_open;
-                                slider.at = None;
                                 cx.notify();
                             }
                         })),
-                ),
-            );
-            for (i, row) in list.desk.iter().enumerate() {
-                if slider.is_desk_open {
-                    col = col.child(self.changed_row(t, k, shown + i, row, cx));
-                }
-            }
+                )
+                .into_any_element(),
+            Line::Reordered(n) => flat()
+                .child(quiet(
+                    t,
+                    k,
+                    match n {
+                        1 => "1 reorganisation of many pages at once is not counted.".into(),
+                        n => format!("{n} reorganisations of many pages at once are not counted."),
+                    },
+                ))
+                .into_any_element(),
         }
-        if let Some(Ok(told)) = &slider.told
-            && told.reordered > 0
-        {
-            let words = match told.reordered {
-                1 => "1 reorganisation of many pages at once is not counted.".into(),
-                n => format!("{n} reorganisations of many pages at once are not counted."),
-            };
-            col = col.child(quiet(words).pt(px(r::HEAD_GAP)));
-        }
-        col.into_any_element()
     }
 
     fn sheet_title(&self, t: &Theme, k: f32, words: String) -> Div {
@@ -436,16 +489,16 @@ impl BrainApp {
     }
 
     /// Why the changes are not counted, where they are not.
-    fn not_told(&self, t: &Theme, k: f32, slider: &Slider, cx: &mut Context<Self>) -> Div {
-        let line = div().flex_none();
+    fn not_told(&self, t: &Theme, k: f32, slider: &Slider, cx: &mut Context<Self>) -> Option<Div> {
         let Some(Err(error)) = &slider.told else {
-            return line;
+            return None;
         };
         // The days alone say that nothing changed: there is none to count.
         if *slider.list == List::default() {
-            return line;
+            return None;
         }
-        let line = line
+        let line = div()
+            .flex_none()
             .pb(px(d::ROW_PAD))
             .text_size(px(r::BODY * k))
             .line_height(px(r::BODY_LINE * k));
@@ -454,13 +507,15 @@ impl BrainApp {
                 "The changes are not counted, and a page opens as it is now: {}.",
                 error.message.trim_end_matches('.')
             );
-            return line
-                .debug_selector(|| "changes-older".into())
-                .text_color(t.text2)
-                .child(select::label("changes-older", why));
+            return Some(
+                line.debug_selector(|| "changes-older".into())
+                    .text_color(t.text2)
+                    .child(select::label("changes-older", why)),
+            );
         }
         let why = format!("The changes were not counted: {}", error.message);
-        line.debug_selector(|| "changes-failed".into())
+        let line = line
+            .debug_selector(|| "changes-failed".into())
             .flex()
             .items_start()
             .gap(px(chrome::INSET))
@@ -481,19 +536,18 @@ impl BrainApp {
                         me.ask_of_days(cx);
                         cx.notify();
                     })),
-            )
+            );
+        Some(line)
     }
 
     fn changed_row(
         &self,
         t: &Theme,
         k: f32,
-        at: usize,
+        (list, at): (&str, usize),
         row: &Row,
-        cx: &mut Context<Self>,
+        rows: &Rows<String>,
     ) -> AnyElement {
-        let slider = self.slider();
-        let is_at = slider.is_some_and(|it| it.at == Some(at));
         let ink = match (&self.data, row.page) {
             (Some(data), Some(page)) => {
                 tokens::words(t, data.hues[data.corpus.pages[page].subject])
@@ -504,20 +558,15 @@ impl BrainApp {
             true => format!("deleted, {}", count(n, "change")),
             false => count(n, "change"),
         });
-        let selector = format!("changed-{at}");
-        div()
-            .id(("changed", at))
+        let selector = format!("{list}-{at}");
+        rows.row(row.path.clone())
             .debug_selector(move || selector)
-            .flex_none()
-            .mx(px(-d::ROW_PAD))
+            .size_full()
             .px(px(d::ROW_PAD))
-            .py(px(d::ROW_PAD))
             .flex()
             .items_center()
             .gap(px(r::HEAD_GAP))
             .rounded(px(r::RADIUS))
-            .cursor_pointer()
-            .when(is_at, |row| row.bg(t.raised))
             .child(
                 div()
                     .flex_1()
@@ -528,21 +577,7 @@ impl BrainApp {
                     .text_color(ink)
                     .child(row.title.clone()),
             )
-            .children(changes.map(|words| {
-                div()
-                    .flex_none()
-                    .font_family(FAMILY)
-                    .text_size(px(d::COUNT * k))
-                    .text_color(t.dim)
-                    .child(words)
-            }))
-            .on_hover(cx.listener(move |me, is_over: &bool, _, cx| {
-                let is_at = me.slider().is_some_and(|it| it.at == Some(at));
-                if *is_over || is_at {
-                    me.point_at_row(is_over.then_some(at), cx);
-                }
-            }))
-            .on_click(cx.listener(move |me, _, _, cx| me.open_row(at, cx)))
+            .children(changes.map(|words| quiet(t, k, words)))
             .into_any_element()
     }
 
@@ -619,7 +654,7 @@ impl BrainApp {
                         .debug_selector(|| "old-and-new".into())
                         .pt(px(r::HEAD_GAP))
                         .child(merge::prose(
-                            ElementId::Name(format!("changed-{}", opened.asked).into()),
+                            ElementId::Name(format!("changed-{}", opened.path).into()),
                             words,
                             "",
                             &on,
@@ -638,4 +673,26 @@ impl BrainApp {
         }))
         .into_any_element()
     }
+}
+
+/// Words of less weight, beside others.
+fn quiet(t: &Theme, k: f32, words: String) -> Div {
+    div()
+        .flex_none()
+        .font_family(FAMILY)
+        .text_size(px(d::COUNT * k))
+        .text_color(t.dim)
+        .child(words)
+}
+
+fn heading(t: &Theme, k: f32, words: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .font_family(t.ty.display)
+        .font_weight(t.ty.display_weight)
+        .text_size(px(r::H2 * k))
+        .line_height(px(r::BODY_LINE * k))
+        .text_color(t.text)
+        .child(words)
 }

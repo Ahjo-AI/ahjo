@@ -10,9 +10,10 @@
 use super::*;
 use crate::history::{self, History};
 use ahjo_app_kit::link::server::OLDER;
-use ahjo_app_kit::widgets::day_range::{self, Day, End, Press, Range};
+use ahjo_app_kit::widgets::day_range::{self, Day, End, Press, Range, Strip};
 use ahjo_app_kit::widgets::drag::Held;
 use ahjo_app_kit::widgets::merge::{self, Merge};
+use ahjo_app_kit::widgets::pick::{Highlight, Keyed};
 use ahjo_brain_contract::pages::{Became, DaySpan, DaysListed, SpanShown};
 use tokens::{days as d, reader as r};
 
@@ -28,8 +29,11 @@ pub(super) enum Timeline {
 
 pub(super) struct Slider {
     history: History,
-    /// The last day the user has begun.
+    /// The time zone whose days these are, and the last one begun in it.
+    zone: String,
     today: Day,
+    /// The last day the strip shows.
+    last: Day,
     /// Per day of `history`, the pages worked on that the sky has.
     pages: Vec<Vec<usize>>,
     range: Range,
@@ -37,13 +41,12 @@ pub(super) struct Slider {
     list: Rc<List>,
     /// What the brain is asked of `range`, and what it said.
     asked: u64,
+    asking: Option<Task<()>>,
     told: Option<Result<SpanShown, Error>>,
-    /// How many pages the list shows, and whether the desk's records show.
-    most: usize,
     is_desk_open: bool,
-    /// The row pointed at or stood on.
-    at: Option<usize>,
-    scroll: ScrollHandle,
+    /// The row pointed at or stood on, by its page's path.
+    lit: Highlight<String>,
+    scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     playing: Option<Playing>,
     /// The sky as it was before, which closing brings back.
@@ -51,7 +54,7 @@ pub(super) struct Slider {
 }
 
 /// The pages changed in the days chosen, the most changed first.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct List {
     pub pages: Vec<Row>,
     /// Those that Ahjo Desk wrote, which the user did not work on as pages.
@@ -74,12 +77,13 @@ struct Opened {
     path: String,
     title: String,
     asked: u64,
+    asking: Option<Task<()>>,
     change: Option<Result<Rc<Change>, Error>>,
     scroll: ScrollHandle,
 }
 
 /// What came of one page in the days chosen.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Change {
     /// What became of it, in a line or two.
     says: Vec<String>,
@@ -95,8 +99,8 @@ enum Told {
 
 /// The days chosen, played one after another.
 struct Playing {
-    /// Those something was done, as indices of the history's days.
-    days: Vec<usize>,
+    /// Those something was done.
+    days: Vec<Day>,
     /// Per page of the sky, the days it was worked on, as indices of `days`.
     touched: HashMap<usize, Vec<usize>>,
     /// Where it stands in `days`.
@@ -106,25 +110,31 @@ struct Playing {
 }
 
 impl Playing {
-    fn new(days: Vec<usize>, pages: &[Vec<usize>]) -> Playing {
-        let mut touched: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (i, &day) in days.iter().enumerate() {
-            for &page in &pages[day] {
-                touched.entry(page).or_default().push(i);
-            }
-        }
+    fn new(days: Vec<Day>) -> Playing {
         Playing {
             days,
-            touched,
+            touched: HashMap::new(),
             at: 0.,
             since: Some((Instant::now(), 0.)),
+        }
+    }
+
+    /// Finds the pages of its days; `pages` are those of each day of
+    /// `history`.
+    fn found(&mut self, history: &History, pages: &[Vec<usize>]) {
+        self.touched.clear();
+        for (i, &day) in self.days.iter().enumerate() {
+            let on = history.within(Range::between(day, day));
+            for &page in pages[on].iter().flatten() {
+                self.touched.entry(page).or_default().push(i);
+            }
         }
     }
 
     /// Played on to now; whether there is more to come.
     fn advance(&mut self) -> bool {
         if let Some((since, from)) = self.since {
-            self.at = from + since.elapsed().as_secs_f32() * 1000. / motion::REPLAY_DAY;
+            self.at = from + since.elapsed().as_secs_f32() * 1000. / motion::PLAYED_DAY;
         }
         self.at < self.days.len() as f32
     }
@@ -136,7 +146,7 @@ impl Playing {
         upto.checked_sub(1).map(|i| self.at - days[i] as f32)
     }
 
-    fn day(&self) -> Option<usize> {
+    fn day(&self) -> Option<Day> {
         self.days.get(self.at as usize).copied()
     }
 }
@@ -161,6 +171,7 @@ impl List {
     /// days alone tell it.
     fn new(history: &History, range: Range, told: Option<&SpanShown>, corpus: &Corpus) -> List {
         let stem = |path: &str| corpus::slug_of_path(path);
+        let mut of_desk = OfDesk::new(corpus);
         let mut rows: Vec<(usize, bool, Row)> = match told {
             Some(told) => (told.pages.iter())
                 .map(|it| {
@@ -174,7 +185,11 @@ impl List {
                         changes: Some(it.commits.len()),
                         is_deleted: it.became == Became::Deleted,
                     };
-                    (it.commits.len(), it.is_desk, row)
+                    // Of a page made and deleted on these days the brain
+                    // has no words, and so not whose it was.
+                    let is_unknown = row.is_deleted && it.title.is_empty();
+                    let is_desk = it.is_desk || is_unknown && of_desk.was(&it.path);
+                    (it.commits.len(), is_desk, row)
                 })
                 .collect(),
             None => (history.touched(range).into_iter())
@@ -188,7 +203,11 @@ impl List {
                         changes: None,
                         is_deleted: false,
                     };
-                    (days, known.is_some_and(|it| it.origin == DESK), row)
+                    let is_desk = match known {
+                        Some(page) => page.origin == DESK,
+                        None => of_desk.was(path),
+                    };
+                    (days, is_desk, row)
                 })
                 .collect(),
         };
@@ -205,10 +224,94 @@ impl List {
         }
         list
     }
+
+    /// The same pages, those that `old` has in the places they had there,
+    /// and the others after them.
+    fn placed_as(mut self, old: &List) -> List {
+        for (rows, old) in [(&mut self.pages, &old.pages), (&mut self.desk, &old.desk)] {
+            let places: HashMap<&str, usize> = (old.iter().enumerate())
+                .map(|(at, row)| (row.path.as_str(), at))
+                .collect();
+            rows.sort_by_key(|row| *places.get(row.path.as_str()).unwrap_or(&usize::MAX));
+        }
+        self
+    }
+
+    /// What the sheet has under its head, line by line.
+    fn lines(&self, is_desk_open: bool, reordered: usize) -> Vec<Line> {
+        let mut lines: Vec<Line> = (0..self.pages.len()).map(Line::Page).collect();
+        if !self.desk.is_empty() {
+            lines.extend([Line::Gap, Line::Desk]);
+            if is_desk_open {
+                lines.extend((0..self.desk.len()).map(Line::Record));
+            }
+        }
+        if reordered > 0 {
+            lines.extend([Line::Gap, Line::Reordered(reordered)]);
+        }
+        lines
+    }
+}
+
+/// A line of the list, each as high as the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    /// One of the list's pages, or of the desk's records.
+    Page(usize),
+    Record(usize),
+    Gap,
+    /// How many records of the desk there are, and what shows them.
+    Desk,
+    /// How many commits are left out of the counts.
+    Reordered(usize),
 }
 
 /// What a page that Ahjo Desk wrote has as its origin.
 const DESK: &str = "desk";
+
+/// Whether a page that is gone was Desk's, as its folder tells: the nearest
+/// one that still has pages, most of them Desk's or not.
+struct OfDesk<'a> {
+    corpus: &'a Corpus,
+    folders: HashMap<String, Option<bool>>,
+}
+
+impl<'a> OfDesk<'a> {
+    fn new(corpus: &'a Corpus) -> OfDesk<'a> {
+        OfDesk {
+            corpus,
+            folders: HashMap::new(),
+        }
+    }
+
+    fn was(&mut self, path: &str) -> bool {
+        let mut at = path;
+        while let Some((folder, _)) = at.rsplit_once('/') {
+            if let Some(is_desks) = self.is_desks(folder) {
+                return is_desks;
+            }
+            at = folder;
+        }
+        false
+    }
+
+    /// None of a folder without pages.
+    fn is_desks(&mut self, folder: &str) -> Option<bool> {
+        if let Some(known) = self.folders.get(folder) {
+            return *known;
+        }
+        let is_in =
+            |path: &str| (path.strip_prefix(folder)).is_some_and(|rest| rest.starts_with('/'));
+        let (mut all, mut desks) = (0, 0);
+        for page in self.corpus.pages.iter().filter(|it| is_in(&it.path)) {
+            all += 1;
+            desks += usize::from(page.origin == DESK);
+        }
+        let is_desks = (all > 0).then_some(desks * 2 > all);
+        self.folders.insert(folder.to_owned(), is_desks);
+        is_desks
+    }
+}
 
 impl Change {
     /// What `told` says of the page it was asked for.
@@ -239,9 +342,16 @@ impl Change {
         };
         let mut became = match (&page.became, page.moved_from.as_deref()) {
             // It was not there when the days began.
-            (Became::Deleted, _) if page.before.is_none() => {
-                format!("Made{first} and deleted{last}. Neither end of these days has its words.")
-            }
+            (Became::Deleted, _) if page.before.is_none() => match first == last {
+                true => format!(
+                    "Made and deleted{last}. It was never there at the end of a day, so \
+                         there are no words of it to show."
+                ),
+                false => format!(
+                    "Made{first} and deleted{last}. To see its words, choose days that end \
+                         before it was deleted."
+                ),
+            },
             (Became::Deleted, _) => format!("Deleted{last}."),
             (Became::Made, _) if page.commits.len() == 1 => format!("Made{first}."),
             (Became::Made, _) => {
@@ -291,6 +401,20 @@ fn zone() -> String {
     )
 }
 
+/// The time zone here, and the day it is in it.
+pub(super) fn clock() -> (String, Day) {
+    let zone = zone();
+    let day = day_in(&zone);
+    (zone, day)
+}
+
+/// The day it is now in `zone`.
+fn day_in(zone: &str) -> Day {
+    let zone = jiff::tz::TimeZone::get(zone).unwrap_or_else(|_| jiff::tz::TimeZone::system());
+    let date = jiff::Timestamp::now().to_zoned(zone).date();
+    history::day_of(&date.to_string()).unwrap_or_default()
+}
+
 /// `1 change`, `3 changes`.
 fn count(n: usize, one: &str) -> String {
     match n {
@@ -300,27 +424,83 @@ fn count(n: usize, one: &str) -> String {
 }
 
 impl Slider {
-    fn new(history: History, today: Day, data: &Data, camera: Camera, cx: &mut App) -> Slider {
+    fn new(
+        history: History,
+        (zone, today): (String, Day),
+        data: &Data,
+        camera: Camera,
+        cx: &mut App,
+    ) -> Slider {
         let last = history.strip().last();
         let mut slider = Slider {
             range: history.held(Range::between(last - d::OPENING + 1, last)),
             history,
+            zone,
             today,
+            last,
             pages: vec![],
             held: Held::new(cx),
             list: Rc::default(),
             asked: 0,
+            asking: None,
             told: None,
-            most: d::ROWS,
             is_desk_open: false,
-            at: None,
-            scroll: ScrollHandle::new(),
+            lit: Highlight::new(),
+            scroll: UniformListScrollHandle::new(),
             opened: None,
             playing: None,
             camera,
         };
         slider.found_in(data);
         slider
+    }
+
+    /// The days were read again; a strip that stood at the last one still
+    /// does.
+    fn read_again(&mut self, history: History, (zone, today): (String, Day), data: &Data) {
+        let range = history.held(self.range);
+        if std::mem::replace(&mut self.range, range) != range {
+            self.left();
+        }
+        let was_last = self.last == self.history.strip().last();
+        (self.history, self.zone, self.today) = (history, zone, today);
+        if was_last {
+            self.last = self.history.strip().last();
+        }
+        self.turn(0);
+        self.found_in(data);
+    }
+
+    /// Other days are chosen: what was told of the ones before is not
+    /// theirs.
+    fn left(&mut self) {
+        self.told = None;
+        if let Some(opened) = &mut self.opened {
+            opened.change = None;
+        }
+    }
+
+    /// The days the strip shows: the last weeks up to [`Self::last`], or
+    /// all there are.
+    fn strip(&self) -> Strip {
+        let first = (self.last - d::SHOWN + 1).max(self.history.first);
+        Strip {
+            first,
+            count: (self.last - first + 1) as usize,
+        }
+    }
+
+    /// Moves the strip by some days, as far as there are any.
+    fn turn(&mut self, by: Day) {
+        let whole = self.history.whole();
+        let least = (whole.from + d::SHOWN - 1).min(whole.to);
+        self.last = (self.last + by).clamp(least, whole.to);
+    }
+
+    /// Brings `day` onto the strip.
+    fn show(&mut self, day: Day) {
+        let strip = self.strip();
+        self.turn((day - strip.last()).max(0) + (day - strip.first).min(0));
     }
 
     /// Finds its pages in the sky, which was read again.
@@ -331,38 +511,71 @@ impl Slider {
                 .collect()
         };
         self.pages = (self.history.days.iter().map(|day| find(&day.pages))).collect();
-        self.playing = None;
+        if let Some(playing) = &mut self.playing {
+            playing.found(&self.history, &self.pages);
+        }
         self.relist(data);
     }
 
     fn relist(&mut self, data: &Data) {
         let told = self.told.as_ref().and_then(|told| told.as_ref().ok());
-        let pointed = self.pointed().map(|row| row.path.clone());
-        self.list = Rc::new(List::new(&self.history, self.range, told, &data.corpus));
-        self.at = pointed.and_then(|path| self.rows().position(|row| row.path == path));
+        let list = List::new(&self.history, self.range, told, &data.corpus);
+        // Under a hand no row moves.
+        self.list = Rc::new(match self.lit.lit() {
+            Some(_) => list.placed_as(&self.list),
+            None => list,
+        });
     }
 
-    /// What changed in the page opened has come, or has not.
-    fn changed(&mut self, change: Result<Rc<Change>, Error>) {
-        if let Some(opened) = &mut self.opened {
-            opened.change = Some(change);
+    /// What changed in the page opened has come, or has not. What was read
+    /// of it before stands until something else has come.
+    fn changed(&mut self, change: Result<Change, Error>) {
+        let Some(opened) = &mut self.opened else {
+            return;
+        };
+        match (change, &opened.change) {
+            (Ok(new), Some(Ok(old))) if **old == new => {}
+            (Err(error), Some(Ok(_))) => {
+                log::warn!("what changed was not read again: {}", error.message);
+            }
+            (change, _) => opened.change = Some(change.map(Rc::new)),
         }
     }
 
     /// The rows the list shows, in their order.
     fn rows(&self) -> impl Iterator<Item = &Row> {
         let desk = self.list.desk.iter().filter(|_| self.is_desk_open);
-        self.list.pages.iter().take(self.most).chain(desk)
+        self.list.pages.iter().chain(desk)
     }
 
-    fn pointed(&self) -> Option<&Row> {
-        self.at.and_then(|at| self.rows().nth(at))
+    fn row(&self, path: &str) -> Option<&Row> {
+        self.rows().find(|row| row.path == path)
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let told = self.told.as_ref().and_then(|told| told.as_ref().ok());
+        let reordered = told.map_or(0, |told| told.reordered);
+        self.list.lines(self.is_desk_open, reordered)
+    }
+
+    /// Brings the row lit by a key into view.
+    fn reveal(&self) {
+        let is_lit = |row: &Row| self.lit.lit() == Some(&row.path);
+        let at = self.lines().iter().position(|line| match *line {
+            Line::Page(at) => is_lit(&self.list.pages[at]),
+            Line::Record(at) => is_lit(&self.list.desk[at]),
+            _ => false,
+        });
+        if let Some(at) = at {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
     }
 
     /// The days of the range on which something was done.
-    fn worked(&self) -> Vec<usize> {
+    fn worked(&self) -> Vec<Day> {
         (self.history.within(self.range))
             .filter(|&day| self.history.days[day].count() > 0)
+            .map(|day| self.history.first + day as Day)
             .collect()
     }
 
@@ -384,7 +597,7 @@ impl Slider {
         if let Some(playing) = &self.playing {
             for &page in playing.touched.keys() {
                 if let Some(since) = playing.since(page) {
-                    lit.warmth[page] = motion::REPLAY_COOL.powf(since);
+                    lit.warmth[page] = motion::PLAYED_COOL.powf(since);
                     lit.flares[page] = Some(since).filter(|since| *since < 1.);
                 }
             }
@@ -393,10 +606,10 @@ impl Slider {
                 lit.warmth[page] = 1.;
             }
             let ringed = self.list.pages.iter().filter_map(|row| row.page);
-            lit.ringed = ringed.take(k::REPLAY_NAMES).collect();
+            lit.ringed = ringed.take(k::NAMED_MOST).collect();
             lit.pointed = match &self.opened {
                 Some(opened) => data.corpus.by_path(&opened.path),
-                None => self.pointed().and_then(|row| row.page),
+                None => (self.lit.lit()).and_then(|path| data.corpus.by_path(path)),
             };
         }
         for (page, warmth) in lit.warmth.iter().enumerate() {
@@ -465,9 +678,10 @@ impl BrainApp {
     /// changed.
     fn read_days(&mut self, cx: &mut Context<Self>) {
         self.days_read += 1;
-        let (asked, brain) = (self.days_read, self.brain.clone());
+        let (asked, brain, now) = (self.days_read, self.brain.clone(), clock());
+        self.days_as_of = Some(now.clone());
         cx.spawn(async move |me, cx| {
-            let read = off(async move { brain.days(&zone()).await }).await;
+            let read = off(async move { brain.days(&now.0).await }).await;
             let _ = me.update(cx, |me, cx| {
                 if me.days_read == asked && me.timeline.is_some() {
                     me.days_came(read, cx);
@@ -477,23 +691,33 @@ impl BrainApp {
         .detach();
     }
 
+    /// Reads the days again if it is another day than when they were read, or
+    /// another time zone. Asked where the timeline is used, so that nothing
+    /// has to wake at midnight.
+    pub(super) fn mind_the_day(&mut self, cx: &mut Context<Self>) {
+        if self.slider().is_some() && self.days_as_of.as_ref() != Some(&clock()) {
+            self.read_days(cx);
+        }
+    }
+
     fn days_came(&mut self, read: Result<DaysListed, Error>, cx: &mut Context<Self>) {
         let Some(data) = self.data.clone() else {
             return;
         };
-        let today = history::day(today());
-        let read = read.map(|listed| History::new(listed, today));
+        let read = read.map(|listed| {
+            // A server from before spans names none: its days are UTC's.
+            let zone = match listed.zone.as_str() {
+                "" => "UTC".to_owned(),
+                zone => zone.to_owned(),
+            };
+            let today = day_in(&zone);
+            Some((History::new(listed, today)?, (zone, today)))
+        });
         cx.notify();
         if let Some(slider) = self.slider_mut() {
             match read {
-                Ok(Some(history)) => {
-                    let range = history.held(slider.range);
-                    if std::mem::replace(&mut slider.range, range) != range {
-                        slider.told = None;
-                    }
-                    slider.history = history;
-                    slider.today = today;
-                    slider.found_in(&data);
+                Ok(Some((history, now))) => {
+                    slider.read_again(history, now, &data);
                     self.ask_of_days(cx);
                 }
                 Ok(None) => {}
@@ -505,8 +729,8 @@ impl BrainApp {
         self.timeline = Some(match read {
             Err(error) => Timeline::Failed(error),
             Ok(None) => Timeline::Empty,
-            Ok(Some(history)) => {
-                let slider = Slider::new(history, today, &data, self.camera, cx);
+            Ok(Some((history, now))) => {
+                let slider = Slider::new(history, now, &data, self.camera, cx);
                 Timeline::Ready(Box::new(slider))
             }
         });
@@ -525,7 +749,7 @@ impl BrainApp {
         }
     }
 
-    /// The days chosen on the strip; let go, they are all of them.
+    /// The days chosen on the strip; let go, they are all that it shows.
     pub(super) fn choose_days(&mut self, range: Option<Range>, cx: &mut Context<Self>) {
         let Some(data) = self.data.clone() else {
             return;
@@ -533,18 +757,21 @@ impl BrainApp {
         let Some(slider) = self.slider_mut() else {
             return;
         };
-        let range = range.unwrap_or(slider.history.whole());
+        let range = range.unwrap_or_else(|| {
+            let strip = slider.strip();
+            Range::between(strip.first, strip.last())
+        });
         if range == slider.range {
             return;
         }
         slider.range = range;
         slider.playing = None;
-        slider.told = None;
-        slider.most = d::ROWS;
-        slider.at = None;
-        slider.scroll.set_offset(point(px(0.), px(0.)));
+        slider.left();
+        slider.lit.set(None);
+        slider.scroll.scroll_to_item(0, ScrollStrategy::Top);
         slider.relist(&data);
         self.ask_of_days(cx);
+        self.mind_the_day(cx);
         cx.notify();
     }
 
@@ -557,7 +784,10 @@ impl BrainApp {
             return;
         };
         slider.asked = asked;
-        self.ask_span(asked, None, cx);
+        let asking = self.ask_span(asked, None, cx);
+        if let Some(slider) = self.slider_mut() {
+            slider.asking = asking;
+        }
         self.ask_of_page(cx);
     }
 
@@ -567,28 +797,36 @@ impl BrainApp {
         let opened = self.slider_mut().and_then(|it| it.opened.as_mut());
         let Some(opened) = opened else { return };
         opened.asked = asked;
-        opened.change = None;
         let page = opened.path.clone();
-        self.ask_span(asked, Some(page), cx);
+        let asking = self.ask_span(asked, Some(page), cx);
+        if let Some(opened) = self.slider_mut().and_then(|it| it.opened.as_mut()) {
+            opened.asking = asking;
+        }
     }
 
-    fn ask_span(&mut self, asked: u64, page: Option<String>, cx: &mut Context<Self>) {
-        let Some(slider) = self.slider() else { return };
+    /// Asks once the days have rested, for as long as the task is kept: other
+    /// days chosen meanwhile take its place, and it is never sent. The wait is
+    /// off the thread that draws, so that a slow frame does not hold it up.
+    fn ask_span(
+        &self,
+        asked: u64,
+        page: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        let slider = self.slider()?;
         let (range, today, brain) = (slider.range, slider.today, self.brain.clone());
-        cx.spawn(async move |me, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(motion::SEARCH_WAIT))
-                .await;
-            let stands = me.read_with(cx, |me, _| me.still_asks(asked));
-            if !stands.unwrap_or(false) {
-                return;
-            }
+        let zone = slider.zone.clone();
+        let rest = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(motion::SEARCH_WAIT));
+        let told = cx.background_spawn(async move {
+            rest.await;
             let is_page = page.is_some();
-            let told = off(async move {
+            off(async move {
                 let span = DaySpan {
                     from: Some(history::iso(range.from)),
                     to: Some(history::iso(range.to)),
-                    zone: zone(),
+                    zone,
                 };
                 let told = brain.span(span, page).await?;
                 // Two long texts take a while to compare.
@@ -597,10 +835,12 @@ impl BrainApp {
                     false => Told::Days(told),
                 })
             })
-            .await;
+            .await
+        });
+        Some(cx.spawn(async move |me, cx| {
+            let told = told.await;
             let _ = me.update(cx, |me, cx| me.span_came(asked, told, cx));
-        })
-        .detach();
+        }))
     }
 
     /// What was asked for under `asked` is still what is shown.
@@ -625,8 +865,12 @@ impl BrainApp {
                 slider.told = Some(Ok(told));
                 slider.relist(&data);
             }
-            Err(error) if is_days => slider.told = Some(Err(error)),
-            Ok(Told::Page(change)) => slider.changed(Ok(Rc::new(change))),
+            Err(error) if is_days => match &slider.told {
+                // What was told of these days before still stands.
+                Some(Ok(_)) => log::warn!("the changes were not counted again: {}", error.message),
+                _ => slider.told = Some(Err(error)),
+            },
+            Ok(Told::Page(change)) => slider.changed(Ok(change)),
             Err(error) => slider.changed(Err(error)),
         }
         cx.notify();
@@ -634,14 +878,14 @@ impl BrainApp {
 
     /// Opens a row on what changed in its page; as it is now, where the
     /// brain cannot tell its changes.
-    fn open_row(&mut self, at: usize, cx: &mut Context<Self>) {
+    fn open_row(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(slider) = self.slider_mut() else {
             return;
         };
-        let Some(row) = slider.rows().nth(at).cloned() else {
+        let Some(row) = slider.row(path).cloned() else {
             return;
         };
-        slider.at = Some(at);
+        slider.lit.point(row.path.clone());
         let is_older = matches!(&slider.told, Some(Err(error)) if error.code == OLDER);
         if let (true, Some(page)) = (is_older, row.page) {
             return self.open(page, cx);
@@ -651,6 +895,7 @@ impl BrainApp {
             path: row.path,
             title: row.title,
             asked: 0,
+            asking: None,
             change: None,
             scroll: ScrollHandle::new(),
         });
@@ -665,11 +910,12 @@ impl BrainApp {
         }
     }
 
-    fn point_at_row(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
-        if let Some(slider) = self.slider_mut().filter(|it| it.at != at) {
-            slider.at = at;
+    fn turn_strip(&mut self, by: Day, cx: &mut Context<Self>) {
+        if let Some(slider) = self.slider_mut() {
+            slider.turn(by);
             cx.notify();
         }
+        self.mind_the_day(cx);
     }
 
     /// Plays the days chosen, holds them where they stand, or goes on.
@@ -689,9 +935,13 @@ impl BrainApp {
                 if days.len() < 2 {
                     return;
                 }
-                slider.playing = Some(Playing::new(days, &slider.pages));
+                slider.show(days[0]);
+                let mut playing = Playing::new(days);
+                playing.found(&slider.history, &slider.pages);
+                slider.playing = Some(playing);
             }
         }
+        self.mind_the_day(cx);
         cx.notify();
     }
 
@@ -704,8 +954,14 @@ impl BrainApp {
         let mut is_moving = false;
         if let Some(playing) = &mut slider.playing {
             is_moving = playing.since.is_some();
-            if !playing.advance() {
+            let was = playing.day();
+            let goes_on = playing.advance();
+            let day = playing.day().filter(|_| playing.day() != was);
+            if !goes_on {
                 slider.playing = None;
+            }
+            if let Some(day) = day {
+                slider.show(day);
             }
         }
         (Some(slider.lit(data)), is_moving)
@@ -728,7 +984,12 @@ impl BrainApp {
             let end = if m.shift { End::From } else { End::To };
             let by = if key == "left" { -1 } else { 1 };
             let range = slider.range.nudged(end, by, slider.history.strip());
+            slider.show(match end {
+                End::From => range.from,
+                End::To => range.to,
+            });
             self.choose_days(Some(range), cx);
+            cx.notify();
             return true;
         }
         let scrolled = |scroll: &ScrollHandle, by: f32| {
@@ -756,30 +1017,24 @@ impl BrainApp {
             cx.notify();
             return true;
         }
+        let order: Vec<String> = slider.rows().map(|row| row.path.clone()).collect();
+        match slider.lit.key(&order, key) {
+            Some(Keyed::Lit) => {
+                slider.reveal();
+                cx.notify();
+                return true;
+            }
+            Some(Keyed::Took(path)) => {
+                self.open_row(&path, cx);
+                return true;
+            }
+            None => {}
+        }
+        let base = slider.scroll.0.borrow().base_handle.clone();
         match key {
             "space" => self.play_pause(cx),
-            "down" | "up" => {
-                let at = match (key, slider.at) {
-                    ("down", None) => 0,
-                    ("down", Some(at)) => at + 1,
-                    (_, at) => at.unwrap_or_default().saturating_sub(1),
-                };
-                // Past the last shown, more of them show.
-                if at >= slider.most && at < slider.list.pages.len() {
-                    slider.most += d::MORE;
-                }
-                let at = at.min(slider.rows().count().saturating_sub(1));
-                let is_any = slider.rows().next().is_some();
-                slider.at = is_any.then_some(at);
-                slider.scroll.scroll_to_item(slider.child_of(at));
-                cx.notify();
-            }
-            "enter" => match slider.at {
-                Some(at) => self.open_row(at, cx),
-                None => return false,
-            },
-            "pagedown" => scrolled(&slider.scroll, page(&slider.scroll)),
-            "pageup" => scrolled(&slider.scroll, -page(&slider.scroll)),
+            "pagedown" => scrolled(&base, page(&base)),
+            "pageup" => scrolled(&base, -page(&base)),
             _ => return false,
         }
         cx.notify();

@@ -1,7 +1,7 @@
 //! Ahjo Brain's own server.
 
 use ahjo_app_kit::Error;
-use ahjo_app_kit::link::server::{Product, is_away};
+use ahjo_app_kit::link::server::Product;
 use ahjo_app_kit::release::Greeting;
 use ahjo_brain_contract::TypedCommand;
 use ahjo_brain_contract::pages::{
@@ -121,7 +121,7 @@ impl At<'_> {
             ..DaySpan::default()
         });
         match self.call(&DayList { span }).await {
-            Err(error) if !is_away(&error) => {
+            Err(error) if refuses_span(&error) => {
                 // One from before spans refuses to be asked for one, having
                 // done nothing, and lists its days in UTC.
                 log::warn!("the days are read as UTC's: {}", error.message);
@@ -138,6 +138,11 @@ impl At<'_> {
     pub async fn filed(&self) -> Result<FiledListed, Error> {
         self.call(&FiledList {}).await
     }
+}
+
+/// A server from before spans says so of a request that asks for one.
+fn refuses_span(error: &Error) -> bool {
+    error.code == "invalid_argument" && error.message.starts_with("unknown arguments: span;")
 }
 
 /// What the brain's check found wrong, which refused a page.
