@@ -2013,7 +2013,7 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
             s.load = Load::Off;
             s.why = Some("Pi cannot read its front matter as YAML, so it does not load it (a line of text with a colon in it, for one, has to be in quotes)".into());
         } else if front.get("disable-model-invocation").map(String::as_str) == Some("true") {
-            s.why = Some("left out of the prompt; only when asked for by name".into());
+            (s.load, s.why) = super::when(true);
         }
         out.push(s);
     }

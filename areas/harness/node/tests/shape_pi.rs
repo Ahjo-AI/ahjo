@@ -269,8 +269,8 @@ async fn pi_asks_for_trust_and_reads_every_ancestor() {
     assert_eq!(find(&v, "skills", "name", "quiet")["load"], "off");
     assert_eq!(find(&v, "skills", "name", "nodesc")["load"], "off");
     let shy = find(&v, "skills", "name", "shy");
-    assert_eq!(shy["load"], "start");
-    assert!(shy["why"].as_str().unwrap().contains("only when asked"));
+    assert_eq!(shy["load"], "later");
+    assert_eq!(shy["why"], "only when asked for by name");
 
     // Extensions are the hooks, by the events their text names.
     let guard = find(&v, "hooks", "event", "tool_call");

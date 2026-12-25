@@ -855,6 +855,10 @@ async fn hooks_and_skills_as_grok_has_them() {
         &home.join(".cursor/skills/shell/SKILL.md"),
         "---\nname: shell\ndescription: Cursor's shell.\n---\n",
     );
+    put(
+        &home.join(".grok/skills/shy/SKILL.md"),
+        "---\nname: shy\ndescription: d\ndisable-model-invocation: true\n---\n",
+    );
     // Names outside ASCII: a letter becomes a hyphen. A name with
     // nothing left takes its folder's name, and when the folder has
     // no ASCII letter or digit either, `inspect` does not list the
@@ -903,6 +907,11 @@ async fn hooks_and_skills_as_grok_has_them() {
     );
     let skill = find(&v, "skills", "name", "my-skill-two");
     assert_eq!(skill["description"], "Does a thing.");
+    let shy = find(&v, "skills", "name", "shy");
+    assert_eq!(
+        (&shy["load"], &shy["why"]),
+        (&json!("later"), &json!("only when asked for by name"))
+    );
     assert_eq!(find(&v, "skills", "name", "p-iv")["load"], "start");
     for name in ["日本語", "韓国語", "日本"] {
         let skill = find(&v, "skills", "name", name);

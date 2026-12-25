@@ -346,6 +346,28 @@ async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
         "---\nname: good\ndescription: d\n---\n",
     );
     put(&bundled.join("odd/SKILL.md"), "---\nname: odd\n---\n");
+    // Asked for by name: Codex's own setting says so, and Claude's does not.
+    let waits = "policy:\n  allow_implicit_invocation: false\n";
+    for folder in [
+        skills.join("asked"),
+        skills.join("again"),
+        bundled.join("own"),
+    ] {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let text = format!("---\nname: {name}\ndescription: d\n---\n");
+        put(&folder.join("SKILL.md"), &text);
+        put(&folder.join("agents/openai.yaml"), waits);
+    }
+    put_skill(
+        "claudes",
+        "---\nname: claudes\ndescription: d\ndisable-model-invocation: true\n---\n",
+    );
+    let config = w.home.join(".codex/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    for on in [false, true] {
+        text += &format!("\n[[skills.config]]\nname = \"again\"\nenabled = {on}\n");
+    }
+    put(&config, &text);
     put(
         &w.project.join(".codex/hooks.json"),
         &json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "theirs"}]}]}})
@@ -360,7 +382,11 @@ async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
         let path = skills.join(folder).join("SKILL.md");
         let mut all = v["skills"].as_array().unwrap().iter();
         let found = all.find(|s| s["path"] == *path.to_string_lossy()).unwrap();
-        assert_eq!(found["load"] == "off", found["why"].is_string(), "{found}");
+        assert_eq!(
+            found["load"] != "start",
+            found["why"].is_string(),
+            "{found}"
+        );
         found["load"].as_str().unwrap()
     };
     for (folder, stands) in [
@@ -371,6 +397,9 @@ async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
         ("bare", "off"),
         ("plain", "off"),
         ("long", "off"),
+        ("asked", "later"),
+        ("again", "later"),
+        ("claudes", "start"),
     ] {
         assert_eq!(load(folder), stands, "{folder}");
     }
@@ -379,11 +408,54 @@ async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
         let mut found = found.filter(|s| s["name"] == name);
         found.next().unwrap()["why"].as_str().unwrap().to_owned()
     };
+    for name in ["asked", "again", "own"] {
+        assert_eq!(why(name), "only when asked for by name");
+    }
     assert_eq!(why("good"), "comes with Codex");
     assert!(why("odd").contains("no description"), "{}", why("odd"));
     let hooks = v["hooks"].as_array().unwrap();
     assert!(hooks.iter().any(|h| h["run"] == "theirs"), "{hooks:#?}");
     assert_eq!(v["instructions"][0]["why"], "blank");
+    ended(node, &w).await;
+}
+
+/// Kept out of Claude Code's prompt by the skill itself or by a setting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_skill_asked_for_by_name_loads_later() {
+    let w = world();
+    let skills = w.home.join(".claude/skills");
+    for (name, more) in [("shy", "disable-model-invocation: true\n"), ("mine", "")] {
+        let text = format!("---\nname: {name}\ndescription: d\n{more}---\n");
+        put(&skills.join(name).join("SKILL.md"), &text);
+    }
+    let settings = json!({"skillOverrides": {
+        "mine": "user-invocable-only",
+        "handoff": "user-invocable-only"
+    }});
+    put(&w.home.join(".claude/settings.json"), &settings.to_string());
+    let node = started(&w).await;
+    let ask = json!({"dir": w.project, "harness": "claude"});
+    let v = node.call("harness_show_shape", ask).await.unwrap();
+    let all = v["skills"].as_array().unwrap().iter();
+    let stands: Vec<_> = all
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().unwrap_or_default();
+            (text("name"), text("load"), text("why"))
+        })
+        .collect();
+    let by_name = "only when asked for by name";
+    assert!(stands.contains(&("shy", "later", by_name)), "{stands:?}");
+    for name in ["mine", "handoff"] {
+        let is = |s: &&(&str, &str, &str)| s.0 == name && s.1 == "later";
+        let found = stands.iter().find(is);
+        assert!(
+            found.is_some_and(|s| s.2.starts_with(by_name)),
+            "{stands:?}"
+        );
+    }
+    // One that another takes the place of stays off.
+    let shadowed = |s: &&(&str, &str, &str)| s.1 == "off" && s.2.starts_with("shadowed");
+    assert_eq!(stands.iter().filter(shadowed).count(), 1, "{stands:?}");
     ended(node, &w).await;
 }
 

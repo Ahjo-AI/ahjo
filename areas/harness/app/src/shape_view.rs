@@ -1051,11 +1051,11 @@ impl HarnessPage {
     fn anatomy(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
         let at_start = sh::about(sh::start_tokens(shape));
         // What cannot be known is in its section, and in no count.
-        let seen = shape
-            .skills
-            .iter()
-            .filter(|s| s.load != Load::Off && sh::certain(s.basis))
-            .count();
+        let skills = |load| {
+            let counts = |s: &&sh::SeenSkill| s.load == load && sh::certain(s.basis);
+            shape.skills.iter().filter(counts).count()
+        };
+        let (seen, later) = (skills(Load::Start), skills(Load::Later));
         let hooks_on = shape
             .hooks
             .iter()
@@ -1116,7 +1116,11 @@ impl HarnessPage {
             .gap_y(px(size::HEAD_GAP))
             .child(glance(
                 seen.to_string(),
-                plural(seen, "skill"),
+                &match later {
+                    0 => plural(seen, "skill").to_owned(),
+                    // Not in the prompt, and still to be had.
+                    n => format!("{} at the start, {n} later", plural(seen, "skill")),
+                },
                 None,
                 "shape-skills",
             ))
@@ -1546,6 +1550,8 @@ impl HarnessPage {
                     cx,
                 )
                 .when(s.load == Load::Off, |d| d.opacity(tokens::DIMMED));
+            let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
+                .map(|why| sh::at_home(&why, &shape.home_dir));
             // The whole description, wrapped: it is how the agent decides to
             // use the skill.
             let about = div()
@@ -1557,10 +1563,13 @@ impl HarnessPage {
                 } else {
                     t.text2
                 })
-                .child(
-                    sh::why(s.why.as_deref(), s.basis, &s.modes)
-                        .unwrap_or_else(|| s.description.clone()),
-                );
+                .child(match (why, s.load) {
+                    // It can still be used, so what it is for counts too.
+                    (Some(why), Load::Later) => div()
+                        .child(s.description.clone())
+                        .child(kit::note(t, why, None)),
+                    (why, _) => div().child(why.unwrap_or_else(|| s.description.clone())),
+                });
             let origin = pane::meta(t, s.origin.word(), None);
             let row = match fit {
                 Fit::Wide => row
