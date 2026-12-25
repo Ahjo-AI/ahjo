@@ -306,25 +306,46 @@ impl Part {
         self.words_mut().lead(text, &rest);
     }
 
+    /// How `other` moves to stand in it when it is an item, beside it
+    /// otherwise.
+    pub(super) fn takes(&self, other: &Part) -> Moved {
+        let depth = self.depth + usize::from(is_item(&self.kind));
+        Moved {
+            depth: depth as isize - other.depth as isize,
+            columns: (self.column() + self.bullet()) as isize - other.column() as isize,
+            number: None,
+        }
+    }
+
     pub(super) fn shift(&mut self, text: &str, columns: isize) {
         if columns == 0 {
             return;
         }
         let was = self.lead.clone();
         self.lead = shifted(&was, self.quotes, columns);
-        if let Body::Raw(raw, _) = &mut self.body {
+        let quotes = self.quotes;
+        let shift = |raw: &mut String| {
             let mut lines = raw.split('\n');
             let mut moved = lines.next().unwrap_or_default().to_string();
             for line in lines {
-                let marks = marks(line, self.quotes).len();
+                let marks = marks(line, quotes).len();
                 let lead = &line[..marks + indent(&line[marks..]).0];
                 moved.push('\n');
-                moved.push_str(&shifted(lead, self.quotes, columns));
+                moved.push_str(&shifted(lead, quotes, columns));
                 moved.push_str(&line[lead.len()..]);
             }
             *raw = moved;
-        } else {
-            self.lead_lines(text);
+        };
+        match &mut self.body {
+            Body::Raw(raw, _) => shift(raw),
+            Body::Words(_) => self.lead_lines(text),
+            Body::Cells(cells) => {
+                cells.between.iter_mut().for_each(shift);
+                // A line of code begins past the indent.
+                if let Kind::Code(_) = self.kind {
+                    cells.texts[0].lead(text, &self.lead);
+                }
+            }
         }
     }
 
@@ -515,9 +536,10 @@ impl On<'_> {
             }
             draft
         };
+        let wide = self.may_part(&draft);
         self.tried(&draft, strict)
             .or_else(|| {
-                let was = std::mem::replace(&mut draft.apart, (true, true));
+                let was = std::mem::replace(&mut draft.apart, wide);
                 let apart = self.tried(&draft, strict);
                 if apart.is_none() {
                     draft.apart = was;
@@ -529,14 +551,39 @@ impl On<'_> {
                 FIXES.iter().find_map(alone)
             })
             .or_else(|| {
-                draft.apart = (true, true);
-                let last = (!draft.keeps_styles).then_some(&Fix::Drop);
-                let more = |fix: &Fix| {
+                draft.apart = wide;
+                let drops = !draft.keeps_styles;
+                let bare = drops.then(|| fixed(draft.clone(), Fix::Drop));
+                let mut more = |fix: &Fix| {
                     draft = fixed(draft.clone(), *fix);
                     self.tried(&draft, strict)
                 };
-                FIXES.iter().chain(last).find_map(more)
+                // A style that cannot be written goes before all are
+                // written another way for it.
+                (FIXES.iter().find_map(&mut more))
+                    .or_else(|| self.tried(&bare?, strict))
+                    .or_else(|| drops.then(|| more(&Fix::Drop))?)
             })
+    }
+
+    /// Where a blank line may help: where there is none, and not between
+    /// two items.
+    fn may_part(&self, draft: &Draft) -> (bool, bool) {
+        let (a, z) = (draft.blocks.start, draft.blocks.end);
+        let may = |b: &Block, p: &Part, gap: Range<usize>| {
+            let is_parted = self.text[gap].matches('\n').count() > 1;
+            !is_parted && !(is_item(&b.kind) && is_item(&p.kind))
+        };
+        let before = a.checked_sub(1).map(|n| &self.blocks[n]);
+        let is_before = before.is_some_and(|b| {
+            let start = draft.bytes.start.max(b.bytes.end);
+            may(b, &draft.parts[0], b.bytes.end..start)
+        });
+        let is_after = self.blocks.get(z).is_some_and(|b| {
+            let end = draft.bytes.end.min(b.bytes.start);
+            may(b, &draft.parts[draft.parts.len() - 1], end..b.bytes.start)
+        });
+        (is_before, is_after)
     }
 
     /// Paragraphs that came to stand beside each other are kept apart.
@@ -707,7 +754,19 @@ impl On<'_> {
                 let selects =
                     || !strict || at(draft.from, selected.start) && at(draft.to, selected.end);
                 let shows = match &part.body {
-                    Body::Raw(_, texts) => texts.iter().eq(b.pieces.iter().map(|p| &p.text)),
+                    Body::Raw(_, texts) => {
+                        // All spaces are drawn only where the caret is.
+                        let solid = |text: &str| match b.kind {
+                            Kind::Code(_) => text.to_string(),
+                            _ => text
+                                .split(' ')
+                                .filter(|w| !w.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        };
+                        let drawn = b.pieces.iter().map(|p| solid(&p.text));
+                        texts.iter().map(|t| solid(t)).eq(drawn)
+                    }
                     Body::Words(words) => words.shows(&Words::of(text, &b.pieces[0])) && selects(),
                     Body::Cells(cells) => {
                         let shows = |(words, p): (&Words, &Piece)| match b.kind {
@@ -719,8 +778,7 @@ impl On<'_> {
                             && selects()
                     }
                 };
-                let stands = part.quotes == b.quotes && part.depth == b.depth;
-                alike(&part.kind, &b.kind) && stands && shows
+                alike(&part.kind, &b.kind) && shows
             })
             && others(draft.blocks.end..self.blocks.len(), &mut new)
             && new.next().is_none()

@@ -150,18 +150,8 @@ impl<'a> On<'a> {
         let Some(first) = self.blocks.get(within.start).filter(|_| !within.is_empty()) else {
             return;
         };
-        let to = &draft.parts[part];
-        let depth = to.depth + usize::from(is_item(&to.kind));
-        let column = to.column() + to.bullet();
-        let was = Part::of(self.text, first).column();
-        for n in within {
-            let moved = Moved {
-                depth: depth as isize - first.depth as isize,
-                columns: column as isize - was as isize,
-                number: None,
-            };
-            draft.moved.insert(n, moved);
-        }
+        let moved = draft.parts[part].takes(&Part::of(self.text, first));
+        (draft.moved).extend(within.map(|n| (n, moved.clone())));
     }
 
     /// The text without its `bytes`: what is left of the last block joins
@@ -232,13 +222,21 @@ impl<'a> On<'a> {
             }
         }
         self.keep_hidden(&mut draft);
-        // What stood in the items that went.
-        let gone = self.blocks[a + 1..=z].iter().filter(|b| is_item(&b.kind));
-        if let Some(depth) = gone.map(|b| b.depth).min()
-            && !stays
-            && !is_part(a)
-        {
-            self.carry(&mut draft, 0, self.within(z, depth));
+        // What stood in the items that went, what is left of the last block
+        // with it.
+        let went = a + 1..z + usize::from(!stays);
+        let gone = (self.blocks.get(went).into_iter().flatten()).filter(|b| is_item(&b.kind));
+        if let Some(depth) = gone.map(|b| b.depth).min() {
+            let within = self.within(z, depth);
+            if !stays {
+                self.carry(&mut draft, 0, within);
+            } else if self.blocks[z].depth > depth {
+                let moved = draft.parts[0].takes(&draft.parts[1]);
+                let last = &mut draft.parts[1];
+                last.depth = last.depth.saturating_add_signed(moved.depth);
+                last.shift(self.text, moved.columns);
+                draft.moved.extend(within.map(|n| (n, moved.clone())));
+            }
         }
         Some(draft.caret_at(0, from.letter))
     }
@@ -552,7 +550,10 @@ impl<'a> On<'a> {
         // Items go beside the item they are pasted in, the rest into it, or
         // above it where they come before its words.
         let beside = is_item(&into.kind) && blocks.iter().all(|b| is_item(&b.kind));
-        let above = is_item(&into.kind) && !beside && at == 0 && blocks[0].kind != Kind::Para;
+        // Code pasted in an item without words is in the item.
+        let bare = into.words().is_empty() && is_item(&into.kind) && has_cells(&blocks[0].kind);
+        let above = is_item(&into.kind) && !beside && !bare && at == 0;
+        let above = above && blocks[0].kind != Kind::Para;
         for (n, b) in blocks.iter().enumerate() {
             let mut part = Part::of(&markdown, b);
             let (lead, depth) = match is_item(&into.kind) && !beside && !above {
@@ -603,6 +604,9 @@ impl<'a> On<'a> {
             if joins {
                 let joined = parts.remove(0);
                 self.join(first, joined);
+            } else if bare {
+                // An item that begins with a blank line holds nothing.
+                parts[0].gap = Some(self.eol().into());
             } else if at == 0 {
                 draft.parts.clear();
             }

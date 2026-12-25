@@ -1,5 +1,4 @@
 use super::*;
-use rustix::time::{ClockId, clock_gettime};
 use std::ops::Range;
 
 fn plain(text: &str) -> Vec<Block> {
@@ -703,95 +702,102 @@ fn whatever_the_marks_every_letter_has_its_bytes() {
     }
 }
 
-/// How many times as long a text eight times as long takes to read. The time
-/// is this thread's own on the processor, as others use the machine too, and
-/// the least of a few tries.
-fn grows(text: impl Fn(usize) -> String, how: &Reading) -> f64 {
-    let (short, long) = (text(25_000), text(200_000));
-    let spent = || {
-        let t = clock_gettime(ClockId::ThreadCPUTime);
-        t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
-    };
-    let took = |text: &str| {
-        let from = spent();
-        assert!(!read(text, how).is_empty());
-        spent() - from
-    };
-    let (mut a, mut b) = (f64::MAX, f64::MAX);
-    for _ in 0..5 {
-        (a, b) = (a.min(took(&short)), b.min(took(&long)));
-        if b / a < STEPS {
-            break;
-        }
-    }
-    b / a
-}
+/// What reading costs, by the clock of one thread, which Windows has not.
+#[cfg(unix)]
+mod cost {
+    use super::*;
+    use rustix::time::{ClockId, clock_gettime};
 
-/// In step with its length it would be 8, some more for the memory it
-/// takes, and 64 if each letter cost all the others.
-const STEPS: f64 = 32.;
-
-#[test]
-fn a_long_paragraph_is_read_in_step_with_its_length() {
-    let names = |_: &str| None;
-    let how = Reading {
-        names: Some(&names),
-        ..Reading::default()
-    };
-    for bit in [
-        "*a ",
-        "**a _b",
-        "[a",
-        "![a",
-        "[a](",
-        "`a ``b ",
-        "<a:",
-        "[[a",
-        "~~a",
-        "a* ",
-        "(](",
-        "http://[",
-        "[a](b) ![",
-        "*a_ ",
-        ">",
-        "- ```\na\n- ~~~\nb\n",
-    ] {
-        let grew = grows(|long| bit.repeat(long / bit.len()), &how);
-        assert!(grew < STEPS, "{bit:?} took {grew} times as long");
-    }
-    for (open, close) in [
-        ("![", "](a)"),
-        ("[", "](a)"),
-        ("*", "*"),
-        ("[![", "](a)](b)"),
-    ] {
-        let nested = |long: usize| {
-            let n = long / (open.len() + close.len());
-            open.repeat(n) + "a" + &close.repeat(n)
+    /// How many times as long a text eight times as long takes to read. The time
+    /// is this thread's own on the processor, as others use the machine too, and
+    /// the least of a few tries.
+    fn grows(text: impl Fn(usize) -> String, how: &Reading) -> f64 {
+        let (short, long) = (text(25_000), text(200_000));
+        let spent = || {
+            let t = clock_gettime(ClockId::ThreadCPUTime);
+            t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
         };
-        let grew = grows(nested, &how);
-        assert!(grew < STEPS, "{open:?} nested took {grew} times as long");
+        let took = |text: &str| {
+            let from = spent();
+            assert!(!read(text, how).is_empty());
+            spent() - from
+        };
+        let (mut a, mut b) = (f64::MAX, f64::MAX);
+        for _ in 0..5 {
+            (a, b) = (a.min(took(&short)), b.min(took(&long)));
+            if b / a < STEPS {
+                break;
+            }
+        }
+        b / a
     }
-    // Code in as many items as its line has marks.
-    let grew = grows(|long| "- ".repeat(long / 2) + "```", &how);
-    assert!(grew < STEPS, "a line of marks took {grew} times as long");
-}
 
-#[test]
-fn links_the_page_lays_cost_in_step_with_their_number() {
-    let lays = |words: &str| {
-        let every = words.match_indices("ab");
-        every
-            .map(|(at, _)| (at..at + 2, "laid".to_string()))
-            .collect()
-    };
-    let how = Reading {
-        lays: Some(&lays),
-        ..Reading::default()
-    };
-    for bit in ["ab ", "`ab` ab "] {
-        let grew = grows(|long| bit.repeat(long / bit.len()), &how);
-        assert!(grew < STEPS, "{bit:?} took {grew} times as long");
+    /// In step with its length it would be 8, some more for the memory it
+    /// takes, and 64 if each letter cost all the others.
+    const STEPS: f64 = 32.;
+
+    #[test]
+    fn a_long_paragraph_is_read_in_step_with_its_length() {
+        let names = |_: &str| None;
+        let how = Reading {
+            names: Some(&names),
+            ..Reading::default()
+        };
+        for bit in [
+            "*a ",
+            "**a _b",
+            "[a",
+            "![a",
+            "[a](",
+            "`a ``b ",
+            "<a:",
+            "[[a",
+            "~~a",
+            "a* ",
+            "(](",
+            "http://[",
+            "[a](b) ![",
+            "*a_ ",
+            ">",
+            "- ```\na\n- ~~~\nb\n",
+        ] {
+            let grew = grows(|long| bit.repeat(long / bit.len()), &how);
+            assert!(grew < STEPS, "{bit:?} took {grew} times as long");
+        }
+        for (open, close) in [
+            ("![", "](a)"),
+            ("[", "](a)"),
+            ("*", "*"),
+            ("[![", "](a)](b)"),
+        ] {
+            let nested = |long: usize| {
+                let n = long / (open.len() + close.len());
+                open.repeat(n) + "a" + &close.repeat(n)
+            };
+            let grew = grows(nested, &how);
+            assert!(grew < STEPS, "{open:?} nested took {grew} times as long");
+        }
+        // Code in as many items as its line has marks.
+        let grew = grows(|long| "- ".repeat(long / 2) + "```", &how);
+        assert!(grew < STEPS, "a line of marks took {grew} times as long");
+    }
+
+    #[test]
+    fn links_the_page_lays_cost_in_step_with_their_number() {
+        let lays = |words: &str| {
+            let every = words.match_indices("ab");
+            every
+                .map(|(at, _)| (at..at + 2, "laid".to_string()))
+                .collect()
+        };
+        let how = Reading {
+            lays: Some(&lays),
+            ..Reading::default()
+        };
+        for bit in ["ab ", "`ab` ab "] {
+            let grew = grows(|long| bit.repeat(long / bit.len()), &how);
+            assert!(grew < STEPS, "{bit:?} took {grew} times as long");
+        }
     }
 }
 

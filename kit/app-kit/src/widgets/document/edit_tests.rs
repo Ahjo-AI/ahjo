@@ -1650,3 +1650,79 @@ fn any_words_can_be_styled() {
     println!("{done} styled, {not} stayed");
     assert!(not * 50 <= done, "{not} of {done} stayed as they were");
 }
+
+// ---- From the review of typing ----
+
+#[test]
+fn an_edit_in_code_changes_nothing_around_it() {
+    // Code has no styles, so a letter typed there as bold is plain.
+    let text = "x (a `co|de` b)\n\ny";
+    check(text, &[Bold, Type("a")], "x (a `coa|de` b)\n\ny");
+    check(
+        "- a `co|de` b\n- c",
+        &[Paste("**c**")],
+        "- a `coc|de` b\n- c",
+    );
+}
+
+#[test]
+fn a_choice_into_what_an_item_holds_goes() {
+    for inside in ["```\n  a›b\n  ```", "| a›b | c |\n  |---|---|\n  | c | d |"] {
+        let left = inside.replace("a›", "").replace("\n  ", "\n");
+        let text = format!("p ‹t\n\n- i\n\n  {inside}\n\n  e\n\nf");
+        let mut sheet = Sheet::new(&text);
+        assert!(sheet.press(&Back), "{text:?}");
+        assert_eq!(
+            sheet.shown().replace('¦', "|"),
+            format!("p |\n\n{left}\n\ne\n\nf")
+        );
+        let typed = after(&text, &[Type("x")]).replace('¦', "|");
+        assert_eq!(typed, format!("p x|\n\n{left}\n\ne\n\nf"));
+    }
+    // What an item is chosen from holds it now.
+    check(
+        "- ‹a\n- i\n\n  ```\n  x›y\n  ```",
+        &[Type("b")],
+        "- b|\n\n  ```\n  y\n  ```",
+    );
+}
+
+#[test]
+fn code_pasted_in_an_empty_item_is_in_it() {
+    check(
+        "- |",
+        &[Paste("```\nz\n```"), Type("a")],
+        "- \n  ```\n  z\n  ```\n\n  a|",
+    );
+    check(
+        "1. a\n2. |\n3. c",
+        &[Paste("```\nz\n```")],
+        "1. a\n2. \n   ```\n   z\n   ```\n\n   |\n3. c",
+    );
+}
+
+#[test]
+fn down_leaves_a_table_after_a_space() {
+    let mut sheet = Sheet::new("| a | b |\n|---|---|\n| c | d¦ |");
+    sheet.press(&Type(" "));
+    let blocks = sheet.blocks.clone();
+    let on = On {
+        text: &sheet.text,
+        blocks: &blocks,
+        read: &see,
+    };
+    let edit = on.left_below(sheet.at.end).expect("a paragraph after it");
+    assert!(edit.apply(&sheet.text).ends_with("|\n\n"));
+}
+
+#[test]
+fn stars_that_would_be_marks_stay_the_letters_typed() {
+    let sheet = pressed("a|", &[Type("*b*")]);
+    assert_eq!(sheet.drawn(), ["a*b*"]);
+}
+
+/// A style that Markdown cannot write there goes, where it is seen.
+#[test]
+fn a_style_that_cannot_be_written_goes() {
+    check("See |**`code`**", &[Back], "See|`code`");
+}

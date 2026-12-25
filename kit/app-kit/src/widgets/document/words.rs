@@ -416,6 +416,10 @@ impl Words {
     pub fn spans_in(&mut self, at: usize, styles: &[Style]) -> Vec<usize> {
         let mut spans = self.spans_at(at);
         spans.retain(|s| !self.is_emphasis(*s));
+        // Code has no styles in it.
+        if spans.iter().any(|s| *self.style(*s) == Style::Code) {
+            return spans;
+        }
         let word = self.letters[..at].iter().rposition(|l| !l.is_space());
         for style in styles {
             let of = |l: &Letter, words: &Words| {
@@ -479,7 +483,11 @@ impl Words {
         let len = other.letters.len();
         self.insert(at, std::mem::take(&mut other));
         for n in at..at + len {
-            let own = self.letters[n].spans.clone();
+            let mut own = self.letters[n].spans.clone();
+            // Code has no styles in it.
+            if around.iter().any(|s| *self.style(*s) == Style::Code) {
+                own.retain(|s| !self.is_emphasis(*s));
+            }
             let is_link = own.iter().any(|s| !self.is_emphasis(*s));
             let new = around.iter().copied().filter(|s| {
                 let twice = own.iter().any(|o| self.style(*o) == self.style(*s));
