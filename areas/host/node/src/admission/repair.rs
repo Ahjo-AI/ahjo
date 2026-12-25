@@ -100,7 +100,7 @@ impl Admission {
     }
 
     fn repair_locked(&self, behind: &mut Option<String>) -> Result<Repaired, Error> {
-        let _lock = files::Lock::make(&self.folder)?;
+        let _lock = files::Lock::make(&self.folder, self.tell)?;
         let file = self.folder.join(files::LEDGER);
         let broken = match files::read(&self.folder) {
             Ok(_) => {

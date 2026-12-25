@@ -198,7 +198,7 @@ impl Admission {
     }
 
     fn change_estimates(&self, change: impl FnOnce(&mut Estimates)) -> Result<(), Error> {
-        let _lock = files::Lock::take(&self.folder)?;
+        let _lock = files::Lock::take(&self.folder, self.tell)?;
         let mut estimates = self.estimates().unwrap_or(Estimates {
             version: VERSION,
             is_whole: false,

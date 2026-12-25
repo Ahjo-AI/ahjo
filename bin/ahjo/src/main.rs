@@ -211,7 +211,10 @@ async fn host_help(args: &[String]) -> Result<i32> {
         "This machine's own verbs, for Linux, which need no node (--help says more):
   ahjo host run      wait until there is room for a command, and run it
   ahjo host change   more or less room for the job this runs in
+  ahjo host room     which jobs have room, and which wait for it
+  ahjo host reserve  keep the graphics card, or some of it, for the user
   ahjo host create   make the ledger of a new state folder
+  ahjo host close    end that: the folder gives out no room any more
   ahjo host repair   make a broken ledger again, with the jobs that run"
     );
     println!("\nThe node's:");

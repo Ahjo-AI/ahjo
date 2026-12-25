@@ -53,9 +53,11 @@ mod identity;
 mod ledger;
 mod machine;
 mod needs;
+mod open;
 mod past;
 mod readings;
 mod repair;
+mod room;
 mod sccache;
 mod scope;
 mod signals;
@@ -140,6 +142,8 @@ pub enum Error {
     /// [`Admission::create`] and [`Admission::repair`] will not start over
     /// what is there.
     NotEmpty(String),
+    /// [`Admission::close`] changed nothing.
+    InUse(String),
     /// What was asked does not fit the claim: nothing was changed.
     Claim(String),
     /// The job may not have this whatever comes free: nothing was changed.
@@ -176,6 +180,7 @@ impl std::fmt::Display for Error {
                 file.display()
             ),
             Error::NotEmpty(why) => write!(f, "No new ledger is made: {why}"),
+            Error::InUse(why) => write!(f, "Host goes on giving out room here: {why}"),
             Error::Claim(why) | Error::NotToHave(why) | Error::Failed(why) => f.write_str(why),
         }
     }
@@ -301,8 +306,12 @@ impl Admission {
     /// and not while a process runs in the job slice: its room would be given
     /// away.
     pub fn create(&self) -> Result<(), Error> {
-        let _lock = files::Lock::make(&self.folder)?;
-        if let Some(file) = files::exists(&self.folder)? {
+        let _lock = files::Lock::make(&self.folder, self.tell)?;
+        self.create_locked()
+    }
+
+    fn create_locked(&self) -> Result<(), Error> {
+        if let Some(file) = files::exists(&self.folder, files::LEDGER)? {
             return Err(Error::NotEmpty(format!("{} is there", file.display())));
         }
         let slice = self.cgroups.join(&self.job_slice);
@@ -618,7 +627,7 @@ impl Admission {
         change: impl FnOnce(&mut Ledger, &Here) -> Result<T, Error>,
         unwritten: &mut Option<String>,
     ) -> Result<Done<T>, Error> {
-        let _lock = files::Lock::take(&self.folder)?;
+        let _lock = files::Lock::take(&self.folder, self.tell)?;
         let before = files::read(&self.folder)?;
         let here = self.here()?;
         let mut ledger = before.clone();

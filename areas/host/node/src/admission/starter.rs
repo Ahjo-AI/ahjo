@@ -552,7 +552,9 @@ impl Error {
             | Error::Broken { .. }
             | Error::OtherVersion { .. } => LEDGER_UNREADABLE,
             Error::NotToHave(_) => NO_ROOM,
-            Error::NotEmpty(_) | Error::Claim(_) | Error::Failed(_) => COULD_NOT_START,
+            Error::NotEmpty(_) | Error::InUse(_) | Error::Claim(_) | Error::Failed(_) => {
+                COULD_NOT_START
+            }
         }
     }
 }

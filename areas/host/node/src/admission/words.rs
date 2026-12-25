@@ -2,6 +2,7 @@
 //! program's name and never its arguments, and sizes in GiB, as they are asked
 //! for.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ahjo_admission::{CardNeed, Limit, Needs, Refused, Settings, Shortfall};
@@ -265,6 +266,148 @@ pub(super) fn ended(program: &str, declared: &claims::Needs, measured: &JobMeasu
         most(measured.held),
         most(measured.touched)
     )
+}
+
+pub(super) fn closed(aside: &[PathBuf]) -> Vec<String> {
+    let mut said = vec!["Host gives out no room here any more".into()];
+    said.extend(aside.iter().map(|file| format!("Kept: {}", file.display())));
+    said
+}
+
+/// Whose room it is, as far as the record tells.
+pub(super) struct Whose {
+    pub program: Option<String>,
+    pub project: Option<String>,
+    pub claim: String,
+}
+
+pub(super) struct NowHas {
+    pub whose: Whose,
+    pub needs: Needs,
+    pub for_ms: u64,
+    /// Whether it can be told that the job runs.
+    pub is_told: bool,
+}
+
+pub(super) struct NowWaits {
+    pub whose: Whose,
+    pub needs: Needs,
+    pub for_ms: u64,
+    pub is_change: bool,
+    /// The last one told, and whether it was behind another request.
+    pub reason: Option<(WaitReason, bool)>,
+}
+
+pub(super) fn room(
+    pool: u64,
+    has: &[NowHas],
+    waits: &[NowWaits],
+    kept: Option<CardNeed>,
+) -> Vec<String> {
+    let reserved = has.iter().map(|job| job.needs.hold).sum();
+    let mut said = vec![format!(
+        "{} of the {} of memory for jobs is reserved",
+        gib(reserved),
+        gib(pool)
+    )];
+    if let Some(card) = kept {
+        said.push(user_keeps(
+            card,
+            has.iter().filter(|job| job.needs.card.is_some()).count(),
+        ));
+    }
+    said.extend(has.iter().map(|job| {
+        let unsure = if job.is_told {
+            ""
+        } else {
+            ". Whether it still runs cannot be told"
+        };
+        format!(
+            "{} has {}, for {}{unsure}",
+            of_whom(&job.whose),
+            all_of(&job.needs),
+            for_how_long(job.for_ms)
+        )
+    }));
+    if has.is_empty() {
+        said.push("No job has room".into());
+    }
+    said.extend(waits.iter().map(|asked| {
+        let to_have = if asked.is_change { " to have" } else { "" };
+        let why = match asked.reason {
+            None => "it was not answered yet",
+            Some((_, true)) => "room is kept for a request before it",
+            Some((reason, false)) => in_short(reason),
+        };
+        format!(
+            "{} waits{to_have} for {}, since {}: {why}",
+            of_whom(&asked.whose),
+            all_of(&asked.needs),
+            for_how_long(asked.for_ms)
+        )
+    }));
+    said
+}
+
+/// What was said once the user keeps the card, of which `jobs` have some.
+pub(super) fn user_keeps(card: CardNeed, jobs: usize) -> String {
+    let kept = match card {
+        CardNeed::Whole => "the whole graphics card".into(),
+        CardNeed::Memory(memory) => format!("{} of the graphics card", gib(memory)),
+    };
+    let until = match jobs {
+        0 => String::new(),
+        1 => ". 1 job that has some of it runs on until it ends".into(),
+        n => format!(". {n} jobs that have some of it run on until they end"),
+    };
+    format!("The user keeps {kept}{until}")
+}
+
+fn of_whom(whose: &Whose) -> String {
+    let program = whose.program.as_deref().unwrap_or("A job without a name");
+    let claim: String = whose.claim.chars().take(8).collect();
+    match &whose.project {
+        Some(project) => format!("{program} ({project}, {claim})"),
+        None => format!("{program} ({claim})"),
+    }
+}
+
+fn all_of(needs: &Needs) -> String {
+    let mut all = format!("{} of memory", gib(needs.hold));
+    if needs.windows > 0 {
+        all += &format!(", {} of Windows' memory", gib(needs.windows));
+    }
+    match needs.card {
+        Some(CardNeed::Whole) => all += ", the whole graphics card",
+        Some(CardNeed::Memory(memory)) => all += &format!(", {} of the graphics card", gib(memory)),
+        None => {}
+    }
+    all
+}
+
+fn for_how_long(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+fn in_short(reason: WaitReason) -> &'static str {
+    match reason {
+        WaitReason::Pool => "the memory for jobs is taken",
+        WaitReason::WslFloor => "WSL has too little memory free",
+        WaitReason::WindowsFloor => "Windows has too little memory free",
+        WaitReason::Cores => "as many jobs that use every core run as may",
+        WaitReason::GpuReservation => "the user keeps the graphics card",
+        WaitReason::GpuBusy => "the graphics card is in use",
+        WaitReason::GpuMemory => "the graphics card has too little memory for it",
+        WaitReason::PoolSilent
+        | WaitReason::WslSilent
+        | WaitReason::WindowsSilent
+        | WaitReason::GpuSilent => "what is free could not be read",
+        _ => "there is no room yet",
+    }
 }
 
 pub(super) fn repaired(repaired: &Repaired) -> Vec<String> {

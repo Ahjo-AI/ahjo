@@ -1055,6 +1055,135 @@ fn a_broken_ledger_is_repaired_while_its_jobs_run() {
     assert_eq!(machine.released().last(), Some(&ended));
 }
 
+/// Whoever else gives out this machine's room looks for settings.toml alone.
+#[test]
+fn host_is_in_charge_from_its_settings_on_until_it_is_closed() {
+    let machine = Machine::new("open-close");
+    let state = machine.dir.join("state");
+    let names = || {
+        let entries = std::fs::read_dir(&state).unwrap();
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("ledger.") || name.starts_with("settings."))
+            .collect();
+        names.sort();
+        names
+    };
+    let (code, said) = machine.told(&["close"]);
+    assert_eq!(code, Some(0), "{said}");
+    let aside = names();
+    let [ledger, lock, settings] = &aside[..] else {
+        panic!("{aside:?}")
+    };
+    assert!(ledger.starts_with("ledger.closed-") && ledger.ends_with(".json"));
+    assert!(settings.starts_with("settings.closed-") && settings.ends_with(".toml"));
+    assert_eq!(lock, "ledger.lock");
+    assert_eq!(machine.ends(&["run", "--", "true"]).code(), Some(69));
+
+    let from = format!("--settings={}", state.join(settings).display());
+    // As a process killed before it put the settings in place leaves it.
+    std::fs::copy(state.join(ledger), state.join("ledger.json")).unwrap();
+    let (code, said) = machine.told(&["create", &from]);
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    assert_eq!(
+        std::fs::read(state.join("settings.toml")).unwrap(),
+        std::fs::read(state.join(settings)).unwrap()
+    );
+    assert_eq!(
+        machine.ends(&["run", "--memory=1", "--", "true"]).code(),
+        Some(0)
+    );
+    let (code, said) = machine.told(&["create", &from]);
+    assert_eq!(code, Some(1));
+    assert!(said.contains("settings.toml is there"), "{said}");
+
+    // As one killed before it put them aside leaves it.
+    std::fs::remove_file(state.join("ledger.json")).unwrap();
+    assert_eq!(machine.ends(&["close"]).code(), Some(0));
+    assert!(!state.join("settings.toml").exists());
+}
+
+#[test]
+fn it_is_not_closed_while_anything_would_be_lost() {
+    let machine = Machine::new("close-refused");
+    let refused = |words: &str| {
+        let before = machine.text("state/settings.toml");
+        let (code, said) = machine.told(&["close"]);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("Host goes on giving out room here"), "{said}");
+        assert!(said.contains(words), "{said}");
+        assert_eq!(machine.text("state/settings.toml"), before);
+        machine.ledger();
+    };
+    let mut job = machine.start(&["--memory=3"], "begin; wait_for end");
+    machine.until_has("began");
+    refused("1 job has room");
+    let mut waits = machine.start(&["--memory=2"], "exit 0");
+    machine.until_said("sh waits:");
+
+    let mut asks = machine.command(&["room"]);
+    let out = asks.stdout(Stdio::piped()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let room = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = room.lines().collect();
+    assert_eq!(
+        lines[0],
+        "3 GiB of the 4 GiB of memory for jobs is reserved"
+    );
+    assert!(lines[1].starts_with("sh ("), "{room}");
+    assert!(lines[1].contains(") has 3 GiB of memory, for "), "{room}");
+    assert!(lines[2].contains(") waits for 2 GiB of memory, since "));
+    assert!(
+        lines[2].ends_with(": the memory for jobs is taken"),
+        "{room}"
+    );
+    assert_eq!(lines.len(), 3);
+
+    machine.put("end", "");
+    assert_eq!(job.ends().code(), Some(0));
+    assert_eq!(waits.ends().code(), Some(0));
+
+    let (code, said) = machine.told(&["reserve", "--card=whole"]);
+    assert_eq!(
+        (code, said.as_str()),
+        (
+            Some(0),
+            "ahjo host: The user keeps the whole graphics card\n"
+        )
+    );
+    refused("the user keeps the graphics card");
+    assert_eq!(machine.ends(&["reserve", "--none"]).code(), Some(0));
+
+    machine.put("cgroup/jobs.slice/cgroup.events", "populated 1\n");
+    refused("jobs run in");
+    machine.put("cgroup/jobs.slice/cgroup.events", "populated 0\n");
+    assert_eq!(machine.ends(&["close"]).code(), Some(0));
+}
+
+#[test]
+fn what_the_user_keeps_is_said_once_and_as_a_size() {
+    let machine = Machine::new("reserve-wrong");
+    for (args, words) in [
+        (&["reserve"][..], "with --card or --none"),
+        (
+            &["reserve", "--card=6", "--none"],
+            "once, with --card or --none",
+        ),
+        (&["reserve", "--card=0"], "--card 0 is not a size"),
+        (&["reserve", "--none=1"], "--none takes no value"),
+        (&["room", "--card=1"], "--card is no option of it"),
+    ] {
+        let (code, said) = machine.told(args);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains(words), "{said}");
+        assert!(
+            said.contains(&format!("usage: ahjo host {}", args[0])),
+            "{said}"
+        );
+    }
+    assert_eq!(machine.ledger()["card_reserved"], Value::Null);
+}
+
 #[test]
 fn its_help_needs_no_node() {
     let help = |args: &[&str]| {

@@ -1,11 +1,11 @@
 //! The ledger's file and its lock, and the claims' lines.
 
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, ErrorKind, Read as _, Seek, SeekFrom, Write};
 use std::marker::PhantomData;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ahjo_host_contract::claims::ClaimLine;
 use ahjo_node_kit::whole_file;
@@ -16,6 +16,10 @@ use super::ledger::{LEDGER_VERSION, Ledger};
 
 pub(super) const LEDGER: &str = "ledger.json";
 const LOCK: &str = "ledger.lock";
+/// A transaction takes some milliseconds, so whoever has the lock this long
+/// is stopped or stuck.
+const HELD_LONG: Duration = Duration::from_secs(10);
+const LOOK_EVERY: Duration = Duration::from_millis(5);
 
 /// The ledger's lock, held until this is dropped. It is on a file of its
 /// own, never replaced, since the ledger's own file is replaced at each
@@ -30,18 +34,20 @@ pub(super) struct Lock {
 }
 
 impl Lock {
-    pub fn take(folder: &Path) -> Result<Lock, Error> {
+    /// Waits for it however long that is, and `tell`s once who has it when
+    /// that is long.
+    pub fn take(folder: &Path, tell: fn(&str)) -> Result<Lock, Error> {
         let path = folder.join(LOCK);
         let open = OpenOptions::new().read(true).write(true).open(&path);
         let file = open.map_err(|error| match error.kind() {
             ErrorKind::NotFound => Error::NoLedger(path.clone()),
             _ => Error::Failed(format!("{}: {error}", path.display())),
         })?;
-        Lock::on(file, &path)
+        Lock::on(file, &path, HELD_LONG, tell)
     }
 
     /// The lock of a ledger about to be made.
-    pub fn make(folder: &Path) -> Result<Lock, Error> {
+    pub fn make(folder: &Path, tell: fn(&str)) -> Result<Lock, Error> {
         let path = folder.join(LOCK);
         DirBuilder::new()
             .recursive(true)
@@ -56,11 +62,35 @@ impl Lock {
             .mode(0o600)
             .open(&path);
         let file = open.map_err(|error| Error::Failed(format!("{}: {error}", path.display())))?;
-        Lock::on(file, &path)
+        Lock::on(file, &path, HELD_LONG, tell)
     }
 
-    fn on(file: File, path: &Path) -> Result<Lock, Error> {
+    fn on(file: File, path: &Path, long: Duration, tell: impl Fn(&str)) -> Result<Lock, Error> {
         let stops = StopsHeldOff::now();
+        let since = Instant::now();
+        let mut is_held = true;
+        while is_held && since.elapsed() < long {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(Lock {
+                        file,
+                        _stops: stops,
+                    });
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(LOOK_EVERY),
+                // The wait below says what is wrong.
+                Err(TryLockError::Error(_)) => is_held = false,
+            }
+        }
+        if is_held {
+            tell(&format!(
+                "The lock on Host's ledger ({}) has been held for {} s, by {}. No job is given \
+                 room until it lets go: a process that is stopped goes on with kill -CONT",
+                path.display(),
+                long.as_secs(),
+                holder(&file)
+            ));
+        }
         loop {
             match file.lock() {
                 Ok(()) => break,
@@ -82,6 +112,26 @@ impl Drop for Lock {
         // It fails for no lock that was taken; closing is then what is left.
         let _ = self.file.unlock();
     }
+}
+
+/// Who has the lock, for whoever is to look at it.
+fn holder(lock: &File) -> String {
+    let find = || {
+        let inode = lock.metadata().ok()?.ino().to_string();
+        let locks = std::fs::read_to_string("/proc/locks").ok()?;
+        // `1: FLOCK  ADVISORY  WRITE 1234 08:20:5678 0 EOF`, and with `->`
+        // before FLOCK whoever waits for it. The device of some file systems
+        // is another there than of the file.
+        let pid = locks.lines().find_map(|line| {
+            let words: Vec<&str> = line.split_ascii_whitespace().collect();
+            let is_it = words.get(1) == Some(&"FLOCK")
+                && words.get(5)?.rsplit(':').next() == Some(inode.as_str());
+            is_it.then(|| words[4].to_owned())
+        })?;
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        Some(format!("process {pid} ({})", name.trim()))
+    };
+    find().unwrap_or_else(|| "a process that cannot be told".into())
 }
 
 /// The signals that stop a process, held off from this thread until this is
@@ -219,6 +269,40 @@ pub(super) fn keep(folder: &Path) -> Result<PathBuf, Error> {
     keep().map_err(|error| Error::Failed(format!("{} is not kept: {error}", file.display())))
 }
 
+/// Moves `file` to a name beside it that says when it was closed, on the disk
+/// when this returns; none when it is not there. The caller holds the lock.
+pub(super) fn put_aside(folder: &Path, file: &str, at: u64) -> Result<Option<PathBuf>, Error> {
+    let (from, (stem, kind)) = (
+        folder.join(file),
+        file.split_once('.').unwrap_or((file, "")),
+    );
+    let put = || -> io::Result<Option<PathBuf>> {
+        let aside = folder.join(format!("{stem}.closed-{at}.{kind}"));
+        // Nothing is lost to a file of that name.
+        match std::fs::hard_link(&from, &aside) {
+            Ok(()) => std::fs::remove_file(&from)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        File::open(folder)?.sync_all()?;
+        Ok(Some(aside))
+    };
+    put().map_err(|error| Error::Failed(format!("{}: {error}", from.display())))
+}
+
+/// Puts `text` in place as `file`, which is not there yet, on the disk when
+/// this returns. The caller holds the lock.
+pub(super) fn put_new(folder: &Path, file: &str, text: &[u8]) -> Result<(), Error> {
+    let file = folder.join(file);
+    let put = || -> io::Result<()> {
+        whole_file::replace(&file, Some(Permissions::from_mode(0o600)), |out| {
+            out.write_all(text)
+        })?;
+        File::open(folder)?.sync_all()
+    };
+    put().map_err(|error| Error::Failed(format!("{}: {error}", file.display())))
+}
+
 /// Removes what a process killed while it wrote left beside the ledger: with
 /// the lock held, nobody else writes in the folder.
 fn remove_leftovers(folder: &Path) -> io::Result<()> {
@@ -235,8 +319,8 @@ fn remove_leftovers(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn exists(folder: &Path) -> Result<Option<PathBuf>, Error> {
-    let file = folder.join(LEDGER);
+pub(super) fn exists(folder: &Path, file: &str) -> Result<Option<PathBuf>, Error> {
+    let file = folder.join(file);
     match std::fs::symlink_metadata(&file) {
         Ok(_) => Ok(Some(file)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -294,7 +378,7 @@ mod tests {
     #[test]
     fn a_copy_of_the_locks_file_in_a_forked_child_does_not_keep_it() {
         let folder = ahjo_testkit::fresh_dir("admission-lock");
-        let lock = Lock::make(&folder).unwrap();
+        let lock = Lock::make(&folder, |_| {}).unwrap();
         // What a fork gives the child: another descriptor of the same open
         // file.
         let _childs = lock.file.try_clone().unwrap();
@@ -302,6 +386,29 @@ mod tests {
         assert!(other.try_lock().is_err());
         drop(lock);
         other.try_lock().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn who_holds_the_lock_long_is_told_and_waited_for() {
+        let folder = ahjo_testkit::fresh_dir("admission-lock-held");
+        let path = folder.join(LOCK);
+        let lock = Lock::make(&folder, |_| {}).unwrap();
+        let (tells, told) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                let file = File::open(&path).unwrap();
+                let tell = |why: &str| tells.send(why.to_owned()).unwrap();
+                Lock::on(file, &path, Duration::from_millis(20), tell).map(drop)
+            });
+            let why = told.recv().unwrap();
+            let this = format!("by process {} (", std::process::id());
+            assert!(why.contains(&this), "{why}");
+            assert!(!waits.is_finished());
+            drop(lock);
+            waits.join().unwrap().unwrap();
+        });
+        assert!(told.try_recv().is_err(), "it is told once");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

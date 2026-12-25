@@ -493,7 +493,15 @@ pub const VERBS: &[&str] = &[
 
 /// The binary's own verbs below a noun of the node's: they ask no node, so
 /// no command of an area may have the name.
-pub const HOST_VERBS: &[&str] = &["host run", "host change", "host create", "host repair"];
+pub const HOST_VERBS: &[&str] = &[
+    "host run",
+    "host change",
+    "host room",
+    "host reserve",
+    "host create",
+    "host close",
+    "host repair",
+];
 
 #[cfg(test)]
 mod tests {

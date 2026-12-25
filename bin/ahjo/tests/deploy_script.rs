@@ -33,7 +33,9 @@ cp "$TRIAL/built-ahjo" target/release/ahjo
 
 /// `ahjo upgrade` of a build: the node runs it, unless `unhealthy` names it;
 /// then the node is left on the build before, as a rollback leaves it.
+/// Asked for Host's room, it knows the ledger unless `other-ledger` is there.
 const BUILT_AHJO: &str = r#"#!/bin/sh
+[ "$1 $2 $3 $4" != "host room --state $TRIAL/host" ] || { [ ! -e "$TRIAL/other-ledger" ]; exit; }
 [ "$1" = upgrade ] || exit 64
 built=$(cat target/release/built)
 if [ "$built" = "$(cat "$TRIAL/unhealthy")" ]; then
@@ -94,6 +96,7 @@ impl Trial {
             ("DEPLOY", dir.join("deploy")),
             ("WIN", dir.join("win")),
             ("CARGO_EXE", dir.join("no-cargo.exe")),
+            ("HOST_STATE_DIR", dir.join("host")),
         ] {
             let lines: Vec<&str> = (script.lines())
                 .filter(|line| line.starts_with(&format!("{name}=")))
@@ -103,7 +106,11 @@ impl Trial {
             };
             script = script.replace(line, &format!("{name}='{}'", value.display()));
         }
-        assert!(!script.contains("=/home/") && !script.contains("=/mnt/"));
+        assert!(
+            !["=/home/", "=/mnt/", "=/srv/"]
+                .iter()
+                .any(|own| script.contains(own))
+        );
         write_script(&dir.join("deploy-script"), script);
 
         let mut trial = Trial {
@@ -306,4 +313,24 @@ fn a_version_that_went_in_on_a_second_try_is_no_longer_rolled_back() {
     trial.refuses(1, 2);
     trial.node_runs(0);
     trial.refuses(1, 2);
+}
+
+/// Heavy jobs would have no room from the upgrade on: every one is refused by
+/// an ahjo that does not know the ledger.
+#[test]
+fn a_build_that_does_not_know_hosts_ledger_goes_in_only_where_host_is_not_in_charge() {
+    let trial = Trial::new(3);
+    std::fs::write(trial.dir.join("other-ledger"), "").unwrap();
+    trial.deploys(1, 2);
+
+    std::fs::create_dir(trial.dir.join("host")).unwrap();
+    std::fs::write(trial.dir.join("host/settings.toml"), "").unwrap();
+    let ran = trial.deploy(2);
+    assert!(!ran.is_ok, "{}", ran.out);
+    assert!(ran.err.contains("cannot read Host's ledger"), "{}", ran.err);
+    assert_eq!(trial.node(), 1);
+    assert_eq!(trial.tagged("deploy", "v3"), None);
+
+    std::fs::remove_file(trial.dir.join("other-ledger")).unwrap();
+    trial.deploys(2, 3);
 }

@@ -1,4 +1,4 @@
-//! `ahjo host run`, `change`, `create` and `repair`: the binary's own verbs,
+//! `ahjo host run`, `change`, `room`, `reserve`, `create`, `close` and `repair`: the binary's own verbs,
 //! which ask no node. What they go by is in the state folder they
 //! are given; without one they refuse, since heavy and gpu-lock give out this
 //! machine's room.
@@ -13,11 +13,12 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use ahjo_admission as engine;
-use ahjo_admission::Class;
+use ahjo_admission::{CardNeed, Class};
 use ahjo_host_contract::claims::{self, AskingSession, GpuNeed};
 use ahjo_host_contract::record::{Measured, UserRef};
 use serde::Deserialize;
 
+use super::open::SETTINGS;
 use super::scope::COULD_NOT_START;
 use super::signals::can_write;
 use super::starter::{LEDGER_UNREADABLE, NO_ROOM};
@@ -34,7 +35,10 @@ const GATE: &str = "gate";
 const RUN_USAGE: &str =
     "usage: ahjo host run [--memory GiB] [--hold GiB] [options] -- command [args]";
 const CHANGE_USAGE: &str = "usage: ahjo host change [--hold GiB] [--card GiB] [--wait]";
-const CREATE_USAGE: &str = "usage: ahjo host create --state folder";
+const CREATE_USAGE: &str = "usage: ahjo host create --state folder [--settings file]";
+const CLOSE_USAGE: &str = "usage: ahjo host close --state folder";
+const ROOM_USAGE: &str = "usage: ahjo host room --state folder";
+const RESERVE_USAGE: &str = "usage: ahjo host reserve --state folder (--card GiB|whole | --none)";
 
 const REPAIR_USAGE: &str = "usage: ahjo host repair --state folder";
 
@@ -98,6 +102,9 @@ const CREATE_HELP: &str = "
 Make the ledger of a state folder in which no job has room yet. It is not
 made over one that is there, or while a job runs in the folder's slice.
 
+  --settings  file: put it in the folder as settings.toml once the ledger is
+              there. A folder without that file gives out no room, so nobody
+              meets one without the other. Refused where there is one
   --state  folder: it has a settings.toml, which says at least
              slice = \"user.slice/.../jobs.slice\"  the jobs' slice, as a path
                                                   below the cgroup root
@@ -108,6 +115,39 @@ made over one that is there, or while a job runs in the folder's slice.
            swap_gib, wsl_floor_gib, windows_floor_gib, card_headroom_gib,
            all_core_jobs, windows_ramp_s, front_after_s, repeated_within_s,
            repeat_every_s, look_every_s, sample_every_s, starts_within_s";
+
+const CLOSE_HELP: &str = "
+End what ahjo host create began: the ledger and then settings.toml get another
+name beside where they are, and from then on the folder gives out no room. The
+record stays.
+
+It is refused, and nothing is changed, while a job has room or runs in the
+folder's slice, a request waits, the end of a job is not in the record yet, or
+the user keeps the graphics card.
+
+  --state  folder: the state folder, with its settings.toml
+
+Exit codes: 0 it is closed; 1 it is not; 2 the command line was wrong.";
+
+const ROOM_HELP: &str = "
+Say which jobs have room and which wait for it, and why.
+
+  --state  folder: the state folder, with its settings.toml
+
+Exit codes: 0; 69 the state cannot be read; 2 the command line was wrong.";
+
+const RESERVE_HELP: &str = "
+Keep the graphics card, or some of its memory, for the user, such as for a
+game. Jobs that have some of it run on, and no other is given what is kept. It
+stays until it is given back, also when the machine starts again.
+
+  --card   GiB, or whole: what the user keeps from now on, in the place of what
+           they kept before
+  --none   give it back
+  --state  folder: the state folder, with its settings.toml
+
+Exit codes: 0 it is kept, or given back; 69 the state cannot be read; 125 it
+could not be done; 2 the command line was wrong.";
 
 const REPAIR_HELP: &str = "
 Make the ledger of a state folder again when it is broken or gone, with the
@@ -142,8 +182,6 @@ const NOT_HERE_YET: &str = "Host does not give out room on this machine yet: use
 const IN_NO_JOB: &str = "This runs in no job that ahjo host run started, and only such a job has room \
                          to change";
 
-const SETTINGS: &str = "settings.toml";
-
 const GIB: f64 = (1_u64 << 30) as f64;
 /// In GiB; more than any machine has.
 const MOST_GIB: f64 = (1_u64 << 20) as f64;
@@ -169,12 +207,18 @@ pub fn run(verb: &OsStr, args: Vec<OsString>) -> Option<i32> {
         "run" if asks_help => print(RUN_USAGE, RUN_HELP),
         "change" if asks_help => print(CHANGE_USAGE, CHANGE_HELP),
         "create" if asks_help => print(CREATE_USAGE, CREATE_HELP),
+        "close" if asks_help => print(CLOSE_USAGE, CLOSE_HELP),
+        "room" if asks_help => print(ROOM_USAGE, ROOM_HELP),
+        "reserve" if asks_help => print(RESERVE_USAGE, RESERVE_HELP),
         "repair" if asks_help => print(REPAIR_USAGE, REPAIR_HELP),
         "run" => run_job(args),
         "change" => change(args),
-        "create" => in_folder(args, CREATE_USAGE, |admission| {
-            admission.create().map(|()| Vec::new())
+        "create" => create(args),
+        "close" => in_folder(args, CLOSE_USAGE, |admission| {
+            admission.close().map(|aside| words::closed(&aside))
         }),
+        "room" => room(args),
+        "reserve" => reserve(args),
         "repair" => in_folder(args, REPAIR_USAGE, |admission| {
             admission
                 .repair()
@@ -214,22 +258,11 @@ fn in_folder(
     usage: &str,
     verb: impl FnOnce(&Admission) -> Result<Vec<String>, Error>,
 ) -> i32 {
-    let mut state = None;
-    let mut args = Args(args.into_iter());
-    while let Some(option) = args.next_option() {
-        let given = option.and_then(|option| match option.name.as_str() {
-            "--state" => args.value(option),
-            name => Err(format!("{name} is no option of it")),
-        });
-        match given {
-            Ok(folder) => state = Some(folder),
-            Err(why) => return ends(2, &format!("{why}\n{usage}")),
-        }
-    }
-    let Some(state) = state.filter(|state| !state.is_empty()) else {
-        return ends(2, &format!("Say which folder with --state\n{usage}"));
+    let state = match state_and(args, |option, _| Err(no_option(&option))) {
+        Ok(state) => state,
+        Err(why) => return ends(2, &format!("{why}\n{usage}")),
     };
-    let done = Settings::read(Path::new(&state))
+    let done = Settings::read(&state)
         .and_then(|settings| verb(&settings.admission).map_err(|error| error.to_string()));
     match done {
         Ok(said) => {
@@ -237,6 +270,126 @@ fn in_folder(
             0
         }
         Err(why) => ends(1, &why),
+    }
+}
+
+fn no_option(option: &Given) -> String {
+    format!("{} is no option of it", option.name)
+}
+
+/// The state folder a command line names, and `other` for each option that is
+/// not that.
+fn state_and(
+    args: Vec<OsString>,
+    mut other: impl FnMut(Given, &mut Args<std::vec::IntoIter<OsString>>) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let mut state = None;
+    let mut args = Args(args.into_iter());
+    while let Some(option) = args.next_option() {
+        let option = option?;
+        match option.name.as_str() {
+            "--state" => state = Some(args.value(option)?),
+            _ => other(option, &mut args)?,
+        }
+    }
+    let state = state.filter(|state| !state.is_empty());
+    let state = state.ok_or("Say which folder with --state")?;
+    Ok(state.into())
+}
+
+fn create(args: Vec<OsString>) -> i32 {
+    let mut from = None;
+    let state = state_and(args, |option, args| match option.name.as_str() {
+        "--settings" => args
+            .value(option)
+            .map(|file| from = Some(PathBuf::from(file))),
+        _ => Err(no_option(&option)),
+    });
+    let state = match state {
+        Ok(state) => state,
+        Err(why) => return ends(2, &format!("{why}\n{CREATE_USAGE}")),
+    };
+    let done = match from {
+        None => Settings::read(&state).and_then(|settings| {
+            settings
+                .admission
+                .create()
+                .map_err(|error| error.to_string())
+        }),
+        Some(file) => Settings::read_from(&file, &state).and_then(|(settings, text)| {
+            let opened = settings.admission.open(&text);
+            opened.map_err(|error| error.to_string())
+        }),
+    };
+    done.map_or_else(|why| ends(1, &why), |()| 0)
+}
+
+fn room(args: Vec<OsString>) -> i32 {
+    let state = match state_and(args, |option, _| Err(no_option(&option))) {
+        Ok(state) => state,
+        Err(why) => return ends(2, &format!("{why}\n{ROOM_USAGE}")),
+    };
+    let room = Settings::read(&state)
+        .and_then(|settings| settings.admission.room().map_err(|error| error.to_string()));
+    match room {
+        Ok(said) => {
+            // Whoever reads it may have read enough.
+            let _ = writeln!(std::io::stdout(), "{}", said.join("\n"));
+            0
+        }
+        Err(why) => ends(LEDGER_UNREADABLE, &why),
+    }
+}
+
+fn reserve(args: Vec<OsString>) -> i32 {
+    let mut keeps = None;
+    let state = state_and(args, |option, args| {
+        let card = match option.name.as_str() {
+            "--none" if option.value.is_some() => return Err("--none takes no value".into()),
+            "--none" => None,
+            "--card" => {
+                let value = args.value(option)?;
+                let need = match value == "whole" {
+                    true => CardNeed::Whole,
+                    false => CardNeed::Memory(bytes(&value).ok_or_else(|| {
+                        let value = value.display();
+                        format!(
+                            "--card {value} is not a size: write whole, or how many GiB, like 6"
+                        )
+                    })?),
+                };
+                Some(need)
+            }
+            _ => return Err(no_option(&option)),
+        };
+        match keeps.replace(card) {
+            None => Ok(()),
+            Some(_) => Err("Say what the user keeps once, with --card or --none".into()),
+        }
+    });
+    let asked = state.and_then(|state| {
+        let keeps = keeps.ok_or("Say what the user keeps, with --card or --none")?;
+        Ok((state, keeps))
+    });
+    let (state, keeps) = match asked {
+        Ok(asked) => asked,
+        Err(why) => return ends(2, &format!("{why}\n{RESERVE_USAGE}")),
+    };
+    let admission = match Settings::read(&state) {
+        Ok(settings) => settings.admission,
+        Err(why) => return ends(LEDGER_UNREADABLE, &why),
+    };
+    let done = admission
+        .reserve_card(keeps)
+        .and_then(|()| admission.show());
+    match (done, keeps) {
+        (Err(error), _) => ends(error.exit_code(), &error.to_string()),
+        (Ok(_), None) => ends(0, "The user keeps none of the graphics card"),
+        (Ok(shown), Some(card)) => {
+            let granted = shown.ledger.granted.iter();
+            let jobs = granted.filter(|grant| grant.needs.card.is_some()).count();
+            ends(0, &words::user_keeps(card, jobs))
+        }
     }
 }
 
@@ -665,13 +818,17 @@ struct Written {
 
 impl Settings {
     fn read(folder: &Path) -> Result<Settings, String> {
-        let file = folder.join(SETTINGS);
-        let read = || -> Result<Settings, String> {
+        Settings::read_from(&folder.join(SETTINGS), folder).map(|(settings, _)| settings)
+    }
+
+    /// What `file` says of the state `folder`, and its text.
+    fn read_from(file: &Path, folder: &Path) -> Result<(Settings, String), String> {
+        let read = || -> Result<(Settings, String), String> {
             // A job is told of it, and may be in another folder.
             let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
-            let text = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            let text = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
             let written: Written = toml::from_str(&text).map_err(|error| error.to_string())?;
-            Settings::of(folder, written)
+            Ok((Settings::of(folder, written)?, text))
         };
         read().map_err(|why| {
             let why = why.trim_end();

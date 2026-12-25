@@ -143,6 +143,11 @@ else
   echo "deploy: $C is already $TAG; its notes stand"
 fi
 heavy run --memory 8 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm
+# Where Host gives out this machine's room, the new ahjo must know its ledger:
+# one that does not would leave every heavy job without room.
+HOST_STATE_DIR=/srv/data/host
+[ ! -e "$HOST_STATE_DIR/settings.toml" ] || target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null ||
+  { echo "deploy: the new ahjo cannot read Host's ledger; give admission back to heavy first (/srv/ops/host-admission/switch off), deploy, and switch on again" >&2; exit 1; }
 # A Windows clone of its own, made again if it was removed.
 [ -d "$WIN/.git" ] || git clone -q "$(git remote get-url origin)" "$WIN"
 git -C "$WIN" fetch origin
