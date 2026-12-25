@@ -355,7 +355,7 @@ fn a_kind_is_given_the_most_any_of_its_jobs_held_and_a_quarter_more() {
 #[test]
 fn a_launcher_or_a_shell_is_no_kind() {
     let machine = Machine::new("launcher");
-    for program in ["env", "bash", "make"] {
+    for program in ["env", "bash", "taskset", "make"] {
         for n in 0..3 {
             let past = Past { program, ..PAST };
             machine.ran(&format!("{program}{n}"), past);
@@ -375,6 +375,7 @@ fn a_launcher_or_a_shell_is_no_kind() {
     };
     assert_eq!(holds("env"), 9 * GIB);
     assert_eq!(holds("bash"), 9 * GIB);
+    assert_eq!(holds("taskset"), 9 * GIB);
     assert_eq!(holds("make"), GIB + GIB / 4, "a kind of its own");
 }
 

@@ -49,8 +49,32 @@ const LAUNCHERS: [Launcher; 5] = [
 
 /// Shells, whose script or `-c` is not read, and launchers that are not read
 /// through.
-const NOT_READ: [&str; 12] = [
-    "bash", "chrt", "dash", "fish", "ionice", "ksh", "sh", "stdbuf", "taskset", "time", "xvfb-run",
+const NOT_READ: [&str; 26] = [
+    "ash",
+    "bash",
+    "bash.exe",
+    "busybox",
+    "chrt",
+    "cmd.exe",
+    "csh",
+    "dash",
+    "fish",
+    "flock",
+    "ionice",
+    "ksh",
+    "nu",
+    "powershell.exe",
+    "pwsh.exe",
+    "sh",
+    "stdbuf",
+    "sudo",
+    "systemd-run",
+    "taskset",
+    "tcsh",
+    "time",
+    "wsl.exe",
+    "xargs",
+    "xvfb-run",
     "zsh",
 ];
 
@@ -177,7 +201,7 @@ mod tests {
 
     #[test]
     fn what_runs_anything_is_no_measure() {
-        for program in ["env", "timeout", "sh", "taskset", "unnamed"] {
+        for program in ["env", "timeout", "sh", "taskset", "cmd.exe", "unnamed"] {
             assert!(runs_anything(program), "{program}");
         }
         assert!(!runs_anything("cargo"));
