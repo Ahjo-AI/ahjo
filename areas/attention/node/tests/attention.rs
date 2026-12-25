@@ -147,8 +147,15 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         .as_str()
         .unwrap()
         .to_owned();
+    let beta = || (sessions.list().into_iter()).find(|session| session.name == "beta");
+    let first = beta().unwrap().id;
     tmux.run(&["kill-session", "-t", "beta"]);
     tmux.new_session("beta", 100, 30);
+    // Until the node has listed the new one, a send would fail on the old.
+    eventually("the other beta listed", || {
+        beta().filter(|session| session.id != first)
+    })
+    .await;
     let refused = node
         .call("scheduled_send", json!({"id": prompt}))
         .await
