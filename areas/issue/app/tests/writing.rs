@@ -8,6 +8,7 @@
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_testkit::app::{Served, Started, click, serve, until};
+use ahjo_testkit::beads;
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::Server;
 use gpui::{TestAppContext, VisualTestContext};
@@ -69,17 +70,6 @@ impl Fixture {
     fn issue(&self) -> PathBuf {
         self.dir.join(".beads/demo-1")
     }
-    /// Says the store changed, after a test wrote in it by itself: the node
-    /// reads it again only when its manifest has changed.
-    fn changed(&self) {
-        let mut text = std::fs::read_to_string(manifest(&self.dir)).unwrap();
-        text.push_str("by the test\n");
-        std::fs::write(manifest(&self.dir), text).unwrap();
-    }
-}
-
-fn manifest(dir: &Path) -> PathBuf {
-    dir.join(".beads/embeddeddolt/demo/.dolt/noms/manifest")
 }
 
 fn start(name: &str) -> Option<Served<Fixture>> {
@@ -91,11 +81,7 @@ fn start_with(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> 
     Some(serve(move || async move {
         tmux.new_session("alpha", 100, 30);
         let dir = ahjo_testkit::fresh_dir(&format!("{name}-store"));
-        let issue = dir.join(".beads/demo-1");
-        std::fs::create_dir_all(&issue).unwrap();
-        std::fs::write(dir.join(".beads/prefix"), "demo").unwrap();
-        std::fs::create_dir_all(manifest(&dir).parent().unwrap()).unwrap();
-        std::fs::write(manifest(&dir), "made\n").unwrap();
+        beads::store(&dir, "demo");
         for (field, text) in [
             ("title", "Read the notes"),
             ("description", "First words."),
@@ -106,7 +92,7 @@ fn start_with(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> 
             ("priority", "2"),
             ("labels", ""),
         ] {
-            std::fs::write(issue.join(field), text).unwrap();
+            beads::write(&dir, &format!("demo-1/{field}"), text);
         }
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../node/tests/fixtures/work/fake-bd.sh");
@@ -202,8 +188,7 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     // An agent changes the text while he writes: neither is lost.
     click(cx, "issue-part-description");
     write(cx, "Mine.");
-    std::fs::write(running.issue().join("description"), "The agent's.").unwrap();
-    running.changed();
+    agent_writes(&running, "description", "The agent's.");
     click(cx, "issue-save");
     until(cx, "both texts", |cx| shows(cx, "issue-both"));
     assert_eq!(running.stored("description"), "The agent's.");
@@ -216,8 +201,7 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     cx.simulate_keystrokes("ctrl-enter");
     until(cx, "both texts again", |cx| shows(cx, "issue-both"));
     // Changed once more, replacing it asks again.
-    std::fs::write(running.issue().join("description"), "The agent's second.").unwrap();
-    running.changed();
+    agent_writes(&running, "description", "The agent's second.");
     click(cx, "conflict-overwrite");
     until(cx, "asked again", |cx| shows(cx, "issue-both"));
     assert_eq!(running.stored("description"), "The agent's second.");
@@ -228,8 +212,7 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     // Or he takes the other text, and his ends.
     click(cx, "issue-part-notes");
     write(cx, "My notes.");
-    std::fs::write(running.issue().join("notes"), "The agent's notes.").unwrap();
-    running.changed();
+    agent_writes(&running, "notes", "The agent's notes.");
     click(cx, "issue-save");
     until(cx, "both notes", |cx| shows(cx, "issue-both"));
     assert!(!shows(cx, "conflict-both"), "a side is picked first");
@@ -273,8 +256,7 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
 
 /// The store says `text` for `field`, as an agent wrote it.
 fn agent_writes(running: &Served<Fixture>, field: &str, text: &str) {
-    std::fs::write(running.issue().join(field), text).unwrap();
-    running.changed();
+    beads::write(&running.dir, &format!("demo-1/{field}"), text);
 }
 
 #[gpui::test]
@@ -285,7 +267,7 @@ fn both_changes_are_saved_together_and_undo_never_drops_theirs(cx: &mut TestAppC
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let settings = ahjo_testkit::fresh_dir("issue-writing-both-settings");
-    std::fs::write(running.issue().join("description"), "One.\nTwo.\nThree.").unwrap();
+    agent_writes(&running, "description", "One.\nTwo.\nThree.");
     let kept = settings.join("app.json");
     {
         let cx = open(cx, &running.url, &kept);
@@ -667,9 +649,7 @@ fn a_comment_only_not_read_back_is_saved_and_told_once(cx: &mut TestAppContext) 
 }
 
 /// A second issue in the store, demo-2, less urgent than the first.
-fn second_issue(running: &Served<Fixture>) -> PathBuf {
-    let other = running.dir.join(".beads/demo-2");
-    std::fs::create_dir_all(&other).unwrap();
+fn second_issue(running: &Served<Fixture>) {
     for (field, text) in [
         ("title", "Later first"),
         ("description", "Other."),
@@ -680,9 +660,8 @@ fn second_issue(running: &Served<Fixture>) -> PathBuf {
         ("priority", "4"),
         ("labels", ""),
     ] {
-        std::fs::write(other.join(field), text).unwrap();
+        beads::write(&running.dir, &format!("demo-2/{field}"), text);
     }
-    other
 }
 
 #[gpui::test]
@@ -729,7 +708,7 @@ fn the_item_written_on_stays_and_closing_keeps_the_last_words(cx: &mut TestAppCo
     let Some(running) = start("issue-writing-close") else {
         return;
     };
-    let other = second_issue(&running);
+    second_issue(&running);
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let settings = ahjo_testkit::fresh_dir("issue-writing-close-settings");
@@ -745,9 +724,8 @@ fn the_item_written_on_stays_and_closing_keeps_the_last_words(cx: &mut TestAppCo
     click(cx, "issue-field-comment");
     cx.simulate_input("The last");
     // The other becomes the more urgent, and the list's first.
-    std::fs::write(running.issue().join("priority"), "4").unwrap();
-    std::fs::write(other.join("priority"), "0").unwrap();
-    running.changed();
+    agent_writes(&running, "priority", "4");
+    beads::write(&running.dir, "demo-2/priority", "0");
     until(cx, "the list in its new order", |cx| {
         let first = cx.debug_bounds("issue-row-demo-1").unwrap().top();
         cx.debug_bounds("issue-row-demo-2").unwrap().top() < first

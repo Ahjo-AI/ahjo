@@ -34,8 +34,7 @@ async fn start_as(area: Listing, label: &str, prefix: &str, count: usize) -> (No
         ahjo_testkit::tmux::write_script(&program, include_str!("fixtures/work/fake-bd.sh"));
         program.display().to_string()
     });
-    std::fs::create_dir(dir.join(".beads")).unwrap();
-    std::fs::write(dir.join(".beads/prefix"), prefix).unwrap();
+    ahjo_testkit::beads::store(&dir, prefix);
     let config = format!(
         "[issue]\nprojects = [\"beads {}\"]\nrepositories = [\"github o/r\"]\n",
         dir.display()
