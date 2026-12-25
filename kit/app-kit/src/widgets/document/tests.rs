@@ -63,7 +63,10 @@ fn sound(text: &str, blocks: &[Block]) {
         assert!(text.get(b.bytes.clone()).is_some());
         before = b.bytes.end;
         assert!(!b.pieces.is_empty(), "{b:?}");
+        let mut at = b.bytes.start;
         for p in &b.pieces {
+            assert!(p.bytes.start >= at, "{b:?} in {text:?}");
+            at = p.bytes.end;
             piece_is_sound(text, b, p);
         }
     }
@@ -83,6 +86,9 @@ fn piece_is_sound(text: &str, b: &Block, p: &Piece) {
         }
     }
     assert_eq!(drawn, p.text.len());
+    let (from, to) = (p.place(0), p.place(p.text.len()));
+    assert!(inside(&(from..to)), "{p:?} in {text:?}");
+    assert!(text.is_char_boundary(from) && text.is_char_boundary(to));
     for (i, c) in p.text.char_indices() {
         let own = p.own(i).expect("a letter of the text's");
         assert!(text.get(own.clone()).is_some());
@@ -251,6 +257,8 @@ fn a_page_without_a_title_and_one_with_words_keep_their_letters() {
 
 #[test]
 fn a_picture_is_a_unit_by_its_words_or_its_file() {
+    let (bare, folder) = (one("![](/)"), one("![ ](img/)"));
+    assert_eq!((bare.text.as_str(), folder.text.as_str()), ("/", "img"));
     let text = "![A **red** boat](img/boat.png) ![](img/sea.png)";
     let p = one(text);
     assert_eq!(p.text, "A **red** boat sea.png");
@@ -453,6 +461,56 @@ fn words_are_written_in_after_a_letter() {
     assert_eq!(drawn, p.text.len());
 }
 
+#[test]
+fn a_line_like_a_table_has_a_place_in_it() {
+    for text in [
+        "|---|",
+        "|\\|",
+        "|---|\n|---|",
+        "||",
+        "|\u{a0}|",
+        "|---|\u{2003}|",
+        "| a |\n|\\|",
+        "> |-|",
+    ] {
+        sound(text, &wiki(text));
+    }
+    // Dashes with no row beside them are words, as is a bar let through.
+    assert_eq!(plain("|---|")[0].kind, Kind::Para);
+    assert_eq!(words("|---|"), ["|---|"]);
+    assert_eq!(words("|\\|"), ["||"]);
+    // A cell of a space of another kind has its place before it.
+    assert_eq!(one("|\u{a0}|").bytes, 1..1);
+}
+
+#[test]
+fn a_hidden_line_in_code_is_nobodys() {
+    let text = "> ```\n> a\n> b hidden\n> c\n> ```";
+    let at = text.find("b hidden").unwrap();
+    let how = Reading {
+        hidden: vec![at..at + 3],
+        ..Reading::default()
+    };
+    let blocks = read(text, &how);
+    sound(text, &blocks);
+    for s in blocks
+        .iter()
+        .flat_map(|b| &b.pieces)
+        .flat_map(|p| &p.stretches)
+    {
+        assert!(!text[s.bytes.clone()].contains("hidden"), "{s:?}");
+    }
+    let text = "```\na\nhidden\n  c\n```";
+    let how = Reading {
+        hidden: vec![6..12],
+        ..Reading::default()
+    };
+    let p = &read(text, &how)[0].pieces[0];
+    assert_eq!(p.text, "a\n  c");
+    // The break is the one before the line it leads to.
+    assert_eq!(p.own(1), Some(12..13));
+}
+
 /// Texts of every sort of mark, cut short at every letter and with lines
 /// of theirs lost, hold what is said of a piece.
 #[test]
@@ -473,10 +531,129 @@ fn whatever_the_text_every_letter_has_its_bytes() {
     }
 }
 
-/// Marks nobody closes cost no more on a long paragraph than on short
-/// ones: ten times the text takes nowhere near a hundred times as long.
+/// Made-up texts of marks beside each other as nobody would write them:
+/// the same ones each time.
 #[test]
-fn a_long_paragraph_of_open_marks_is_read_in_step_with_its_length() {
+fn whatever_the_marks_every_letter_has_its_bytes() {
+    let bits = [
+        "|",
+        "|---|",
+        "\\",
+        "\n",
+        "\n",
+        "\r\n",
+        "\n\n",
+        " ",
+        "  ",
+        "\t",
+        "\u{a0}",
+        "\u{2003}",
+        "a",
+        "ï",
+        "水",
+        "*",
+        "**",
+        "_",
+        "~~",
+        "`",
+        "``",
+        "```",
+        "~~~",
+        "[",
+        "![",
+        "]",
+        "](",
+        "](/)",
+        ")",
+        "(b)",
+        "[[",
+        "]]",
+        "[[birch]]",
+        "<",
+        ">",
+        "> ",
+        "https://a.example",
+        "#",
+        "# ",
+        "- ",
+        "- [ ] ",
+        "1. ",
+        "---",
+        "===",
+    ];
+    let lays = |words: &str| {
+        let ends = words.char_indices().map(|(at, c)| (at, at + c.len_utf8()));
+        let every = ends.step_by(3);
+        every.map(|(a, z)| (a..z, "laid".to_string())).collect()
+    };
+    let names = |slug: &str| (slug == "birch").then(|| "The birch".to_string());
+    let mut seed = 7u64;
+    let mut any = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for _ in 0..6000 {
+        let text: String = (0..1 + any(14)).map(|_| bits[any(bits.len())]).collect();
+        let (a, b) = (any(text.len() + 1), any(text.len() + 1));
+        let hidden = a.min(b)..a.max(b);
+        sound(&text, &wiki(&text));
+        let how = Reading {
+            hidden: vec![hidden.clone()],
+            names: Some(&names),
+            lays: Some(&lays),
+            ..Reading::default()
+        };
+        let blocks = read(&text, &how);
+        sound(&text, &blocks);
+        for s in blocks
+            .iter()
+            .flat_map(|b| &b.pieces)
+            .flat_map(|p| &p.stretches)
+        {
+            // The break before a line in view may be a hidden line's.
+            let apart = s.bytes.end <= hidden.start
+                || hidden.end <= s.bytes.start
+                || text[s.bytes.clone()].starts_with('\n');
+            assert!(
+                hidden.is_empty() || apart,
+                "{s:?} is of {hidden:?} in {text:?}"
+            );
+        }
+    }
+}
+
+/// How many times as long a text eight times as long takes to read: the
+/// least time of each over a few tries, as others use the machine too.
+fn grows(text: impl Fn(usize) -> String, how: &Reading) -> f64 {
+    let (short, long) = (text(25_000), text(200_000));
+    let took = |text: &str| {
+        let from = Instant::now();
+        assert!(!read(text, how).is_empty());
+        from.elapsed().as_secs_f64()
+    };
+    let (mut a, mut b) = (f64::MAX, f64::MAX);
+    for _ in 0..5 {
+        (a, b) = (a.min(took(&short)), b.min(took(&long)));
+        if b / a < STEPS {
+            break;
+        }
+    }
+    b / a
+}
+
+/// In step with its length it would be 8, some more for the memory it
+/// takes, and 64 if each letter cost all the others.
+const STEPS: f64 = 32.;
+
+#[test]
+fn a_long_paragraph_is_read_in_step_with_its_length() {
+    let names = |_: &str| None;
+    let how = Reading {
+        names: Some(&names),
+        ..Reading::default()
+    };
     for bit in [
         "*a ",
         "**a _b",
@@ -492,19 +669,42 @@ fn a_long_paragraph_of_open_marks_is_read_in_step_with_its_length() {
         "http://[",
         "[a](b) ![",
         "*a_ ",
+        ">",
     ] {
-        let text = bit.repeat(200_000 / bit.len());
-        let from = Instant::now();
-        sound_ends(&wiki(&text));
-        let took = from.elapsed();
-        assert!(took.as_secs() < 5, "{bit:?} took {took:?}");
+        let grew = grows(|long| bit.repeat(long / bit.len()), &how);
+        assert!(grew < STEPS, "{bit:?} took {grew} times as long");
     }
-    let quotes = ">".repeat(200_000);
-    sound_ends(&wiki(&quotes));
+    for (open, close) in [
+        ("![", "](a)"),
+        ("[", "](a)"),
+        ("*", "*"),
+        ("[![", "](a)](b)"),
+    ] {
+        let nested = |long: usize| {
+            let n = long / (open.len() + close.len());
+            open.repeat(n) + "a" + &close.repeat(n)
+        };
+        let grew = grows(nested, &how);
+        assert!(grew < STEPS, "{open:?} nested took {grew} times as long");
+    }
 }
 
-fn sound_ends(blocks: &[Block]) {
-    assert_eq!(blocks.len(), 1);
+#[test]
+fn links_the_page_lays_cost_in_step_with_their_number() {
+    let lays = |words: &str| {
+        let every = words.match_indices("ab");
+        every
+            .map(|(at, _)| (at..at + 2, "laid".to_string()))
+            .collect()
+    };
+    let how = Reading {
+        lays: Some(&lays),
+        ..Reading::default()
+    };
+    for bit in ["ab ", "`ab` ab "] {
+        let grew = grows(|long| bit.repeat(long / bit.len()), &how);
+        assert!(grew < STEPS, "{bit:?} took {grew} times as long");
+    }
 }
 
 /// What is copied of `text` when the page's words from `from` to the end
@@ -550,6 +750,24 @@ fn a_copy_across_blocks_keeps_what_stands_before_their_words() {
         ("six", "a", "> six\n\n```sh\na\n```"),
         ("b", "d", "```sh\nb\n```\n\n| c | d |"),
         ("gh", "end", "| e | gh |\n\nend"),
+    ] {
+        assert_eq!(copy_of(text, from, to), copy, "{from} to {to}");
+    }
+}
+
+#[test]
+fn a_copy_of_quoted_code_is_code_again() {
+    let text = "> one\n> two\n>\n> ```sh\n> a\n>   b\n> c\n> ```\n>\n> end\n\n- item\n  ~~~\n  hh\n  ff\n  ~~~\n\nlast";
+    for (from, to, copy) in [
+        // Within one text its words, without what stands before its lines.
+        ("a", "c", "a\n  b\nc"),
+        ("one", "two", "one\ntwo"),
+        ("hh", "ff", "hh\nff"),
+        ("  b", "end", "> ```sh\n>   b\n> c\n> ```\n>\n> end"),
+        ("c", "end", "> ```sh\n> c\n> ```\n>\n> end"),
+        ("two", "a", "> two\n>\n> ```sh\n> a\n> ```"),
+        ("ff", "last", "  ~~~\n  ff\n  ~~~\n\nlast"),
+        ("item", "hh", "- item\n  ~~~\n  hh\n  ~~~"),
     ] {
         assert_eq!(copy_of(text, from, to), copy, "{from} to {to}");
     }

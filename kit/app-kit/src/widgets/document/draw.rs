@@ -37,8 +37,8 @@ impl Set<'_> {
     pub fn block(&self, b: &Block, stand: Stand) -> (Div, Vec<TextLayout>) {
         let look = self.look;
         let mut layouts = vec![];
-        let mut text = |p: &Piece| self.piece(p, look.line, &mut layouts);
-        let first = &b.pieces[0];
+        let text = |p: &Piece| self.piece(p, look.line, &mut layouts);
+        let first = b.pieces.first();
         let inner = match &b.kind {
             Kind::Heading(level) => {
                 let (size, line) = match (stand.title, level) {
@@ -54,9 +54,9 @@ impl Set<'_> {
                     .font_family(look.display.clone())
                     .font_weight(look.display_weight)
                     .text_color(look.strong)
-                    .child(self.piece(first, line, &mut layouts))
+                    .children(first.map(|p| self.piece(p, line, &mut layouts)))
             }
-            Kind::Para => div().child(text(first)),
+            Kind::Para => div().children(first.map(text)),
             Kind::Item(item) => {
                 let mark: SharedString = match (item.checked, &item.number) {
                     (Some(true), _) => "\u{2611}".into(),
@@ -78,7 +78,7 @@ impl Set<'_> {
                             .flex_1()
                             .min_w_0()
                             .when(item.checked == Some(true), |d| d.text_color(look.dim))
-                            .child(text(first)),
+                            .children(first.map(text)),
                     )
             }
             Kind::Code(_) | Kind::Front => {
@@ -92,7 +92,7 @@ impl Set<'_> {
                     .line_height(px(line))
                     .text_color(look.soft)
                     .overflow_x_hidden()
-                    .child(self.piece(first, line, &mut layouts))
+                    .children(first.map(|p| self.piece(p, line, &mut layouts)))
             }
             Kind::Rule => div().my(px(look.gap)).h(px(1.)).bg(look.rule),
             Kind::Table(rows) => self.table(rows, &b.pieces, &mut layouts),
@@ -290,15 +290,15 @@ pub(super) fn guess(b: &Block, stand: Stand, look: &Look, width: f32) -> f32 {
             .ceil()
             .max(1. + breaks as f32)
     };
-    let first = &b.pieces[0];
+    let first = |size: f32, width: f32| b.pieces.first().map_or(1., |p| lines(p, size, width));
     let high = match &b.kind {
-        Kind::Heading(_) if stand.title => lines(first, look.title.0, width) * look.title.1,
+        Kind::Heading(_) if stand.title => first(look.title.0, width) * look.title.1,
         Kind::Heading(level) => {
             let size = look.heads[usize::from(*level).clamp(1, 3) - 1];
-            look.head_gap + lines(first, size, width) * size * 1.4
+            look.head_gap + first(size, width) * size * 1.4
         }
-        Kind::Para | Kind::Item(_) => lines(first, look.text, width) * look.line,
-        Kind::Code(_) | Kind::Front => lines(first, look.code, width) * look.code * 1.55 + 28.,
+        Kind::Para | Kind::Item(_) => first(look.text, width) * look.line,
+        Kind::Code(_) | Kind::Front => first(look.code, width) * look.code * 1.55 + 28.,
         Kind::Rule => look.gap * 2. + 1.,
         Kind::Table(rows) => {
             let mut cells = b.pieces.iter();

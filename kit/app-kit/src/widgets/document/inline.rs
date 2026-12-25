@@ -22,7 +22,13 @@ pub(super) fn raw(text: &str, lines: &[Range<usize>]) -> Piece {
     };
     for (n, line) in lines.iter().enumerate() {
         if n > 0 {
-            let bytes = lines[n - 1].end..line.start;
+            let mut bytes = lines[n - 1].end..line.start;
+            // Lines left out between the two are not the break's.
+            if let Some(last) = text[bytes.clone()].rfind('\n')
+                && text[bytes.clone()][..last].contains('\n')
+            {
+                bytes.start += last;
+            }
             let is = match bytes.len() {
                 1 => Is::Letters,
                 _ => Is::Letter,
@@ -96,16 +102,25 @@ pub(super) fn read(text: &str, lines: &[Range<usize>], how: &Reading, cell: bool
 
 /// Puts the page's own links over a piece's words, where no link or code
 /// is already.
-fn lay(piece: &mut Piece, links: Vec<(Range<usize>, String)>) {
+fn lay(piece: &mut Piece, mut links: Vec<(Range<usize>, String)>) {
+    // Where each link or code begins, and how far those up to it reach.
+    let mut there: Vec<(usize, usize)> = vec![];
+    for s in &piece.spans {
+        if matches!(s.style, Style::Link(_) | Style::Picture(_) | Style::Code) {
+            let before = there.last().map_or(0, |(_, end)| *end);
+            there.push((s.drawn.start, s.drawn.end.max(before)));
+        }
+    }
+    links.sort_by_key(|(drawn, _)| drawn.start);
+    let mut laid = 0;
     for (drawn, target) in links {
-        let taken = piece.spans.iter().any(|s| {
-            matches!(s.style, Style::Link(_) | Style::Picture(_) | Style::Code)
-                && s.drawn.start < drawn.end
-                && drawn.start < s.drawn.end
-        });
+        let before = there.partition_point(|(start, _)| *start < drawn.end);
+        let reach = there[..before].last().map_or(0, |(_, end)| *end);
+        let taken = drawn.start < reach.max(laid);
         if taken || drawn.is_empty() || piece.text.get(drawn.clone()).is_none() {
             continue;
         }
+        laid = drawn.end;
         let last = piece.text.floor_char_boundary(drawn.end - 1);
         if let (Some(a), Some(z)) = (piece.own(drawn.start), piece.own(last)) {
             piece.spans.push(Span {
@@ -172,6 +187,16 @@ impl Flat {
                 }
                 What::Break => piece.push("\n", bytes, Is::Letter),
                 What::Unit(words) => piece.push(words, bytes, Is::Unit),
+                What::Picture(words, target) => {
+                    let words = self.text[words.clone()].replace('\n', " ");
+                    let file = target.trim_end_matches('/').rsplit('/').next();
+                    let words = match (words.trim(), file) {
+                        ("", None | Some("")) => target,
+                        ("", Some(file)) => file,
+                        (words, _) => words,
+                    };
+                    piece.push(words, bytes, Is::Unit);
+                }
             }
             i = cut.at.end;
         }
@@ -258,6 +283,8 @@ enum What {
     /// A break the writer asked for.
     Break,
     Unit(String),
+    /// A picture by its words, which are here, or by where it is.
+    Picture(Range<usize>, String),
 }
 
 struct Found {
@@ -495,15 +522,9 @@ impl Scan<'_> {
             self.cuts.truncate(open.cuts);
             self.spans.truncate(open.spans);
             self.code.truncate(open.code);
-            let words = self.flat[from..i].replace('\n', " ");
-            let file = target.trim_end_matches('/').rsplit('/').next();
-            let words = match words.trim() {
-                "" => file.unwrap_or(&target).to_string(),
-                words => words.to_string(),
-            };
             self.cuts.push(Cut {
                 at: open.at..end,
-                what: What::Unit(words),
+                what: What::Picture(from..i, target.clone()),
             });
             self.spans.push(Found {
                 whole: open.at..end,

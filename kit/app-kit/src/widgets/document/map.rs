@@ -331,6 +331,8 @@ struct Line {
     at: usize,
     /// Where it ends, before the line break.
     end: usize,
+    /// It is not shown, and stands here as an empty line.
+    hidden: bool,
 }
 
 fn lines_of(text: &str, hidden: &[Range<usize>]) -> Vec<Line> {
@@ -339,7 +341,8 @@ fn lines_of(text: &str, hidden: &[Range<usize>]) -> Vec<Line> {
     for line in text.split('\n') {
         let mut end = from + line.len();
         let next = end + 1;
-        if hidden.iter().any(|h| h.start < next && h.end > from) {
+        let hidden = hidden.iter().any(|h| h.start < next && h.end > from);
+        if hidden {
             // A hidden line parts the blocks around it, as a blank one does.
             end = from;
         } else if line.ends_with('\r') {
@@ -349,6 +352,7 @@ fn lines_of(text: &str, hidden: &[Range<usize>]) -> Vec<Line> {
             from,
             at: from,
             end,
+            hidden,
         });
         from = next;
     }
@@ -435,13 +439,17 @@ fn underline(line: &str) -> Option<u8> {
     (line.len() >= 2 && line.bytes().all(|b| b == first)).then_some(level)
 }
 
+/// A line between two bars, the last not let through by a backslash.
 fn is_row(line: &str) -> bool {
-    let line = line.trim();
-    line.len() > 1 && line.starts_with('|') && line.ends_with('|')
+    let Some(inner) = (line.trim().strip_prefix('|')).and_then(|l| l.strip_suffix('|')) else {
+        return false;
+    };
+    let slashes = inner.bytes().rev().take_while(|b| *b == b'\\').count();
+    slashes.is_multiple_of(2)
 }
 
 /// Where a quoted line goes on after its `>`.
-fn quote_mark(line: &str) -> Option<usize> {
+pub(super) fn quote_mark(line: &str) -> Option<usize> {
     let (at, _) = indent(line);
     let rest = line[at..].strip_prefix('>')?;
     Some(at + 1 + usize::from(rest.starts_with(' ')))
@@ -541,7 +549,8 @@ pub fn read(text: &str, how: &Reading) -> Vec<Block> {
     };
     let mut from = 0;
     if let Some(end) = front(text, &lines) {
-        let words: Vec<Range<usize>> = lines[1..end - 1].iter().map(|l| l.at..l.end).collect();
+        let shown = lines[1..end - 1].iter().filter(|l| !l.hidden);
+        let words: Vec<Range<usize>> = shown.map(|l| l.at..l.end).collect();
         let piece = match words.is_empty() {
             true => Piece::empty(lines[0].end),
             false => inline::raw(text, &words),
@@ -688,6 +697,7 @@ impl<'a> Reader<'a> {
         // Its lines stand as far in as its fence does.
         let (inset, _) = indent(self.line(&lines[i]));
         let words: Vec<Range<usize>> = (lines[i + 1..last].iter())
+            .filter(|l| !l.hidden)
             .map(|l| l.at + indent(self.line(l)).0.min(inset)..l.end)
             .collect();
         block.kind = Kind::Code(open.info.split_whitespace().next().map(str::to_string));
@@ -721,6 +731,12 @@ impl<'a> Reader<'a> {
                 ));
             }
         }
+        // Dashes alone are the words they are until a row stands by them.
+        if rows.is_empty() {
+            let words = |l: &Line| l.at + indent(self.line(l)).0..l.end;
+            block.pieces = vec![self.words(&lines.iter().map(words).collect::<Vec<_>>())];
+            return;
+        }
         block.kind = Kind::Table(rows);
     }
 
@@ -750,7 +766,7 @@ impl<'a> Reader<'a> {
                 let words = cell.trim();
                 let at = match words.is_empty() {
                     // Its words go one space in.
-                    true => cell.len().min(1),
+                    true => usize::from(cell.starts_with(' ')),
                     false => cell.len() - cell.trim_start().len(),
                 };
                 let from = l.at + w[0] + 1 + at;

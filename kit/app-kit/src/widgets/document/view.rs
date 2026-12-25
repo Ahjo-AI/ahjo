@@ -181,7 +181,8 @@ impl Document {
         self.heights.clear();
         self.top = None;
         self.hold = None;
-        self.read();
+        self.seen = 0..0;
+        self.read(cx);
         self.guess(0..self.blocks.len());
         cx.notify();
     }
@@ -216,7 +217,7 @@ impl Document {
         let blocks = std::mem::take(&mut self.blocks);
         let heights = std::mem::take(&mut self.heights);
         let stands = self.stands.clone();
-        self.read();
+        self.read(cx);
         // Whether an old block is drawn as a new one, wherever they stand.
         let same = |a: usize, b: usize| {
             let (x, y) = (&blocks[a], &self.blocks[b]);
@@ -248,19 +249,56 @@ impl Document {
         self.guess(0..self.blocks.len());
         self.heights[..first].copy_from_slice(&heights[..first]);
         self.heights[count - last..].copy_from_slice(&heights[had - last..]);
-        // The view stays with the block at its top, if that is still here.
-        self.hold = self.top.and_then(|(n, share)| match n {
-            n if n < first => None,
-            n if n + last >= had => Some((n + count - had, share)),
-            _ => None,
-        });
+        // A block is now where it was, as far on as those before it, or
+        // among the changed ones; past those, if none came of the change.
+        let now = |n: usize| match n {
+            n if n < first => n,
+            n if n + last >= had => n + count - had,
+            n => n.min((count - last).max(first + 1) - 1),
+        };
+        let there = |at: Option<(usize, f32)>| {
+            at.map(|(n, share)| (now(n), share))
+                .filter(|(n, _)| *n < count)
+        };
+        // The view stays with the block at its top, if what is above it
+        // changed; and with the one a change before this frame held.
+        let pushed = (self.top).is_some_and(|(n, _)| n >= first && n + last >= had);
+        self.top = there(self.top);
+        self.hold = if pushed { self.top } else { there(self.hold) };
+        // What was in view is still, with all that came of the change.
+        let changed = |n: usize| n >= first && n + last < had;
+        let from = match self.seen.start {
+            n if changed(n) => first,
+            n => now(n),
+        };
+        let to = match self.seen.end {
+            0 => 0,
+            n if changed(n - 1) => count - last,
+            n => now(n - 1) + 1,
+        };
+        self.seen = from.min(to)..to;
         cx.notify();
     }
 
     /// Reads the text again by what the page now gives.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.read();
+        // The text is the same, so its blocks are where they were in it.
+        let was: Vec<usize> = self.blocks.iter().map(|b| b.bytes.start).collect();
+        self.read(cx);
+        let blocks = &self.blocks;
+        let now = |n: usize| {
+            let byte = was.get(n)?;
+            let n = blocks.partition_point(|b| b.bytes.end <= *byte);
+            (n < blocks.len()).then_some(n)
+        };
+        let there = |at: Option<(usize, f32)>| at.and_then(|(n, share)| Some((now(n)?, share)));
+        (self.top, self.hold) = (there(self.top), there(self.hold));
+        let last = self.seen.end.checked_sub(1).and_then(now);
+        self.seen = match (now(self.seen.start), last) {
+            (Some(first), Some(last)) => first..last + 1,
+            _ => 0..0,
+        };
         self.look_again(cx);
     }
 
@@ -274,12 +312,12 @@ impl Document {
 
     /// Every height is a guess again; the words in view stay.
     fn look_again(&mut self, cx: &mut Context<Self>) {
-        self.hold = self.top.filter(|(n, _)| *n < self.blocks.len());
+        self.hold = self.hold.or(self.top);
         self.guess(0..self.blocks.len());
         cx.notify();
     }
 
-    fn read(&mut self) {
+    fn read(&mut self, cx: &mut Context<Self>) {
         let page = &self.page;
         let how = Reading {
             hidden: (page.hides.as_ref()).map_or(vec![], |hides| hides(&self.text)),
@@ -290,8 +328,8 @@ impl Document {
         };
         self.blocks = map::read(&self.text, &how);
         self.laid.clear();
-        self.seen = 0..0;
-        self.over = None;
+        // A link pointed at is another now, or none.
+        self.points_at(None, cx);
         self.stand();
     }
 
@@ -401,14 +439,15 @@ impl Document {
             let at_end = self.scroll.as_ref().is_some_and(|s| {
                 s.max_offset().y > px(0.) && s.offset().y <= px(0.5) - s.max_offset().y
             });
-            self.hold = self.top.filter(|_| !at_end);
+            self.hold = self.hold.or(self.top.filter(|_| !at_end));
             self.width = width;
             self.guess(0..self.blocks.len());
         }
         let clip = window.content_mask().bounds;
         let (view, foot) = (f32::from(clip.top()), f32::from(clip.bottom()));
         let mut y = f32::from(bounds.top());
-        if let Some((n, share)) = self.hold.take() {
+        let hold = self.hold.take();
+        if let Some((n, share)) = hold.filter(|(n, _)| *n < self.blocks.len()) {
             self.build(n, window, cx);
             let above: f32 = self.heights[..n].iter().map(|h| h.px).sum();
             let by = view - self.heights[n].px * share - above - y;
@@ -756,9 +795,18 @@ impl Element for Column {
         // a new line moves what follows in the same frame.
         self.0.update(cx, |d, cx| {
             if d.width > 0. {
+                // As much as the window can show, past the first, which may
+                // begin far above it.
+                let mut room = f32::from(window.viewport_size().height);
                 for n in d.seen.clone() {
+                    if room < 0. {
+                        break;
+                    }
                     if !d.heights[n].known {
                         d.build(n, window, cx);
+                    }
+                    if n > d.seen.start {
+                        room -= d.heights[n].px;
                     }
                 }
             }
@@ -1010,5 +1058,100 @@ mod tests {
             d.set("Zero. One or three four".into(), cx);
             assert_eq!(d.copied(), None);
         });
+    }
+
+    /// Texts that come faster than frames: the place kept is of the text
+    /// as it is now, and never past its end.
+    #[gpui::test]
+    fn a_text_set_again_before_a_frame_keeps_the_place(cx: &mut TestAppContext) {
+        let (sheet, d, cx) = sheet(&long(), cx);
+        settle(cx);
+        let scroll = sheet.read_with(cx, |s, _| s.scroll.clone());
+        let halfway = |cx: &mut VisualTestContext| {
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y / 2.));
+            d.update(cx, |_, cx| cx.notify());
+            settle(cx);
+            d.read_with(cx, |d, _| d.top.expect("scrolled"))
+        };
+        let (block, share) = halfway(cx);
+        let more = format!("Before.\n\n{}", long());
+        d.update(cx, |d, cx| {
+            d.set(more.clone(), cx);
+            d.set(format!("Even {more}"), cx);
+            d.set(format!("{more}\nAfter."), cx);
+        });
+        settle(cx);
+        let (now, after) = d.read_with(cx, |d, _| d.top.expect("scrolled"));
+        assert_eq!(now, block + 1);
+        assert!((after - share).abs() < 0.1, "{share} became {after}");
+
+        // Down to a block or none, and narrower in the same frame.
+        for (first, then) in [
+            ("One", "Two"),
+            ("One", ""),
+            ("", "One"),
+            ("One", "One\n\nTwo"),
+        ] {
+            d.update(cx, |d, cx| d.set(long(), cx));
+            settle(cx);
+            halfway(cx);
+            sheet.update(cx, |s, cx| {
+                s.width -= 20.;
+                cx.notify();
+            });
+            d.update(cx, |d, cx| {
+                d.set(first.into(), cx);
+                d.set(then.into(), cx);
+            });
+            settle(cx);
+            d.update(cx, |d, cx| {
+                d.set_page(Page::default(), cx);
+                assert_eq!(d.text(), then);
+            });
+            settle(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_that_is_read_again_is_no_longer_pointed_at(cx: &mut TestAppContext) {
+        let (sheet, d, cx) = sheet("See [the map](a.md) now", cx);
+        let (from, _) = spot(&d, "map", cx);
+        let to = from + point(px(4.), px(0.));
+        let left = [
+            DocumentEvent::PointsAt(Some("a.md".into())),
+            DocumentEvent::PointsAt(None),
+        ];
+        let changes: [fn(&mut Document, &mut Context<Document>); 3] = [
+            |d, cx| d.set("See the map".into(), cx),
+            |d, cx| d.set_page(Page::default(), cx),
+            |d, cx| d.open("Another".into(), Page::default(), cx),
+        ];
+        for change in changes {
+            d.update(cx, |d, cx| d.set("See [the map](a.md) now".into(), cx));
+            cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+            sheet.update(cx, |s, _| s.told.clear());
+            cx.simulate_mouse_move(to, None, Modifiers::none());
+            d.update(cx, change);
+            cx.run_until_parked();
+            sheet.read_with(cx, |s, _| assert_eq!(s.told, left));
+        }
+    }
+
+    /// What grows in view takes its room in the frame that shows it, not
+    /// in the one after.
+    #[gpui::test]
+    fn a_change_in_view_is_as_high_as_it_is_from_its_first_frame(cx: &mut TestAppContext) {
+        let (sheet, d, cx) = sheet("# One\n\nTwo\n\nThree\n", cx);
+        settle(cx);
+        let scroll = sheet.read_with(cx, |s, _| s.scroll.clone());
+        let words = "ill ill ill ill ".repeat(200);
+        d.update(cx, |d, cx| {
+            d.set(format!("# One\n\nTwo {words}\n\nThree\n"), cx)
+        });
+        cx.run_until_parked();
+        let first = scroll.max_offset().y;
+        settle(cx);
+        assert!(first > px(0.));
+        assert_eq!(first, scroll.max_offset().y);
     }
 }
