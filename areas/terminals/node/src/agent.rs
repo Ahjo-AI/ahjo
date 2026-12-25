@@ -157,7 +157,7 @@ fn agent_state(state: SessionState, report: Option<&Event>) -> State {
     }
 }
 
-fn session_harness(info: &SessionInfo) -> Option<Harness> {
+pub(crate) fn session_harness(info: &SessionInfo) -> Option<Harness> {
     info.facts
         .as_ref()
         .and_then(|facts| kind_of(&facts.command))
@@ -818,7 +818,8 @@ fn cursor_of(sessions: &[SessionWaited]) -> String {
 }
 
 /// `session reply`: the text typed into the agent and submitted, or, while
-/// its screen asks with a menu, the option's key pressed.
+/// its screen asks with a menu, the option's key pressed. A question that
+/// takes words gets the text.
 pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> {
     let text = args.text;
     if text.trim().is_empty() {
@@ -830,9 +831,11 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     let (info, pane) = target(&ctx, &args.session, None).await?;
     let _follow = ctx.hub.subscribe(pane);
     let before = look(&ctx, &info.id, pane, None);
+    let takes_words = (before.screen.as_deref())
+        .is_some_and(|screen| ahjo_term::waiting::takes_words(screen.lines()));
     let pressed = match (&before.state, &before.question) {
         (State::Gone, _) => bail!("{} has ended", info.name),
-        (State::NeedsInput, Some(question)) => {
+        (State::NeedsInput, Some(question)) if !takes_words => {
             let key = text.trim();
             // A menu that numbers no option takes arrows and Enter.
             let keys = key

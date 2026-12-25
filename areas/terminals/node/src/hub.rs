@@ -538,6 +538,11 @@ impl Hub {
         self.events.of(sessions)
     }
 
+    /// How launches install completion hooks, if they can here.
+    pub fn hooks(&self) -> Option<&Hooks> {
+        self.hooks.as_ref().ok()
+    }
+
     /// Why launches asked to notify get no completion hooks here, if they
     /// don't: every launcher says so.
     pub fn notify_off(&self) -> Option<&str> {

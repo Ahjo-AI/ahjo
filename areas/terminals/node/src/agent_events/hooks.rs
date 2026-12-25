@@ -3,8 +3,10 @@
 //!
 //! Each harness is told its own way, as CHROTE tells it: Claude Code reads a
 //! Stop and a Notification hook from a settings file named with
-//! `--settings`; Codex runs a notify program given in a `-c` override and
-//! has no waiting event. The hook runs this binary, which posts to the node
+//! `--settings`; Codex runs a notify program given in a `-c` override, which
+//! it runs only for a finished turn. So a Codex launch also leaves a file
+//! here, by which the node knows to report its questions itself
+//! ([`super::asking`]). The hook runs this binary, which posts to the node
 //! with the session's hub id in the address, so it needs nothing from the
 //! session's environment and works the same under tmux and the Windows
 //! holder. The line is typed into the session's shell, a POSIX shell or
@@ -41,7 +43,8 @@ pub struct Hooks {
     exe: String,
     /// `http://<addr>/api/agent/event`, as a process on this host reaches it.
     url: String,
-    /// Where Claude Code's settings files go, one per session.
+    /// Where the files go, one per session: Claude Code's settings, and
+    /// for Codex the question last reported.
     dir: PathBuf,
     /// Codex's own config, whose `notify` a Codex launch passes on.
     codex_config: PathBuf,
@@ -237,11 +240,13 @@ impl Hooks {
     }
 
     /// The flags that install `plan`'s hooks in the session with this hub
-    /// id, placed before the launcher's own. Claude Code's settings file is
-    /// written here.
+    /// id, placed before the launcher's own. The session's file is written
+    /// here.
     pub fn flags(&self, plan: &Plan, session: &str) -> Result<String> {
         Ok(match plan.harness {
             Harness::Codex => {
+                write_atomically(&self.asked(session), "")
+                    .context("writing that Codex's questions are reported")?;
                 let mut words = vec![
                     self.exe.clone(),
                     VERB.into(),
@@ -273,7 +278,52 @@ impl Hooks {
         })
     }
 
-    /// Forgets the settings files of sessions no longer listed, but not one
+    /// The file of a Codex session whose questions the node reports, holding
+    /// the one it reported last while that is on screen.
+    fn asked(&self, session: &str) -> PathBuf {
+        self.dir.join(format!("codex-{}.asked", encode(session)))
+    }
+
+    /// Codex in this session, made at `created` (Unix seconds), asks
+    /// `question`. True if that is to be reported: the session was launched
+    /// to notify, and this question was not reported before the node
+    /// restarted. A file older than the session is of another one that had
+    /// its id, before tmux restarted.
+    pub fn codex_asks(&self, session: &str, created: Option<i64>, question: &str) -> bool {
+        let path = self.asked(session);
+        let written = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        let Some(written) = written else {
+            return false;
+        };
+        if created.is_some_and(|created| (written.as_secs() as i64) < created) {
+            return false;
+        }
+        // One line, so that a question without words is told from none.
+        let line = format!("{question}\n");
+        if std::fs::read_to_string(&path).is_ok_and(|last| last == line) {
+            return false;
+        }
+        if let Err(error) = write_atomically(&path, &line) {
+            eprintln!("ahjo: a restart may report a question again: {error:#}");
+        }
+        true
+    }
+
+    /// The question last reported for this Codex session is off its screen:
+    /// asked again, it is news.
+    pub fn codex_answered(&self, session: &str) {
+        let path = self.asked(session);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0)
+            && let Err(error) = write_atomically(&path, "")
+        {
+            eprintln!("ahjo: Codex asking the same again may go unreported: {error:#}");
+        }
+    }
+
+    /// Forgets the files of sessions no longer listed, but not one
     /// just written: its session may not be listed yet.
     pub fn prune(&self, live: &[String]) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -281,7 +331,10 @@ impl Hooks {
         };
         let keep: Vec<String> = live
             .iter()
-            .map(|s| format!("claude-{}.json", encode(s)))
+            .flat_map(|s| {
+                let s = encode(s);
+                [format!("claude-{s}.json"), format!("codex-{s}.asked")]
+            })
             .collect();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -289,11 +342,9 @@ impl Hooks {
                 .metadata()
                 .and_then(|m| m.modified())
                 .is_ok_and(|at| at.elapsed().unwrap_or_default() < JUST_WRITTEN);
-            if name.starts_with("claude-")
-                && name.ends_with(".json")
-                && !keep.contains(&name)
-                && !fresh
-            {
+            let ours = (name.starts_with("claude-") && name.ends_with(".json"))
+                || (name.starts_with("codex-") && name.ends_with(".asked"));
+            if ours && !keep.contains(&name) && !fresh {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -480,6 +531,41 @@ mod tests {
         );
         h.prune(&[]);
         assert!(path.exists(), "just written");
+        let old = std::time::SystemTime::now() - 2 * JUST_WRITTEN;
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        h.prune(&["$7".into()]);
+        assert!(path.exists(), "still listed");
+        h.prune(&[]);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn codexs_question_is_reported_once_also_over_a_restart() {
+        let dir = scratch("asked");
+        let h = hooks(&dir);
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+        assert!(
+            !h.codex_asks("$7", Some(now), "Go on?"),
+            "not launched to notify"
+        );
+        flags(&h, "codex", "", "$7").unwrap();
+        assert!(h.codex_asks("$7", Some(now), "Go on?"));
+        // As after a restart: nothing but the file knows.
+        let again = hooks(&dir);
+        assert!(!again.codex_asks("$7", Some(now), "Go on?"));
+        assert!(again.codex_asks("$7", Some(now), "Which one?"));
+        again.codex_answered("$7");
+        assert!(again.codex_asks("$7", Some(now), "Which one?"));
+        // A question a narrow pane cut is one too.
+        again.codex_answered("$7");
+        assert!(again.codex_asks("$7", Some(now), ""));
+        assert!(
+            !again.codex_asks("$7", Some(now + 60), "Go on?"),
+            "a later session with the same id"
+        );
+        let path = dir.join("agent-hooks").join("codex-%247.asked");
         let old = std::time::SystemTime::now() - 2 * JUST_WRITTEN;
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(old).unwrap();

@@ -1,13 +1,15 @@
 //! Agent events, as CHROTE has them: a harness's own hooks report that its
 //! agent finished a turn or needs the user, and the node keeps the last
 //! report per session until someone looks at it (docs/protocol.md, Agent
-//! events). Nothing here guesses from the screen; that is `waiting`.
+//! events). Codex's hook tells only of finished turns, so its questions are
+//! reported from the screen ([`asking`]); nothing else here reads one.
 //!
 //! A launch asked to notify installs the hooks ([`hooks`]); each runs
 //! `ahjo hook`, which posts to [`routes`] with the session's hub id and
 //! the event in the address. The node keeps the report in memory: a restart forgets,
 //! which is what a notice should do. A report is dropped with its session.
 
+pub mod asking;
 pub mod hooks;
 
 use std::collections::HashMap;
@@ -139,6 +141,11 @@ pub fn summary(payload: &[u8]) -> String {
     .iter()
     .find_map(|key| doc.get(key)?.as_str())
     .unwrap_or_default();
+    one_line(text)
+}
+
+/// `text` as plain one-line text, cut to [`SUMMARY_CHARS`].
+fn one_line(text: &str) -> String {
     let mut out = String::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {
