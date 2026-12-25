@@ -1536,8 +1536,18 @@ fn what_an_agent_opens_leaves_the_terminals_their_size(cx: &mut TestAppContext) 
     page.read_with(cx, |p, _| {
         assert_eq!(p.send.reference.as_deref(), Some("brain page d.md"));
     });
+    // Closed and opened again meanwhile, Send is still about the earlier
+    // one. It is alone in the panel, whose own close this is.
+    click(cx, "panel-close".into());
+    until(cx, "the last one waiting", |cx| drawn(cx, "panel-news-0"));
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send again", |cx| {
+        drawn(cx, "send-drawer") && drawn(cx, "send-more")
+    });
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.send.reference.as_deref(), Some("brain page d.md"));
+    });
     page.update(cx, |p, _| p.send.uploading = false);
-    // It is alone in the panel, whose own close this is.
     click(cx, "panel-close".into());
     until(cx, "the last one waiting", |cx| drawn(cx, "panel-news-0"));
     cx.simulate_keystrokes("ctrl-shift-enter");
