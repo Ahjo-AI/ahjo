@@ -488,7 +488,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 let request = PageEdit {
                     page: asked.slug,
                     edits: asked.edits,
-                    message: signed(&asked.message, mcp::connector_set().as_deref()),
+                    message: signed(&asked.message, by().as_deref()),
                     local: false,
                 };
                 let done = crate::edit(brain, request)?;
@@ -509,7 +509,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 let request = PageWrite {
                     path: asked.path,
                     text: asked.content,
-                    message: signed(&asked.message, mcp::connector_set().as_deref()),
+                    message: signed(&asked.message, by().as_deref()),
                     base: asked.base.filter(|_| !is_first),
                     new,
                     replace: asked.replace == Some(true),
@@ -535,7 +535,7 @@ pub fn tools(server: &Server) -> AgentTools {
             server.runs(writes, |brain, asked: ProposeContext| {
                 let text = said("text", &asked.text)?;
                 let origin = asked.provenance.as_deref();
-                let chat = mcp::connector_set();
+                let chat = by();
                 let done =
                     brain.propose(first_sentence(text), text, text, origin, chat.as_deref())?;
                 filed(wire::written(brain, done), None)
@@ -549,7 +549,7 @@ pub fn tools(server: &Server) -> AgentTools {
                     said("missing", &asked.missing)?
                 );
                 let summary = format!("Missing context: {subject}");
-                let (title, chat) = (format!("Gap: {subject}"), mcp::connector_set());
+                let (title, chat) = (format!("Gap: {subject}"), by());
                 let done = brain.propose(&title, &summary, &body, None, chat.as_deref())?;
                 filed(wire::written(brain, done), None)
             }),
@@ -561,13 +561,19 @@ pub fn tools(server: &Server) -> AgentTools {
                     name: asked.filename,
                     origin: asked.provenance,
                     subject: asked.subject,
-                    by: mcp::connector_set(),
+                    by: by(),
                 })?;
                 filed(wire::written(brain, done), Some(hash))
             }),
         ],
         renamed: RENAMED,
     }
+}
+
+/// The chat a call is by: the name of its token, or what Swarm says of a call
+/// it passes on. None is an agent of the user's own.
+fn by() -> Option<String> {
+    mcp::connector_set().or_else(mcp::chat)
 }
 
 /// Answers a question; one with a key goes on when its caller leaves
@@ -590,7 +596,7 @@ fn ask_context(server: &Server) -> Command {
                     let question = question.clone();
                     async move { asker.answer(brain, &question).await }
                 };
-                let key = (mcp::connector_set(), key);
+                let key = (by(), key);
                 let answer = keyed.ask(key, &question, work).await?;
                 Ok(answer.map_or_else(
                     || AskAnswer {

@@ -161,9 +161,12 @@ impl Upstream {
     }
 
     /// Calls its tool `name` with `arguments`, as it is: its result and its
-    /// errors are the server's own.
+    /// errors are the server's own. A chat's call says which chat's it is.
     pub(super) async fn call(&self, name: &str, arguments: Value) -> Result<Answer, Error> {
-        let params = json!({ "name": name, "arguments": arguments });
+        let mut params = json!({ "name": name, "arguments": arguments });
+        if let Some(chat) = super::chat() {
+            params["_meta"] = json!({ super::FOR_CHAT: chat });
+        }
         self.rpc("tools/call", params, CALL_TIMEOUT).await
     }
 

@@ -372,7 +372,10 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .and_then(|answering| super::image_field(&answering.output_schema))
         .map(str::to_owned);
     let sender = mcp.sender(caller, params);
-    let outcome = mcp.invoke(caller, sender, name, command, args).await;
+    let run = mcp.invoke(caller, sender, name, command, args);
+    let outcome = super::CHAT
+        .scope(mcp.passed_on_for(caller, params), run)
+        .await;
     Ok(content(outcome, image.as_deref()))
 }
 
@@ -399,7 +402,9 @@ async fn forward(
             (
                 name.to_owned(),
                 changes,
-                upstream.call(name, arguments).await,
+                super::CHAT
+                    .scope(mcp.chat(caller), upstream.call(name, arguments))
+                    .await,
             )
         }
         Err(error) => ("<unknown>".to_owned(), true, Err(error)),
@@ -456,8 +461,9 @@ async fn relay(
         // A key is kept apart for each connector, as Mcp::invoke keeps it.
         Ok(()) => {
             let set = caller.connector.then(|| caller.set.clone()).flatten();
+            let run = relays.forwarded(relay, given, args);
             super::CONNECTOR_SET
-                .scope(set, relays.forwarded(relay, given, args))
+                .scope(set, super::CHAT.scope(mcp.chat(caller), run))
                 .await
         }
     };

@@ -735,7 +735,11 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     }
     assert_eq!(
         forwarded.unwrap()["params"],
-        json!({ "name": "search", "arguments": { "query": "lake ice" } })
+        json!({
+            "name": "search",
+            "arguments": { "query": "lake ice" },
+            "_meta": { "ahjo/chat": "a client of the assistant connector" },
+        })
     );
 
     // A tool's old name, which no list holds, reaches it under its name now.

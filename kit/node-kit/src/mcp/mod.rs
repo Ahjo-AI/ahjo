@@ -802,6 +802,18 @@ impl Mcp {
             .and_then(|said| serde_json::from_value(said.clone()).ok())
     }
 
+    /// The chat a node says it passes this call on for ([`FOR_CHAT`]). A
+    /// chat at the server's own door is who its token says, and a node
+    /// takes nobody's word for it.
+    fn passed_on_for(&self, caller: &rpc::Caller, params: &Value) -> Option<String> {
+        if caller.connector || !matches!(self.server, Server::Product { .. }) {
+            return None;
+        }
+        let name = params["_meta"][FOR_CHAT].as_str()?.trim();
+        let is_name = !name.is_empty() && name.len() <= 80 && !name.contains(char::is_control);
+        is_name.then(|| name.to_owned())
+    }
+
     /// Runs `command` for `caller`, with `sender` as who sent its text. The
     /// record keeps `called`, the name the caller gave: an old one there
     /// says that a client still has it ([`ToolSet::renamed`]).
@@ -870,7 +882,7 @@ impl Mcp {
                 };
                 let chat = match caller.transport {
                     "area" => chat(),
-                    _ => self.chat(caller),
+                    _ => self.chat(caller).or_else(chat),
                 };
                 let run = CONNECTOR_SET.scope(
                     set,
@@ -1039,6 +1051,10 @@ pub const OUTPUTS: &str = "ahjo/outputs";
 /// still answer, each with the tool's name now, under this key of the result's
 /// `_meta`: a node that forwards the server knows them by it.
 pub const RENAMED: &str = "ahjo/renamed";
+
+/// What a `tools/call` request's `_meta` names the chat by whose call a node
+/// passes on to the server it forwards ([`chat`]).
+pub const FOR_CHAT: &str = "ahjo/chat";
 
 /// The output field a tool's `_meta` names as a TOML document, which the
 /// command line writes as it is.
