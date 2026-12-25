@@ -336,6 +336,61 @@ fn an_agent_searches_reads_and_writes() {
 }
 
 #[test]
+fn a_section_is_read_alone_by_the_name_a_search_gave_it() {
+    let home = in_git(GOOD);
+    let long = "Ä line of it.\n".repeat(8000);
+    let text = format!(
+        "{NOTE}\n## At night\n\nTwo hands stand the dog watch.\n\n## Long\n\n{long}\n## Twice\n\n## Twice\n"
+    );
+    home.write("knowledge/boats/watch.md", &text);
+    home.commit_at("2031-02-03T12:00:00Z", "Of the watch");
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let found = agent.calls("brain_search", json!({"query": "dog watch"}));
+    let found = &found["results"][0];
+    assert_eq!(
+        (&found["section"], &found["changed_on"]),
+        (&json!("At night"), &json!("2031-02-03"))
+    );
+
+    let mut show = |more: Value| {
+        let mut asked = json!({"slug": "watch"});
+        (asked.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+        agent.calls("brain_show", asked)
+    };
+    let of = text.chars().count();
+    let at = |part: &str| text[..text.find(part).unwrap()].chars().count();
+    let night = show(json!({"section": found["section"]}));
+    let is = "## At night\n\nTwo hands stand the dog watch.\n\n";
+    assert_eq!(night["content"], is);
+    assert_eq!(
+        night["section"],
+        json!({"name": "At night", "offset": at("## At night"), "characters": is.len(), "of": of})
+    );
+    assert_eq!(night["truncated"], false);
+    assert!(night.get("version").is_none(), "{night}");
+    // One too long for an answer goes on in the page.
+    let cut = show(json!({"section": "Long"}));
+    assert_eq!(cut["truncated"], true);
+    let on = show(json!({"offset": cut["next_offset"]}));
+    let words = |part: &Value| part["content"].as_str().unwrap().to_owned();
+    let rest = &text[text.find("## Long").unwrap()..];
+    assert_eq!(words(&cut) + &words(&on), rest);
+    let then = home.git(&["rev-parse", "HEAD"]);
+    let then = show(json!({"section": "At night", "revision": then.trim()}));
+    assert_eq!(then["content"], is);
+
+    for (name, why) in [("Twice", "has 2 sections"), ("Noon", "has no section")] {
+        let (code, said) = agent.refused("brain_show", json!({"slug": "watch", "section": name}));
+        assert_eq!(code, "section_unclear");
+        let night = format!("At night  (offset {})", at("## At night"));
+        holds(&said, &[why, &night, "Twice  (offset"]);
+    }
+    let both = json!({"slug": "watch", "section": "Long", "offset": 0});
+    assert_eq!(agent.refused("brain_show", both).0, "bad_request");
+}
+
+#[test]
 fn a_long_page_is_read_in_parts() {
     let home = in_git(GOOD);
     let long = format!("{NOTE}\n{}", "höyläys ".repeat(30_000));

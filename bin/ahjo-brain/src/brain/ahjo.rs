@@ -58,8 +58,11 @@ impl At<'_> {
     }
 
     pub async fn show(&self, path: &str) -> Result<Shown, Error> {
-        let page = path.to_owned();
-        let shown = self.call(&PageShow { page }).await?;
+        let asked = PageShow {
+            page: path.to_owned(),
+            section: None,
+        };
+        let shown = self.call(&asked).await?;
         // A page that was moved also goes by the name it had.
         if shown.page.path != path {
             return Err(Error::new(UNKNOWN_PAGE, format!("{path} is gone")));

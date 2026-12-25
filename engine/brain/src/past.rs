@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::resume_unwind;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::thread;
 
 use ahjo_core::Error;
@@ -175,7 +175,72 @@ struct Change {
     touched: Vec<Touched>,
 }
 
+/// When each file was last changed, as far as Git was read.
+#[derive(Debug, Default)]
+pub(crate) struct LastChanges {
+    upto: Option<String>,
+    /// In seconds since 1970, and before that whether the commit was not one
+    /// that put the brain in another order: such a one counts only for a file
+    /// that has no other.
+    of: HashMap<String, (bool, i64)>,
+}
+
+impl LastChanges {
+    /// Reads the commits up to `head` that were not read yet.
+    fn read(&mut self, repo: &Repo, head: String) -> Result<(), Error> {
+        if self.upto.as_ref() == Some(&head) {
+            return Ok(());
+        }
+        // Commits that were taken back count no more.
+        let was = (self.upto.take()).filter(|was| repo.is_in(was, &head).unwrap_or(false));
+        if was.is_none() {
+            self.of.clear();
+        }
+        let asked = was.map_or_else(|| head.clone(), |was| format!("{was}..{head}"));
+        let mut git = repo.git();
+        git.args(["log", "-z", "--name-only", "--no-renames", "--full-history"])
+            .args(["--format=%x01%ct%x00", &asked, "--"]);
+        let said = out(git.arg(place(repo)))?;
+        for change in said.split(|byte| *byte == 1).skip(1) {
+            let mut parts = (change.split(|byte| *byte == 0)).map(|part| {
+                String::from_utf8_lossy(part)
+                    .trim_start_matches('\n')
+                    .to_owned()
+            });
+            let seconds = (parts.next().and_then(|seconds| seconds.parse().ok()))
+                .ok_or_else(|| failed("git gave no time for a commit"))?;
+            let pages: Vec<String> = parts
+                .filter_map(|path| Some(path.strip_prefix(&repo.prefix)?.to_owned()))
+                .filter(|path| path.ends_with(".md"))
+                .collect();
+            let is_own = pages.len() <= REORDERED;
+            for path in pages {
+                let last = self.of.entry(path).or_default();
+                *last = (*last).max((is_own, seconds));
+            }
+        }
+        self.upto = Some(head);
+        Ok(())
+    }
+}
+
 impl Brain {
+    /// The day of the last commit that changed each of the pages at `paths`,
+    /// such as 2031-02-03, in UTC. None for one that is not committed.
+    pub fn changed_on(&self, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        let head = match Repo::of(&self.folder.root)? {
+            Some(repo) => repo.commit("HEAD")?.map(|head| (repo, head)),
+            None => None,
+        };
+        let Some((repo, head)) = head else {
+            return Ok(vec![None; paths.len()]);
+        };
+        let mut last = self.changed.lock().unwrap_or_else(PoisonError::into_inner);
+        last.read(&repo, head)?;
+        let day = |path: &&str| Some(time(last.of.get(*path)?.1)[..10].to_owned());
+        Ok(paths.iter().map(day).collect())
+    }
+
     /// The pages that were worked on, day by day. Reads all that Git holds.
     pub fn worked(&self) -> Result<Worked, Error> {
         let Some(repo) = history_of(self)? else {
@@ -297,6 +362,7 @@ impl Brain {
                 time: time(change.seconds),
                 day: asked.day(change.seconds).to_string(),
                 author: change.author.clone(),
+                agent: change.agent.clone(),
                 co_authors: change.co_authors.clone(),
                 message: change.message.clone(),
             })
@@ -362,7 +428,6 @@ impl Brain {
                     .filter(|touched| touched.is_moved() || touched.to.is_none())
                     .map(move |touched| (change, touched.from.as_str()))
             })
-                agent: change.agent.clone(),
             .filter(|(_, path)| now.policy.is_inbox(path) && is_page(path, &now.policy))
             .filter(|(_, path)| !path.contains('\n'))
             .collect();
@@ -497,6 +562,7 @@ fn history_of(brain: &Brain) -> Result<Option<Repo>, Error> {
 /// A commit as `git log` is to say it, before the files it touched. The first
 /// trailer is [`crate::inbox::AGENT`].
 const FORMAT: &str = "--format=%x01%H%x00%ct%x00%an%x00\
+    %(trailers:key=Ahjo-Agent,valueonly,separator=%x02)%x00\
     %(trailers:key=Co-Authored-By,valueonly,separator=%x02)%x00%s%x00";
 
 /// The commits that `asked` names, the newest first, each on a line.
@@ -566,7 +632,6 @@ fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
             .filter(|name| !name.is_empty());
         let mut parts = parts.filter(|part| !part.is_empty());
         let mut next = || parts.next().unwrap_or_default();
-    %(trailers:key=Ahjo-Agent,valueonly,separator=%x02)%x00\
         let mut touched = Vec::new();
         while let Some(how) = Some(next()).filter(|how| !how.is_empty()) {
             let inside = |path: String| path.strip_prefix(&repo.prefix).map(str::to_owned);
@@ -599,6 +664,7 @@ fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
             commit,
             seconds,
             author,
+            agent,
             co_authors: co_authors.collect(),
             message,
             touched,
@@ -664,7 +730,6 @@ fn follow<'a>(changes: &'a [Change], is_asked: &dyn Fn(&Change) -> bool) -> Trai
                 pages.push(Followed {
                     path,
                     touches: Vec::new(),
-            agent,
                 });
                 pages.len() - 1
             });

@@ -152,14 +152,17 @@ pub fn found(one: &FoundPage, is_brief: bool) -> String {
         }
     };
     let (slug, path, said, until) = (&page.slug, &page.path, said(page), until(page));
+    let changed = one.changed_on.as_ref();
     if is_brief {
         let weak = if one.is_weak { "(weak) " } else { "" };
         let replaced = replaced.map_or_else(String::new, |replaced| format!(" ({replaced})"));
-        return format!("{slug}  [{kind}]  {path}  {weak}{said}{until}{replaced}");
+        let changed = changed.map_or_else(String::new, |day| format!(" (changed {day})"));
+        return format!("{slug}  [{kind}]  {path}  {weak}{said}{until}{replaced}{changed}");
     }
     let match_ = if one.is_weak { "Weak match" } else { "Match" };
     let mut lines = vec![format!("{slug}  [{kind}]  {said}{until}"), path.clone()];
     lines.extend(replaced);
+    lines.extend(changed.map(|day| format!("Last changed {day}")));
     lines.extend((one.section.iter()).map(|section| format!("Section: {section}")));
     lines.push(format!(
         "{match_}, {:.0}% term coverage",
@@ -193,6 +196,15 @@ pub fn page(asked: &str, shown: &PageShown) -> String {
     text.push_str(&format!("{}{holds}\n", shown.file));
     if !shown.version.is_empty() {
         text.push_str(&format!("version {}\n", shown.version));
+    }
+    if let Some(part) = &shown.section {
+        text.push_str(&format!(
+            "section \"{}\", from line {}: {} of the page's {} characters\n",
+            part.name,
+            part.line + 1,
+            part.letters,
+            part.of
+        ));
     }
     text.push('\n');
     text.push_str(

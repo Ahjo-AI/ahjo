@@ -19,7 +19,7 @@ use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Server, by, wire};
+use crate::{Server, by, changed_on, one_section, wire};
 
 /// How many results a tool gives when not told, and at most.
 const RESULTS: usize = 12;
@@ -108,7 +108,8 @@ struct Search {
 /// same_as) or, on the page they name, by the inverse (subject_of, has_part, supported_by,
 /// contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has superseded_by and
 /// a notice: read the newer page. truncated says when a very long page was cut, and next_offset
-/// where to go on. With a revision from brain_page_history, shows the page as it was then.
+/// where to go on. With a section from brain_search, content is that section alone, and related and
+/// version are left out. With a revision from brain_page_history, shows the page as it was then.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Show {
     /// Page slug from brain_search or brain_map, such as a [[slug]] link target.
@@ -117,6 +118,8 @@ struct Show {
     revision: Option<String>,
     /// Character offset into a very long page, as next_offset gives it.
     offset: Option<usize>,
+    /// Only the section of this name, as brain_search gives it.
+    section: Option<String>,
 }
 
 /// Find the one canonical page for a person, organization, project, product, system, place or
@@ -286,6 +289,9 @@ struct SearchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<String>,
     snippet: String,
+    /// The day the page last changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_on: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -298,10 +304,23 @@ struct PageRead {
     /// Names the page as it is now: pass it to brain_write_page as base.
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// The part of the page that content is, where a section was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<PagePart>,
     content: String,
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_offset: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PagePart {
+    name: String,
+    /// Where it begins in the page.
+    offset: usize,
+    characters: usize,
+    /// The length of the whole page in characters.
+    of: usize,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -716,6 +735,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     })?;
     let (found, truncated) = first(found, limit);
     let has_match = found.iter().any(|found| !found.is_weak);
+    let changed_on = changed_on(brain, &found);
     let mut told: Vec<String> = (renamed.iter())
         .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
         .collect();
@@ -742,8 +762,8 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         told.push("Nothing matches closely. Try other words or an alias.".into());
     }
     Ok(SearchResults {
-        results: (found.into_iter())
-            .map(|found| SearchResult {
+        results: (found.into_iter().zip(changed_on))
+            .map(|(found, changed_on)| SearchResult {
                 id: found.page.slug.clone(),
                 card: card(&found.page),
                 superseded_by: found.superseded_by,
@@ -751,6 +771,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
                 term_coverage: found.coverage,
                 section: found.section,
                 snippet: found.excerpt,
+                changed_on,
             })
             .collect(),
         truncated,
@@ -760,17 +781,45 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
 }
 
 fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
-    let offset = asked.offset.unwrap_or(0);
-    let read = |now, revision, version, text: &str| {
-        let (content, next_offset) = window(text, offset, LETTERS);
-        PageRead {
-            now,
+    let (offset, name) = (asked.offset.unwrap_or(0), asked.section.as_deref());
+    if asked.offset.is_some() && name.is_some() {
+        return Err(bad("pass offset or section, not both".into()));
+    }
+    let read = |now: Option<PageNow>, revision, version, text: &str| -> Result<PageRead, Error> {
+        let Some(name) = name else {
+            let (content, next_offset) = window(text, offset, LETTERS);
+            return Ok(PageRead {
+                now,
+                revision,
+                version,
+                section: None,
+                content,
+                truncated: next_offset.is_some(),
+                next_offset,
+            });
+        };
+        let length = |text: &str| text.chars().count();
+        let part = one_section(text, name, |before| format!("offset {}", length(before)))?;
+        let offset = length(&text[..part.at]);
+        let (content, next) = window(part.text, 0, LETTERS);
+        Ok(PageRead {
+            now: now.map(|now| PageNow {
+                related_truncated: now.related_truncated || !now.related.is_empty(),
+                related: Vec::new(),
+                ..now
+            }),
             revision,
-            version,
+            version: None,
+            section: Some(PagePart {
+                name: part.name.to_owned(),
+                offset,
+                characters: length(part.text),
+                of: length(text),
+            }),
             content,
-            truncated: next_offset.is_some(),
-            next_offset,
-        }
+            truncated: next.is_some(),
+            next_offset: next.map(|next| offset + next),
+        })
     };
     if let Some(revision) = asked.revision {
         let (_, text) = brain.version(&asked.slug, &revision)?;
@@ -779,11 +828,11 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
             Err(error) if error.code == "unknown_page" => None,
             Err(error) => return Err(error),
         };
-        return Ok(read(now, Some(revision), None, &text));
+        return read(now, Some(revision), None, &text);
     }
     let shown = brain.show(&asked.slug)?;
     let now = Some(page_now(&shown));
-    Ok(read(now, None, Some(shown.version), &shown.text))
+    read(now, None, Some(shown.version), &shown.text)
 }
 
 fn page_now(shown: &Shown) -> PageNow {

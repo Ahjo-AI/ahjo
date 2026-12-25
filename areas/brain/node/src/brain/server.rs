@@ -50,8 +50,11 @@ impl Server {
     }
 
     async fn show(&self, path: &str) -> Result<PageShown, Refusal> {
-        let page = path.to_owned();
-        let shown = self.ask(&PageShow { page }).await?;
+        let asked = PageShow {
+            page: path.to_owned(),
+            section: None,
+        };
+        let shown = self.ask(&asked).await?;
         match shown.page.path == path {
             true => Ok(shown),
             false => Err(Refusal::new(StatusCode::NOT_FOUND, "No such page")),

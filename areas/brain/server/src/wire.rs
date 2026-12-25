@@ -5,8 +5,8 @@ use std::sync::Arc;
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
     Brain, Changed, Changes, Commit, Days, Direction, Entity, Filed, Finding, Kept, Link, Mark,
-    New, NotReady, Page, Partial, Recent, Results, Search, Shown, Span, Spanned, Step, Stopped,
-    Then, Unpushed, Version, Whose, Worked, Written, signer,
+    New, NotReady, Page, Partial, Recent, Results, Search, Section, Shown, Span, Spanned, Step,
+    Stopped, Then, Unpushed, Version, Whose, Worked, Written, signer,
 };
 use ahjo_core::Error;
 use ahjo_node_kit::mcp::is_chat_name;
@@ -62,6 +62,38 @@ pub fn shown(shown: Shown) -> wire::PageShown {
             })
             .collect(),
         linked_from: lines(&shown.linked_from),
+        section: None,
+    }
+}
+
+/// Only the `part` of the page: neither the version a whole page is written
+/// from, nor what the rest of it names.
+pub fn shown_section(whole: Shown, part: Section<'_>) -> wire::PageShown {
+    let line = whole.text[..part.at].lines().count();
+    let lines = line..line + part.text.lines().count();
+    let of = whole.text.chars().count();
+    let whole = shown(whole);
+    wire::PageShown {
+        text: part.text.to_owned(),
+        front_lines: 0,
+        version: String::new(),
+        dated: (whole.dated.into_iter())
+            .filter(|dated| lines.contains(&dated.line))
+            .map(|dated| wire::DatedPart {
+                line: dated.line - line,
+                ..dated
+            })
+            .collect(),
+        relations: Vec::new(),
+        links: Vec::new(),
+        linked_from: Vec::new(),
+        section: Some(wire::ShownSection {
+            name: part.name.to_owned(),
+            line,
+            letters: part.text.chars().count(),
+            of,
+        }),
+        ..whole
     }
 }
 
@@ -146,17 +178,19 @@ pub fn search(asked: wire::PageSearch) -> Search {
     }
 }
 
-pub fn found(results: Results) -> wire::PagesFound {
+/// `changed_on` has the day of each page found.
+pub fn found(results: Results, changed_on: Vec<Option<String>>) -> wire::PagesFound {
     wire::PagesFound {
         has_match: results.found.iter().any(|found| !found.is_weak),
-        found: (results.found.into_iter())
-            .map(|found| wire::FoundPage {
+        found: (results.found.into_iter().zip(changed_on))
+            .map(|(found, changed_on)| wire::FoundPage {
                 page: line(&found.page),
                 section: found.section,
                 excerpt: found.excerpt,
                 is_weak: found.is_weak,
                 coverage: found.coverage,
                 superseded_by: found.superseded_by,
+                changed_on,
             })
             .collect(),
         renamed: (results.renamed.into_iter())

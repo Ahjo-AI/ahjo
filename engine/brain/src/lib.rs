@@ -45,7 +45,7 @@ mod writes;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
@@ -65,7 +65,7 @@ use meaning::Meaning;
 pub use meaning::NotReady;
 use memory::Busy;
 use model::Model;
-pub use page::Page;
+pub use page::{Page, Section, section};
 use pages::Edge;
 pub use past::{Commit, Day, Days, Filed, Recent, Span, Spanned, Then, Worked};
 pub use policy::FILE as POLICY_FILE;
@@ -90,6 +90,7 @@ pub struct Brain {
     meaning: Option<Meaning>,
     /// Pushes what is committed, until dropped.
     remote: Remote,
+    changed: Mutex<past::LastChanges>,
 }
 
 /// What a commit is for.
@@ -273,6 +274,7 @@ impl Brain {
             follower,
             meaning,
             remote: Remote::start(&places.pages),
+            changed: Mutex::default(),
         })
     }
 

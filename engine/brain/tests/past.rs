@@ -598,3 +598,40 @@ fn a_page_moved_to_where_a_deleted_one_was_is_another_page() {
         ]
     );
 }
+
+#[test]
+fn a_page_was_last_changed_on_the_day_of_its_last_commit() {
+    let home = Home::new();
+    home.write("keel.md", "# Keel\n");
+    home.write("hull.md", "# Hull\n");
+    home.commit(1);
+    home.write("keel.md", "# Keel\n\nLaid.\n");
+    home.commit(3);
+    home.write("mast.md", "# Mast\n");
+    let brain = home.open();
+    let days = || {
+        let days = brain
+            .changed_on(&["keel.md", "hull.md", "mast.md"])
+            .unwrap();
+        days.into_iter()
+            .map(Option::unwrap_or_default)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(days(), ["2031-02-03", "2031-02-01", ""]);
+    // What was committed since is read too.
+    home.commit(4);
+    assert_eq!(days(), ["2031-02-03", "2031-02-01", "2031-02-04"]);
+    // One that changed a great many at once says nothing of any of them, but
+    // for those it made.
+    home.write("hull.md", "# Hull\n\nOf oak.\n");
+    for at in 0..300 {
+        home.write(&format!("many/{at}.md"), "# One\n");
+    }
+    home.commit(5);
+    assert_eq!(days(), ["2031-02-03", "2031-02-01", "2031-02-04"]);
+    let made = brain.changed_on(&["many/7.md"]).unwrap();
+    assert_eq!(made, [Some("2031-02-05".to_owned())]);
+    // A commit taken back counts no more.
+    home.git(&["reset", "-q", "--hard", "HEAD~2"], 6);
+    assert_eq!(days(), ["2031-02-03", "2031-02-01", ""]);
+}
