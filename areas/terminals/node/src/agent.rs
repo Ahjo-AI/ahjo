@@ -752,14 +752,14 @@ pub async fn wait(ctx: Arc<Ctx>, args: SessionWait) -> Result<SessionsWaited> {
     let seconds = args.seconds.unwrap_or(WAIT_DEFAULT).min(MAX_WAIT);
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut changes = ctx.hub.watch();
-    let mut now = waited(&ctx, &args.session).await;
+    let mut now = waited(&ctx, &args.session).await?;
     let mut cursor = cursor_of(&now);
     while args.since.as_ref() == Some(&cursor) {
         tokio::select! {
             changed = changes.changed() => if changed.is_err() { break },
             () = sleep_until(deadline) => break,
         }
-        now = waited(&ctx, &args.session).await;
+        now = waited(&ctx, &args.session).await?;
         cursor = cursor_of(&now);
     }
     Ok(SessionsWaited {
@@ -771,20 +771,24 @@ pub async fn wait(ctx: Arc<Ctx>, args: SessionWait) -> Result<SessionsWaited> {
     })
 }
 
-/// Where each session asked for is now; every session when none are.
-async fn waited(ctx: &Ctx, wanted: &[String]) -> Vec<SessionWaited> {
+/// Where each session asked for is now; every session when none are. Refused,
+/// as [`known`] does, when it is not known whether one of them is there.
+async fn waited(ctx: &Ctx, wanted: &[String]) -> Result<Vec<SessionWaited>> {
     let sessions = ctx.hub.sessions();
     let mut reports = ctx.hub.events(&sessions);
-    let chosen: Vec<Result<&SessionInfo, &String>> = if wanted.is_empty() {
-        sessions.iter().map(Ok).collect()
+    let chosen: Vec<Result<SessionInfo, &String>> = if wanted.is_empty() {
+        sessions.iter().cloned().map(Ok).collect()
     } else {
         (wanted.iter())
             .map(|w| {
-                (sessions.iter())
-                    .find(|s| &s.id == w || &s.name == w)
-                    .ok_or(w)
+                let listed = sessions.iter().find(|s| &s.id == w || &s.name == w);
+                let one = match listed {
+                    Some(session) => Some(session.clone()),
+                    None => known(ctx, w)?,
+                };
+                Ok(one.ok_or(w))
             })
-            .collect()
+            .collect::<Result<_>>()?
     };
     let mut out = Vec::with_capacity(chosen.len());
     for one in chosen {
@@ -802,7 +806,7 @@ async fn waited(ctx: &Ctx, wanted: &[String]) -> Vec<SessionWaited> {
         // never starts reading a session's output.
         let pane = ctx.hub.active_pane(&info.id).await.ok();
         let text = pane.and_then(|pane| ctx.hub.text(pane));
-        let (state, _, _) = observe(ctx, info, pane, session_harness(info), text);
+        let (state, _, _) = observe(ctx, &info, pane, session_harness(&info), text);
         out.push(SessionWaited {
             session: info.id.clone(),
             name: Some(info.name.clone()),
@@ -813,7 +817,7 @@ async fn waited(ctx: &Ctx, wanted: &[String]) -> Vec<SessionWaited> {
             }),
         });
     }
-    out
+    Ok(out)
 }
 
 /// What a wait compares: each session, its name, state and report.
