@@ -120,29 +120,15 @@ fn a_desk_record_tells_the_users_answer_from_what_an_agent_asked() {
     user("Mind the budget this winter.", Some("2031-02-09"));
     user("And say what the tar costs.", Some("2031-02-09"));
     user("Pine rots, think again please.", Some("2031-02-04"));
-    let lead = Some("hull-lead");
-    agent(
-        "Two matters are open on the hull.",
-        lead,
-        Some("2031-02-08"),
-    );
-    agent(
-        "Larch, as it does not rot so soon",
-        lead,
-        Some("2031-02-08"),
-    );
-    agent(
-        "Shall the mast be made of one spruce?",
-        lead,
-        Some("2031-02-08"),
-    );
-    agent(
-        "Shall the whole hull be of pine wood?",
-        None,
-        Some("2031-02-03"),
-    );
+    // Not who asked: where an agent gave no name, the desk has the computer's
+    // account there, which reads as the user's.
+    let asked = |quote, on| agent(quote, None, Some(on));
+    asked("Two matters are open on the hull.", "2031-02-08");
+    asked("Larch, as it does not rot so soon", "2031-02-08");
+    asked("Shall the mast be made of one spruce?", "2031-02-08");
+    asked("Shall the whole hull be of pine wood?", "2031-02-03");
     // The desk keeps no day of what is said under a round.
-    agent("the tar costs forty a barrel", lead, None);
+    agent("the tar costs forty a barrel", Some("hull-lead"), None);
     user("then buy only two barrels of it", None);
     // The desk's own words, and words over two of them.
     unknown("where Robin sent it back with a word");
