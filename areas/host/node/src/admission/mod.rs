@@ -55,6 +55,7 @@ mod machine;
 mod needs;
 mod open;
 mod past;
+mod program;
 mod readings;
 mod repair;
 mod room;
