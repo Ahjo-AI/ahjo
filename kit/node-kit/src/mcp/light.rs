@@ -10,7 +10,8 @@ use serde_json::Value;
 /// the tool has beside it; and everywhere in it the titles, the marks for
 /// the command line, a null where a field may be left out, a default of
 /// null or false, and the bounds that only say how a number is stored. A bound
-/// of the tool's own stays.
+/// of the tool's own stays, and so does a least of 0, which a model could
+/// otherwise go below.
 pub(super) fn lighten(schema: &mut Value) {
     if let Some(fields) = schema.as_object_mut() {
         fields.shift_remove("$schema");
@@ -75,8 +76,8 @@ fn part(schema: &mut Value, required: bool) {
 }
 
 /// The least and the most a whole number stored as `format` can be, as a
-/// derived schema says them: only for the small ones. None for any other
-/// format.
+/// derived schema says them: only for the small ones, and not the 0 of one
+/// without a sign. None for any other format.
 fn stored(format: &str) -> Option<(Option<f64>, Option<f64>)> {
     let (signed, bits) = match format.strip_prefix("uint") {
         Some(bits) => (false, bits),
@@ -88,7 +89,7 @@ fn stored(format: &str) -> Option<(Option<f64>, Option<f64>)> {
     };
     let small = bits.filter(|bits| *bits <= 32);
     Some(match signed {
-        false => (Some(0.0), small.map(|bits| 2f64.powi(bits) - 1.0)),
+        false => (None, small.map(|bits| 2f64.powi(bits) - 1.0)),
         true => (
             small.map(|bits| -(2f64.powi(bits - 1))),
             small.map(|bits| 2f64.powi(bits - 1) - 1.0),
@@ -162,9 +163,9 @@ mod tests {
                     "bright": { "type": "boolean" },
                     "warm": { "type": "boolean", "default": true },
                     "watts": { "type": "integer", "minimum": 1 },
-                    "hours": { "type": "integer" },
+                    "hours": { "type": "integer", "minimum": 0 },
                     // Its own bounds, not its storage's.
-                    "lamps": { "type": "integer", "maximum": 200 },
+                    "lamps": { "type": "integer", "minimum": 0, "maximum": 200 },
                     "step": { "type": "integer", "minimum": 0 },
                     "share": { "type": "number", "format": "double", "minimum": 0, "maximum": 1 },
                     "kind": { "$ref": "#/$defs/Kind", "description": "Which." },

@@ -279,11 +279,9 @@ macro_rules! assistant {
                 finds any other command from your own words.\n\n"
                     .to_owned()
                     + &connector_rules(node)
-                    + "\n\nThe tools that find, read and write the company brain's pages are \
-                the brain's own, as it serves them to every client."
-                    + "\n\nsearch, show and ask_context are the company brain's own tools, as it serves \
-                them to every client; command_search finds the rest, such as write_page and \
-                edit_page."
+                    + "\n\nThe company brain's own tools come as it serves them to every client: \
+                the few used most are listed, and command_search finds the rest, such as those \
+                that write and edit its pages."
             },
         }
     };

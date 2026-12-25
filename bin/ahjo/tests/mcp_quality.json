@@ -2,15 +2,15 @@
   "sets": {
     "muse": {
       "tools": 15,
-      "list_bytes": 13414,
-      "instructions_bytes": 1677,
-      "tokens_estimate": 3772
+      "list_bytes": 13450,
+      "instructions_bytes": 1574,
+      "tokens_estimate": 3756
     },
     "assistant": {
       "tools": 15,
-      "list_bytes": 13414,
-      "instructions_bytes": 1677,
-      "tokens_estimate": 3772
+      "list_bytes": 13450,
+      "instructions_bytes": 1574,
+      "tokens_estimate": 3756
     }
   },
   "discovery": {
