@@ -1707,11 +1707,17 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let mut names = h.node.sessions().private_names().await.unwrap();
     names.sort();
     let private = [
+        "docs",
+        "from-moved",
         "hidden",
         "hidden-copy",
+        "left",
         "nowhere",
+        "of-copy",
+        "of-that",
         "secret-again",
         "secret-step",
+        "unread",
     ];
     assert_eq!(names, private);
     // They are not told from an earlier listing while the server refuses one.
