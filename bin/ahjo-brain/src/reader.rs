@@ -1,11 +1,11 @@
 //! The reader: one page, set for reading.
 //!
-//! The kit's Markdown parser reads the blocks; this sets them in reading
-//! type (a wider leading, a measure that stops long lines, headings that
-//! step down clearly) rather than the chrome's sizes. A link is coloured by
-//! the subject it leads into, the same hue as that subject's stars, so the
-//! prose says where in the sky each link goes, and pointing at one lights
-//! its star.
+//! The kit's document draws the page's text; this sets it in reading type (a
+//! wider leading, a measure that stops long lines, headings that step down
+//! clearly) rather than the chrome's sizes. The page's title is its first
+//! heading, or its name where it has none. A link is coloured by the subject
+//! it leads into, the same hue as that subject's stars, so the prose says
+//! where in the sky each link goes, and pointing at one lights its star.
 
 use crate::app::{BrainApp, Data};
 use crate::brain::{Shown, is_away};
@@ -15,22 +15,21 @@ use crate::tokens::reader as r;
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, theme};
-use ahjo_app_kit::widgets::markdown::{Block, Span, inline, merge, parse};
+use ahjo_app_kit::widgets::document::{Document, DocumentEvent, Look, Page};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveText, IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StyledText, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Render,
+    ScrollHandle, WeakEntity, Window, div, prelude::*, px,
 };
-use std::cell::RefCell;
-use std::ops::Range;
 use std::rc::Rc;
 
 pub struct Reader {
     app: WeakEntity<BrainApp>,
     data: Option<Rc<Data>>,
     page: Option<usize>,
-    body: Option<Result<Vec<Block>, Error>>,
+    /// The page's words, once `read`; or why they did not read.
+    pub(crate) document: Entity<Document>,
+    read: Option<Result<(), Error>>,
     /// The page as it was read, which says where its links lead.
     shown: Option<Rc<Shown>>,
     scroll: ScrollHandle,
@@ -38,30 +37,54 @@ pub struct Reader {
     /// The body's size as zoomed (`ahjo_app_kit::zoom`); the rest of the
     /// page and its measure follow it.
     text: f32,
-    /// The link under the pointer (its text's id and its number there),
-    /// and the one a press went down on. A link is followed when the press
-    /// comes up on the link it went down on.
-    link_over: Rc<RefCell<Option<(ElementId, usize)>>>,
-    link_down: Rc<RefCell<Option<(ElementId, usize)>>>,
     /// The page as it is being written (its title and summary), shown
     /// live instead of as the brain last read it.
     live: Option<(String, String)>,
 }
 
 impl Reader {
-    pub fn new(app: WeakEntity<BrainApp>) -> Reader {
+    pub fn new(app: WeakEntity<BrainApp>, cx: &mut Context<Self>) -> Reader {
+        let scroll = ScrollHandle::new();
+        let document = cx.new(|cx| Document::new(cx).in_scroll(&scroll));
+        cx.subscribe(&document, |me, _, e, cx| me.heard(e, cx))
+            .detach();
         Reader {
             app,
             data: None,
             page: None,
-            body: None,
+            document,
+            read: None,
             shown: None,
-            scroll: ScrollHandle::new(),
+            scroll,
             asked: 0,
             text: r::BODY,
-            link_over: Rc::default(),
-            link_down: Rc::default(),
             live: None,
+        }
+    }
+
+    /// A link pointed at lights its page's star; one followed opens its
+    /// page, or the browser.
+    fn heard(&mut self, e: &DocumentEvent, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        // The app may turn the reader's page, so it hears of it after.
+        match e {
+            DocumentEvent::PointsAt(link) => {
+                let page = match link.as_ref().map(|link| self.target(link)) {
+                    Some(Target::Page(p)) => Some(p),
+                    _ => None,
+                };
+                cx.defer(move |cx| {
+                    let _ = app.update(cx, |app, cx| app.point_at_link(page, cx));
+                });
+            }
+            DocumentEvent::OpenLink(link) => match self.target(link) {
+                Target::Page(p) => cx.defer(move |cx| {
+                    let _ = app.update(cx, |app, cx| app.open(p, cx));
+                }),
+                Target::Web(url) => cx.open_url(&url),
+                Target::Nowhere => {}
+            },
+            DocumentEvent::Chosen => {}
         }
     }
 
@@ -115,17 +138,29 @@ impl Reader {
         if self.page == Some(page) && self.data.as_ref().is_some_and(|d| Rc::ptr_eq(d, &data)) {
             return;
         }
-        self.asked += 1;
-        let asked = self.asked;
-        let path = data.corpus.pages[page].path.clone();
-        let title = data.corpus.pages[page].title.clone();
-        self.data = Some(data.clone());
         self.page = Some(page);
-        self.body = None;
+        self.data = Some(data);
+        self.read = None;
         self.shown = None;
         self.live = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
+        self.ask(cx);
+    }
+
+    /// Reads the page shown again, as the brain holds it. Until it is here
+    /// the page stays as it was.
+    pub fn reread(&mut self, cx: &mut Context<Self>) {
+        self.ask(cx);
+    }
+
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let (Some(data), Some(page)) = (self.data.clone(), self.page) else {
+            return;
+        };
+        self.asked += 1;
+        let asked = self.asked;
+        let path = data.corpus.pages[page].path.clone();
         let brain = data.brain.clone();
         let read = off(async move { brain.read(&path).await });
         cx.spawn(async move |me, cx| {
@@ -134,26 +169,9 @@ impl Reader {
                 Ok(read) => read.is_kept,
                 Err(error) => is_away(error),
             };
-            // The links take their pages' titles here, where the brain is;
-            // the parsing is off the UI thread.
-            let (shown, body) = match read {
-                Ok(read) => {
-                    let shown = Rc::new(read.shown);
-                    let body = without_title(shown.body(), &title);
-                    let linked = wiki_links_named(&body, |target| {
-                        let page = led(&data, &shown, target)?;
-                        Some(data.corpus.pages[page].title.clone())
-                    });
-                    let body = cx.background_spawn(async move { parse(&linked) }).await;
-                    (Some(shown), Ok(body))
-                }
-                Err(e) => (None, Err(e)),
-            };
             let _ = me.update(cx, |me, cx| {
                 if me.asked == asked {
-                    me.body = Some(body);
-                    me.shown = shown;
-                    cx.notify();
+                    me.take(read.map(|read| read.shown), cx);
                 }
                 let _ = me.app.update(cx, |app, cx| app.heard(is_home_away, cx));
             });
@@ -161,14 +179,25 @@ impl Reader {
         .detach();
     }
 
-    /// Reads the page shown again, as the brain holds it.
-    pub fn reread(&mut self, cx: &mut Context<Self>) {
-        if let (Some(data), Some(page)) = (self.data.clone(), self.page) {
-            let at = self.scroll.offset();
-            self.page = None;
-            self.show(data, page, cx);
-            self.scroll.set_offset(at);
-        }
+    /// The page as it was read, or why it was not.
+    fn take(&mut self, read: Result<Shown, Error>, cx: &mut Context<Self>) {
+        self.live = None;
+        self.shown = None;
+        let again = matches!(self.read, Some(Ok(())));
+        self.read = Some(read.map(|shown| {
+            let shown = Rc::new(shown);
+            self.shown = Some(shown.clone());
+            let page = self.reading(Some(shown.clone()), cx);
+            let text = shown.text.clone();
+            self.document.update(cx, |d, cx| match again {
+                true => {
+                    d.set_page(page, cx);
+                    d.set(text, cx);
+                }
+                false => d.open(text, page, cx),
+            });
+        }));
+        cx.notify();
     }
 
     /// Shows the page read as `text` says it, as it is being written: its
@@ -177,37 +206,26 @@ impl Reader {
         let (Some(data), Some(page)) = (self.data.clone(), self.page) else {
             return;
         };
+        // What the brain is still reading is older than this.
         self.asked += 1;
-        let asked = self.asked;
-        let slug = data.corpus.pages[page].slug.clone();
-        cx.spawn(async move |me, cx| {
-            let (title, summary, body) = cx
-                .background_spawn(async move {
-                    let (head, body) = front::split(&text);
-                    let title = front::heading(body).unwrap_or(&slug).to_owned();
-                    let summary = front::field(&head.fields, "summary").unwrap_or_default();
-                    (
-                        title.clone(),
-                        summary.to_owned(),
-                        without_title(body, &title),
-                    )
-                })
-                .await;
-            let linked = wiki_links_named(&body, |target| {
-                data.corpus
-                    .resolve(target)
-                    .map(|p| data.corpus.pages[p].title.clone())
-            });
-            let blocks = cx.background_spawn(async move { parse(&linked) }).await;
-            let _ = me.update(cx, |me, cx| {
-                if me.asked == asked {
-                    me.live = Some((title, summary));
-                    me.body = Some(Ok(blocks));
-                    cx.notify();
+        let (head, body) = front::split(&text);
+        let slug = &data.corpus.pages[page].slug;
+        let title = front::heading(body).unwrap_or(slug).to_owned();
+        let summary = front::field(&head.fields, "summary").unwrap_or_default();
+        let first = self.live.replace((title, summary.to_owned())).is_none();
+        let page = first.then(|| self.reading(None, cx));
+        let again = matches!(self.read, Some(Ok(())));
+        self.read = Some(Ok(()));
+        self.document.update(cx, |d, cx| match (page, again) {
+            (Some(page), false) => d.open(text, page, cx),
+            (page, _) => {
+                if let Some(page) = page {
+                    d.set_page(page, cx);
                 }
-            });
-        })
-        .detach();
+                d.set(text, cx);
+            }
+        });
+        cx.notify();
     }
 
     /// The page this link leads to, or the web address it names.
@@ -260,7 +278,7 @@ impl Reader {
 /// The page that the link `written` in the page `shown` leads to.
 fn led(data: &Data, shown: &Shown, written: &str) -> Option<usize> {
     let target = written.split('#').next().unwrap_or(written).trim();
-    // A `[[name]]` with spaces was made a Markdown link, which has none.
+    // A Markdown link writes a space as `%20`.
     let path = (shown.linked(target)).or_else(|| shown.linked(&target.replace("%20", " ")))?;
     data.corpus.by_path(path)
 }
@@ -270,79 +288,6 @@ enum Target {
     Page(usize),
     Web(String),
     Nowhere,
-}
-
-/// Turns `[[target#heading|label]]` into a Markdown link, outside code.
-/// A link written without a label reads as what `name` calls
-/// its target (the page's title), not as the slug it was written with.
-pub fn wiki_links_named(source: &str, name: impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut fence: Option<&str> = None;
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if let Some(open) = fence {
-            if trimmed.starts_with(open) {
-                fence = None;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if let Some(open) = ["```", "~~~"].into_iter().find(|o| trimmed.starts_with(o)) {
-            fence = Some(open);
-            out.push_str(line);
-            continue;
-        }
-        let mut rest = line;
-        while !rest.is_empty() {
-            if rest.starts_with('`')
-                && let Some(end) = rest[1..].find('`')
-            {
-                out.push_str(&rest[..end + 2]);
-                rest = &rest[end + 2..];
-                continue;
-            }
-            if rest.starts_with("[[")
-                && let Some(end) = rest.find("]]")
-            {
-                let inner = &rest[2..end];
-                let (target, label) = inner.split_once('|').unwrap_or((inner, inner));
-                if !target.trim().is_empty() && !inner.contains(['[', ']']) {
-                    let label = label.trim();
-                    let label = label.split('#').next().unwrap_or(label);
-                    let named = (!inner.contains('|'))
-                        .then(|| name(target.trim()))
-                        .flatten()
-                        .filter(|n| !n.contains(['[', ']']));
-                    out.push('[');
-                    match &named {
-                        Some(n) => out.push_str(n),
-                        None => out.push_str(label.rsplit('/').next().unwrap_or(label)),
-                    }
-                    out.push_str("](");
-                    out.push_str(&target.trim().replace(' ', "%20"));
-                    out.push(')');
-                    rest = &rest[end + 2..];
-                    continue;
-                }
-            }
-            let c = rest.chars().next().unwrap_or(' ');
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    out
-}
-
-/// The body without its first heading when that repeats the title.
-pub fn without_title(body: &str, title: &str) -> String {
-    let lines: Vec<&str> = body.split('\n').collect();
-    if let Some(at) = lines.iter().position(|l| !l.trim().is_empty())
-        && let Some(h) = lines[at].strip_prefix("# ")
-        && h.trim() == title
-    {
-        return lines[at + 1..].join("\n");
-    }
-    body.to_string()
 }
 
 /// `5 min ago`, `3 h ago`, `yesterday`: how long since a file changed, in
@@ -383,238 +328,104 @@ impl Reader {
         }
     }
 
-    /// Inline text with its marks, links coloured by where they lead.
-    fn styled(&self, id: ElementId, src: &str, base: HighlightStyle, t: &Theme) -> AnyElement {
-        let runs = inline(src, false);
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
-        let mut ranges = vec![];
-        let mut targets = vec![];
-        let mut mono = vec![];
-        for (range, span) in &runs.spans {
-            let style = match span {
-                Span::Code => {
-                    mono.push((range.clone(), SharedString::from(FAMILY)));
-                    HighlightStyle {
-                        background_color: Some(alpha(t.text, 0.07)),
-                        color: Some(t.text),
-                        ..Default::default()
-                    }
-                }
-                Span::Bold => HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    color: Some(t.text),
-                    ..Default::default()
-                },
-                Span::Em => HighlightStyle {
-                    font_style: Some(FontStyle::Italic),
-                    ..Default::default()
-                },
-                Span::Link(i) => {
-                    let target = self.target(&runs.links[*i]);
-                    let color = match &target {
-                        Target::Page(p) => self.hue_of(*p, t),
-                        Target::Web(_) => t.text2,
-                        Target::Nowhere => t.dim,
-                    };
-                    ranges.push(range.clone());
-                    targets.push(target);
-                    HighlightStyle {
-                        color: Some(color),
-                        underline: Some(gpui::UnderlineStyle {
-                            color: Some(alpha(color, 0.45)),
-                            thickness: px(1.),
-                            wavy: false,
-                        }),
-                        ..Default::default()
-                    }
-                }
-            };
-            highlights.push((range.clone(), style));
+    /// A link's colour: its page's subject's, and quieter for the web and
+    /// for a page that is not there.
+    fn ink(&self, written: &str, t: &Theme) -> Hsla {
+        match self.target(written) {
+            Target::Page(p) => self.hue_of(p, t),
+            Target::Web(_) => t.text2,
+            Target::Nowhere => t.dim,
         }
-        let highlights = merge(base, runs.text.len(), highlights);
-        let text = StyledText::new(SharedString::from(runs.text))
-            .with_highlights(highlights)
-            .with_font_family_overrides(mono);
-        if ranges.is_empty() {
-            return text.into_any_element();
-        }
-        // A link opens on its own press and release, not through
-        // `InteractiveText::on_click`: that one listens for the release
-        // only from the frame after the press, so a quick click whose
-        // release came before the next frame was lost; with a page's links
-        // lighting the sky as the pointer reaches them, that was most
-        // clicks on a link's first line.
-        let targets = Rc::new(targets);
-        let (over, down) = (self.link_over.clone(), self.link_down.clone());
-        let app = self.app.clone();
-        let hover_id = id.clone();
-        let on_hover = targets.clone();
-        let text = InteractiveText::new(id.clone(), text).on_hover(move |index, _, _, cx| {
-            let link = index.and_then(|ix| ranges.iter().position(|r| r.contains(&ix)));
-            {
-                let mut over = over.borrow_mut();
-                match link {
-                    Some(i) => *over = Some((hover_id.clone(), i)),
-                    None if over.as_ref().is_some_and(|(at, _)| *at == hover_id) => *over = None,
-                    None => {}
-                }
-            }
-            let page = link.and_then(|i| match on_hover[i] {
-                Target::Page(p) => Some(p),
-                _ => None,
-            });
-            let _ = app.update(cx, |app, cx| app.point_at_link(page, cx));
-        });
-        let (over_down, down_set) = (self.link_over.clone(), down.clone());
-        let over_up = self.link_over.clone();
-        let app = self.app.clone();
-        div()
-            .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                *down_set.borrow_mut() = over_down.borrow().clone();
-            })
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                let pressed = down.borrow_mut().take();
-                let Some((at, i)) = over_up.borrow().clone() else {
-                    return;
-                };
-                if at != id || pressed != Some((at, i)) {
-                    return;
-                }
-                match &targets[i] {
-                    Target::Page(p) => {
-                        let p = *p;
-                        let _ = app.update(cx, |app, cx| app.open(p, cx));
-                    }
-                    Target::Web(url) => cx.open_url(url),
-                    Target::Nowhere => {}
-                }
-            })
-            .child(text)
-            .into_any_element()
     }
 
-    fn block(&self, n: usize, b: &Block, t: &Theme) -> AnyElement {
-        let id = |k: usize| ElementId::Name(format!("b{n}-{k}").into());
-        let plain = HighlightStyle::default();
+    /// The page in reading type, zoomed.
+    fn look(&self, t: &Theme) -> Look {
         let k = self.k();
-        match b {
-            // The page's own front matter is cut before parsing and shown as
-            // the line over its title; a block of it later is not prose.
-            Block::FrontMatter(_) => div().into_any_element(),
-            Block::Heading(level, h) => {
-                let (size, color) = match level {
-                    1 | 2 => (r::H2 * k, t.text),
-                    _ => (r::H3 * k, t.text),
-                };
-                div()
-                    .pt(px((r::HEAD_GAP - r::PARA_GAP) * k))
-                    .text_size(px(size))
-                    .line_height(px(size * 1.4))
-                    .font_family(t.ty.display)
-                    .font_weight(t.ty.display_weight)
-                    .text_color(color)
-                    .child(self.styled(id(0), h, plain, t))
-                    .into_any_element()
-            }
-            Block::Paragraph(p) => div()
-                .child(self.styled(id(0), p, plain, t))
-                .into_any_element(),
-            Block::Quote(q) => div()
-                .pl(px(r::INDENT * k - r::QUOTE_BAR))
-                .border_l(px(r::QUOTE_BAR))
-                .border_color(alpha(t.text2, 0.35))
-                .text_color(t.text2)
-                .child(self.styled(id(0), q, plain, t))
-                .into_any_element(),
-            Block::Code(c, _) => div()
-                .p(px(14.))
-                .bg(alpha(t.bg, 0.6))
-                .rounded(px(r::RADIUS))
-                .font_family(FAMILY)
-                .text_size(px(r::CODE * k))
-                .line_height(px(r::CODE * k * 1.55))
-                .text_color(t.text2)
-                .overflow_x_hidden()
-                .child(c.replace('\t', "    "))
-                .into_any_element(),
-            Block::Rule => div()
-                .my(px(r::PARA_GAP * k))
-                .h(px(r::RULE))
-                .bg(t.divider)
-                .into_any_element(),
-            Block::List(items) => {
-                let mut list = div().flex().flex_col().gap(px(r::LIST_GAP * k));
-                for (j, it) in items.iter().enumerate() {
-                    let marker = match (it.checked, it.number) {
-                        (Some(true), _) => "☑".to_string(),
-                        (Some(false), _) => "☐".to_string(),
-                        (None, Some(num)) => format!("{num}."),
-                        (None, None) => "–".to_string(),
-                    };
-                    let base = if it.checked == Some(true) {
-                        HighlightStyle {
-                            color: Some(t.dim),
-                            ..Default::default()
-                        }
-                    } else {
-                        plain
-                    };
-                    list = list.child(
-                        div()
-                            .flex()
-                            .pl(px(it.depth as f32 * r::INDENT * k))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px((r::INDENT + 4.) * k))
-                                    .text_color(t.dim)
-                                    .child(marker),
-                            )
-                            .child(div().flex_1().min_w_0().child(self.styled(
-                                id(j + 1),
-                                &it.text,
-                                base,
-                                t,
-                            ))),
-                    );
-                }
-                list.into_any_element()
-            }
-            Block::Table(rows) => {
-                let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-                let mut table = div()
-                    .flex()
-                    .flex_col()
-                    .text_size(px(r::CODE * k))
-                    .line_height(px(r::CODE * k * 1.5))
-                    .border_1()
-                    .border_color(t.divider)
-                    .rounded(px(r::RADIUS));
-                for (ri, row) in rows.iter().enumerate() {
-                    let mut line = div()
-                        .flex()
-                        .when(ri > 0, |d| {
-                            d.border_t_1().border_color(alpha(t.divider, 0.6))
-                        })
-                        .when(ri == 0, |d| {
-                            d.font_weight(FontWeight::BOLD).text_color(t.text)
-                        });
-                    for c in 0..cols {
-                        let cell = row.get(c).cloned().unwrap_or_default();
-                        line = line.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(10.))
-                                .py(px(6.))
-                                .child(self.styled(id(1 + ri * cols + c), &cell, plain, t)),
-                        );
-                    }
-                    table = table.child(line);
-                }
-                table.into_any_element()
-            }
+        Look {
+            line: r::BODY_LINE * k,
+            code: r::CODE * k,
+            title: (r::TITLE * k, r::TITLE_LINE * k),
+            heads: [r::H2 * k, r::H2 * k, r::H3 * k],
+            gap: r::PARA_GAP * k,
+            item_gap: r::LIST_GAP * k,
+            head_gap: (r::HEAD_GAP - r::PARA_GAP) * k,
+            indent: r::INDENT * k,
+            quote_bar: r::QUOTE_BAR,
+            corner: r::RADIUS,
+            ..Look::of(t, self.text)
         }
+    }
+
+    /// How a page's document is read: its header out of sight, a link to a
+    /// page by that page's title, coloured by its subject. `shown` is the
+    /// page as it was read; without it, as it is being written.
+    fn reading(&self, shown: Option<Rc<Shown>>, cx: &Context<Self>) -> Page {
+        let data = self.data.clone();
+        let header = (shown.as_ref()).map(|s| s.text.len() - s.body().len());
+        let (me, under) = (cx.weak_entity(), cx.weak_entity());
+        Page {
+            hides: Some(Rc::new(move |text| {
+                let header = header.unwrap_or_else(|| text.len() - front::split(text).1.len());
+                std::iter::once(0..header).collect()
+            })),
+            names: Some(Rc::new(move |target| {
+                let data = data.as_ref()?;
+                let page = match &shown {
+                    Some(shown) => led(data, shown, target),
+                    None => data.corpus.resolve(target),
+                };
+                Some(data.corpus.pages[page?].title.clone())
+            })),
+            link: Some(Rc::new(move |written, cx| {
+                let t = theme(cx);
+                me.upgrade().map_or(t.dim, |me| me.read(cx).ink(written, t))
+            })),
+            under_title: Some(Rc::new(move |_, cx| {
+                let under = under.upgrade().map(|me| me.read(cx).under_title(theme(cx)));
+                under.unwrap_or_else(div).into_any_element()
+            })),
+            ..Page::default()
+        }
+    }
+
+    /// The page's title and summary as they stand.
+    fn named(&self) -> (String, String) {
+        let read = || {
+            let page = &self.data.as_ref()?.corpus.pages[self.page?];
+            Some((page.title.clone(), page.summary.clone()))
+        };
+        self.live.clone().or_else(read).unwrap_or_default()
+    }
+
+    /// The summary and the line that close the page's head, under its
+    /// title.
+    fn under_title(&self, t: &Theme) -> Div {
+        let k = self.k();
+        let (_, summary) = self.named();
+        let hue = match (&self.data, self.page) {
+            (Some(data), Some(p)) => data.hues[data.corpus.pages[p].subject],
+            _ => t.divider,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .when(!summary.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pt(px(r::HEAD_ROW))
+                        .font_family(t.ty.reading)
+                        .text_size(px(r::LEDE * k))
+                        .line_height(px(r::LEDE_LINE * k))
+                        .text_color(t.text2)
+                        .child(summary),
+                )
+            })
+            .child(
+                div()
+                    .my(px(r::PART_GAP))
+                    .h(px(r::RULE))
+                    .bg(alpha(hue, 0.25)),
+            )
     }
 
     /// A list of pages under the prose: where this page leads, or what
@@ -715,14 +526,17 @@ impl Render for Reader {
         }
         let minutes = (page.words as f32 / 220.).ceil().max(1.) as u32;
         meta.push(format!("{minutes} min read"));
-        let (title, summary) = self
-            .live
-            .clone()
-            .unwrap_or_else(|| (page.title.clone(), page.summary.clone()));
+        let look = self.look(&t);
+        self.document.update(cx, |d, cx| d.set_look(look, cx));
+        let is_read = matches!(self.read, Some(Ok(())));
+        let (has_title, blocks) = {
+            let d = self.document.read(cx);
+            (is_read && d.has_title(), d.blocks().len())
+        };
         let head = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(r::HEAD_ROW))
             .child(
                 div()
                     .flex()
@@ -740,25 +554,18 @@ impl Render for Reader {
                     )
                     .children(meta[1..].iter().map(|m| div().child(format!("· {m}")))),
             )
-            .child(
-                div()
-                    .text_size(px(r::TITLE * k))
-                    .line_height(px(r::TITLE_LINE * k))
-                    .font_family(t.ty.display)
-                    .font_weight(t.ty.display_weight)
-                    .text_color(t.text)
-                    .child(title),
-            )
-            .when(!summary.is_empty(), |d| {
+            .when(!has_title, |d| {
                 d.child(
                     div()
-                        .text_size(px(r::LEDE * k))
-                        .line_height(px(r::LEDE_LINE * k))
-                        .text_color(t.text2)
-                        .child(summary),
+                        .text_size(px(r::TITLE * k))
+                        .line_height(px(r::TITLE_LINE * k))
+                        .font_family(t.ty.display)
+                        .font_weight(t.ty.display_weight)
+                        .text_color(t.text)
+                        .child(self.named().0),
                 )
             });
-        let body: AnyElement = match &self.body {
+        let body: AnyElement = match &self.read {
             None => div().text_color(t.dim).child("…").into_any_element(),
             Some(Err(e)) => div()
                 .text_color(t.error)
@@ -767,18 +574,12 @@ impl Render for Reader {
                     format!("This page did not read: {}", e.message),
                 ))
                 .into_any_element(),
-            Some(Ok(blocks)) if blocks.is_empty() => div()
-                .text_color(t.dim)
-                .child("This page has no words yet.")
-                .into_any_element(),
-            Some(Ok(blocks)) => div()
-                .flex()
-                .flex_col()
-                .gap(px(r::PARA_GAP * k))
-                .text_size(px(r::BODY * k))
-                .line_height(px(r::BODY_LINE * k))
-                .text_color(alpha(t.text, 0.92))
-                .children(blocks.iter().enumerate().map(|(n, b)| self.block(n, b, &t)))
+            Some(Ok(())) => div()
+                .when(has_title, |d| d.pt(px(r::HEAD_ROW)))
+                .child(self.document.clone())
+                .when(blocks <= usize::from(has_title), |d| {
+                    d.child(div().text_color(t.dim).child("This page has no words yet."))
+                })
                 .into_any_element(),
         };
         let out = data.corpus.out[p].clone();
@@ -792,17 +593,16 @@ impl Render for Reader {
             .max_w(px(r::MEASURE * k))
             .flex()
             .flex_col()
-            .gap(px(28.))
             .child(head)
-            .child(div().h(px(1.)).bg(alpha(hue, 0.25)))
+            .when(!has_title, |d| d.child(self.under_title(&t)))
             .child(body)
             .when(!out.is_empty(), |d| {
-                d.child(self.pages("Leads to", &out, &t, cx))
+                d.child(self.pages("Leads to", &out, &t, cx).pt(px(r::PART_GAP)))
             })
             .when(!inc.is_empty(), |d| {
-                d.child(self.pages("Linked from", &inc, &t, cx))
+                d.child(self.pages("Linked from", &inc, &t, cx).pt(px(r::PART_GAP)))
             })
-            .child(div().h(px(64.)));
+            .child(div().h(px(r::FOOT)));
         sheet
             .px(px(r::PAD_X))
             .pt(px(r::PAD_TOP))
@@ -828,29 +628,6 @@ pub fn sheet_width(window_width: f32, k: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wiki_links_become_links_with_their_labels_outside_code() {
-        assert_eq!(
-            wiki_links_named(
-                "[[first#part|read]] [[folder/b]] `[[literal]]`\n```\n[[code]]\n```\n",
-                |_| None
-            ),
-            "[read](first#part) [b](folder/b) `[[literal]]`\n```\n[[code]]\n```\n"
-        );
-        // Written bare, a link reads as its page's title; a label stays.
-        let title = |t: &str| (t == "the-nectar-gap").then(|| "The nectar gap".to_string());
-        assert_eq!(
-            wiki_links_named("[[the-nectar-gap]] [[the-nectar-gap|here]] [[gone]]", title),
-            "[The nectar gap](the-nectar-gap) [here](the-nectar-gap) [gone](gone)"
-        );
-    }
-
-    #[test]
-    fn the_heading_that_repeats_the_title_goes() {
-        assert_eq!(without_title("\n# Pace\nbody", "Pace"), "body");
-        assert_eq!(without_title("# Other\nbody", "Pace"), "# Other\nbody");
-    }
 
     #[test]
     fn a_change_is_dated_as_a_person_says_it() {

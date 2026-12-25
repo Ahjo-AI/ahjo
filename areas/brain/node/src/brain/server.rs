@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use std::collections::BTreeMap;
 
 use super::refusal::Refusal;
-use super::{Precondition, Saved};
+use super::{Precondition, Saved, Searched};
 
 /// How many pages a search asks for, and how many versions a page tells of.
 const RESULTS: usize = 50;
@@ -30,15 +30,15 @@ impl Server {
         self.0.call(asked).await.map_err(Refusal::from)
     }
 
-    pub async fn search(&self, query: &str) -> Result<(Vec<Found>, bool), Refusal> {
+    pub async fn search(&self, query: &str) -> Result<Searched, Refusal> {
         let asked = PageSearch {
             words: query.to_owned(),
             limit: Some(RESULTS),
             ..PageSearch::default()
         };
-        let found = self.ask(&asked).await?.found;
-        let is_cut = found.len() == RESULTS;
-        let found = found.into_iter().map(|found| Found {
+        let answer = self.ask(&asked).await?;
+        let is_cut = answer.found.len() == RESULTS;
+        let found = answer.found.into_iter().map(|found| Found {
             snippet: found.excerpt.replace(['»', '«'], ""),
             path: found.page.path,
             title: found.page.title,
@@ -46,7 +46,11 @@ impl Server {
             collection: found.page.collection,
             summary: found.page.summary,
         });
-        Ok((found.collect(), is_cut))
+        Ok(Searched {
+            found: found.collect(),
+            is_cut,
+            partial: answer.partial,
+        })
     }
 
     async fn show(&self, path: &str) -> Result<PageShown, Refusal> {
@@ -204,7 +208,7 @@ impl Server {
     }
 
     pub async fn worked(&self) -> Result<DaysListed, Refusal> {
-        self.ask(&DayList {}).await
+        self.ask(&DayList::default()).await
     }
 
     pub async fn filed(&self) -> Result<FiledListed, Refusal> {

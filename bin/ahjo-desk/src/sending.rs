@@ -449,7 +449,7 @@ impl DeskApp {
     /// work, or an answer handed to another session.
     fn is_busy(&self) -> bool {
         // A desk he turned off says no more of its checks.
-        let checks = (self.checking.iter()).any(|key| self.desks[key.0].shown);
+        let checks = (self.checking.keys()).any(|key| self.desks[key.0].shown);
         self.outgoing.is_busy() || checks || !self.handing.is_empty()
     }
 

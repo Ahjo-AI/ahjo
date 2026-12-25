@@ -550,7 +550,7 @@ impl Terminals {
             .keeps(&self.find_query.read(cx).focus_handle(cx));
             for (i, m) in matches.iter().enumerate().take(500) {
                 let name = match &m.of {
-                    Some((_, name)) => name.clone(),
+                    Some(of) => of.name.clone(),
                     None => format!("pane {}", m.pane),
                 };
                 let device = self.where_is(&m.node).map(|p| p.device).unwrap_or_default();

@@ -16,7 +16,7 @@ pub fn move_drafts<D>(drafts: &mut HashMap<(String, String), D>, node: &str, fro
 }
 
 /// `path` after `from`, which it is or is under, became `to`.
-fn moved(path: &str, from: &str, to: &str) -> String {
+pub fn moved(path: &str, from: &str, to: &str) -> String {
     format!("{to}{}", &path[from.len()..])
 }
 

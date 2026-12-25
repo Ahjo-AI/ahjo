@@ -154,6 +154,16 @@ pub(super) fn client(clients: &'static [Client], product: &str) -> Option<&'stat
     clients.iter().find(|client| client.product == product)
 }
 
+/// The names of the chats Ahjo knows, as their changes are signed.
+pub const CHATS: &[&str] = &["ChatGPT", "Claude", "Grok", "Muse"];
+
+/// Whether [`chat_name`] gives `name` to a chat.
+pub fn is_chat_name(name: &str) -> bool {
+    let nameless =
+        || (name.strip_prefix("a client of the ")).is_some_and(|rest| rest.ends_with(" connector"));
+    CHATS.contains(&name) || nameless()
+}
+
 /// What a chat is called that called through `set` as `product`: its
 /// client's name, or the connector's when the client is not known.
 pub fn chat_name(clients: &'static [Client], product: &str, set: &str) -> String {

@@ -416,6 +416,7 @@ impl Board {
             .unwrap_or_default();
         let snapshot = Snapshot {
             refreshed: 0,
+            waits_on_user: None,
             projects: vec![Project::Beads(ahjo_issue_contract::StoreView {
                 folder,
                 items: Some(vec![item]),
@@ -440,6 +441,7 @@ impl Board {
         }
         let listed = Board::from_snapshot(&Snapshot {
             refreshed: 0,
+            waits_on_user: None,
             projects: projects.to_vec(),
         });
         let mut project_map = Vec::with_capacity(listed.projects.len());

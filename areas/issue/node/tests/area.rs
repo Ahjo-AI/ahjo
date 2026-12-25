@@ -108,12 +108,34 @@ async fn work_is_pushed_only_while_watched() {
     node.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_label_for_the_users_work_is_the_configs() {
+    let start = async |label: &str| {
+        let config = format!("[issue]\nwaits_on_user = {label:?}\n");
+        Node::start(&[ahjo_issue::LISTING], &config).await
+    };
+    let node = start("needs-anna").await.unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    ws.next().await.unwrap().unwrap(); // hello
+    ws.send(Message::Binary(vec![0x98, 1].into()))
+        .await
+        .unwrap();
+    let frame = ws.next().await.unwrap().unwrap().into_data();
+    let snapshot: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
+    assert_eq!(snapshot["waits_on_user"], "needs-anna", "{snapshot}");
+    drop(ws);
+    node.stop().await;
+    for label in ["", "needs anna"] {
+        let refused = format!("{:#}", start(label).await.err().expect("refused"));
+        assert!(refused.contains("waits_on_user"), "{refused}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_lists_shows_and_creates_a_work_item() {
     let dir = ahjo_testkit::fresh_dir("ahjo-work-create");
-    std::fs::create_dir(dir.join(".beads")).unwrap();
-    std::fs::write(dir.join(".beads/prefix"), "pwc").unwrap();
+    ahjo_testkit::beads::store(&dir, "pwc");
     let program = dir.join("fake-bd");
     ahjo_testkit::tmux::write_script(&program, include_str!("fixtures/work/fake-bd.sh"));
     BD.set(program.display().to_string()).unwrap();

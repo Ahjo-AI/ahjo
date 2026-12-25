@@ -39,8 +39,7 @@ pub async fn end(
     let listed = ask(commands, SessionList::every(), WAIT).await;
     let started: Vec<(SessionSummary, String)> = listed
         .map_err(|error| unread("the sessions", error.message))?
-        .sessions
-        .into_iter()
+        .whole()
         .filter(|session| session.dedicated)
         .filter_map(|session| {
             let issue = session.issue.clone()?;

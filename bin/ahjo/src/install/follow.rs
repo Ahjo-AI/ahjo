@@ -582,7 +582,7 @@ pub fn automatic(flags: &Flags, on: bool) -> Result<Value, Error> {
     }))
 }
 
-/// Holds the lock that lets one install or upgrade of Swarm run here at a
+/// Holds the lock that lets one install, upgrade or uninstall run here at a
 /// time: the watch's, or one by hand, from the node or from a build named.
 pub struct Lock(#[allow(dead_code)] std::fs::File);
 
@@ -619,7 +619,7 @@ pub(super) fn hold() -> Result<Lock, Error> {
         Ok(()) => Ok(Lock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(
             "upgrade_busy",
-            "another ahjo install or upgrade runs here now; nothing was changed",
+            "another ahjo install, upgrade or uninstall runs here now; nothing was changed",
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(io("locking", &path, e)),
     }

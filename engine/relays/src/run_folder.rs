@@ -34,6 +34,16 @@ fn publish_error(c: &Coordinator, id: &str, attempt: &str, error: &io::Error) ->
     }
 }
 
+/// Marks `holder`'s folders as copies of the run folder `source`. One that may
+/// stand for a private folder is not copied: a session in the copy could not
+/// be known for a private one.
+fn mark(holder: &Path, source: &Path) -> io::Result<()> {
+    ahjo_node_kit::copied::mark(holder, source).map_err(|error| {
+        let why = format!("the run folder was not copied, as it is not known whether it stands for a private one: {error}");
+        io::Error::new(error.kind(), why)
+    })
+}
+
 /// Copying the run folder for an attempt, which refuses a folder changing
 /// under the copy.
 fn copied(c: &Coordinator, id: &str, result: io::Result<()>) -> io::Result<()> {
@@ -293,7 +303,16 @@ pub(crate) fn prepare(
     let work = step.join("work");
     let baseline = step.join("base");
     let dir = attempt_dir(c, id, node, attempt);
+    fs::create_dir_all(&step)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&step, fs::Permissions::from_mode(0o700))?;
+    }
+    // Before any session works in a copy: one of a private folder is private.
+    mark(&step, &source)?;
     if dir.exists() {
+        mark(&dir, &source)?;
         let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
         if events
             .iter()
@@ -306,12 +325,6 @@ pub(crate) fn prepare(
             });
         }
         crate::kept_copy::remove_tree(&dir)?;
-    }
-    fs::create_dir_all(&step)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&step, fs::Permissions::from_mode(0o700))?;
     }
     if baseline.exists() && !work.exists() {
         crate::kept_copy::remove_tree(&baseline)?;
@@ -364,6 +377,7 @@ pub(crate) fn prepare(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
+    mark(&dir, &source)?;
     crate::folder_snapshot::snapshot(&baseline, &dir.join("base"), &[])?;
     if !gates.is_empty()
         && !append_live(
@@ -868,7 +882,10 @@ pub(crate) fn discard_run(c: &Coordinator, id: &str, keep_sessions: bool) -> io:
                 }
                 for entry in fs::read_dir(step)? {
                     let entry = entry?;
-                    if entry.file_name() != "work" {
+                    // The live session's folder, and what it is a copy of.
+                    if entry.file_name() != "work"
+                        && entry.file_name() != ahjo_node_kit::copied::MARK
+                    {
                         crate::kept_copy::remove_tree(&entry.path())?;
                     }
                 }

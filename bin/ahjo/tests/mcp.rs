@@ -2262,8 +2262,7 @@ async fn a_bead_a_chat_changes_names_the_chat() {
         return;
     };
     let store = tmux.dir().join("work");
-    std::fs::create_dir_all(store.join(".beads")).unwrap();
-    std::fs::write(store.join(".beads/prefix"), "wk").unwrap();
+    ahjo_testkit::beads::store(&store, "wk");
     std::fs::create_dir(tmux.dir().join("bin")).unwrap();
     ahjo_testkit::tmux::write_script(
         &tmux.dir().join("bin/bd"),
@@ -2396,6 +2395,27 @@ async fn a_chat_gets_the_session_list_in_pages() {
     let first = call(door, set, "command_read", read(json!({}))).await["structuredContent"].clone();
     assert_eq!(ids(&first).len(), 20, "{first}");
     assert_eq!(first["total"], every["total"]);
+    // A chat gets a line of each, and each whole when it asks (ahjo-k1dq.14).
+    let (line, whole) = (&first["sessions"][0], &every["sessions"][0]);
+    assert_eq!(line["state"], whole["state"]);
+    assert!(line.get("panes").is_none(), "{line}");
+    let said = first["shortened"].as_str().unwrap();
+    for argument in [
+        "cursor",
+        "limit",
+        "full",
+        "created",
+        "active",
+        "dedicated",
+        "ends of long",
+    ] {
+        assert!(said.contains(argument), "{argument}: {said}");
+    }
+    let full = read(json!({ "full": true }));
+    let full = call(door, set, "command_read", full).await["structuredContent"].clone();
+    assert_eq!(full["sessions"][0]["panes"], whole["panes"], "{full}");
+    assert!(full.get("shortened").is_none(), "{full}");
+
     let next = read(json!({ "cursor": first["next_cursor"] }));
     let last = call(door, set, "command_read", next).await["structuredContent"].clone();
     assert!(last.get("next_cursor").is_none(), "{last}");

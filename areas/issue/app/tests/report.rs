@@ -65,8 +65,7 @@ fn toy(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
 #[gpui::test]
 fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut TestAppContext) {
     let dir = ahjo_testkit::fresh_dir("ahjo-report-store");
-    std::fs::create_dir(dir.join(".beads")).unwrap();
-    std::fs::write(dir.join(".beads/prefix"), "reporttest").unwrap();
+    ahjo_testkit::beads::store(&dir, "reporttest");
     let real_bd = dir.join("fake-bd");
     ahjo_testkit::tmux::write_script(
         &real_bd,
@@ -165,8 +164,10 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         })
     });
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
-    // The projects are held back while the report opens.
+    // The projects are held back while the report opens: the store changed,
+    // so the node reads it again, and bd does not answer.
     std::fs::remove_file(&gate).unwrap();
+    ahjo_testkit::beads::changed(&dir);
     cx.simulate_keystrokes("ctrl-shift-f12");
     until(cx, "the report box", |cx| {
         cx.debug_bounds("report-goes").is_some()

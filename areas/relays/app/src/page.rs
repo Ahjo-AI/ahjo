@@ -101,8 +101,12 @@ pub struct RelaysPage {
     activity_marks: Vec<String>,
     /// The list of what a relay still lacks, under its board.
     todo_open: bool,
-    /// The step chosen in Flow or on the board, marked on both.
+    /// The card chosen in Flow or on the board, marked on both, and the
+    /// Delete key's once no panel is open.
     flow_focus: Option<String>,
+    /// A card's delete said yes to while a write was under way: written
+    /// once that one is over.
+    delete_waits: Option<(EditKind, String)>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -172,6 +176,10 @@ pub struct RelaysPage {
     /// closed: a step it adds comes after that card, and the way back to a
     /// run it leaves remembers that step.
     card_left: Option<String>,
+    /// The step just added, for Ctrl+Z in its fields ([`Self::undo_added`]).
+    step_added: Option<String>,
+    /// That step's panel is on its way, and its Title takes the keyboard.
+    names_step: bool,
     /// That click while the card's edits are being saved: its panel closes
     /// once they are, and then what was clicked happens.
     leaving: Option<Leaving>,
@@ -197,6 +205,20 @@ enum EditKind {
     End,
 }
 impl EditKind {
+    /// What card `id` of `relay` is, if it has it.
+    fn of(relay: &ahjo_relays_contract::Relay, id: &str) -> Option<Self> {
+        if relay.steps.iter().any(|c| c.id == id) {
+            Some(Self::Step)
+        } else if relay.input_cards.iter().any(|c| c.id == id) {
+            Some(Self::Input)
+        } else if relay.gates.iter().any(|c| c.id == id) {
+            Some(Self::Gate)
+        } else if relay.ends.iter().any(|c| c.id == id) {
+            Some(Self::End)
+        } else {
+            None
+        }
+    }
     fn word(self) -> &'static str {
         match self {
             Self::Step => "Step",
@@ -352,6 +374,9 @@ impl RelaysPage {
             wires_new: false,
             run_tried: false,
             card_left: None,
+            delete_waits: None,
+            step_added: None,
+            names_step: false,
             leaving: None,
             history_pressed: false,
             layout_reading: false,
@@ -820,6 +845,7 @@ impl RelaysPage {
             self.canvas = canvas::View::default();
             self.board_drag.let_go(cx);
             self.flow_focus = None;
+            self.delete_waits = None;
             self.run_tried = false;
             self.todo_open = false;
         }
@@ -1021,15 +1047,11 @@ impl RelaysPage {
     }
     /// The relay has a step, gate, end or input `id`.
     fn on_board(&self, id: &str) -> bool {
-        self.state.relay.as_ref().is_some_and(|m| {
-            m.steps.iter().any(|c| c.id == id)
-                || m.input_cards.iter().any(|c| c.id == id)
-                || m.gates.iter().any(|c| c.id == id)
-                || m.ends.iter().any(|c| c.id == id)
-        })
+        (self.state.relay.as_ref()).is_some_and(|relay| EditKind::of(relay, id).is_some())
     }
     /// Opens card `id` with what the relay says of it.
     fn load_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.step_added = None;
         // A port or limit chosen on the card before is not this card's.
         self.leave_port(cx);
         self.leave_limit(cx);
@@ -1353,6 +1375,16 @@ impl RelaysPage {
             }
         }
         cx.notify();
+    }
+    /// Ctrl+Z in the fields of the step just added, with nothing written in
+    /// them yet: it takes the step away again, as it does on the board.
+    pub(crate) fn undo_added(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_untouched = (self.editor.as_ref())
+            .is_some_and(|ed| ed.edits == 0 && self.step_added.as_deref() == Some(&ed.id));
+        if is_untouched {
+            self.step_history(false, cx);
+        }
+        is_untouched
     }
     fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
         self.step_history(redo, cx);
@@ -2490,6 +2522,7 @@ impl RelaysPage {
             && self.canvas.wire.is_none()
             && self.inspected_step().is_some();
         let is_chosen = std::mem::take(&mut self.is_card_chosen);
+        let names_step = std::mem::take(&mut self.names_step) && is_open;
         if is_open == self.is_panel_lent && !(is_open && is_chosen) {
             if is_open && wide != self.is_panel_wide {
                 self.is_panel_wide = wide;
@@ -2506,6 +2539,8 @@ impl RelaysPage {
             .get_or_insert_with(|| cx.new(|cx| card_panel::CardPanel::new(&page, cx)))
             .clone();
         let host = self.host.clone();
+        let (title, window) = (self.title.clone(), self.window);
+        let page_focus = self.focus.clone();
         cx.defer(move |cx| {
             if is_open {
                 host.show_panel(
@@ -2515,6 +2550,22 @@ impl RelaysPage {
                         .wide(wide),
                     cx,
                 );
+                if names_step {
+                    // The name it was added with is there to type over.
+                    // Adding it took a while on a slow node: a user who has
+                    // gone on to type elsewhere keeps the keyboard there.
+                    let _ = window.update(cx, |_, window, cx| {
+                        use ahjo_app_kit::widgets::field;
+                        let is_on_page =
+                            window.focused(cx).is_none() || page_focus.contains_focused(window, cx);
+                        let is_typing = (window.context_stack().iter())
+                            .any(|context| context.contains(field::CONTEXT));
+                        if is_on_page && !is_typing {
+                            title.update(cx, |field, cx| field.select_everything(cx));
+                            field::focus(&title, window, cx);
+                        }
+                    });
+                }
             } else {
                 host.close_panel(card_panel::CARD, cx);
             }
@@ -3070,10 +3121,12 @@ impl Render for RelaysPage {
                     && !page.is_showing_run()
                     && !page.is_card_panel_open()
                 {
-                    // The open relay's own, as its menu's rows say.
-                    match key.key.as_str() {
-                        "f2" => page.rename_open(window, cx),
-                        _ => page.delete_open(cx),
+                    // The open relay's own, as its menu's rows say; Delete
+                    // is first the chosen card's, which is drawn as chosen.
+                    if key.key == "f2" {
+                        page.rename_open(window, cx);
+                    } else if !page.delete_chosen(cx) {
+                        page.delete_open(cx);
                     }
                     cx.stop_propagation();
                 } else if key.key == "escape" {

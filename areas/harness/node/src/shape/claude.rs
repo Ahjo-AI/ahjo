@@ -18,6 +18,10 @@
 //! The documentation does not say where the walk up stops; the user's
 //! own `claudeMdExcludes` leaves out `~/AGENTS.md`, which only matters if
 //! it reaches the home folder, so it is read to the root.
+//!
+//! Not told here: a user's skill that this node cannot read (not UTF-8, or
+//! over 16 MB) is off here and leaves its name to the project's, though Claude
+//! Code may load it.
 
 use super::{
     Roots, ancestors, below, git_root, glob, instruction, json_file, main_root, shadow, shown,
@@ -80,7 +84,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         .collect();
     shape.instructions = instructions(roots, dir, &project, &layers);
     shape.skills = skills(roots, dir, root.as_deref(), &layers);
-    shape.hooks = hooks(&layers, roots);
+    shape.hooks = hooks(&layers, roots, &mut shape.notes);
     let by = |sets: &dyn Fn(&Value) -> bool| {
         let file = layers.iter().find(|(_, v)| sets(v));
         file.map(|(file, _)| file.path.clone())
@@ -422,12 +426,12 @@ fn skills(
     all
 }
 
-fn hooks(layers: &[(Source, Value)], roots: &Roots) -> Vec<Hook> {
+fn hooks(layers: &[(Source, Value)], roots: &Roots, notes: &mut Vec<String>) -> Vec<Hook> {
     let mut out = vec![];
     for (file, v) in layers {
         out.extend(hooks_in(&file.path, file.origin, v, true));
     }
-    out.extend(super::edit::parked(roots, "claude"));
+    out.extend(super::edit::parked(roots, "claude", notes));
     out
 }
 

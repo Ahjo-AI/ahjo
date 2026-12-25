@@ -211,8 +211,7 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     let busy = dir.join("busy");
     write_script(&busy, BUSY);
     let folder = dir.join("store");
-    std::fs::create_dir_all(folder.join(".beads")).unwrap();
-    std::fs::write(folder.join(".beads/prefix"), "es").unwrap();
+    ahjo_testkit::beads::store(&folder, "es");
     // A listed project whose folder was deleted: it stops nothing.
     let deleted = dir.join("deleted");
     // A list that is named and cannot be read hides every session.

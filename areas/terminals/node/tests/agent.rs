@@ -5,6 +5,7 @@
 //! without tmux unless `AHJO_REQUIRE_TMUX=1`.
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,9 @@ use serde_json::{Value, json};
 /// theirs are. With `--ask-first` it asks before its
 /// first prompt, as a harness asks to trust a folder. With `--menu-late`
 /// it asks once a paste is in, as Codex draws its update menu late; with
-/// `--quit` it exits before any prompt.
+/// `--quit` it exits before any prompt. With `--composer` it shows a
+/// pasted message in a composer whose hint makes one that starts `1. ` read
+/// as a menu, until Enter.
 const STAND_IN: &str = r#"#!/bin/bash
 menu() {
   printf 'Do you want to proceed?\n\xe2\x9d\xaf 1. Yes\n  2. No\n\nEsc to cancel\n'
@@ -41,6 +44,14 @@ if [ "$1" = --menu-late ]; then
   read -rsd '~' _; read -rsd '~' _
   sleep 0.3
   echo; menu; sleep 600
+fi
+if [ "$1" = --composer ]; then
+  read -rsd '~' _; read -rsd '~' brief
+  printf '\n\xe2\x9d\xaf %s\n\nEsc to cancel\n' "${brief%$'\e[201'}"
+  read -rsn1 _
+  printf '\033[2J\033[H'
+  for i in 1 2 3 4 5 6 7 8 9; do echo "working $i"; sleep 0.2; done
+  prompt; sleep 600
 fi
 while IFS= read -r line; do
   printf '\033[?2004l'
@@ -62,13 +73,24 @@ const TERMINALS: Listing = Listing {
 };
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
+    // Longer than a paste settles before its Enter, as the node's is.
+    build_asking_for(setup, Duration::from_millis(1500))
+}
+
+/// [`TERMINALS`] giving up on a question sooner than a paste settles before
+/// its Enter, as a node that stalls between the two does.
+const HASTY_TERMINALS: Listing = Listing {
+    build: &|setup| build_asking_for(setup, Duration::from_millis(300)),
+    ..ahjo_terminals::LISTING
+};
+
+fn build_asking_for(setup: &Setup, asks_for: Duration) -> anyhow::Result<Built> {
     let timings = ahjo_terminals::Timings {
         engine: ahjo_terminals::EngineTimings {
             active_for: Duration::from_secs(1),
         },
         agent: ahjo_terminals::AgentTimings {
-            // Longer than a paste settles before its Enter, as the node's is.
-            asks_for: Duration::from_millis(1500),
+            asks_for,
             look_every: Duration::from_millis(100),
         },
     };
@@ -135,6 +157,10 @@ struct Agents {
 
 impl Agents {
     async fn start(name: &str) -> Option<Agents> {
+        Self::start_with(name, TERMINALS).await
+    }
+
+    async fn start_with(name: &str, terminals: Listing) -> Option<Agents> {
         let tmux = Server::start_in(name)?;
         let dir = tmux.dir().canonicalize().unwrap();
         let projects = dir.join("projects");
@@ -149,7 +175,7 @@ impl Agents {
         std::fs::write(
             &launch,
             format!(
-                "harness stand-in {0}\nharness asker {0} --ask-first\nharness claude {2}\nharness late {0} --menu-late\nharness quitter {0} --quit\nroot {1}\nsize 100x30\n",
+                "harness stand-in {0}\nharness asker {0} --ask-first\nharness claude {2}\nharness late {0} --menu-late\nharness quitter {0} --quit\nharness composer {0} --composer\nroot {1}\nsize 100x30\n",
                 stand_in.display(),
                 projects.display(),
                 dir.join("claude").display()
@@ -168,7 +194,7 @@ impl Agents {
             dir.join("private.json"),
             dir
         );
-        let node = Node::start(&[TERMINALS, TRACKER], &config).await.unwrap();
+        let node = Node::start(&[terminals, TRACKER], &config).await.unwrap();
         Some(Agents {
             node,
             config,
@@ -767,6 +793,31 @@ async fn a_menu_that_comes_after_the_paste_is_not_answered() {
     let sessions = h.node.sessions();
     let text = session_text(sessions.as_ref(), "kauri-late").unwrap();
     assert!(!text.contains("picked"), "the menu was answered: {text}");
+    h.node.stop().await;
+}
+
+/// A brief that starts with a numbered line reads as a menu while its
+/// composer holds it. However long that takes, the brief is on its way, and
+/// the answer does not say it was not sent (ahjo-nsb6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_on_its_way_in_is_not_said_to_be_unsent() {
+    let Some(h) = Agents::start_with("agent-composer", HASTY_TERMINALS).await else {
+        return;
+    };
+    let started = h
+        .call(
+            "session_launch",
+            json!({ "folder": "kauri", "brief": "1. Tidy the island.", "harness": "composer", "name": "kauri-one" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["brief_sent"], true, "{started}");
+    let sessions = h.node.sessions();
+    eventually("the agent works on it", || {
+        let text = session_text(sessions.as_ref(), "kauri-one")?;
+        text.contains("working").then_some(())
+    })
+    .await;
     h.node.stop().await;
 }
 
@@ -1502,6 +1553,69 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     )
     .unwrap();
     start("hidden-copy", &copy);
+    // A relay step's copies of a private folder and of a project's.
+    for (step, original) in [
+        ("secret-step", secret.clone()),
+        ("korpi-step", h.projects.join("games/korpi")),
+    ] {
+        let holder = root.join("folder-attempts").join(step);
+        std::fs::create_dir_all(holder.join("work")).unwrap();
+        ahjo_node_kit::copied::mark(&holder, &original).unwrap();
+        start(step, &holder.join("work"));
+    }
+    // A step of a run started in the private folder's copy.
+    let holder = root.join("folder-attempts/secret-again");
+    std::fs::create_dir_all(holder.join("work")).unwrap();
+    let first = root.join("folder-attempts/secret-step/work");
+    ahjo_node_kit::copied::mark(&holder, &first).unwrap();
+    start("secret-again", &holder.join("work"));
+    // More that stand for the private folder, or may: each a folder by the
+    // name of its session.
+    let mut stands = Vec::new();
+    let mut stand = |name: &'static str, folder: std::path::PathBuf| {
+        std::fs::create_dir_all(&folder).unwrap();
+        start(name, &folder);
+        stands.push(name);
+    };
+    let copy_of = |name: &str, source: &Path| {
+        let holder = root.join("folder-attempts").join(name);
+        std::fs::create_dir_all(&holder).unwrap();
+        ahjo_node_kit::copied::mark(&holder, source).unwrap();
+        holder.join("work")
+    };
+    let worktree_of = |name: &str, main: &Path| {
+        let folder = root.join("copies").join(name);
+        let own = main.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        folder
+    };
+    // A project's copy put in the private folder with its mark, and run from
+    // there.
+    let moved = secret.join("moved");
+    std::fs::create_dir_all(moved.join("work")).unwrap();
+    ahjo_node_kit::copied::mark(&moved, &h.projects.join("games/korpi")).unwrap();
+    stand("from-moved", copy_of("from-moved", &moved.join("work")));
+    // A copy whose mark does not read.
+    let unread = root.join("folder-attempts/unread");
+    std::fs::create_dir_all(unread.join(ahjo_node_kit::copied::MARK)).unwrap();
+    stand("unread", unread.join("work"));
+    // A worktree made of a private copy, and a copy of that worktree.
+    let of_copy = worktree_of("of-copy", &first);
+    stand("of-copy", of_copy.clone());
+    stand("of-that", copy_of("of-that", &of_copy));
+    // A copy of a folder in a private project's worktree, which is gone.
+    let brief = worktree_of("brief", &secret);
+    std::fs::create_dir_all(brief.join("docs")).unwrap();
+    let docs = copy_of("docs", &brief.join("docs"));
+    std::fs::remove_dir_all(&brief).unwrap();
+    stand("docs", docs);
+    // A worktree left of a private copy that was cleared.
+    let cleared = copy_of("cleared", &secret);
+    let left = worktree_of("left", &cleared);
+    std::fs::remove_dir_all(cleared.parent().unwrap()).unwrap();
+    stand("left", left);
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
     let early = loop {
         let found = listed(&h, "hidden-copy").await;
@@ -1531,12 +1645,18 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
     while listed(&h, "inside").await["project"]["folder"] != h.project("games/korpi")
         || listed(&h, "beside").await["project"]["folder"] != h.project("games/korpi")
+        || listed(&h, "korpi-step").await["project"]["folder"] != h.project("games/korpi")
+        || listed(&h, "secret-step").await.is_null()
+        || listed(&h, "secret-again").await.is_null()
     {
         assert!(
             Instant::now() < deadline,
-            "{} {}",
+            "{} {} {} {} {}",
             listed(&h, "inside").await,
-            listed(&h, "beside").await
+            listed(&h, "beside").await,
+            listed(&h, "korpi-step").await,
+            listed(&h, "secret-step").await,
+            listed(&h, "secret-again").await
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1550,7 +1670,20 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let nowhere = listed(&h, "nowhere").await;
     assert_eq!(nowhere["launch_folder"], root.display().to_string());
     assert!(nowhere.get("project").is_none(), "{nowhere}");
-    for name in ["hidden", "hidden-copy"] {
+    let asked = async |name: &str| {
+        let session = json!({ "session": name });
+        h.call("session_list_windows", session).await.unwrap()["private"].clone()
+    };
+    for name in &stands {
+        while listed(&h, name).await.is_null() {
+            assert!(Instant::now() < deadline, "{name} is never listed");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let hidden = ["hidden", "hidden-copy", "secret-step", "secret-again"];
+    for name in hidden.into_iter().chain(stands) {
+        // Asked, it reads the folder first: until then every one is private.
+        assert_eq!(asked(name).await, true, "{name}");
         let hidden = listed(&h, name).await;
         assert!(
             hidden.get("project").is_none() && hidden.get("launch_folder").is_none(),
@@ -1560,10 +1693,6 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     // A pane that goes into a private workspace makes its session private
     // as asked, before the session list has read its folder again, and so
     // does a pane beside the one shown.
-    let asked = async |name: &str| {
-        let session = json!({ "session": name });
-        h.call("session_list_windows", session).await.unwrap()["private"].clone()
-    };
     assert_eq!(asked("hidden").await, true);
     assert_eq!(asked("nowhere").await, false);
     let secret = secret.display().to_string();
@@ -1574,6 +1703,33 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     })
     .await;
     assert_eq!(asked("nowhere").await, true);
+    // Other areas are told the same, by name.
+    let mut names = h.node.sessions().private_names().await.unwrap();
+    names.sort();
+    let private = [
+        "docs",
+        "from-moved",
+        "hidden",
+        "hidden-copy",
+        "left",
+        "nowhere",
+        "of-copy",
+        "of-that",
+        "secret-again",
+        "secret-step",
+        "unread",
+    ];
+    assert_eq!(names, private);
+    // They are not told from an earlier listing while the server refuses one.
+    let socket = h.tmux.socket_path();
+    let mode = |mode| std::fs::set_permissions(&socket, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o000);
+    let refused = h.node.sessions().private_names().await;
+    mode(0o700);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("could not be listed"), "{refused}");
+    let after = h.node.sessions().private_names().await.unwrap();
+    assert_eq!(after.len(), private.len());
     // A project made since, inside another, is found for a session in it.
     let new = h.projects.join("games/korpi/tools");
     std::fs::create_dir_all(&new).unwrap();
@@ -1599,10 +1755,13 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
         names.sort();
         Ok::<_, String>(names)
     };
-    assert_eq!(of("korpi").await.unwrap(), ["beside", "inside"]);
+    assert_eq!(
+        of("korpi").await.unwrap(),
+        ["beside", "inside", "korpi-step"]
+    );
     assert_eq!(
         of(&h.project("games/korpi")).await.unwrap(),
-        ["beside", "inside"]
+        ["beside", "inside", "korpi-step"]
     );
     assert_eq!(of("secret").await.unwrap(), Vec::<String>::new());
     let none = of(&root.display().to_string()).await.unwrap_err();

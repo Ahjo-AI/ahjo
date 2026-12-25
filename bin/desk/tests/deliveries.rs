@@ -195,6 +195,35 @@ fn an_answer_is_stored_whatever_bd_does_and_what_is_parked_is_said_and_tried_on_
     drop(server);
 }
 
+/// Health names what needs the user, not what is under way.
+#[test]
+fn a_parked_delivery_that_is_tried_again_is_not_said_to_be_given_up() {
+    let home = lamps("");
+    let server = home.serve();
+    ask(&home, "lamps-1", &[]);
+    home.until("it is marked", || has(&home, "beads/lamps-1/ask-L1"));
+    home.file("bd-fails", "the database is locked\n");
+    home.desk(&["answer", "L1", "--pick", "Oak"]);
+    park(&home, server);
+    let _server = home.serve();
+    let is_parked = || health(&home).contains("no longer tried");
+    home.until("it says so", is_parked);
+
+    std::fs::remove_file(home.dir.path().join("bd-fails")).unwrap();
+    home.file("bd-hangs", "");
+    std::thread::scope(|scope| {
+        scope.spawn(|| home.run(&["sync"]));
+        home.until("it is tried", || has(&home, "bd-hung"));
+        // Before this try ends by itself, after 30 seconds.
+        let tried = std::time::Instant::now();
+        while is_parked() {
+            assert!(tried.elapsed().as_secs() < 20, "health still says so");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::remove_file(home.dir.path().join("bd-hangs")).unwrap();
+    });
+}
+
 /// A `brain` that keeps what it is given, and how it was run. It refuses a
 /// first page as Ahjo Brain does (`bin/brain/tests/writes`).
 fn brain(home: &Home) {

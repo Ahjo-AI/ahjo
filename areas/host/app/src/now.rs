@@ -416,7 +416,7 @@ impl HostPage {
             for h in store::sorted(heavy, by).into_iter().take(TOP) {
                 let value = match by {
                     Figure::Cpu => percent(h.cpu),
-                    _ => gb_fine(h.memory),
+                    _ => store::bytes(h.memory),
                 };
                 list = list.child(line(store::program(h), value));
             }

@@ -69,6 +69,11 @@ pub struct Session {
     /// tmux's id, like `$3`, or `$3@alice` on another Unix user's server.
     pub id: String,
     pub name: String,
+    /// When tmux made it, in seconds since 1970. With its id, what tells it
+    /// from a session of a tmux started again, which numbers from the start.
+    /// `None` until the node has read it, and from one too old to say.
+    #[serde(default)]
+    pub created: Option<i64>,
     #[serde(default)]
     pub user: Option<String>,
     #[serde(default)]
@@ -303,6 +308,9 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
         }
         if session.dedicated {
             json.push_str(",\"dedicated\":true");
+        }
+        if let Some(created) = session.created {
+            json.push_str(&format!(",\"created\":{created}"));
         }
         if let Some(private) = session.private {
             json.push_str(&format!(",\"private\":{private}"));

@@ -4,12 +4,16 @@
 
 /// How long typing must rest before a search goes out (CHROTE `SETTLE_MS`).
 pub const SETTLE_MS: u64 = 200;
+/// How long until the same is searched again while the brain still reads its
+/// pages.
+pub const STILL_READING_MS: u64 = 2000;
 /// From this many results the list says it is the best of more.
 pub const LIMIT: usize = 50;
 
 pub use ahjo_brain_contract::{Found as Hit, Link, Listed, Page, PageRef};
 
 use ahjo_brain_contract::commands::{BrainChangesResult, BrainPage, BrainSearchResults};
+use ahjo_brain_contract::pages::PartialIndex;
 use ahjo_core::Error;
 
 /// What the Brain panel keeps between app runs, in the `brain` section.
@@ -31,6 +35,8 @@ pub struct Brain {
     pub results: Vec<Hit>,
     pub selected: usize,
     pub search_error: Option<String>,
+    /// The brain had not read every page yet when it gave these results.
+    pub partial: Option<PartialIndex>,
     /// The way back: (path, title) of every page reached by a link since a
     /// page was opened from the list, the reader's last.
     pub trail: Vec<(String, String)>,
@@ -56,6 +62,7 @@ impl Brain {
         self.asked += 1;
         self.query = query.trim().to_string();
         self.search_error = None;
+        self.partial = None;
         if self.query.is_empty() {
             self.results.clear();
             self.selected = 0;
@@ -66,16 +73,22 @@ impl Brain {
         Some(self.asked)
     }
 
-    /// A search answered. False if it was not the latest.
+    /// A search answered. False if it was not the latest. Searched again for
+    /// the same words, the mark stays on its page.
     pub fn found(&mut self, asked: u32, result: Result<BrainSearchResults, Error>) -> bool {
         if asked != self.asked {
             return false;
         }
+        let marked = self.marked().filter(|_| !self.searching);
         self.searching = false;
+        self.partial = None;
         match result {
             Ok(r) => {
                 self.results = r.results;
-                self.selected = 0;
+                self.partial = r.partial;
+                self.selected = marked
+                    .and_then(|path| self.results.iter().position(|hit| hit.path == path))
+                    .unwrap_or(0);
             }
             Err(error) => self.search_error = Some(error.message),
         }
@@ -190,11 +203,27 @@ impl Brain {
         if self.searching {
             return Some("Searching…".into());
         }
+        let so_far = if self.partial.is_some() {
+            " so far"
+        } else {
+            ""
+        };
         match self.results.len() {
             0 => None,
-            1 => Some("1 page".into()),
+            1 => Some(format!("1 page{so_far}")),
             n if n >= LIMIT => Some(format!("{n} pages, best first")),
-            n => Some(format!("{n} pages")),
+            n => Some(format!("{n} pages{so_far}")),
+        }
+    }
+
+    /// What the list says when the search found nothing.
+    pub fn nothing(&self) -> String {
+        match &self.partial {
+            Some(partial) => format!(
+                "Nothing found for “{}” yet. The brain is still reading its pages, {} of {} so far.",
+                self.query, partial.done, partial.of
+            ),
+            None => format!("Nothing found for “{}”.", self.query),
         }
     }
 
@@ -362,6 +391,7 @@ mod tests {
                 })
                 .collect(),
             truncated: false,
+            partial: None,
         }
     }
 
@@ -429,6 +459,39 @@ mod tests {
         b.found(n, Ok(results(&[])));
         b.step(1);
         assert_eq!(b.marked(), None, "nothing to mark");
+    }
+
+    /// A brain that has just started finds less than it will: that is said,
+    /// and the answers that follow move no mark (ahjo-80jk).
+    #[test]
+    fn a_brain_still_reading_says_so_until_it_has_read_all() {
+        let still = |paths: &[&str], done| BrainSearchResults {
+            partial: Some(PartialIndex {
+                done,
+                of: 40,
+                was_damaged: false,
+            }),
+            ..results(paths)
+        };
+        let mut b = Brain::default();
+        let n = b.typed("oak").unwrap();
+        b.found(n, Ok(still(&[], 12)));
+        assert_eq!(
+            b.nothing(),
+            "Nothing found for “oak” yet. The brain is still reading its pages, 12 of 40 so far."
+        );
+        b.found(n, Ok(still(&["a", "b"], 30)));
+        assert_eq!(b.count().as_deref(), Some("2 pages so far"));
+        b.step(1);
+        b.found(n, Ok(results(&["c", "a", "b"])));
+        assert_eq!(b.count().as_deref(), Some("3 pages"));
+        assert_eq!(b.marked().as_deref(), Some("b"), "the mark stays");
+        let n = b.typed("elm").unwrap();
+        b.found(n, Ok(results(&["c", "b"])));
+        assert_eq!(b.marked().as_deref(), Some("c"), "other words, a new list");
+        let n = b.typed("ash").unwrap();
+        b.found(n, Ok(results(&[])));
+        assert_eq!(b.nothing(), "Nothing found for “ash”.");
     }
 
     #[test]

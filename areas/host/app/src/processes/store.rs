@@ -173,17 +173,6 @@ pub fn state_word(p: &Process) -> &'static str {
     }
 }
 
-/// Memory as a row has room for: `0.18 GB`, `24 MB`.
-pub fn memory(bytes: u64) -> String {
-    const MB: f64 = 1e6;
-    let b = bytes as f64;
-    if b >= 100. * MB {
-        format!("{:.2} GB", b / 1e9)
-    } else {
-        format!("{:.0} MB", (b / MB).max(1.))
-    }
-}
-
 /// The cards a node's processes stand in: one for each owner, the
 /// processes no project owns together, and the Windows side's last.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -641,12 +630,5 @@ mod tests {
         assert_eq!(n.owner("web.service").map(|p| p.id.as_str()), Some(WEB));
         assert_eq!(n.owner(WEB).map(|p| p.id.as_str()), Some(WEB));
         assert!(n.owner("other.service").is_none());
-    }
-
-    #[test]
-    fn memory_reads_in_a_few_characters() {
-        assert_eq!(memory(184_000_000), "0.18 GB");
-        assert_eq!(memory(24_300_000), "24 MB");
-        assert_eq!(memory(10), "1 MB");
     }
 }

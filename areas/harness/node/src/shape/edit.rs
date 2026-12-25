@@ -51,10 +51,22 @@ pub fn path(roots: &Roots, written: &str) -> Result<PathBuf, Error> {
     Ok(p)
 }
 
-/// Where the bytes of `p` are: through every link, or `p` for a file
-/// that is not there yet.
+/// Where the bytes of `p` are, or go for a file that is not there yet:
+/// through every link, also one that leads to nothing so far.
 fn real(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_owned())
+    /// As many as Linux follows.
+    const LINKS: usize = 40;
+    if let Ok(real) = p.canonicalize() {
+        return real;
+    }
+    let mut at = p.to_owned();
+    for _ in 0..LINKS {
+        let Ok(to) = std::fs::read_link(&at) else {
+            return at;
+        };
+        at = at.parent().unwrap_or(Path::new("")).join(to);
+    }
+    p.to_owned()
 }
 
 pub fn read_text(roots: &Roots, written: &str) -> Result<Text, Error> {
@@ -149,7 +161,23 @@ pub(super) fn json_value(p: &Path) -> Result<Value, Error> {
 fn save_json(p: &Path, v: &Value) -> Result<(), Error> {
     let mut text = serde_json::to_string_pretty(v).map_err(|e| invalid(e.to_string()))?;
     text.push('\n');
+    save_text(p, &text)
+}
+
+/// Writes `text` as the whole of the settings file `p`, its lines ended as
+/// the file's first one is.
+pub(super) fn save_text(p: &Path, text: &str) -> Result<(), Error> {
+    if ends_with_cr(&text_in(p)?.unwrap_or_default()) {
+        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        return replace(p, text.as_bytes());
+    }
     replace(p, text.as_bytes())
+}
+
+/// Whether the lines of `text` end as Windows ends them, as its first does.
+pub(super) fn ends_with_cr(text: &str) -> bool {
+    let first = text.split_inclusive('\n').next().unwrap_or_default();
+    first.ends_with("\r\n")
 }
 
 /// Hooks switched off where the harness has no switch: kept aside in the
@@ -163,14 +191,17 @@ struct Parked {
     hook: Value,
 }
 
-/// Each names its file in full, as what a chat may see goes by it; one kept
-/// under `~/` is expanded.
 fn parked_list(roots: &Roots) -> Result<Vec<Parked>, Error> {
-    let text = text_in(&roots.parked)?.unwrap_or_default();
+    parked_in(roots, &text_in(&roots.parked)?.unwrap_or_default())
+}
+
+/// The list in `text`. Each names its file in full, as what a chat may see
+/// goes by it; one kept under `~/` is expanded.
+fn parked_in(roots: &Roots, text: &str) -> Result<Vec<Parked>, Error> {
     if text.trim().is_empty() {
         return Ok(vec![]);
     }
-    let mut list: Vec<Parked> = serde_json::from_str(&text).map_err(|e| {
+    let mut list: Vec<Parked> = serde_json::from_str(text).map_err(|e| {
         // Its own words can quote a hook, which may hold a secret.
         let what = format!("the list of switched-off hooks: line {}", e.line());
         invalid(super::unread(&roots.parked, &what))
@@ -187,11 +218,15 @@ fn save_parked(roots: &Roots, list: &[Parked]) -> Result<(), Error> {
     save_json(&roots.parked, &json!(list))
 }
 
-/// The hooks of `harness` kept aside, as hooks that are off.
-pub fn parked(roots: &Roots, harness: &str) -> Vec<Hook> {
-    parked_list(roots)
-        .unwrap_or_default()
-        .iter()
+/// The hooks of `harness` kept aside, as hooks that are off; a note when
+/// their list cannot be read.
+pub fn parked(roots: &Roots, harness: &str, notes: &mut Vec<String>) -> Vec<Hook> {
+    let text = super::read_text(&roots.parked, notes).unwrap_or_default();
+    let list = parked_in(roots, &text).unwrap_or_else(|e| {
+        notes.push(e.message);
+        vec![]
+    });
+    list.iter()
         .enumerate()
         .filter(|(_, p)| p.harness == harness)
         .map(|(i, p)| {
@@ -279,14 +314,14 @@ fn set_command(h: &mut Value, command: &str) -> Result<(), Error> {
 }
 
 fn set_timeout(h: &mut Value, timeout: Option<u64>) {
+    let (Some(timeout), Some(h)) = (timeout, h.as_object_mut()) else {
+        return;
+    };
+    // Codex takes either name, and not both.
+    h.shift_remove("timeoutSec");
     match timeout {
-        None => {}
-        Some(0) => {
-            if let Some(o) = h.as_object_mut() {
-                o.shift_remove("timeout");
-            }
-        }
-        Some(t) => h["timeout"] = json!(t),
+        0 => drop(h.shift_remove("timeout")),
+        t => drop(h.insert("timeout".into(), json!(t))),
     }
 }
 
@@ -418,12 +453,12 @@ pub fn take(
     if groups.is_empty()
         && let Some(o) = v["hooks"].as_object_mut()
     {
-        o.remove(&at.event);
+        o.shift_remove(&at.event);
     }
     if v["hooks"].as_object().is_some_and(|o| o.is_empty())
         && let Some(o) = v.as_object_mut()
     {
-        o.remove("hooks");
+        o.shift_remove("hooks");
     }
     Ok((matcher, h))
 }
@@ -563,10 +598,13 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
             format!("{} has no setting {}", file.display(), edit.key),
         ));
     }
-    let value = kept::put_back(&shown(&file), &names, &edit.value, now)?;
     if toml {
-        codex::setting_edit(&file, &names, &value, now)?;
+        // A date is given back as it was answered, as text.
+        let answered = now.map(codex::dates_as_text);
+        let value = kept::put_back(&shown(&file), &names, &edit.value, answered.as_ref())?;
+        codex::setting_edit(&file, &names, &codex::text_as_dates(value, now))?;
     } else {
+        let value = kept::put_back(&shown(&file), &names, &edit.value, now)?;
         set_json(&mut v, &names, &value);
         save_json(&file, &v)?;
     }
@@ -596,7 +634,7 @@ fn names(file: &Path, v: &Value, key: &str) -> Result<Vec<String>, Error> {
     };
     let new = way.left.map_or(Some(vec![]), split).ok_or_else(|| {
         invalid(format!(
-            "{key:?} has a name in quotes that does not end where the name does"
+            "{key} has a name in quotes that does not end where the name does: in double quotes a backslash is written twice, in single quotes once"
         ))
     })?;
     if new.iter().any(String::is_empty) {
@@ -652,9 +690,13 @@ fn after_name(rest: &str) -> Option<Option<&str>> {
     }
 }
 
-/// The name in quotes that `key` begins with, written as in JSON, and what is
-/// left after it.
+/// The name in quotes that `key` begins with, and what is left after it: in
+/// double quotes written as in JSON, in single quotes, TOML's own, as it is.
 fn quoted(key: &str) -> Option<(String, Option<&str>)> {
+    if let Some(key) = key.strip_prefix('\'') {
+        let (name, rest) = key.split_once('\'')?;
+        return Some((name.to_owned(), after_name(rest)?));
+    }
     if !key.starts_with('"') {
         return None;
     }
@@ -669,7 +711,7 @@ fn split(key: &str) -> Option<Vec<String>> {
     let mut names = vec![];
     let mut left = Some(key);
     while let Some(key) = left {
-        let (name, rest) = if key.starts_with('"') {
+        let (name, rest) = if key.starts_with(['"', '\'']) {
             quoted(key)?
         } else {
             match key.split_once('.') {
@@ -685,7 +727,7 @@ fn split(key: &str) -> Option<Vec<String>> {
 
 /// `names` as a key: in quotes each one that needs them, or `all`.
 fn written(names: &[String], all: bool) -> String {
-    let name = |name: &String| match all || name.contains(['.', '"']) {
+    let name = |name: &String| match all || name.contains(['.', '"', '\'']) {
         true => json!(name).to_string(),
         false => name.clone(),
     };
@@ -704,7 +746,7 @@ pub fn set_json(v: &mut Value, keys: &[&str], value: &Value) {
             match path.split_first() {
                 None => {
                     if let Some(o) = v.as_object_mut() {
-                        o.remove(last);
+                        o.shift_remove(last);
                     }
                 }
                 Some((first, rest)) => {
@@ -713,7 +755,7 @@ pub fn set_json(v: &mut Value, keys: &[&str], value: &Value) {
                         if inner.as_object().is_some_and(|o| o.is_empty())
                             && let Some(o) = v.as_object_mut()
                         {
-                            o.remove(*first);
+                            o.shift_remove(*first);
                         }
                     }
                 }
@@ -730,10 +772,6 @@ pub fn set_json(v: &mut Value, keys: &[&str], value: &Value) {
         at = &mut at[*k];
     }
     at[*last] = value.clone();
-}
-
-pub(crate) fn replace_file(p: &Path, bytes: &[u8]) -> Result<(), Error> {
-    replace(p, bytes)
 }
 
 #[cfg(test)]

@@ -15,6 +15,23 @@ pub struct Snapshot {
     /// press is done once this passes the count it was pressed at.
     #[serde(default)]
     pub refreshed: u64,
+    /// The label of work that waits on the user, where the node's config
+    /// names another than [`WAITS_ON_USER`]: read it with
+    /// [`Snapshot::waits_on_user`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on_user: Option<String>,
+}
+
+/// The label of a Bead that waits on the user, where a node's config names
+/// none (`[issue] waits_on_user`). Agents set it by hand too, so alone it
+/// does not show that anything asks.
+pub const WAITS_ON_USER: &str = "needs-user";
+
+impl Snapshot {
+    /// The label of work that waits on the user, on this snapshot's node.
+    pub fn waits_on_user(&self) -> &str {
+        self.waits_on_user.as_deref().unwrap_or(WAITS_ON_USER)
+    }
 }
 
 /// One project as last read, tagged by its tracker.
@@ -167,6 +184,7 @@ mod wire_tests {
         for issues in [None, Some(GitHubIssues::default())] {
             let snapshot = Snapshot {
                 refreshed: 0,
+                waits_on_user: None,
                 projects: vec![ProjectView::Github(RepoView {
                     name: "example/project".into(),
                     issues,

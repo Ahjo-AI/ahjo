@@ -67,8 +67,9 @@ read. For example, a card placed by hand is saved as placed by hand.
 
 Why: a seat's dispatch record carried a stem, and readers built the session's
 name from it. The stem was really a role id. The record now carries the
-session's name (ahjo-biq.1). Saved board positions do not record that a person
-placed them, so every load lays out the board again (ahjo-jlr).
+session's name (ahjo-biq.1). Saved board positions did not record that a person
+placed them, so every load laid out the board again (ahjo-jlr). A saved layout
+now says whether it was placed by hand.
 
 ## Interactions
 

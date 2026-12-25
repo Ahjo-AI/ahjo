@@ -69,6 +69,12 @@ impl Drop for Place {
     }
 }
 
+/// How many wait or commit in the folder `dir`.
+#[cfg(test)]
+pub fn in_line(dir: &Path) -> usize {
+    queues().of.get(dir).map_or(0, VecDeque::len)
+}
+
 #[cfg(test)]
 mod tests {
     use std::thread;

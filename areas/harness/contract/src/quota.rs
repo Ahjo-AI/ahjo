@@ -14,6 +14,13 @@ pub struct ShowQuota {
     /// three hours of rest, but not the limit of one check an hour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<String>,
+    /// Only for a person's own press on refresh: ask a provider even while
+    /// it rests after saying it was asked too often.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pressed: bool,
+    /// Only name the configured providers, at once and with nothing read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names: bool,
 }
 
 /// Every harness the node reads a quota for, in its configured order.

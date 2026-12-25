@@ -863,6 +863,8 @@ mod tests {
         assert_eq!(percent(Some(30.4)), "30%");
         assert_eq!(percent(None), "--");
         assert_eq!(bytes(512), "512 B");
+        assert_eq!(bytes(184_000_000), "175 MB");
+        assert_eq!(bytes(1 << 30), "1.0 GB");
         assert_eq!(bytes(280 * 1024u64.pow(3)), "280 GB");
         assert_eq!(uptime(4 * 3600 + 12 * 60), "4h 12m");
         assert_eq!(folder("/home/me/x", Some("/home/me")), "~/x");

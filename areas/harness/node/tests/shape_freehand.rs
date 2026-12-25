@@ -89,7 +89,8 @@ fn world(trust: &[(&str, &str)]) -> World {
             },
             "mcp_servers": {
                 "beds": {"command": "beds-mcp", "args": ["--fast"]},
-                "empty": {"args": []}
+                "empty": {"args": []},
+                "listed": {"command": ["npx", "x"]}
             }
         })
         .to_string(),
@@ -291,7 +292,12 @@ async fn hooks_settings_and_servers_come_from_the_users_file_alone() {
         .iter()
         .map(|s| (s["run"].as_str().unwrap(), s["on"].as_bool().unwrap()))
         .collect();
-    assert_eq!(servers, [("beds-mcp, and 1 more word", true), ("", false)]);
+    assert_eq!(
+        servers,
+        [("beds-mcp, and 1 more word", true), ("", false), ("", true)]
+    );
+    let listed = v["servers"][2]["why"].as_str().unwrap();
+    assert!(listed.contains("is a list"), "{listed}");
     assert_eq!(facts(&v, "model")[0]["value"], "one");
     assert_eq!(facts(&v, "effort")[0]["value"], "low");
     // What a reader says itself is never taken for a secret.

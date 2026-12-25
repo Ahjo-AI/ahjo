@@ -482,6 +482,27 @@ fn a_job_the_meter_saw_in_a_private_folder_is_not_named_by_its_claim() {
 }
 
 #[test]
+fn a_job_recorded_without_its_private_folder_is_not_named() {
+    let r = Records::new("history-private-folder");
+    let at = NOW - HOUR;
+    let private = ahjo_host_contract::record::PRIVATE_FOLDER;
+    // By its claim, and by what the meter saw though the claim named one.
+    r.asked("a", at, "heavy", json!(private));
+    r.granted("a", at, Some("heavy-a.scope"));
+    r.appeared_in("heavy-a.scope", at, "lead", private);
+    r.asked("b", at, "heavy", json!("/w/ahjo"));
+    r.granted("b", at, Some("heavy-b.scope"));
+    r.appeared_in("heavy-b.scope", at, "lead", private);
+    let shown = r.show(HeavyList::default());
+    for claim in ["a", "b"] {
+        let job = serde_json::to_string(job(&shown, claim)).unwrap();
+        for word in ["cargo", "lead", "ahjo", private] {
+            assert!(!job.contains(word), "{word} in {job}");
+        }
+    }
+}
+
+#[test]
 fn only_the_days_the_listed_jobs_ran_in_are_read() {
     let r = Records::new("history-days");
     let day = 24 * HOUR;

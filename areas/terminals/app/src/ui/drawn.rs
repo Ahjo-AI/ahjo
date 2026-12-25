@@ -60,11 +60,11 @@ impl Terminals {
             .map_or(Vec::new(), |(matches, _)| matches)
         {
             // Its name is known once a session list held its pane.
-            let Some((_, name)) = &m.of else { continue };
+            let Some(of) = &m.of else { continue };
             let of = Drawn {
                 at: DrawnAt::Panel(surface::FIND),
                 node: m.node.clone(),
-                name: name.clone(),
+                name: of.name.clone(),
             };
             if !drawn.contains(&of) {
                 drawn.push(of);

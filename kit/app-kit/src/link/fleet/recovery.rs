@@ -335,6 +335,24 @@ fn a_peer_and_the_serving_node_come_back_without_being_asked() {
     assert_eq!(app.fleet.here_id(), Some("wsl"));
 }
 
+/// The app named the old node as the one here until the new one said hello,
+/// so a call meant for the old one went to the new one (ahjo-ju9m).
+#[test]
+fn a_newly_chosen_node_is_unnamed_until_it_says_hello() {
+    let rt = Net::start().runtime().clone();
+    let vps = Fake::start(&rt, VPS, None);
+    let wsl = Fake::start(&rt, WSL, None);
+    let mut app = App::new(wsl.address);
+    app.until("the first node live", |f| live(f, "wsl"));
+
+    app.fleet.connect(&vps.address.to_string());
+    assert_eq!(app.fleet.here_id(), None);
+    assert_eq!(app.fleet.home_device(), None);
+    assert!(app.fleet.get("wsl").is_none(), "no longer followed");
+    app.until("the chosen node live", |f| live(f, "vps"));
+    assert_eq!(app.fleet.here_id(), Some("vps"));
+}
+
 #[test]
 fn while_the_serving_node_is_away_another_serves_and_then_it_goes_home() {
     let rt = Net::start().runtime().clone();

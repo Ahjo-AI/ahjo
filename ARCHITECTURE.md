@@ -63,16 +63,18 @@ These boundaries hold across them:
   deleted at any time.
 - **The app reaches a node only over the node's WebSocket and HTTP
   interface.** No app crate depends on a node crate outside its tests.
-- **A brain is the user's, and Ahjo Brain's server is what writes it.** The
-  server checks each change and makes it a commit. What a brain holds and how
-  it is tended belong to that brain. The apps, the `brain` command and chats
-  send each change to the server and keep no knowledge rules of their own.
-  Swarm's tool sets forward the brain's own MCP tools, or leave the brain to
-  its own connector, and define no brain tool of their own, so every MCP
-  client sees one brain interface. Until the user's brain has moved to this
-  server (ahjo-ssz1.6), the program before it, Context Citadel
-  (`/srv/context-citadel`), serves that brain and writes it. After the move
-  its weekly editor still commits checked changes there (AH217).
+- **A brain belongs to its user, and Ahjo Brain's server is what writes it.**
+  The pages, the rules they are checked by and the instructions for tending
+  them are files in the brain itself. The server searches, checks and commits
+  by those rules. Its own checks are only those that hold for any brain, such
+  as broken links. The apps, the `brain` command and chats commit every change
+  through it and keep no knowledge rules of their own. Swarm's tool sets
+  forward the server's own MCP tools, or leave the brain to its own connector,
+  and define no brain tool of their own, so every MCP client sees one brain
+  interface. Our own brain's weekly editor is still Context Citadel's
+  (`/srv/context-citadel`): it drafts in its own clone and commits checked
+  changes through the server, for as long as its check by a second model is
+  not part of Ahjo Brain (AH217).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
@@ -337,7 +339,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Search | every filter of a list | `text::fuzzy::filter`, `fuzzy::matches` |
 | Paths in prose | a path written in text, offered as a link that opens it in Files | `text::paths::find`, `kit::linked_text` |
 | Finder | picking one or several things from a list by typing | `widgets::finder::Finder` |
-| Notices | the status line and the toast | `Host::report`, `Host::toast`, `frame::notices`, `frame::notices_in` |
+| Notices | the status line and the toast | `Host::report`, `Host::toast`, `frame::over_page`, `frame::notices`, `frame::notices_in` |
 | Settings file | an app's JSON settings | `settings_file::SettingsFile`, `KeepsSettings` |
 | Page settings | a setting shown on Swarm's Settings page | `Page::SETTINGS`, `declared::Setting` |
 | Unsaved work | a view holding edits not yet kept, asked about when the window closes | `Host::guard_close` |
@@ -350,6 +352,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Tabs | a bar of tabs with the shown tab marked | `kit::tab_bar`, `kit::tab`, `kit::tab_label` |
 | Dragged file | a file on a node, dragged from one page onto another | `drag::NodeFile` |
 | File picking | the desktop's file picker or save dialog, or a typed path where there is none | `widgets::path_picker::pick`, `pick_folder`, `save` (over a page's host or an app's own frame: `Over`) |
+| Document | a page's Markdown read as a page: only what shows is built, a selection crosses blocks and copies their Markdown, and every drawn letter knows its bytes in the text. The page gives the text, its look and what its links mean | `widgets::document::Document`, `Page`, `Look`, `document::read` |
 | Markdown | prose drawn in the theme | `widgets::markdown` |
 | Selectable text | prose that can be selected and copied | `widgets::select::Selectable`, `widgets::select::padded` (start a selection in card padding) |
 | Tokens | every colour, size, corner, type size and motion | `theme` (`size`, `ty`, `board`, `fade`, `motion`), and a page's own tokens beside the page |

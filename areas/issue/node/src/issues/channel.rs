@@ -83,6 +83,7 @@ mod tests {
             .unwrap();
         let frame = snapshot(&Snapshot {
             refreshed: 0,
+            waits_on_user: None,
             projects: vec![ProjectView::Github(RepoView {
                 name: "example-owner/ahjo".into(),
                 checkout: None,

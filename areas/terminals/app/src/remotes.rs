@@ -93,6 +93,8 @@ impl Remotes {
         let notices = match state {
             None => {
                 self.fed.lock().remove(node);
+                // Another was chosen, and has not said which it is yet.
+                self.here.take_if(|here| here == node);
                 let mut gone = vec![];
                 if let Some(i) = self.list.iter().position(|c| c.node == node) {
                     gone = self.list.remove(i).closed();
@@ -346,4 +348,23 @@ pub type Found<'a> = (Vec<&'a Match>, Option<(u32, u32, bool)>);
 pub struct PaneAt {
     pub node: String,
     pub pane: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session started before the newly chosen node answered was meant
+    /// for the old one (ahjo-ju9m).
+    #[test]
+    fn a_node_no_longer_followed_is_not_the_one_here() {
+        let mut remotes = Remotes::default();
+        remotes.link("wsl", Some(LinkState::Open), Some("wsl"));
+        remotes.link("vps", Some(LinkState::Open), Some("wsl"));
+        remotes.link("vps", None, Some("wsl"));
+        remotes.link("wsl", Some(LinkState::Lost), None);
+        assert_eq!(remotes.here_id(), Some("wsl"), "away, it is still here");
+        remotes.link("wsl", None, None);
+        assert_eq!(remotes.here_id(), None);
+    }
 }

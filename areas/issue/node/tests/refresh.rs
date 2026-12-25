@@ -1,8 +1,9 @@
 //! A refresh must answer from the current store, even after an earlier read:
-//! a write moves the store's marker, and the next refresh reads it.
+//! a write in it, by bd or by a test itself, is seen with nothing more done.
 #![cfg(unix)]
 
 use ahjo_node_kit::{Built, Listing, Setup};
+use ahjo_testkit::beads;
 use ahjo_testkit::node::Node;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -22,9 +23,6 @@ const WORK: Listing = Listing {
     ..ahjo_issue::LISTING
 };
 
-fn status_file(path: &std::path::Path, status: &str) {
-    std::fs::write(path, format!(r#"[{{"id":"fixture-1","title":"Task","status":"{status}","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"}}]"#)).unwrap();
-}
 fn status(value: &Value) -> &str {
     value["projects"][0]["items"][0]["status"].as_str().unwrap()
 }
@@ -52,13 +50,18 @@ async fn next_status(
 #[tokio::test(flavor = "multi_thread")]
 async fn cli_list_and_page_refresh_read_the_changed_store() {
     let dir = ahjo_testkit::fresh_dir("ahjo-issue-refresh");
-    std::fs::create_dir_all(dir.join(".beads/embeddeddolt/fixture/.dolt/noms")).unwrap();
-    let manifest = dir.join(".beads/embeddeddolt/fixture/.dolt/noms/manifest");
-    std::fs::write(&manifest, "first").unwrap();
-    let items = dir.join("items.json");
-    status_file(&items, "open");
+    beads::store(&dir, "fixture");
+    for (field, text) in [
+        ("title", "Task"),
+        ("type", "task"),
+        ("status", "open"),
+        ("priority", "2"),
+        ("labels", ""),
+    ] {
+        beads::write(&dir, &format!("fixture-1/{field}"), text);
+    }
     let script = dir.join("fake-bd");
-    ahjo_testkit::tmux::write_script(&script, "#!/bin/sh\ncat items.json\n");
+    ahjo_testkit::tmux::write_script(&script, include_str!("fixtures/work/fake-bd.sh"));
     BD.set(script.display().to_string()).unwrap();
     let config = format!(
         "[issue]\nprojects = [{:?}]\n",
@@ -76,16 +79,20 @@ async fn cli_list_and_page_refresh_read_the_changed_store() {
         "open"
     );
 
-    // A write through bd moves the store's marker; the next list reads it.
-    status_file(&items, "closed");
-    std::fs::write(&manifest, "after closing").unwrap();
+    // An agent closes it with bd; the next list reads it.
+    let closed = std::process::Command::new(&script)
+        .args(["close", "fixture-1"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(closed.status.success(), "{closed:?}");
     assert_eq!(
         status(&node.call("issue_list", json!({"all":true})).await.unwrap()),
         "closed"
     );
     next_status(&mut ws, "closed").await;
-    status_file(&items, "in_progress");
-    std::fs::write(&manifest, "after starting").unwrap();
+    // And the test writes in the store by itself.
+    beads::write(&dir, "fixture-1/status", "in_progress");
     ws.send(Message::Binary(vec![ahjo_issue_contract::WATCH, 2].into()))
         .await
         .unwrap();

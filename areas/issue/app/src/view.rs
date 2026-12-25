@@ -19,7 +19,7 @@ use ahjo_app_kit::widgets::markdown;
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
 use ahjo_app_kit::widgets::select;
-use ahjo_issue_contract::Stand;
+use ahjo_issue_contract::{Stand, WAITS_ON_USER};
 use gpui::{
     AnyElement, Context, Div, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful,
     Window, div, prelude::*, px,
@@ -814,13 +814,13 @@ impl Issue {
         if !r.assignees.is_empty() && !below {
             facts.push(format!("for {}", r.assignees.join(", ")));
         }
-        let asks = r.labels.iter().any(|l| l.starts_with("ask-"));
-        let labels: Vec<&str> = r
-            .labels
-            .iter()
-            .map(String::as_str)
-            .filter(|l| !(below && (l.starts_with("ask-") || (asks && *l == "needs-wisqi"))))
-            .collect();
+        let node = self.node_for_project(r.project);
+        let snapshot = node.and_then(|node| self.snapshots.get(&node));
+        let waits_on_user = snapshot.map_or(WAITS_ON_USER, |s| s.waits_on_user());
+        let labels = match below {
+            true => labels_beside_asks(&r.labels, waits_on_user),
+            false => r.labels.iter().map(String::as_str).collect(),
+        };
         if !labels.is_empty() {
             facts.push(labels.join(" "));
         }
@@ -1370,4 +1370,15 @@ pub(crate) fn on_days(r: Range) -> String {
     } else {
         format!("from {}", range_label(r).replace(" – ", " to "))
     }
+}
+
+/// The labels a Bead shows where its asks are listed: neither those nor,
+/// with an ask among them, the one that says it waits on the user.
+pub(crate) fn labels_beside_asks<'a>(labels: &'a [String], waits_on_user: &str) -> Vec<&'a str> {
+    let is_ask = |label: &str| label.starts_with("ask-");
+    let asks = labels.iter().any(|label| is_ask(label));
+    let labels = labels.iter().map(String::as_str);
+    labels
+        .filter(|label| !is_ask(label) && !(asks && *label == waits_on_user))
+        .collect()
 }

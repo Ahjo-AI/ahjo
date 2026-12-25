@@ -3,7 +3,7 @@
 //! among them) and layers, the status line and the toast. Swarm's hub holds
 //! one for the shell and its pages ([`crate::Hub::frame`]); Ahjo Desk and
 //! Ahjo Brain each hold their own. Either way the same functions here draw
-//! it ([`notices`], [`stack`]), work its keys ([`key`], [`menu_key`],
+//! it ([`over_page`], [`notices`], [`stack`]), work its keys ([`key`], [`menu_key`],
 //! [`dismiss_top`]) and give the keyboard back as it changes ([`settle`]),
 //! so a gesture behaves the same in every app.
 
@@ -14,6 +14,7 @@ use crate::popup::{self, Content, Open, Popup, PopupId, Spot, draw::CLOSE_INSET}
 use crate::theme::{Theme, alpha, motion, size, theme};
 use crate::widgets::kit;
 use crate::widgets::select::{self, Selectable};
+use crate::zoom::{self, Zoom};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Div, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Image, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -724,6 +725,29 @@ pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: 
     closes && dismiss_top(frame, window, cx)
 }
 
+/// The note of a zoom says the reset key puts it back: while it shows, the
+/// key does, wherever the keyboard and the pointer are. One press resets one
+/// thing: held, it does not go on to what else has a zoom. True when the key
+/// was the note's.
+pub fn reset_key(
+    frame: &Entity<AppFrame>,
+    e: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if zoom::from_key(&e.keystroke, window, cx) != Some(Zoom::Reset) {
+        return false;
+    }
+    if e.is_held {
+        return true;
+    }
+    let Some(reset) = frame.read(cx).zoom_reset() else {
+        return false;
+    };
+    window.defer(cx, move |window, cx| reset(window, cx));
+    true
+}
+
 /// Ctrl+C while words on the notices or on a label (`select::label`) are
 /// selected: they are copied. True when it was theirs; with nothing
 /// selected there the key goes on to what has the keyboard. Every app calls it with its keys (Desk and
@@ -869,6 +893,53 @@ pub fn notices(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> {
         // still scrolls it.
         .block_mouse_except_scroll();
     Some(deferred(column).with_priority(NOTICES).into_any_element())
+}
+
+/// What stands over a page, in its box (relative): the layers covering it
+/// and the notices. While a layer is open what the status line says stands
+/// under the layer's room, which gives way to it: in sight, and on none of
+/// the layer's buttons. The page itself keeps its size, so no terminal in
+/// it is resized. A toast alone moves nothing.
+pub fn over_page(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec<AnyElement> {
+    let mut layers = stack(frame, Cover::Page, window, cx);
+    let f = frame.read(cx);
+    let shapes = || {
+        f.stack.iter().filter_map(|s| match s {
+            Surface::Layer(l) if l.cover == Cover::Page => Some(l.shape),
+            _ => None,
+        })
+    };
+    let gives_way = f.status_shown().is_some() && shapes().any(|s| s != Shape::InPlace);
+    let covered = shapes().any(|s| s == Shape::Cover);
+    if !gives_way {
+        layers.extend(notices(frame, cx));
+        return layers;
+    }
+    let bg = theme(cx).bg;
+    let column = notice_column(frame, size::NOTICE, cx).map(|column| {
+        let strip = div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .justify_end()
+            .p(px(size::HEAD_PAD))
+            // Under a cover the page stays hidden here too.
+            .when(covered, |d| d.bg(bg).occlude())
+            .child(column.min_w_0().items_end().block_mouse_except_scroll());
+        // Over all the page draws, and under everything on the stack.
+        deferred(strip).with_priority(STACK - 1)
+    });
+    let room = div().relative().flex_1().min_h_0().children(layers);
+    vec![
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .child(room)
+            .children(column)
+            .into_any_element(),
+    ]
 }
 
 /// The same notices in the flow of what holds them, as wide as it: for

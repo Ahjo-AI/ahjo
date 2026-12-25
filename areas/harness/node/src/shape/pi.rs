@@ -69,7 +69,20 @@
 //! `toolExposure` changes the user's entry and keeps the rest.
 //! `-builtin:mcp` in `extensions` switches all of MCP off, as does
 //! `--no-mcp` for one run (extensions/mcp/config.js,
-//! package-manager.js).
+//! package-manager.js). An entry Pi refuses leaves the user's of its
+//! name as it was; of `oauth` only that it is a table is checked here.
+//!
+//! Not told here, each seen in a run of Pi 1.10.0 and rare. Of several
+//! entries for one path Pi keeps the first of packages, project
+//! settings, user settings and folders, and ranks it only then, so one
+//! switched off in the project's settings and named by a package too
+//! loads. The same package twice in one file (Pi: the last), and
+//! `autoload: false` with a package that both the user and the project
+//! have, or with patterns that contradict each other (Pi: the last). A
+//! pattern written as `file://`, `!../../x/../c1`, with spaces round it,
+//! or as a glob that leaves the package. A pipe or a device as
+//! `.pi/SYSTEM.md` or `AGENTS.md` keeps the next file out, since Pi only
+//! asks whether it is there; what Pi then does was not run.
 //!
 //! Extensions are Pi's hooks: code that registers handlers for events
 //! (`session_start`, `tool_call`, …), tools, commands and MCP servers
@@ -91,7 +104,7 @@
 
 use super::{
     Recorder, Roots, ancestors, canonical, front, front_matter, git_root, ignored_by, instruction,
-    leaves, main_root, path_glob, shown, target,
+    leaves, lexical, main_root, path_glob, shown, target,
 };
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
@@ -213,6 +226,14 @@ fn trust(
     let store = agent.join("trust.json");
     rec.record(&store, Origin::User, false, true);
     let saved = rec.json(&store, Origin::User, false);
+    let decision = |v: &Value| v.is_null() || v.is_boolean();
+    let whole = |v: &Value| v.as_object().is_some_and(|map| map.values().all(decision));
+    if store.is_file() && !saved.as_ref().is_some_and(whole) {
+        rec.notes.push(format!(
+            "Pi stops with an error here: {} is not a table of folders with true, false or null",
+            shown(&store)
+        ));
+    }
     // A user extension's `project_trust` handler decides before the
     // saved decision (project-trust.js). Reading its text is all a
     // reader may do.
@@ -1036,7 +1057,7 @@ fn manifest_entries(
     let named = strings(&manifest[kind]);
     let found: Vec<PathBuf> = named
         .iter()
-        .map(|p| folder.join(p))
+        .map(|p| lexical(&folder.join(p)))
         .filter(|p| p.exists())
         .collect();
     (!found.is_empty()).then_some(found)
@@ -1167,10 +1188,10 @@ fn manifest_files(
     let entries = strings(&manifest[kind]);
     let mut out: Vec<PathBuf> = vec![];
     for entry in entries.iter().filter(|e| !e.starts_with(['!', '+', '-'])) {
-        let paths = if entry.contains(['*', '?', '{']) {
+        let paths = if entry.contains(['*', '?']) {
             glob_expand(folder, entry)
         } else {
-            vec![folder.join(entry)]
+            vec![lexical(&folder.join(entry))]
         };
         for path in paths {
             for file in collect_from_path(rec, &path, kind, origin) {
@@ -2177,6 +2198,131 @@ fn mcp_switched_off(
     off
 }
 
+/// What is wrong with the fields a server's entry and a project's override
+/// share (core/mcp-servers.js, pi-mcp's `validateBaseFields`).
+fn misfit(v: &Value) -> Option<String> {
+    let exposure = |v: &Value| {
+        let known = [
+            "codemode",
+            "codemode-deferred",
+            "deferred",
+            "direct",
+            "hidden",
+        ];
+        v.as_str().is_some_and(|word| known.contains(&word))
+    };
+    let good = |key: &str| match (v.get(key), key) {
+        (None, _) => true,
+        (Some(v), "enabled") => v.is_boolean(),
+        (Some(v), "protocol") => v == "auto" || v == "2026-07-28",
+        (Some(v), "description") => v.is_string(),
+        (Some(v), "timeout") => v.as_f64().is_some_and(|seconds| seconds > 0.0),
+        (Some(v), "exposure") => exposure(v),
+        (Some(v), _) => v.as_object().is_some_and(|map| map.values().all(exposure)),
+    };
+    const SHARED: &[&str] = &[
+        "enabled",
+        "protocol",
+        "description",
+        "timeout",
+        "exposure",
+        "toolExposure",
+    ];
+    let wrong = SHARED.iter().find(|key| !good(key))?;
+    Some(format!("its {wrong} is not one Pi takes"))
+}
+
+/// Why Pi leaves out the server `name` of `file`, which a file of the user's
+/// and one of the project's have to pass alike (extensions/mcp/config.js,
+/// pi-mcp's `validateMcpServerConfig`).
+fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
+    let file = shown(file);
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if name.is_empty() || !name.chars().all(plain) {
+        return Some("Pi does not accept this server name".into());
+    }
+    if !v.is_object() {
+        return Some(format!("its entry in {file} is not a table"));
+    }
+    if let Some(wrong) = misfit(v) {
+        return Some(format!("{wrong}, in {file}"));
+    }
+    let kind = match v.get("type") {
+        None => "",
+        Some(kind) => kind.as_str().unwrap_or("?"),
+    };
+    if !["", "stdio", "http", "streamable-http"].contains(&kind) {
+        return Some(format!(
+            "the type in {file} is not one Pi's MCP client accepts"
+        ));
+    }
+    let words = |key: &str| {
+        let table = |v: &Value| {
+            v.as_object()
+                .is_some_and(|m| m.values().all(Value::is_string))
+        };
+        v.get(key).is_none_or(table)
+    };
+    let not = |key: &str, what: &str| Some(format!("{key} in {file} is not {what}"));
+    if let Some(url) = v["url"].as_str().filter(|_| kind != "stdio") {
+        let scheme = url.trim().split_once(':');
+        let host = scheme
+            .filter(|(scheme, _)| ["http", "https"].contains(&&*scheme.to_ascii_lowercase()))
+            .map(|(_, rest)| rest.trim_start_matches('/'))
+            .and_then(|rest| rest.split(['/', '?', '#']).next());
+        let port = |host: &str| match host.rsplit_once(':') {
+            Some((_, port)) if port.bytes().all(|b| b.is_ascii_digit()) => {
+                port.is_empty() || port.parse::<u16>().is_ok()
+            }
+            _ => true,
+        };
+        let good = |host: &str| !host.is_empty() && !host.contains(' ') && port(host);
+        if !host.is_some_and(good) {
+            return not("url", "an http or https address");
+        }
+        if !words("headers") {
+            return not("headers", "a table of texts");
+        }
+        if v.get("oauth").is_some_and(|oauth| !oauth.is_object()) {
+            return not("oauth", "a table");
+        }
+        let provider = |auth: &Value| auth["provider"].as_str().is_some_and(|p| !p.is_empty());
+        if v.get("auth").is_some_and(|auth| !provider(auth)) {
+            return Some(format!("auth in {file} names no provider"));
+        }
+        return None;
+    }
+    if !v["command"].is_string() || !["", "stdio"].contains(&kind) {
+        return Some(format!(
+            "no command or url in {file} that goes with its type"
+        ));
+    }
+    let list = |v: &Value| v.as_array().is_some_and(|l| l.iter().all(Value::is_string));
+    if !v.get("args").is_none_or(list) {
+        return not("args", "a list of texts");
+    }
+    if !words("env") {
+        return not("env", "a table of texts");
+    }
+    if v.get("cwd").is_some_and(|cwd| !cwd.is_string()) {
+        return not("cwd", "a text");
+    }
+    None
+}
+
+/// The server Pi already has whose tools would go by the same name: `-` and
+/// `_` are one there.
+fn clash(name: &str, taken: &[Server]) -> Option<String> {
+    let known = |name: &str| name.replace('-', "_");
+    let first = taken
+        .iter()
+        .find(|s| s.on && s.name != name && known(&s.name) == known(name))?;
+    Some(format!(
+        "its name is the same to Pi as {}, in {}",
+        first.name, first.file
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn servers(
     rec: &mut Recorder,
@@ -2200,114 +2346,124 @@ fn servers(
         .unwrap_or(Value::Null);
     let switched_off = mcp_switched_off(global_file, global, project_file, project, trust);
 
-    let make = |name: &str, v: &Value, file: &Path, origin: Origin| Server {
+    let make = |name: &str, v: &Value, file: &Path, origin: Origin, why: Option<String>| Server {
         name: name.to_owned(),
         run: super::claude::server_run(v),
         file: shown(file),
         origin,
-        on: true,
-        why: None,
+        on: why.is_none(),
+        why,
         basis: Some(Basis::Inferred),
         modes: vec![],
     };
+    let entries = |of: &Value| of["mcpServers"].as_object().cloned().unwrap_or_default();
     let mut out: Vec<Server> = vec![];
     // User servers a project override changed: their own `enabled`
     // and `exposure` no longer decide.
     let mut overridden: Vec<(String, bool, bool)> = vec![];
-    for (name, v) in user["mcpServers"].as_object().into_iter().flatten() {
-        out.push(make(name, v, &user_file, Origin::User));
+    for (name, v) in &entries(&user) {
+        let why = refused(name, v, &user_file).or_else(|| clash(name, &out));
+        out.push(make(name, v, &user_file, Origin::User, why));
     }
     // A project entry with a command, url or type replaces the user's
     // of the same name; one with only `enabled`, `exposure` or
-    // `toolExposure` changes the user's and keeps the rest. Untrusted,
-    // neither happens and the entry waits (extensions/mcp/config.js).
-    for (name, v) in project_servers["mcpServers"]
-        .as_object()
-        .into_iter()
-        .flatten()
-    {
-        let override_only =
-            v.get("command").is_none() && v.get("url").is_none() && v.get("type").is_none();
+    // `toolExposure` changes the user's and keeps the rest. One that Pi
+    // refuses leaves the user's as it is. Untrusted, none of it happens
+    // and the entry waits (extensions/mcp/config.js).
+    for (name, v) in &entries(&project_servers) {
         if !trust.trusted() {
-            let mut s = make(name, v, &project_mcp, Origin::Project);
-            s.on = false;
-            s.why = Some(trust.waits());
+            let mut s = make(name, v, &project_mcp, Origin::Project, Some(trust.waits()));
             s.basis = Some(trust.basis());
             s.modes = trust.modes();
             out.push(s);
             continue;
         }
-        if override_only
-            && v.as_object().is_some_and(|map| {
+        let override_only = v.is_object()
+            && ["command", "url", "type"]
+                .iter()
+                .all(|key| v.get(*key).is_none());
+        if override_only {
+            let extra = v.as_object().is_some_and(|map| {
                 map.keys()
                     .any(|k| !matches!(k.as_str(), "enabled" | "exposure" | "toolExposure"))
-            })
-        {
-            // An override setting anything else is refused whole, and
-            // the user's server stands (extensions/mcp/config.js).
-            rec.notes.push(format!(
-                "The project override for {name} in {} is refused because it sets more than enabled, exposure or toolExposure; the user's server stands",
-                shown(&project_mcp)
-            ));
-            continue;
-        }
-        if override_only {
-            match out
+            });
+            let base = out
                 .iter_mut()
-                .find(|s| s.name == *name && s.origin == Origin::User)
-            {
-                Some(s) => {
-                    overridden.push((
-                        name.clone(),
-                        v.get("enabled").is_some(),
-                        v.get("exposure").is_some(),
-                    ));
-                    let mut notes: Vec<String> = vec![];
-                    if let Some(enabled) = v["enabled"].as_bool() {
-                        s.on = enabled;
-                        notes.push(format!(
-                            "switched {} for this project",
-                            if enabled { "on" } else { "off" }
-                        ));
-                    }
-                    if let Some(exposure) = v["exposure"].as_str() {
-                        notes.push(format!("exposure {exposure} for this project"));
-                        if exposure == "hidden" {
-                            s.on = false;
-                        } else if v["enabled"] != Value::Bool(false) {
-                            s.on = true;
-                        }
-                    }
-                    if v.get("toolExposure").is_some() {
-                        notes.push("tool exposure set for this project".into());
-                    }
-                    if !notes.is_empty() {
-                        s.why = Some(format!("{} by {}", notes.join("; "), shown(&project_mcp)));
-                    }
-                }
-                None => {
-                    let mut s = make(name, v, &project_mcp, Origin::Project);
+                .find(|s| s.name == *name && s.origin == Origin::User && s.on);
+            let Some(s) = base else {
+                let why = format!(
+                    "an override in {} with no user server of this name to change",
+                    shown(&project_mcp)
+                );
+                out.push(make(name, v, &project_mcp, Origin::Project, Some(why)));
+                continue;
+            };
+            let wrong = if extra {
+                Some("it sets more than enabled, exposure or toolExposure".to_owned())
+            } else {
+                misfit(v)
+            };
+            if let Some(wrong) = wrong {
+                // Refused whole, and the user's server stands.
+                rec.notes.push(format!(
+                    "The project override for {name} in {} is refused because {wrong}; the user's server stands",
+                    shown(&project_mcp)
+                ));
+                continue;
+            }
+            overridden.push((
+                name.clone(),
+                v.get("enabled").is_some(),
+                v.get("exposure").is_some(),
+            ));
+            let mut notes: Vec<String> = vec![];
+            if let Some(enabled) = v["enabled"].as_bool() {
+                s.on = enabled;
+                notes.push(format!(
+                    "switched {} for this project",
+                    if enabled { "on" } else { "off" }
+                ));
+            }
+            if let Some(exposure) = v["exposure"].as_str() {
+                notes.push(format!("exposure {exposure} for this project"));
+                if exposure == "hidden" {
                     s.on = false;
-                    s.why = Some(format!(
-                        "an override in {} with no user server of this name to change",
-                        shown(&project_mcp)
-                    ));
-                    out.push(s);
+                } else if v["enabled"] != Value::Bool(false) {
+                    s.on = true;
                 }
+            }
+            if v.get("toolExposure").is_some() {
+                notes.push("tool exposure set for this project".into());
+            }
+            if !notes.is_empty() {
+                s.why = Some(format!("{} by {}", notes.join("; "), shown(&project_mcp)));
             }
             continue;
         }
-        for s in out.iter_mut().filter(|s| s.name == *name) {
-            s.on = false;
-            s.why = Some(format!(
-                "replaced by the project's entry in {}",
-                shown(&project_mcp)
-            ));
+        let why = refused(name, v, &project_mcp)
+            .or_else(|| clash(name, &out))
+            .or_else(|| {
+                (v["url"].is_string() && v.get("auth").is_some_and(|auth| !auth.is_null())).then(
+                    || {
+                        format!(
+                            "auth in {} is refused: only the user's file may set it",
+                            shown(&project_mcp)
+                        )
+                    },
+                )
+            });
+        if why.is_none() {
+            for s in out.iter_mut().filter(|s| s.name == *name && s.on) {
+                s.on = false;
+                s.why = Some(format!(
+                    "replaced by the project's entry in {}",
+                    shown(&project_mcp)
+                ));
+            }
         }
-        out.push(make(name, v, &project_mcp, Origin::Project));
+        out.push(make(name, v, &project_mcp, Origin::Project, why));
     }
-    // Each entry's own state: switched off, hidden, or no command or
-    // url to run. A name Pi does not accept does not connect either.
+    // The state of each that Pi takes: switched off or hidden.
     let user_map = &user["mcpServers"];
     let project_map = &project_servers["mcpServers"];
     for s in &mut out {
@@ -2322,30 +2478,6 @@ fn servers(
         if let Some(by) = &switched_off {
             s.on = false;
             s.why = Some(format!("MCP is switched off by -builtin:mcp in {by}"));
-        } else if !s
-            .name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-            || s.name.is_empty()
-        {
-            s.on = false;
-            s.why = Some("Pi does not accept this server name".into());
-        } else if v.get("type").is_some_and(|t| {
-            !matches!(
-                t.as_str(),
-                Some("stdio" | "http" | "streamable-http" | "streamable_http" | "streamableHttp")
-            )
-        }) {
-            // Pi's MCP client is stdio and streamable HTTP only
-            // (extensions/mcp/config.js).
-            s.on = false;
-            s.why = Some(format!(
-                "the type in {} is not one Pi's MCP client accepts",
-                s.file
-            ));
-        } else if v.get("args").is_some_and(|a| !a.is_array()) {
-            s.on = false;
-            s.why = Some(format!("args in {} is not a list", s.file));
         } else if v["enabled"] == Value::Bool(false)
             && !overridden.iter().any(|(n, e, _)| n == &s.name && *e)
         {
@@ -2359,9 +2491,6 @@ fn servers(
                 "exposure is hidden in {}, so its tools are unreachable",
                 s.file
             ));
-        } else if v.get("command").is_none() && v.get("url").is_none() {
-            s.on = false;
-            s.why = Some(format!("no command or url in {}", s.file));
         } else if let Some(exposure) = v["exposure"].as_str()
             && s.why.is_none()
         {

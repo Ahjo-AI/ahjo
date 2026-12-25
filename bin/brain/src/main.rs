@@ -11,13 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow, QuestionAsk,
-    RelationList, UNKNOWN_PAGE,
+    DaySpan, Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow,
+    QuestionAsk, RelationList, SpanShow, UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places, repair};
 use ahjo_core::Error;
 use ahjo_node_kit::product::{Args, BRAIN, BadWords, Instance, serve};
 use ahjo_node_kit::serve::stopped;
+use jiff::ToSpan;
+use jiff::civil::Date;
 use serde::Serialize;
 
 const USAGE: &str = "brain: read what is known, and write it down.
@@ -61,6 +63,11 @@ usage:
                                           --external, and a folder: say where it is, do not copy it
   brain history PAGE [--limit N]          its versions in Git, also from before it was moved
   brain history PAGE --at COMMIT          the page as that commit made it
+  brain days [PAGE] [--from DAY] [--to DAY] [--zone ZONE]
+                                          the pages made, changed, moved and deleted between two days,
+                                          both included: the last 30 when not said, in this machine's
+                                          time zone or in ZONE; with a page, its commits and who made
+                                          them, and with --json its text at the two ends
   brain kept                              the files that writes replaced, which are kept: an editor
                                           with a page open can still save into its old file. Lists
                                           such edits, and writes that wait to be settled
@@ -107,6 +114,7 @@ const READS: &[&str] = &[
     "search",
     "ask",
     "history",
+    "days",
     "status",
 ];
 
@@ -233,6 +241,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "new" => write::new(words).await,
         "add-source" => write::add_source(words).await,
         "history" => write::history(words).await,
+        "days" => days(words).await,
         "kept" => write::kept(words).await,
         "settle" => write::settle(words).await,
         "status" => write::status(words).await,
@@ -441,6 +450,52 @@ async fn ask(args: Args) -> Result<ExitCode, Failed> {
         true => ExitCode::from(NOT_SO),
         false => ExitCode::SUCCESS,
     })
+}
+
+/// How many days `brain days` tells of when not told which.
+const DAYS: i64 = 30;
+
+async fn days(words: &[String]) -> Result<ExitCode, Failed> {
+    let flags = &["--from=", "--to=", "--zone="];
+    let args = Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?;
+    let own = |flag| args.value(flag).map(str::to_owned);
+    let zone = match own("--zone") {
+        Some(zone) => zone,
+        None => (jiff::tz::TimeZone::system().iana_name().map(str::to_owned)).ok_or_else(|| {
+            Failed::usage("this machine names no time zone; say one, as --zone Europe/Helsinki")
+        })?,
+    };
+    let from = match (own("--from"), own("--to")) {
+        (Some(from), _) => Some(from),
+        // A day that does not read is the server's to refuse.
+        (None, Some(to)) => to.parse::<Date>().ok().map(first_day),
+        (None, None) => Some(first_day(
+            jiff::Zoned::now()
+                .in_tz(&zone)
+                .map_or_else(|_| jiff::Zoned::now().date(), |now| now.date()),
+        )),
+    };
+    let request = SpanShow {
+        span: DaySpan {
+            from,
+            to: own("--to"),
+            zone,
+        },
+        page: Some(args.named().join(" ")).filter(|page| !page.is_empty()),
+    };
+    let shown = match meant(None)?.call(&request).await {
+        Err(error) if error.code == UNKNOWN_PAGE => {
+            return no_page(&args, request.page.as_deref().unwrap_or_default());
+        }
+        shown => shown?,
+    };
+    print(&args, &shown, show::span(&shown, request.page.is_some()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The first of the [`DAYS`] that end on `to`.
+fn first_day(to: Date) -> String {
+    to.saturating_sub((DAYS - 1).days()).to_string()
 }
 
 async fn relations(args: Args) -> Result<ExitCode, Failed> {

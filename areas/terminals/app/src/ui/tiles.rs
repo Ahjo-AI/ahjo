@@ -1581,6 +1581,7 @@ impl Terminals {
             top,
         } = src;
         let history = live.is_some() || self.histories.contains_key(&i);
+        let gone = top.is_some_and(|top| screen.lock().is_gone(top));
         let place = self.slot_pane(i).map(|at| pictures::Place {
             home: self.home_of(&at.node),
             node: at.node,
@@ -1809,6 +1810,14 @@ impl Terminals {
                         cx.stop_propagation();
                     }),
                 )
+                .when(gone, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("lines-gone-{i}"))
+                            .text_color(t.text)
+                            .child("The lines you were reading are gone \u{b7}\u{a0}"),
+                    )
+                })
                 .child("Back to live \u{2193}")
         });
         div()

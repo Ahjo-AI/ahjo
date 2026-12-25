@@ -7,6 +7,7 @@
 //! it draws a popup's, closes that layer alone in the same way. A toy page,
 //! made here, with a stand-in terminal.
 
+use ahjo_app_kit::frame::{Layer, Status};
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
 use ahjo_app_kit::{Build, Host, Mounted, Page, mount};
 use ahjo_app_shell::Shell;
@@ -648,6 +649,70 @@ fn a_layers_close_control_closes_that_layer_only_and_the_keys_go_back(cx: &mut T
         "the next key reaches the terminal"
     );
     assert!(cx.update(|window, _| term.is_focused(window)));
+}
+
+/// A failure said while a layer covers the page was under it until it
+/// closed (ahjo-kb7g). It stands under the layer, which gives way to it, and
+/// so on none of its buttons; the page beneath keeps its size.
+#[gpui::test]
+fn a_failure_is_in_sight_while_a_layer_covers_the_page(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let clear = |cx: &mut VisualTestContext| {
+        frame.update(cx, |f, cx| {
+            f.status = None;
+            cx.notify();
+        })
+    };
+    clear(cx);
+    let page = drawn(cx, "term").expect("the page");
+    let pressed = Rc::new(Cell::new(0));
+    let view = cx.new(|_| Covering {
+        pressed: pressed.clone(),
+    });
+    pad.update(cx, |p, cx| p.host.layer(Layer::new("covering", view), cx));
+    let whole = drawn(cx, "covering").expect("the layer");
+    assert_eq!(whole.bottom(), page.bottom(), "it covers the page");
+
+    frame.update(cx, |f, cx| f.report(Status::failure("Not sent"), cx));
+    let status = drawn(cx, "status").expect("the failure");
+    let layer = drawn(cx, "covering").expect("the layer");
+    let act = drawn(cx, "covering-act").expect("its button");
+    assert!(layer.bottom() <= status.top(), "{layer:?} over {status:?}");
+    assert!(status.bottom() <= page.bottom() && act.bottom() <= layer.bottom());
+    assert_eq!(drawn(cx, "term"), Some(page), "the page keeps its size");
+    press(cx, act.center());
+    assert_eq!(pressed.get(), 1, "its button is still pressed");
+    // On top, it takes its own press: under the layer it could not.
+    click(cx, "status-close");
+    assert!(drawn(cx, "status").is_none(), "closed");
+    assert_eq!(drawn(cx, "covering"), Some(whole), "the layer has its room");
+    assert_eq!(pressed.get(), 1);
+}
+
+/// A layer that is one button to its foot, where notices stand.
+struct Covering {
+    pressed: Rc<Cell<usize>>,
+}
+
+impl Render for Covering {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pressed = self.pressed.clone();
+        div()
+            .debug_selector(|| "covering".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .child(
+                div()
+                    .id("covering-act")
+                    .debug_selector(|| "covering-act".into())
+                    .w_full()
+                    .h(px(40.))
+                    .on_click(move |_, _, _| pressed.set(pressed.get() + 1)),
+            )
+    }
 }
 
 /// A file dropped anywhere over the path picker's room is picked, beside

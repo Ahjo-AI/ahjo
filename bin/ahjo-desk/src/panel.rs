@@ -592,6 +592,7 @@ impl DeskApp {
                 ),
                 t,
             )
+            .debug_selector(|| "done".into())
             .when(running, |b| b.opacity(0.6))
             .tooltip(kit::tip(
                 "The desk checks what you put in out/; a pass answers the job",

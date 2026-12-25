@@ -398,6 +398,15 @@ impl Look<'_> {
             Err(_) if is_there().is_none() => return None,
             Err(error) => Page::unread(path, format!("cannot be read: {error}"), self.policy),
         };
+        // One that still does not read is no other reading: it has no text
+        // that may have changed.
+        if let Some(known) = self.before.read.get(path)
+            && page.fault.is_some()
+            && known.modified == stamp.modified
+            && *known.page == page
+        {
+            return Some(known.clone());
+        }
         Some(Read {
             stamp: (page.fault.is_none() && stamp.is_settled(now)).then_some(stamp),
             modified: stamp.modified,

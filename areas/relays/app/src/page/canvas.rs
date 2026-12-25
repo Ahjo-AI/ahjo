@@ -620,9 +620,8 @@ impl RelaysPage {
                     .child(self.empty_relay(t, "canvas-empty", cx)),
             );
         }
-        for reply in self.canvas_comments(t, relay, &board, &view, cx) {
-            layer = layer.child(reply);
-        }
+        let (marks, opened_comments) = self.canvas_comments(t, relay, &board, &view, cx);
+        layer = layer.children(marks);
         if !running {
             for port in &ports {
                 layer = layer.child(self.canvas_port(t, relay, port, &view, cx));
@@ -690,6 +689,7 @@ impl RelaysPage {
                     .tooltip(kit::tip(message)),
             );
         }
+        layer = layer.children(opened_comments);
         let fit = board.clone();
         // The board's own controls, in one quiet row in its corner: out,
         // the zoom, in, and Fit.
@@ -1230,6 +1230,7 @@ impl RelaysPage {
                 ..
             } => {
                 if moved {
+                    self.flow_focus = Some(id.clone());
                     self.canvas_move(&id, from, now, cx);
                 } else {
                     self.edit_step(&id, cx);
@@ -1243,13 +1244,81 @@ impl RelaysPage {
             Drag::Pan(down, _) => {
                 let d = at - down;
                 let reach = WIRE_REACH / self.canvas.zoom;
-                if f32::from(d.x).hypot(f32::from(d.y)) <= size::DRAG_SLOP
-                    && let Some(wire) = board::wire_at(wires, world, reach)
-                {
-                    self.open_wire(wire.id.clone(), cx);
+                if f32::from(d.x).hypot(f32::from(d.y)) <= size::DRAG_SLOP {
+                    // Not a pan: the board or a wire is pressed, no card.
+                    self.flow_focus = None;
+                    if let Some(wire) = board::wire_at(wires, world, reach) {
+                        self.open_wire(wire.id.clone(), cx);
+                    }
+                    cx.notify();
                 }
             }
         }
+    }
+    /// The Delete key on the card drawn as chosen: asks at that card, as the
+    /// relay's own Delete asks at its "…" button. Whether there is such a
+    /// card.
+    pub(super) fn delete_chosen(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(id), Some(relay)) = (self.flow_focus.clone(), self.state.relay.as_ref()) else {
+            return false;
+        };
+        let Some(kind) = EditKind::of(relay, &id) else {
+            return false;
+        };
+        let board = self.shown_board(relay, false, cx);
+        let Some(card) = board.cards.iter().find(|c| c.id == id) else {
+            return false;
+        };
+        let title = relay.card_name(&id).to_owned();
+        let (left, top, _, _) = self.canvas.bounds.get();
+        let (x, y) = self.canvas.position(card.x + card.w, card.y + card.h);
+        let page = cx.entity().downgrade();
+        let row = MenuRow::new(
+            format!("Delete {}", kind.word().to_lowercase()),
+            move |_, cx| {
+                let _ = page.update(cx, |p, cx| p.delete_confirmed(kind, &id, cx));
+            },
+        )
+        .hint(format!(
+            "“{title}”: its wires go with it; Undo brings both back."
+        ));
+        let spot = Spot::point(point(px(left + x), px(top + y)));
+        self.host.confirm(spot, row, cx);
+        true
+    }
+    /// Deletes a card the user said yes to deleting: at once, or once the
+    /// write under way is over.
+    fn delete_confirmed(&mut self, kind: EditKind, id: &str, cx: &mut Context<Self>) {
+        if self.writing {
+            self.delete_waits = Some((kind, id.to_owned()));
+        } else if self.state.relay.is_some() {
+            self.write_board(edits::delete_card_patch(kind, id), WriteMode::Edit, cx);
+        } else {
+            self.say_not_deleted(cx);
+        }
+    }
+    /// The delete that waited for the write now over, whichever way it went.
+    pub(super) fn delete_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        let Some((kind, id)) = self.delete_waits.take() else {
+            return;
+        };
+        if self.state.relay.is_none() || self.state.relay_etag.is_none() {
+            self.say_not_deleted(cx);
+        } else if self.on_board(&id) {
+            // What the last write could not do stays said.
+            self.write_board(edits::delete_card_patch(kind, &id), WriteMode::Queued, cx);
+        }
+    }
+    fn say_not_deleted(&mut self, cx: &mut Context<Self>) {
+        let lost = "The card was not deleted: the relay was not loaded. Delete it again.";
+        self.state.error = Some(match self.state.error.take() {
+            Some(error) => format!("{error} {lost}"),
+            None => lost.to_owned(),
+        });
+        cx.notify();
     }
     fn canvas_move(&mut self, id: &str, from: (f32, f32), to: (f32, f32), cx: &mut Context<Self>) {
         let before = LayoutCard {
@@ -2600,8 +2669,13 @@ impl RelaysPage {
         }) else {
             return;
         };
-        // Open it before wiring: the editor waits for no write.
+        // Open it before wiring: the editor waits for no write. Its name is
+        // what the user gives it first, so the keyboard goes there.
         self.edit_step(&step.id, cx);
+        if self.editor.as_ref().is_some_and(|ed| ed.id == step.id) {
+            self.step_added = Some(step.id.clone());
+            self.names_step = true;
+        }
         if let (Some(from), Some(port)) = (from, step.inputs.first()) {
             let to = format!("{}:{}", step.id, port.id);
             self.canvas_wire(from, None, Some(to), cx);

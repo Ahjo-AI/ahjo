@@ -2,8 +2,9 @@
 //! started in (`#{session_path}`), wherever its panes have gone since. The
 //! deepest project holding the folder has it, and a Git worktree's folder
 //! counts as the same folder in its main checkout, so work beside a project
-//! (`/srv/ahjo-worktrees/x`) is the project's. A folder that is gone is in
-//! no project.
+//! (`/srv/ahjo-worktrees/x`) is the project's. So does the copy of a folder
+//! that a relay run's step works in ([`ahjo_node_kit::copied`]). A folder that is
+//! gone is in no project.
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ahjo_node_kit::checkout;
+use ahjo_node_kit::{checkout, copied};
 use ahjo_terminals_contract::SessionProject;
 use ahjo_terminals_contract::commands::ProjectSummary;
 use tokio::sync::watch;
@@ -43,6 +44,16 @@ struct Read {
     /// it had, so it stays private if it was.
     ways: Vec<PathBuf>,
     gone: bool,
+    /// Why it is not known what the folder stands for: it may be a private
+    /// one.
+    unknown: Option<String>,
+}
+
+/// What [`Places::of`] tells of a folder.
+pub struct Found {
+    /// The paths it goes by; `None` when it may go by others not known.
+    pub ways: Option<Vec<PathBuf>>,
+    pub project: Option<SessionProject>,
 }
 
 #[derive(Default)]
@@ -78,11 +89,7 @@ impl Places {
     /// session asked about for the first time has the projects walked
     /// behind the answer: its project may be new. One made around a running
     /// session shows after the next walk anyone asks for.
-    pub fn of(
-        self: &Arc<Self>,
-        session: &str,
-        folder: &str,
-    ) -> Option<(Vec<PathBuf>, Option<SessionProject>)> {
+    pub fn of(self: &Arc<Self>, session: &str, folder: &str) -> Option<Found> {
         let (read, fresh, asked) = {
             let mut folders = self.folders.lock().unwrap();
             let asked = *(folders.asked.entry(session.to_owned())).or_insert_with(Instant::now);
@@ -100,7 +107,8 @@ impl Places {
             true => None,
             false => holding(&read.ways, &self.projects.known()),
         };
-        Some((read.ways, project))
+        let ways = read.unknown.is_none().then_some(read.ways);
+        Some(Found { ways, project })
     }
 
     /// Reads those of `folders` not read lately, so [`Self::of`] can answer.
@@ -140,18 +148,25 @@ impl Places {
         let reading = tokio::task::spawn_blocking(move || {
             let mut changed = false;
             for folder in folders {
-                let ways = ways(Path::new(&folder));
+                let mut now = ways(Path::new(&folder));
                 let mut known = places.folders.lock().unwrap();
                 known.reading.remove(&folder);
                 let before = known.read.get(&folder).map(|(_, read)| read.clone());
-                let now = match ways.is_empty() {
-                    true => Read {
-                        ways: before.clone().unwrap_or_default().ways,
+                if now.gone {
+                    now = Read {
                         gone: true,
-                    },
-                    false => Read { ways, gone: false },
-                };
-                changed |= before.as_ref() != Some(&now);
+                        ..before.clone().unwrap_or_default()
+                    };
+                }
+                if before.as_ref() != Some(&now) {
+                    changed = true;
+                    // Not which folder: it may be a private one.
+                    if let Some(why) = &now.unknown {
+                        eprintln!(
+                            "ahjo: a session counts as private: which folder its own stands for is not known: {why}"
+                        );
+                    }
+                }
                 known.read.insert(folder, (Instant::now(), now));
                 drop(known);
                 places.landed.send_replace(());
@@ -180,23 +195,39 @@ fn holding(ways: &[PathBuf], projects: &[ProjectSummary]) -> Option<SessionProje
     })
 }
 
-/// The paths `folder` goes by, the one that decides first: in its
-/// worktree's main checkout, with links resolved, and as given. None when
-/// the folder is gone.
-fn ways(folder: &Path) -> Vec<PathBuf> {
+/// What `folder` is on disk. The paths it goes by have the one that decides
+/// first in front: the furthest it stands for ([`copied::origins`]), back to
+/// itself with links resolved, and as given.
+fn ways(folder: &Path) -> Read {
     let real = match folder.canonicalize() {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Read {
+                gone: true,
+                ..Read::default()
+            };
+        }
         // Windows resolves to a `\\?\` path, which no project is written as.
         Ok(real) if cfg!(unix) => real,
         // Another user's folder may not be readable; its path still says
-        // where it is.
+        // which project it is in.
         _ => folder.to_path_buf(),
     };
-    let mut ways: Vec<PathBuf> = checkout::in_main(&real).into_iter().collect();
-    ways.push(real);
+    let (mut ways, unknown) = match copied::origins(&real) {
+        Ok(ways) => (ways, None),
+        Err(error) => {
+            let main = checkout::in_main(&real);
+            let ways = std::iter::once(real).chain(main).collect();
+            (ways, Some(error.to_string()))
+        }
+    };
+    ways.reverse();
     ways.push(folder.to_path_buf());
     ways.dedup();
-    ways
+    Read {
+        ways,
+        gone: false,
+        unknown,
+    }
 }
 
 #[cfg(test)]
@@ -278,7 +309,7 @@ mod tests {
             project(&deep, "Deep"),
             project(&make("wt-listed"), "Copy"),
         ];
-        let of = |folder: &Path| holding(&ways(folder), &projects).map(|p| p.name);
+        let of = |folder: &Path| holding(&ways(folder).ways, &projects).map(|p| p.name);
         let named = |name: &str| Some(name.to_owned());
 
         assert_eq!(of(&app), named("App"));
@@ -317,6 +348,20 @@ mod tests {
         let lib = make("lib");
         std::fs::write(lib.join(".git"), "gitdir: ../app/.git/modules/lib\n").unwrap();
         assert_eq!(of(&lib), named("Shared"));
+
+        // A relay run's copy of a folder, or of a worktree, is that folder's,
+        // wherever in the copy.
+        std::fs::create_dir_all(root.join("wt/fix/x")).unwrap();
+        for (n, original) in ["app", "wt/fix"].into_iter().enumerate() {
+            let holder = make(&format!("copies/{n}/step"));
+            copied::mark(&holder, &root.join(original)).unwrap();
+            for copy in ["work", "work/x", "work/parts/deep"] {
+                let copy = make(&format!("copies/{n}/step/{copy}"));
+                let deep = copy.ends_with("deep");
+                let project = if deep { "Deep" } else { "App" };
+                assert_eq!(of(&copy), named(project), "{}", copy.display());
+            }
+        }
 
         assert_eq!(
             of(&root.join("app/gone")),

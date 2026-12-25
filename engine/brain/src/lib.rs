@@ -66,7 +66,7 @@ use memory::Busy;
 use model::Model;
 pub use page::Page;
 use pages::Edge;
-pub use past::{Day, Filed, Recent, Worked};
+pub use past::{Commit, Day, Days, Filed, Recent, Span, Spanned, Then, Worked};
 pub use policy::FILE as POLICY_FILE;
 pub use quote::NotSaid;
 pub use relation::Relation;
@@ -75,7 +75,7 @@ pub use remote::Unpushed;
 pub use search::{Found, Partial, Results, Search};
 pub use sources::Unread;
 pub use tend::{Left, Moved, Tended, Way};
-pub use writes::{From, New, Version, Written};
+pub use writes::{From, New, Version, Written, version};
 
 /// A brain's folder, open for reading.
 pub struct Brain {

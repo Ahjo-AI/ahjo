@@ -49,5 +49,13 @@
       "precision_at_3": 0.81,
       "mean_answer_bytes": 548
     }
+  },
+  "answers": {
+    "attention_show": 4600,
+    "session_list": 5200,
+    "issue_show": 6300,
+    "issue_search": 4900,
+    "brain_search": 4300,
+    "brain_show": 10200
   }
 }

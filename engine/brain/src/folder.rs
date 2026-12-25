@@ -224,6 +224,42 @@ impl Moment {
 mod tests {
     use super::*;
 
+    /// As in a folder of another machine (ahjo-7fjq).
+    #[test]
+    fn without_events_a_page_that_still_does_not_read_is_no_change() {
+        let dir = tempfile::tempdir().unwrap();
+        // Long ago, so that a page that reads has a stamp.
+        let put = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join("notes").join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            file.set_modified(long_ago).unwrap();
+        };
+        std::fs::create_dir(dir.path().join("notes")).unwrap();
+        put("keel.md", b"# Keel\n");
+        put("mast.md", b"# Mast \xff\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            put("sail.md", b"# Sail\n");
+            let shut = std::fs::Permissions::from_mode(0o000);
+            std::fs::set_permissions(dir.path().join("notes/sail.md"), shut).unwrap();
+        }
+        let folder = Folder::new(dir.path(), "", Known::default());
+        folder.held().watch = Watch::default();
+        assert!(!folder.held().watch.is_heard());
+        let first = folder.now().unwrap();
+        let fault = |now: &Moment| now.pages.at("notes/mast.md").unwrap().fault.clone();
+        assert!(fault(&first).is_some());
+        assert!(Arc::ptr_eq(&first, &folder.now().unwrap()));
+
+        put("mast.md", b"# Mast\n");
+        let mended = folder.now().unwrap();
+        assert!(!Arc::ptr_eq(&first, &mended));
+        assert_eq!(fault(&mended), None);
+    }
+
     #[test]
     fn a_change_that_no_event_told_of_is_found_by_the_next_whole_look() {
         let dir = tempfile::tempdir().unwrap();

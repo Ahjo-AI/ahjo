@@ -438,8 +438,7 @@ impl Issues {
             .write(&bead.folder, &args)
             .await
             .map_err(refused)?;
-        // The list shows only how many there are, which the store's watcher
-        // sends on.
+        self.refresh();
         self.changed(&bead.reference).await
     }
 
@@ -452,7 +451,11 @@ impl Issues {
     }
 
     /// Every comment on a Bead, the newest last; none for a GitHub issue.
+    /// A Bead the store counts none on is not asked about.
     pub async fn all_comments(&self, item: &Item) -> Result<Vec<IssueComment>, Error> {
+        if item.comment_count == 0 && !item.is_uncounted {
+            return Ok(Vec::new());
+        }
         let Ok(IssueRef::Bead { folder, id, .. }) =
             ahjo_issue_contract::issue_ref::parse_resolved(&item.reference)
         else {

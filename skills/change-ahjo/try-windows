@@ -23,11 +23,19 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
               click <x> <y>      a left click at the last screenshot's pixels,
                                  in the deepest window there: a web view's
                                  page too
+              dblclick <x> <y>   a double click there, as click's
               rclick <x> <y>     a right click there, as click's
               select <x> <y> <x2> <y2>
                                  the left button held from x, y to x2, y2
                                  and let go, as selecting words in the app
                                  itself (drag is a web page's)
+              copied <x> <y> <x2> <y2>
+                                 selects as select does, prints the text the
+                                 app copied, as JSON (null when it copied
+                                 none), keeps it in eval.txt and puts the
+                                 user's clipboard back. On a locked Windows
+                                 no program gets the clipboard: the step
+                                 fails, says so and touches nothing
               hover <selector>   the mouse over the middle of that element of
                                  the web page shown (a hover)
               drag <selector> <dx> <dy>
@@ -95,8 +103,11 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             and v2 this one, and start as if Update had just restarted them
             from v1: each says Ahjo 2 is in place, with What moved
 
+Tries go one at a time: a second one says whose it waits for and starts when
+that one ends.
+
 Prints the folder with swarm-<page>.png, desk.png and brain.png, the apps'
-logs, the node's log and what eval steps read.
+logs, the node's log and what eval and copied steps read (eval.txt).
 EOF
 }
 
@@ -133,9 +144,23 @@ started=$(date +%s)
 say() { printf '[%3ss] %s\n' $(( $(date +%s) - started )) "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 
+# One try at a time, from here to the end: tries share the two checkouts
+# above and their builds, so a try keeps the lock while `heavy` queues it. The
+# others wait here, however long, each told once whose try it waits for: the
+# lock's file says who holds it. Opened to append, so a waiting try leaves
+# that readable.
+LOCK=$HOME/.cache/ahjo-dev/try.lock
 mkdir -p "$HOME/.cache/ahjo-dev"
-exec 9>"$HOME/.cache/ahjo-dev/try.lock"
-flock -n 9 || die "another try-windows is running"
+exec 9>>"$LOCK"
+if ! flock -n 9; then
+  holder=$(cat "$LOCK")
+  say "waiting for another try to end: ${holder:-it does not say whose}"
+  flock 9
+  say "its turn came"
+fi
+session=
+[ -z "${TMUX_PANE:-}" ] || session=$(tmux display-message -p -t "$TMUX_PANE" '#S' 2>/dev/null) || session=
+echo "$commit${session:+, from session $session}, pid $$ in $PWD, since $(date +%H:%M:%S)" > "$LOCK"
 
 git -C $REPO fetch -q origin
 sha=$(git -C $REPO rev-parse --verify "$commit^{commit}") || die "no commit $commit"
@@ -150,7 +175,7 @@ RUN=/mnt/c/Users/pertt/AppData/Local/Temp/ahjo-try/$stamp-$$
 mkdir -p "$RUN"
 RUNW=$(wslpath -w "$RUN")
 TASK=ahjo-try-$$
-pids=()
+pids=() builds=()
 
 # schtasks.exe, asked again when WSL could not start it: about one start of a
 # Windows program in 25 ends so after 10 s under load (accept4 failed 110).
@@ -209,6 +234,9 @@ cleanup() {
   for f in "$RUN"/appdata/Ahjo/*.log; do
     [ -e "$f" ] && cp "$f" "$out/"
   done
+  # A try stopped while it builds, or queues to, takes its builds along: the
+  # next one uses the same checkouts.
+  [ ${#builds[@]} -gt 0 ] && kill "${builds[@]}" 2>/dev/null && wait "${builds[@]}" 2>/dev/null
   [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null && wait "${pids[@]}" 2>/dev/null
   "$TMUX_BIN" -S "$S/tmux.sock" kill-server 2>/dev/null
   rm -rf "$S" 2>/dev/null
@@ -264,14 +292,17 @@ if wants brain && git -C $REPO merge-base --is-ancestor e220edc0 "$sha"; then
   linux_crates+=(-p brain)
 fi
 for a in "${apps[@]}"; do win_crates+=(-p "ahjo-app-$a"); done
-(cd "$LINUX" && heavy run --memory 4 --note "try-windows node $short" -- \
-  env PKG_CONFIG=/usr/bin/pkg-config cargo build --release "${linux_crates[@]}") > "$out/build-node.log" 2>&1 &
-node_build=$!
-(cd "$WIN" && heavy run --memory 9 --note "try-windows apps $short" -- \
-  "$CARGO_EXE" build --release "${win_crates[@]}") > "$out/build-apps.log" 2>&1 &
-apps_build=$!
+# Without the lock (9>&-): cargo may start sccache's server, which lives on
+# after the try and would keep every later one waiting.
+(cd "$LINUX" && exec heavy run --memory 4 --note "try-windows node $short" -- \
+  env PKG_CONFIG=/usr/bin/pkg-config cargo build --release "${linux_crates[@]}") > "$out/build-node.log" 2>&1 9>&- &
+node_build=$! builds=($!)
+(cd "$WIN" && exec heavy run --memory 9 --note "try-windows apps $short" -- \
+  "$CARGO_EXE" build --release "${win_crates[@]}") > "$out/build-apps.log" 2>&1 9>&- &
+apps_build=$! builds+=($!)
 wait $node_build || die "node build failed: $out/build-node.log"
 wait $apps_build || die "apps build failed: $out/build-apps.log"
+builds=()
 say "built"
 AHJO=$LINUX/target/release/ahjo
 
@@ -664,7 +695,7 @@ for walked in "${walk[@]}"; do
       done
       "$AHJO" view open "${words[@]}" --node $node >/dev/null || die "step '$walked' refused"
       sleep 1 ;;
-    click|rclick|select)
+    click|dblclick|rclick|select)
       step "$verb" "$app" $rest
       say "$app $verb $rest landed in $(tr -d '\r' < "$RUN/result.txt")" ;;
     hover)
@@ -676,11 +707,11 @@ for walked in "${walk[@]}"; do
     type|key)
       step "$verb" "$app" "$rest"
       say "$app $verb $rest went to $(tr -d '\r' < "$RUN/result.txt")" ;;
-    eval)
-      step eval "$app" "$rest"
+    eval|copied)
+      if [ $verb = eval ]; then step eval "$app" "$rest"; else step copied "$app" $rest; fi
       value=$(tr -d '\r' < "$RUN/result.txt")
-      printf '%s\t%s\t%s\n' "$app" "$rest" "$value" >> "$out/eval.txt"
-      say "$app eval $rest => $value" ;;
+      printf '%s\t%s\t%s\n' "$app" "$([ $verb = eval ] || echo "$verb ")$rest" "$value" >> "$out/eval.txt"
+      say "$app $verb $rest => $value" ;;
     wait)
       sleep "$rest" ;;
     launched)

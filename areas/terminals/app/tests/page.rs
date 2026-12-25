@@ -32,6 +32,7 @@ use gpui::{
 
 const AREAS: &[Listing] = &[ahjo_terminals::LISTING];
 const AREAS_WITH_FILES: &[Listing] = &[ahjo_terminals::LISTING, ahjo_files::LISTING];
+const AREAS_WITH_HARNESS: &[Listing] = &[ahjo_terminals::LISTING, ahjo_harness::LISTING];
 
 thread_local! {
     static PAGE: RefCell<Option<Entity<Terminals>>> = const { RefCell::new(None) };
@@ -173,6 +174,19 @@ fn start_config(
     files: bool,
     bash: bool,
 ) -> Option<Running> {
+    start_with_quota(label, harness, restart, files, bash, None)
+}
+
+/// [`start_config`] on a node that reads the quota of Claude and agy with
+/// the programs in `quota`, a home of its own.
+fn start_with_quota(
+    label: &str,
+    harness: bool,
+    restart: bool,
+    files: bool,
+    bash: bool,
+    quota: Option<std::path::PathBuf>,
+) -> Option<Running> {
     let label = label.to_string();
     let (ready, wait) = mpsc::channel();
     let (stop, stopped) = mpsc::channel();
@@ -215,6 +229,15 @@ fn start_config(
                 format!("{config}\n[files]\nroots = [{:?}]\n", dir.display().to_string())
             } else {
                 config
+            };
+            let (areas, config) = match &quota {
+                Some(home) => (
+                    AREAS_WITH_HARNESS,
+                    format!(
+                        "{config}\n[harness]\nhome = {home:?}\npath = [{home:?}]\nquota = [\"claude\", \"agy\"]\n"
+                    ),
+                ),
+                None => (areas, config),
             };
             let node = Node::start(areas, &config).await.expect("a node");
             let _ = ready.send(Some((node.url(), node.id(), tmux.socket_path(), dir.clone())));
@@ -5346,7 +5369,7 @@ fn a_match_of_an_ended_pane_says_so_and_opens_nothing(cx: &mut TestAppContext) {
             let (matches, _) = p.fleet.found()?;
             let i = matches
                 .iter()
-                .position(|m| m.of.as_ref().is_some_and(|(_, name)| name == session))?;
+                .position(|m| m.of.as_ref().is_some_and(|of| of.name == session))?;
             Some((i, matches[i].ended))
         })
     };
@@ -5504,6 +5527,46 @@ fn typing_while_reading_history_reaches_the_program_and_keeps_the_history(cx: &m
     cx.simulate_keystrokes("shift-end");
     until(cx, "back at the live screen", |cx| {
         page.read_with(cx, |p, _| p.histories.is_empty()) && shown(cx).contains("docked-42")
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// The link goes while a window waits for its history, which then never
+/// comes: once the link is back the window opens one again (ahjo-krtm).
+#[gpui::test]
+fn a_history_lost_with_the_link_can_be_opened_again(cx: &mut TestAppContext) {
+    let Some(running) = start("history-lost") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "history-lost", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.simulate_input("seq 1 300");
+    cx.simulate_keystrokes("enter");
+    until(cx, "output reached the terminal", |cx| {
+        shown(cx).lines().any(|line| line == "300")
+    });
+    let node = ahjo_core::NodeId(running.node.clone());
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.open_history(0, cx);
+            assert_eq!(p.history_wanted.len(), 1, "one is awaited");
+            p.link_changed(&node, Some(LinkState::Connecting), window, cx);
+            assert!(p.history_wanted.is_empty(), "none can come any more");
+            p.link_changed(&node, Some(LinkState::Open), window, cx);
+            p.sync(cx);
+        })
+    });
+    // The node lists its sessions on a new link; this one is the old.
+    tmux(&running, &["new-session", "-d", "-s", "gamma"]);
+    until(cx, "the sessions listed again", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "gamma"))
+    });
+    until(cx, "alpha's screen again", |cx| {
+        shown(cx).lines().any(|line| line == "300")
+    });
+    cx.simulate_keystrokes("shift-pageup");
+    until(cx, "the history open", |cx| {
+        page.read_with(cx, |p, _| p.histories.contains_key(&0))
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
@@ -6638,6 +6701,74 @@ fn a_session_is_renamed_where_its_name_is_shown(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A name the node refuses is still in its field, with why: the app had not
+/// heard of the session that has it (ahjo-77hp).
+#[gpui::test]
+fn a_name_the_node_refuses_stays_in_its_field(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-rename-refused") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "rename-refused", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let key = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    let rename = page.read_with(cx, |p, _| {
+        let items = p.row_menu(&key).into_iter();
+        let mut renames = items.filter(|r| r.label.starts_with("Rename"));
+        renames
+            .next()
+            .and_then(|r| r.run)
+            .expect("the menu renames")
+    });
+    cx.update(|window, cx| rename(window, cx));
+    until(cx, "the name's field", |cx| {
+        cx.debug_bounds("session-name-field").is_some()
+    });
+    cx.simulate_input("beta");
+    page.update(cx, |p, cx| {
+        let node = p.fleet.get_mut(&running.node).unwrap();
+        node.sessions.retain(|s| s.name != "beta");
+        p.fleet.all.retain(|s| s.name != "beta");
+        p.name_edit.update(cx, |e, cx| e.commit(cx));
+    });
+    let said = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let status = s.hub().read(cx).frame.read(cx).status.clone();
+            status.map(|s| s.text).unwrap_or_default()
+        })
+    };
+    // Its answer is taken only as the app next runs.
+    let is_asked = page.read_with(cx, |p, _| !p.renames.is_empty());
+    assert!(is_asked, "the node was not asked: {}", said(cx));
+    until(cx, "the node's answer", |cx| {
+        page.read_with(cx, |p, _| p.renames.is_empty())
+    });
+    let said = said(cx);
+    assert!(said.contains("Could not rename alpha to beta"), "{said}");
+    assert!(cx.debug_bounds("session-name-field").is_some(), "{said}");
+    let typed = page.read_with(cx, |p, cx| p.name_edit.read(cx).text(cx));
+    assert_eq!(typed, "beta");
+    // The keyboard is still in it.
+    cx.simulate_input("2");
+    cx.simulate_keystrokes("enter");
+    let renamed = Key {
+        name: "beta2".into(),
+        ..key
+    };
+    until(cx, "alpha renamed beta2, its field closed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.session(&renamed).is_some())
+            && cx.debug_bounds("session-name-field").is_none()
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// A narrow window's head keeps the session's whole name: Send, which its
 /// menu has too, gives way first.
 #[gpui::test]
@@ -7051,4 +7182,66 @@ fn enter_in_the_rail_filter_peeks_at_the_row_its_arrows_chose(cx: &mut TestAppCo
         peeked(cx) == Some(second.clone())
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// At first contact, with no reading kept, Claude's number is in its row
+/// while agy still reads (ahjo-2ig7).
+#[gpui::test]
+fn a_slow_provider_holds_up_no_other_at_first_contact(cx: &mut TestAppContext) {
+    let home = ahjo_testkit::fresh_dir("quota-ui");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/.credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fake"}}"#,
+    )
+    .unwrap();
+    ahjo_testkit::tmux::write_script(
+        &home.join("curl"),
+        "#!/bin/sh\nwhile IFS= read -r l; do :; done\nprintf '%s\\n200 ' '{\"seven_day\":{\"utilization\":92.0}}'\n",
+    );
+    // agy answers once the test has seen Claude's number.
+    let go = home.join("go");
+    ahjo_testkit::tmux::write_script(
+        &home.join("agy-account"),
+        format!(
+            "#!/bin/sh\nn=0\nwhile [ ! -e '{}' ]; do n=$((n+1)); [ $n -lt 1200 ] || exit 5; /bin/sleep 0.05; done\n\
+             echo '{{\"accounts\":[{{\"name\":\"main\",\"left\":71,\"at\":123}}]}}'\n",
+            go.display()
+        ),
+    );
+    let Some(running) = start_with_quota(
+        "terminals-quota",
+        false,
+        false,
+        false,
+        false,
+        Some(home.clone()),
+    ) else {
+        return;
+    };
+    let (_shell, cx, _settings) = open_with_alpha(&running, "quota", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    // Each row: its provider, the week left in it, and whether it reads.
+    let rows = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            (p.quota.rows.iter())
+                .map(|r| {
+                    let left = r.quota.week.map(|w| w.left as i64);
+                    (r.quota.harness.clone(), left, r.reading)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    until(cx, "Claude's number while agy reads", |cx| {
+        rows(cx)
+            == [
+                ("claude".into(), Some(8), false),
+                ("agy".into(), None, true),
+            ]
+    });
+    std::fs::write(&go, "").unwrap();
+    until(cx, "agy's number", |cx| {
+        rows(cx)[1] == ("agy".into(), Some(71), false)
+    });
+    let _ = std::fs::remove_dir_all(home);
 }

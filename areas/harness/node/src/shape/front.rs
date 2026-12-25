@@ -1,9 +1,17 @@
 //! The front matter of a skill or a rule where the program reads it as YAML and
-//! leaves out what is none: `agy` 1.6.3, by the library of Go, and Pi 1.10.0,
-//! by that of JavaScript. A YAML parser reads it here, event by event, so that
-//! nothing a file repeats or nests takes more memory than its text. Every case
-//! in the tests was given to the program; the difference known is quoted text
-//! or a list that goes on at the start of a line, which `agy` alone takes.
+//! leaves out what is none: `agy` 1.6.3, by the library of Go, Pi 1.10.0, by
+//! that of JavaScript, and Codex 0.179.0, by one of Rust. A YAML parser reads
+//! it here, event by event, so that nothing a file repeats or nests takes more
+//! memory than its text. Every case in the tests was given to the program.
+//!
+//! The differences known, none of them in 154 real skill files. `agy` alone
+//! takes quoted text or a list that goes on at the start of a line, tabs that
+//! indent a table in brackets, `[-, a]`, and `\'` in double quotes; it refuses
+//! `\/` in them and a front matter whose keys are all indented. Pi refuses a
+//! tab before the first key, and takes `\ud83d\ude00` in quotes. Both refuse a
+//! bracket that closes after plain text ending in a quote or a bracket, and
+//! both take a space before the comma after quoted text. Spaces that follow
+//! one another in a name are shown as one.
 
 use saphyr_parser::{Event, Parser, ScalarStyle};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +30,9 @@ pub enum Of<'a> {
     AgyRule(&'a [&'a str]),
     /// A skill of Pi, which takes YAML alone, and `true` only without quotes.
     PiSkill,
+    /// A skill of Codex: what does not read as it stands is read again with
+    /// quotes round each line's text that has a colon or an odd first letter.
+    CodexSkill,
 }
 
 /// Why a front matter says nothing here.
@@ -43,51 +54,114 @@ pub const LONG: &str = "this node cannot read it: its front matter is over 64 KB
 /// What the front matter says, each text on one line and a list or a table
 /// as an empty one.
 pub fn front(text: &str, of: Of) -> Result<BTreeMap<String, String>, Unread> {
-    let lines = lines(text, of).ok_or(Unread::Refused)?;
+    let own;
+    let lines = match of {
+        Of::PiSkill => {
+            own = text.replace("\r\n", "\n").replace('\r', "\n");
+            pi_lines(&own)
+        }
+        _ => lines(text, of),
+    };
+    let lines = lines.ok_or(Unread::Refused)?;
     if lines.iter().map(|line| line.len() + 1).sum::<usize>() > MOST {
         return Err(Unread::Long);
     }
-    said(&lines, of).ok_or(Unread::Refused)
+    let again = || match of {
+        Of::CodexSkill => {
+            let lines: Vec<String> = lines.iter().map(|line| requoted(line)).collect();
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            said(&lines, of)
+        }
+        _ => None,
+    };
+    said(&lines, of).or_else(again).ok_or(Unread::Refused)
+}
+
+/// What Pi takes for the front matter: from the text's first dashes to the
+/// next line that begins with some, whatever comes after either.
+fn pi_lines(text: &str) -> Option<Vec<&str>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = text.strip_prefix("---")?;
+    let yaml = &rest[..rest.find("\n---")?];
+    // It leaves out one letter after the dashes, a line break as a rule.
+    let mut letters = yaml.chars();
+    letters.next();
+    let yaml = letters.as_str();
+    Some(match yaml.len() > MOST {
+        // Too long, which its first line alone says.
+        true => vec![yaml],
+        false => yaml.lines().collect(),
+    })
 }
 
 /// The lines between the two of dashes; none when they are not there.
 fn lines<'a>(text: &'a str, of: Of) -> Option<Vec<&'a str>> {
+    let whole = text;
     let text = text.trim_start_matches('\u{feff}');
     let text = match of {
-        Of::PiSkill => text,
         Of::AgySkill | Of::AgyRule(_) => text.trim_start(),
+        // It takes no byte order mark, and dashes that stand further in.
+        Of::CodexSkill | Of::PiSkill => whole,
+    };
+    let dashes = |line: &str| match of {
+        Of::CodexSkill => line.trim() == "---",
+        _ => line.trim_end() == "---",
     };
     let mut lines = text.lines();
-    if lines.next()?.trim_end() != "---" {
+    if !dashes(lines.next()?) {
         return None;
     }
-    let mut lines: Vec<&str> = lines.collect();
-    let end = lines.iter().position(|line| line.trim_end() == "---")?;
-    lines.truncate(end);
-    Some(lines)
+    // No line after the closing dashes, nor one after what is too long, is
+    // kept: a file may be 16 MB of blank ones.
+    let (mut out, mut size) = (vec![], 0);
+    for line in lines {
+        if dashes(line) {
+            return Some(out);
+        }
+        if size <= MOST {
+            size += line.len() + 1;
+            out.push(line);
+        }
+    }
+    None
 }
 
 /// What these lines say; none when the program cannot read them.
 fn said(lines: &[&str], of: Of) -> Option<BTreeMap<String, String>> {
     let globs = match of {
         Of::AgyRule(globs) => globs,
-        Of::AgySkill | Of::PiSkill => &[],
+        Of::AgySkill | Of::PiSkill | Of::CodexSkill => &[],
     };
     let mut out = BTreeMap::new();
-    let repeats = !matches!(of, Of::PiSkill);
+    let repeats = match of {
+        Of::PiSkill => Repeats::Nowhere,
+        Of::AgySkill | Of::AgyRule(_) => Repeats::Within,
+        Of::CodexSkill => Repeats::Unknown(&["name", "description", "metadata"]),
+    };
     for (key, value) in fields(&written(lines, of, globs), repeats)? {
         let is_text = ["name", "description"].contains(&&*key) || globs.contains(&&*key);
         let said = match (of, &value) {
-            (_, None) if is_text => return None,
-            (Of::AgySkill, value) if key == ASKED && !value.as_ref().is_some_and(flag) => {
+            // Pi takes another name for none, and gives the folder's.
+            (Of::PiSkill, value) if key == "name" && !value.text().is_some_and(is_words) => {
+                String::new()
+            }
+            (Of::PiSkill, Value::Text(value)) if is_text && !is_words(value) => String::new(),
+            (_, Value::List | Value::Table) if is_text => return None,
+            (Of::AgySkill | Of::CodexSkill, Value::List) if key == "metadata" => return None,
+            (Of::AgySkill | Of::CodexSkill, Value::Text(value))
+                if key == "metadata" && !value.text.is_empty() =>
+            {
                 return None;
             }
-            (Of::PiSkill, Some(value)) if key == ASKED => {
+            (Of::AgySkill, value) if key == ASKED && !value.text().is_some_and(flag) => {
+                return None;
+            }
+            (Of::PiSkill, Value::Text(value)) if key == ASKED => {
                 let asked = value.plain && ["true", "True", "TRUE"].contains(&&*value.text);
                 asked.to_string()
             }
-            (_, Some(value)) => value.text.clone(),
-            (_, None) => String::new(),
+            (_, Value::Text(value)) => value.text.clone(),
+            (_, Value::List | Value::Table) => String::new(),
         };
         out.insert(key, said);
     }
@@ -110,7 +184,7 @@ fn written(lines: &[&str], of: Of, globs: &[&str]) -> String {
             out.push(' ');
         }
         match of {
-            Of::PiSkill => out.push_str(line),
+            Of::PiSkill | Of::CodexSkill => out.push_str(line),
             Of::AgySkill | Of::AgyRule(_) => match quoted(line, globs) {
                 Some(line) => out.push_str(&line),
                 None => out.push_str(line),
@@ -143,11 +217,64 @@ fn quoted(line: &str, globs: &[&str]) -> Option<String> {
     let_pass.then(|| format!("{key}: '{}'", value.replace('\'', "''")))
 }
 
+/// This line as Codex reads it the second time.
+fn requoted(line: &str) -> String {
+    let Some((key, value)) = line.split_once(": ").or_else(|| line.split_once(":\t")) else {
+        return line.to_owned();
+    };
+    let value = value.trim();
+    let value = value.split(" #").next().unwrap_or(value).trim_end();
+    let odd = value.contains(": ")
+        || value.contains(":\t")
+        || value.starts_with(['`', '@'])
+        || value.starts_with(['[', '{']) && Parser::new_from_str(value).any(|event| event.is_err());
+    if key.trim_start().starts_with('#') || value.starts_with(['"', '\'', '|', '>']) || !odd {
+        return line.to_owned();
+    }
+    format!("{key}: '{}'", value.replace('\'', "''"))
+}
+
 /// A text in the front matter, on one line.
 struct Text {
     text: String,
     /// Not in quotes, nor a block of its own.
     plain: bool,
+}
+
+/// What stands behind a key.
+enum Value {
+    Text(Text),
+    List,
+    Table,
+}
+
+impl Value {
+    fn text(&self) -> Option<&Text> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::List | Self::Table => None,
+        }
+    }
+}
+
+/// Whether Pi has a text here, and not a number, a yes, a no or nothing.
+fn is_words(value: &Text) -> bool {
+    let text = value.text.as_str();
+    let number = |text: &str| {
+        let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+        let based = |start: &str, base: u32| {
+            let rest = text.strip_prefix(start);
+            rest.is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_digit(base)))
+        };
+        // `inf` and `nan` are words, and `f64` takes them.
+        digits.starts_with(|c: char| c == '.' || c.is_ascii_digit()) && text.parse::<f64>().is_ok()
+            || [".inf", ".Inf", ".INF"].contains(&digits)
+            || [".nan", ".NaN", ".NAN"].contains(&text)
+            || based("0x", 16)
+            || based("0o", 8)
+    };
+    const FLAGS: &[&str] = &["true", "True", "TRUE", "false", "False", "FALSE"];
+    !(value.plain && (text.is_empty() || FLAGS.contains(&text) || number(text)))
 }
 
 /// Whether `value` is a yes or a no to `agy`: in quotes `true` and `false`
@@ -165,25 +292,35 @@ enum Open {
     Table(BTreeSet<String>, Option<String>),
 }
 
-/// The keys of the table that this YAML is, each with its text, or none for
-/// a list or a table; none when it is no YAML or no table. A key stands in a
-/// table once, in one further down more often when it `repeats`.
-fn fields(yaml: &str, repeats: bool) -> Option<Vec<(String, Option<Text>)>> {
+/// Where a key may stand in a table more than once.
+#[derive(Clone, Copy)]
+enum Repeats<'a> {
+    Nowhere,
+    /// In a table further down.
+    Within,
+    /// Anywhere, but for these at the top.
+    Unknown(&'a [&'a str]),
+}
+
+/// The keys of the table that this YAML is, each with what stands behind it;
+/// none when it is no YAML or no table.
+fn fields(yaml: &str, repeats: Repeats) -> Option<Vec<(String, Value)>> {
     let mut open: Vec<Open> = vec![];
     let mut out = vec![];
     for event in Parser::new_from_str(yaml) {
         let (event, _) = event.ok()?;
-        let text = match &event {
+        let value = match &event {
             Event::Scalar(text, style, ..) => {
                 let plain = *style == ScalarStyle::Plain;
                 let null = plain && ["~", "null", "Null", "NULL"].contains(&&**text);
                 let words: Vec<&str> = text.split_whitespace().filter(|_| !null).collect();
-                Some(Text {
+                Value::Text(Text {
                     text: words.join(" "),
                     plain,
                 })
             }
-            Event::SequenceStart(..) | Event::MappingStart(..) | Event::Alias(..) => None,
+            Event::SequenceStart(..) => Value::List,
+            Event::MappingStart(..) | Event::Alias(..) => Value::Table,
             Event::SequenceEnd | Event::MappingEnd => {
                 open.pop();
                 continue;
@@ -195,12 +332,20 @@ fn fields(yaml: &str, repeats: bool) -> Option<Vec<(String, Option<Text>)>> {
             None if !matches!(event, Event::MappingStart(..)) => return None,
             None | Some(Open::List) => {}
             Some(Open::Table(keys, next)) => match next.take() {
-                Some(key) if top => out.push((key, text)),
+                Some(key) if top => out.push((key, value)),
                 Some(_) => {}
                 None => {
                     // A list or a table can be a key too, of no name here.
-                    let key = text.map_or(format!("?{}", keys.len()), |key| key.text);
-                    if !keys.insert(key.clone()) && (top || !repeats) {
+                    let key = match value {
+                        Value::Text(key) => key.text,
+                        Value::List | Value::Table => format!("?{}", keys.len()),
+                    };
+                    let once = match repeats {
+                        Repeats::Nowhere => true,
+                        Repeats::Within => top,
+                        Repeats::Unknown(known) => top && known.contains(&&*key),
+                    };
+                    if !keys.insert(key.clone()) && once {
                         return None;
                     }
                     *next = Some(key);
@@ -311,6 +456,93 @@ mod tests {
         }
         assert!(front("\u{feff}\n---\n---\nBody.\n", Of::AgySkill).is_ok());
         assert!(front("---\ndescription: a\n", Of::AgySkill).is_err());
+        for (text, good) in [
+            ("x", false),
+            ("\n  - a: b", false),
+            ("", true),
+            ("{}", true),
+        ] {
+            assert_eq!(read(&format!("metadata: {text}"), &[]), good, "{text}");
+        }
+    }
+
+    /// Each was put in a skill and Codex 0.179.0 asked for its skills.
+    #[test]
+    fn front_matter_reads_as_codex_reads_it() {
+        let read = |text: &str| {
+            let skill = format!("---\nname: one\ndescription: {text}\n---\nBody.\n");
+            let front = front(&skill, Of::CodexSkill).ok()?;
+            Some(front["description"].clone())
+        };
+        for (good, said) in [
+            ("Use when: a thing", "Use when: a thing"),
+            ("Use this: and that:", "Use this: and that:"),
+            ("a: b # c", "a: b"),
+            ("a:\tb", "a: b"),
+            ("[a] b", "[a] b"),
+            ("[a: b", "[a: b"),
+            ("[a, b] c: d", "[a, b] c: d"),
+            ("{a} b", "{a} b"),
+            ("{a: b}", "{a: b}"),
+            ("`x` is it", "`x` is it"),
+            ("@me does", "@me does"),
+            ("- a: b", "- a: b"),
+            ("*a: b", "*a: b"),
+            ("%a: b", "%a: b"),
+            ("a: 'b'", "a: 'b'"),
+            (">\n  a\n  b", "a b"),
+            ("true", "true"),
+            ("123", "123"),
+            ("null", ""),
+            ("d\nother: [a] [b]", "d"),
+            ("d\nmetadata:\n  a: b: c", "d"),
+            ("d\nmetadata:\n  a: `b`", "d"),
+            ("d\nmetadata:\n  a: 1\n  a: 2", "d"),
+            ("d\nother: a\nother: b", "d"),
+            ("d\n# c: d: e", "d"),
+        ] {
+            assert_eq!(read(good).as_deref(), Some(said), "{good}");
+        }
+        for bad in [
+            "Use this:",
+            "[a, b]",
+            "[a]",
+            "- a",
+            "*a",
+            "%a",
+            "& b",
+            "| b",
+            "? b",
+            ", b",
+            "] b",
+            "\"never ends",
+            "\"a\" b",
+            "'a' b: c",
+            "\"a\": b",
+            "\"a\\qb\"",
+            "a: b\n  c",
+            "a\n  b: c",
+            "a\ndescription: b",
+            "d\nmetadata: x",
+            "d\nmetadata:\n  - a: b: c",
+            "d\nmetadata:\n  a: b:",
+            "d\nmetadata:\n\ta: b",
+            "d\nother: \"a\" b",
+            "d\nother: a:",
+            "d\npaths:\n  - **/*.ts",
+        ] {
+            assert_eq!(read(bad), None, "{bad}");
+        }
+        let whole = |text: &str| front(text, Of::CodexSkill).is_ok();
+        assert!(whole(" ---\ndescription: d\n  ---\n") && whole("--- \r\na: b\r\n---\r\n"));
+        for bad in [
+            "\u{feff}---\na: b\n---\n",
+            "\n---\na: b\n---\n",
+            "---\na: b\n",
+            "----\na: b\n---\n",
+        ] {
+            assert!(!whole(bad), "{bad:?}");
+        }
     }
 
     /// Each was given to the parser of Pi 1.10.0, whose skill it is only when
@@ -333,6 +565,14 @@ mod tests {
             ("-dash", "-dash"),
             ("?ask", "?ask"),
             ("null", ""),
+            ("123", ""),
+            ("-1.5e3", ""),
+            ("0x1F", ""),
+            ("True", ""),
+            ("\"123\"", "123"),
+            ("1.2.3", "1.2.3"),
+            ("yes", "yes"),
+            ("infinity", "infinity"),
             (
                 "\n  \"Use when: on the next line\"",
                 "Use when: on the next line",
@@ -377,6 +617,31 @@ mod tests {
             "Good.\nlicense: \"a\"\n}",
         ] {
             assert_eq!(read(bad), None, "{bad}");
+        }
+        for (text, said) in [
+            ("one", "one"),
+            ("123", ""),
+            ("true", ""),
+            ("[a]", ""),
+            ("'1'", "1"),
+        ] {
+            let skill = format!("---\nname: {text}\ndescription: d\n---\n");
+            assert_eq!(front(&skill, Of::PiSkill).unwrap()["name"], said, "{text}");
+        }
+        for good in [
+            "---\ra: b\r---\r",
+            "----\na: b\n----\n",
+            "---\na: b\n---Body",
+            "\u{feff}---\na: b\n---\n",
+        ] {
+            assert_eq!(front(good, Of::PiSkill).unwrap()["a"], "b", "{good:?}");
+        }
+        for bad in [
+            "\u{feff}\u{feff}---\na: b\n---\n",
+            " ---\na: b\n---\n",
+            "---\na: b\n ---\n",
+        ] {
+            assert!(front(bad, Of::PiSkill).is_err(), "{bad:?}");
         }
         for (text, asked) in [("true", "true"), ("True", "true"), ("\"true\"", "false")] {
             let skill = format!("---\n{ASKED}: {text}\n---\n");

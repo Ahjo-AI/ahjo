@@ -4,9 +4,12 @@
 #![cfg(unix)]
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_testkit::node::Node;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
 
 static BD: OnceLock<String> = OnceLock::new();
 fn build(setup: &Setup) -> anyhow::Result<Built> {
@@ -34,8 +37,7 @@ async fn start_as(area: Listing, label: &str, prefix: &str, count: usize) -> (No
         ahjo_testkit::tmux::write_script(&program, include_str!("fixtures/work/fake-bd.sh"));
         program.display().to_string()
     });
-    std::fs::create_dir(dir.join(".beads")).unwrap();
-    std::fs::write(dir.join(".beads/prefix"), prefix).unwrap();
+    ahjo_testkit::beads::store(&dir, prefix);
     let config = format!(
         "[issue]\nprojects = [\"beads {}\"]\nrepositories = [\"github o/r\"]\n",
         dir.display()
@@ -421,6 +423,47 @@ async fn comments_are_added_and_read_back_newest_last() {
     assert_eq!(all[1]["text"], "--status=closed");
     assert_eq!(all[22]["text"], "C23");
 
+    // A summary counts them without a second run of bd, which takes as long
+    // as the first (ahjo-k1dq.17), and gives as many as are asked for.
+    calls(&dir);
+    let short = node
+        .call("issue_show", json!({"ref": "cm-1", "full": false}))
+        .await
+        .unwrap();
+    assert_eq!(short["earlier_comments"], 23, "{short}");
+    assert!(short.get("comments").is_none(), "{short}");
+    let runs = calls(&dir);
+    assert!(!runs.iter().any(|c| c.starts_with("comments")), "{runs:?}");
+    let two = node
+        .call("issue_show", json!({"ref": "cm-1", "limit": 2}))
+        .await
+        .unwrap();
+    assert_eq!(two["comments"][1]["text"], "C23", "{two}");
+    assert_eq!(two["earlier_comments"], 21);
+    // One added since is counted: the count is as fresh as the comments.
+    node.call("issue_comment", json!({"ref": "cm-1", "text": "C24"}))
+        .await
+        .unwrap();
+    let short = node
+        .call("issue_show", json!({"ref": "cm-1", "full": false}))
+        .await
+        .unwrap();
+    assert_eq!(short["earlier_comments"], 24, "{short}");
+    // A bd that gives no count is said to give none, and its comments are read.
+    std::fs::write(dir.join(".beads/no-counts"), "").unwrap();
+    let short = node
+        .call("issue_show", json!({"ref": "cm-1", "full": false}))
+        .await
+        .unwrap();
+    let said = short["shortened"].as_str().unwrap();
+    assert!(said.contains("comments, which bd did not count"), "{said}");
+    let whole = node
+        .call("issue_show", json!({"ref": "cm-1"}))
+        .await
+        .unwrap();
+    assert_eq!(whole["earlier_comments"], 4, "{whole}");
+    std::fs::remove_file(dir.join(".beads/no-counts")).unwrap();
+
     // Refusals write nothing.
     calls(&dir);
     for (args, expected) in [
@@ -440,6 +483,41 @@ async fn comments_are_added_and_read_back_newest_last() {
         );
     }
     assert!(writes(&dir).is_empty());
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A store without a readable Dolt manifest is read once per watch, so a
+/// comment's own command has to have it read again (ahjo-l1rq).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_reaches_the_watchers_of_a_store_without_a_manifest() {
+    let (node, dir) = start("issue-comment-watched", "cw", 1).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+    let watch = Message::Binary(vec![ahjo_issue_contract::WATCH, 1].into());
+    ws.send(watch).await.unwrap();
+    let mut counted = async |want: u64| {
+        let seen = async {
+            loop {
+                let data = ws.next().await.unwrap().unwrap().into_data();
+                if data.first() == Some(&ahjo_issue_contract::SNAPSHOT) {
+                    let said: Value = serde_json::from_slice(&data[1..]).unwrap();
+                    let item = &said["projects"][0]["items"][0];
+                    if item["id"] == "cw-1" && item["comment_count"].as_u64().unwrap_or(0) == want {
+                        return;
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(ahjo_testkit::timeout(Duration::from_secs(10)), seen)
+            .await
+            .unwrap_or_else(|_| panic!("no snapshot counted {want} comments"));
+    };
+    counted(0).await;
+    let comment = json!({"ref": "cw-1", "text": "Seen again."});
+    node.call("issue_comment", comment).await.unwrap();
+    counted(1).await;
+    drop(ws);
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -741,6 +819,9 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
         .find(|name| name.starts_with("bz-"))
         .unwrap();
     let busy = dir.join(".beads/busy");
+    // Comments are read of a Bead that has some.
+    let comment = json!({"ref": id, "text": "Looked at."});
+    node.call("issue_comment", comment).await.unwrap();
 
     // The change was made, and only reading back the item, then its
     // comments, got no answer.

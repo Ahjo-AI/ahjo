@@ -6,6 +6,7 @@ mod apps;
 mod ask;
 mod connector;
 mod corpus;
+mod days;
 mod limits;
 mod mixed;
 mod tend;

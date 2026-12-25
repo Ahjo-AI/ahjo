@@ -1060,16 +1060,26 @@ pub fn handover_note(config: &Config, ask: &Ask, gone: &str) -> String {
         .join(" ")
 }
 
-/// His answer in a few words, with how many marks he made on the media: his
-/// words may be only there.
+/// His answer in a few words, with how many marks he made on the media and
+/// how many files came with it: his words may be only there.
 fn said(ask: &Ask) -> String {
     let on_media = ask.marks.iter().filter(|mark| !mark.on_text());
     let marks = ahjo_desk_contract::marks_counted(on_media.map(|mark| mark.kind == "pin"));
+    let files = ask.answer.as_ref().and_then(files_with);
     let is_wordless = |a: &Answer| a.verdict == "marks" && a.comment.trim().is_empty();
-    if !ask.marks.is_empty() && ask.answer.as_ref().is_some_and(is_wordless) {
+    if ask.answer.as_ref().is_some_and(is_wordless) {
         // Those on a document's words are read there.
-        return marks.map_or("marks only".into(), |marks| format!("marks only ({marks})"));
+        let only = marks
+            .as_ref()
+            .map_or("marks only".into(), |marks| format!("marks only ({marks})"));
+        match (ask.marks.is_empty(), &files) {
+            (false, Some(files)) => return format!("{only}, {files}"),
+            (false, None) => return only,
+            (true, Some(files)) => return files.clone(),
+            (true, None) => {}
+        }
     }
+    let files = files.map_or_else(String::new, |files| format!(", {files}"));
     let marks = marks.map_or_else(String::new, |marks| format!(" + {marks}"));
     ask.answer
         .as_ref()
@@ -1088,6 +1098,21 @@ fn said(ask: &Ask) -> String {
         })
         .unwrap_or_else(|| "answered".into())
         + &marks
+        + &files
+}
+
+/// `with 2 files`, or `with 1 picture` when no file has a name of its own.
+fn files_with(answer: &Answer) -> Option<String> {
+    let all = &answer.attachments;
+    let word = match all.iter().any(|file| file.name.is_some()) {
+        true => "file",
+        false => "picture",
+    };
+    match all.len() {
+        0 => None,
+        1 => Some(format!("with 1 {word}")),
+        count => Some(format!("with {count} {word}s")),
+    }
 }
 
 // ---- A desk, whichever server keeps it ----
@@ -1797,6 +1822,38 @@ mod handover_tests {
         assert_eq!(says("marks", "", &["pin", "tick"]), "marks only (1 pin)");
         assert_eq!(says("marks", "", &["tick"]), "marks only");
         assert_eq!(says("marks", "See", &["pin"]), "answered in words + 1 pin");
+    }
+
+    #[test]
+    fn the_note_says_how_many_files_came_with_the_answer() {
+        let mut a = answered();
+        let mut says = |verdict: &str, marks: usize, names: &[Option<&str>]| {
+            let answer = a.answer.as_mut().unwrap();
+            (answer.verdict, answer.comment) = (verdict.into(), String::new());
+            answer.attachments = (names.iter())
+                .map(|name| crate::model::Attached {
+                    name: name.map(str::to_owned),
+                    ..Default::default()
+                })
+                .collect();
+            let pin = crate::model::Mark {
+                kind: "pin".into(),
+                ..Default::default()
+            };
+            a.marks = vec![pin; marks];
+            let (c, words) = (landmass(), said(&a));
+            assert!(note(&c, &a).contains(&format!("({words})")));
+            words
+        };
+        let file = Some("notes.txt");
+        assert_eq!(says("marks", 1, &[file]), "marks only (1 pin), with 1 file");
+        assert_eq!(says("pick", 0, &[None]), "picked B, with 1 picture");
+        assert_eq!(
+            says("pick", 2, &[None, None]),
+            "picked B + 2 pins, with 2 pictures"
+        );
+        assert_eq!(says("accept", 0, &[None, file]), "looks good, with 2 files");
+        assert_eq!(says("marks", 0, &[file]), "with 1 file");
     }
 
     /// With no name or command set, what Desk types into a session names

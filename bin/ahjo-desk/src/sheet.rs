@@ -10,10 +10,11 @@ use crate::app::{Aim, DeskApp};
 use crate::marks;
 use crate::menus::Target;
 use crate::model::{Ask, Mark};
-use crate::paper::{self, Extra, Followed, Kind as Block, Level, Piece, Rect, Shown, Style};
+use crate::paper::{self, Followed, Level, Paper, Rect};
 use crate::tokens::{self, paper as P};
 use ahjo_app_kit::popup::{OpensPopup, Spot};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, rgba};
+use ahjo_app_kit::widgets::document::{Block, Is, Kind, Piece, Style};
 use ahjo_app_kit::widgets::select;
 use ahjo_app_kit::widgets::{kit, path_picker};
 use gpui::{
@@ -53,7 +54,7 @@ pub(crate) fn inks() -> Inks {
     }
 }
 
-/// A mark as one piece of text draws it.
+/// A mark as one piece of text draws it, `range` in the document's bytes.
 #[derive(Clone)]
 struct Stroked {
     seed: String,
@@ -64,7 +65,8 @@ struct Stroked {
     width: f32,
 }
 
-/// What the page washes behind words: the passage in hand, and new words.
+/// What the page washes behind words, in the document's bytes: the passage
+/// in hand, and new words.
 #[derive(Clone, Default)]
 struct Washes {
     chosen: Option<Range<usize>>,
@@ -121,12 +123,12 @@ impl DeskApp {
             if let Some(m) = paper::mark_at(&self.marks(), from) {
                 self.grading.chosen = paper::range(&m);
                 self.grading.mark = Some(m.id);
-            } else if let Some(piece) = piece_of(&paper.plain, from) {
-                self.grading.chosen = paper::passage_at(piece, from, level);
+            } else if let Some(passage) = paper.passage_at(from, level) {
+                self.grading.chosen = Some(passage);
                 self.grading.tapped = Some(from);
             }
         } else {
-            let r = paper::trimmed(&paper.text, from.min(to)..from.max(to) + 1);
+            let r = paper.dragged(from, to);
             if !r.is_empty() {
                 self.grading.mark = self
                     .marks()
@@ -148,10 +150,10 @@ impl DeskApp {
     pub fn set_level(&mut self, level: Level, cx: &mut Context<Self>) {
         self.grading.level = level;
         if let (Some(at), Some(paper)) = (self.grading.tapped, self.paper())
-            && let Some(piece) = piece_of(&paper.plain, at)
+            && let Some(passage) = paper.passage_at(at, level)
         {
             self.prose.borrow_mut().clear();
-            self.grading.chosen = paper::passage_at(piece, at, level);
+            self.grading.chosen = Some(passage);
             self.grading.mark = None;
         }
         cx.notify();
@@ -310,8 +312,13 @@ impl DeskApp {
         let changes = paper.before.is_some() && !self.grading.hide_changes;
         let (shown, gone_blocks) = paper.shown(&marks, changes);
         let washes = Washes {
-            chosen: self.grading.pressed().or(self.grading.chosen.clone()),
-            new: if changes { paper.new_since() } else { vec![] },
+            chosen: (self.grading.pressed())
+                .or(self.grading.chosen.clone())
+                .map(|r| paper.bytes(&r)),
+            new: match changes {
+                true => paper.new_since().iter().map(|r| paper.bytes(r)).collect(),
+                false => vec![],
+            },
         };
         // The last round's marks, where their words are now.
         let mut olds: Vec<(Mark, Vec<Range<usize>>, Followed)> = vec![];
@@ -328,7 +335,7 @@ impl DeskApp {
                 Some(Stroked {
                     seed: m.id.clone(),
                     kind: m.kind.clone(),
-                    range: paper::range(m)?,
+                    range: paper.bytes(&paper::range(m)?),
                     color: k.grade,
                     width: if m.kind == "tick" { P::TICK } else { P::STROKE },
                 })
@@ -339,7 +346,7 @@ impl DeskApp {
                 strokes.push(Stroked {
                     seed: format!("{}-old-{i}", m.id),
                     kind: m.kind.clone(),
-                    range: r.clone(),
+                    range: paper.bytes(r),
                     color: k.old,
                     width: P::STROKE_OLD,
                 });
@@ -354,9 +361,10 @@ impl DeskApp {
         let mut tray = self.paper_tray(t, cx);
         let tray_after = self.grading.chosen.as_ref().and_then(|r| {
             let last = r.end.saturating_sub(1).max(r.start);
+            let last = paper.bytes(&(last..last)).start;
             shown
                 .iter()
-                .position(|s| (s.block.start..=s.block.end).contains(&last))
+                .position(|b| (b.bytes.start..=b.bytes.end).contains(&last))
         });
         for (i, s) in shown.iter().enumerate() {
             for (_, words) in gone_blocks.iter().filter(|(at, _)| *at == i) {
@@ -365,12 +373,15 @@ impl DeskApp {
             let round = paper.before.as_ref().map(|b| b.round);
             // On a narrow sheet a table's notes go under their cells, not
             // under the whole table.
-            let in_cells = !wide && matches!(s.block.kind, Block::Table(_));
+            let in_cells = !wide && matches!(s.kind, Kind::Table(_));
             let cell_notes: Vec<Vec<AnyElement>> = if in_cells {
                 s.pieces
                     .iter()
                     .map(|p| match p.span() {
-                        Some(r) => self.margin_notes(t, &k, r, &marks, &olds, round, cx),
+                        Some(r) => {
+                            let r = paper.chars(&r);
+                            self.margin_notes(t, &k, r, &marks, &olds, round, cx)
+                        }
                         None => vec![],
                     })
                     .collect()
@@ -380,7 +391,8 @@ impl DeskApp {
             let notes = if in_cells {
                 vec![]
             } else {
-                let r = s.block.start..s.block.end + 1;
+                let r = paper.chars(&s.bytes);
+                let r = r.start..r.end + 1;
                 self.margin_notes(t, &k, r, &marks, &olds, round, cx)
             };
             // A wide sheet keeps its notes in the margin; a narrow one
@@ -395,7 +407,7 @@ impl DeskApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.block(t, &k, s, &strokes, &washes, cell_notes, cx)),
+                            .child(self.block(t, &k, s, &paper, &strokes, &washes, cell_notes, cx)),
                     )
                     .child(
                         div()
@@ -496,16 +508,17 @@ impl DeskApp {
         &self,
         t: &Theme,
         k: &Inks,
-        s: &Shown,
+        s: &Block,
+        paper: &Rc<Paper>,
         strokes: &Rc<Vec<Stroked>>,
         washes: &Washes,
         cell_notes: Vec<Vec<AnyElement>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut cell_notes = cell_notes.into_iter();
-        let text = |p: &Piece, cx: &mut Context<Self>| piece(p, k, strokes, washes, cx);
-        match &s.block.kind {
-            Block::Heading(level) => {
+        let text = |p: &Piece, cx: &mut Context<Self>| piece(p, k, paper, strokes, washes, cx);
+        let set = match &s.kind {
+            Kind::Heading(level) => {
                 let size = match level {
                     1 => P::H1,
                     2 => P::H2,
@@ -521,40 +534,21 @@ impl DeskApp {
                     .children(s.pieces.first().map(|p| text(p, cx)))
                     .into_any_element()
             }
-            Block::Item { number, depth } => div()
-                .flex()
-                .gap(px(10.))
-                .pl(px(*depth as f32 * P::TEXT * 1.4))
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(P::TEXT * 0.8))
-                        .flex()
-                        .justify_end()
-                        .text_color(k.soft)
-                        .child(match number {
-                            Some(n) => div().child(n.clone()),
-                            None => div()
-                                .mt(px(P::TEXT * P::LEADING / 2. - 3.))
-                                .size(px(6.))
-                                .rounded(px(P::DOT_CORNER))
-                                .bg(k.ink),
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .children(s.pieces.first().map(|p| text(p, cx))),
-                )
-                .into_any_element(),
-            Block::Quote => div()
-                .pl(px(P::TEXT * 1.2))
-                .italic()
-                .text_color(k.soft)
-                .children(s.pieces.first().map(|p| text(p, cx)))
-                .into_any_element(),
-            Block::Code => div()
+            Kind::Item(item) => {
+                let mark = match (item.checked, &item.number) {
+                    (Some(true), _) => div().child("\u{2611}"),
+                    (Some(false), _) => div().child("\u{2610}"),
+                    (None, Some(n)) => div().child(n.clone()),
+                    (None, None) => div()
+                        .mt(px(P::TEXT * P::LEADING / 2. - 3.))
+                        .size(px(6.))
+                        .rounded(px(P::DOT_CORNER))
+                        .bg(k.ink),
+                };
+                let words = div().children(s.pieces.first().map(|p| text(p, cx)));
+                beside(k, s.depth, mark, words.into_any_element()).into_any_element()
+            }
+            Kind::Code(_) | Kind::Front => div()
                 .px(px(12.))
                 .py(px(10.))
                 .rounded(px(P::CORNER))
@@ -564,12 +558,12 @@ impl DeskApp {
                 .line_height(px(P::TEXT * 0.8 * 1.5))
                 .children(s.pieces.first().map(|p| text(p, cx)))
                 .into_any_element(),
-            Block::Rule => div()
+            Kind::Rule => div()
                 .my(px(P::BLOCK_GAP))
                 .h(px(1.5))
                 .bg(k.rule)
                 .into_any_element(),
-            Block::Table(rows) => {
+            Kind::Table(rows) => {
                 let mut cells = s.pieces.iter();
                 let mut table = div()
                     .w_full()
@@ -600,10 +594,24 @@ impl DeskApp {
                 }
                 table.into_any_element()
             }
-            Block::Para => div()
+            Kind::Para => div()
                 .children(s.pieces.first().map(|p| text(p, cx)))
                 .into_any_element(),
+        };
+        // What an item holds stands under its words.
+        let set = match (&s.kind, s.depth) {
+            (Kind::Item(_), _) | (_, 0) => set,
+            (_, depth) => beside(k, depth - 1, div(), set).into_any_element(),
+        };
+        if s.quotes == 0 {
+            return set;
         }
+        div()
+            .pl(px(P::TEXT * 1.2 * s.quotes as f32))
+            .italic()
+            .text_color(k.soft)
+            .child(set)
+            .into_any_element()
     }
 
     /// The notes on passages ending in `span`: his, then the last
@@ -1127,12 +1135,22 @@ fn grade(_t: &Theme, k: &Inks, ask: &Ask) -> Option<Div> {
     )
 }
 
-/// The piece of the plain page that shows the document's character `at`.
-fn piece_of(shown: &[Shown], at: usize) -> Option<&Piece> {
-    shown
-        .iter()
-        .flat_map(|s| s.pieces.iter())
-        .find(|p| p.src.contains(&Some(at)))
+/// A block with `mark` before it, as deep in as `depth` items.
+fn beside(k: &Inks, depth: usize, mark: Div, block: AnyElement) -> Div {
+    div()
+        .flex()
+        .gap(px(10.))
+        .pl(px(depth as f32 * P::TEXT * 1.4))
+        .child(
+            div()
+                .flex_none()
+                .min_w(px(P::TEXT * 0.8))
+                .flex()
+                .justify_end()
+                .text_color(k.soft)
+                .child(mark),
+        )
+        .child(div().flex_1().min_w_0().child(block))
 }
 
 /// One text of the page: its words styled, washed and inked, taking his
@@ -1140,6 +1158,7 @@ fn piece_of(shown: &[Shown], at: usize) -> Option<&Piece> {
 fn piece(
     p: &Piece,
     k: &Inks,
+    paper: &Rc<Paper>,
     strokes: &Rc<Vec<Stroked>>,
     washes: &Washes,
     cx: &mut Context<DeskApp>,
@@ -1150,8 +1169,9 @@ fn piece(
     let mut spans: Vec<(Range<usize>, HighlightStyle)> = vec![];
     let mut faces: Vec<Range<usize>> = vec![];
     let mut monos: Vec<Range<usize>> = vec![];
-    for (r, style) in &p.styles {
-        let h = match style {
+    for span in &p.spans {
+        let r = &span.drawn;
+        let h = match &span.style {
             Style::Bold => HighlightStyle {
                 font_weight: Some(FontWeight::BOLD),
                 ..Default::default()
@@ -1174,7 +1194,7 @@ fn piece(
                 }),
                 ..Default::default()
             },
-            Style::Link => HighlightStyle {
+            Style::Link(_) | Style::Picture(_) => HighlightStyle {
                 underline: Some(UnderlineStyle {
                     thickness: px(1.),
                     color: Some(k.rule),
@@ -1185,9 +1205,10 @@ fn piece(
         };
         spans.push((r.clone(), h));
     }
-    for (r, extra) in &p.extras {
-        match extra {
-            Extra::Rewrite => {
+    for s in &p.stretches {
+        let r = &s.drawn;
+        match s.is {
+            Is::Added(paper::REWRITE) => {
                 faces.push(r.clone());
                 spans.push((
                     r.clone(),
@@ -1197,7 +1218,7 @@ fn piece(
                     },
                 ));
             }
-            Extra::Gone => spans.push((
+            Is::Added(_) => spans.push((
                 r.clone(),
                 HighlightStyle {
                     color: Some(k.gone),
@@ -1208,10 +1229,11 @@ fn piece(
                     ..Default::default()
                 },
             )),
+            _ => {}
         }
     }
     for r in &washes.new {
-        if let Some(b) = p.bytes_of(r) {
+        if let Some(b) = p.drawn(r) {
             spans.push((
                 b,
                 HighlightStyle {
@@ -1221,7 +1243,7 @@ fn piece(
             ));
         }
     }
-    if let Some(b) = washes.chosen.as_ref().and_then(|r| p.bytes_of(r)) {
+    if let Some(b) = washes.chosen.as_ref().and_then(|r| p.drawn(r)) {
         spans.push((
             b,
             HighlightStyle {
@@ -1241,16 +1263,16 @@ fn piece(
         .with_font_family_overrides(families);
     let layout = text.layout().clone();
     let piece = Rc::new(p.clone());
+    let at = {
+        let (layout, piece, paper) = (layout.clone(), piece.clone(), paper.clone());
+        Rc::new(move |p: Point<Pixels>| source_under(&layout, &piece, &paper, p))
+    };
     let mine: Vec<Stroked> = strokes
         .iter()
-        .filter(|s| p.bytes_of(&s.range).is_some())
+        .filter(|s| p.drawn(&s.range).is_some())
         .cloned()
         .collect();
-    let (down, moved, right) = (
-        (layout.clone(), piece.clone()),
-        (layout.clone(), piece.clone()),
-        (layout.clone(), piece.clone()),
-    );
+    let (down, moved, right) = (at.clone(), at.clone(), at);
     let ink = (layout, piece);
     div()
         .relative()
@@ -1258,7 +1280,7 @@ fn piece(
             MouseButton::Left,
             cx.listener(move |app, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                if let Some(at) = source_under(&down.0, &down.1, e.position) {
+                if let Some(at) = down(e.position) {
                     app.press_text(at, cx);
                 }
             }),
@@ -1269,7 +1291,7 @@ fn piece(
             MouseButton::Right,
             cx.listener(move |app, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                if let Some(at) = source_under(&right.0, &right.1, e.position) {
+                if let Some(at) = right(e.position) {
                     app.context_menu(Target::Paper(at), Spot::point(e.position), cx);
                 }
             }),
@@ -1277,7 +1299,7 @@ fn piece(
         .on_mouse_move(cx.listener(move |app, e: &MouseMoveEvent, _, cx| {
             if e.pressed_button == Some(MouseButton::Left)
                 && app.grading.press.is_some()
-                && let Some(at) = source_under(&moved.0, &moved.1, e.position)
+                && let Some(at) = moved(e.position)
             {
                 app.drag_text(at, cx);
             }
@@ -1298,14 +1320,20 @@ fn piece(
         .into_any_element()
 }
 
-/// The document's character under a point of a piece's text.
-fn source_under(layout: &TextLayout, p: &Piece, at: gpui::Point<Pixels>) -> Option<usize> {
+/// The document's character under a point of a piece's text; under words
+/// written in, the one before them.
+fn source_under(layout: &TextLayout, p: &Piece, paper: &Paper, at: Point<Pixels>) -> Option<usize> {
     let i = layout.index_for_position(at).unwrap_or_else(|i| i);
-    let mut i = i.min(p.text.len().saturating_sub(1));
-    while !p.text.is_char_boundary(i) {
-        i -= 1;
-    }
-    p.source_at(i)
+    let i = p
+        .text
+        .floor_char_boundary(i.min(p.text.len().saturating_sub(1)));
+    let own = p.own(i).or_else(|| {
+        let mut letters = p.letters().map(|(at, _, bytes)| (at, bytes));
+        let first = letters.next()?;
+        let before = letters.take_while(|(at, _)| *at < i).last();
+        Some(before.unwrap_or(first).1)
+    })?;
+    Some(paper.chars(&own).start)
 }
 
 /// The hand font over rewrites and the mono face over code, in order.
@@ -1396,7 +1424,7 @@ fn glyph_box(at: Point<Pixels>, next: Option<Point<Pixels>>, left: Pixels, h: f3
 /// A mark's strokes over a piece's words; a tick only where its passage
 /// ends.
 fn paint_mark(layout: &TextLayout, p: &Piece, s: &Stroked, window: &mut Window) {
-    let Some(bytes) = p.bytes_of(&s.range) else {
+    let Some(bytes) = p.drawn(&s.range) else {
         return;
     };
     // A rewrite strikes only the words it replaces, not itself.
@@ -1404,7 +1432,8 @@ fn paint_mark(layout: &TextLayout, p: &Piece, s: &Stroked, window: &mut Window) 
     if lines.is_empty() {
         return;
     }
-    let ends_here = p.src.contains(&Some(s.range.end.saturating_sub(1)));
+    let last = s.range.end.saturating_sub(1);
+    let ends_here = p.drawn(&(last..s.range.end)).is_some();
     if s.kind == "tick" && !ends_here {
         return;
     }

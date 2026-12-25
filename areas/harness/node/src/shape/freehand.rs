@@ -25,7 +25,9 @@
 //! Slash commands (`commands/*.md`) are messages someone sends, and
 //! `models.json` is a cache of what models can do: neither is shown.
 
-use super::{Roots, ancestors, instruction, json_file, main_root, shadow, shown, source, target};
+use super::{
+    Roots, ancestors, instruction, json_file, main_root, odd, shadow, shown, source, target,
+};
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
     events,
@@ -145,6 +147,11 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     }
     shape.files = vec![source(&file, Origin::User, true)];
 
+    let refused = root
+        .as_deref()
+        .and_then(|root| refusal(root, owner(&roots.home.dir)));
+    shape.notes.extend(refused);
+
     let project = root.clone().unwrap_or_else(|| dir.clone());
     let trust = match config.value["projects"][shown(&project)].as_str() {
         Some("trusted") => Trust::Yes,
@@ -163,8 +170,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
 /// The root of the Git repository `dir` is in, as `git rev-parse
 /// --show-toplevel` finds it: a `.git` folder that is no repository is
 /// passed by, a `.git` file that leads to none or to one without a work tree
-/// ends the search, as a bare one does. Not told here: Git also refuses a repository of another
-/// user.
+/// ends the search, as a bare one does.
 fn repository(dir: &Path) -> Option<PathBuf> {
     for d in dir.ancestors() {
         let git = d.join(".git");
@@ -178,6 +184,39 @@ fn repository(dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The folder a `.git` file at `root` leads to.
+fn git_folder(root: &Path) -> Option<PathBuf> {
+    let text = super::reading::text(&root.join(".git")).ok()?;
+    Some(root.join(text.trim().strip_prefix("gitdir:")?.trim()))
+}
+
+/// The user who owns `at`, whom Git compares with the one who runs it.
+#[cfg(unix)]
+fn owner(at: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(at).ok().map(|meta| meta.uid())
+}
+
+#[cfg(not(unix))]
+fn owner(_: &Path) -> Option<u32> {
+    None
+}
+
+/// What to say of a repository at `root` with a part that is not `mine`. What
+/// Freehand 0.1.5 does then was seen in a run where Git was told that the
+/// owner is another.
+fn refusal(root: &Path, mine: Option<u32>) -> Option<String> {
+    let mut parts = vec![root.to_owned(), root.join(".git")];
+    parts.extend(git_folder(root));
+    let others = |part: &PathBuf| owner(part).is_some_and(|owner| Some(owner) != mine);
+    parts.iter().any(others).then(|| format!(
+        "{} belongs to another user. Unless safe.directory in Git's settings names it, Git refuses \
+         it, and Freehand then takes the folder it starts in for one outside a repository: only \
+         that folder's own files count, once it is trusted itself",
+        shown(root)
+    ))
 }
 
 /// Whether the Git repository `at` says it has no work tree. A worktree of
@@ -258,11 +297,13 @@ fn instructions(
         Origin::User,
         (Load::Start, vec![], None),
     );
+    let mut passed: Vec<String> = vec![];
     let inside = ancestors(dir)
         .into_iter()
         .filter(|d| d.starts_with(project));
     for d in inside {
         let (first, second) = (d.join("AGENTS.md"), d.join("CLAUDE.md"));
+        passed.extend([&first, &second].into_iter().filter_map(|file| odd(file)));
         if !first.is_file() {
             add(&second, Origin::Project, standing(trust, config));
             continue;
@@ -274,6 +315,7 @@ fn instructions(
             add(&second, Origin::Project, (Load::Off, vec![], Some(why)));
         }
     }
+    notes.extend(passed);
     out
 }
 
@@ -553,7 +595,17 @@ fn servers(config: &Config) -> Vec<Server> {
                 file: config.path.clone(),
                 origin: Origin::User,
                 on,
-                why: (!on).then(|| "it has neither a command nor a url".into()),
+                why: if !on {
+                    Some("it has neither a command nor a url".into())
+                } else if v["command"].is_array() {
+                    Some(
+                        "the model is told of it, but its command is a list, which Freehand takes \
+                         for the name of one program"
+                            .into(),
+                    )
+                } else {
+                    None
+                },
                 basis: Some(Basis::Observed),
                 modes: vec![],
             }
@@ -591,7 +643,8 @@ fn facts(config: &Config, project: &Path, trust: Trust, moved: Option<&String>) 
             Some(effort),
             Basis::Inferred,
             &from,
-            "Freehand takes the nearest level that the model offers",
+            "Freehand sends the nearest level that the model offers, the default's for a word it \
+             does not know, and nothing where it does not know that the model takes one",
         ));
     }
     let whole = "for exactly this folder; one above it does not count";
@@ -669,4 +722,20 @@ fn facts(config: &Config, project: &Path, trust: Trust, moved: Option<&String>) 
          run; the second can add servers of its own",
     ));
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_of_another_user_is_said_to_be_one() {
+        let root = std::env::temp_dir().join(format!("ahjo-owner-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let mine = owner(&root);
+        assert_eq!(refusal(&root, mine), None);
+        let other = refusal(&root, mine.map(|id| id + 1)).unwrap();
+        assert!(other.contains(&shown(&root)) && other.contains("safe.directory"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

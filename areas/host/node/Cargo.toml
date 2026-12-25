@@ -13,6 +13,7 @@ schemars.workspace = true
 ahjo-admission = { path = "../../../engine/admission" }
 ahjo-core = { path = "../../../kit/core" }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
+ahjo-term = { path = "../../../engine/term" }
 ahjo-host-contract = { path = "../contract" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }

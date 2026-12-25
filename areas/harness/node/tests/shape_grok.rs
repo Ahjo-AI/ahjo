@@ -1080,6 +1080,9 @@ async fn claude_import_marker_and_event_names() {
             "beforeShellExecution": [{"hooks": [{"type": "command", "command": "before-shell"}]}],
             "afterAgentResponse": [{"hooks": [{"type": "command", "command": "after-response"}]}],
             "afterAgentThought": [{"hooks": [{"type": "command", "command": "after-thought"}]}],
+            "PRETOOLUSE": [{"hooks": [{"type": "command", "command": "loud"}]}],
+            "pre-tool-use": [{"hooks": [{"type": "command", "command": "dashed"}]}],
+            "before_shell_execution": [{"hooks": [{"type": "command", "command": "snake-shell"}]}],
             "NoSuch": [{"hooks": [{"type": "command", "command": "no-such"}]}],
             "PermissionRequest": [{"hooks": [{"type": "command", "command": "perm-req"}]}]
         }})
@@ -1207,7 +1210,7 @@ async fn claude_import_marker_and_event_names() {
         assert_eq!(h["at"]["event"], written, "{run}: {h}");
         assert_eq!(h["on"], true, "{run}: {h}");
     }
-    for run in ["no-such", "perm-req"] {
+    for run in ["no-such", "perm-req", "loud", "dashed", "snake-shell"] {
         let h = find(&v, "hooks", "run", run);
         assert_eq!(h["on"], false, "{run}: {h}");
         assert!(
@@ -1215,6 +1218,48 @@ async fn claude_import_marker_and_event_names() {
             "{run}: {h}"
         );
     }
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Grok 2.0.25 reads the import marker in the user's own file alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_grok_leaves_unsaid_is_told_or_noted() {
+    let home = fresh_dir("ahjo-harness-grok-rest-home");
+    let srv = fresh_dir("ahjo-harness-grok-rest-srv");
+    let project = srv.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let servers = json!({"mcpServers": {"c": {"command": "c"}}});
+    put(&home.join(".claude.json"), &servers.to_string());
+    let marker = "[claude_compat]\nimported = true\n";
+    put(&home.join(".grok/managed_config.toml"), marker);
+    put(&home.join(".grok/requirements.toml"), marker);
+    for (name, paths) in [("none", "paths:\n"), ("some", "paths: \"*.rs\"\n")] {
+        let text = format!("---\nname: {name}\ndescription: d\n{paths}---\n");
+        put(
+            &home.join(".grok/skills").join(name).join("SKILL.md"),
+            &text,
+        );
+    }
+    // A worktree, whose main checkout has the rules Grok also follows.
+    let main = srv.join("main");
+    let own = main.join(".git/worktrees/proj");
+    put(&own.join("HEAD"), "ref: refs/heads/x\n");
+    put(
+        &project.join(".git"),
+        &format!("gitdir: {}\n", own.display()),
+    );
+    let rules = main.join(".claude/settings.local.json");
+    put(&rules, r#"{"permissions": {"deny": ["Bash(x)"]}}"#);
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    assert_eq!(find(&v, "servers", "name", "c")["on"], true);
+    assert_eq!(find(&v, "skills", "name", "none")["load"], "start");
+    assert_eq!(find(&v, "skills", "name", "some")["load"], "later");
+    let notes = v["notes"].to_string();
+    assert!(notes.contains(&*rules.to_string_lossy()), "{notes}");
     node.stop().await;
     for d in [&home, &srv] {
         std::fs::remove_dir_all(d).unwrap();

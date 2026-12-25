@@ -426,6 +426,11 @@ pub mod reader {
     pub const LIST: f32 = super::ty::TITLE;
     pub const CODE: f32 = 13.;
     pub const PARA_GAP: f32 = 14.;
+    /// Between the lines of the page's head, between its parts, and under
+    /// the last of them.
+    pub const HEAD_ROW: f32 = 12.;
+    pub const PART_GAP: f32 = 28.;
+    pub const FOOT: f32 = 92.;
     pub const HEAD_GAP: f32 = 26.;
     pub const LIST_GAP: f32 = 6.;
     pub const INDENT: f32 = 20.;

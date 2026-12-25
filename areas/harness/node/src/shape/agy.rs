@@ -8,19 +8,31 @@
 //! product shares, and `antigravity-cli` for `agy` alone (`--app_data_dir`
 //! names another). In a project: `.agents`, or by its older names `.agent`,
 //! `_agent` and `_agents`, in every folder from the root of the repository
-//! (none: the folder alone) down to the folder. A project's skills, rules,
-//! hooks and servers do not count when a link leads out of the repository;
-//! its `AGENTS.md` and `GEMINI.md` do.
+//! (none: the folder alone) down to the folder. The root is looked for in the
+//! folder and the 19 above it. A project's skills, rules, hooks and servers
+//! do not count when a link leads out of the repository; its `AGENTS.md` and
+//! `GEMINI.md` do.
 //!
 //! Rules: the user's `AGENTS.md` and `GEMINI.md`; the `rules` folders of the
 //! user's plugins, then of the project's from the root down; then, the fewer
 //! folders deep the earlier, `AGENTS.md` and `GEMINI.md` of each folder and
 //! its `.agents`, and the files right in another `rules` folder. A file in a
 //! `rules` folder says in its front matter when it loads (`trigger`), a
-//! plugin's `AGENTS.md` and `GEMINI.md` always do. One file under two names
-//! counts once. Each is cut at 24,000 bytes, what it imports (`@[label](path)`, one
-//! level) included, and all together at 60,000: the largest are then only
-//! named.
+//! plugin's `AGENTS.md` and `GEMINI.md` always do. Each is cut at 24,000 bytes,
+//! what it imports (`@[label](path)`, one level) included, and all together,
+//! with a line break between two, at 60,000. Over that some are only named:
+//! the largest of the user's own and of the user's plugins' until none is
+//! left, and then the largest of the project's and of its plugins'; of two as
+//! large the first by path.
+//!
+//! One file under several names counts once, by the first of these: a
+//! project's `rules` folder, the shared one, `AGENTS.md` and `GEMINI.md` of a
+//! project (the deepest folder's), a project's plugin, a user's plugin. The
+//! user's `AGENTS.md` and `GEMINI.md` give way to any of them that loads at
+//! the start. Three do not make them: a project's plugin, a project's
+//! `AGENTS.md` or `GEMINI.md` that leads out of the repository, and the same
+//! path, when the agent starts in the user's folder. There the file is sent
+//! twice.
 //!
 //! Skills: `agy`'s own and `~/.gemini/skills`, the project's by path, the
 //! shared ones, `~/.agents/skills`; the first of a name is used, except that
@@ -52,18 +64,28 @@
 //!
 //! Workflows and other slash commands are messages someone sends, and what
 //! ships with `agy` is no one's setting: neither is shown.
+//!
+//! Seen in runs of 1.6.3 and not told here, since each is rare and copying it
+//! costs more than it tells. Matchers go by the `regex` crate with two rules
+//! added, where `agy` goes by Go's: it also takes `a{`, `{x}`, `a{,2}` and
+//! `\Q..\E`, and refuses `(?x)`, `(?u)` and `\u0072`. In JSON it also takes
+//! `\ud800`, `1e999` and more than 128 levels. Of a plugin's server and a
+//! project's own that come to one name (`web_db`) it starts the project's;
+//! of two plugin folders of one name whose manifests differ in it, what the
+//! first says of a server being disabled does not hold for the second.
 
 mod text;
 
 use super::front::{ASKED, LONG, Of, Unread, front};
-use super::{Roots, ancestors, instruction, shadow, shown, source, target, unread};
+use super::{Roots, ancestors, instruction, lexical, shadow, shown, source, target, unread};
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
     events,
 };
 use serde_json::{Map, Value};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use text::{commented, json, marked, strict};
 
 /// The version the rules here were checked with, as it gives it itself.
@@ -220,9 +242,11 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
 }
 
 /// The root of the repository `dir` is in: the nearest folder with a `.git`
-/// file, a `.git` folder that is a repository, or Jujutsu's `.jj`.
+/// file, a `.git` folder that is a repository, or Jujutsu's `.jj`. `agy` looks
+/// in no more than 20.
 fn repository(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
+        .take(20)
         .find(|d| {
             let git = d.join(".git");
             git.is_file() || git.join("HEAD").is_file() || d.join(".jj").is_dir()
@@ -431,7 +455,7 @@ impl Reader<'_> {
                 let more = more.iter().filter_map(Value::as_str);
                 let more = more.filter(|at| !at.is_empty()).chain(["skills"]);
                 let mut skills = vec![];
-                for folder in more.map(|at| cleaned(&path.join(at))) {
+                for folder in more.map(|at| lexical(&path.join(at))) {
                     if !skills.contains(&folder) {
                         skills.push(folder);
                     }
@@ -538,8 +562,7 @@ impl Reader<'_> {
             .iter()
             .flat_map(|at| [at.join("AGENTS.md"), at.join("GEMINI.md")])
             .collect();
-        // The order they are found in, which decides the name of a file that
-        // has several; where a plugin's file has another name was not seen.
+        // In the order that decides the name of a file that has several.
         let mut found: Vec<(PathBuf, usize, Kind)> = vec![];
         let from = |of: &Folder| Folder {
             path: of.path.clone(),
@@ -552,16 +575,28 @@ impl Reader<'_> {
         let own = folders.len();
         let plugins = self.plugins.iter();
         folders.extend(plugins.map(|plugin| (from(&plugin.folder), plugin.off.clone())));
-        for (at, (folder, _)) in folders.iter().enumerate() {
-            for path in entries(&folder.path.join("rules")) {
-                if path.extension().is_some_and(|end| end == "md") {
-                    let always =
-                        at >= own && ["AGENTS.md", "GEMINI.md"].contains(&&*name_of(&path));
-                    found.push((path, at, if always { Kind::Always } else { Kind::Listed }));
-                }
-            }
-        }
+        let listed = |at: usize| {
+            let files = entries(&folders[at].0.path.join("rules"));
+            let files = files.into_iter().filter(|path| {
+                let end = path.extension();
+                end.is_some_and(|end| end == "md")
+            });
+            files.map(move |path| {
+                let whole = at >= own && ["AGENTS.md", "GEMINI.md"].contains(&&*name_of(&path));
+                let kind = if whole { Kind::Always } else { Kind::Listed };
+                (path, at, kind)
+            })
+        };
+        found.extend((1..own).chain([0]).flat_map(listed));
         let project = folders.len();
+        let is_theirs = |at: &usize| self.plugins[at - own].project;
+        let (theirs, users): (Vec<_>, Vec<_>) = (own..project).partition(is_theirs);
+        let in_plugins: Vec<_> = theirs
+            .iter()
+            .chain(&users)
+            .copied()
+            .flat_map(listed)
+            .collect();
         let whole = Folder {
             path: bound.to_owned(),
             origin: Origin::Project,
@@ -577,6 +612,7 @@ impl Reader<'_> {
                 }
             }
         }
+        found.extend(in_plugins);
 
         let user = user.into_iter().map(|path| (path, 0, Kind::Always));
         let mut all = self.once(user, &folders);
@@ -589,24 +625,47 @@ impl Reader<'_> {
             let deep = Path::new(&rule.item.path).components().count();
             (1, deep, rule.item.path.clone())
         });
+        // A file of the user's gives way to its other name, where that one is
+        // sent, is not a project's plugin's and is in the repository when it
+        // is a project's.
+        let real = |rule: &Rule| Path::new(&rule.item.path).canonicalize().ok();
+        let inside = bound.canonicalize().unwrap_or_else(|_| bound.to_owned());
+        let leads_out = |rule: &Rule| real(rule).is_none_or(|at| !at.starts_with(&inside));
+        for (_, rule) in &mut all {
+            let other = rest.iter().find(|(at, other)| {
+                other.item.load == Load::Start
+                    && !theirs.contains(at)
+                    && real(other) == real(rule)
+                    && other.item.path != rule.item.path
+                    && !(*at == project && leads_out(other))
+            });
+            if let Some((_, other)) = other.filter(|_| rule.item.load == Load::Start) {
+                rule.off(format!("the same file as {}", other.item.path));
+            }
+        }
         all.append(&mut rest);
-        let mut out: Vec<Rule> = all.into_iter().map(|(_, rule)| rule).collect();
+        // The user's and their plugins', which give way before the project's.
+        let first = |at: usize| at == 0 || users.contains(&at);
+        let mut out = all;
 
         loop {
-            let counted = |rule: &&mut Rule| rule.item.load == Load::Start;
-            let sum: usize = out.iter_mut().filter(counted).map(|rule| rule.size).sum();
-            if sum <= BUDGET {
+            let counted = out.iter().filter(|(_, rule)| rule.item.load == Load::Start);
+            let (sum, count) = counted.fold((0, 0), |(sum, n), (_, r)| (sum + r.size, n + 1));
+            // With a line break between two.
+            if sum + count <= BUDGET + 1 {
                 break;
             }
-            // Of two as large the first goes.
-            let largest = out.iter_mut().filter(counted).rev().max_by_key(|r| r.size);
-            let Some(largest) = largest else { break };
+            // Of two as large the first by path goes.
+            let counted = out.iter_mut().filter(|(_, r)| r.item.load == Load::Start);
+            let largest =
+                counted.max_by_key(|(at, r)| (first(*at), r.size, Reverse(r.item.path.clone())));
+            let Some((_, largest)) = largest else { break };
             largest.stands(
                 Load::Later,
                 "over the 60,000 bytes that rules share: the model is only given its path",
             );
         }
-        for rule in out {
+        for (_, rule) in out {
             let (from, load) = (rule.item.path.clone(), rule.item.load);
             self.shape.instructions.push(rule.item);
             if load != Load::Start {
@@ -1173,20 +1232,9 @@ fn alike(one: &str, other: &str) -> bool {
         && one.1.iter().zip(&other.1).all(|(a, b)| {
             a.strip_prefix(&one.0).ok() == b.strip_prefix(&other.0).ok()
                 && size(a) == size(b)
-                && super::reading::bytes(a).ok() == super::reading::bytes(b).ok()
+                // Two that cannot be read are not known to be the same.
+                && super::reading::bytes(a).is_ok_and(|a| super::reading::bytes(b).is_ok_and(|b| a == b))
         })
-}
-
-/// `path` with its `.` and `..` worked out as written.
-fn cleaned(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => drop(out.pop()),
-            part => out.push(part),
-        }
-    }
-    out
 }
 
 /// A `hooks.json`: hooks by name.
@@ -1262,7 +1310,7 @@ fn kind(hook: &Value) -> &str {
 }
 
 /// Whether `agy` can match a tool's name with this. It takes what the
-/// `regex` crate takes, but no repeat of a repeat.
+/// `regex` crate takes, but no repeat of a repeat (the head says what else).
 fn matches(matcher: &str) -> bool {
     matcher == "*" || !matcher.contains("**") && regex::Regex::new(matcher).is_ok()
 }
@@ -1376,7 +1424,11 @@ fn misread(v: &Value) -> Option<&'static str> {
             let told = |key: &str| ["clientid", "clientsecret"].contains(&&*key.to_lowercase());
             map.iter().all(|(key, v)| words(v) || !told(key))
         }),
-        (v, "tools") => v.is_object(),
+        (v, "tools") => v
+            .as_object()
+            .is_some_and(|map| map.values().all(|v| v.is_null() || v.is_object())),
+        // The one it knows; no text at all is none of its own, too.
+        (v, "authProviderType") => v == "google_credentials",
         (v, "disabled") => v.is_boolean(),
         (v, "timeoutSeconds") => v.is_i64() || v.is_u64(),
         (v, _) => v.is_string(),
