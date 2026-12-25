@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
@@ -551,31 +551,42 @@ fn ambiguous(slugs: &[String]) -> String {
 
 /// The files under `folders` that `body` links to and that are not there.
 fn missing(body: &str, folders: &[String]) -> Vec<String> {
-    let mut gone: Vec<String> = Vec::new();
-    if folders.is_empty() {
-        return gone;
+    let mut missing: Vec<String> = Vec::new();
+    for file in (host_links(&without_code(body), folders).iter()).filter_map(|to| gone(to)) {
+        if !missing.contains(&file) {
+            missing.push(file);
+        }
+    }
+    missing
+}
+
+/// What `text`, without its code, links to under `folders`, as it is written
+/// but for its part.
+pub(crate) fn host_links(text: &str, folders: &[String]) -> Vec<String> {
+    // Most texts have none, and the pattern takes longer to make than to use.
+    if !folders.iter().any(|folder| text.contains(folder.as_str())) {
+        return Vec::new();
     }
     let folders: Vec<String> = folders.iter().map(|folder| regex::escape(folder)).collect();
     let folders = folders.join("|");
     let link = format!(r"\]\((?:<((?:{folders})/[^>\n]*)>|((?:{folders})/[^)\s]*))\)");
     let link = Regex::new(&link).expect("escaped folders make a pattern");
-    let line = Regex::new(r":\d+(?:[-:]\d+)?$").unwrap();
-    for found in link.captures_iter(&without_code(body)) {
-        let Some(target) = found.get(1).or(found.get(2)) else {
-            continue;
-        };
-        let target = target.as_str().split('#').next().unwrap_or_default();
-        let target = decoded(target);
-        // `file:12` names a line of the file.
-        let file = match Path::new(target.as_ref()).exists() {
-            true => continue,
-            false => line.replace(&target, "").into_owned(),
-        };
-        if !gone.contains(&file) && !Path::new(&file).exists() {
-            gone.push(file);
-        }
+    let found = link.captures_iter(text);
+    let targets = found.filter_map(|found| found.get(1).or(found.get(2)));
+    (targets.filter_map(|target| target.as_str().split('#').next()))
+        .map(|target| decoded(target).into_owned())
+        .collect()
+}
+
+/// The file that `target` names, when it is not there.
+pub(crate) fn gone(target: &str) -> Option<String> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+(?:[-:]\d+)?$").unwrap());
+    if Path::new(target).exists() {
+        return None;
     }
-    gone
+    // `file:12` names a line of the file.
+    let file = LINE.replace(target, "").into_owned();
+    (!Path::new(&file).exists()).then_some(file)
 }
 
 /// The page at `path` as last committed; empty where it never was.

@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use ahjo_brain_contract::pages::{
     KeptClear, KeptList, NewFields, PageCommit, PageDelete, PageEdit, PageHistory, PageMove,
-    PageNew, PagePull, PageVersionShow, PageWrite, PageWritten, Settling, SourceAdd, StatusShow,
-    TendingJob, TendingRun, TendingShow, TextEdit, WriteSettle,
+    PageNew, PagePull, PageVersionShow, PageWrite, PageWritten, Settling, SignJudge, SignList,
+    SourceAdd, StatusShow, TendingJob, TendingRun, TendingShow, TextEdit, WriteSettle,
 };
 use ahjo_node_kit::product::{Args, Instance};
 use serde::Serialize;
@@ -319,6 +319,18 @@ pub async fn kept(words: &[String]) -> Result<ExitCode, Failed> {
         true => ExitCode::SUCCESS,
         false => ExitCode::from(NOT_SO),
     })
+}
+
+pub async fn signs(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = read(words, &["--holds=", "--by="], 0..=0, "")?;
+    let own = |flag| args.value(flag).map(str::to_owned);
+    let left = match (own("--holds"), own("--by")) {
+        (Some(id), by) => meant(None)?.call(&SignJudge { id, by }).await?,
+        (None, None) => meant(None)?.call(&SignList {}).await?,
+        (None, Some(_)) => return Err(Failed::usage("--by goes with --holds SIGN")),
+    };
+    print(&args, &left, show::signs(&left))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 pub async fn status(words: &[String]) -> Result<ExitCode, Failed> {

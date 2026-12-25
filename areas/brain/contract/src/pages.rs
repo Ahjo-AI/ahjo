@@ -42,6 +42,11 @@ pub const WRITE_STOPPED: &str = "write_stopped";
 pub const UNKNOWN_WRITE: &str = "unknown_write";
 /// No edit that is kept has that id.
 pub const UNKNOWN_EDIT: &str = "unknown_edit";
+/// No page has a sign with that id now.
+pub const UNKNOWN_SIGN: &str = "unknown_sign";
+/// The file with the signs that somebody has judged does not read, and is
+/// left as it is.
+pub const JUDGED_UNREADABLE: &str = "judged_unreadable";
 /// The page has no version of that commit.
 pub const UNKNOWN_VERSION: &str = "unknown_version";
 
@@ -1121,6 +1126,68 @@ pub struct KeptCleared {
     pub stayed: Vec<String>,
 }
 
+/// List the signs that a page may be wrong, but those somebody has judged.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SignList {}
+
+/// Say that a page still holds, whatever a sign on it says: the sign is
+/// listed no more until its paragraph changes, or what it points at does.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SignJudge {
+    /// The sign's id.
+    pub id: String,
+    /// Who says so, where that is not the user of the server's computer. A
+    /// chat is named by its own name whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SignsListed {
+    /// By the path of their page and the line.
+    pub signs: Vec<Sign>,
+    /// Why signs that somebody has judged are listed too: the file that says
+    /// so does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+}
+
+/// One sign that a page may be wrong. Each says what it is in `why`, so that
+/// a kind that is not known can be shown as the others are.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Sign {
+    pub id: String,
+    #[serde(default)]
+    pub kind: SignKind,
+    pub page: PageLine,
+    /// The line of the page's file, from 1.
+    pub line: usize,
+    /// That line, or the start of a long one.
+    pub text: String,
+    /// The file or the page that it points at.
+    pub target: String,
+    /// Why the page may be wrong, in plain words.
+    pub why: String,
+    /// The day since which it may be, such as 2031-02-03. For what is gone it
+    /// is the day of the line that links it, as nobody recorded when it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignKind {
+    /// It links a file or a page that is not there.
+    Gone,
+    /// It links a desk ask that was answered again after the line was
+    /// written, and does not tell of the last answer yet.
+    NewerRound,
+    /// Something this release does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// A check reads every page that changed, so it may take longer than an
 /// answer about one.
 const CHECKING: Duration = Duration::from_secs(60);
@@ -1164,6 +1231,8 @@ ahjo_core::typed_commands! {
     ChangeList => "change_list", ChangesListed, timeout CHECKING;
     FiledList => "filed_list", FiledListed, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;
+    SignList => "sign_list", SignsListed, timeout CHECKING;
+    SignJudge => "sign_judge", SignsListed, timeout CHECKING;
     StatusShow => "status_show", BrainStatus, timeout CHECKING;
     TendingShow => "tending_show", TendingShown;
     TendingRun => "tending_run", TendingShown, timeout TENDING;
@@ -1246,5 +1315,17 @@ mod tests {
             "commits": [], "halves": 2});
         let page: SpannedPage = serde_json::from_value(page).unwrap();
         assert_eq!(page.became, Became::Unknown);
+    }
+
+    #[test]
+    fn a_sign_of_a_newer_kind_reads_and_still_says_why() {
+        let page = serde_json::to_value(PageLine::default()).unwrap();
+        let sign = json!({"id": "a1", "kind": "doubt", "page": page, "line": 3, "text": "Oak.",
+            "target": "oak", "why": "Somebody doubted it.", "doubter": "Robin"});
+        let read: SignsListed =
+            serde_json::from_value(json!({"signs": [sign], "checked": 1})).unwrap();
+        assert_eq!(read.signs[0].kind, SignKind::Unknown);
+        assert_eq!(read.signs[0].why, "Somebody doubted it.");
+        assert_eq!((&read.signs[0].since, &read.fault), (&None, &None));
     }
 }

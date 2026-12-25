@@ -26,6 +26,7 @@ mod ask;
 mod gardener;
 mod keyed;
 mod settings;
+mod signs;
 mod tender;
 mod wire;
 
@@ -36,13 +37,14 @@ use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
     AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, ChangeList, ChangesListed, DayList,
     EDIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList, EntityShow, FiledList, FiledListed,
-    GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES, NO_AGENT, PAGE_CHANGED,
-    PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit, PageHistory, PageMade,
-    PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync, PageVersionShow, PageVersionShown,
-    PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted, PagesPulled,
-    QuestionAnswered, QuestionAsk, RelationList, RelationsListed, STAGED_OTHERWISE, Settling,
-    SourceAdd, SpanShow, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE,
-    UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    GIT_BUSY, JUDGED_UNREADABLE, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES,
+    NO_AGENT, PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit,
+    PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync,
+    PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
+    PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
+    STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow, StatusShow, TendingRun,
+    TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN, UNKNOWN_VERSION, UNKNOWN_WRITE,
+    UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
@@ -73,6 +75,7 @@ struct Server {
     /// The server's own folder.
     data: PathBuf,
     gardener: Arc<gardener::Gardener>,
+    judged: Arc<signs::Judged>,
     /// What it does at its own time, which ends with the server.
     _tasks: tokio::task::JoinSet<()>,
 }
@@ -110,6 +113,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(gardener.clone().keep_tending());
     Built::now(Server {
+        judged: Arc::new(signs::Judged::new(setup.dir.join("signs.json"))),
         folders,
         data: setup.dir.clone(),
         asker: Arc::new(asker),
@@ -286,6 +290,14 @@ impl Area for Server {
             self.reads(|brain, _: KeptList| {
                 let (kept, stopped) = brain.kept()?;
                 Ok(wire::kept(kept, stopped))
+            }),
+            self.reads({
+                let judged = self.judged.clone();
+                move |brain, _: SignList| judged.left(brain)
+            }),
+            self.runs(Effect::Writes, {
+                let judged = self.judged.clone();
+                move |brain, asked: SignJudge| judged.judge(brain, &asked)
             }),
             self.tends(Effect::Reads, |gardener, _: StatusShow| {
                 let brain = &gardener.brain;
@@ -537,10 +549,12 @@ pub fn repair(places: &Places) -> Result<Option<String>, Error> {
 
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
-        UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE => StatusCode::NOT_FOUND,
+        UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE | UNKNOWN_SIGN => {
+            StatusCode::NOT_FOUND
+        }
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
         | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
-        | "merge_conflict" | "tending" | NO_AGENT => StatusCode::CONFLICT,
+        | "merge_conflict" | "tending" | NO_AGENT | JUDGED_UNREADABLE => StatusCode::CONFLICT,
         "no_inbox" => StatusCode::CONFLICT,
         "no_source" => StatusCode::NOT_FOUND,
         CHECK_REFUSED => StatusCode::UNPROCESSABLE_ENTITY,

@@ -80,6 +80,11 @@ usage:
                                           files as last committed, or leave them as they are
   brain status                            what needs you: commits that could not be pushed, writes that
                                           wait to be settled, and edits that are kept
+  brain signs                             signs that a page may be wrong, each with its line, why and
+                                          since when: links to what is gone, and to a desk ask that
+                                          was answered again after the line was written
+  brain signs --holds SIGN [--by NAME]    say that the page still holds all the same: the sign is listed
+                                          no more until its paragraph changes, or what it points at
   brain tend                              what the gardener does each day, and how that last ended
   brain tend now [JOB] [--dry-run]        have it work now; --dry-run: say what it would do
   brain pull                              merge what the remote has and this brain lacks, then push;
@@ -201,7 +206,8 @@ const COMMON: &[&str] = &["--json"];
 async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
     let is_read_only = std::env::var("BRAIN_READ_ONLY").is_ok_and(|set| set == "1");
     let is_map_write = command == "map" && words.iter().any(|word| word == "--write");
-    let is_list = ["kept", "tend"].contains(&command) && words.iter().all(|word| word == "--json")
+    let is_list = ["kept", "signs", "tend"].contains(&command)
+        && words.iter().all(|word| word == "--json")
         || command == "connector" && connector::is_list(words);
     if is_read_only && (is_map_write || !(is_list || READS.contains(&command))) {
         let write = if is_map_write { " --write" } else { "" };
@@ -249,6 +255,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "history" => write::history(words).await,
         "days" => days(words).await,
         "kept" => write::kept(words).await,
+        "signs" => write::signs(words).await,
         "settle" => write::settle(words).await,
         "status" => write::status(words).await,
         "tend" => write::tend(words).await,

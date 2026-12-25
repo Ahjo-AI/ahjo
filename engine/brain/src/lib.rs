@@ -37,6 +37,7 @@ mod relation;
 mod remote;
 mod said;
 mod search;
+mod signs;
 mod sources;
 mod tend;
 mod vectors;
@@ -45,7 +46,7 @@ mod writes;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
@@ -75,6 +76,7 @@ use remote::Remote;
 pub use remote::Unpushed;
 pub use said::{Said, Whose};
 pub use search::{Found, Partial, Results, Search};
+pub use signs::{Sign, SignKind, Signs};
 pub use sources::Unread;
 pub use tend::{Left, Moved, Tended, Way};
 pub use writes::{From, New, Version, Written, version};
@@ -90,6 +92,7 @@ pub struct Brain {
     meaning: Option<Meaning>,
     /// Pushes what is committed, until dropped.
     remote: Remote,
+    signs: Mutex<signs::Cache>,
 }
 
 /// What a commit is for.
@@ -273,6 +276,7 @@ impl Brain {
             follower,
             meaning,
             remote: Remote::start(&places.pages),
+            signs: Mutex::default(),
         })
     }
 

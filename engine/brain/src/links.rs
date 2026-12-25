@@ -212,6 +212,18 @@ pub fn without_code(body: &str) -> String {
         .collect()
 }
 
+/// `body` without its fenced blocks and inline code, every other line where it
+/// was.
+pub fn blanked(body: &str) -> String {
+    let lines = |code: &str| "\n".repeat(code.matches('\n').count());
+    (pieces(body).into_iter())
+        .map(|piece| match piece {
+            Piece::Text(text) => Cow::Borrowed(text),
+            Piece::Fence(code) | Piece::Inline(code) => Cow::Owned(lines(code)),
+        })
+        .collect()
+}
+
 /// The slug a link or a command names: the last part of it, without `.md`.
 pub fn slug_of_name(name: &str) -> &str {
     let name = name.trim().trim_end_matches('/');

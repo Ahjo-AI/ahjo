@@ -3,7 +3,7 @@
 use ahjo_brain_contract::pages::{
     Became, BrainStatus, Citation, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles,
     PageLine, PageShown, PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound,
-    PagesPulled, QuestionAnswered, RelationsListed, SpanShown, TendingShown, Whose,
+    PagesPulled, QuestionAnswered, RelationsListed, SignsListed, SpanShown, TendingShown, Whose,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -431,6 +431,27 @@ pub fn kept(kept: &KeptFiles) -> String {
             "{count} other file(s), {} bytes, as they were committed; brain kept --clear removes them",
             kept.others_bytes
         ),
+    });
+    lines.join("\n")
+}
+
+pub fn signs(listed: &SignsListed) -> String {
+    let mut lines: Vec<String> = listed.fault.iter().cloned().collect();
+    lines.extend(listed.signs.iter().map(|sign| {
+        let since = (sign.since.iter()).map(|day| format!("  since {day}"));
+        format!(
+            "{}:{}{}  ({})\n    {}\n    > {}",
+            sign.page.path,
+            sign.line,
+            since.collect::<String>(),
+            sign.id,
+            sign.why,
+            sign.text
+        )
+    }));
+    lines.push(match listed.signs.len() {
+        0 => "no sign that a page is wrong".into(),
+        many => format!("{many} sign(s); brain signs --holds SIGN takes one off that still holds"),
     });
     lines.join("\n")
 }
