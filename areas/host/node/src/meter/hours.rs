@@ -57,7 +57,8 @@ pub const PRIVATE_JOB: &str = PRIVATE_FOLDER;
 /// The name a heavy job is told by when nothing else may name it.
 pub const HEAVY_JOB: &str = "heavy job";
 
-pub use crate::host::processes::private::PrivateList;
+pub use ahjo_node_kit::private::PrivateList;
+use ahjo_node_kit::private::PrivateRoots;
 
 /// What may name a heavy job by its project folder.
 #[derive(Clone, Debug)]
@@ -81,9 +82,9 @@ impl Privacy {
     /// Only the list and the roots themselves are looked at, never
     /// anything under a root.
     pub fn read(list: &PrivateList) -> Privacy {
-        match crate::host::processes::private::roots(list.list.as_deref(), list.home.as_deref()) {
-            Ok(roots) => Privacy::Roots(crate::host::processes::private::with_real(roots)),
-            Err(why) => Privacy::Unread(why),
+        match list.read().known() {
+            Ok(roots) => Privacy::Roots(roots.to_vec()),
+            Err(why) => Privacy::Unread(why.to_owned()),
         }
     }
 
@@ -116,7 +117,10 @@ impl Privacy {
     /// word, or may, while the list does not read.
     pub fn in_session_name(&self, name: &str) -> bool {
         match self {
-            Privacy::Roots(roots) => crate::host::processes::private::holds(roots, None, name, ""),
+            Privacy::Roots(roots) => {
+                let roots = PrivateRoots::named(roots.clone());
+                crate::host::processes::private::holds(&roots, None, name, "")
+            }
             Privacy::Unread(_) => true,
         }
     }
