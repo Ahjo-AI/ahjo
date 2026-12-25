@@ -2754,24 +2754,20 @@ async fn a_chat_reads_a_long_answer_whole_in_parts() {
     let door = node.door();
     let chat =
         async |tool: &str, arguments: Value| call(door, "/mcp/assistant", tool, arguments).await;
-    let mut shown = json!(null);
-    for tries in 0.. {
-        let answer = chat("session_show", json!({ "session": "agent" })).await;
-        shown = answer["structuredContent"].clone();
-        if shown["screen"]
-            .as_str()
-            .is_some_and(|screen| screen.contains("line 400 of"))
-        {
-            break;
-        }
-        assert!(tries < 100, "the session was never read: {shown}");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    let shown =
+        ahjo_testkit::tmux::eventually_async("the node's screen has the answer", async || {
+            let answer = chat("session_show", json!({ "session": "agent" })).await;
+            let shown = answer["structuredContent"].clone();
+            let screen = shown["screen"].as_str()?;
+            screen.contains("line 400 of").then_some(shown)
+        })
+        .await;
     assert!(!shown["screen"].as_str().unwrap().contains("line 300 of"));
 
     let above = shown["above"].as_str().expect("what is above the screen");
     let (_, read) = above.split_once("command_read ").expect(above);
-    let mut read: Value = serde_json::from_str(read).unwrap();
+    let mut read = serde_json::Deserializer::from_str(read).into_iter::<Value>();
+    let mut read = read.next().unwrap().unwrap();
     let (mut whole, mut parts) = (Vec::new(), 0);
     loop {
         let answer = chat("command_read", read.clone()).await;
@@ -2796,10 +2792,10 @@ async fn a_chat_reads_a_long_answer_whole_in_parts() {
     assert!(whole[0].starts_with("line 1 of"), "{}", whole[0]);
     assert!(!whole.iter().any(|line| line == "asked"));
 
-    read["arguments"]["cursor"] = json!("4000");
+    read["arguments"]["cursor"] = json!("0.4000.0.00000000");
     let gone = error_of(&chat("command_read", read).await);
     let gone = gone["message"].as_str().unwrap();
-    assert!(gone.contains("read again without cursor"), "{gone}");
+    assert!(gone.contains("start again without cursor"), "{gone}");
 }
 
 /// A chat reads in the connectors' instructions that it can make a picture

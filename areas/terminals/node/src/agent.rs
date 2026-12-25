@@ -18,6 +18,7 @@ use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{HarnessGone, NotReady, NotSubmitted, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
+use ahjo_term::waiting::{Choices, choices};
 use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{
     MAX_SEND,
@@ -79,6 +80,8 @@ struct Look {
     report: Option<Event>,
     /// The screen's text, trailing blank lines dropped.
     screen: Option<String>,
+    /// How wide the pane is.
+    cols: u16,
     last_output: Option<u64>,
 }
 
@@ -127,6 +130,7 @@ fn look(ctx: &Ctx, session: &str, pane: PaneId, kind: Option<Harness>) -> Look {
             question: None,
             report: None,
             screen: None,
+            cols: 0,
             last_output: None,
         };
     };
@@ -144,6 +148,7 @@ fn look(ctx: &Ctx, session: &str, pane: PaneId, kind: Option<Harness>) -> Look {
         question,
         report,
         screen,
+        cols: (info.panes.iter().find(|p| p.id == pane)).map_or(0, |p| p.cols),
         last_output: last_output(info),
     }
 }
@@ -269,29 +274,52 @@ pub(crate) fn report_summary(event: &Event) -> AgentReport {
     }
 }
 
+/// The menu on the agent's screen, as its options are told and chosen.
+fn menu(look: &Look) -> Option<Choices> {
+    choices(look.screen.as_deref()?.lines(), look.cols.into())
+}
+
+/// The options a number chooses, and what to do about any other.
+fn offered(menu: Option<&Choices>, session: &str) -> String {
+    let told: Vec<String> = (menu.iter().flat_map(|menu| &menu.told))
+        .map(|choice| format!("{} {}", choice.number, choice.text))
+        .collect();
+    let mut said = Vec::new();
+    if !told.is_empty() {
+        said.push(format!("Options: {}.", told.join("; ")));
+    }
+    said.extend(menu.and_then(|menu| menu.left_out).map(str::to_owned));
+    if told.is_empty() || said.len() > 1 {
+        said.push(format!(
+            "Choose {} by hand: move the mark with session_send_keys {}, look with session_show, \
+             then send Enter.",
+            if told.is_empty() { "one" } else { "another" },
+            json!({ "session": session, "keys": ["Down"] })
+        ));
+    }
+    said.join(" ")
+}
+
 /// What a waiting agent asks, its options, and the call that answers it, as
 /// an answer says them after a sentence of its own; `None` when it asks
 /// nothing. Which option is the user's to choose: nothing here chooses.
 fn asks(look: &Look, session: &str) -> Option<String> {
     let question = look.question.as_ref()?;
-    let screen = look.screen.as_deref().unwrap_or_default();
-    let options = ahjo_term::waiting::options(screen.lines());
-    let options: Vec<String> = (options.iter())
-        .map(|(n, option)| format!("{n} {option}"))
-        .collect();
-    let options = match options.is_empty() {
-        true => String::new(),
-        false => format!(" Options: {}.", options.join("; ")),
-    };
     // A narrow screen cuts the question off.
     let question = match question.is_empty() {
         true => "It asks something; its screen shows what.".to_owned(),
         false => format!("It asks: {question:?}."),
     };
-    Some(format!(
-        "{question}{options} Answer it with session_reply {}.",
-        json!({ "session": session, "text": "<the option's number>" })
-    ))
+    let menu = menu(look);
+    let offered = offered(menu.as_ref(), session);
+    let answer = match menu.is_some_and(|menu| !menu.told.is_empty()) {
+        true => format!(
+            " Answer it with session_reply {}.",
+            json!({ "session": session, "text": "<the option's number>" })
+        ),
+        false => String::new(),
+    };
+    Some(format!("{question} {offered}{answer}"))
 }
 
 /// The details shared by each answer about a session's agent.
@@ -783,13 +811,17 @@ async fn above(
     let asked = ["display-message", "-p", "-t", &target, format];
     let told = server.backend().command(&asked).await.ok()?;
     let (alternate, history) = told.trim().split_once(' ')?;
+    let left_out = screen.saturating_sub(lines);
     // A program on the alternate screen, as Codex is, keeps what it showed
     // before to itself; the history is the shell's from before it.
-    if alternate == "1" {
-        return Some("nothing: its program keeps only this screen in the terminal".into());
-    }
-    let rows = history.parse::<usize>().ok()? + screen.saturating_sub(lines);
-    let read = json!({ "session": session, "all": true });
+    let is_alternate = alternate == "1";
+    let (rows, read) = match is_alternate {
+        true => (left_out, json!({ "session": session })),
+        false => (
+            history.parse::<usize>().ok()? + left_out,
+            json!({ "session": session, "all": true }),
+        ),
+    };
     let call = match ahjo_node_kit::mcp::summary(None) {
         true => format!(
             "command_read {}",
@@ -797,7 +829,17 @@ async fn above(
         ),
         false => format!("session_read {read}"),
     };
-    (rows > 0).then(|| format!("{rows} more lines; the whole, newest part first: {call}"))
+    match (rows, is_alternate) {
+        (0, false) => None,
+        (0, true) => Some("nothing: its program keeps only this screen in the terminal".into()),
+        (_, false) => Some(format!(
+            "{rows} more lines: {call}; next_cursor in its answer gives the ones above it"
+        )),
+        (_, true) => Some(format!(
+            "{rows} more lines of this screen: {call}; its program keeps nothing above the screen \
+             in the terminal"
+        )),
+    }
 }
 
 /// How long `session wait` waits for a change when not told.
@@ -907,25 +949,32 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
         (State::Gone, _) => bail!("{} has ended", info.name),
         (State::NeedsInput, Some(question)) => {
             let key = text.trim();
-            // A menu that numbers no option takes arrows and Enter.
-            let keys = key
-                .parse::<usize>()
-                .ok()
-                .zip(before.screen.as_deref())
-                .and_then(|(n, screen)| ahjo_term::waiting::menu_keys(screen.lines(), n));
-            if let Some(keys) = keys {
-                ctx.hub.send_input(pane, keys).await?;
-                true
-            } else if !(key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric())) {
-                bail!(
+            let menu = menu(&before);
+            let number = key.parse::<usize>().ok();
+            let keys = match (&menu, number) {
+                (Some(menu), Some(n)) => {
+                    let chosen = menu.told.iter().find(|choice| choice.number == n);
+                    let chosen = chosen.with_context(|| {
+                        format!(
+                            "{} asks {question:?}, and {n} is no option of it that a number \
+                             chooses. {}",
+                            info.name,
+                            offered(Some(menu), &info.name)
+                        )
+                    })?;
+                    chosen.keys.clone()
+                }
+                _ if key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                    key.as_bytes().to_vec()
+                }
+                _ => bail!(
                     "{} asks {question:?} and waits on its menu: reply with the number of an \
                      option, as session_show shows the screen",
                     info.name
-                );
-            } else {
-                ctx.hub.send_input(pane, key.as_bytes().to_vec()).await?;
-                true
-            }
+                ),
+            };
+            ctx.hub.send_input(pane, keys).await?;
+            true
         }
         _ => {
             let text = said(text, args.issue.as_deref(), runs_agent(&ctx, pane).await?)?;

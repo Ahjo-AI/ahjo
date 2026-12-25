@@ -15,7 +15,10 @@
 //! shape and its footer decide. Harness completion hooks (CHROTE
 //! 2's `needs-input` event) can become a second source later.
 
+mod choices;
 pub mod harness;
+
+pub use choices::{Choice, Choices, choices};
 
 /// The rows at the bottom of the screen that may hold the marked option.
 /// Below it come the other options, the footer, and maybe a status line.
@@ -180,71 +183,6 @@ fn unnumbered_option(row: &str, marks: &[char]) -> Option<usize> {
     (!rest.trim().is_empty() && option_text(rest).is_none()).then(|| row.len() - text.len())
 }
 
-/// The keys that choose option `n` (from 1) of a menu whose options are
-/// not numbered (Antigravity's, Claude Code's folder-trust question):
-/// arrows from the marked option to it, then Enter. `None` when the screen
-/// shows no such menu, or it has no option `n`; a numbered menu's key is
-/// its number.
-pub fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
-    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    let menu = unnumbered_menu(&rows)?;
-    let to = n.checked_sub(1).filter(|&to| to < menu.count)?;
-    let arrow: &[u8] = if to > menu.marked {
-        b"\x1b[B"
-    } else {
-        b"\x1b[A"
-    };
-    let mut keys = arrow.repeat(to.abs_diff(menu.marked));
-    keys.push(b'\r');
-    Some(keys)
-}
-
-/// The options of the menu that `rows` ask with, each with the number that
-/// chooses it: its own, or in a menu whose options carry none, its place from
-/// the top ([`menu_keys`]). Empty when the screen shows no menu.
-pub fn options<'a>(rows: impl IntoIterator<Item = &'a str>) -> Vec<(usize, String)> {
-    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    let said = |text: &str| clip(text.split_whitespace().collect::<Vec<_>>().join(" "));
-    if let Some(menu) = unnumbered_menu(&rows).filter(|menu| is_below_numbered(&rows, menu)) {
-        return (rows[menu.first..menu.first + menu.count].iter().enumerate())
-            .map(|(i, row)| {
-                (
-                    i + 1,
-                    said(row.trim_start().trim_start_matches(['>', '❯', '›'])),
-                )
-            })
-            .collect();
-    }
-    let rows: Vec<&str> = (rows.into_iter().map(unframe))
-        .filter(|row| !row.is_empty())
-        .collect();
-    let bottom = rows.len().saturating_sub(MARK_WITHIN);
-    let Some(marked) = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i])) else {
-        return Vec::new();
-    };
-    let option = |row: &str| Some((option_number(row)?, said(option_text(row)?)));
-    // A long option goes on in rows of its own, so the next one is known by
-    // its number and not by being the next row.
-    let mut found: Vec<(usize, String)> = option(rows[marked]).into_iter().collect();
-    for row in rows[..marked].iter().rev().take(QUESTION_WITHIN) {
-        if let Some(above) = option(row).filter(|(n, _)| n + 1 == found[0].0) {
-            found.insert(0, above);
-        }
-    }
-    for row in &rows[marked + 1..] {
-        if let Some(below) = option(row).filter(|(n, _)| *n == found[found.len() - 1].0 + 1) {
-            found.push(below);
-        }
-    }
-    found
-}
-
-/// The number a numbered option carries, marked or not.
-fn option_number(row: &str) -> Option<usize> {
-    let row = row.strip_prefix(['❯', '›']).unwrap_or(row).trim_start();
-    row.split_once(". ")?.0.parse().ok()
-}
-
 /// A row without a box's side borders, trimmed.
 fn unframe(row: &str) -> &str {
     row.trim()
@@ -333,6 +271,13 @@ fn ends_sentence(row: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The keys of option `n` of a menu whose options carry no numbers.
+    fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
+        let told = choices(rows, 120)?.told;
+        let chosen = told.into_iter().find(|choice| choice.number == n)?;
+        chosen.keys.ends_with(b"\r").then_some(chosen.keys)
+    }
+
     fn fixture(name: &str) -> Option<String> {
         let path = format!(
             "{}/tests/fixtures/waiting/{name}",
@@ -352,34 +297,6 @@ mod tests {
             fixture("claude-permission.txt").as_deref(),
             Some("Do you want to proceed?")
         );
-    }
-
-    #[test]
-    fn a_menus_options_are_told_with_the_number_that_chooses_each() {
-        let told = |name: &str| {
-            let path = format!(
-                "{}/tests/fixtures/waiting/{name}",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let text = std::fs::read_to_string(path).unwrap();
-            options(text.lines())
-        };
-        let trust = |first: &str, second: &str| vec![(1, first.into()), (2, second.into())];
-        let (yes, no) = ("Yes, I trust this folder", "No, exit");
-        assert_eq!(told("claude-trust.txt"), trust(yes, no));
-        assert_eq!(told("claude-trust-unnumbered.txt"), trust(no, yes));
-        // The first is drawn over two rows.
-        let update = told("codex-update.txt");
-        assert!(update[0].1.starts_with("Update now"), "{update:?}");
-        assert_eq!(
-            update[1..],
-            [(2, "Skip".into()), (3, "Skip until next version".into())]
-        );
-        // From a mark further down too.
-        let moved = "Go on?\n  1. Yes\n  2. No\n❯ 3. Later\n\nEsc to cancel";
-        let numbers: Vec<usize> = options(moved.lines()).iter().map(|(n, _)| *n).collect();
-        assert_eq!(numbers, [1, 2, 3]);
-        assert_eq!(told("shell.txt"), []);
     }
 
     /// Claude Code 2.1.337 asks to trust a folder with options that carry
