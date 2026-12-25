@@ -227,6 +227,8 @@ pub struct Remote {
     subscribed: HashSet<u32>,
     /// The grid each pane's seat was last claimed at by this app, and when.
     claimed: HashMap<u32, Claimed>,
+    /// The panes it sized when its last link went; `None` until one has.
+    sized_before: Option<HashSet<u32>>,
     pending: HashMap<u32, Request>,
     pub thumbs: HashMap<u32, Thumb>,
     pub search: Option<Search>,
@@ -246,6 +248,7 @@ impl Remote {
             ended_screens: HashMap::new(),
             subscribed: HashSet::new(),
             claimed: HashMap::new(),
+            sized_before: None,
             pending: HashMap::new(),
             thumbs: HashMap::new(),
             search: None,
@@ -297,6 +300,11 @@ impl Remote {
         }
         self.out.clear();
         self.subscribed.clear();
+        // One that went before it listed anything sized nothing yet.
+        if self.known {
+            self.known = false;
+            self.sized_before = Some(self.claimed.keys().copied().collect());
+        }
         self.claimed.clear();
         unanswered
     }
@@ -563,6 +571,12 @@ impl Remote {
     /// The grid this app last claimed for the pane, and when.
     pub fn claimed(&self, pane: u32) -> Option<Claimed> {
         self.claimed.get(&pane).copied()
+    }
+
+    /// This app sized the pane when the last link went, or there was none.
+    pub fn sized_before(&self, pane: u32) -> bool {
+        let before = self.sized_before.as_ref();
+        before.is_none_or(|panes| panes.contains(&pane))
     }
 
     /// Whether this app holds the pane's seat: it claimed it, or the node

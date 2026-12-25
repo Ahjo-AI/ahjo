@@ -257,6 +257,18 @@ impl Host {
         self.frame(cx).map(|frame| frame.update(cx, f))
     }
 
+    /// How often the user has pressed or typed in the app: the same as
+    /// before, they did nothing since.
+    pub fn acts(&self, cx: &App) -> u64 {
+        self.read(cx, Hub::acts).unwrap_or_default()
+    }
+
+    /// Whether the user showed the page shown now, not a command or the
+    /// app's start.
+    pub fn shown_by_user(&self, cx: &App) -> bool {
+        self.read(cx, Hub::shown_by_user).unwrap_or_default()
+    }
+
     /// The nodes that answer now, serving node first.
     pub fn nodes(&self, cx: &App) -> Vec<Node> {
         self.read(cx, Hub::live_nodes).unwrap_or_default()

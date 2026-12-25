@@ -227,7 +227,9 @@ impl Shell {
             .filter_map(|(i, p)| Some((i, page_key(p.meta.f_key?)?)))
             .collect();
         if let Some(first) = pages.iter().position(|p| p.meta.tab) {
-            cx.defer_in(window, move |s, window, cx| s.show(first, window, cx));
+            cx.defer_in(window, move |s, window, cx| {
+                s.show_page(first, false, window, cx)
+            });
         }
         let ids: Vec<&'static str> = pages.iter().map(|p| p.meta.id).collect();
         hub.update(cx, |h, cx| {
@@ -481,16 +483,28 @@ impl Shell {
         self.pages.iter().position(|p| p.meta.id == id)
     }
 
-    /// Shows page `i`: the one shown before hides and turns its channels
+    /// Shows page `i` by an act of the user's.
+    pub fn show(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(i, true, window, cx);
+    }
+
+    /// Shows page `i`, `by_user` or not: the one shown before hides and turns its channels
     /// off unless what it lent shows, this one turns its on. A page
     /// without a tab is never shown.
-    pub fn show(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_page(
+        &mut self,
+        i: usize,
+        by_user: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.shown == Some(i) || !self.pages[i].meta.tab {
             return;
         }
         let old = self.shown.replace(i);
         let id = self.pages[i].meta.id;
-        self.hub.update(cx, |h, cx| h.set_shown(Some(id), cx));
+        self.hub
+            .update(cx, |h, cx| h.set_shown(Some(id), by_user, cx));
         let frame = self.hub.read(cx).frame.clone();
         if let Some(old) = old {
             // A page whose content stands in the panel keeps its popups:

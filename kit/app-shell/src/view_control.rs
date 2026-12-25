@@ -265,7 +265,7 @@ impl Shell {
         // Send stands beside any page, so an agent's need not take the
         // user from what they type.
         if send.by_user || !widgets::is_typing(window) {
-            self.show(i, window, cx);
+            self.show_page(i, send.by_user, window, cx);
         }
         let from = if send.by_user { "" } else { BY_AGENT };
         self.pages[i].answer(ask, from, window, cx);
@@ -320,7 +320,7 @@ impl Shell {
             return Ok(self.view_snapshot());
         }
         if tab {
-            self.show(i, window, cx);
+            self.show_page(i, false, window, cx);
         }
         if let Some(ask) = reveal {
             self.pages[i].answer(ask, BY_AGENT, window, cx);

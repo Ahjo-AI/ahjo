@@ -141,6 +141,10 @@ pub struct Hub {
     parts_focus: HashMap<PartId, gpui::FocusHandle>,
     /// The page the window shows, as the shell last drew it.
     shown: Option<&'static str>,
+    /// The user showed that page, not a command or the app's start.
+    shown_by_user: bool,
+    /// How often the user pressed or typed in the app.
+    acts: u64,
     /// The views that may hold unsaved work, each with the page it is from.
     guards: Vec<Guard>,
     /// The app's own build (`AHJO_VERSION`), as its binary names it; empty
@@ -222,6 +226,8 @@ impl Hub {
             passing_focus: cx.focus_handle(),
             parts_focus: HashMap::new(),
             shown: None,
+            shown_by_user: false,
+            acts: 0,
             guards: vec![],
             build: "",
             versions: vec![],
@@ -774,6 +780,7 @@ impl Hub {
 
     /// The user pressed or typed in part `part` of the panel, or elsewhere.
     pub fn act_in_panel(&mut self, part: Option<PartId>) {
+        self.acts += 1;
         self.panels.parts_mut().act_in(part);
     }
 
@@ -924,11 +931,23 @@ impl Hub {
         self.shown
     }
 
-    /// The shell shows page `page`. The tab that shows in the panel may
+    /// How often the user has pressed or typed in the app.
+    pub fn acts(&self) -> u64 {
+        self.acts
+    }
+
+    /// Whether the user showed the page shown, not a command or the app's
+    /// start.
+    pub fn shown_by_user(&self) -> bool {
+        self.shown_by_user
+    }
+
+    /// The shell shows page `page`, `by_user` or not. The tab that shows in the panel may
     /// change with it: a tab shows only beside the pages its content stands
     /// on.
-    pub fn set_shown(&mut self, page: Option<&'static str>, cx: &mut Context<Self>) {
+    pub fn set_shown(&mut self, page: Option<&'static str>, by_user: bool, cx: &mut Context<Self>) {
         let before = self.panel_pages();
+        self.shown_by_user = by_user;
         self.shown = page;
         let after = self.panel_pages();
         if before != after {

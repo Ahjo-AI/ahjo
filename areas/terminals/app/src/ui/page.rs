@@ -11,6 +11,7 @@ use crate::store::launch;
 use crate::store::layout::Side;
 use crate::store::sessions::{self, HeldBy, Key, Lost};
 use crate::store::settings::{Kept, Settings, launched_in};
+use crate::store::sizing::Sizing;
 use crate::store::workspace::{Arrange, LinkState, MAX_WINDOWS, TileState};
 use crate::term::screen::{Grown, Screen};
 use ahjo_app_kit::Host;
@@ -367,6 +368,8 @@ pub struct Terminals {
     /// and the wait's number, so only the last wait sends.
     pub resizing: HashMap<PaneAt, ((u16, u16), u64)>,
     pub resize_seq: u64,
+    /// What the windows held that only an act of the user's may size.
+    pub sizing: Sizing,
     /// History requests in flight: request id → window, or Peek.
     pub history_wanted: HashMap<u32, HistoryTarget>,
     pub peek: Option<Peek>,
@@ -574,6 +577,7 @@ impl Terminals {
             grown: Vec::new(),
             resizing: HashMap::new(),
             resize_seq: 0,
+            sizing: Sizing::default(),
             history_wanted: HashMap::new(),
             peek: None,
             peek_left: None,
@@ -808,6 +812,7 @@ impl Terminals {
     ) {
         let first = self.host.nodes(cx).first().map(|n| n.id.0.clone());
         if state == Some(LinkState::Open) {
+            self.finds_sessions(|key| key.node == node.as_str(), cx);
             // A look told while the link was down may not have arrived.
             self.seen_sent.clear();
             // The quota is read once the serving node answers.
@@ -820,6 +825,30 @@ impl Terminals {
             self.notice(node.as_str(), n, window, cx);
         }
         self.after_news(cx);
+    }
+
+    /// The windows' sessions of which `these` is true are there without an
+    /// act of the user's now: they keep their size until there is one.
+    fn finds_sessions(&mut self, these: impl Fn(&Key) -> bool, cx: &Context<Self>) {
+        let tabs = self.settings.workspace.tabs.iter();
+        let held = (tabs.flat_map(|tab| &tab.windows)).flat_map(|window| &window.sessions);
+        let keys = held.map(|binding| &binding.key).filter(|key| these(key));
+        self.sizing.found(keys.cloned(), self.host.acts(cx));
+    }
+
+    /// The user clicks or types in the session of pane `at`, in a window:
+    /// it takes the window's size.
+    pub(super) fn uses_session(&mut self, at: &PaneAt, cx: &mut Context<Self>) {
+        let session = self
+            .fleet
+            .get(&at.node)
+            .and_then(|c| c.session_of_pane(at.pane));
+        if session
+            .map(Key::of)
+            .is_some_and(|key| self.sizing.used(&key))
+        {
+            cx.notify();
+        }
     }
 
     /// A frame of the terminals' kinds from `node`.
@@ -2892,6 +2921,11 @@ impl Page for Terminals {
     /// panel, beside any page.
     fn shown(&mut self, shown: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        match self.host.shown_by_user(cx) {
+            _ if !shown => {}
+            true => self.sizing.shown_by_user(),
+            false => self.finds_sessions(|_| true, cx),
+        }
         // The rail may go without telling its rows the pointer left.
         self.quota_tip = None;
         if !shown {

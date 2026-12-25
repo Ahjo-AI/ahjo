@@ -172,6 +172,7 @@ impl Terminals {
                 if ws.show_tab(i) {
                     self.histories.clear();
                 }
+                self.sizing.shown_by_user();
                 self.host.show(cx);
             }
             Action::NextWindow => ws.focus_step(1),

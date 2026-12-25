@@ -10,6 +10,7 @@ use crate::remotes::PaneAt;
 use crate::store::layout::{self, Axis, Side as Edge, Split};
 use crate::store::send;
 use crate::store::sessions::{self, Key};
+use crate::store::sizing::{Grid, May, Seen, Sized};
 use crate::store::workspace::{Binding, LEAST_SHARE, MAX_WINDOWS, TileState, Workspace};
 use crate::term::copy;
 use crate::term::links::{self, Link};
@@ -52,6 +53,10 @@ pub(super) struct Selecting {
 /// divider or the window resizes the session once, when the drag rests,
 /// not at every frame.
 const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// How long a session nobody sizes is left, once a link is back, to the app
+/// that sized it before.
+const FREE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A painted theme's ravens behind an empty window, covering it from its
 /// middle. A drawn theme has none: two flat shapes stretched over a window
@@ -1610,7 +1615,8 @@ impl Terminals {
                 }
                 if let Some(at) = &sizing {
                     let grid = paint::grid_for(bounds.size, paint::metrics(window, font));
-                    entity.update(cx, |sh, cx| sh.want_grid(at, grid, cx));
+                    let room = window.viewport_size();
+                    entity.update(cx, |sh, cx| sh.want_grid(at, grid, room, cx));
                 }
                 let mut s = screen.lock();
                 if let Some(top) = top {
@@ -1839,37 +1845,69 @@ impl Terminals {
             .into_any_element()
     }
 
-    /// Asks tmux for the grid window `at`'s paint holds: at once the first
-    /// time, else once the grid has held for [`RESIZE_SETTLE`].
+    /// Asks tmux for the grid window `at`'s paint holds, in an app window
+    /// `room` large: at once the first time, else once the grid has held for
+    /// [`RESIZE_SETTLE`], so a sliding panel or a drag reflows the program
+    /// once, not at every frame.
     ///
     /// A session is shared with its other clients (the phone, other apps),
-    /// and a new grid reflows its program for every one of them. So what
-    /// may change a window's room is kept to the user's own acts, such as
-    /// opening or putting away the panel and dragging an edge (`DESIGN.md`,
-    /// Never disturb the work). This follows the painted grid and does not
-    /// check what changed it. A new grid settles first, so a sliding panel
-    /// or a drag reflows the program once, not at every frame.
+    /// and a new grid reflows its program for every one of them. So only the
+    /// user's own act sizes it (`DESIGN.md`, Never disturb the work):
+    /// [`Sizing`] tells what a window's paint alone does not. Their click or
+    /// typing in a window also takes its grid back after another client
+    /// sized it (`retake` in `remote.rs` and `remotes.rs`).
     ///
-    /// The user's click or typing in a window takes its grid back after
-    /// another client sized it (`retake` in `remote.rs` and `remotes.rs`).
     /// What an agent opens waits in a hidden panel
     /// ([`ahjo_app_kit::Host::offer_panel`]), and a session it opens that no
     /// window shows is in Peek. Only `setting edit` of the app's zoom or the
-    /// terminals' font size still changes a grid by a command: the user has
-    /// it done.
-    fn want_grid(&mut self, at: &PaneAt, grid: (u16, u16), cx: &mut Context<Self>) {
-        match self.fleet.claimed(&at.node, at.pane) {
-            None => {
-                self.resizing.remove(at);
+    /// terminals' font size changes a grid by a command: the user has it
+    /// done.
+    fn want_grid(
+        &mut self,
+        at: &PaneAt,
+        grid: Grid,
+        room: gpui::Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let claimed = self.fleet.claimed(&at.node, at.pane);
+        if claimed.is_some_and(|c| (c.cols, c.rows) == grid) {
+            self.resizing.remove(at);
+        }
+        let Some(node) = self.fleet.get(&at.node) else {
+            return;
+        };
+        let Some(session) = node.session_of_pane(at.pane) else {
+            return;
+        };
+        let key = Key::of(session);
+        let sized = Sized::of(session, node.known, node.sized_before(at.pane));
+        let now = Seen {
+            grid,
+            acts: self.host.acts(cx),
+            room: (room.width.into(), room.height.into()),
+        };
+        match self.sizing.may(&key, now, sized, claimed.is_some()) {
+            May::Keep => return,
+            May::Wait => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FREE_WAIT).await;
+                    let _ = this.update(cx, |sh, cx| {
+                        sh.sizing.waited(&key);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
+            May::Size if claimed.is_none() && !self.resizing.contains_key(at) => {
                 self.fleet.claim(&at.node, at.pane, grid.0, grid.1);
                 self.flush(cx);
                 return;
             }
-            Some(c) if (c.cols, c.rows) == grid => {
-                self.resizing.remove(at);
-                return;
-            }
-            Some(_) => {}
+            May::Size | May::Settle => {}
+        }
+        if claimed.is_some_and(|c| (c.cols, c.rows) == grid) {
+            return;
         }
         if self.resizing.get(at).is_some_and(|r| r.0 == grid) {
             return;
@@ -1940,6 +1978,9 @@ impl Terminals {
         };
         if let Some(s) = self.fleet.screen(&pane.node, pane.pane) {
             s.lock().term.selection = None;
+        }
+        if self.active_slot(cx) != PEEK_SLOT {
+            self.uses_session(&pane, cx);
         }
         self.fleet.input(&pane.node, pane.pane, bytes);
         self.flush(cx);
@@ -2359,6 +2400,7 @@ impl Terminals {
         } else {
             // A click is using the session here: it takes the window back
             // from another client that sized it since. Peek sizes nothing.
+            self.uses_session(&at, cx);
             self.fleet.retake(&at.node, at.pane);
             self.flush(cx);
             window.focus(&self.term_focus, cx);
