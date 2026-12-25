@@ -79,8 +79,10 @@ pub fn connector_set() -> Option<String> {
 }
 
 /// What the chat is called whose call the current command runs for
-/// ([`Client::name`]), or none outside the connectors' door. A command that
-/// records who made a change names the chat by it, not the user.
+/// ([`Client::name`]): one at the connectors' door or, on a product's
+/// server, one a node passes the call on for ([`FOR_CHAT`]). None for any
+/// other caller. A command that records who made a change names the chat by
+/// it, not the user.
 pub fn chat() -> Option<String> {
     CHAT.try_with(Clone::clone).ok().flatten()
 }
@@ -810,7 +812,7 @@ impl Mcp {
             return None;
         }
         let name = params["_meta"][FOR_CHAT].as_str()?.trim();
-        let is_name = !name.is_empty() && name.len() <= 80 && !name.contains(char::is_control);
+        let is_name = !name.is_empty() && name.len() <= 200 && !name.contains(char::is_control);
         is_name.then(|| name.to_owned())
     }
 

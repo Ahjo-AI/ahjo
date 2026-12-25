@@ -291,6 +291,12 @@ fn what_a_chat_writes_has_its_name_in_the_history() {
     let page = home.git(&["show", &format!("HEAD:{}", filed["path"].as_str().unwrap())]);
     holds(&page, &["origin: pine\n"]);
 
+    // A chat with a token is who its token says, whatever it says itself.
+    let forged = json!({"name": "brain_write_page", "arguments": new_page("oakum"),
+        "_meta": {"ahjo/chat": "birch"}});
+    chat.asks("tools/call", forged);
+    assert_eq!(subject(), "Add a note (pine)");
+
     // The same change asked for again under its key is not made again.
     let mut asked = new_page("keyed");
     asked["idempotency_key"] = "one-key".into();

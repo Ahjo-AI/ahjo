@@ -543,7 +543,7 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, "other.tail1.ts.net", ""), 403);
 }
 
-/// SECURITY.md: each write is one commit under the chat's name.
+/// SECURITY.md: Swarm says which chat a call is for, and a write has its name.
 #[test]
 fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {
     let home = in_git(GOOD);

@@ -24,7 +24,7 @@ const MOST: usize = 256;
 /// The longest key, in bytes.
 const LONGEST: usize = 200;
 
-/// The tool set that asked, for a chat's call, and its key.
+/// The chat that asked, or none for an agent of the user's own, and its key.
 pub type Key = (Option<String>, String);
 
 type Outcome<T> = Option<(Instant, Result<T, Error>)>;

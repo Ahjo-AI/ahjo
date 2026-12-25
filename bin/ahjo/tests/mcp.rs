@@ -735,11 +735,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     }
     assert_eq!(
         forwarded.unwrap()["params"],
-        json!({
-            "name": "search",
-            "arguments": { "query": "lake ice" },
-            "_meta": { "ahjo/chat": "a client of the assistant connector" },
-        })
+        json!({ "name": "search", "arguments": { "query": "lake ice" } })
     );
 
     // A tool's old name, which no list holds, reaches it under its name now.
@@ -838,6 +834,33 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
         "{write}"
     );
     while taken.try_recv().is_ok() {}
+    // The brain is told which chat calls, by Swarm's word and not the chat's.
+    let mut named = |tool: &str| {
+        let mut told = Vec::new();
+        while let Ok(message) = taken.try_recv() {
+            if message["method"] == "tools/call" {
+                assert_eq!(message["params"]["name"], tool, "{message}");
+                told.push(message["params"]["_meta"]["ahjo/chat"].clone());
+            }
+        }
+        told
+    };
+    let query = json!({ "query": "lake ice" });
+    let forged = json!({ "name": "search", "arguments": query,
+        "_meta": { "ahjo/chat": "someone else" } });
+    rpc_as(
+        door,
+        "/mcp/assistant",
+        "openai-mcp/1.0.0",
+        "tools/call",
+        forged,
+    )
+    .await;
+    assert_eq!(named("search"), ["ChatGPT"]);
+    let query = json!({ "command": "search", "arguments": { "query": "lake ice" } });
+    call(door, "/mcp/assistant", "command_read", query).await;
+    let nameless = "a client of the assistant connector";
+    assert_eq!(named("search"), [nameless]);
     let mut answers = Vec::new();
     for name in ["write", "brain_write"] {
         let write = json!({ "command": name, "arguments": { "slug": "ice" },
@@ -849,14 +872,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
         answers[1]["structuredContent"], answers[0]["structuredContent"],
         "{answers:?}"
     );
-    let mut calls = 0;
-    while let Ok(message) = taken.try_recv() {
-        if message["method"] == "tools/call" {
-            assert_eq!(message["params"]["name"], "brain_write");
-            calls += 1;
-        }
-    }
-    assert_eq!(calls, 1);
+    assert_eq!(named("brain_write"), [nameless]);
     let stray = json!({ "command": "search", "query": "x" });
     let stray = error_of(&call(door, "/mcp/assistant", "command_read", stray).await);
     assert_eq!(stray["code"], "invalid_argument", "{stray}");
@@ -877,6 +893,8 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
             "command_change",
             "command_change",
             "command_search",
+            "search",
+            "command_read",
             "command_change",
             "command_change",
             "command_read",

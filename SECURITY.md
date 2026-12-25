@@ -85,7 +85,10 @@ Whoever holds a token is that chat to the server. It does not notice a token
 used from another place; `brain connector list` says when each was last used.
 
 Chats that reach the brain through Ahjo Swarm's connectors' door use Swarm's
-rules and no tokens, as before.
+rules and no tokens, as before. Swarm tells the server which chat a call is
+for, and a write has that name in its commit. The server's own address asks
+for no token, so any program that reaches it can give such a name; the name
+says who wrote and allows nothing.
 
 ## What a remote client can run
 
