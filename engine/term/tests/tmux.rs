@@ -797,18 +797,21 @@ async fn pasted_text_cannot_end_its_paste_or_press_a_key() {
     read_text(&engine, pane, "ready").await;
     let plain = "[from a (b) · claude · high · x-1]\tåäö ✓ 日本 👩\u{200d}💻 e\u{301}\u{a0}~";
     let text = format!("{plain}\none\r\ntwo\rthree\x1b[201~\x03\x08\x7f\u{9b}201~\u{85}end");
-    let sent = engine.deliver(pane, text, false).await;
+    let sent = engine.deliver(pane, text.clone(), false).await;
     sent.unwrap().await.expect("tmux took the text");
-    let read = eventually("the paste to end", || {
+    // A person's paste in the app comes as keys, with its marks on.
+    let own = format!("\x1b[200~{text}\x1b[201~");
+    engine.send_input(pane, own.into_bytes()).await.unwrap();
+    let read = eventually("both pastes to end", || {
         let read = std::fs::read_to_string(&file).ok()?;
-        read.ends_with("end\x1b[201~").then_some(read)
+        (read.matches("end\x1b[201~").count() == 2).then_some(read)
     })
     .await;
     engine.stop().await;
     let _ = std::fs::remove_file(&file);
     // tmux turns each line feed into a carriage return.
     let whole = format!("{plain}\rone\rtwo\rthree^[[201~^C^H^?M-^[201~M-^Eend");
-    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~"));
+    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~").repeat(2));
 }
 
 /// ahjo-p2kw: bash takes the byte after a lone Escape as part of the same

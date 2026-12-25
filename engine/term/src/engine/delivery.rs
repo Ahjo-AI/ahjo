@@ -275,6 +275,23 @@ fn shown(text: &str) -> String {
     shown
 }
 
+/// Keys with the inside of a paste [`shown`], if they are one: a paste a
+/// person makes in the app comes with its marks on, and looks the same in the
+/// pane as one that a command sends.
+fn shown_paste(keys: Vec<u8>) -> Vec<u8> {
+    let text = (keys.strip_prefix(b"\x1b[200~"))
+        .and_then(|rest| rest.strip_suffix(b"\x1b[201~"))
+        .and_then(|text| std::str::from_utf8(text).ok());
+    match text {
+        // As keys, a line ends with the Enter that tmux makes of a line feed.
+        Some(text) => {
+            let text = shown(text).replace('\n', "\r");
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        }
+        None => keys,
+    }
+}
+
 /// The letter that stands for a control character after `^`.
 fn caret(c: char) -> char {
     char::from((c as u8 & 0x7f) ^ 0x40)
@@ -758,11 +775,12 @@ impl Deliveries {
     pub fn input(
         &mut self,
         session: &str,
-        input: Input,
+        mut input: Input,
         now: Instant,
         out: &mut String,
         pending: &mut VecDeque<Pending>,
     ) {
+        input.data = shown_paste(input.data);
         let pane = input.pane;
         let is_ctrl_c = input.data == [0x03];
         if let Some(by) = &input.by
