@@ -364,14 +364,25 @@ async fn a_history_comes_while_its_window_is_resized_beside_a_flood() {
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
     let mut stream = engine.subscribe(pane).unwrap();
-    for read in 0..20 {
+    for read in 0_u8..20 {
         // One resize a history, so a slow machine is not resized faster than
-        // it reads.
+        // it reads. It comes part-way through the read, at another moment
+        // each time: one before the read has begun does not disturb it.
         engine.history(pane).await.unwrap();
-        resize_alpha(&server, read);
+        let part_way = tokio::time::sleep(Duration::from_millis(40 * u64::from(read % 10)));
+        tokio::pin!(part_way);
+        let mut is_resized = false;
         let reading = async {
             loop {
-                match stream.updates.recv().await {
+                let update = tokio::select! {
+                    () = &mut part_way, if !is_resized => {
+                        resize_alpha(&server, read.into());
+                        is_resized = true;
+                        continue;
+                    }
+                    update = stream.updates.recv() => update,
+                };
+                match update {
                     Ok(PaneUpdate::History(text)) => break text.expect("the pane's history"),
                     Ok(_) => {}
                     // Fell behind: start over, as a client does.
@@ -384,12 +395,16 @@ async fn a_history_comes_while_its_window_is_resized_beside_a_flood() {
         };
         let text = in_time(&format!("history {read}"), reading).await;
         assert!(text.contains("read-"), "{text}");
+        if !is_resized {
+            resize_alpha(&server, read.into());
+        }
     }
     engine.stop().await;
 }
 
-/// A pane seeded while it writes, with another pane's output holding tmux's
-/// replies up, loses none of its lines and shows none twice (ahjo-30yq).
+/// A pane seeded again and again while it writes beside a flood runs on
+/// without a gap or a repeat, against a real tmux. The order that lost lines
+/// (ahjo-30yq) is rare here: `reseed_order.rs` forces it and guards the fix.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
     let Some(server) = Server::start() else {
