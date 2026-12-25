@@ -205,6 +205,9 @@ pub const STAGE_PAD: f32 = 16.;
 /// How long until a node that did not answer is asked again to tell the
 /// sessions of answers given elsewhere.
 pub const TELL_AGAIN_MS: u64 = 60_000;
+/// How many times a node that cannot list all its sessions is asked for one
+/// before he is offered another.
+pub const TELL_TRIES: usize = 5;
 /// How long a notice stays.
 pub const TOAST_MS: u64 = 3200;
 /// How long an answer that says nothing of its own (answered elsewhere)

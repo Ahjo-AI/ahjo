@@ -491,6 +491,8 @@ pub struct NodeState {
     /// How often its sessions were listed, and whether a list is kept waiting.
     pub lists: usize,
     pub holds_lists: bool,
+    /// It cannot list one of its tmux servers.
+    pub is_partial: bool,
     /// Every send: the session's name and the text.
     pub sent: Vec<(String, String)>,
     /// Every launch's arguments.
@@ -617,7 +619,8 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             done(json!({"sent": true}))
         }
         "session_list" => done(
-            json!({"node": "test", "sessions": s.live.iter().enumerate().map(|(i, n)| json!({"id": format!("${i}"), "name": n, "created": 7})).collect::<Vec<_>>()}),
+            json!({"node": "test", "sessions": s.live.iter().enumerate().map(|(i, n)| json!({"id": format!("${i}"), "name": n, "created": 7})).collect::<Vec<_>>(),
+                "unlisted": if s.is_partial { vec![json!({"server": "alice", "why": "no answer"})] } else { vec![] }}),
         ),
         "project_list" => {
             let mut projects: Vec<Value> = (s.projects.iter())

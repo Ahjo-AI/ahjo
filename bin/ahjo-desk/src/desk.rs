@@ -105,6 +105,11 @@ pub struct Config {
     /// (`connections`).
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub told: std::collections::BTreeSet<String>,
+    /// The answers given elsewhere whose session does not run on this node
+    /// and whose offer of another he closed, as `aside_line` names them, while
+    /// their desk keeps the telling.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub aside: std::collections::BTreeSet<String>,
     /// The window's title, read at the start; empty, the profile's own
     /// (`Profile::title`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -146,6 +151,7 @@ impl Default for Config {
             agent: String::new(),
             shown: Default::default(),
             told: Default::default(),
+            aside: Default::default(),
             title: String::new(),
             icon: String::new(),
             user: String::new(),
@@ -1290,6 +1296,11 @@ pub struct Untold {
     pub round: u32,
     pub session: String,
     pub tmux: Option<crate::model::Tmux>,
+}
+
+/// How the settings name an answer to an ask of the desk at `base`.
+pub fn aside_line(base: &str, id: &str, round: u32) -> String {
+    format!("{base} {id} r{round}")
 }
 
 /// The asks of the desk at `base` whose session is still to be told of an
