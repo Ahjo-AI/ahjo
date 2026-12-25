@@ -1,6 +1,6 @@
 use super::*;
+use rustix::time::{ClockId, clock_gettime};
 use std::ops::Range;
-use std::time::Instant;
 
 fn plain(text: &str) -> Vec<Block> {
     read(text, &Reading::default())
@@ -702,14 +702,19 @@ fn whatever_the_marks_every_letter_has_its_bytes() {
     }
 }
 
-/// How many times as long a text eight times as long takes to read: the
-/// least time of each over a few tries, as others use the machine too.
+/// How many times as long a text eight times as long takes to read. The time
+/// is this thread's own on the processor, as others use the machine too, and
+/// the least of a few tries.
 fn grows(text: impl Fn(usize) -> String, how: &Reading) -> f64 {
     let (short, long) = (text(25_000), text(200_000));
+    let spent = || {
+        let t = clock_gettime(ClockId::ThreadCPUTime);
+        t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+    };
     let took = |text: &str| {
-        let from = Instant::now();
+        let from = spent();
         assert!(!read(text, how).is_empty());
-        from.elapsed().as_secs_f64()
+        spent() - from
     };
     let (mut a, mut b) = (f64::MAX, f64::MAX);
     for _ in 0..5 {
