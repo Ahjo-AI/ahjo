@@ -2592,6 +2592,25 @@ async fn a_node_elsewhere_leaves_desks_ahjo() {
     machine.succeeded(&machine.install(&build));
     let desks = other.join("bin/ahjo");
     assert!(desks.exists() && machine.installed().exists());
+
+    // An upgrade replaces both (ahjo-vud0), and hands out the node's.
+    let second = machine.desk_build("second");
+    machine.succeeded(&machine.ahjo(&second, "upgrade", &[]));
+    assert!(same_bytes(&machine.installed(), &second));
+    assert!(same_bytes(&desks, &second));
+    assert!(same_bytes(&machine.handed_out("ahjo"), &second));
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    // One the user has changed since stays, and that is said.
+    std::fs::write(&desks, "theirs").unwrap();
+    let third = machine.desk_build("third");
+    let upgraded = machine.succeeded(&machine.ahjo(&third, "upgrade", &[]));
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(
+        summary.contains(&format!("Left {}", desks.display())),
+        "{summary}"
+    );
+    assert_eq!(std::fs::read(&desks).unwrap(), b"theirs");
+    std::fs::copy(&second, &desks).unwrap();
     machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
     assert!(!desks.exists());
     assert!(machine.installed().exists());

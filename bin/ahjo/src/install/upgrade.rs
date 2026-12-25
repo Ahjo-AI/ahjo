@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::halfway::{self, Journal, Phase, Stops, step};
-use super::placed::{Record, ahjo_for, app_beside, has_node};
+use super::placed::{Record, ahjo_beside_a_node, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
 use super::{
     Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, model,
@@ -451,10 +451,15 @@ pub(super) async fn upgrade(
         )?);
     }
     // `ahjo` goes with the first of them where no node has it: once, for
-    // however many products are here.
-    if !has_node(&units)
-        && let Some(part) = parts.first_mut()
-    {
+    // however many products are here. So does the one install put there
+    // before a node came in another folder; the machines that follow this
+    // one are handed the node's.
+    let node_here = has_node(&units);
+    let is_products = match node_here {
+        true => ahjo_beside_a_node(&units)?,
+        false => true,
+    };
+    if is_products && let Some(part) = parts.first_mut() {
         let running = || {
             std::env::current_exe()
                 .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))
@@ -476,7 +481,7 @@ pub(super) async fn upgrade(
         version_of(&new)?;
         let (record, to) = ahjo_for(&part.program)?;
         go_along(
-            Some("ahjo"),
+            (!node_here).then_some("ahjo"),
             new,
             to,
             record,

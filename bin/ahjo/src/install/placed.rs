@@ -215,6 +215,13 @@ pub(super) fn a_node_runs(units: &Path, file: &Path) -> bool {
     (nodes(units).iter()).any(|binary| (binary.as_deref()).is_none_or(|it| same_file(it, file)))
 }
 
+/// Whether an `ahjo` install put in place for the products is there beside
+/// the one a node here runs, as when the node came later in another folder.
+pub(super) fn ahjo_beside_a_node(units: &Path) -> Result<bool, Error> {
+    let there = Record::ahjo()?.file().filter(|file| file.exists());
+    Ok(there.is_some_and(|file| !a_node_runs(units, &file)))
+}
+
 /// The version of the `ahjo` a node here runs, when it is older than this
 /// build's.
 pub(super) fn older_ahjo(units: &Path) -> Option<String> {
