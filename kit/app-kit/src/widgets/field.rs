@@ -97,6 +97,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", Redo, c),
         KeyBinding::new("ctrl-y", Redo, c),
     ]);
+    super::document::bind_keys(cx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

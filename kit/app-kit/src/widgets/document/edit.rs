@@ -1596,8 +1596,9 @@ impl<'a> On<'a> {
             let Some(own) = numbers[n] else { continue };
             if n < parts {
                 let Some(prior) = before[n] else { continue };
-                // An item that only changed its words keeps its number.
-                let as_it_was = draft.parts.len() == end - start
+                // An item that only changed its words, or was split, keeps
+                // its number.
+                let as_it_was = (n == start || draft.parts.len() == end - start)
                     && self.blocks[n].depth == now[n].2
                     && number(&self.blocks[n].kind).is_some_and(|(n, _)| n == own);
                 let next = (end..self.blocks.len())

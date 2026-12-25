@@ -6,17 +6,33 @@ use super::edit::{Edit, On, Reach};
 use super::map::{Block, Item, Kind, Style};
 use super::view::{Document, DocumentEvent};
 use crate::menu::MenuRow;
-use crate::widgets::field::{self, CARET, CONTEXT};
+use crate::widgets::field::{self, CARET};
 use crate::widgets::select;
 use crate::widgets::typing::{next, previous, word_left, word_right};
 use crate::widgets::undo::TextEdit;
 use gpui::{
-    App, Bounds, Context, Div, ElementInputHandler, Entity, EntityInputHandler, Keystroke, Pixels,
-    Point, Stateful, TextLayout, UTF16Selection, Window, WrappedLineLayout, fill, point,
+    App, Bounds, Context, Div, ElementInputHandler, Entity, EntityInputHandler, KeyBinding, Pixels,
+    Point, Stateful, TextLayout, UTF16Selection, Window, WrappedLineLayout, actions, fill, point,
     prelude::*, px, size,
 };
 use std::ops::Range;
 use std::sync::Arc;
+
+actions!(document, [Bold, Italic, Heading1, Heading2, Heading3]);
+
+/// Binds the keys a document has beside a text field's. They are actions of
+/// its own context, so that they come before what the app around it binds
+/// to the same keys.
+pub(in crate::widgets) fn bind_keys(cx: &mut App) {
+    let c = Some("Document");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-b", Bold, c),
+        KeyBinding::new("ctrl-i", Italic, c),
+        KeyBinding::new("ctrl-1", Heading1, c),
+        KeyBinding::new("ctrl-2", Heading2, c),
+        KeyBinding::new("ctrl-3", Heading3, c),
+    ]);
+}
 
 /// A move of the caret that goes by lines as they are laid out.
 #[derive(Clone, Copy, PartialEq)]
@@ -521,23 +537,6 @@ impl Document {
         }
     }
 
-    /// Ctrl+B, Ctrl+I and Ctrl+1 to 3; whether it was one.
-    pub(super) fn styles_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let m = k.modifiers;
-        if !self.page.may_type || !m.secondary(cx) || m.shift || m.alt {
-            return false;
-        }
-        match k.key.as_str() {
-            "b" => self.style(Style::Bold, cx),
-            "i" => self.style(Style::Em, cx),
-            "1" => self.head(1, cx),
-            "2" => self.head(2, cx),
-            "3" => self.head(3, cx),
-            _ => return false,
-        }
-        true
-    }
-
     /// Puts bold or italic on the words chosen or takes it off them, or
     /// turns it on or off for what is typed next.
     fn style(&mut self, style: Style, cx: &mut Context<Self>) {
@@ -586,7 +585,13 @@ impl Document {
                 $d$(.on_action(cx.listener(|$me, _: &field::$action, _, $cx| { $does; })))+
             };
         }
-        let d = d.key_context(CONTEXT);
+        let d = d
+            .key_context("Field Document")
+            .on_action(cx.listener(|d, _: &Bold, _, cx| d.style(Style::Bold, cx)))
+            .on_action(cx.listener(|d, _: &Italic, _, cx| d.style(Style::Em, cx)))
+            .on_action(cx.listener(|d, _: &Heading1, _, cx| d.head(1, cx)))
+            .on_action(cx.listener(|d, _: &Heading2, _, cx| d.head(2, cx)))
+            .on_action(cx.listener(|d, _: &Heading3, _, cx| d.head(3, cx)));
         on!(d,
             Backspace => |d, cx| d.erase(true, Letter, cx),
             BackspaceWord => |d, cx| d.erase(true, Word, cx),
@@ -680,6 +685,7 @@ impl EntityInputHandler for Document {
     ) {
         let composing = self.typing.marked.is_some();
         let r = self.typed_over(r);
+        let was = self.typing.text.clone();
         self.change(cx, |on, _, next| match text.contains(['\n', '\r']) {
             true => on.pasted(&r, text).into_iter().collect(),
             false => {
@@ -691,6 +697,10 @@ impl EntityInputHandler for Document {
             }
         });
         self.typing.marked = None;
+        // What stays as it was composed was not told of yet.
+        if composing && self.typing.text == was {
+            cx.emit(DocumentEvent::Changed);
+        }
     }
 
     fn replace_and_mark_text_in_range(

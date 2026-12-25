@@ -22,4 +22,5 @@ pub use inline::wiki_len;
 pub use look::Look;
 pub use map::{Block, Is, Item, Kind, Lays, Names, Piece, Reading, Span, Stretch, Style, read};
 pub(super) use map::{codes, fence_at};
+pub(super) use type_in::bind_keys;
 pub use view::{Document, DocumentEvent, Page};
