@@ -6782,6 +6782,39 @@ fn an_edit_is_saved_back_with_the_folder_that_went(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// What was said of a name refused goes once another is accepted, and when
+/// the naming is given up (ahjo-e8o5).
+#[gpui::test]
+fn a_refused_names_message_goes_with_the_naming(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-name-refused");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (_, cx) = with_edits(cx, &running, &[]);
+    tree(cx, "file-row-note.txt");
+    let shell = cx.update(|w, _| w.root::<ahjo_app_shell::Shell>().flatten().unwrap());
+    let refused = |cx: &mut VisualTestContext| {
+        click(cx, "files-new");
+        menu(cx, "New file");
+        cx.simulate_input("note.txt");
+        cx.simulate_keystrokes("enter");
+        until(cx, "refused", |cx| {
+            status(&shell, cx).contains("already has that name")
+        });
+    };
+    refused(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("new.txt");
+    cx.simulate_keystrokes("enter");
+    shows(cx, "file-view-new.txt");
+    assert_eq!(status(&shell, cx), "");
+    refused(cx);
+    cx.simulate_keystrokes("escape");
+    until(cx, "given up", |cx| cx.debug_bounds("files-name").is_none());
+    assert_eq!(status(&shell, cx), "");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A file renamed while its save is on its way takes that save as its own,
 /// whichever the node did first and whether it is shown: the next save asks
 /// nothing (ahjo-uvur).

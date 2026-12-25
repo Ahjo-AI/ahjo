@@ -167,6 +167,9 @@ pub struct FilesPage {
     pub name_field: Entity<TextField>,
     /// A name renamed where it is shown.
     pub name_edit: Entity<InlineEdit>,
+    /// When the status line said why the name was refused: taken back once
+    /// one is accepted or the naming ends.
+    name_refused: Option<std::time::SystemTime>,
     copy_ordinal: usize,
     pub drawn: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// The pictures the open Markdown shows, by node, the Markdown's path
@@ -829,6 +832,7 @@ impl FilesPage {
             naming_in: None,
             name_field,
             name_edit: name_edit.clone(),
+            name_refused: None,
             copy_ordinal: 1,
             drawn: Vec::new(),
             md_pictures: Default::default(),
@@ -2375,6 +2379,7 @@ impl FilesPage {
         if !self.tree.writable() {
             return;
         }
+        self.end_naming(cx);
         let text = match &naming {
             Naming::Rename(path) => paths::base_name(path).to_owned(),
             _ => String::new(),
@@ -2467,8 +2472,23 @@ impl FilesPage {
                 }
             }
     }
-    pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Nothing is being named, and nothing said of a name refused.
+    fn end_naming(&mut self, cx: &mut Context<Self>) {
         self.naming = None;
+        if let Some(at) = self.name_refused.take() {
+            self.host.withdraw(at, cx);
+        }
+    }
+    /// Says why the name typed for `naming` was refused.
+    fn refuse_name(&mut self, naming: &Naming, why: String, cx: &mut Context<Self>) {
+        let status = Status::failure(why);
+        if self.naming.as_ref() == Some(naming) {
+            self.name_refused = Some(status.at);
+        }
+        self.host.report(status, cx);
+    }
+    pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_naming(cx);
         self.name_edit.update(cx, |edit, cx| edit.revert(cx));
         self.name_field
             .update(cx, |field, cx| field.set("", false, cx));
@@ -2501,12 +2521,12 @@ impl FilesPage {
         if let Naming::Rename(from) = &naming
             && (name.is_empty() || name == paths::base_name(from))
         {
-            self.naming = None;
+            self.end_naming(cx);
             cx.notify();
             return;
         }
         if let Some(reason) = paths::bad_name(&name) {
-            self.fail(reason.into(), cx);
+            self.refuse_name(&naming, reason.into(), cx);
             self.resume_naming(&naming, typing, window, cx);
             return;
         }
@@ -2553,7 +2573,7 @@ impl FilesPage {
             let answer = task.await;
             let _ = this.update_in(cx, |p, window, cx| {
                 if let Err(error) = answer {
-                    p.fail(error.message, cx);
+                    p.refuse_name(&naming, error.message, cx);
                     p.resume_naming(&naming, typing, window, cx);
                     cx.notify();
                     return;
@@ -2563,7 +2583,7 @@ impl FilesPage {
                     let (at, from, to) = (node.clone(), from.clone(), made.clone());
                     p.tell_others(move |p, cx| p.moved(&at, &from, &to, cx), cx);
                 }
-                p.naming = None;
+                p.end_naming(cx);
                 p.name_field
                     .update(cx, |field, cx| field.set("", false, cx));
                 p.tree.open.insert(folder.clone());
