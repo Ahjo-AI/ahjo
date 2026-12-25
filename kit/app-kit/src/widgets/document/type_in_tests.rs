@@ -546,9 +546,9 @@ fn somebody_elses_words_come_in_beside_the_steps(cx: &mut TestAppContext) {
     assert_eq!(t.keys("ctrl-shift-z ctrl-shift-z"), shown);
 
     // Also where the same place was typed in here, and that undone by hand.
-    t.keys("ctrl-end");
-    t.types("x");
-    t.keys("backspace");
+    t.keys("ctrl-end left left left");
+    t.types("x y");
+    t.keys("backspace backspace backspace");
     let trio = "Zero.\n\nOne.\n\nTwo. Mine.\n\nTrio\n";
     (t.d).update(t.cx, |d, cx| d.join(trio, cx));
     let undone = t.keys("ctrl-z ctrl-z ctrl-z ctrl-z");
@@ -556,6 +556,33 @@ fn somebody_elses_words_come_in_beside_the_steps(cx: &mut TestAppContext) {
         undone.contains("Trio") && !undone.contains("Theirs."),
         "{undone}"
     );
+}
+
+/// The line typed in stays where it is on the screen as lines come in over
+/// it; one out of view is not gone to.
+#[gpui::test]
+fn the_caret_stands_still_as_somebody_elses_lines_come_in(cx: &mut TestAppContext) {
+    let text = "Line.\n\n".repeat(40);
+    let mut t = typist(&text, true, cx);
+    t.keys("ctrl-end");
+    let caret = |t: &Typist| t.d.read_with(t.cx, |d, _| d.caret());
+    let was = caret(&t).unwrap();
+    let theirs = format!("{}{text}", "Theirs.\n\n".repeat(3));
+    let theirs = format!(
+        "{}Near.\n\nLine.\n\n",
+        theirs.strip_suffix("Line.\n\n").unwrap()
+    );
+    t.d.update(t.cx, |d, cx| d.join(&theirs, cx));
+    t.settle();
+    assert_eq!(caret(&t).unwrap().origin, was.origin);
+
+    (t.sheet).read_with(t.cx, |s, _| s.scroll.set_offset(point(px(0.), px(0.))));
+    t.cx.update(|window, _| window.refresh());
+    t.settle();
+    assert_eq!(caret(&t), None);
+    (t.d).update(t.cx, |d, cx| d.join(&theirs.replace("Near.", "Far."), cx));
+    t.settle();
+    assert_eq!(caret(&t), None);
 }
 
 /// Brackets that open no link are told of, and those of a link or of code

@@ -343,6 +343,26 @@ impl Document {
         cx.notify();
     }
 
+    /// How far under the top of the view the caret's block begins, while the
+    /// caret is on show. None inside: the view begins above the document.
+    pub(super) fn caret_stands(&self) -> Option<Option<f32>> {
+        let n = self.caret().and(self.caret_block())?;
+        Some(self.top.filter(|(top, _)| *top <= n).map(|(top, share)| {
+            let between: f32 = self.heights[top..n].iter().map(|h| h.px).sum();
+            between - self.heights[top].px * share
+        }))
+    }
+
+    /// Puts the caret's block back where it stood in the view.
+    pub(super) fn hold_caret(&mut self, stood: Option<f32>) {
+        match (stood, self.caret_block()) {
+            (Some(under), Some(n)) if self.heights[n].px > 0. => {
+                self.hold = Some((n, -under / self.heights[n].px));
+            }
+            _ => self.reveal = 3,
+        }
+    }
+
     /// Reads the text again by what the page now gives.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.turn_to(page);

@@ -137,6 +137,10 @@ impl Document {
         Some((n, piece, b.pieces.get(piece)?.at(byte)))
     }
 
+    pub(super) fn caret_block(&self) -> Option<usize> {
+        Some(self.drawn_at(self.typing.cursor())?.0)
+    }
+
     // ---- Changing the text ----
 
     /// Asks the text as it now reads.
@@ -306,8 +310,12 @@ impl Document {
     fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) {
         let was = self.typing.text.clone();
         if was != text {
+            let caret = self.caret_stands();
             self.typing.put_beside(&line_puts(&was, text), stays);
             self.became(&was, cx);
+            if let Some(stood) = caret {
+                self.hold_caret(stood);
+            }
         }
     }
 
