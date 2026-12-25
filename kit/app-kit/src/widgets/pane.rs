@@ -805,15 +805,28 @@ pub fn list_head(t: &Theme, filter: Option<AnyElement>) -> Div {
 /// not fit, the actions after it pushed to the right. Its words select and
 /// copy as a [`select::label`](crate::widgets::select::label)'s do.
 pub fn title(t: &Theme, text: impl Into<SharedString>) -> Div {
-    let text: SharedString = text.into();
-    let selector = format!("pane-title-{text}");
-    div()
-        .debug_selector(move || selector)
+    title_words(t, text)
         .flex_1()
         .min_w_0()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
+}
+
+/// The same title where it has little room: whole, on as many lines as it
+/// takes, in a bar that wraps.
+pub fn title_whole(t: &Theme, text: impl Into<SharedString>) -> Div {
+    title_words(t, text)
+        .flex_none()
+        .max_w_full()
+        .whitespace_normal()
+}
+
+fn title_words(t: &Theme, text: impl Into<SharedString>) -> Div {
+    let text: SharedString = text.into();
+    let selector = format!("pane-title-{text}");
+    div()
+        .debug_selector(move || selector)
         .text_size(px(ty::TITLE))
         .font_weight(FontWeight::BOLD)
         .text_color(t.text)
