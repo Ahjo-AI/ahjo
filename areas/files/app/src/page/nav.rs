@@ -35,6 +35,10 @@ pub(crate) struct TabKept {
 }
 
 impl TabKept {
+    pub(crate) fn opened(&self) -> &Opened {
+        &self.opened
+    }
+
     /// The file as kept: a save that answers while it is not shown
     /// updates it here.
     pub(crate) fn opened_mut(&mut self) -> &mut Opened {

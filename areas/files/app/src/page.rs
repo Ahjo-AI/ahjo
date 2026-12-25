@@ -1928,6 +1928,12 @@ impl FilesPage {
                     return;
                 };
                 o.heard = asked;
+                // Nothing of it was shown yet to keep the place of.
+                let again = again && !matches!(o.show, Show::Reading);
+                if s != 200 {
+                    // It cannot be said what a question about it waits for.
+                    o.see_due = None;
+                }
                 let edited = p.drafts.contains_key(&(node.clone(), path.clone()))
                     || p.opened.as_ref().is_some_and(|o| o.editing);
                 if s != 200 {
@@ -2030,11 +2036,11 @@ impl FilesPage {
                 o.saved = text.clone();
                 o.base = draft.as_ref().map_or(version, |d| d.base.clone());
                 o.pretty = pretty.clone();
+                let see_due = o.see_due.take();
                 o.same_on_disk();
-                o.asks.take_if(|q| *q == open::Question::Conflict);
-                if earlier.is_some() {
-                    o.on_disk = OnDisk::Changed;
-                    o.theirs = Some(theirs);
+                let is_earlier = earlier.is_some();
+                if !is_earlier {
+                    o.asks.take_if(|q| *q == open::Question::Conflict);
                 }
                 let lang = syntax::lang(&name);
                 let line = p.pending_line.take();
@@ -2068,10 +2074,12 @@ impl FilesPage {
                         }
                     }
                 });
-                if line.is_some()
-                    && let Some(o) = p.opened.as_mut()
-                {
-                    o.source = true;
+                if let Some(o) = p.opened.as_mut() {
+                    o.source |= line.is_some();
+                    o.see_due = see_due.filter(|_| is_earlier);
+                }
+                if is_earlier {
+                    p.theirs_read(theirs, cx);
                 }
                 if is_text && !again {
                     p.read_changes(cx);

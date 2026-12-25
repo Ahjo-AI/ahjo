@@ -181,6 +181,7 @@ impl FilesPage {
         // Over what the user was shown, and only that.
         let seen = opened.theirs.as_ref().map(|t| t.version.clone());
         let node = opened.node.clone();
+        let id = opened.open_id;
         let path = opened.path.clone();
         let name = opened.name.clone();
         let folder = paths::parent(&path);
@@ -220,6 +221,14 @@ impl FilesPage {
         self.request(
             request,
             move |p, status, body, cx| {
+                // By the name it has now: it may have been renamed since.
+                let now = p.path_of(id).unwrap_or_else(|| path.clone());
+                let is_renamed = now != path;
+                let (path, folder) = (now.clone(), paths::parent(&now));
+                let target = match mode {
+                    open::Write::Copy => paths::join(&folder, paths::base_name(&target)),
+                    _ => now,
+                };
                 let key = (node.clone(), path.clone());
                 // The answer belongs to the file it was sent for, shown or not.
                 let here = p.opened.as_ref().is_some_and(|o| o.key() == key);
@@ -236,7 +245,11 @@ impl FilesPage {
                         }
                         let conflict =
                             status == 412 || (status == 409 && mode == open::Write::Restore);
-                        if conflict && !p.drafts.contains_key(&key) {
+                        let is_edited = p.drafts.contains_key(&key);
+                        if is_renamed && is_edited && matches!(status, 404 | 412) {
+                            // Nothing had the old name any more.
+                            p.write_then(mode, after, cx);
+                        } else if conflict && !is_edited {
                             // No edit, or it was discarded meanwhile: theirs
                             // shows.
                             p.read(node, path, true, cx);
@@ -244,11 +257,11 @@ impl FilesPage {
                             p.ask_conflict(sent, cx);
                         } else if status == 409 && mode == open::Write::Copy {
                             p.copy_ordinal = ordinal + 1;
-                            p.write(mode, cx);
                             // The same save under another name.
-                            if let Some(o) = p.opened.as_mut().filter(|o| o.saving.is_some()) {
-                                o.saving = after;
-                            }
+                            p.write_then(mode, after, cx);
+                        } else if status == 404 && mode == open::Write::Restore {
+                            // Its folder went too.
+                            p.restore_with_folder(after, cx);
                         } else {
                             p.fail(message(status, &body), cx)
                         }
@@ -330,7 +343,9 @@ impl FilesPage {
                 // Asked while the save was on its way: about what was typed
                 // since, if anything was.
                 p.drop_answered();
+                let mut close_due = None;
                 if p.drafts.contains_key(&new_key) {
+                    close_due = Some(after).filter(|a| matches!(a, After::CloseTab(_)));
                     after = After::Nothing;
                 }
                 // Our own write is not a change to show.
@@ -384,10 +399,86 @@ impl FilesPage {
                     p.list(folder.clone(), cx);
                 }
                 p.read_changes(cx);
+                // Saved to be closed, with more to save by now: that first.
+                if close_due.is_some() && here {
+                    p.write_then(open::Write::Save, close_due, cx);
+                } else if close_due.is_some()
+                    && let Some(kept) = p.tab_kept.get_mut(&new_key)
+                {
+                    // Only the file shown is saved: asked when it is again.
+                    kept.opened_mut().asks = Some(Question::Close);
+                }
                 cx.notify();
             },
             cx,
         )
+    }
+
+    /// [`Self::write`], with what an earlier save was to be followed by.
+    fn write_then(&mut self, mode: open::Write, after: Option<After>, cx: &mut Context<Self>) {
+        self.write(mode, cx);
+        if let Some(o) = self.opened.as_mut().filter(|o| o.saving.is_some()) {
+            o.saving = after.or(o.saving);
+        }
+    }
+
+    /// Where the file of open `id` is now, shown or in its tab.
+    fn path_of(&self, id: u64) -> Option<String> {
+        let kept = self.tab_kept.values().map(|k| k.opened());
+        let mut open = self.opened.iter().chain(kept);
+        open.find(|o| o.open_id == id).map(|o| o.path.clone())
+    }
+
+    /// Saves the file shown back where it was deleted together with its
+    /// folder: makes the folder again first, and those above it that went.
+    fn restore_with_folder(&mut self, after: Option<After>, cx: &mut Context<Self>) {
+        let Some(o) = self.opened.as_mut() else {
+            return;
+        };
+        // Still being saved, as far as anyone can tell.
+        o.saving = Some(after.unwrap_or(After::Nothing));
+        let (id, key) = (o.open_id, o.key());
+        cx.spawn(async move |this, cx| {
+            let mut due = vec![paths::parent(&key.1)];
+            let mut made = Ok(());
+            while let Some(path) = due.last().cloned() {
+                let above = paths::parent(&path);
+                let (node, folder) = (NodeId(key.0.clone()), FileCreateFolder { path });
+                let Ok(answer) = this.update(cx, |p, cx| p.host.call(node, folder, cx)) else {
+                    return;
+                };
+                match answer.await {
+                    Ok(_) => {
+                        due.pop();
+                    }
+                    Err(error)
+                        if error.code == ahjo_files_contract::NOT_FOUND
+                            && !due.contains(&above) =>
+                    {
+                        due.push(above)
+                    }
+                    Err(error) => {
+                        made = Err(error);
+                        break;
+                    }
+                }
+            }
+            let _ = this.update(cx, |p, cx| {
+                let shown = p.opened.as_mut().filter(|o| o.open_id == id);
+                let is_shown = shown.is_some();
+                let kept = p.tab_kept.values_mut().map(|k| k.opened_mut());
+                let o = shown.or_else(|| kept.into_iter().find(|o| o.open_id == id));
+                let after = o.and_then(|o| o.saving.take());
+                match made {
+                    Ok(()) if is_shown => p.write_then(open::Write::Restore, after, cx),
+                    // Left meanwhile: its edit is kept, and saving it asks.
+                    Ok(()) => {}
+                    Err(error) => p.fail(error.message, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A save that failed after another file was shown: said with the

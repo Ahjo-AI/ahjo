@@ -293,24 +293,26 @@ impl FilesPage {
     pub(super) fn moved(&mut self, node: &str, from: &str, to: &str, cx: &mut Context<Self>) {
         drafts::move_drafts(&mut self.drafts, node, from, to);
         for k in self.tabs_under(node, from) {
-            self.tab_kept.remove(&k);
-            let path = format!("{to}{}", &k.1[from.len()..]);
-            self.tabs.moved(&k, (node.to_owned(), path));
+            let now: Key = (node.to_owned(), drafts::moved(&k.1, from, to));
+            // One not shown is read again by its new name, unless a save on
+            // its way has yet to tell it the version it has.
+            let kept = self.tab_kept.remove(&k);
+            if let Some(mut kept) = kept.filter(|k| k.opened().saving.is_some()) {
+                kept.opened_mut().go_to(now.1.clone());
+                self.tab_kept.insert(now.clone(), kept);
+            }
+            self.tabs.moved(&k, now);
         }
         if let Some(opened) = self
             .opened
             .as_mut()
             .filter(|o| o.node == node && paths::inside(from, &o.path))
         {
-            opened.path = format!("{to}{}", &opened.path[from.len()..]);
-            opened.name = paths::base_name(&opened.path).to_owned();
-            // A save on its way answers for the old name: it must not hold
-            // back the next.
-            opened.saving = None;
-            // So does a read.
-            if matches!(opened.show, Show::Reading) {
+            opened.go_to(drafts::moved(&opened.path, from, to));
+            // A read on its way answers for the old name.
+            if matches!(opened.show, Show::Reading) || opened.see_due.is_some() {
                 let path = opened.path.clone();
-                self.read(node.to_owned(), path, false, cx);
+                self.read(node.to_owned(), path, true, cx);
             }
         }
         if self.tree.node == node && self.tree.open.remove(from) {
