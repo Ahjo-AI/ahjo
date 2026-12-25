@@ -31,12 +31,17 @@ git rev-parse HEAD | cut -c1-7 > target/release/built
 cp "$TRIAL/built-ahjo" target/release/ahjo
 "#;
 
+/// The checkout's own `scripts/brain-model`, which fetches nothing here.
+const BRAIN_MODEL: &str = "#!/bin/sh\nmkdir -p \"$1\"\n";
+
 /// `ahjo upgrade` of a build: the node runs it, unless `unhealthy` names it;
 /// then the node is left on the build before, as a rollback leaves it.
+/// What Brain searches by meaning with must lie beside it by then.
 /// Asked for Host's room, it knows the ledger unless `other-ledger` is there.
 const BUILT_AHJO: &str = r#"#!/bin/sh
 [ "$1 $2 $3 $4" != "host room --state $TRIAL/host" ] || { [ ! -e "$TRIAL/other-ledger" ]; exit; }
 [ "$1" = upgrade ] || exit 64
+[ -d target/release/brain-model ] || exit 65
 built=$(cat target/release/built)
 if [ "$built" = "$(cat "$TRIAL/unhealthy")" ]; then
   echo "upgrade_failed: $built was not healthy in time" >&2
@@ -118,6 +123,9 @@ impl Trial {
             main: Vec::new(),
         };
         trial.git("work", &["init", "-q", "-b", "main"]);
+        std::fs::create_dir(trial.dir.join("work/scripts")).unwrap();
+        write_script(&trial.dir.join("work/scripts/brain-model"), BRAIN_MODEL);
+        trial.git("work", &["add", "scripts"]);
         for n in 1..=commits {
             let subject = format!("commit {n}");
             trial.git("work", &["commit", "-q", "--allow-empty", "-m", &subject]);
