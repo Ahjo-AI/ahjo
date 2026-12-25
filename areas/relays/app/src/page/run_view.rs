@@ -339,10 +339,9 @@ impl RelaysPage {
                                 if act == RunAct::Next {
                                     return MenuRow::sub(act.label(graph), None, next.clone());
                                 }
-                                let (me, spot) = (me.clone(), spot.clone());
+                                let (me, spot) = (me.clone(), spot);
                                 MenuRow::new(act.label(graph), move |_, cx| {
-                                    let _ = me
-                                        .update(cx, |page, cx| page.run_act(act, spot.clone(), cx));
+                                    let _ = me.update(cx, |page, cx| page.run_act(act, spot, cx));
                                 })
                             };
                             let folded = fold.menu(row, vec![]);
