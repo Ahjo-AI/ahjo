@@ -7,6 +7,8 @@
 //! url = "https://desk.example/"    # where the user opens it; else its address
 //! media = "/mnt/big/desk"          # keeps the copies of what was shown, such as on
 //!                                  # another drive; it must be there. Else with the rest
+//! chats_answer = true              # false: a chat reads and comments, and submits no
+//!                                  # answer the user gave there
 //!
 //! [desk.desks.lamps]               # one for each project with a desk
 //! name = "Lamps"                   # else its key

@@ -6,7 +6,9 @@
 use std::net::SocketAddr;
 use std::process::Command;
 
-use ahjo_desk_contract::{Ask, AskCreate, AskMark, AskShow, Draft, MEDIA_PATH, Mark};
+use ahjo_desk_contract::{
+    Ask, AskAnswer, AskCreate, AskEnd, AskMark, AskShow, Draft, End, MEDIA_PATH, Mark,
+};
 use ahjo_node_kit::product::{self, Instance};
 use ahjo_testkit::{process::Node, tmux::Server};
 use serde_json::{Value, json};
@@ -23,6 +25,9 @@ const DESKS: &str = "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n\
     [desk.desks.boats]\nname = \"Boats\"\nprefix = \"B\"\n\
     [desk.desks.den]\nprefix = \"D\"\nunlisted = true\n";
 
+/// Where a test's Desk is installed, in its folder.
+const INSTALLED: &str = "installed/desk";
+
 /// A desk server and a node whose connectors forward it.
 struct Desk {
     server: product::Server,
@@ -30,17 +35,26 @@ struct Desk {
     node: Node,
     /// The node's connectors' door.
     door: SocketAddr,
-    _tmux: Server,
-    _dir: tempfile::TempDir,
+    tmux: Server,
 }
 
 impl Desk {
     /// `None` where there is no tmux. `more` is the node's other config.
     async fn start(label: &str, more: &str) -> Option<Desk> {
+        Desk::of(label, DESKS, more).await
+    }
+
+    /// `desks` is the instance's file, with `@` for the folder the node
+    /// shows, which has the folders `pictures` and `backups`. The instance
+    /// is installed on the node's machine, its folder among the files shown.
+    async fn of(label: &str, desks: &str, more: &str) -> Option<Desk> {
         let tmux = Server::start_in(label)?;
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("main.toml");
-        std::fs::write(&file, DESKS).unwrap();
+        for folder in [INSTALLED, "pictures", "backups"] {
+            std::fs::create_dir_all(tmux.dir().join(folder)).unwrap();
+        }
+        let file = tmux.dir().join(INSTALLED).join("main.toml");
+        let desks = desks.replace('@', tmux.dir().to_str().unwrap());
+        std::fs::write(&file, desks).unwrap();
         let instance = Instance::load(product::DESK, &file).unwrap();
         let server = product::serve(&instance, &[ahjo_desk_server::LISTING]).await;
         let server = server.unwrap();
@@ -51,9 +65,19 @@ impl Desk {
             instance,
             door: node.door(),
             node,
-            _tmux: tmux,
-            _dir: dir,
+            tmux,
         })
+    }
+
+    /// Answers `id` as the user does on the desk itself.
+    async fn press(&self, id: &str, answer: Value) {
+        let mut asked = json!({ "id": id, "desk": "lamps", "round": 1 });
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(answer.as_object().unwrap().clone());
+        let asked: AskAnswer = serde_json::from_value(asked).unwrap();
+        self.instance.call(&asked).await.unwrap();
     }
 
     async fn post(&self, desk: &str, round_of: Option<&str>, ask: Value) -> Ask {
@@ -117,14 +141,16 @@ fn node_on(tmux: &Server, more: &str) -> Node {
         tmux.dir()
     );
     std::fs::write(&config, written).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ahjo"));
+    // The home the node is given is made as it starts: the Desk is then
+    // installed there through a link.
+    let install = "mkdir -p \"$XDG_CONFIG_HOME/ahjo\" \
+                   && ln -s \"$INSTALLED\" \"$XDG_CONFIG_HOME/ahjo/desk\" && exec \"$0\" \"$@\"";
+    let mut command = Command::new("sh");
     command
+        .args(["-c", install, env!("CARGO_BIN_EXE_ahjo")])
         .args(["serve", "--config"])
         .arg(&config)
-        .env("HOME", tmux.dir())
-        .env("XDG_CONFIG_HOME", tmux.dir().join("xdg"))
-        .env("XDG_DATA_HOME", tmux.dir().join("data"))
-        .env("XDG_STATE_HOME", tmux.dir().join("state"));
+        .env("INSTALLED", tmux.dir().join(INSTALLED));
     Node::start(&mut command, "127.0.0.1:0".parse().unwrap())
 }
 
@@ -245,6 +271,11 @@ async fn a_chat_finds_reads_and_answers_an_ask() {
     let recorded = submit(&answer, "k1").await.unwrap();
     let said = "Robin (on ChatGPT): picked Oak — \"It lasts\"";
     assert_eq!(recorded["recorded"], said, "{recorded}");
+    assert_eq!(recorded["title"], "Which gate?");
+    assert_eq!(recorded["desk"], "Lamps");
+    // Nothing types into the session that waits, and the chat says so.
+    let told = recorded["told"].as_str().unwrap();
+    assert!(told.starts_with("Not told"), "{told}");
     assert_eq!(submit(&answer, "k1").await.unwrap(), recorded);
     let kept = desk.kept("lamps", "L1").await;
     let given = kept.now.answer.as_ref().unwrap();
@@ -371,7 +402,7 @@ async fn pictures_and_notices_are_answered_in_the_app_alone() {
             let [code, why] = desk.change("ask_answer", answer).await.unwrap_err();
             assert_eq!(code, "only_in_the_app", "{id}: {why}");
             assert!(why.contains("Desk app"), "{id}: {why}");
-            assert_eq!(shown["only_in_the_app"], why, "{id}");
+            assert_eq!(shown["refused"], why, "{id}");
         }
         let said = json!({ "id": id, "text": "Robin will look" });
         desk.change("ask_comment", said).await.unwrap();
@@ -406,11 +437,239 @@ async fn a_long_ask_is_short_until_full_asks_for_it() {
         let left_out = brief["left_out"].as_str().unwrap();
         assert!(left_out.contains("full gives"), "{tool}: {left_out}");
         let whole = desk.read(tool, long.clone()).await.unwrap();
-        assert!(whole.get("left_out").is_none(), "{tool}: {whole}");
+        // Of a document's text only ask_read gives all, and the other says so.
+        let left_out = whole.get("left_out").map(ToString::to_string);
+        assert_eq!(left_out.is_some(), tool == "ask_show", "{tool}: {whole}");
+        assert!(left_out.is_none_or(|it| it.contains("ask_read with full")));
         assert!(whole.to_string().len() > 20_000, "{tool}");
     }
     let whole = desk.read("ask_read", long).await.unwrap();
     assert!(whole["text"].as_str().unwrap().ends_with("The last line\n"));
+}
+
+/// A chat answers what is open, never in place of an answer there is, and
+/// is told so before it asks the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_changes_no_answer_and_answers_nothing_that_is_over() {
+    let Some(desk) = Desk::start("ahjo-desk-over", "").await else {
+        return;
+    };
+    for _ in 0..3 {
+        desk.post("lamps", None, gate()).await;
+    }
+    let mine = json!({ "verdict": "pick", "options": ["Ash"], "comment": "My own words" });
+    desk.press("L1", mine).await;
+    for (id, how) in [("L2", End::Drop), ("L3", End::Withdraw)] {
+        let end = AskEnd {
+            desk: Some("lamps".into()),
+            id: id.into(),
+            how,
+            round: None,
+            comment: String::new(),
+        };
+        desk.instance.call(&end).await.unwrap();
+    }
+    for id in ["L1", "L2", "L3"] {
+        let before = desk.kept("lamps", id).await;
+        let shown = desk.read("ask_show", json!({ "id": id })).await.unwrap();
+        assert!(shown.get("verdicts").is_none(), "{shown}");
+        let answer = json!({ "id": id, "round": 1, "revision": shown["revision"],
+            "verdict": "pick", "options": ["Oak"] });
+        let [code, why] = desk.change("ask_answer", answer).await.unwrap_err();
+        assert_eq!(code, "not_open", "{why}");
+        assert_eq!(shown["refused"], why);
+        assert_eq!(desk.kept("lamps", id).await, before);
+    }
+}
+
+/// A document is answered by who was given its text: the revision comes
+/// with that alone, and no other answer names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_is_read_before_it_is_answered() {
+    let Some(desk) = Desk::start("ahjo-desk-doc", "").await else {
+        return;
+    };
+    let ask = json!({ "title": "Move on?", "doc": { "name": "plan.md", "text": "The hinge\n" } });
+    desk.post("lamps", None, ask).await;
+    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
+    assert!(shown.get("revision").is_none(), "{shown}");
+    let brief = desk.read("ask_read", json!({ "id": "L1" })).await.unwrap();
+    assert!(brief.get("revision").is_none(), "{brief}");
+    for said in [&shown, &brief] {
+        let left_out = said["left_out"].as_str().unwrap();
+        assert!(left_out.contains("plan.md"), "{left_out}");
+    }
+    let mut answer = json!({ "id": "L1", "round": 1, "revision": 7, "verdict": "accept" });
+    let [code, why] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
+    assert_eq!(code, "ask_changed");
+    assert!(why.contains("ask_read with full"), "{why}");
+    let now = desk.kept("lamps", "L1").await.revision;
+    assert!(!why.contains(&format!("change {now}")), "{why}");
+    let read = desk.read("ask_read", json!({ "id": "L1", "full": true }));
+    let read = read.await.unwrap();
+    assert!(read["text"].as_str().unwrap().contains("The hinge"));
+    answer["revision"] = read["revision"].clone();
+    desk.change("ask_answer", answer).await.unwrap();
+
+    // A later round says that there were others, and what gives them.
+    desk.post("lamps", Some("L1"), gate()).await;
+    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
+    let left_out = shown["left_out"].as_str().unwrap();
+    assert!(left_out.contains("ask_read with round 1"), "{left_out}");
+}
+
+/// Nor is one answered whose document shows or links to pictures.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_with_pictures_is_answered_in_the_app_alone() {
+    let Some(desk) = Desk::start("ahjo-desk-drawn", "").await else {
+        return;
+    };
+    let texts = [
+        ("![The lamp](lamp.png)", true),
+        ("See [the lamp](/shots/Lamp.PNG \"by day\")", true),
+        ("See [it][1]\n\n[1]: shots/lamp.webp", true),
+        ("<img src=lamp>", true),
+        ("Written to `lamp.png`; see [the plan](plan.md)", false),
+    ];
+    for (at, (text, is_drawn)) in texts.into_iter().enumerate() {
+        let id = format!("L{}", at + 1);
+        let ask = json!({ "title": "This?", "doc": { "name": "plan.md", "text": text } });
+        desk.post("lamps", None, ask).await;
+        let shown = desk.read("ask_show", json!({ "id": id })).await.unwrap();
+        assert_eq!(shown.get("verdicts").is_none(), is_drawn, "{text}: {shown}");
+        let read = desk.read("ask_read", json!({ "id": id, "full": true }));
+        let answer = json!({ "id": id, "round": 1, "verdict": "accept",
+            "revision": read.await.unwrap()["revision"] });
+        let answered = desk.change("ask_answer", answer).await;
+        let code = answered.err().map(|[code, _]| code);
+        assert_eq!(
+            code.as_deref(),
+            is_drawn.then_some("only_in_the_app"),
+            "{text}"
+        );
+    }
+}
+
+/// A question's answer took the recommendation only where it is that option.
+#[tokio::test(flavor = "multi_thread")]
+async fn rec_is_for_the_recommended_option_alone() {
+    let Some(desk) = Desk::start("ahjo-desk-rec", "").await else {
+        return;
+    };
+    let options = json!([{ "name": "Ash" }, { "name": "Oak" }]);
+    let ask = json!({ "kind": "grill", "title": "Gate", "questions": [
+        { "title": "Wood?", "options": options, "recommend": "B: it lasts" },
+        { "title": "Hinge?", "options": options }] });
+    desk.post("lamps", None, ask).await;
+    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
+    let submit = |answers: Value| {
+        let answer = json!({ "id": "L1", "round": 1, "revision": shown["revision"],
+            "verdict": "grill", "answers": answers });
+        desk.change("ask_answer", answer)
+    };
+    for wrong in [
+        json!({ "q1": { "pick": "Ash", "rec": true } }),
+        json!({ "q2": { "pick": "Ash", "rec": true } }),
+        json!({ "q1": { "comment": "Yes", "rec": true } }),
+    ] {
+        let [code, why] = submit(wrong).await.unwrap_err();
+        assert_eq!(code, "invalid_argument", "{why}");
+    }
+    let taken = submit(json!({ "q1": { "pick": "Oak", "rec": true } }));
+    let said = taken.await.unwrap()["recorded"].to_string();
+    assert!(said.contains("took the recommendation, B. Oak"), "{said}");
+}
+
+/// One setting leaves the answering out: chats then read and comment.
+#[tokio::test(flavor = "multi_thread")]
+async fn chats_answer_false_leaves_reading_and_comments() {
+    let desks = DESKS.replace("[desk]\n", "[desk]\nchats_answer = false\n");
+    let Some(desk) = Desk::of("ahjo-desk-comment", &desks, "").await else {
+        return;
+    };
+    desk.post("lamps", None, gate()).await;
+    let query = json!({ "query": "desk answer" });
+    let found = desk.call(CHATGPT, "command_search", query).await.unwrap();
+    assert!(!found.to_string().contains("ask_answer"), "{found}");
+    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
+    assert!(shown.get("verdicts").is_none(), "{shown}");
+    assert!(shown["refused"].as_str().unwrap().contains("comment"));
+    let answer = json!({ "id": "L1", "round": 1, "revision": shown["revision"],
+        "verdict": "pick", "options": ["Oak"] });
+    desk.change("ask_answer", answer).await.unwrap_err();
+    let said = json!({ "id": "L1", "text": "Oak is sold out" });
+    desk.change("ask_comment", said).await.unwrap();
+    let kept = desk.kept("lamps", "L1").await.now;
+    assert!(kept.answer.is_none() && kept.comments.len() == 1);
+}
+
+/// With the Desk in the connectors, no file tool of theirs opens what the
+/// Desk keeps, though a root holds it and the config serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desks_own_folders_are_withheld_with_nothing_configured() {
+    let desks = DESKS.replace("[desk]\n", "[desk]\nmedia = \"@/pictures\"\n")
+        + "[desk.backup]\nfolder = \"@/backups\"\n";
+    let Some(desk) = Desk::of("ahjo-desk-files", &desks, "").await else {
+        return;
+    };
+    let shown = desk.tmux.dir();
+    for file in [
+        shown.join(INSTALLED).join("main.toml"),
+        shown.join(INSTALLED).join("data/kept.txt"),
+        shown.join("pictures/kept.txt"),
+        shown.join("backups/kept.txt"),
+    ] {
+        if !file.exists() {
+            std::fs::write(&file, "kept").unwrap();
+        }
+        let read = json!({ "path": file });
+        call(desk.node.address, CHATGPT, "file_read", read.clone())
+            .await
+            .unwrap();
+        let refused = desk.call(CHATGPT, "file_read", read).await;
+        assert_eq!(
+            refused.unwrap_err()[0],
+            "outside_roots",
+            "{}",
+            file.display()
+        );
+    }
+    let beside = shown.join("beside.txt");
+    std::fs::write(&beside, "beside").unwrap();
+    let read = json!({ "path": beside });
+    desk.call(CHATGPT, "file_read", read).await.unwrap();
+}
+
+/// Another address of the Desk's server gives other tools, so the node
+/// does not start on it.
+#[test]
+fn a_bridge_that_is_not_the_agents_address_is_refused() {
+    let Some(tmux) = Server::start_in("ahjo-desk-bridge") else {
+        return;
+    };
+    for path in ["", "/mcp", "/mcp/desk", "/x/mcp/agent"] {
+        let config = tmux.dir().join("config.toml");
+        let bridge = format!("[desk]\nbridge = \"http://127.0.0.1:9{path}\"\n");
+        std::fs::write(&config, bridge).unwrap();
+        let mut serve = Command::new(env!("CARGO_BIN_EXE_ahjo"));
+        serve
+            .args(["serve", "--listen", "127.0.0.1:0", "--config"])
+            .arg(&config);
+        for (name, folder) in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "xdg"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+        ] {
+            serve.env(name, tmux.dir().join(folder));
+        }
+        let said = serve.output().unwrap();
+        let why = String::from_utf8_lossy(&said.stderr);
+        assert!(
+            !said.status.success() && why.contains("/mcp/agent"),
+            "{path}: {why}"
+        );
+    }
 }
 
 /// Nor does another server that does not answer keep the Desk from a chat.

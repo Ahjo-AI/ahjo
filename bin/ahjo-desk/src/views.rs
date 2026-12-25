@@ -2390,10 +2390,7 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
         "grill" => format!("Answered {} of {}", a.answers.len(), round.questions.len()),
         v => v.to_string(),
     };
-    match &a.via {
-        Some(via) => format!("{words} (on {via})"),
-        None => words,
-    }
+    words + &a.given_on()
 }
 
 /// Where the words go on an ask already answered: that it was sent, and

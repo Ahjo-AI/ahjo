@@ -96,10 +96,10 @@ impl Files {
         Ok(self)
     }
 
-    /// Withholds the record of the chats' calls from them
+    /// Withholds `path` from chats whatever the config serves them
     /// ([`roots::Roots::keeping_from_connectors`]).
-    pub fn keeping_from_connectors(mut self, record: PathBuf) -> Self {
-        self.roots = self.roots.keeping_from_connectors(record);
+    pub fn keeping_from_connectors(mut self, path: PathBuf) -> Self {
+        self.roots = self.roots.keeping_from_connectors(path);
         self
     }
 
@@ -398,6 +398,10 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
             .get::<dyn ahjo_term::Sessions>()
             .map(|sessions| sessions.users())
             .unwrap_or_default();
+        // None where the connectors have no Desk.
+        let desk = provided.get::<dyn ahjo_desk_contract::DeskFolders>();
+        let desk = desk.map(|desk| desk.folders()).unwrap_or_default();
+        let files = desk.into_iter().fold(files, Files::keeping_from_connectors);
         Ok(Arc::new(FilesArea {
             files: Arc::new(files),
             drops: Arc::new(ahjo_node_kit::drops::Drops::new(dir, users)),

@@ -11,5 +11,6 @@ workspace = true
 [dependencies]
 ahjo-core = { path = "../../../kit/core" }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
+ahjo-desk-contract = { path = "../contract" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

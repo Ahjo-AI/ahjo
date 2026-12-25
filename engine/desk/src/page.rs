@@ -175,9 +175,7 @@ fn add_round(ask: &Ask, round: &Round, user: &str, lines: &mut Vec<String>) {
     };
     let on = given.given_on();
     lines.push(format!("**{user}{on}:** {}{comment}", answer(round)));
-    if given.verdict == Verdict::Marks {
-        lines.push("No verdict: the marks, words and comments are the answer.".into());
-    }
+    lines.extend(round.without_verdict());
     let files = given.attachments.iter();
     lines.extend(files.map(|file| format!("Attached: {}", one_line(&file.name))));
     lines.push(String::new());
@@ -221,13 +219,15 @@ fn add_question(
     if let Some((before, old)) = ask.followed_up(round, question) {
         let (number, title) = (before.round, one_line(&old.title));
         let said = one_line(&before.grill_words(old));
+        let on = (before.answer.as_ref()).map_or_else(String::new, Answer::given_on);
         lines.extend([
-            format!("Follows round {number}'s \"{title}\", where {user} {said}."),
+            format!("Follows round {number}'s \"{title}\", where {user}{on} {said}."),
             String::new(),
         ]);
     }
     let said = one_line(&round.grill_words(question));
-    lines.extend([format!("**{user}:** {said}"), String::new()]);
+    let on = (round.answer.as_ref()).map_or_else(String::new, Answer::given_on);
+    lines.extend([format!("**{user}{on}:** {said}"), String::new()]);
 }
 
 /// The marks, each so that it reads alone.

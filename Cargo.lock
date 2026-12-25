@@ -442,6 +442,7 @@ name = "ahjo-desk"
 version = "0.1.0"
 dependencies = [
  "ahjo-core",
+ "ahjo-desk-contract",
  "ahjo-node-kit",
  "anyhow",
  "serde",
@@ -511,6 +512,7 @@ name = "ahjo-files"
 version = "0.1.0"
 dependencies = [
  "ahjo-core",
+ "ahjo-desk-contract",
  "ahjo-files-contract",
  "ahjo-node-kit",
  "ahjo-term",

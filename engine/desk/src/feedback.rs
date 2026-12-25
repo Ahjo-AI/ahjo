@@ -76,6 +76,18 @@ pub(crate) fn check_is_not_over(ask: &Ask) -> Result<(), Error> {
     }
 }
 
+/// Refuses an ask that no longer waits for an answer.
+pub fn check_is_open(ask: &Ask) -> Result<(), Error> {
+    let why = match ask.now.status {
+        Status::Open => return Ok(()),
+        Status::Answered => {
+            "is answered: only the user changes an answer, on the Desk itself".into()
+        }
+        status => format!("is {}: it takes no answer", status.word()),
+    };
+    Err(Error::new("not_open", format!("{} {why}", ask.id)))
+}
+
 impl DraftAnswer {
     /// The answer, if the round `ask` is at takes it.
     pub(crate) fn checked(self, ask: &Ask) -> Result<Answer, Error> {
@@ -101,6 +113,7 @@ impl DraftAnswer {
             Verdict::SendBack if !has_reason => "Send back needs a reason",
             Verdict::Marks if has_pick => "Marks alone carry no option; pick instead",
             Verdict::Elsewhere if has_pick => "An answer given elsewhere carries no option",
+            verdict if has_pick && verdict != Verdict::Pick => "Only pick carries an option",
             Verdict::Marks
                 if !has_words
                     && !has_marks

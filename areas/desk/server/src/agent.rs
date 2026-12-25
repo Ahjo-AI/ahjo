@@ -3,13 +3,15 @@
 //! `full` asks for the rest, an ask is found on whichever desk it is on, and
 //! what a chat writes is recorded as the chat's (`ahjo_node_kit::mcp::chat`):
 //! its comments under its own name, and the user's answer as given on it. A
-//! chat takes no answer to what it cannot show the user, and ends no work.
+//! chat takes no answer to what it cannot show the user, ends no work and
+//! changes no answer there is. `[desk] chats_answer = false` leaves out the
+//! tool that answers: chats then read and comment.
 
 use std::collections::BTreeMap;
 
 use ahjo_core::{Error, TypedCommand};
-use ahjo_desk_contract::{Ask, GrillAnswer, ReadBy, Round, Status, Verdict, one_line};
-use ahjo_desk_engine::{DraftAnswer, DraftComment, Seen, Store, verdicts};
+use ahjo_desk_contract::{Ask, GrillAnswer, ReadBy, Round, Status, Verdict, one_line, recommended};
+use ahjo_desk_engine::{DraftAnswer, DraftComment, Seen, Store, check_is_open, verdicts};
 use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,8 +32,10 @@ const WORDS: usize = 4_000;
 
 const INSTRUCTIONS: &str = "Ahjo Desk: what the user's agents ask the user to decide. ask_list \
     gives the asks that wait, ask_search finds one by its words, ask_show gives what is needed to \
-    answer one, and ask_read a round in words. ask_comment says something in your own name. \
-    ask_answer records an answer the user gave you: only what the user said, never your own guess.";
+    answer one, and ask_read a round in words. ask_comment says something in your own name.";
+
+const ANSWERING: &str = " ask_answer records an answer the user gave you: only what the user said, \
+    never your own guess.";
 
 /// List the desk's open questions, the asks waiting for the user to decide, newest first, on every
 /// desk; completion notices, which say how work came out, are among them. status lists others.
@@ -70,7 +74,7 @@ struct Search {
 }
 
 /// Show one ask of the desk as it stands: the question, its options, the answer if there is one,
-/// and what ask_answer needs. A completion notice is shown so too.
+/// and what answering it needs. A completion notice is shown so too.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Show {
@@ -85,7 +89,7 @@ struct Show {
 }
 
 /// Read one round of an ask in words: what was asked, the user's answer, marks and captions, and
-/// the comments. full adds the whole document.
+/// the comments. full adds the whole document, and the revision that answering it needs.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Read {
@@ -119,8 +123,7 @@ struct Say {
 }
 
 /// Submit the user's answer to an ask on the desk: only what the user said in this chat, nothing
-/// you infer. Then repeat it back to the user. Call ask_show first for the round, revision and
-/// verdicts.
+/// you infer. Then repeat it back to the user. Call ask_show first: it says what this needs.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Give {
@@ -128,7 +131,7 @@ struct Give {
     id: String,
     /// As ask_show gave it: refused if a newer round has come.
     round: i64,
-    /// As ask_show gave it: refused if anything happened to the ask since.
+    /// As ask_show gave it, or ask_read with full of a document: refused if the ask changed since.
     revision: i64,
     /// One that ask_show names, such as pick, accept or send back. marks is an answer in words
     /// alone, in comment.
@@ -181,7 +184,9 @@ struct Shown {
     kind: String,
     status: Status,
     round: i64,
-    revision: i64,
+    /// Not given where the ask has a document: ask_read with full gives it with the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<i64>,
     /// The issue it is about.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     issue: String,
@@ -222,9 +227,9 @@ struct Shown {
     /// The verdicts ask_answer takes for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     verdicts: Vec<Verdict>,
-    /// Why ask_answer refuses it: the user answers in the Desk app.
+    /// Why no chat answers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    only_in_the_app: Option<String>,
+    refused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     left_out: Option<String>,
 }
@@ -251,6 +256,9 @@ struct Asked {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 struct Words {
     text: String,
+    /// The current round's, once its document is given whole: for ask_answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     left_out: Option<String>,
 }
@@ -266,11 +274,16 @@ struct Said {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 struct Recorded {
     id: String,
+    /// Its desk's name.
+    desk: String,
+    title: String,
     round: i64,
     revision: i64,
     /// The answer as the desk has it: repeat it back to the user.
     recorded: String,
     status: Status,
+    /// Whether the session that asked was told of it: tell the user.
+    told: String,
 }
 
 ahjo_core::typed_commands! {
@@ -283,16 +296,21 @@ ahjo_core::typed_commands! {
 }
 
 pub(crate) fn tools(desk: &Desk) -> AgentTools {
+    let mut instructions = INSTRUCTIONS.to_owned();
+    let mut tools = vec![
+        desk.tool(Effect::Reads, list),
+        desk.tool(Effect::Reads, search),
+        desk.tool(Effect::Reads, show),
+        desk.tool(Effect::Reads, read),
+        desk.tool(Effect::Writes, say),
+    ];
+    if desk.settings.chats_answer {
+        instructions += ANSWERING;
+        tools.push(desk.tool(Effect::Writes, give));
+    }
     AgentTools {
-        instructions: INSTRUCTIONS.to_owned(),
-        tools: vec![
-            desk.tool(Effect::Reads, list),
-            desk.tool(Effect::Reads, search),
-            desk.tool(Effect::Reads, show),
-            desk.tool(Effect::Reads, read),
-            desk.tool(Effect::Writes, say),
-            desk.tool(Effect::Writes, give),
-        ],
+        instructions,
+        tools,
         renamed: &[],
     }
 }
@@ -416,7 +434,18 @@ fn found(
     Ok((desk.key, desk.name, ask))
 }
 
-/// Why no chat answers `ask`, if none does: the user presses it in the app.
+/// Why no chat answers `ask` as it stands, if none does.
+fn refused(settings: &Settings, ask: &Ask) -> Option<String> {
+    if !settings.chats_answer {
+        let why = "Chats read and comment here: the user answers on the Desk itself";
+        return Some(why.into());
+    }
+    let over = check_is_open(ask).err();
+    over.map(|error| error.message)
+        .or_else(|| only_in_the_app(ask))
+}
+
+/// Why the user answers `ask` in the app alone, if so.
 fn only_in_the_app(ask: &Ask) -> Option<String> {
     let id = &ask.id;
     let posted = &ask.now.posted;
@@ -428,6 +457,7 @@ fn only_in_the_app(ask: &Ask) -> Option<String> {
     }
     let replies = posted.replies.iter();
     let is_seen = posted.all_media().next().is_some()
+        || (posted.doc.as_ref()).is_some_and(|doc| shows_pictures(&doc.text))
         || ask.now.media_marks().next().is_some()
         || (replies.map(|reply| &reply.was)).any(|mark| !mark.kind.is_on_text());
     is_seen.then(|| {
@@ -436,6 +466,28 @@ fn only_in_the_app(ask: &Ask) -> Option<String> {
              and answers in the Desk app"
         )
     })
+}
+
+/// What a picture's or a clip's file ends in.
+const PICTURES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "mp4", "webm", "mov",
+];
+
+/// Whether a document's Markdown shows a picture or links to one, which its
+/// text alone does not give.
+fn shows_pictures(markdown: &str) -> bool {
+    let text = markdown.to_lowercase();
+    let is_picture = |rest: &str| {
+        let rest = rest.trim_start_matches([' ', '<', '"', '\'']);
+        let ends = |c: char| c.is_whitespace() || ")>\"'?#".contains(c);
+        let target = rest.split(ends).next().unwrap_or_default();
+        (target.rsplit_once('.')).is_some_and(|(_, end)| PICTURES.contains(&end))
+    };
+    let shows = ["![", "<img", "<picture", "<video", "<svg"];
+    // Links as `[words](target)`, `[name]: target` and in HTML.
+    let links = ["](", "]:", "href="];
+    shows.iter().any(|mark| text.contains(mark))
+        || (links.iter()).any(|link| text.split(link).skip(1).any(is_picture))
 }
 
 /// Cuts texts short unless all is asked for, and keeps what it cut.
@@ -475,9 +527,12 @@ impl Cut {
         offered.collect()
     }
 
-    fn said(self) -> Option<String> {
-        (!self.out.is_empty())
-            .then(|| format!("Cut short: {}. full gives all of it", self.out.join(", ")))
+    /// What was left out, and which call gives it: what was cut, then `more`.
+    fn said(self, more: Vec<String>) -> Option<String> {
+        let cut = (!self.out.is_empty())
+            .then(|| format!("Cut short: {}. full gives all of it", self.out.join(", ")));
+        let said: Vec<String> = cut.into_iter().chain(more).collect();
+        (!said.is_empty()).then(|| said.join(". "))
     }
 }
 
@@ -524,7 +579,22 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
         }
     });
     let pictures: Vec<String> = pictures.collect();
-    let refused = only_in_the_app(&ask);
+    let refused = refused(settings, &ask);
+    let mut more = Vec::new();
+    if let Some(doc) = &posted.doc {
+        more.push(format!(
+            "The text of the document {} is not shown: ask_read with full gives it, and the \
+             revision that answering needs",
+            doc.name
+        ));
+    }
+    match ask.history.len() {
+        0 => {}
+        1 => more.push("Round 1 and its answer: ask_read with round 1 gives them".into()),
+        count => more.push(format!(
+            "Rounds 1 to {count} and their answers: ask_read with round gives each"
+        )),
+    }
     let mut takes = Vec::new();
     if refused.is_none() {
         takes.extend_from_slice(verdicts(posted));
@@ -539,7 +609,7 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
         kind: posted.kind.clone(),
         status: now.status,
         round: now.round,
-        revision: ask.revision,
+        revision: posted.doc.is_none().then_some(ask.revision),
         issue: ask.bead.clone(),
         title: posted.title.clone(),
         question,
@@ -556,8 +626,8 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
         answer: answered(now).map(|said| cut.text("answer", &said, LONG)),
         earlier_rounds: ask.history.len(),
         verdicts: takes,
-        only_in_the_app: refused,
-        left_out: cut.said(),
+        refused,
+        left_out: cut.said(more),
         id: ask.id,
     })
 }
@@ -589,13 +659,19 @@ fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error>
         }
         return Ok(Words {
             text,
+            revision: (round.round == ask.now.round).then_some(ask.revision),
             left_out: None,
         });
     }
     let more = text.chars().count().saturating_sub(WORDS);
+    let more = (more > 0).then(|| format!("{more} more characters: full gives them"));
+    let doc = round.posted.doc.as_ref();
+    let doc = doc.map(|doc| format!("The text of the document {}: full gives it", doc.name));
+    let left_out: Vec<String> = more.into_iter().chain(doc).collect();
     Ok(Words {
         text: short(&text, WORDS),
-        left_out: (more > 0).then(|| format!("{more} more characters: full gives them")),
+        revision: None,
+        left_out: (!left_out.is_empty()).then(|| left_out.join(". ")),
     })
 }
 
@@ -630,12 +706,31 @@ fn say(store: &Store, settings: &Settings, asked: Say) -> Result<Said, Error> {
     })
 }
 
+/// Refuses an answer that says it took the recommendation where the pick is
+/// not the recommended option.
+fn check_recommended(ask: &Ask, answers: &BTreeMap<String, GrillAnswer>) -> Result<(), Error> {
+    for question in &ask.now.posted.questions {
+        let Some(given) = answers.get(&question.id).filter(|given| given.rec) else {
+            continue;
+        };
+        let names: Vec<&str> = question.options.iter().map(|it| &*it.name).collect();
+        let named = recommended(&names, &question.recommend).map(|at| names[at]);
+        if named.is_none() || named != given.pick.as_deref() {
+            let id = &question.id;
+            let why = format!("{id}'s pick is not what was recommended: leave rec out");
+            return Err(Error::new("invalid_argument", why));
+        }
+    }
+    Ok(())
+}
+
 fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Error> {
     let via = chat()?;
-    let (desk, _, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
+    let (desk, name, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
     if let Some(why) = only_in_the_app(&ask) {
         return Err(Error::new("only_in_the_app", why));
     }
+    check_recommended(&ask, &asked.answers)?;
     let answer = DraftAnswer {
         by: settings.user.clone(),
         via: Some(via),
@@ -650,8 +745,30 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
         round: Some(asked.round),
         revision: Some(asked.revision),
     };
-    let ask = store.answer(&desk, &ask.id, seen, answer)?;
+    let has_doc = ask.now.posted.doc.is_some();
+    let answered_now = store.answer_for_user(&desk, &ask.id, seen, answer);
+    let ask = answered_now.map_err(|error| match has_doc && error.code == "ask_changed" {
+        // The store's words name the revision, which goes with the text.
+        true => Error::new(
+            "ask_changed",
+            format!(
+                "The revision is not that of {} as it stands: ask_read with full gives its \
+                 document and the revision",
+                ask.id
+            ),
+        ),
+        false => error,
+    })?;
+    // Only the Desk app types into a session.
+    let session = (ask.now.posted.session.as_deref()).unwrap_or("that asked");
+    let told = format!(
+        "Not told: nothing was typed into the session {session}. It learns of this answer when it \
+         next looks at the desk, or now if it waits there"
+    );
     Ok(Recorded {
+        desk: name,
+        title: ask.now.posted.title.clone(),
+        told,
         round: ask.now.round,
         revision: ask.revision,
         recorded: answered(&ask.now).unwrap_or_default(),

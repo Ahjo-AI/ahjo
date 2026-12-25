@@ -6,3 +6,10 @@ for (const shown of [gradeHTML(ask), roundHistory(ask)]) {
 }
 const here = {...ask, answer: {...answer, via: undefined}};
 if (gradeHTML(here).includes('(on')) throw new Error(gradeHTML(here));
+// What was said to a question of the round before.
+const question = {id: 'q1', title: 'Sky?', options: [{name: 'Moss'}]};
+for (const said of [{pick: 'Moss', comment: ''}, {pick: null, comment: 'Grey'}]) {
+  const before = {round: 1, questions: [question], answer: {...answer, answers: {q1: said}}};
+  const shown = prevHTML({history: [before]}, question);
+  if (!shown.includes('(on ChatGPT)')) throw new Error(shown);
+}

@@ -3,12 +3,17 @@
 //! the Desk: agents on this machine use `desk`.
 //!
 //! `[desk]`: `bridge`, where the Desk's server gives its tools for agents
-//! (`http://127.0.0.1:7325/mcp/agent`).
+//! (`http://127.0.0.1:7325/mcp/agent`). While it is set, the folders of the
+//! Desk's instances on this machine are withheld from the connectors' file
+//! tools, with nothing to configure ([`DeskFolders`]).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ahjo_core::commands::Unset;
-use ahjo_node_kit::mcp::Upstream;
+use ahjo_desk_contract::DeskFolders;
+use ahjo_node_kit::mcp::{self, Upstream};
+use ahjo_node_kit::product::{DESK, Instance, Place};
 use ahjo_node_kit::{Area, Built, Command, Listing, Setup};
 use serde::Deserialize;
 
@@ -32,10 +37,72 @@ struct Desk {
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     let section: Section = setup.config.section("desk")?;
     let bridge = (section.bridge.as_deref())
-        .map(|url| Upstream::new(url, "the Desk's server"))
+        .map(agents_address)
         .transpose()?
         .map(Arc::new);
+    if bridge.is_some() {
+        let folders = Kept(kept()?);
+        setup
+            .provided
+            .provide::<dyn DeskFolders>(Arc::new(folders))?;
+    }
     Built::now(Desk { bridge })
+}
+
+/// The Desk's server at `url`, which must be where it gives its tools for
+/// agents: another of its addresses gives other tools, or none.
+fn agents_address(url: &str) -> anyhow::Result<Upstream> {
+    let upstream = Upstream::new(url, "the Desk's server")?;
+    let path = format!("/mcp/{}", mcp::AGENT);
+    let given = url.trim_start_matches("http://").find('/').map(|at| {
+        // After the host.
+        &url["http://".len() + at..]
+    });
+    anyhow::ensure!(
+        given == Some(&path),
+        "[desk] bridge {url:?} is not where the Desk's server gives its tools for agents: \
+         that ends in {path} after the host, such as http://127.0.0.1:7325{path}"
+    );
+    Ok(upstream)
+}
+
+struct Kept(Vec<PathBuf>);
+
+impl DeskFolders for Kept {
+    fn folders(&self) -> Vec<PathBuf> {
+        self.0.clone()
+    }
+}
+
+/// What an instance's file says of its folders besides its data.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Elsewhere {
+    media: Option<PathBuf>,
+    backup: Option<Backup>,
+}
+
+#[derive(Deserialize)]
+struct Backup {
+    folder: PathBuf,
+}
+
+/// The folder that holds the files of the Desk's instances here, and every
+/// folder those name for their own files. One that cannot be read stops the
+/// node: what it keeps would be open to chats.
+fn kept() -> anyhow::Result<Vec<PathBuf>> {
+    let (folder, instances) = Instance::every(DESK)?;
+    let mut folders = vec![folder];
+    for instance in instances {
+        if let Place::Here(here) = &instance.place {
+            folders.push(here.data.clone());
+        }
+        let elsewhere: Elsewhere = instance.config.section(DESK.name)?;
+        let backup = elsewhere.backup.map(|it| it.folder);
+        let named = elsewhere.media.into_iter().chain(backup);
+        folders.extend(named.map(|folder| instance.config.path(&folder)));
+    }
+    Ok(folders)
 }
 
 impl Area for Desk {

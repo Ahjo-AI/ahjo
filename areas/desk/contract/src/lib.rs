@@ -15,11 +15,21 @@ use std::time::Duration;
 
 mod world;
 
+use std::path::PathBuf;
+
 pub use ahjo_core::TypedCommand;
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use world::{PLACES, World};
+
+/// What the desk area gives the other areas of a node whose connectors have
+/// the Desk's tools (a provided interface).
+pub trait DeskFolders: Send + Sync {
+    /// The folders the Desk servers of this machine keep their files in.
+    /// Chats reach the Desk by its tools alone, never by these.
+    fn folders(&self) -> Vec<PathBuf>;
+}
 
 /// Say which desk a command means, and whose it is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

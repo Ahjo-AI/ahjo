@@ -52,9 +52,9 @@ pub struct Roots {
     /// ([`Roots::withholding_from_connectors`]).
     withheld_from_connectors: Vec<PathBuf>,
     served_to_connectors: Vec<PathBuf>,
-    /// The record of the chats' calls, which nothing served to them opens
-    /// ([`Roots::keeping_from_connectors`]).
-    record: Option<PathBuf>,
+    /// Paths withheld from them whatever the config serves, such as the
+    /// record of the chats' calls ([`Roots::keeping_from_connectors`]).
+    kept: Vec<PathBuf>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -135,7 +135,7 @@ impl Roots {
             withheld: Vec::new(),
             withheld_from_connectors: Vec::new(),
             served_to_connectors: Vec::new(),
-            record: None,
+            kept: Vec::new(),
             home,
             drives: DRIVES.into(),
         })
@@ -198,10 +198,10 @@ impl Roots {
         Ok(self)
     }
 
-    /// Withholds `record` from the same calls whatever the config says: a
+    /// Withholds `path` too from the same calls whatever the config says: a
     /// chat may write the config, so no path served there opens it.
-    pub fn keeping_from_connectors(mut self, record: PathBuf) -> Roots {
-        self.record = Some(record);
+    pub fn keeping_from_connectors(mut self, path: PathBuf) -> Roots {
+        self.kept.push(path);
         self
     }
 
@@ -222,7 +222,7 @@ impl Roots {
         let is_in = |listed: &PathBuf| {
             path.starts_with(listed) || leads_to(listed).is_some_and(|real| path.starts_with(real))
         };
-        if self.record.as_ref().is_some_and(is_in) {
+        if self.kept.iter().any(is_in) {
             return true;
         }
         self.withheld_from_connectors.iter().any(is_in)
@@ -241,7 +241,7 @@ impl Roots {
 
     fn holds(&self, path: &Path) -> bool {
         let real = path.canonicalize().ok();
-        (self.withheld_from_connectors.iter().chain(&self.record)).any(|listed| {
+        (self.withheld_from_connectors.iter().chain(&self.kept)).any(|listed| {
             listed.starts_with(path)
                 || real.as_ref().is_some_and(|real| {
                     listed.starts_with(real)

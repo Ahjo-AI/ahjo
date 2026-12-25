@@ -546,18 +546,18 @@ function followedUp(a, q) {
   const prev = previousGrill(a);
   if (!prev) return null;
   const old = q.was ? prev.questions.find(x => x.id === q.was) : prev.questions.find(x => x.title.trim() === q.title.trim());
-  return old ? {round: prev.round || 1, question: old, answer: prev.answer?.answers?.[old.id] || null} : null;
+  return old ? {round: prev.round || 1, question: old, answer: prev.answer?.answers?.[old.id] || null, on: givenOn(prev.answer)} : null;
 }
-function grillAnswerText(q, g) {
+function grillAnswerText(q, g, on) {
   if (!g || !(g.pick || (g.comment || '').trim())) return 'You skipped it.';
   const o = (q.options || []).find(x => x.name === g.pick);
-  return (o ? `You ${g.rec ? 'took the recommendation' : 'picked'} ${letter(q, o)}: ${label(q, o)}.` : 'You wrote:') + (g.comment ? ` “${g.comment}”` : '');
+  return (o ? `You ${g.rec ? 'took the recommendation' : 'picked'} ${letter(q, o)}: ${label(q, o)}${on}.` : `You wrote${on}:`) + (g.comment ? ` “${g.comment}”` : '');
 }
 function prevHTML(a, q) {
   const f = followedUp(a, q);
   if (!f) return '';
   const same = JSON.stringify([f.question.question, f.question.recommend, (f.question.options || []).map(o => [o.name, o.why])]) === JSON.stringify([q.question, q.recommend, (q.options || []).map(o => [o.name, o.why])]);
-  return `<div class="gprev"><small>Round ${f.round}${f.question.title.trim() !== q.title.trim() ? ' · ' + esc(f.question.title) : ''} · ${same ? 'asked again as it was' : 'revised since'}</small>${esc(grillAnswerText(f.question, f.answer))}</div>`;
+  return `<div class="gprev"><small>Round ${f.round}${f.question.title.trim() !== q.title.trim() ? ' · ' + esc(f.question.title) : ''} · ${same ? 'asked again as it was' : 'revised since'}</small>${esc(grillAnswerText(f.question, f.answer, f.on))}</div>`;
 }
 function grillDock(a, dock) {
   state.written = written();

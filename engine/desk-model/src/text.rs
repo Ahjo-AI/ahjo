@@ -143,7 +143,9 @@ impl Ask {
         if let Some((before, old)) = self.followed_up(round, question) {
             let (number, title) = (before.round, one_line(&old.title));
             let said = match &before.answer {
-                Some(answer) => format!("{} {}", answer.by, one_line(&before.grill_words(old))),
+                Some(answer) => {
+                    format!("{} {}", answer.signed(), one_line(&before.grill_words(old)))
+                }
                 None if before.question_marks(old).is_empty() => "not answered".into(),
                 None => before.grill_words(old),
             };
@@ -151,7 +153,7 @@ impl Ask {
         }
         if let Some(answer) = &round.answer {
             let said = one_line(&round.grill_words(question));
-            lines.push(format!("  {}: {said}", answer.by));
+            lines.push(format!("  {}: {said}", answer.signed()));
         }
         // The marks on its pictures belong with its answer, where they are
         // read.
@@ -192,9 +194,7 @@ fn answered(round: &Round, lines: &mut Vec<String>) {
             answer.signed(),
             one_line(&words)
         ));
-        if answer.verdict == crate::Verdict::Marks {
-            lines.push("No verdict: the marks, words and comments below are the answer.".into());
-        }
+        lines.extend(round.without_verdict());
         let files = answer.attachments.iter();
         lines.extend(files.map(|file| format!("Attached: {}", file.name)));
     }
