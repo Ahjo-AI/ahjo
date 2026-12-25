@@ -109,6 +109,9 @@ pub struct RelaysPage {
     /// what to call it, and that write's own change.
     waiting: std::collections::VecDeque<(String, waiting::Waiting)>,
     in_flight: Option<waiting::Waiting>,
+    /// What was refused since the last change made with nothing being saved,
+    /// each said once, with how many times it was.
+    refused: Vec<(String, usize)>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -291,6 +294,8 @@ type Next = Box<dyn FnOnce(&mut RelaysPage, &mut Context<RelaysPage>)>;
 struct Leaving {
     /// They were sent, so an error now is theirs.
     is_saving: bool,
+    /// Something was refused since: the card stays.
+    is_refused: bool,
     /// What that click asks for, once they are.
     next: Option<Next>,
 }
@@ -378,6 +383,7 @@ impl RelaysPage {
             card_left: None,
             waiting: Default::default(),
             in_flight: None,
+            refused: Vec::new(),
             step_added: None,
             names_step: false,
             leaving: None,
@@ -654,6 +660,7 @@ impl RelaysPage {
         }
         self.staff_pending.clear();
         self.state.error = None;
+        self.new_change();
         self.editor = None;
         self.load_card(&id, cx);
         cx.notify();
@@ -855,6 +862,7 @@ impl RelaysPage {
             self.flow_focus = None;
             self.run_tried = false;
             self.todo_open = false;
+            self.refused.clear();
         }
         self.reveal_card = None;
         self.leaving = None;
@@ -1268,6 +1276,9 @@ impl RelaysPage {
             });
             return;
         }
+        if matches!(mode, WriteMode::Edit) {
+            self.new_change();
+        }
         self.write_board_sent(patch, mode, sent, cx);
     }
     /// `submitted` is the open card and its fields as they stood when the
@@ -1386,7 +1397,7 @@ impl RelaysPage {
                             let what = page.change_words(&patch);
                             page.say_not_saved(&what, &error);
                         } else {
-                            page.state.error = Some(error);
+                            page.say_refused(error);
                         }
                     }
                 }
@@ -1829,6 +1840,7 @@ impl RelaysPage {
             self.wait(waiting::Waiting::Arrange);
             return;
         }
+        self.new_change();
         self.arrange_now(cx);
     }
     fn arrange_now(&mut self, cx: &mut Context<Self>) {
@@ -1903,7 +1915,8 @@ impl RelaysPage {
         let t = theme(cx).clone();
         let ed = self.editor.as_ref()?;
         // Edits save themselves; only what was refused needs a way out.
-        let refused = (ed.error.is_some() || self.state.error.is_some())
+        let has_refusal = self.state.error.is_some() || !self.refused.is_empty();
+        let refused = (ed.error.is_some() || has_refusal)
             && !ed.busy
             && !self.writing
             && self.is_editor_dirty(cx);
@@ -2703,7 +2716,7 @@ impl RelaysPage {
         }
         // A choice made on the card was refused: it stays open, the reason
         // shown, and what was clicked is not done.
-        if self.state.error.is_some() {
+        if self.state.error.is_some() || self.leaving.as_ref().is_some_and(|l| l.is_refused) {
             self.leaving = None;
             cx.notify();
             return;
@@ -2959,12 +2972,12 @@ impl Render for RelaysPage {
             div()
         };
         let board_was = self.board_shown.take();
-        let mut errors = self
-            .state
-            .frame_errors()
-            .chain(self.state.error.iter())
-            .cloned()
-            .chain(self.state.unread.said())
+        let relay = self.state.relay.as_ref();
+        let plain = |error: String| crate::store::validation::plain_error(relay, &error);
+        let mut errors = (self.state.frame_errors().cloned().map(plain))
+            .chain(self.refused_words())
+            .chain(self.state.error.iter().cloned().map(plain))
+            .chain(self.state.unread.said().map(plain))
             .peekable();
         let error = errors.peek().is_some().then(|| {
             div()
@@ -2975,7 +2988,7 @@ impl Render for RelaysPage {
                 .children(errors.enumerate().map(|(i, error)| {
                     div().child(ahjo_app_kit::widgets::select::label(
                         ("relay-error", i),
-                        crate::store::validation::plain_error(self.state.relay.as_ref(), &error),
+                        error,
                     ))
                 }))
                 .when(self.state.unread.any(), |d| {

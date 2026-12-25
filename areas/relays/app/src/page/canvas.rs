@@ -1226,10 +1226,11 @@ impl RelaysPage {
         from: String,
         lifted: Option<String>,
         to: Option<String>,
+        mode: WriteMode,
         cx: &mut Context<Self>,
     ) {
         if let Some(patch) = wire_patch(&from, lifted.as_deref(), to.as_deref()) {
-            self.write_board(patch, WriteMode::Edit, cx);
+            self.write_board(patch, mode, cx);
         }
     }
     /// The pointer let go at `at`, on the board or anywhere else: a moved
@@ -1255,6 +1256,7 @@ impl RelaysPage {
             } => {
                 if moved {
                     self.flow_focus = Some(id.clone());
+                    self.new_change();
                     self.canvas_move(&id, from, now, cx);
                 } else {
                     self.edit_step(&id, cx);
@@ -1263,7 +1265,7 @@ impl RelaysPage {
             Drag::Wire { from, lifted, .. } => {
                 let target =
                     board::drop_target(ports, &from, world).map(|port| port.endpoint.clone());
-                self.canvas_wire(from, lifted, target, cx);
+                self.canvas_wire(from, lifted, target, WriteMode::Edit, cx);
             }
             Drag::Pan(down, _) => {
                 let d = at - down;
@@ -1321,10 +1323,7 @@ impl RelaysPage {
     }
     fn say_not_deleted(&mut self, cx: &mut Context<Self>) {
         let lost = "The card was not deleted: the relay was not loaded. Delete it again.";
-        self.state.error = Some(match self.state.error.take() {
-            Some(error) => format!("{error} {lost}"),
-            None => lost.to_owned(),
-        });
+        self.say_refused(lost.into());
         cx.notify();
     }
     /// A move that waited, from where the card stands now. One taken off
@@ -2687,7 +2686,9 @@ impl RelaysPage {
                     .map(|e| e.id.clone())
             });
             if let (Some(from), Some(end)) = (from, end) {
-                self.canvas_wire(from, None, Some(format!("{end}:in")), cx);
+                let to = Some(format!("{end}:in"));
+                // Part of adding it, not a change of its own.
+                self.canvas_wire(from, None, to, WriteMode::Queued, cx);
                 self.wires_new = self.writing;
             }
             return;
@@ -2723,7 +2724,7 @@ impl RelaysPage {
         }
         if let (Some(from), Some(port)) = (from, step.inputs.first()) {
             let to = format!("{}:{}", step.id, port.id);
-            self.canvas_wire(from, None, Some(to), cx);
+            self.canvas_wire(from, None, Some(to), WriteMode::Queued, cx);
             self.wires_new = self.writing;
         }
     }

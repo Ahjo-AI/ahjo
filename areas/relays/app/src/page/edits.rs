@@ -60,6 +60,7 @@ impl RelaysPage {
         };
         match self.history.take(redo, &version) {
             Ok(Some(entry)) => {
+                self.new_change();
                 self.writing = true;
                 self.history_next(
                     Pending {
@@ -324,7 +325,10 @@ impl RelaysPage {
             self.leave_what_is_gone(cx);
         }
         // An edit's error is told once, beside the edit that caused it.
-        self.state.error = error.filter(|_| !(mode == Mode::Edit && self.editor.is_some()));
+        self.state.error = None;
+        if let Some(error) = error.filter(|_| !(mode == Mode::Edit && self.editor.is_some())) {
+            self.say_refused(error);
+        }
         if refresh {
             self.history_refresh(pending.node, pending.slug, pending.generation, cx);
         } else {
