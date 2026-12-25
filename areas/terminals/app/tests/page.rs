@@ -1195,6 +1195,7 @@ fn what_lies_over_the_windows_takes_every_click_inside_it(cx: &mut TestAppContex
             p.settings.workspace.set_windows(0, 2);
             p.settings.workspace.bind_in(0, 1, beta.clone(), None);
             p.settings.workspace.focus = 0;
+            p.sync(cx);
             cx.notify();
         })
     });

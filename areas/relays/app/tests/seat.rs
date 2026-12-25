@@ -543,26 +543,21 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
     };
     let before = running.lab.reads.load(Ordering::SeqCst);
     hears(true, cx);
-    for _ in 0..3 {
+    until(cx, "the screen read while it writes", |cx| {
         cx.executor().advance_clock(Duration::from_secs(2));
-        cx.run_until_parked();
-    }
-    until(cx, "the screen read while it writes", |_| {
         running.lab.reads.load(Ordering::SeqCst) >= before + 3
     });
     hears(false, cx);
-    cx.executor().advance_clock(Duration::from_secs(2));
-    cx.run_until_parked();
-    let quiet = running.lab.reads.load(Ordering::SeqCst);
-    for _ in 0..3 {
+    // A read asked for before that is counted by the node when it gets there.
+    // One on a timer would go on for as long as the clock does.
+    let (mut reads, mut still) = (0, 0);
+    until(cx, "a quiet session's screen read no more", |cx| {
         cx.executor().advance_clock(Duration::from_secs(2));
-        cx.run_until_parked();
-    }
-    assert_eq!(
-        running.lab.reads.load(Ordering::SeqCst),
-        quiet,
-        "a quiet session's screen is not read on a timer"
-    );
+        let now = running.lab.reads.load(Ordering::SeqCst);
+        still = if now == reads { still + 1 } else { 0 };
+        reads = now;
+        still >= 20
+    });
     // Once the seat's session closes, nothing is followed and nothing can
     // be written to it.
     running.release.take().unwrap().send(()).unwrap();
