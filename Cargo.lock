@@ -1066,6 +1066,7 @@ dependencies = [
  "ahjo-files",
  "ahjo-files-app",
  "ahjo-files-contract",
+ "ahjo-harness",
  "ahjo-harness-contract",
  "ahjo-issue-app",
  "ahjo-issue-contract",

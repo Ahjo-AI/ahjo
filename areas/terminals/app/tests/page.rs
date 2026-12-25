@@ -32,6 +32,7 @@ use gpui::{
 
 const AREAS: &[Listing] = &[ahjo_terminals::LISTING];
 const AREAS_WITH_FILES: &[Listing] = &[ahjo_terminals::LISTING, ahjo_files::LISTING];
+const AREAS_WITH_HARNESS: &[Listing] = &[ahjo_terminals::LISTING, ahjo_harness::LISTING];
 
 thread_local! {
     static PAGE: RefCell<Option<Entity<Terminals>>> = const { RefCell::new(None) };
@@ -173,6 +174,19 @@ fn start_config(
     files: bool,
     bash: bool,
 ) -> Option<Running> {
+    start_with_quota(label, harness, restart, files, bash, None)
+}
+
+/// [`start_config`] on a node that reads the quota of Claude and agy with
+/// the programs in `quota`, a home of its own.
+fn start_with_quota(
+    label: &str,
+    harness: bool,
+    restart: bool,
+    files: bool,
+    bash: bool,
+    quota: Option<std::path::PathBuf>,
+) -> Option<Running> {
     let label = label.to_string();
     let (ready, wait) = mpsc::channel();
     let (stop, stopped) = mpsc::channel();
@@ -215,6 +229,15 @@ fn start_config(
                 format!("{config}\n[files]\nroots = [{:?}]\n", dir.display().to_string())
             } else {
                 config
+            };
+            let (areas, config) = match &quota {
+                Some(home) => (
+                    AREAS_WITH_HARNESS,
+                    format!(
+                        "{config}\n[harness]\nhome = {home:?}\npath = [{home:?}]\nquota = [\"claude\", \"agy\"]\n"
+                    ),
+                ),
+                None => (areas, config),
             };
             let node = Node::start(areas, &config).await.expect("a node");
             let _ = ready.send(Some((node.url(), node.id(), tmux.socket_path(), dir.clone())));
@@ -7051,4 +7074,66 @@ fn enter_in_the_rail_filter_peeks_at_the_row_its_arrows_chose(cx: &mut TestAppCo
         peeked(cx) == Some(second.clone())
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// At first contact, with no reading kept, Claude's number is in its row
+/// while agy still reads (ahjo-2ig7).
+#[gpui::test]
+fn a_slow_provider_holds_up_no_other_at_first_contact(cx: &mut TestAppContext) {
+    let home = ahjo_testkit::fresh_dir("quota-ui");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/.credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fake"}}"#,
+    )
+    .unwrap();
+    ahjo_testkit::tmux::write_script(
+        &home.join("curl"),
+        "#!/bin/sh\nwhile IFS= read -r l; do :; done\nprintf '%s\\n200 ' '{\"seven_day\":{\"utilization\":92.0}}'\n",
+    );
+    // agy answers once the test has seen Claude's number.
+    let go = home.join("go");
+    ahjo_testkit::tmux::write_script(
+        &home.join("agy-account"),
+        format!(
+            "#!/bin/sh\nn=0\nwhile [ ! -e '{}' ]; do n=$((n+1)); [ $n -lt 1200 ] || exit 5; /bin/sleep 0.05; done\n\
+             echo '{{\"accounts\":[{{\"name\":\"main\",\"left\":71,\"at\":123}}]}}'\n",
+            go.display()
+        ),
+    );
+    let Some(running) = start_with_quota(
+        "terminals-quota",
+        false,
+        false,
+        false,
+        false,
+        Some(home.clone()),
+    ) else {
+        return;
+    };
+    let (_shell, cx, _settings) = open_with_alpha(&running, "quota", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    // Each row: its provider, the week left in it, and whether it reads.
+    let rows = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            (p.quota.rows.iter())
+                .map(|r| {
+                    let left = r.quota.week.map(|w| w.left as i64);
+                    (r.quota.harness.clone(), left, r.reading)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    until(cx, "Claude's number while agy reads", |cx| {
+        rows(cx)
+            == [
+                ("claude".into(), Some(8), false),
+                ("agy".into(), None, true),
+            ]
+    });
+    std::fs::write(&go, "").unwrap();
+    until(cx, "agy's number", |cx| {
+        rows(cx)[1] == ("agy".into(), Some(71), false)
+    });
+    let _ = std::fs::remove_dir_all(home);
 }
