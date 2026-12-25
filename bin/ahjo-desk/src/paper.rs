@@ -1,15 +1,17 @@
 //! A document as a paper to grade, as the web desk draws it
-//! (`/srv/desk/web/app.js`, "Paper"): its Markdown read into blocks whose
-//! every shown character knows where it is in the agent's text, so a tap,
-//! a drag and every mark convert between the page and the text exactly;
-//! the passage a tap takes (a phrase, a sentence, a paragraph); what
+//! (`/srv/desk/web/app.js`, "Paper"): its Markdown read by the kit's
+//! document, whose every drawn letter knows its bytes in the agent's text,
+//! so a tap, a drag and every mark convert between the page and the text
+//! exactly; the passage a tap takes (a phrase, a sentence, a paragraph); what
 //! changed since the round he marked; and the grader's hand, drawn. Pure:
 //! `stage` draws it.
 //!
 //! Offsets are characters into the document's text, as the store keeps a
-//! mark's `start` and `end`.
+//! mark's `start` and `end`. The kit's are bytes: [`Paper::bytes`] and
+//! [`Paper::chars`] are the only ways between them.
 
 use crate::model::Mark;
+use ahjo_app_kit::widgets::document::{self, Block, Piece, Reading};
 use std::ops::Range;
 
 pub const TEXT_MARKS: [&str; 4] = ["tick", "strike", "rewrite", "note"];
@@ -34,611 +36,26 @@ pub fn pen_key(kind: &str) -> &'static str {
     }
 }
 
-// ---- Blocks ----
+// ---- What is written in ----
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Kind {
-    Heading(u8),
-    Para,
-    /// A list item: its number if numbered, and how deep.
-    Item {
-        number: Option<String>,
-        depth: usize,
-    },
-    Quote,
-    Code,
-    /// Rows of cells, each cell one of `segs`, in order.
-    Table(Vec<usize>),
-    Rule,
-}
+/// Words shown that are not the document's own, by the number a piece
+/// keeps with them: his rewrite, written in after the words it replaces.
+pub const REWRITE: usize = 0;
+/// Words the agent took out since the round he marked.
+pub const GONE: usize = 1;
 
-/// A block and the stretches of the text it shows (`segs`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Block {
-    pub kind: Kind,
-    pub start: usize,
-    pub end: usize,
-    pub segs: Vec<Range<usize>>,
-}
-
-struct Line {
-    s: usize,
-    e: usize,
-    text: Vec<char>,
-}
-
-fn lines_of(src: &[char]) -> Vec<Line> {
-    let mut out = vec![];
-    let mut at = 0;
-    for piece in src.split(|c| *c == '\n') {
-        out.push(Line {
-            s: at,
-            e: at + piece.len(),
-            text: piece.to_vec(),
-        });
-        at += piece.len() + 1;
-    }
-    out
-}
-
-fn indent(t: &[char]) -> usize {
-    t.iter().take_while(|c| **c == ' ' || **c == '\t').count()
-}
-
-fn blank(t: &[char]) -> bool {
-    t.iter().all(|c| c.is_whitespace())
-}
-
-/// A fence (``` or ~~~, three or more) after at most three spaces.
-fn fence(t: &[char]) -> Option<(char, usize)> {
-    let i = indent(t);
-    if i > 3 {
-        return None;
-    }
-    let c = *t.get(i)?;
-    if c != '`' && c != '~' {
-        return None;
-    }
-    let n = t[i..].iter().take_while(|x| **x == c).count();
-    (n >= 3).then_some((c, n))
-}
-
-/// `#`s and the space after them: the level and where the words start.
-fn heading(t: &[char]) -> Option<(u8, usize)> {
-    let i = indent(t);
-    if i > 3 {
-        return None;
-    }
-    let n = t[i..].iter().take_while(|c| **c == '#').count();
-    if !(1..=6).contains(&n) {
-        return None;
-    }
-    let after = i + n;
-    match t.get(after) {
-        None => Some((n as u8, after)),
-        Some(c) if c.is_whitespace() => Some((
-            n as u8,
-            after + t[after..].iter().take_while(|c| c.is_whitespace()).count(),
-        )),
-        _ => None,
-    }
-}
-
-fn rule(t: &[char]) -> bool {
-    if indent(t) > 3 {
-        return false;
-    }
-    let s: Vec<char> = t.iter().copied().filter(|c| !c.is_whitespace()).collect();
-    s.len() >= 3 && ['-', '*', '_'].iter().any(|m| s.iter().all(|c| c == m))
-}
-
-fn table(t: &[char]) -> bool {
-    let s: String = t.iter().collect();
-    let s = s.trim();
-    s.len() > 1 && s.starts_with('|') && s.ends_with('|')
-}
-
-fn quote_mark(t: &[char]) -> Option<usize> {
-    let i = indent(t);
-    (i <= 3 && t.get(i) == Some(&'>')).then(|| i + 1 + usize::from(t.get(i + 1) == Some(&' ')))
-}
-
-/// A list marker (`-`, `*`, `+` or `1.` / `1)`) and the whitespace after:
-/// the indent, the number if any, and where the words start.
-fn list_item(t: &[char]) -> Option<(usize, Option<String>, usize)> {
-    let i = indent(t);
-    let c = *t.get(i)?;
-    let (number, after) = if matches!(c, '-' | '*' | '+') {
-        (None, i + 1)
-    } else {
-        let n = t[i..].iter().take_while(|c| c.is_ascii_digit()).count();
-        if n == 0 || n > 9 || !matches!(t.get(i + n), Some('.') | Some(')')) {
-            return None;
-        }
-        (Some(t[i..i + n + 1].iter().collect()), i + n + 1)
-    };
-    match t.get(after) {
-        None => Some((i, number, after)),
-        Some(c) if c.is_whitespace() => Some((
-            i,
-            number,
-            after + t[after..].iter().take_while(|c| c.is_whitespace()).count(),
-        )),
-        _ => None,
-    }
-}
-
-fn starts_block(t: &[char]) -> bool {
-    heading(t).is_some() || fence(t).is_some() || quote_mark(t).is_some() || rule(t) || table(t)
-}
-
-/// The document's blocks, in order, each with where its words are.
-pub fn blocks(src: &[char]) -> Vec<Block> {
-    let lines = lines_of(src);
-    let mut out: Vec<Block> = vec![];
-    let mut i = 0;
-    while i < lines.len() {
-        let l = &lines[i];
-        let t = &l.text;
-        if blank(t) {
-            i += 1;
-            continue;
-        }
-        if let Some((c, n)) = fence(t) {
-            let mut j = i + 1;
-            while j < lines.len() && fence(&lines[j].text).is_none_or(|(d, m)| d != c || m < n) {
-                j += 1;
-            }
-            let s = lines.get(i + 1).map_or(l.e, |x| x.s);
-            let e = if j > i + 1 { lines[j - 1].e } else { s };
-            out.push(Block {
-                kind: Kind::Code,
-                start: l.s,
-                end: lines[j.min(lines.len() - 1)].e,
-                segs: if e > s { vec![s..e] } else { vec![] },
-            });
-            i = j + 1;
-        } else if let Some((level, from)) = heading(t) {
-            // Closing #s are not words.
-            let mut end = t.len();
-            while end > from && t[end - 1].is_whitespace() {
-                end -= 1;
-            }
-            let hashes = t[from..end].iter().rev().take_while(|c| **c == '#').count();
-            if hashes > 0 && (end - hashes == from || t[end - hashes - 1].is_whitespace()) {
-                end -= hashes;
-                while end > from && t[end - 1].is_whitespace() {
-                    end -= 1;
-                }
-            }
-            out.push(Block {
-                kind: Kind::Heading(level),
-                start: l.s,
-                end: l.e,
-                segs: if end > from {
-                    vec![l.s + from..l.s + end]
-                } else {
-                    vec![]
-                },
-            });
-            i += 1;
-        } else if rule(t) {
-            out.push(Block {
-                kind: Kind::Rule,
-                start: l.s,
-                end: l.e,
-                segs: vec![],
-            });
-            i += 1;
-        } else if quote_mark(t).is_some() {
-            let mut segs = vec![];
-            let start = l.s;
-            while i < lines.len()
-                && let Some(q) = quote_mark(&lines[i].text)
-            {
-                if lines[i].e > lines[i].s + q {
-                    segs.push(lines[i].s + q..lines[i].e);
-                }
-                i += 1;
-            }
-            out.push(Block {
-                kind: Kind::Quote,
-                start,
-                end: lines[i - 1].e,
-                segs,
-            });
-        } else if table(t) {
-            let start = l.s;
-            let mut segs = vec![];
-            let mut rows = vec![];
-            while i < lines.len() && table(&lines[i].text) {
-                let r = &lines[i];
-                i += 1;
-                let divider = r
-                    .text
-                    .iter()
-                    .all(|c| matches!(c, '|' | ':' | '-') || c.is_whitespace());
-                if divider {
-                    continue;
-                }
-                let bars: Vec<usize> = (0..r.text.len())
-                    .filter(|&k| r.text[k] == '|' && (k == 0 || r.text[k - 1] != '\\'))
-                    .collect();
-                let mut cells = 0;
-                for w in bars.windows(2) {
-                    let (mut a, mut b) = (w[0] + 1, w[1]);
-                    while a < b && r.text[a].is_whitespace() {
-                        a += 1;
-                    }
-                    while b > a && r.text[b - 1].is_whitespace() {
-                        b -= 1;
-                    }
-                    segs.push(r.s + a..r.s + b);
-                    cells += 1;
-                }
-                rows.push(cells);
-            }
-            out.push(Block {
-                kind: Kind::Table(rows),
-                start,
-                end: lines[i - 1].e,
-                segs,
-            });
-        } else {
-            let item = list_item(t);
-            let ind = indent(t);
-            let s = match &item {
-                Some((_, _, from)) => l.s + from,
-                None => l.s + ind,
-            };
-            let mut e = l.e;
-            i += 1;
-            while i < lines.len()
-                && !blank(&lines[i].text)
-                && !starts_block(&lines[i].text)
-                && list_item(&lines[i].text).is_none()
-            {
-                e = lines[i].e;
-                i += 1;
-            }
-            let prev = out.last().map(|b| b.kind.clone());
-            let segs = if e > s { vec![s..e] } else { vec![] };
-            let kind = match (item, prev) {
-                (Some((ind, number, _)), _) => Kind::Item {
-                    number,
-                    depth: ind / 2,
-                },
-                (None, Some(Kind::Item { depth, .. })) if ind >= 2 => Kind::Item {
-                    number: Some(String::new()),
-                    depth,
-                },
-                _ => Kind::Para,
-            };
-            out.push(Block {
-                kind,
-                start: l.s,
-                end: e,
-                segs,
-            });
-        }
-    }
-    out
-}
-
-// ---- Inline: what a stretch shows, and where each shown byte came from ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Style {
-    Bold,
-    Em,
-    Code,
-    Struck,
-    Link,
-}
-
-/// Words shown that are not the document's own: his rewrite, written in
-/// after the words it replaces, or words the agent took out since the
-/// round he marked.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Extra {
-    Rewrite,
-    Gone,
-}
-
-/// What one text on the page shows: its words, the document's character
-/// each byte shows (`None` for words that are not the document's), its
-/// styles, and the words written in.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Piece {
-    pub text: String,
-    pub src: Vec<Option<usize>>,
-    pub styles: Vec<(Range<usize>, Style)>,
-    pub extras: Vec<(Range<usize>, Extra)>,
-}
-
-impl Piece {
-    fn push(&mut self, c: char, at: Option<usize>) {
-        let n = c.len_utf8();
-        self.text.push(c);
-        self.src.extend(std::iter::repeat_n(at, n));
-    }
-
-    /// The document's character at byte `i`, or the nearest one shown
-    /// before it.
-    pub fn source_at(&self, i: usize) -> Option<usize> {
-        let i = i.min(self.src.len().saturating_sub(1));
-        self.src[..=i]
-            .iter()
-            .rev()
-            .flatten()
-            .next()
-            .copied()
-            .or_else(|| self.src.iter().flatten().next().copied())
-    }
-
-    /// The bytes showing the document's characters `range` (start of the
-    /// first to the end of the last), if any show here.
-    pub fn bytes_of(&self, range: &Range<usize>) -> Option<Range<usize>> {
-        let mut first = None;
-        let mut last = None;
-        for (i, s) in self.src.iter().enumerate() {
-            if let Some(s) = s
-                && range.contains(s)
-            {
-                first.get_or_insert(i);
-                last = Some(i);
-            }
-        }
-        let last = last?;
-        let end = last + self.text[last..].chars().next().map_or(1, char::len_utf8);
-        Some(first?..end)
-    }
-
-    /// The document's characters this piece shows, first to last.
-    pub fn span(&self) -> Option<Range<usize>> {
-        let first = self.src.iter().flatten().next()?;
-        let last = self.src.iter().rev().flatten().next()?;
-        Some(*first..last + 1)
-    }
-}
-
-fn starts_with(src: &[char], at: usize, pat: &str) -> bool {
-    pat.chars()
-        .enumerate()
-        .all(|(k, c)| src.get(at + k) == Some(&c))
-}
-
-fn word(c: Option<&char>) -> bool {
-    c.is_some_and(|c| c.is_alphanumeric())
-}
-
-/// Where the delimiter `pat` closes a span opened just before `from`:
-/// the closer must follow a non-space, and the span hold something.
-fn closer(src: &[char], from: usize, end: usize, pat: &str, underscore: bool) -> Option<usize> {
-    if src.get(from).is_none_or(|c| c.is_whitespace()) {
-        return None;
-    }
-    let n = pat.chars().count();
-    let mut k = from + 1;
-    while k + n <= end {
-        if starts_with(src, k, pat) && !src[k - 1].is_whitespace() {
-            let after = src.get(k + n);
-            let fine = if underscore {
-                !word(after) && after != Some(&'_')
-            } else if pat == "*" {
-                after != Some(&'*')
-            } else {
-                true
-            };
-            if fine {
-                return Some(k);
-            }
-        }
-        k += 1;
-    }
-    None
-}
-
-/// The earliest inline span starting in `s..e`: its kind, where it
-/// starts and ends, and the words inside it.
-fn next_span(
-    src: &[char],
-    s: usize,
-    e: usize,
-) -> Option<(Option<Style>, usize, usize, Range<usize>)> {
-    for a in s..e {
-        let c = src[a];
-        if c == '\\' && a + 1 < e && src[a + 1].is_ascii_punctuation() {
-            return Some((None, a, a + 2, a + 1..a + 2));
-        }
-        if c == '`' {
-            if let Some(k) = (a + 1..e).find(|&k| src[k] == '`' || src[k] == '\n')
-                && src[k] == '`'
-                && k > a + 1
-            {
-                return Some((Some(Style::Code), a, k + 1, a + 1..k));
-            }
-            continue;
-        }
-        if c == '[' || (c == '!' && src.get(a + 1) == Some(&'[')) {
-            let open = if c == '!' { a + 1 } else { a };
-            if let Some(close) = (open + 1..e).find(|&k| src[k] == ']' || src[k] == '\n')
-                && src[close] == ']'
-                && close > open + 1
-                && src.get(close + 1) == Some(&'(')
-                && let Some(paren) = (close + 2..e).find(|&k| src[k] == ')' || src[k] == '\n')
-                && src[paren] == ')'
-            {
-                return Some((Some(Style::Link), a, paren + 1, open + 1..close));
-            }
-            continue;
-        }
-        for (pat, style, under) in [
-            ("**", Style::Bold, false),
-            ("__", Style::Bold, true),
-            ("~~", Style::Struck, false),
-            ("*", Style::Em, false),
-            ("_", Style::Em, true),
-        ] {
-            if !starts_with(src, a, pat) {
-                continue;
-            }
-            if under && a > 0 && (word(src.get(a - 1)) || src[a - 1] == '_') {
-                continue;
-            }
-            let n = pat.chars().count();
-            if let Some(k) = closer(src, a + n, e, pat, under) {
-                return Some((Some(style), a, k + n, a + n..k));
-            }
-            break;
-        }
-    }
-    None
-}
-
-/// Builds pieces: the document's characters through `inline`, and words
-/// written in after a character.
-struct Builder<'a> {
-    src: &'a [char],
-    /// Words to write in after a character: (the character, words, kind).
-    after: &'a [(usize, String, Extra)],
-    /// Collapse runs of whitespace into one space (all but code).
-    prose: bool,
-}
-
-impl Builder<'_> {
-    fn chars(&self, piece: &mut Piece, s: usize, e: usize, style: &[Style]) {
-        let begin = piece.text.len();
-        let mut space = false;
-        for k in s..e {
-            let c = self.src[k];
-            if self.prose && c.is_whitespace() {
-                if !space && !piece.text.is_empty() {
-                    piece.push(' ', Some(k));
-                }
-                space = true;
-            } else {
-                space = false;
-                piece.push(c, Some(k));
-            }
-            self.extras(piece, k);
-        }
-        for st in style {
-            if piece.text.len() > begin {
-                piece.styles.push((begin..piece.text.len(), *st));
-            }
-        }
-    }
-
-    fn extras(&self, piece: &mut Piece, k: usize) {
-        for (_, words, kind) in self.after.iter().filter(|(at, ..)| *at == k) {
-            let from = piece.text.len();
-            let lead = if *kind == Extra::Rewrite {
-                "\u{2038}"
-            } else {
-                " "
-            };
-            for c in lead.chars().chain(words.chars()) {
-                piece.push(c, None);
-            }
-            if matches!(kind, Extra::Gone) {
-                piece.push(' ', None);
-            }
-            piece.extras.push((from..piece.text.len(), kind.clone()));
-        }
-    }
-
-    fn inline(&self, piece: &mut Piece, s: usize, e: usize, style: &mut Vec<Style>) {
-        let mut pos = s;
-        while pos < e {
-            let Some((kind, a, z, inner)) = next_span(self.src, pos, e) else {
-                break;
-            };
-            self.chars(piece, pos, a, style);
-            match kind {
-                None => self.chars(piece, inner.start, inner.end, style),
-                Some(Style::Code) => {
-                    style.push(Style::Code);
-                    self.chars(piece, inner.start, inner.end, style);
-                    style.pop();
-                }
-                Some(st) => {
-                    style.push(st);
-                    self.inline(piece, inner.start, inner.end, style);
-                    style.pop();
-                }
-            }
-            pos = z;
-        }
-        self.chars(piece, pos, e, style);
-    }
-}
-
-/// What the page shows of the text: each block's pieces (a heading, a
-/// paragraph, an item or a quote is one; a table one a cell).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shown {
-    pub block: Block,
-    pub pieces: Vec<Piece>,
-}
-
-/// The document as the page shows it. `after` writes words in after a
-/// document character (his rewrites, and words taken out since the round
-/// he marked); words taken out whole lines at a time are in `gone`
-/// (shown as blocks of their own before the block at their place).
-pub fn show(src: &[char], after: &[(usize, String, Extra)]) -> Vec<Shown> {
-    let mut out = vec![];
-    for block in blocks(src) {
-        let prose = block.kind != Kind::Code;
-        let b = Builder { src, after, prose };
-        let pieces = match &block.kind {
-            Kind::Rule => vec![],
-            Kind::Table(_) => block
-                .segs
-                .iter()
-                .map(|r| {
-                    let mut p = Piece::default();
-                    b.inline(&mut p, r.start, r.end, &mut vec![]);
-                    p
-                })
-                .collect(),
-            Kind::Code => {
-                let mut p = Piece::default();
-                for r in &block.segs {
-                    b.chars(&mut p, r.start, r.end, &[]);
-                }
-                vec![p]
-            }
-            _ => {
-                let mut p = Piece::default();
-                for (n, r) in block.segs.iter().enumerate() {
-                    if n > 0 {
-                        p.push(' ', None);
-                    }
-                    b.inline(&mut p, r.start, r.end, &mut vec![]);
-                }
-                vec![p]
-            }
-        };
-        out.push(Shown { block, pieces });
-    }
-    out
-}
-
-/// The last character of the document shown before `at`: where words
+/// The document's letter shown last before the byte `at`: where words
 /// written in at `at` go.
-pub fn anchor(shown: &[Shown], at: usize) -> Option<usize> {
-    let mut best = None;
-    for s in shown {
-        for p in &s.pieces {
-            for c in p.src.iter().flatten() {
-                if *c < at && best.is_none_or(|b| *c > b) {
-                    best = Some(*c);
-                }
-            }
-        }
-    }
-    best
+fn anchor(shown: &[Block], at: usize) -> Option<usize> {
+    let letters = (shown.iter().flat_map(|b| &b.pieces)).flat_map(Piece::letters);
+    (letters.map(|(_, _, bytes)| bytes.start))
+        .filter(|start| *start < at)
+        .max()
+}
+
+/// The piece that shows the document's byte `at`.
+fn piece_of(shown: &[Block], at: usize) -> Option<&Piece> {
+    (shown.iter().flat_map(|b| &b.pieces)).find(|p| p.drawn(&(at..at + 1)).is_some())
 }
 
 // ---- Passages ----
@@ -733,24 +150,22 @@ pub fn unit_at(text: &[char], i: usize, level: Level) -> Range<usize> {
     a..b
 }
 
-/// The passage of `level` around the document's character `at` in
-/// `piece`, as the document's characters.
-pub fn passage_at(piece: &Piece, at: usize, level: Level) -> Option<Range<usize>> {
+/// The passage of `level` around the document's byte `at` in `piece`, as
+/// the document's bytes.
+fn passage_in(piece: &Piece, at: usize, level: Level) -> Option<Range<usize>> {
     // The piece's own words (none written in), with each one's place.
     let mut text = vec![];
-    let mut map = vec![];
-    for (i, c) in piece.text.char_indices() {
-        if let Some(s) = piece.src[i] {
-            text.push(if c.is_whitespace() { ' ' } else { c });
-            map.push(s);
-        }
+    let mut map: Vec<Range<usize>> = vec![];
+    for (_, c, bytes) in piece.letters() {
+        text.push(if c.is_whitespace() { ' ' } else { c });
+        map.push(bytes);
     }
     let i = map
         .iter()
-        .position(|s| *s >= at)
+        .position(|b| b.end > at)
         .unwrap_or(map.len().saturating_sub(1));
     let r = unit_at(&text, i, level);
-    (r.end > r.start).then(|| map[r.start]..map[r.end - 1] + 1)
+    (r.end > r.start).then(|| map[r.start].start..map[r.end - 1].end)
 }
 
 /// `start..end` without whitespace at either end, in the document.
@@ -1281,11 +696,47 @@ impl Before {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paper {
     pub text: Vec<char>,
-    pub plain: Vec<Shown>,
+    /// Where each character starts in the text's bytes, and its end.
+    starts: Vec<usize>,
+    pub plain: Vec<Block>,
     pub before: Option<Before>,
 }
 
 impl Paper {
+    /// The document's characters `r` as its bytes.
+    pub fn bytes(&self, r: &Range<usize>) -> Range<usize> {
+        let at = |c: usize| self.starts[c.min(self.text.len())];
+        at(r.start)..at(r.end)
+    }
+
+    /// The document's bytes `r` as its characters.
+    pub fn chars(&self, r: &Range<usize>) -> Range<usize> {
+        let at = |b: usize| self.starts.partition_point(|s| *s < b);
+        at(r.start)..at(r.end)
+    }
+
+    /// The passage of `level` around the character `at`.
+    pub fn passage_at(&self, at: usize, level: Level) -> Option<Range<usize>> {
+        let at = self.bytes(&(at..at)).start;
+        let passage = passage_in(piece_of(&self.plain, at)?, at, level)?;
+        Some(self.chars(&passage))
+    }
+
+    /// What a drag between two characters covers, without the space at its
+    /// ends. A picture or an escape at its end is covered whole.
+    pub fn dragged(&self, from: usize, to: usize) -> Range<usize> {
+        let mut r = from.min(to)..from.max(to) + 1;
+        let last = self.bytes(&(r.end - 1..r.end));
+        let own = piece_of(&self.plain, last.start).and_then(|p| {
+            let i = p.drawn(&last)?.start;
+            (!p.text[i..].starts_with(char::is_whitespace)).then(|| p.own(i))?
+        });
+        if let Some(own) = own {
+            r.end = r.end.max(self.chars(&own).end);
+        }
+        trimmed(&self.text, r)
+    }
+
     /// The chosen passage as the document's source has it: its Markdown,
     /// line breaks and all, without the blank space at either end.
     pub fn copy_passage(&self, range: &Range<usize>) -> String {
@@ -1297,8 +748,11 @@ impl Paper {
     /// `before`: the last earlier round with a document he marked on: its
     /// number, text and marks.
     pub fn new(text: &str, before: Option<(u32, &str, &[Mark])>) -> Self {
+        let plain = document::read(text, &Reading::default());
+        let starts = (text.char_indices().map(|(at, _)| at))
+            .chain([text.len()])
+            .collect();
         let text: Vec<char> = text.chars().collect();
-        let plain = show(&text, &[]);
         let before = before.and_then(|(round, old, marks)| {
             let marks = text_marks(marks);
             if marks.is_empty() {
@@ -1314,6 +768,7 @@ impl Paper {
         });
         Paper {
             text,
+            starts,
             plain,
             before,
         }
@@ -1322,15 +777,15 @@ impl Paper {
     /// The page as he sees it now: his rewrites written in, and with
     /// `changes` the words taken out since the round he marked; and the
     /// blocks taken out whole, each with the block it stood before.
-    pub fn shown(&self, marks: &[Mark], changes: bool) -> (Vec<Shown>, Vec<(usize, String)>) {
+    pub fn shown(&self, marks: &[Mark], changes: bool) -> (Vec<Block>, Vec<(usize, String)>) {
         let mut after = vec![];
         for m in text_marks(marks) {
             if m.kind == "rewrite"
                 && !m.text.trim().is_empty()
                 && let Some(r) = range(&m)
-                && let Some(at) = anchor(&self.plain, r.end)
+                && let Some(at) = anchor(&self.plain, self.bytes(&r).end)
             {
-                after.push((at, m.text.trim().to_string(), Extra::Rewrite));
+                after.push((at, format!("\u{2038}{}", m.text.trim()), REWRITE));
             }
         }
         let mut gone_blocks = vec![];
@@ -1341,20 +796,29 @@ impl Paper {
                     if words.is_empty() {
                         continue;
                     }
+                    let at = self.bytes(&(at..at)).start;
                     if block {
                         let i = self
                             .plain
                             .iter()
-                            .position(|s| s.block.end >= at)
+                            .position(|b| b.bytes.end >= at)
                             .unwrap_or(self.plain.len());
                         gone_blocks.push((i, words));
                     } else if let Some(c) = anchor(&self.plain, at) {
-                        after.push((c, words, Extra::Gone));
+                        after.push((c, format!(" {words} "), GONE));
                     }
                 }
             }
         }
-        (show(&self.text, &after), gone_blocks)
+        let mut shown = self.plain.clone();
+        for (at, words, what) in after {
+            for piece in shown.iter_mut().flat_map(|b| &mut b.pieces) {
+                if piece.write_in(at, &words, what) {
+                    break;
+                }
+            }
+        }
+        (shown, gone_blocks)
     }
 
     /// The new text since the round he marked, as the document's
@@ -1534,6 +998,7 @@ pub fn join_lines(mut rects: Vec<Rect>) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahjo_app_kit::widgets::document::Is;
 
     /// SQ7 (desk-b0y): a note on a sentence that runs over a line break was
     /// refused with "Mark quote does not match the document", because the
@@ -1554,71 +1019,55 @@ mod tests {
         s.chars().collect()
     }
 
-    fn shown_text(src: &str) -> Vec<String> {
-        show(&chars(src), &[])
-            .into_iter()
-            .flat_map(|s| s.pieces.into_iter().map(|p| p.text))
-            .collect()
-    }
-
-    #[test]
-    fn markdown_reads_into_blocks_that_know_their_words() {
-        let src = "# The *board*\n\nA gate is **one** thing,\nwith `exits`.\n\n- first\n- [link](x.md) second\n\n| A | B |\n|---|---|\n| c | d |\n\n> quoted\n\n```\ncode  here\n```\n";
-        assert_eq!(
-            shown_text(src),
-            [
-                "The board",
-                "A gate is one thing, with exits.",
-                "first",
-                "link second",
-                "A",
-                "B",
-                "c",
-                "d",
-                "quoted",
-                "code  here"
-            ]
-        );
-        // Every shown character is the document's own, where it stands.
-        let c = chars(src);
-        for s in show(&c, &[]) {
-            for p in s.pieces {
-                for (i, ch) in p.text.char_indices() {
-                    let at = p.src[i].expect("the document's");
-                    if !ch.is_whitespace() {
-                        assert_eq!(c[at], ch);
-                    }
-                }
-            }
-        }
+    /// The document's words a passage takes.
+    fn taken(paper: &Paper, r: Option<Range<usize>>) -> String {
+        paper.text[r.expect("a passage")].iter().collect()
     }
 
     #[test]
     fn a_tap_takes_a_sentence_and_narrows_or_widens() {
-        let src = "Gates decide. A gate, once passed, opens the next step! The end";
-        let s = show(&chars(src), &[]);
-        let p = &s[0].pieces[0];
-        let at = src.find("once").unwrap();
-        let q = |r: Range<usize>| src.chars().skip(r.start).take(r.len()).collect::<String>();
+        let src = "Gätes decide. A gate, once passed, opens the next step! The end";
+        let paper = Paper::new(src, None);
+        let at = src.chars().take_while(|c| *c != ',').count() + 2;
+        let q = |level| taken(&paper, paper.passage_at(at, level));
         assert_eq!(
-            q(passage_at(p, at, Level::Sentence).unwrap()),
+            q(Level::Sentence),
             "A gate, once passed, opens the next step!"
         );
-        assert_eq!(q(passage_at(p, at, Level::Phrase).unwrap()), "once passed");
-        assert_eq!(q(passage_at(p, at, Level::Paragraph).unwrap()), src);
+        assert_eq!(q(Level::Phrase), "once passed");
+        assert_eq!(q(Level::Paragraph), src);
+    }
+
+    #[test]
+    fn a_drag_covers_an_escape_and_a_picture_whole() {
+        let src = "A \\*star\\* by ![the sea](sea.png) now";
+        let paper = Paper::new(src, None);
+        let to = src.find('!').unwrap();
+        assert_eq!(
+            taken(&paper, Some(paper.dragged(to, 0))),
+            "A \\*star\\* by ![the sea](sea.png)"
+        );
+        // Let go on the space before it, the space is not taken.
+        assert_eq!(paper.dragged(0, to - 1).end, to - 1);
     }
 
     #[test]
     fn a_rewrite_is_written_in_after_its_words() {
-        let src = "Keep this. Cut that.";
-        let c = chars(src);
-        let end = src.find("that.").unwrap() + 4;
-        let s = show(&c, &[(end, "this other".into(), Extra::Rewrite)]);
-        let p = &s[0].pieces[0];
-        assert_eq!(p.text, "Keep this. Cut that.\u{2038}this other");
-        let (r, kind) = &p.extras[0];
-        assert_eq!(kind, &Extra::Rewrite);
-        assert!(p.src[r.clone()].iter().all(Option::is_none));
+        let src = "Kéep this. Cut that. And on.";
+        let paper = Paper::new(src, None);
+        let from = src.chars().take_while(|c| *c != 'C').count();
+        let mark = Mark {
+            text: "this other".into(),
+            ..text_mark(&paper.text, "rewrite", from..from + 9, String::new())
+        };
+        let (shown, _) = paper.shown(&[mark], false);
+        let p = &shown[0].pieces[0];
+        assert_eq!(p.text, "Kéep this. Cut that.\u{2038}this other And on.");
+        let new = p.stretches.iter().find(|s| s.is == Is::Added(REWRITE));
+        assert_eq!(
+            &p.text[new.expect("written in").drawn.clone()],
+            "\u{2038}this other"
+        );
     }
 
     #[test]

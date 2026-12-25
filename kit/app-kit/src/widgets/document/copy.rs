@@ -1,0 +1,107 @@
+//! The Markdown of the words chosen on a page.
+//!
+//! What a selection takes is the text itself, so a copy pasted elsewhere
+//! reads as the page did: marks go with the words they style, whole when
+//! the words are cut, and a line keeps what stands before its words once
+//! the selection goes on past it.
+
+use super::map::{Block, Kind, Piece, Span, Style};
+use std::ops::Range;
+
+/// The Markdown of the letters drawn for `chosen`, bytes of `text`.
+pub fn copied(text: &str, blocks: &[Block], chosen: &Range<usize>) -> Option<String> {
+    let mut shown = blocks.iter().flat_map(|b| {
+        let drawn = move |p: &'_ Piece| p.drawn(chosen);
+        (b.pieces.iter().enumerate()).filter_map(move |(n, p)| Some((b, n, p, drawn(p)?)))
+    });
+    let first = shown.next()?;
+    let (b, _, p, drawn) = &first;
+    let Some(last) = shown.last() else {
+        let end = end(text, b, p, drawn);
+        let start = start(text, b, p, drawn);
+        return Some(format!("{}{}{}", start.1, &text[start.0..end.0], end.1));
+    };
+
+    // Across texts, a line taken from its first word is taken whole.
+    let (b, _, p, drawn) = first;
+    let (mut from, mut lead) = start(text, b, p, &drawn);
+    match &b.kind {
+        Kind::Table(_) => from = line_start(text, from),
+        Kind::Code(_) if drawn.start > 0 => {
+            let fence = text[b.bytes.start..].lines().next().unwrap_or_default();
+            lead = format!("{fence}\n");
+        }
+        _ if drawn.start == 0 => {
+            from = b.bytes.start;
+            lead.clear();
+        }
+        _ => {}
+    }
+    let (b, _, p, drawn) = last;
+    let (mut to, mut tail) = end(text, b, p, &drawn);
+    match &b.kind {
+        Kind::Table(_) => to = to + text[to..].find('\n').unwrap_or(text.len() - to),
+        Kind::Code(_) if drawn.end < p.text.len() => {
+            let fence = text[b.bytes.start..].trim_start();
+            let mark = fence.chars().next().unwrap_or('`');
+            let len = fence.chars().take_while(|c| *c == mark).count();
+            tail = format!("\n{}", mark.to_string().repeat(len));
+        }
+        _ if drawn.end == p.text.len() => {
+            to = b.bytes.end;
+            tail.clear();
+        }
+        _ => {}
+    }
+    Some(format!("{lead}{}{tail}", &text[from..to.max(from)]))
+}
+
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |n| n + 1)
+}
+
+/// The spans over some of `drawn`, the outer first.
+fn over<'a>(p: &'a Piece, drawn: &'a Range<usize>) -> impl DoubleEndedIterator<Item = &'a Span> {
+    (p.spans.iter()).filter(|s| s.drawn.start < drawn.end && drawn.start < s.drawn.end)
+}
+
+/// Whether a link's words may be cut and still lead where it does.
+fn is_cut(text: &str, s: &Span) -> bool {
+    match s.style {
+        Style::Link(_) => {
+            let open = &text[s.whole.start..s.inside.start];
+            open.is_empty() || open == "[" || open.ends_with('|')
+        }
+        _ => true,
+    }
+}
+
+/// Where the copy of `drawn` starts in the text, and the marks to write
+/// before it for the spans it starts inside of.
+fn start(text: &str, b: &Block, p: &Piece, drawn: &Range<usize>) -> (usize, String) {
+    let mut from = p.own(drawn.start).map_or(b.bytes.start, |own| own.start);
+    let mut lead = String::new();
+    for s in over(p, drawn) {
+        if s.drawn.start >= drawn.start || !is_cut(text, s) {
+            from = from.min(s.whole.start);
+        } else {
+            lead.push_str(&text[s.whole.start..s.inside.start]);
+        }
+    }
+    (from, lead)
+}
+
+/// Where it ends, and the marks to write after it.
+fn end(text: &str, b: &Block, p: &Piece, drawn: &Range<usize>) -> (usize, String) {
+    let last = p.text.floor_char_boundary(drawn.end.saturating_sub(1));
+    let mut to = p.own(last).map_or(b.bytes.end, |own| own.end);
+    let mut tail = String::new();
+    for s in over(p, drawn).rev() {
+        if s.drawn.end <= drawn.end || !is_cut(text, s) {
+            to = to.max(s.whole.end);
+        } else {
+            tail.push_str(&text[s.inside.end..s.whole.end]);
+        }
+    }
+    (to, tail)
+}
