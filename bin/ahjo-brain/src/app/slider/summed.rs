@@ -411,6 +411,9 @@ impl BrainApp {
                 slider.is_on_question = true;
                 slider.lit.set(None);
                 slider.stated.set(None);
+                // What asks again stands over the statements: in view, as
+                // Enter spends tokens there.
+                scrolled(slider.stated.scroll(), f32::MIN);
                 // The hand has left the rows, so the answer may take their
                 // place.
                 self.left_list(cx);

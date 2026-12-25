@@ -534,6 +534,18 @@ fn an_answer_older_than_its_days_says_so(cx: &mut TestAppContext) {
         rest(cx);
         bounds(cx, "sum-outdated").is_some()
     });
+    // The keys never stand on what asks again where it cannot be seen.
+    cx.simulate_resize(gpui::size(px(760.), px(460.)));
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    let sheet = bounds(cx, "summed").unwrap();
+    let anew = |cx: &mut VisualTestContext| bounds(cx, "sum-anew").unwrap();
+    assert!(anew(cx).top() < sheet.top(), "it is in view already");
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert!(anew(cx).top() >= sheet.top(), "it is out of view");
     click(cx, "sum-anew");
     until(cx, "the new answer", |cx| {
         agent.asked() == 2 && bounds(cx, "summed").is_some()
