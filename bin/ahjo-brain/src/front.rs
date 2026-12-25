@@ -10,6 +10,8 @@
 //! where a `note` is an agent's finding), a one-line `summary` from its first
 //! words, `origin: ahjo-brain` and the day it was `updated`.
 
+use ahjo_app_kit::markdown::plain;
+
 /// Who wrote a note caught here, as its header says: the person at the app.
 pub const ORIGIN: &str = "ahjo-brain";
 /// What a note caught here is, as its header says: the user's own words.
@@ -132,10 +134,10 @@ fn yaml_value(value: &str) -> String {
 }
 
 /// A page's title: its first heading, as the brain reads it.
-pub fn heading(body: &str) -> Option<&str> {
+pub fn heading(body: &str) -> Option<String> {
     let mut lines = body.lines();
     let title = lines.find_map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix("#\t")))?;
-    Some(title.trim()).filter(|title| !title.is_empty())
+    Some(plain(title.trim())).filter(|title| !title.is_empty())
 }
 
 /// A note's title: its first line with words, without a heading's marks.
@@ -143,8 +145,7 @@ pub fn title(body: &str) -> String {
     body.lines()
         .map(|l| l.trim_start_matches('#').trim())
         .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .to_string()
+        .map_or(String::new(), plain)
 }
 
 /// A note's summary: the first sentence after its title, else its title,
@@ -154,8 +155,8 @@ pub fn summary(body: &str) -> String {
     let mut lines = body.lines().filter(|l| !l.trim().is_empty());
     let title = lines
         .next()
-        .map(|l| l.trim_start_matches('#').trim())
-        .unwrap_or("");
+        .map(|l| plain(l.trim_start_matches('#').trim()))
+        .unwrap_or_default();
     let mut words = String::new();
     for line in lines.filter(|l| !l.trim_start().starts_with('#')) {
         let bare = line.trim_start().trim_start_matches('>').trim_start();
@@ -178,14 +179,14 @@ pub fn summary(body: &str) -> String {
             let ended = words.ends_with(['.', '!', '?', ':', ';', ',']);
             words.push_str(if item && !ended { "; " } else { " " });
         }
-        words.push_str(text);
+        words.push_str(&plain(text));
     }
     let first = words
         .split_inclusive(['.', '!', '?'])
         .next()
         .unwrap_or("")
         .trim();
-    let said = if first.is_empty() { title } else { first };
+    let said = if first.is_empty() { &title } else { first };
     let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
     match said.char_indices().nth(199) {
         // Cut at the last word that fits.
@@ -404,5 +405,16 @@ mod tests {
         // A long one is cut at a word.
         let long = format!("# T\n\n{}", "word ".repeat(60));
         assert_eq!(summary(&long), format!("{}…", ["word"; 40].join(" ")));
+    }
+
+    /// A backslash before a mark is how the mark is written, and no letter
+    /// of a title or a summary.
+    #[test]
+    fn a_title_has_no_backslashes() {
+        let body = "# \\# Rope \\[a\\] \\n\n\nTwo \\* three.\n";
+        assert_eq!(title(body), "# Rope [a] \\n");
+        assert_eq!(heading(body).as_deref(), Some("# Rope [a] \\n"));
+        assert_eq!(summary(body), "Two * three.");
+        assert_eq!(title("\\# Rope\n"), "# Rope");
     }
 }

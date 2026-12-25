@@ -1561,13 +1561,25 @@ impl BrainApp {
         {
             return;
         }
+        let page = (data.corpus.by_path(&draft.path)).map(|p| &data.corpus.pages[p]);
+        let title = page.map_or(String::new(), |page| page.title.clone());
+        if page.is_some_and(|page| page.is_record && !page.is_waiting) {
+            let words = format!(
+                "{title} is a record now, which is not typed in. Your text is kept: open the page."
+            );
+            return self.fail(words, cx);
+        }
+        // Whether it is one is known once the whole brain is read.
+        if page.is_none() && self.news.partial.is_some() {
+            self.sends_kept = true;
+            return;
+        }
         let paper = Paper::new(cx);
         let page = reader::page_of(data, None, &draft.path);
         (paper.document).update(cx, |d, cx| d.open(shown.text, page.clone(), cx));
         let opened = editor::Opened {
             path: draft.path.clone(),
-            title: (data.corpus.by_path(&draft.path))
-                .map_or_else(String::new, |p| data.corpus.pages[p].title.clone()),
+            title,
             version: Some(shown.version),
             draft: Some(draft),
             fresh: None,

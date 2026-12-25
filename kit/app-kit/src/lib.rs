@@ -40,7 +40,7 @@ pub mod widgets;
 pub mod window_identity;
 pub mod zoom;
 
-pub use ahjo_core::Error;
+pub use ahjo_core::{Error, markdown};
 /// Ahjo's versions and which of them work together, for the standalone
 /// apps, which use the kit alone.
 pub use ahjo_core::{connection, release, versions, view};
