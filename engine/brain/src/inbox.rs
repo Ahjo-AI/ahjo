@@ -92,7 +92,7 @@ impl Brain {
             fields: vec![
                 ("sha256", hash.clone()),
                 ("stored", "blob".into()),
-                ("blob", stored),
+                ("blob", stored.clone()),
                 ("bytes", document.text.len().to_string()),
                 ("origin_path", name.to_owned()),
                 (
@@ -105,6 +105,10 @@ impl Brain {
             origin: document.origin.as_deref(),
             by: document.by.as_deref(),
         })?;
+        // The user may have taken the same bytes out before the page named them.
+        if !sources::is_stored(&self.sources, &stored) {
+            sources::keep(&self.sources, &document.text, name)?;
+        }
         Ok((written, hash))
     }
 

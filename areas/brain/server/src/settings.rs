@@ -18,6 +18,32 @@ struct Section {
     model: Option<PathBuf>,
     ask: Ask,
     gardener: Tending,
+    backup: Backup,
+}
+
+/// What the brain knows of its backup, which is another program's.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backup {
+    take_out: Option<PathBuf>,
+}
+
+impl Backup {
+    /// The program that takes a file out of the backup, if one is named.
+    pub fn read(config: &Config) -> Result<Option<PathBuf>, Error> {
+        let set = config.section::<Section>(crate::SECTION)?.backup;
+        let Some(program) = set.take_out.map(|named| config.path(&named)) else {
+            return Ok(None);
+        };
+        match program.is_file() {
+            true => Ok(Some(program)),
+            false => {
+                let program = program.display();
+                let message = format!("[brain.backup] take_out names {program}, which is no file");
+                Err(Error::new("bad_config", message))
+            }
+        }
+    }
 }
 
 /// When the brain is tended, and by whom where that takes judgement.
@@ -121,6 +147,16 @@ impl Places {
             },
             is_named: section.pages.is_some(),
         })
+    }
+
+    pub(crate) fn of_engine(self) -> ahjo_brain_engine::Places {
+        ahjo_brain_engine::Places {
+            pages: self.pages,
+            sources: self.sources,
+            index: self.index,
+            model: Some(self.model),
+            policy: String::new(),
+        }
     }
 
     /// Makes the folder of a brain that has none yet, with the Git

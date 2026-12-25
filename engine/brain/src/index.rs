@@ -35,7 +35,7 @@ const FILE: &str = "words.sqlite";
 /// What `PRAGMA user_version` says of a file this code made. Raise it with
 /// any change to what is in the index, [`Page`] and how one is read included:
 /// the old one is then made again.
-const FORMAT: i64 = 5;
+const FORMAT: i64 = 7;
 /// How soon a page that did not read is tried again, and an index that failed.
 const AGAIN: Duration = Duration::from_secs(1);
 const AFTER_FAILURE: Duration = Duration::from_secs(10);
@@ -232,6 +232,83 @@ impl Words {
     }
 }
 
+/// What a connection that writes begins with: whatever is deleted is written
+/// over, so that nothing taken out for good is left in the file.
+const ERASES: &str = "PRAGMA secure_delete = ON;";
+
+/// How long an index may take to let go of a page.
+const LETTING_GO: Duration = Duration::from_secs(60);
+
+fn beside_the_server(folder: &Path) -> Result<Option<Connection>, Error> {
+    let file = folder.join(FILE);
+    if !file.exists() {
+        return Ok(None);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(&file, flags).map_err(not_emptied)?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(not_emptied)?;
+    Ok(Some(db))
+}
+
+fn not_emptied(why: impl std::fmt::Display) -> Error {
+    let message = format!("the search index may still hold what was deleted: {why}");
+    Error::new("index_failed", message)
+}
+
+/// Refuses while the index in `folder` is of a server that leaves remains of
+/// what it deletes, or that keeps it otherwise than this build.
+pub fn is_letting_go(folder: &Path) -> Result<(), Error> {
+    let Some(db) = beside_the_server(folder)? else {
+        return Ok(());
+    };
+    let format: i64 =
+        (db.query_row("PRAGMA user_version", [], |row| row.get(0))).map_err(not_emptied)?;
+    match format == FORMAT {
+        true => Ok(()),
+        false => Err(Error::new(
+            "index_failed",
+            "the brain's server is of another version than this command, or is still making its \
+             search index; restart it with this version and try again",
+        )),
+    }
+}
+
+/// Returns once the index in `folder` holds no page at `place`, and its log,
+/// where what it deleted may still stand, is empty.
+pub fn let_go(folder: &Path, place: Option<&str>) -> Result<(), Error> {
+    is_letting_go(folder)?;
+    let Some(db) = beside_the_server(folder)? else {
+        return Ok(());
+    };
+    let began = Instant::now();
+    loop {
+        let is_there = place.is_some_and(|place| {
+            let held = db.query_row("SELECT 1 FROM item WHERE place = ?", [place], |_| Ok(()));
+            !matches!(held, Err(rusqlite::Error::QueryReturnedNoRows))
+        });
+        let why = match is_there {
+            true => "the server has not followed the pages yet",
+            false => {
+                let is_busy: rusqlite::Result<bool> =
+                    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0));
+                match is_busy {
+                    Ok(false) => return Ok(()),
+                    Ok(true) => "others keep reading it",
+                    Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                        "others keep writing it"
+                    }
+                    Err(error) => return Err(not_emptied(error)),
+                }
+            }
+        };
+        if began.elapsed() >= LETTING_GO {
+            return Err(not_emptied(why));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Has the transactions of `db` wait for another writer. One that reads
 /// before it writes would fail at once when the other has written since.
 fn waits(db: &mut Connection) {
@@ -381,6 +458,7 @@ impl Db {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mut db = Connection::open_with_flags(&self.file, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(ERASES)?;
         waits(&mut db);
         words.leave(&mut db)
     }
@@ -721,13 +799,17 @@ impl Open {
         db.execute_batch(
             "PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
+        db.execute_batch(ERASES)?;
         waits(&mut db);
         let format: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if format != FORMAT {
             let tx = db.transaction()?;
             tx.execute_batch(include_str!("index.sql"))?;
-            tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
+            // One made before may hold remains of pages that are gone. Only
+            // then is it of this format: cut off here, it is made again.
+            db.execute_batch("VACUUM")?;
+            db.pragma_update(None, "user_version", FORMAT)?;
         }
         let policy_text: Option<String> =
             (db.query_row("SELECT policy FROM made", [], |row| row.get(0))).optional()?;
@@ -1166,7 +1248,7 @@ mod tests {
         let page = Page::read("notes/keel.md", text, &policy);
         assert_eq!(
             (FORMAT, front(&page).as_str()),
-            (5, KEPT),
+            (7, KEPT),
             "raise FORMAT, then set both here"
         );
     }

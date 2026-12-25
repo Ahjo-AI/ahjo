@@ -75,6 +75,15 @@ never lead to it.
 - **Write changes any page.** A chat that was misled by something it read can
   spoil pages. Each write is one Git commit under the chat's name, so it can
   be seen and undone. No chat is offered a way to delete or move a page.
+- **An original goes for good only by the user's own command** (AH257).
+  `brain take-out` runs on the brain's machine, asks in a terminal for the
+  original's name, and deletes the files itself. The server has no request that
+  starts it, so no chat, app, timer or tool set can. The terminal is a guard
+  against accidents, not against an agent on this machine, which can do what
+  the user can. The backup's copy goes by the program that the brain's file
+  names (`[brain.backup] take_out`), and `brain status` names one that is
+  unfinished. The command says each time what it cannot reach: the page in
+  Git's history, words of it on other pages, and what a model has read.
 - **Revoking works at once.** A call that had begun is finished; none begins
   after.
 - **Each call is recorded without its content**: which chat, which tool, when,

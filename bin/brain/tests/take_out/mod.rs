@@ -1,0 +1,424 @@
+//! `brain take-out`, at a terminal of its own. The backup's program is a fake
+//! that writes down what it was asked.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::{Home, holds, in_git};
+
+const BLOB: &str = "Dear Ada, the brass sextant lies under the third floorboard of the boathouse, \
+                    and nobody but you is to know of it.\n";
+const TEXT: &str = "The letter says in short that a sextant is hidden in the boathouse.\n";
+const OTHER: &str = "The tide table for the harbour, which has nothing to do with any letter.\n";
+/// The hashes of the three.
+const BLOB_HASH: &str = "926498c0760988c9606b6fdbe2d582304a26a0c9be597cd51e32ba652f82a0fb";
+const TEXT_HASH: &str = "17d63791096f89ffb09835a169cf6bdb4ba1cf609d2a40bb277c7ca5f408d347";
+const OTHER_HASH: &str = "c58f269d64859b67d937bcc961f77fc430e397af0ecfb19e1185faad23374cf0";
+const POINTS: &[&str] = &[
+    "noted", "page", "aside", "removed", "files", "index", "backup",
+];
+
+struct Made {
+    home: Home,
+    _serving: super::Serving,
+}
+
+fn source(title: &str, fields: &str) -> String {
+    format!("---\nkind: source\nsummary: \"{title}\"\nstored: blob\n{fields}---\n# {title}\n")
+}
+
+impl Made {
+    fn new(more: &[(&str, &str)]) -> Made {
+        let [blob, text, other] = [BLOB_HASH, TEXT_HASH, OTHER_HASH];
+        let letter = source(
+            "Letter",
+            &format!(
+                "sha256: {blob}\nblob: /old/place/sha256/{}/{blob}.txt\ntext: {text}.md\n\
+                 origin_path: /home/robin/letter.txt\n",
+                &blob[..2]
+            ),
+        );
+        let tide = source("Tide", &format!("sha256: {other}\nblob: {other}.txt\n"));
+        let quote = "---\nkind: note\nsummary: \"A quote\"\n---\n# Quote\n\nAda: **the brass \
+                     sextant** lies under the third\nfloorboard of the boathouse.\n";
+        let mut pages = vec![
+            ("evidence/letter.md", letter.as_str()),
+            ("evidence/tide.md", &tide),
+            ("knowledge/boats/quote.md", quote),
+            ("knowledge/boats/plain.md", super::NOTE),
+        ];
+        pages.extend(more);
+        let home = in_git(&pages);
+        let program = home.dir.path().join("empty-backup");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\necho \"$@\" >> \"$0.asked\"\n[ ! -e \"$0.fails\" ] || { echo no net >&2; exit 3; }\n\
+             echo 'The backup no longer holds it.'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut set = std::fs::read_to_string(home.file()).unwrap();
+        set.push_str(&format!(
+            "sources = '{}'\n[brain.backup]\ntake_out = '{}'\n",
+            home.dir.path().join("sources").display(),
+            program.display()
+        ));
+        std::fs::write(home.file(), set).unwrap();
+        for (hash, kind, bytes) in [
+            (blob, "txt", BLOB),
+            (text, "md", TEXT),
+            (other, "txt", OTHER),
+        ] {
+            let shelf = home.dir.path().join("sources/sha256").join(&hash[..2]);
+            std::fs::create_dir_all(&shelf).unwrap();
+            std::fs::write(shelf.join(format!("{hash}.{kind}")), bytes).unwrap();
+        }
+        let serving = home.serve();
+        Made {
+            home,
+            _serving: serving,
+        }
+    }
+
+    /// What the user sees and the exit code, none for a run that was killed.
+    /// `typed` is typed once it is asked for.
+    fn run(&self, name: &str, typed: &str, ends_at: Option<&str>) -> (String, Option<i32>) {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        let user = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&user).unwrap();
+        unlockpt(&user).unwrap();
+        let path = ptsname(&user, Vec::new()).unwrap();
+        let terminal = (std::fs::File::options().read(true).write(true))
+            .open(path.to_str().unwrap())
+            .unwrap();
+        let mut user = std::fs::File::from(user);
+        let mut command = self.home.command(&["take-out", name]);
+        if let Some(point) = ends_at {
+            command.env("BRAIN_TAKING_OUT_ENDS_AT", point);
+        }
+        let mut child = command
+            .stdin(terminal.try_clone().unwrap())
+            .stdout(terminal.try_clone().unwrap())
+            .stderr(terminal)
+            .spawn()
+            .unwrap();
+        // The command holds the terminal open in this process until dropped.
+        drop(command);
+        writeln!(user, "{typed}").unwrap();
+        let (mut said, mut part) = (Vec::new(), [0; 4096]);
+        // The end of a terminal that nobody has open any more is an error.
+        while let Ok(count @ 1..) = user.read(&mut part) {
+            said.extend(&part[..count]);
+        }
+        let said = String::from_utf8(said).unwrap().replace("\r\n", "\n");
+        (said, child.wait().unwrap().code())
+    }
+
+    /// The stored files and the pages, without what Git keeps.
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        for folder in ["sources", "pages"] {
+            read_all(self.home.dir.path(), folder, &mut found);
+        }
+        found
+    }
+
+    /// Those that are left of `before` once the letter is taken out.
+    fn without_letter(&self, mut before: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+        let is_its = |path: &String| {
+            path.contains(BLOB_HASH) || path.contains(TEXT_HASH) || path.ends_with("letter.md")
+        };
+        let all = before.len();
+        before.retain(|path, _| !is_its(path));
+        assert_eq!(before.len(), all - 3);
+        before
+    }
+
+    fn asked(&self) -> String {
+        std::fs::read_to_string(self.home.dir.path().join("empty-backup.asked")).unwrap_or_default()
+    }
+
+    /// The status has more to say here, as these homes have no model.
+    fn assert_nothing_waits(&self) {
+        let status = self.home.json(&["status"]);
+        assert!(status["taking_out_fault"].is_null(), "{status}");
+    }
+
+    fn assert_not_found(&self) {
+        let found = self.home.json(&["search", "floorboard"]);
+        assert!(!found.to_string().contains("letter.md"), "{found}");
+        let mut index = BTreeMap::new();
+        read_all(&self.home.config(), "data/index", &mut index);
+        assert!(!index.is_empty());
+        for (path, bytes) in index {
+            for words in [BLOB.trim_end(), TEXT.trim_end()] {
+                let has = (bytes.windows(words.len())).any(|some| some == words.as_bytes());
+                assert!(!has, "{path} still has it");
+            }
+        }
+    }
+}
+
+fn read_all(root: &Path, folder: &str, found: &mut BTreeMap<String, Vec<u8>>) {
+    for entry in std::fs::read_dir(root.join(folder)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let path = format!("{folder}/{name}");
+        if entry.file_type().unwrap().is_dir() {
+            if name != ".git" {
+                read_all(root, &path, found);
+            }
+        } else {
+            found.insert(path, std::fs::read(entry.path()).unwrap());
+        }
+    }
+}
+
+#[test]
+fn an_original_goes_from_everywhere_and_nothing_else_does() {
+    let made = Made::new(&[]);
+    let before = made.files();
+    let found = made.home.json(&["search", "floorboard"]);
+    assert!(found.to_string().contains("letter.md"), "{found}");
+
+    let (said, code) = made.run("Letter", "letter", None);
+    assert_eq!(code, Some(0), "{said}");
+    let sources = made.home.dir.path().join("sources");
+    let asked = format!(
+        "--sources {} {} {}\n",
+        sources.display(),
+        BLOB_HASH,
+        TEXT_HASH
+    );
+    assert_eq!(made.asked(), asked);
+    let (told, done) = said.split_once("To take it out, type letter: ").unwrap();
+    holds(
+        told,
+        &[
+            "with no way back",
+            "  the page evidence/letter.md",
+            &format!("  the file {}….txt, {} bytes", &BLOB_HASH[..12], BLOB.len()),
+            &format!("  the file {}….md", &TEXT_HASH[..12]),
+            "its history included",
+            "words of it or name it by its hash, and are not changed:\n  knowledge/boats/quote.md\n",
+        ],
+    );
+    holds(
+        done,
+        &[
+            "Its page is deleted, in commit ",
+            "Its files are deleted.",
+            "The search index holds nothing of it.",
+            "The backup no longer holds it.",
+            "Taken out: letter.",
+            "What remains elsewhere:",
+            "/home/robin/letter.txt",
+            "  knowledge/boats/quote.md",
+        ],
+    );
+    assert!(
+        !said.contains("plain.md") && !said.contains("tide.md"),
+        "{said}"
+    );
+    assert_eq!(made.files(), made.without_letter(before));
+    made.assert_not_found();
+    made.assert_nothing_waits();
+}
+
+#[test]
+fn one_that_is_killed_at_any_step_is_named_and_finished() {
+    std::thread::scope(|scope| {
+        for point in POINTS {
+            scope.spawn(move || {
+                let made = Made::new(&[]);
+                let before = made.files();
+                let (said, code) = made.run("letter", "letter", Some(point));
+                assert_eq!(code, None, "{point}: {said}");
+                holds(
+                    &made.home.brain(&["status"]),
+                    &[
+                        "Taking out letter is not finished",
+                        "run brain take-out letter",
+                    ],
+                );
+                let (said, code) = made.run("quote", "quote", None);
+                assert_eq!(code, Some(1), "{point}: {said}");
+                holds(&said, &["run brain take-out letter first"]);
+                // By any of its names, and it does not ask again.
+                let (said, code) = made.run(BLOB_HASH, "", None);
+                assert_eq!(code, Some(0), "{point}: {said}");
+                holds(&said, &["Going on with letter", "Taken out: letter."]);
+                assert!(!said.contains("type letter"), "{point}: {said}");
+                assert!(made.asked().contains(BLOB_HASH), "{point}");
+                assert_eq!(made.files(), made.without_letter(before), "{point}");
+                made.assert_not_found();
+                made.assert_nothing_waits();
+            });
+        }
+    });
+}
+
+#[test]
+fn a_backup_that_could_not_be_emptied_is_told_until_it_is() {
+    let made = Made::new(&[]);
+    let fails = made.home.dir.path().join("empty-backup.fails");
+    std::fs::write(&fails, "").unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &[
+            "no net",
+            "the backup may still hold it",
+            "This is not finished",
+        ],
+    );
+    assert!(!said.contains("Taken out"), "{said}");
+    let status = made.home.json(&["status"]);
+    holds(
+        status["taking_out_fault"].as_str().unwrap(),
+        &["gone from the brain, and the backup may still hold it"],
+    );
+    std::fs::remove_file(fails).unwrap();
+    assert_eq!(made.run("letter", "", None).1, Some(0));
+    made.assert_nothing_waits();
+}
+
+#[test]
+fn nothing_goes_without_a_person_who_types_its_name() {
+    let made = Made::new(&[]);
+    let before = made.files();
+    let is_whole = |said: &str| {
+        assert_eq!(made.files(), before, "{said}");
+        assert_eq!(made.asked(), "", "{said}");
+        made.assert_nothing_waits();
+    };
+    let (_, err, code) = made.home.run(&["take-out", "letter"]);
+    assert_eq!(code, 2, "{err}");
+    holds(&err, &["run it yourself in a terminal"]);
+    is_whole(&err);
+    for typed in ["", "yes", "Letter", "tide"] {
+        let (said, code) = made.run("letter", typed, None);
+        assert_eq!(code, Some(1), "{said}");
+        holds(&said, &["Nothing was changed."]);
+        is_whole(&said);
+    }
+    // One with no original, and one that is not there.
+    for name in ["plain", "no-such-page"] {
+        let (said, code) = made.run(name, name, None);
+        assert_eq!(code, Some(1), "{said}");
+        is_whole(&said);
+    }
+    // No request to the server starts it, so no chat, agent or app can.
+    assert!((ahjo_brain_contract::pages::NAMES.iter()).all(|name| !name.contains("take")));
+}
+
+#[test]
+fn a_page_that_others_link_to_is_not_taken_out() {
+    let linking = "---\nkind: note\nsummary: \"L\"\n---\n# L\n\nSee [[letter]].\n";
+    let related = "---\nkind: note\nsummary: \"R\"\nderived_from: [\"[[letter]]\"]\n---\n# R\n";
+    let made = Made::new(&[
+        ("knowledge/boats/linking.md", linking),
+        ("knowledge/boats/related.md", related),
+    ]);
+    let before = made.files();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &[
+            "nothing was changed",
+            "  knowledge/boats/linking.md\n  knowledge/boats/related.md",
+        ],
+    );
+    assert_eq!(made.files(), before);
+    assert_eq!(made.asked(), "");
+}
+
+#[test]
+fn a_file_stays_while_another_page_names_it() {
+    let blob = BLOB_HASH;
+    let twin = source("Twin", &format!("sha256: {blob}\nblob: {blob}.txt\n"));
+    let made = Made::new(&[("expired/boats/twin.md", &twin)]);
+    let mut before = made.files();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(
+        &said,
+        &[
+            "stays, as these pages name it too:\n  expired/boats/twin.md",
+            "but for the files",
+        ],
+    );
+    before.retain(|path, _| !path.ends_with("letter.md") && !path.contains(TEXT_HASH));
+    assert_eq!(made.files(), before);
+    assert!(!made.asked().contains(BLOB_HASH));
+    assert!(made.asked().contains(TEXT_HASH));
+
+    // By its hash, now that one page names it.
+    let (said, code) = made.run(BLOB_HASH, "twin", None);
+    assert_eq!(code, Some(0), "{said}");
+    before.retain(|path, _| !path.ends_with("twin.md") && !path.contains(BLOB_HASH));
+    assert_eq!(made.files(), before);
+    assert!(made.asked().contains(BLOB_HASH));
+
+    // No page is left that names it, and the backup is asked all the same.
+    let (said, code) = made.run(BLOB_HASH, &BLOB_HASH[..12], None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(&said, &["which is not there any more"]);
+    assert_eq!(made.files(), before);
+    assert!(before.keys().any(|path| path.contains(OTHER_HASH)));
+}
+
+#[test]
+fn a_file_that_a_page_names_meanwhile_is_put_back() {
+    let made = Made::new(&[]);
+    let mut before = made.files();
+    let (said, code) = made.run("letter", "letter", Some("aside"));
+    assert_eq!(code, None, "{said}");
+    let again = source("Again", &format!("blob: {}.txt\n", BLOB_HASH));
+    made.home.write("evidence/again.md", &again);
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(
+        &said,
+        &["stays, as these pages name it:\n  evidence/again.md"],
+    );
+    before.retain(|path, _| !path.ends_with("letter.md") && !path.contains(TEXT_HASH));
+    before.insert("pages/evidence/again.md".into(), again.into_bytes());
+    assert_eq!(made.files(), before);
+    assert!(!made.asked().contains(BLOB_HASH));
+}
+
+#[test]
+fn a_page_that_changed_after_a_run_was_cut_off_is_asked_about_again() {
+    let made = Made::new(&[]);
+    let (_, code) = made.run("letter", "letter", Some("noted"));
+    assert_eq!(code, None);
+    made.home.brain(&[
+        "edit",
+        "letter",
+        "-m",
+        "x",
+        "--old",
+        "# Letter",
+        "--new",
+        "# The letter",
+    ]);
+    let before = made.files();
+    let (said, code) = made.run("letter", "no", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &[
+            "Its page has changed",
+            "type letter",
+            "Nothing was changed.",
+        ],
+    );
+    assert_eq!(made.files(), before);
+    assert_eq!(made.run("letter", "letter", None).1, Some(0));
+    assert_eq!(made.files(), made.without_letter(before));
+}
