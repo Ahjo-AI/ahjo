@@ -490,3 +490,50 @@ fn a_versions_tag_names_the_session_that_made_it() {
     trial.deploys(3, 4);
     assert_eq!(tagger("v4"), "a session outside Ahjo");
 }
+
+/// ahjo-okfy: a fetch's upkeep replaces the pack files of the Windows clone,
+/// so it ends before the checkout reads them.
+#[test]
+fn the_windows_clone_is_tidied_before_it_is_checked_out() {
+    let trial = Trial::new(3);
+    trial.deploys(1, 2);
+    // From here on every fetch brings a pack, one more than Git keeps untidied.
+    trial.git("win", &["repack", "-adq"]);
+    // Which of its ways to tidy Git takes by default differs by version.
+    for (name, value) in [
+        ("fetch.unpackLimit", "1"),
+        ("gc.autoPackLimit", "1"),
+        ("maintenance.gc.enabled", "true"),
+        ("maintenance.geometric-repack.enabled", "false"),
+    ] {
+        trial.git("win", &["config", name, value]);
+    }
+    let hook = |name: &str, does: &str| {
+        let hooks = trial.dir.join("win/.git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        write_script(&hooks.join(name), format!("#!/bin/sh\n{does}\n"));
+    };
+    let log = trial.dir.join("clone-log");
+    let says = |word: &str| format!("echo {word} >> '{}'", log.display());
+    hook(
+        "pre-auto-gc",
+        &format!("{}; sleep 1; {}", says("tidies"), says("tidied")),
+    );
+    hook("post-checkout", &says("checked-out"));
+
+    // The clone was made with all of main: what it lacks is a new commit.
+    std::fs::write(trial.dir.join("work/code"), "more").unwrap();
+    trial.git("work", &["commit", "-qam", "more"]);
+    let origin = trial.dir.join("origin").display().to_string();
+    trial.git("work", &["push", "-q", &origin, "main"]);
+    trial.deploys(2, 3);
+
+    let log = std::fs::read_to_string(&log).unwrap();
+    let mut steps: Vec<&str> = log.lines().collect();
+    assert_eq!(steps.pop(), Some("checked-out"), "{log}");
+    assert!(!steps.is_empty(), "the clone was not tidied");
+    assert!(
+        steps.chunks(2).all(|pair| pair == ["tidies", "tidied"]),
+        "{log}"
+    );
+}

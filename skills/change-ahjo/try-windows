@@ -288,7 +288,10 @@ if [ ! -d "$WIN/.git" ]; then
   git clone -q --no-checkout $REPO "$WIN"
 fi
 # Any commit $REPO knows, a lane's branch too, not only what GitHub has.
-git -C "$WIN" fetch -q $REPO '+refs/heads/*:refs/try/heads/*' '+refs/remotes/origin/*:refs/try/origin/*'
+# Git tidies the clone before a fetch ends, not behind it: a checkout meanwhile
+# would find pack files gone.
+fetch_win() { git -C "$WIN" -c maintenance.autoDetach=false fetch -q "$REPO" "$@"; }
+fetch_win '+refs/heads/*:refs/try/heads/*' '+refs/remotes/origin/*:refs/try/origin/*'
 git -C "$WIN" checkout -q --detach "$sha"
 # The versions the apps carry (ahjo_core::versions): the real ones, or with
 # --versions two made up in this clone alone, v1 the commit before and v2
@@ -304,7 +307,7 @@ Swarm: its second line"
 Swarm: notices put what they offer under their words
 Host: the meter now records which GPU jobs gpu-lock admitted"
 else
-  git -C "$WIN" fetch -q $REPO '+refs/tags/v*:refs/tags/v*'
+  fetch_win '+refs/tags/v*:refs/tags/v*'
 fi
 
 say "building $short: node in $LINUX, apps in $WIN"

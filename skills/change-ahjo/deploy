@@ -219,10 +219,13 @@ knows_hosts_ledger() {
 knows_hosts_ledger
 # A Windows clone of its own, made again if it was removed.
 [ -d "$WIN/.git" ] || git clone -q "$(git remote get-url origin)" "$WIN" 9>&-
-git -C "$WIN" fetch origin 9>&-
+# Git tidies the clone before a fetch ends, not behind it: the next command
+# would find pack files gone.
+fetch_win() { git -C "$WIN" -c maintenance.autoDetach=false fetch "$@" 9>&-; }
+fetch_win origin
 # Every version the deploy worktree has, an earlier one whose push failed too,
 # so the apps' notes leave none out.
-git -C "$WIN" fetch -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*' 9>&-
+fetch_win -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
 # Checked out, not merged: a clone already past $C would stay on its newer commit.
 git -C "$WIN" checkout -q --detach "$C"
 (cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo) 9>&-
