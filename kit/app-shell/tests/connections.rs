@@ -2,15 +2,21 @@
 //! switched in Settings: the shell against a testkit node, and a server of
 //! Ahjo Brain with nothing in it.
 
+use ahjo_app_kit::Host;
+use ahjo_app_kit::connection::ConnectionList;
 use ahjo_app_kit::frame::Status;
+use ahjo_app_kit::hub::HubEvent;
 use ahjo_app_shell::Shell;
+use ahjo_core::NodeId;
 use ahjo_node_kit::connection;
 use ahjo_node_kit::product::{BRAIN, Instance, Server, serve};
 use ahjo_testkit::app::{bounds, click, until};
 use ahjo_testkit::node::Node;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 const SAID: &str = "Ahjo Brain found and connected. You can turn it off in Settings.";
 
@@ -117,10 +123,33 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
         };
         until(cx, "the notice", |cx| shown(cx).is_some());
         let (first, undo) = shown(cx).unwrap();
+        let left = hub.read_with(cx, |hub, _| hub.fleet.here_id().map(NodeId::from));
+        let left = left.expect("its hello");
+        let gone = Rc::new(RefCell::new(vec![]));
+        let heard = gone.clone();
+        let _hears = cx.update(|_, cx| {
+            cx.subscribe(&hub, move |_, e: &HubEvent, _| {
+                if let HubEvent::Link { node, state: None } = e {
+                    heard.borrow_mut().push(node.clone());
+                }
+            })
+        });
+        // A call for the first node, asked before the other says hello, is
+        // not answered by the other as its own (ahjo-ju9m).
         hub.update(cx, |hub, cx| {
             hub.settings.node = other.url();
             hub.connect(cx);
         });
+        let host = Host::new(&hub);
+        let call = cx.update(|_, cx| host.call(left.clone(), ConnectionList {}, cx));
+        cx.run_until_parked();
+        assert_eq!(*gone.borrow(), [left], "the pages hear it went");
+        let answer = Rc::new(RefCell::new(None));
+        let kept = answer.clone();
+        cx.update(|_, cx| cx.spawn(async move |_| *kept.borrow_mut() = Some(call.await)))
+            .detach();
+        until(cx, "the call's end", |_| answer.borrow().is_some());
+        assert!(answer.borrow().as_ref().unwrap().is_err(), "misdelivered");
         until(cx, "the other node's own notice", |cx| {
             shown(cx).is_some_and(|(at, _)| at != first)
         });

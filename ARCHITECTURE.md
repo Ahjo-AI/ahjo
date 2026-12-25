@@ -339,7 +339,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Search | every filter of a list | `text::fuzzy::filter`, `fuzzy::matches` |
 | Paths in prose | a path written in text, offered as a link that opens it in Files | `text::paths::find`, `kit::linked_text` |
 | Finder | picking one or several things from a list by typing | `widgets::finder::Finder` |
-| Notices | the status line and the toast | `Host::report`, `Host::toast`, `frame::notices`, `frame::notices_in` |
+| Notices | the status line and the toast | `Host::report`, `Host::toast`, `frame::over_page`, `frame::notices`, `frame::notices_in` |
 | Settings file | an app's JSON settings | `settings_file::SettingsFile`, `KeepsSettings` |
 | Page settings | a setting shown on Swarm's Settings page | `Page::SETTINGS`, `declared::Setting` |
 | Unsaved work | a view holding edits not yet kept, asked about when the window closes | `Host::guard_close` |

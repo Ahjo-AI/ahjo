@@ -4,9 +4,12 @@
 #![cfg(unix)]
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_testkit::node::Node;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
 
 static BD: OnceLock<String> = OnceLock::new();
 fn build(setup: &Setup) -> anyhow::Result<Built> {
@@ -440,6 +443,41 @@ async fn comments_are_added_and_read_back_newest_last() {
         );
     }
     assert!(writes(&dir).is_empty());
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A store without a readable Dolt manifest is read once per watch, so a
+/// comment's own command has to have it read again (ahjo-l1rq).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_reaches_the_watchers_of_a_store_without_a_manifest() {
+    let (node, dir) = start("issue-comment-watched", "cw", 1).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+    let watch = Message::Binary(vec![ahjo_issue_contract::WATCH, 1].into());
+    ws.send(watch).await.unwrap();
+    let mut counted = async |want: u64| {
+        let seen = async {
+            loop {
+                let data = ws.next().await.unwrap().unwrap().into_data();
+                if data.first() == Some(&ahjo_issue_contract::SNAPSHOT) {
+                    let said: Value = serde_json::from_slice(&data[1..]).unwrap();
+                    let item = &said["projects"][0]["items"][0];
+                    if item["id"] == "cw-1" && item["comment_count"].as_u64().unwrap_or(0) == want {
+                        return;
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(ahjo_testkit::timeout(Duration::from_secs(10)), seen)
+            .await
+            .unwrap_or_else(|_| panic!("no snapshot counted {want} comments"));
+    };
+    counted(0).await;
+    let comment = json!({"ref": "cw-1", "text": "Seen again."});
+    node.call("issue_comment", comment).await.unwrap();
+    counted(1).await;
+    drop(ws);
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
 }
