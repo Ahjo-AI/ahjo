@@ -23,19 +23,30 @@ pub const KEY: &str = "idempotency_key";
 
 /// Moves a key from a relayed call's `arguments` to the relay's own, so
 /// the relay's call keeps it ([`super::sets`]) on the arguments as sent.
-/// One given to the relay itself wins; the inner one is dropped either way,
-/// so the relayed call never keeps a key on arguments a mark has changed.
-pub(crate) fn hoist(relay: &mut Value) {
+/// The inner one is dropped, so the relayed call never keeps a key on
+/// arguments a mark has changed. Two that differ are refused: the caller
+/// means one of them, and only it knows which.
+pub(crate) fn hoist(relay: &mut Value) -> Result<(), Error> {
     let Some(fields) = relay.as_object_mut() else {
-        return;
+        return Ok(());
     };
     let inner = (fields.get_mut("arguments"))
         .and_then(Value::as_object_mut)
-        .and_then(|a| a.remove(KEY));
-    if let Some(key) = inner
-        && !fields.contains_key(KEY)
-    {
-        fields.insert(KEY.into(), key);
+        .and_then(|a| a.remove(KEY))
+        .filter(|key| !key.is_null());
+    let Some(inner) = inner else {
+        return Ok(());
+    };
+    match fields.get(KEY).filter(|key| !key.is_null()) {
+        Some(outer) if *outer != inner => Err(Error::new(
+            "invalid_argument",
+            format!("two different {KEY} values, beside arguments and in them; send one"),
+        )),
+        Some(_) => Ok(()),
+        None => {
+            fields.insert(KEY.into(), inner);
+            Ok(())
+        }
     }
 }
 
@@ -87,7 +98,8 @@ impl Once {
 
     /// Runs `command` with `arguments`, at most once per key they name.
     /// `run` is how it runs (the node's own call path), given the
-    /// arguments without the key.
+    /// arguments without the key. A read takes no key: one is left in its
+    /// arguments, for it to refuse as any it does not know.
     pub(crate) async fn run<F, Fut>(
         &self,
         command: &Command,
@@ -98,6 +110,9 @@ impl Once {
         F: FnOnce(Value) -> Fut,
         Fut: Future<Output = Result<Value, Error>> + Send + 'static,
     {
+        if command.effect.reads() {
+            return run(arguments).await;
+        }
         let key = match arguments.as_object_mut().and_then(|a| a.remove(KEY)) {
             None | Some(Value::Null) => return run(arguments).await,
             Some(Value::String(key)) if !key.is_empty() && key.len() <= 200 => key,
@@ -108,9 +123,6 @@ impl Once {
                 ));
             }
         };
-        if command.effect.reads() {
-            return run(arguments).await;
-        }
         let namespace = super::connector_set();
         let hash = hashed(&arguments);
         let waiting = {
@@ -253,6 +265,23 @@ mod tests {
             offer_key(&mut schema);
             assert_eq!(schema, odd);
         }
+    }
+
+    #[test]
+    fn a_key_moves_to_the_relay_and_two_that_differ_are_refused() {
+        let hoisted = |outer: Value, inner: Value| {
+            let mut args = json!({ "command": "lamp_light", KEY: outer,
+                "arguments": { "level": 2, KEY: inner } });
+            hoist(&mut args).map(|()| {
+                assert_eq!(args["arguments"], json!({ "level": 2 }));
+                args[KEY].clone()
+            })
+        };
+        assert_eq!(hoisted(json!(null), json!("a")).unwrap(), "a");
+        assert_eq!(hoisted(json!("a"), json!(null)).unwrap(), "a");
+        assert_eq!(hoisted(json!("a"), json!("a")).unwrap(), "a");
+        let refused = hoisted(json!("a"), json!("b")).unwrap_err();
+        assert_eq!(refused.code, "invalid_argument");
     }
 
     fn command(effect: Effect) -> Command {
@@ -463,20 +492,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_ignores_its_key() {
+    async fn a_read_keeps_no_key_and_is_given_it_to_refuse() {
         let (once, runs) = (Once::default(), Arc::new(AtomicUsize::new(0)));
-        for _ in 0..2 {
-            light(
-                &once,
-                Effect::Reads,
-                json!({ KEY: "r" }),
-                &runs,
-                Duration::ZERO,
-            )
-            .await
-            .unwrap();
+        let asked = json!({ KEY: "r" });
+        for run in 1..=2 {
+            let answer = light(&once, Effect::Reads, asked.clone(), &runs, Duration::ZERO).await;
+            assert_eq!(answer.unwrap(), json!({ "run": run, "got": asked }));
         }
-        assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
     /// A keyed call runs on a task of its own; the files area's guards

@@ -2,15 +2,15 @@
   "sets": {
     "muse": {
       "tools": 15,
-      "list_bytes": 13450,
+      "list_bytes": 12555,
       "instructions_bytes": 1574,
-      "tokens_estimate": 3756
+      "tokens_estimate": 3532
     },
     "assistant": {
       "tools": 15,
-      "list_bytes": 13450,
+      "list_bytes": 12555,
       "instructions_bytes": 1574,
-      "tokens_estimate": 3756
+      "tokens_estimate": 3532
     }
   },
   "discovery": {
@@ -19,14 +19,21 @@
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "precision_at_3": 0.77,
-      "mean_answer_bytes": 588
+      "mean_answer_bytes": 570
     },
     "held_out": {
       "queries": 37,
-      "recall_at_1": 0.89,
+      "recall_at_1": 0.95,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.62,
-      "mean_answer_bytes": 649
+      "precision_at_3": 0.63,
+      "mean_answer_bytes": 624
+    },
+    "word_forms": {
+      "queries": 2,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.5,
+      "mean_answer_bytes": 623
     }
   }
 }

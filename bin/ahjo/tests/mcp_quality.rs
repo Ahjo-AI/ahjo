@@ -5,13 +5,11 @@
 //!   instructions, and a token estimate, with the brain's tools that the set
 //!   forwards, as a client loads them all. Growth past the baseline's slack
 //!   fails until the baseline is rewritten on purpose, and so does a set over
-//!   `MOST_TOKENS`. A brain of the test's own lists `brain_tools.json`, a copy
-//!   of what the live one listed on 2026-12-23, with the user's name taken
-//!   out: copy it again when the brain's tools change.
-//! - Each listed tool of Ahjo's own: a description of at most `LONG`
+//!   `MOST_TOKENS`. The brain is Ahjo Brain's own server over a made-up
+//!   brain, so a listed tool that grows there fails here.
+//! - Each listed tool, the brain's too: a description of at most `LONG`
 //!   characters, a schema without nulls and defaults that say nothing, and an
-//!   idempotency key on a change. The brain's descriptions are its own;
-//!   the long ones are reported. What a set does not list, its search finds.
+//!   idempotency key on a change. What a set does not list, its search finds.
 //! - Discovery: `command_search` on everyday intents, in words that are not
 //!   the commands' (`QUERIES`; the held-out half was never tuned on). Its
 //!   recall and precision may not fall below the baseline.
@@ -28,6 +26,7 @@
 use std::net::SocketAddr;
 use std::process::Command;
 
+use ahjo_node_kit::product::{self, Instance};
 use ahjo_testkit::{process::Node, tmux::Server};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -103,10 +102,24 @@ const TUNED: &[Query] = &[
     ("what needs my attention", &["attention_show"]),
     ("what changed since I last looked", &["attention_show"]),
     ("show the overview", &["attention_show"]),
-    ("search the brain", &["search"]),
-    ("ask the company brain a question", &["ask_context"]),
-    ("list the topics in the brain", &["map"]),
-    ("fix a wrong fact on a brain page", &["edit_page"]),
+    ("search the brain", &["brain_search"]),
+    ("ask the company brain a question", &["brain_ask"]),
+    ("list the topics in the brain", &["brain_map"]),
+    ("fix a wrong fact on a brain page", &["brain_edit_page"]),
+];
+
+/// Intents that differ only in the form of a word (ahjo-k1dq.16), measured
+/// apart so that the figures of the others stay comparable.
+const WORD_FORMS: &[Query] = &[
+    ("comment on issue", &["issue_comment"]),
+    ("comments on an issue", &["issue_list_comments"]),
+];
+
+/// The groups of questions, by their names in the baseline.
+const QUESTIONS: &[(&str, &[Query])] = &[
+    ("tuned", TUNED),
+    ("held_out", HELD_OUT),
+    ("word_forms", WORD_FORMS),
 ];
 
 /// Intents written after the vocabulary was, to see that it generalises;
@@ -151,16 +164,28 @@ const HELD_OUT: &[Query] = &[
     ("turn mouse mode on", &["session_edit_mouse"]),
     ("host facts", &["host_show"]),
     ("mark the report seen", &["session_mark_seen"]),
-    ("create a brain page", &["write_page"]),
-    ("history of a brain page", &["page_history"]),
-    ("read a brain source", &["read_source"]),
-    ("what does the brain know about a person", &["entity"]),
+    ("create a brain page", &["brain_write_page"]),
+    ("history of a brain page", &["brain_page_history"]),
+    ("read a brain source", &["brain_read_source"]),
+    ("what does the brain know about a person", &["brain_entity"]),
 ];
 
 const BASELINE: &str = include_str!("mcp_quality.json");
 
-/// The brain's tools, as its server lists them.
-const BRAIN_TOOLS: &str = include_str!("brain_tools.json");
+/// What the made-up brain sorts its pages by, as many names as the user's
+/// has: a tool's schema lists them.
+const BRAIN_SORTS: &str = r#"
+entities = ["person", "organization", "project", "product", "system", "place", "concept"]
+[kinds.topic]
+[kinds.research]
+[kinds.note]
+[kinds.user-note]
+[kinds.source]
+[collections.knowledge]
+[collections.evidence]
+[collections.projects]
+[collections.self]
+"#;
 
 /// The most a client may have to load, in estimated tokens. The aim is 4,000
 /// (ahjo-k1dq.6).
@@ -171,12 +196,18 @@ const LONG: usize = 240;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
-    let brain = brain_listing_its_tools().await;
-    let config = format!("[brain]\nbridge = \"http://{brain}/mcp\"\n");
-    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &config) else {
+    let brain = Brain::start().await;
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &brain.bridge()) else {
         return;
     };
     let address = node.address;
+    let (_, brains) = post(
+        brain.server.address,
+        "/mcp/agent",
+        request("tools/list", json!({})),
+    )
+    .await;
+    let brains = names(&brains);
     let mut measured = json!({ "sets": {}, "discovery": {} });
 
     // A description an agent reads is whole sentences, however its doc
@@ -218,14 +249,13 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             tool["annotations"]["readOnlyHint"] != true
                 && tool["inputSchema"]["properties"]["idempotency_key"].is_null()
         });
-        let theirs = set.forwarded.unwrap_or_default();
-        let own = |name: &&Value| !theirs.iter().any(|&t| **name == t);
-        let long_own: Vec<_> = long.iter().filter(own).collect();
-        assert!(long_own.is_empty(), "over {LONG} characters: {long_own:?}");
+        // The set gives them by names they had before, or have now.
+        let theirs = names_of(&|tool| brains.contains(&tool["name"]));
+        assert_eq!(Some(theirs.len()), set.forwarded.map(<[_]>::len));
+        assert!(long.is_empty(), "over {LONG} characters: {long:?}");
         assert!(unkeyed.is_empty(), "changes without a key: {unkeyed:?}");
         let empty = names_of(&|tool| says_nothing(&tool["inputSchema"]));
         assert!(empty.is_empty(), "nulls or empty defaults: {empty:?}");
-        measured["reported"][set.name] = json!({ "long_descriptions": long });
         let list_bytes = listed["result"].to_string().len();
         let (_, said) = post(address, &path, request("initialize", json!({}))).await;
         let instructions = said["result"]["instructions"].as_str().unwrap();
@@ -244,7 +274,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         );
     }
 
-    for (name, queries) in [("tuned", TUNED), ("held_out", HELD_OUT)] {
+    for &(name, queries) in QUESTIONS {
         let (mut at1, mut at3, mut precision, mut bytes) = (0, 0, 0.0, 0);
         let mut missed = Vec::new();
         for (query, answers) in queries {
@@ -280,12 +310,28 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
 
     // What a chat is not shown it finds by name: every tool that was listed
     // before the list was cut, and every one of the brain's.
-    let brains: Value = serde_json::from_str(BRAIN_TOOLS).unwrap();
-    let brains = (brains.as_array().unwrap().iter()).map(|t| t["name"].as_str().unwrap());
+    let brains = brains.iter().map(|name| name.as_str().unwrap());
     for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(brains) {
         let (found, _) = search(address, name).await;
         assert_eq!(found, [name]);
     }
+
+    // An exact name gives the input schema, among other words too, whatever
+    // command it is of: `searched` holds the answer to its size.
+    let every = names(&every);
+    let mut whole = 0;
+    for name in every.iter().map(|name| name.as_str().unwrap()) {
+        for query in [name.to_owned(), format!("exact {name}")] {
+            let found = searched(address, &query).await;
+            let first = &found["commands"][0];
+            // The set leaves some, and some are plumbing: those are not found.
+            if first["name"] == name {
+                assert!(first["input_schema"].is_object(), "{query}: {found}");
+                whole += 1;
+            }
+        }
+    }
+    assert!(whole > 100, "{whole} of {} commands found", every.len());
 
     // A null for a field that may be left out is taken still, though the
     // schema no longer offers it.
@@ -312,8 +358,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     if std::env::var("AHJO_MCP_BASELINE").as_deref() == Ok("write") {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mcp_quality.json");
         let mut kept = measured.clone();
-        kept.as_object_mut().unwrap().remove("reported");
-        for name in ["tuned", "held_out"] {
+        for &(name, _) in QUESTIONS {
             kept["discovery"][name]
                 .as_object_mut()
                 .unwrap()
@@ -341,7 +386,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             ));
         }
     }
-    for name in ["tuned", "held_out"] {
+    for &(name, _) in QUESTIONS {
         let (now, was) = (&measured["discovery"][name], &baseline["discovery"][name]);
         for key in ["recall_at_1", "recall_at_3", "precision_at_3"] {
             let (now, was) = (now[key].as_f64().unwrap(), was[key].as_f64().unwrap_or(0.0));
@@ -356,6 +401,85 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
          If this is intended, rerun with AHJO_MCP_BASELINE=write and say why in the commit.",
         worse.join("\n")
     );
+}
+
+/// Every tool a connector lists says that it takes no other argument, and
+/// refuses one with those it takes (ahjo-5p9l). A key to retry a change with
+/// is such an argument on a read: brain_ask has a `key` of its own, and ran
+/// without one when given the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_listed_tool_refuses_an_argument_it_does_not_name() {
+    let brain = Brain::start().await;
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-unknown", &brain.bridge()) else {
+        return;
+    };
+    let refused = async |tool: &str, arguments: Value| -> Value {
+        let call = json!({ "name": tool, "arguments": arguments });
+        let request = request("tools/call", call.clone());
+        let (_, refused) = post(node.address, "/mcp/assistant", request).await;
+        assert_eq!(refused["result"]["isError"], true, "{call}: {refused}");
+        let said = refused["result"]["content"][0]["text"].as_str().unwrap();
+        let said: Value = serde_json::from_str(said).unwrap();
+        assert_eq!(said["code"], "invalid_argument", "{call}: {said}");
+        said["message"].clone()
+    };
+    let list = request("tools/list", json!({}));
+    let (_, listed) = post(node.address, "/mcp/assistant", list).await;
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false, "{name}: {schema}");
+        let fields = schema["properties"].as_object().unwrap();
+        for stray in ["stray", "idempotency_key"] {
+            if fields.contains_key(stray) {
+                continue;
+            }
+            let why = refused(name, json!({ stray: "k1" })).await;
+            let why = why.as_str().unwrap();
+            let accepted = why
+                .strip_prefix(&format!("unknown arguments: {stray}; accepted fields: "))
+                .unwrap_or_else(|| panic!("{name}: {why}"));
+            let accepted: Vec<&str> = accepted.split(", ").collect();
+            for field in fields.keys().filter(|field| *field != "idempotency_key") {
+                assert!(accepted.contains(&&**field), "{name}, {field}: {why}");
+            }
+        }
+    }
+
+    // Every tool of the node and of the brain says so at every depth.
+    for address in [node.address, brain.server.address] {
+        let list = request("tools/list", json!({}));
+        let (_, listed) = post(address, "/mcp", list).await;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() > 15, "{listed}");
+        let mut open = Vec::new();
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            open_objects(&tool["inputSchema"], name, &mut open);
+        }
+        assert!(
+            open.is_empty(),
+            "these take any field:\n{}",
+            open.join("\n")
+        );
+    }
+
+    // By its old name and through command_read too, a key beside the
+    // arguments or among them.
+    let keyed = json!({ "question": "Why oak?", "idempotency_key": "k1" });
+    let why = refused("brain_ask", keyed.clone()).await;
+    assert_eq!(refused("ask_context", keyed.clone()).await, why);
+    for tool in ["brain_ask", "ask_context"] {
+        let among = json!({ "command": tool, "arguments": keyed });
+        assert_eq!(refused("command_read", among).await, why);
+        let beside = json!({ "command": tool, "arguments": { "question": "Why oak?" },
+            "idempotency_key": "k1" });
+        let why = refused("command_read", beside).await;
+        assert!(
+            why.as_str().unwrap().contains("command, arguments"),
+            "{why}"
+        );
+    }
 }
 
 /// A client of the 2026-07-28 revision needs no `initialize`; a client of
@@ -541,6 +665,48 @@ fn names(listed: &Value) -> Vec<Value> {
 /// `command_search`'s names for `query` on the assistant set, and the size
 /// of its answer without a schema.
 async fn search(address: SocketAddr, query: &str) -> (Vec<String>, usize) {
+    let mut found = searched(address, query).await;
+    let mut names = Vec::new();
+    for command in found["commands"].as_array_mut().unwrap() {
+        command.as_object_mut().unwrap().remove("input_schema");
+        names.push(command["name"].as_str().unwrap().to_owned());
+    }
+    (names, found.to_string().len())
+}
+
+/// Adds to `open` where in `schema` an object names its fields and does not
+/// say that it takes no other.
+fn open_objects(schema: &Value, at: &str, open: &mut Vec<String>) {
+    if schema["properties"].is_object() && schema.get("additionalProperties").is_none() {
+        open.push(at.to_owned());
+    }
+    let inner: Vec<(String, &Value)> = match schema {
+        Value::Object(fields) => fields.iter().map(|(key, of)| (key.clone(), of)).collect(),
+        Value::Array(items) => (items.iter().enumerate())
+            .map(|(key, of)| (key.to_string(), of))
+            .collect(),
+        _ => return,
+    };
+    for (key, of) in inner {
+        open_objects(of, &format!("{at}/{key}"), open);
+    }
+}
+
+/// The commands whose schema alone takes about 2,000 bytes or more. Asked for
+/// by name they are given whole, as a caller could not run them from a part;
+/// a search in words answers without the schema.
+const LARGE_SCHEMAS: &[&str] = &[
+    "event_list",
+    "issue_edit",
+    "relay_apply",
+    "relay_edit",
+    "relay_run",
+    "session_launch",
+];
+
+/// What `command_search` answers `query` on the assistant set: at most
+/// 2,000 bytes, a schema and all, but for `LARGE_SCHEMAS` by name.
+async fn searched(address: SocketAddr, query: &str) -> Value {
     let (_, answer) = post(
         address,
         "/mcp/assistant",
@@ -550,16 +716,12 @@ async fn search(address: SocketAddr, query: &str) -> (Vec<String>, usize) {
         ),
     )
     .await;
-    let mut found = answer["result"]["structuredContent"].clone();
-    let commands = found["commands"]
-        .as_array_mut()
-        .unwrap_or_else(|| panic!("{query}: {answer}"));
-    let mut names = Vec::new();
-    for command in commands {
-        command.as_object_mut().unwrap().remove("input_schema");
-        names.push(command["name"].as_str().unwrap().to_owned());
-    }
-    (names, found.to_string().len())
+    let found = answer["result"]["structuredContent"].clone();
+    assert!(found["commands"].is_array(), "{query}: {answer}");
+    let size = found.to_string().len();
+    let large = LARGE_SCHEMAS.iter().any(|name| query.ends_with(name));
+    assert!(size <= 2_000 || large, "{query}: {size} bytes: {found}");
+    found
 }
 
 /// One JSON-RPC message to `path`: the HTTP status and the answer.
@@ -585,21 +747,38 @@ fn fresh_node(label: &str) -> Option<(Server, Node)> {
     fresh_node_with(label, "")
 }
 
-/// A brain that lists [`BRAIN_TOOLS`] and answers nothing else.
-async fn brain_listing_its_tools() -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let tools: Value = serde_json::from_str(BRAIN_TOOLS).unwrap();
-    let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools } }).to_string();
-    let app = axum::Router::new().route(
-        "/mcp",
-        axum::routing::post(move || {
-            let answer = answer.clone();
-            async move { ([("content-type", "application/json")], answer) }
-        }),
-    );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    address
+/// Ahjo Brain's own server, over a made-up brain in a folder of its own.
+struct Brain {
+    server: product::Server,
+    _dir: tempfile::TempDir,
+}
+
+impl Brain {
+    async fn start() -> Brain {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = dir.path().join("pages");
+        std::fs::create_dir(&pages).unwrap();
+        std::fs::write(pages.join("brain.toml"), BRAIN_SORTS).unwrap();
+        // It searches by words alone: the folder of its model is not there.
+        let config = "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n\
+                      [brain]\npages = \"pages\"\nmodel = \"none\"\n";
+        let file = dir.path().join("main.toml");
+        std::fs::write(&file, config).unwrap();
+        let instance = Instance::load(product::BRAIN, &file).unwrap();
+        let server = product::serve(&instance, &[ahjo_brain_server::LISTING]).await;
+        Brain {
+            server: server.unwrap(),
+            _dir: dir,
+        }
+    }
+
+    /// The config of a node that forwards its tools.
+    fn bridge(&self) -> String {
+        format!(
+            "[brain]\nbridge = \"http://{}/mcp/agent\"\n",
+            self.server.address
+        )
+    }
 }
 
 /// As [`fresh_node`], with `more` config after its own.

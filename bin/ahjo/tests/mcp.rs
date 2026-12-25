@@ -404,6 +404,23 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
     let message = refused["message"].as_str().unwrap();
     assert!(message.contains("unknown arguments: depth"), "{message}");
     assert!(message.contains("accepted fields: path"), "{message}");
+    // Arguments sent under another name are not dropped; what a request
+    // carries besides them is let be, as MCP has it.
+    for at in ["args", "input"] {
+        let params = json!({ "name": "host_show", at: {} });
+        let refused = rpc(address, "/mcp", "tools/call", params).await;
+        assert_eq!(refused["error"]["code"], -32602, "{at}: {refused}");
+        let params = json!({ "name": "host_show", "arguments": {}, at: {} });
+        let taken = rpc(address, "/mcp", "tools/call", params).await;
+        assert_eq!(taken["result"]["isError"], false, "{at}: {taken}");
+    }
+    let mark = json!({ "after": { "index": "", "change": 0, "depth": 2 } });
+    let refused_mark = error_of(&call(address, "/mcp", "brain_sync", mark).await);
+    let message = refused_mark["message"].as_str().unwrap();
+    assert!(
+        message.contains("unknown arguments: after.depth"),
+        "{message}"
+    );
     let read = json!({ "command": "file_list", "arguments": wrong });
     let relayed = error_of(&call(address, "/mcp/assistant", "command_read", read).await);
     assert_eq!(relayed, refused);
@@ -1738,11 +1755,16 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
                        "every": 60, "paused": true, "idempotency_key": "probe-2" } });
     let first = call(door, set, "command_change", both.clone()).await;
     assert_eq!(first["isError"], false, "{first}");
-    let retried = call(door, set, "command_change", both).await;
+    let retried = call(door, set, "command_change", both.clone()).await;
     assert_eq!(
         retried["structuredContent"], first["structuredContent"],
         "{retried}"
     );
+    // Two that differ are refused: which of them is meant is the chat's to say.
+    let mut differ = both;
+    differ["idempotency_key"] = "probe-3".into();
+    let refused = error_of(&call(door, set, "command_change", differ).await);
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
     let shown = call(
         door,
         set,
