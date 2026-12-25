@@ -101,8 +101,12 @@ pub struct RelaysPage {
     activity_marks: Vec<String>,
     /// The list of what a relay still lacks, under its board.
     todo_open: bool,
-    /// The step chosen in Flow or on the board, marked on both.
+    /// The card chosen in Flow or on the board, marked on both, and the
+    /// Delete key's once no panel is open.
     flow_focus: Option<String>,
+    /// A card's delete said yes to while a write was under way: written
+    /// once that one is over.
+    delete_waits: Option<(EditKind, String)>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -172,9 +176,6 @@ pub struct RelaysPage {
     /// closed: a step it adds comes after that card, and the way back to a
     /// run it leaves remembers that step.
     card_left: Option<String>,
-    /// The card last pressed, moved or added, until the page is pressed
-    /// elsewhere: the Delete key's, once no panel is open.
-    chosen_card: Option<String>,
     /// The step just added, for Ctrl+Z in its fields ([`Self::undo_added`]).
     step_added: Option<String>,
     /// That step's panel is on its way, and its Title takes the keyboard.
@@ -373,7 +374,7 @@ impl RelaysPage {
             wires_new: false,
             run_tried: false,
             card_left: None,
-            chosen_card: None,
+            delete_waits: None,
             step_added: None,
             names_step: false,
             leaving: None,
@@ -844,11 +845,11 @@ impl RelaysPage {
             self.canvas = canvas::View::default();
             self.board_drag.let_go(cx);
             self.flow_focus = None;
+            self.delete_waits = None;
             self.run_tried = false;
             self.todo_open = false;
         }
         self.reveal_card = None;
-        self.chosen_card = None;
         self.leaving = None;
         self.generation += 1;
         self.state.selected = Some((node.clone(), slug.clone()));
@@ -2539,6 +2540,7 @@ impl RelaysPage {
             .clone();
         let host = self.host.clone();
         let (title, window) = (self.title.clone(), self.window);
+        let page_focus = self.focus.clone();
         cx.defer(move |cx| {
             if is_open {
                 host.show_panel(
@@ -2550,9 +2552,18 @@ impl RelaysPage {
                 );
                 if names_step {
                     // The name it was added with is there to type over.
-                    title.update(cx, |field, cx| field.select_everything(cx));
+                    // Adding it took a while on a slow node: a user who has
+                    // gone on to type elsewhere keeps the keyboard there.
                     let _ = window.update(cx, |_, window, cx| {
-                        ahjo_app_kit::widgets::field::focus(&title, window, cx)
+                        use ahjo_app_kit::widgets::field;
+                        let is_on_page =
+                            window.focused(cx).is_none() || page_focus.contains_focused(window, cx);
+                        let is_typing = (window.context_stack().iter())
+                            .any(|context| context.contains(field::CONTEXT));
+                        if is_on_page && !is_typing {
+                            title.update(cx, |field, cx| field.select_everything(cx));
+                            field::focus(&title, window, cx);
+                        }
                     });
                 }
             } else {
@@ -3068,11 +3079,8 @@ impl Render for RelaysPage {
         pane::page(&t, list, detail)
             .id("relays-root")
             .track_focus(&self.focus)
-            // A press on Undo or Redo, or on a card, sets its own again.
-            .capture_any_mouse_down(cx.listener(|page, _, _, _| {
-                page.history_pressed = false;
-                page.chosen_card = None;
-            }))
+            // A press on Undo or Redo sets it again.
+            .capture_any_mouse_down(cx.listener(|page, _, _, _| page.history_pressed = false))
             .relative()
             .on_mouse_down(
                 MouseButton::Left,
@@ -3114,7 +3122,7 @@ impl Render for RelaysPage {
                     && !page.is_card_panel_open()
                 {
                     // The open relay's own, as its menu's rows say; Delete
-                    // is first the card's just pressed, moved or added.
+                    // is first the chosen card's, which is drawn as chosen.
                     if key.key == "f2" {
                         page.rename_open(window, cx);
                     } else if !page.delete_chosen(cx) {

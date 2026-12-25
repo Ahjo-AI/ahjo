@@ -1229,7 +1229,6 @@ impl RelaysPage {
                 moved,
                 ..
             } => {
-                self.chosen_card = Some(id.clone());
                 if moved {
                     self.flow_focus = Some(id.clone());
                     self.canvas_move(&id, from, now, cx);
@@ -1245,19 +1244,22 @@ impl RelaysPage {
             Drag::Pan(down, _) => {
                 let d = at - down;
                 let reach = WIRE_REACH / self.canvas.zoom;
-                if f32::from(d.x).hypot(f32::from(d.y)) <= size::DRAG_SLOP
-                    && let Some(wire) = board::wire_at(wires, world, reach)
-                {
-                    self.open_wire(wire.id.clone(), cx);
+                if f32::from(d.x).hypot(f32::from(d.y)) <= size::DRAG_SLOP {
+                    // Not a pan: the board or a wire is pressed, no card.
+                    self.flow_focus = None;
+                    if let Some(wire) = board::wire_at(wires, world, reach) {
+                        self.open_wire(wire.id.clone(), cx);
+                    }
+                    cx.notify();
                 }
             }
         }
     }
-    /// The Delete key on the card last pressed, moved or added: asks at that
-    /// card, as the relay's own Delete asks at its "…" button. Whether there
-    /// is such a card.
+    /// The Delete key on the card drawn as chosen: asks at that card, as the
+    /// relay's own Delete asks at its "…" button. Whether there is such a
+    /// card.
     pub(super) fn delete_chosen(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some(id), Some(relay)) = (self.chosen_card.clone(), self.state.relay.as_ref()) else {
+        let (Some(id), Some(relay)) = (self.flow_focus.clone(), self.state.relay.as_ref()) else {
             return false;
         };
         let Some(kind) = EditKind::of(relay, &id) else {
@@ -1274,8 +1276,7 @@ impl RelaysPage {
         let row = MenuRow::new(
             format!("Delete {}", kind.word().to_lowercase()),
             move |_, cx| {
-                let patch = edits::delete_card_patch(kind, &id);
-                let _ = page.update(cx, |p, cx| p.write_board(patch, WriteMode::Edit, cx));
+                let _ = page.update(cx, |p, cx| p.delete_confirmed(kind, &id, cx));
             },
         )
         .hint(format!(
@@ -1284,6 +1285,40 @@ impl RelaysPage {
         let spot = Spot::point(point(px(left + x), px(top + y)));
         self.host.confirm(spot, row, cx);
         true
+    }
+    /// Deletes a card the user said yes to deleting: at once, or once the
+    /// write under way is over.
+    fn delete_confirmed(&mut self, kind: EditKind, id: &str, cx: &mut Context<Self>) {
+        if self.writing {
+            self.delete_waits = Some((kind, id.to_owned()));
+        } else if self.state.relay.is_some() {
+            self.write_board(edits::delete_card_patch(kind, id), WriteMode::Edit, cx);
+        } else {
+            self.say_not_deleted(cx);
+        }
+    }
+    /// The delete that waited for the write now over, whichever way it went.
+    pub(super) fn delete_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        let Some((kind, id)) = self.delete_waits.take() else {
+            return;
+        };
+        if self.state.relay.is_none() || self.state.relay_etag.is_none() {
+            self.say_not_deleted(cx);
+        } else if self.on_board(&id) {
+            // What the last write could not do stays said.
+            self.write_board(edits::delete_card_patch(kind, &id), WriteMode::Queued, cx);
+        }
+    }
+    fn say_not_deleted(&mut self, cx: &mut Context<Self>) {
+        let lost = "The card was not deleted: the relay was not loaded. Delete it again.";
+        self.state.error = Some(match self.state.error.take() {
+            Some(error) => format!("{error} {lost}"),
+            None => lost.to_owned(),
+        });
+        cx.notify();
     }
     fn canvas_move(&mut self, id: &str, from: (f32, f32), to: (f32, f32), cx: &mut Context<Self>) {
         let before = LayoutCard {
@@ -2637,7 +2672,6 @@ impl RelaysPage {
         // Open it before wiring: the editor waits for no write. Its name is
         // what the user gives it first, so the keyboard goes there.
         self.edit_step(&step.id, cx);
-        self.chosen_card = Some(step.id.clone());
         if self.editor.as_ref().is_some_and(|ed| ed.id == step.id) {
             self.step_added = Some(step.id.clone());
             self.names_step = true;

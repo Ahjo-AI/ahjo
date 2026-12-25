@@ -1,10 +1,12 @@
 #![cfg(unix)]
 mod common;
 use ahjo_app_kit::link::client::LinkState;
-use ahjo_node_kit::{Listing, NodeClient};
+use ahjo_node_kit::{Area, Built, Listing, NodeClient, Setup};
 use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::{node::Node, sessions};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const AREAS: &[Listing] = &[sessions::LISTING, ahjo_issue::LISTING, ahjo_relays::LISTING];
@@ -441,6 +443,21 @@ fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
     until(cx, "the move is saved", |cx| {
         cx.debug_bounds("undo").is_some()
     });
+    // An agent's edit has the relay read again; the card stays chosen.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    runtime.block_on(async {
+        let args = serde_json::json!({"relay":"hello", "full":true});
+        let shown = common::call(&client, "relay_show", args).await.unwrap();
+        let args = serde_json::json!({
+            "relay":"hello", "rev":shown["relay"]["rev"], "changes":[{"title":"Changed elsewhere"}]
+        });
+        common::call(&client, "relay_edit", args).await.unwrap();
+    });
+    until(cx, "read again", |cx| {
+        cx.debug_bounds("pane-title-Changed elsewhere").is_some()
+            && cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
     cx.simulate_keystrokes("delete");
     until(cx, "asked about the step", |cx| {
         cx.debug_bounds("menu-label-Delete step").is_some()
@@ -459,7 +476,19 @@ fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
             && cx.debug_bounds("relay-card-end_done").is_some()
     });
 
-    // The empty board pressed: the key is the relay's again.
+    // Another card moved, then the empty board pressed: the key is the
+    // relay's again, though that card is still there.
+    let from = cx.debug_bounds("relay-card-end_done").unwrap().center();
+    let to = point(from.x, from.y + px(40.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked about the end", |cx| {
+        cx.debug_bounds("menu-label-Delete end").is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    until(cx, "let go again", |cx| cx.debug_bounds("popup").is_none());
     let board = cx.debug_bounds("relay-canvas").unwrap();
     let empty = point(board.origin.x + px(6.), board.origin.y + px(6.));
     cx.simulate_click(empty, Modifiers::none());
@@ -467,4 +496,146 @@ fn delete_after_moving_a_card_asks_about_that_card(cx: &mut TestAppContext) {
     until(cx, "asked about the relay", |cx| {
         cx.debug_bounds("menu-label-Delete relay").is_some()
     });
+}
+
+/// Writes to a relay wait while `is_held`, as on a slow node.
+#[derive(Default)]
+struct Slow {
+    is_held: AtomicBool,
+    waiting: AtomicUsize,
+}
+struct SlowArea(Arc<dyn Area>, Arc<Slow>);
+impl Area for SlowArea {
+    fn routes(&self) -> axum::Router {
+        self.0.routes()
+    }
+    fn commands(&self) -> Vec<ahjo_node_kit::Command> {
+        let mut commands = self.0.commands();
+        for command in &mut commands {
+            if command.name == "relay_edit" || command.name == "layout_edit" {
+                let (original, slow) = (command.call.clone(), self.1.clone());
+                command.call = Arc::new(move |args| {
+                    let (original, slow) = (original.clone(), slow.clone());
+                    Box::pin(async move {
+                        slow.waiting.fetch_add(1, Ordering::SeqCst);
+                        while slow.is_held.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        original(args).await
+                    })
+                });
+            }
+        }
+        commands
+    }
+    fn channel(&self, client: ahjo_node_kit::Client) -> Option<Box<dyn ahjo_node_kit::Channel>> {
+        self.0.channel(client)
+    }
+    fn stop(&self) -> ahjo_node_kit::BoxFuture<'_, ()> {
+        self.0.stop()
+    }
+}
+fn start_slow(slow: &Arc<Slow>) -> Served<()> {
+    let slow = slow.clone();
+    serve(move || async move {
+        let build = move |setup: &Setup| {
+            let slow = slow.clone();
+            Ok(match (ahjo_relays::LISTING.build)(setup)? {
+                Built::Now(area) => Built::Now(Arc::new(SlowArea(area, slow))),
+                Built::Then(finish) => Built::Then(Box::new(move |provided| {
+                    Ok(Arc::new(SlowArea(finish(provided)?, slow)))
+                })),
+            })
+        };
+        let relays = Listing {
+            build: Box::leak(Box::new(build)),
+            ..ahjo_relays::LISTING
+        };
+        let areas = [sessions::LISTING, ahjo_issue::LISTING, relays];
+        let node = Node::start(&areas, "").await.unwrap();
+        let folder = node.dir().join("relays/relays");
+        std::fs::create_dir_all(&folder).unwrap();
+        let relay = include_str!("fixtures/solo-lab.relay.toml");
+        std::fs::write(folder.join("hello.relay.toml"), relay).unwrap();
+        Started::new(node, ())
+    })
+}
+
+/// A delete said yes to while the card's move is still being saved is done
+/// once it is (ahjo-5qzm, from its review).
+#[gpui::test]
+fn a_card_deleted_while_its_move_is_saved_goes(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    let relay: &'static str = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
+    until(cx, "relay", |cx| cx.debug_bounds(relay).is_some());
+    ahjo_testkit::app::click(cx, relay);
+    until(cx, "canvas", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
+    ahjo_testkit::app::click(cx, "canvas-fit");
+    slow.is_held.store(true, Ordering::SeqCst);
+    let from = cx.debug_bounds("relay-card-fmn_work").unwrap().center();
+    let to = point(from.x, from.y + px(60.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    until(cx, "the move is being saved", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked about the step", |cx| {
+        cx.debug_bounds("menu-label-Delete step").is_some()
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, "answered", |cx| cx.debug_bounds("popup").is_none());
+    assert!(cx.debug_bounds("relay-card-fmn_work").is_some());
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the step is gone", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_none()
+            && cx.debug_bounds("relay-card-end_done").is_some()
+    });
+}
+
+/// A step that takes a while to be added leaves the keyboard with a user who
+/// has gone on to type elsewhere (ahjo-bk6z, from its review).
+#[gpui::test]
+fn a_step_added_late_takes_no_keys_meant_for_another_field(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
+    let relay: &'static str = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
+    until(cx, "relay", |cx| cx.debug_bounds(relay).is_some());
+    ahjo_testkit::app::click(cx, relay);
+    until(cx, "Add step", |cx| {
+        cx.debug_bounds("new-step").is_some() && cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
+    slow.is_held.store(true, Ordering::SeqCst);
+    ahjo_testkit::app::click(cx, "new-step");
+    until(cx, "the step is being added", |_| {
+        slow.waiting.load(Ordering::SeqCst) == 1
+    });
+    ahjo_testkit::app::click(cx, "relay-filter");
+    cx.simulate_input("he");
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the step open", |cx| {
+        cx.debug_bounds("step-title").is_some()
+    });
+    cx.run_until_parked();
+    cx.simulate_input("llo");
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("hello"), "typed into the filter");
 }
