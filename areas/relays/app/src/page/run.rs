@@ -48,6 +48,9 @@ pub(super) struct RunUi {
     pub(super) graph: bool,
     /// The run's head as last drawn, for what goes into its menu.
     pub(super) head_fold: ahjo_app_kit::widgets::pane::Fold<super::run_view::RunAct>,
+    /// How wide the timeline's track was last drawn, for how many times
+    /// it has room to write.
+    pub(super) track_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// Every file the run left in its folder shows, not the first few.
     pub(super) all_written: bool,
     pub(super) expanded_inputs: std::collections::BTreeSet<usize>,
@@ -102,6 +105,7 @@ impl RunUi {
             ticking: false,
             graph: false,
             head_fold: Default::default(),
+            track_width: Default::default(),
             all_written: false,
             expanded_inputs: Default::default(),
             whole_reason: None,

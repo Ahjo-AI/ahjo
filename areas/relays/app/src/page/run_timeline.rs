@@ -17,6 +17,8 @@ use ahjo_relays_contract::{
 use gpui::{Hsla, SharedString, relative};
 use std::collections::BTreeMap;
 
+/// What a written time takes of the axis, its gaps included.
+const TIME_W: f32 = 42.;
 /// A lane's height, its bar's, and where the bar stands in it: a
 /// moment's word sits above the bar, never on it.
 const LANE: f32 = 50.;
@@ -120,7 +122,9 @@ impl RelaysPage {
             ));
         };
         let lanes = lanes(timeline, relay);
-        let ticks = scale.ticks();
+        let width = self.run.track_width.clone();
+        // Not drawn yet, its width is not known: the next frame has it.
+        let ticks = scale.ticks(TIME_W / width.get().max(1.));
         let attempts: BTreeMap<&str, i64> =
             timeline
                 .spans
@@ -159,7 +163,19 @@ impl RelaysPage {
             lane
         };
         // The clock under the lanes' heads.
-        let mut axis = backdrop(div()).h(px(size::ROW));
+        let mut axis = backdrop(div()).h(px(size::ROW)).child(
+            gpui::canvas(
+                move |track, window, _| {
+                    let now = f32::from(track.size.width);
+                    if (width.replace(now) - now).abs() > 0.5 {
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
         for tick in &ticks {
             let label = div()
                 .absolute()
@@ -168,8 +184,7 @@ impl RelaysPage {
                 .text_color(t.dim)
                 .whitespace_nowrap()
                 .child(tick.label.clone());
-            // A tick near the end writes its time to its left.
-            axis = axis.child(if tick.x > 0.92 {
+            axis = axis.child(if tick.before {
                 label
                     .right(relative(1. - tick.x))
                     .pr(px(size::LABEL_BOTTOM))
