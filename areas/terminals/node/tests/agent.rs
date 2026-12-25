@@ -1574,6 +1574,10 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     })
     .await;
     assert_eq!(asked("nowhere").await, true);
+    // Other areas are told the same, by name.
+    let mut names = h.node.sessions().private_names().await.unwrap();
+    names.sort();
+    assert_eq!(names, ["hidden", "hidden-copy", "nowhere"]);
     // A project made since, inside another, is found for a session in it.
     let new = h.projects.join("games/korpi/tools");
     std::fs::create_dir_all(&new).unwrap();

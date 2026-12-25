@@ -292,8 +292,7 @@ impl Journal {
         if self.units {
             // What systemd said of a public unit can still name a private
             // workspace: those words are hidden.
-            let list = processes.private_list();
-            let hidden = Private::read(list.list.as_deref(), list.home.as_deref());
+            let hidden = processes.hidden_in_logs().await;
             let mut events = Vec::new();
             let mut not_read = Vec::new();
             let mut reaches = Vec::new();
