@@ -369,8 +369,9 @@ pub struct DeskApp {
     pub node_check: Option<Result<String, Error>>,
     /// Uploads belong to the round they started on, even after navigation.
     uploading: HashMap<DraftKey, usize>,
-    /// Hands jobs he pressed Done on, until their check comes out.
-    pub checking: std::collections::HashSet<Key>,
+    /// Hands jobs he pressed Done on, until their check comes out, each with
+    /// whether its desk has the Done: a check read before that is an old one.
+    pub checking: HashMap<Key, bool>,
     /// The window is behind another app's.
     pub(crate) behind: bool,
     /// The asks whose answer is on its way to another session, once
@@ -2616,19 +2617,25 @@ impl DeskApp {
         let Some(ask) = self.ask(&key).cloned() else {
             return;
         };
-        if !ask.is_open() || ask.check.as_ref().is_some_and(|c| c.running) {
+        let is_on_its_way = self.checking.get(&key) == Some(&false);
+        if !ask.is_open() || is_on_its_way || ask.check.as_ref().is_some_and(|c| c.running) {
             return;
         }
         let base = self.desks[key.0].place.url.clone();
         let words = self.draft().words.trim().to_string();
-        self.checking.insert(key.clone());
+        self.checking.insert(key.clone(), false);
         cx.spawn(async move |this, cx| {
             let got = desk::off(desk::done(base, ask.id.clone(), ask.round(), words)).await;
             let _ = this.update(cx, |app, cx| {
-                if let Err(e) = got {
-                    app.checking.remove(&key);
-                    app.stays(cx);
-                    app.fail(format!("The check did not start: {}", e.message), cx);
+                match got {
+                    Ok(()) => {
+                        app.checking.insert(key.clone(), true);
+                    }
+                    Err(e) => {
+                        app.checking.remove(&key);
+                        app.stays(cx);
+                        app.fail(format!("The check did not start: {}", e.message), cx);
+                    }
                 }
                 app.refresh(key.0, cx);
             });
@@ -2640,7 +2647,10 @@ impl DeskApp {
     /// The checks he started on desk `d` that came out: a pass is sent,
     /// and its agent told; a fail says why.
     fn checked(&mut self, d: usize, cx: &mut Context<Self>) {
-        let mine: Vec<Key> = self.checking.iter().filter(|k| k.0 == d).cloned().collect();
+        let mine: Vec<Key> = (self.checking.iter())
+            .filter(|(key, desk_has_it)| key.0 == d && **desk_has_it)
+            .map(|(key, _)| key.clone())
+            .collect();
         for key in mine {
             let Some(ask) = self.ask(&key).cloned() else {
                 self.checking.remove(&key);
