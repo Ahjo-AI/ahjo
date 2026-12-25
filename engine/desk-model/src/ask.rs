@@ -274,6 +274,7 @@ pub struct Dropped {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Tmux {
     pub socket: String,
     pub id: String,

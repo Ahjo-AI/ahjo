@@ -131,6 +131,7 @@ dependencies = [
  "ahjo-brain",
  "ahjo-brain-server",
  "ahjo-core",
+ "ahjo-desk-server",
  "ahjo-files",
  "ahjo-harness",
  "ahjo-harness-contract",

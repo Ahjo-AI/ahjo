@@ -453,8 +453,9 @@ async fn every_listed_tool_refuses_an_argument_it_does_not_name() {
         }
     }
 
-    // Every tool of the node and of the brain says so at every depth.
-    for address in [node.address, brain.server.address] {
+    // Every tool of the node, the brain and the Desk says so at every depth.
+    let (desk, _dir) = desk().await;
+    for address in [node.address, brain.server.address, desk.address] {
         let list = request("tools/list", json!({}));
         let (_, listed) = post(address, "/mcp", list).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
@@ -796,6 +797,17 @@ impl Brain {
             self.server.address
         )
     }
+}
+
+/// Ahjo Desk's own server with one empty desk, in a folder of its own.
+async fn desk() -> (product::Server, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.toml");
+    let config = "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n";
+    std::fs::write(&file, config).unwrap();
+    let instance = Instance::load(product::DESK, &file).unwrap();
+    let server = product::serve(&instance, &[ahjo_desk_server::LISTING]).await;
+    (server.unwrap(), dir)
 }
 
 /// As [`fresh_node`], with `more` config after its own.
