@@ -423,6 +423,47 @@ async fn comments_are_added_and_read_back_newest_last() {
     assert_eq!(all[1]["text"], "--status=closed");
     assert_eq!(all[22]["text"], "C23");
 
+    // A summary counts them without a second run of bd, which takes as long
+    // as the first (ahjo-k1dq.17), and gives as many as are asked for.
+    calls(&dir);
+    let short = node
+        .call("issue_show", json!({"ref": "cm-1", "full": false}))
+        .await
+        .unwrap();
+    assert_eq!(short["earlier_comments"], 23, "{short}");
+    assert!(short.get("comments").is_none(), "{short}");
+    let runs = calls(&dir);
+    assert!(!runs.iter().any(|c| c.starts_with("comments")), "{runs:?}");
+    let two = node
+        .call("issue_show", json!({"ref": "cm-1", "limit": 2}))
+        .await
+        .unwrap();
+    assert_eq!(two["comments"][1]["text"], "C23", "{two}");
+    assert_eq!(two["earlier_comments"], 21);
+    // One added since is counted: the count is as fresh as the comments.
+    node.call("issue_comment", json!({"ref": "cm-1", "text": "C24"}))
+        .await
+        .unwrap();
+    let short = node
+        .call("issue_show", json!({"ref": "cm-1", "full": false}))
+        .await
+        .unwrap();
+    assert_eq!(short["earlier_comments"], 24, "{short}");
+    // A bd that gives no count is said to give none, and its comments are read.
+    std::fs::write(dir.join(".beads/no-counts"), "").unwrap();
+    let short = node
+        .call("issue_show", json!({"ref": "cm-1", "full": false}))
+        .await
+        .unwrap();
+    let said = short["shortened"].as_str().unwrap();
+    assert!(said.contains("comments, which bd did not count"), "{said}");
+    let whole = node
+        .call("issue_show", json!({"ref": "cm-1"}))
+        .await
+        .unwrap();
+    assert_eq!(whole["earlier_comments"], 4, "{whole}");
+    std::fs::remove_file(dir.join(".beads/no-counts")).unwrap();
+
     // Refusals write nothing.
     calls(&dir);
     for (args, expected) in [
@@ -778,6 +819,9 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
         .find(|name| name.starts_with("bz-"))
         .unwrap();
     let busy = dir.join(".beads/busy");
+    // Comments are read of a Bead that has some.
+    let comment = json!({"ref": id, "text": "Looked at."});
+    node.call("issue_comment", comment).await.unwrap();
 
     // The change was made, and only reading back the item, then its
     // comments, got no answer.

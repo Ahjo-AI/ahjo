@@ -474,6 +474,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                             body: "left out".into(),
                             parts: vec![(TextPart::Description, 0..8)],
                             comment_count: 2,
+                            is_uncounted: false,
                             family: Family {
                                 parent: Some("a-0".into()),
                                 children: strings("a-2"),

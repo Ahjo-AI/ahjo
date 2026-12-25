@@ -80,7 +80,8 @@ pub fn parse(json: &str, node: &str, folder: &str) -> Result<Vec<Item>> {
                 until: bead.defer_until.clone(),
                 body,
                 parts,
-                comment_count: bead.comment_count,
+                comment_count: bead.comment_count.unwrap_or(0),
+                is_uncounted: bead.comment_count.is_none(),
                 family: Family {
                     parent: bead.parent.as_deref().map(reference),
                     ..families.remove(bead.id.as_str()).unwrap_or_default()
@@ -162,7 +163,7 @@ struct RawBead {
     #[serde(default)]
     close_reason: Option<String>,
     #[serde(default)]
-    comment_count: u32,
+    comment_count: Option<u32>,
     #[serde(default)]
     parent: Option<String>,
     #[serde(default)]

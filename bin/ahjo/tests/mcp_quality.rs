@@ -13,6 +13,8 @@
 //! - Discovery: `command_search` on everyday intents, in words that are not
 //!   the commands' (`QUERIES`; the held-out half was never tuned on). Its
 //!   recall and precision may not fall below the baseline.
+//! - Answers: what a chat gets by default of the commands it reads most, on
+//!   a busy node, in bytes (`answers`).
 //! - Both protocol eras on one endpoint, and a retry with an idempotency
 //!   key that does not run twice.
 //!
@@ -30,6 +32,8 @@ use ahjo_node_kit::product::{self, Instance};
 use ahjo_testkit::{process::Node, tmux::Server};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+mod answers;
 
 /// An intent in an agent's words, and the commands that answer it.
 type Query = (&'static str, &'static [&'static str]);
@@ -364,6 +368,9 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
                 .unwrap()
                 .remove("missed");
         }
+        // Limits, not what was measured: they change by hand.
+        let was: Value = serde_json::from_str(BASELINE).unwrap();
+        kept["answers"] = was["answers"].clone();
         std::fs::write(path, serde_json::to_string_pretty(&kept).unwrap() + "\n").unwrap();
         return;
     }
@@ -755,10 +762,20 @@ struct Brain {
 
 impl Brain {
     async fn start() -> Brain {
+        Brain::holding(&[]).await
+    }
+
+    /// One with these pages, each its path and text.
+    async fn holding(texts: &[(String, String)]) -> Brain {
         let dir = tempfile::tempdir().unwrap();
         let pages = dir.path().join("pages");
         std::fs::create_dir(&pages).unwrap();
         std::fs::write(pages.join("brain.toml"), BRAIN_SORTS).unwrap();
+        for (path, text) in texts {
+            let page = pages.join(path);
+            std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+            std::fs::write(page, text).unwrap();
+        }
         // It searches by words alone: the folder of its model is not there.
         let config = "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n\
                       [brain]\npages = \"pages\"\nmodel = \"none\"\n";
@@ -783,7 +800,12 @@ impl Brain {
 
 /// As [`fresh_node`], with `more` config after its own.
 fn fresh_node_with(label: &str, more: &str) -> Option<(Server, Node)> {
-    let tmux = Server::start_in(label)?;
+    Some(fresh_node_on(Server::start_in(label)?, more))
+}
+
+/// A node on `tmux`, which finds a test's stand-ins for other programs in
+/// the `bin` of its folder.
+fn fresh_node_on(tmux: Server, more: &str) -> (Server, Node) {
     let config = tmux.dir().join("config.toml");
     std::fs::write(
         &config,
@@ -795,7 +817,13 @@ fn fresh_node_with(label: &str, more: &str) -> Option<(Server, Node)> {
     )
     .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ahjo"));
-    command.args(["serve", "--config"]).arg(&config);
+    let mut path = std::ffi::OsString::from(tmux.dir().join("bin"));
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    command
+        .args(["serve", "--config"])
+        .arg(&config)
+        .env("PATH", path);
     let node = Node::start(&mut command, "127.0.0.1:0".parse().unwrap());
-    Some((tmux, node))
+    (tmux, node)
 }

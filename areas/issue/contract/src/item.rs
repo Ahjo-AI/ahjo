@@ -48,6 +48,9 @@ pub struct Item {
     pub parts: Vec<(TextPart, std::ops::Range<usize>)>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub comment_count: u32,
+    // bd did not say how many comments it has: the node's alone, never sent.
+    #[serde(skip)]
+    pub is_uncounted: bool,
     pub family: Family,
 }
 
@@ -118,7 +121,54 @@ pub struct Family {
     pub discovered: Vec<String>,
 }
 
+/// What a member of an item's family is to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    Parent,
+    /// It must finish before the item can.
+    Blocker,
+    /// It waits on the item.
+    Blocking,
+    Child,
+    /// A pull request that closes the item.
+    Pull,
+    Related,
+    Supersedes,
+    SupersededBy,
+    Duplicates,
+    DuplicatedBy,
+    DiscoveredFrom,
+    Discovered,
+}
+
 impl Family {
+    /// Every item named, each once, with the first of these it is.
+    pub fn relations(&self) -> Vec<(Relation, &str)> {
+        let mut all: Vec<(Relation, &str)> = Vec::new();
+        for (relation, members) in [
+            (Relation::Parent, self.parent.as_slice()),
+            (Relation::Blocker, self.blockers.as_slice()),
+            (Relation::Blocking, self.blocking.as_slice()),
+            (Relation::Child, self.children.as_slice()),
+            (Relation::Pull, self.pulls.as_slice()),
+            (Relation::Related, self.related.as_slice()),
+            (Relation::Supersedes, self.supersedes.as_slice()),
+            (Relation::SupersededBy, self.superseded_by.as_slice()),
+            (Relation::Duplicates, self.duplicates.as_slice()),
+            (Relation::DuplicatedBy, self.duplicated_by.as_slice()),
+            (Relation::DiscoveredFrom, self.discovered_from.as_slice()),
+            (Relation::Discovered, self.discovered.as_slice()),
+        ] {
+            for member in members {
+                if !all.iter().any(|(_, known)| known == member) {
+                    all.push((relation, member));
+                }
+            }
+        }
+        all
+    }
+
     /// Every item named, each once, in field order.
     pub fn members(&self) -> Vec<&String> {
         let mut all: Vec<&String> = Vec::new();

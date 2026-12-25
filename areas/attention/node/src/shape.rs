@@ -7,6 +7,7 @@ use ahjo_attention_contract::{
 };
 use ahjo_issue_contract::commands::IssuesListed;
 use ahjo_issue_contract::{Stand, list::Line};
+use ahjo_node_kit::mcp::shortened;
 use ahjo_relays_contract::RunSummary;
 use ahjo_relays_contract::run_commands::RunsListed;
 use ahjo_scheduled_contract::commands::{ListedPrompt, ScheduledListed};
@@ -16,15 +17,62 @@ use ahjo_terminals_contract::commands::{
 use jiff::{SignedDuration, Timestamp};
 
 /// The most lines each list shows; the rest are counted in `left_out`.
-const ATTENTION: usize = 10;
-const AGENTS_WORKING: usize = 6;
-const RUNS: usize = 4;
-const SCHEDULED: usize = 6;
-const IN_PROGRESS: usize = 8;
-/// Apart from the attention list: work left standing is many lines, and would
-/// crowd out a session that asks.
-const LOOK: usize = 10;
-const PROJECTS: usize = 20;
+pub struct Most {
+    attention: usize,
+    agents_working: usize,
+    runs: usize,
+    scheduled: usize,
+    in_progress: usize,
+    /// Apart from the attention list: work left standing is many lines, and
+    /// would crowd out a session that asks.
+    look: usize,
+    projects: usize,
+}
+
+/// What everyone but a chat gets.
+pub const WHOLE: Most = Most {
+    attention: 10,
+    agents_working: 6,
+    runs: 4,
+    scheduled: 6,
+    in_progress: 8,
+    look: 10,
+    projects: 20,
+};
+
+/// What a chat gets: what needs attention as everyone does, and the first few
+/// of the rest, which were three quarters of the answer (ahjo-k1dq.14).
+const SHORT: Most = Most {
+    attention: 10,
+    agents_working: 3,
+    runs: 2,
+    scheduled: 2,
+    in_progress: 4,
+    look: 4,
+    projects: 5,
+};
+
+/// The most lines a caller may ask of each list.
+pub const MOST_LINES: usize = 100;
+
+impl Most {
+    pub fn new(is_summary: bool, limit: Option<usize>) -> Most {
+        match limit {
+            Some(most) => Most {
+                attention: most,
+                agents_working: most,
+                runs: most,
+                scheduled: most,
+                in_progress: most,
+                look: most,
+                projects: most,
+            },
+            None if is_summary => SHORT,
+            None => WHOLE,
+        }
+    }
+}
+
 /// The longest name or why a line carries, in characters.
 const TEXT: usize = 80;
 /// How long an ended run stays in the answer without since.
@@ -49,7 +97,7 @@ struct Found {
 /// What needs attention in `read` at `now`, with only the lines changed after
 /// `since` when it is given. Its node and unavailable parts are the
 /// caller's to fill.
-pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionShown {
+pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) -> AttentionShown {
     let changed = |at: Option<Timestamp>| match (since, at) {
         (Some(since), Some(at)) => at > since,
         _ => true,
@@ -59,14 +107,14 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
     let mut sessions = AttentionSessions::default();
     if let Some(listed) = read.sessions {
         let mut working = Vec::new();
-        for session in &listed.sessions {
+        for session in listed.whole() {
             sessions.total += 1;
             match session.state {
                 SessionState::Working => sessions.working += 1,
                 SessionState::NeedsInput => sessions.needs_input += 1,
                 SessionState::Idle => sessions.idle += 1,
             }
-            if let Some(found) = session_attention(session) {
+            if let Some(found) = session_attention(&session) {
                 attention.push(found);
             }
             if matches!(session.state, SessionState::Working)
@@ -74,14 +122,14 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
             {
                 let at = session.last_output.and_then(seconds);
                 working.push(Found {
-                    line: session_line(session, String::new(), at),
+                    line: session_line(&session, String::new(), at),
                     at,
                 });
             }
         }
         working.retain(|found| changed(found.at));
         working.sort_by(|a, b| a.line.name.cmp(&b.line.name));
-        sessions.agents_working = bounded(working, AGENTS_WORKING);
+        sessions.agents_working = bounded(working, most.agents_working);
     }
 
     let mut runs = AttentionRuns::default();
@@ -123,9 +171,9 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
             list.retain(|found| changed(found.at));
             newest_first(list);
         }
-        runs.running = bounded(running, RUNS);
-        runs.waiting = bounded(waiting, RUNS);
-        runs.ended = bounded(ended, RUNS);
+        runs.running = bounded(running, most.runs);
+        runs.waiting = bounded(waiting, most.runs);
+        runs.ended = bounded(ended, most.runs);
     }
 
     let mut scheduled = AttentionScheduled::default();
@@ -182,7 +230,7 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
         active.sort_by_key(|(next, _)| *next);
         scheduled.active = bounded(
             active.into_iter().map(|(_, found)| found).collect(),
-            SCHEDULED,
+            most.scheduled,
         );
     }
 
@@ -235,11 +283,11 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
                 a.open,
             ))
         });
-        issues.projects_left_out = projects.len().saturating_sub(PROJECTS);
-        projects.truncate(PROJECTS);
+        issues.projects_left_out = projects.len().saturating_sub(most.projects);
+        projects.truncate(most.projects);
         issues.projects = projects;
-        issues.in_progress = bounded(by_priority(in_progress), IN_PROGRESS);
-        issues.look = bounded(by_priority(look), LOOK);
+        issues.in_progress = bounded(by_priority(in_progress), most.in_progress);
+        issues.look = bounded(by_priority(look), most.look);
     }
 
     attention.retain(|found| changed(found.at));
@@ -253,13 +301,76 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
     AttentionShown {
         node: String::new(),
         at: now.to_string(),
-        attention: bounded(attention, ATTENTION),
+        attention: bounded(attention, most.attention),
         sessions,
         runs,
         scheduled,
         issues,
         unavailable: Vec::new(),
+        shortened: None,
     }
+}
+
+/// Takes from `shown` what a chat does without, and says what went.
+pub fn shorten(shown: &mut AttentionShown) {
+    let AttentionShown {
+        attention,
+        sessions,
+        runs,
+        scheduled,
+        issues,
+        ..
+    } = shown;
+    let mut rest = [
+        &mut sessions.agents_working,
+        &mut runs.running,
+        &mut runs.waiting,
+        &mut runs.ended,
+        &mut scheduled.active,
+        &mut issues.in_progress,
+        &mut issues.look,
+    ];
+    let mut is_short = false;
+    for line in rest.iter_mut().flat_map(|list| &mut list.lines) {
+        is_short |= !std::mem::take(&mut line.next).is_empty();
+    }
+    let lines: usize = rest.iter().map(|list| list.left_out).sum();
+    let lines = lines + attention.left_out + issues.projects_left_out;
+    // Which command lists what no limit reaches.
+    let is_past = |lists: &[&Lines]| {
+        let mut lists = lists.iter();
+        lists.any(|list| list.lines.len() + list.left_out > MOST_LINES)
+    };
+    let is_past_projects = issues.projects.len() + issues.projects_left_out > MOST_LINES;
+    let past: Vec<&str> = [
+        (is_past(&[&sessions.agents_working]), "session_list"),
+        (
+            is_past(&[&runs.running, &runs.waiting, &runs.ended]),
+            "run_list",
+        ),
+        (is_past(&[&scheduled.active]), "scheduled_list"),
+        (
+            is_past(&[&issues.in_progress, &issues.look]) || is_past_projects,
+            "issue_list",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(is_past, command)| is_past.then_some(command))
+    .collect();
+    shown.shortened = shortened(
+        [
+            (lines > 0).then(|| {
+                let past = match past.is_empty() {
+                    true => String::new(),
+                    false => format!(", to {MOST_LINES}, and all of them {}", past.join(", ")),
+                };
+                format!("{lines} more lines: limit, for each list{past}")
+            }),
+            is_short.then(|| "next outside attention: full".to_owned()),
+        ]
+        .into_iter()
+        .flatten(),
+    );
 }
 
 /// Why a session needs attention: its agent asks something, or reported

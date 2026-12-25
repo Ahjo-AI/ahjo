@@ -1,0 +1,258 @@
+//! What a chat pays for the answers it asks for most, by default: each of
+//! `ASKED` through the connectors' door of a node as busy as the user's, in
+//! bytes, against `answers` in `mcp_quality.json`. A default over its limit
+//! fails; raise the limit there only on purpose. Each says what it left out,
+//! and `full` gives what the node's own door gives everyone (ahjo-k1dq.14).
+
+use std::net::SocketAddr;
+
+use ahjo_testkit::tmux::{Server, write_script};
+use serde_json::{Value, json};
+
+use super::{BASELINE, Brain, fresh_node_on, post, request};
+
+const SESSIONS: usize = 27;
+const CHILDREN: usize = 22;
+const OTHERS: usize = 240;
+const PAGES: usize = 40;
+
+/// Each command with what a chat gives it, and what its answer must be asked
+/// for the rest with.
+fn asked() -> [(&'static str, Value, &'static [&'static str]); 6] {
+    [
+        ("attention_show", json!({}), &["limit", "full"]),
+        ("session_list", json!({}), &["cursor", "limit", "full"]),
+        ("issue_show", json!({ "ref": EPIC }), &["limit", "full"]),
+        (
+            "issue_search",
+            json!({ "query": "connector" }),
+            &["cursor", "limit", "full"],
+        ),
+        (
+            "brain_search",
+            json!({ "query": "review agent work" }),
+            &["cursor", "limit", "full"],
+        ),
+        (
+            "brain_show",
+            json!({ "slug": "how-to-review-agent-work-and-say-what-was-left-out-of-it-part-0" }),
+            &["offset", "full"],
+        ),
+    ]
+}
+
+/// `length` characters as agents write them: quotes and new lines take two
+/// bytes in an answer, and a dash three.
+fn prose(length: usize) -> String {
+    let said = "The connector answers a \"chat\" with what it asked for – and says what it left.\n";
+    said.chars().cycle().take(length).collect()
+}
+
+/// `length` characters of prose on one line, without quotes.
+fn line(length: usize) -> String {
+    prose(length).replace(['"', '\n'], "'")
+}
+
+/// The epic's id, as long as the user's.
+const EPIC: &str = "app-k1dq";
+
+/// A store as large as the user's at its worst: an epic with a long text in
+/// each of its parts and many children, and a lot of other Beads, the titles
+/// as long as the longest hundredth.
+fn beads() -> Value {
+    let bead = |id: String, title: String, more: Value| {
+        let mut bead = json!({
+            "id": id, "title": title, "status": "open", "priority": 2, "issue_type": "task",
+            "assignee": "cc-goals-mcp-beads · claude-code · claude-opus-5-6 · medium", "labels": ["mcp", "from-review"],
+            "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-24T09:00:00Z",
+        });
+        for (name, value) in more.as_object().unwrap() {
+            bead[name] = value.clone();
+        }
+        bead
+    };
+    let mut beads = vec![bead(
+        EPIC.into(),
+        line(137),
+        json!({
+            "issue_type": "epic", "status": "in_progress", "priority": 1, "comment_count": 2,
+            "description": prose(5_853), "design": prose(8_920), "notes": prose(29_440),
+            "acceptance_criteria": prose(2_258), "close_reason": prose(3_122),
+        }),
+    )];
+    beads.extend((1..=CHILDREN).map(|n| {
+        let id = format!("{EPIC}.{n}");
+        let link = json!([{ "issue_id": id, "depends_on_id": EPIC, "type": "parent-child" }]);
+        let status = if n % 3 == 0 { "in_progress" } else { "open" };
+        let title = format!("{n}: {}", line(137));
+        let more = json!({
+            "parent": EPIC, "dependencies": link, "status": status, "description": prose(700),
+        });
+        bead(id, title, more)
+    }));
+    beads.extend((2..OTHERS).map(|n| {
+        let title = format!("{n}: {}", line(137));
+        bead(
+            format!("app-long{n}"),
+            title,
+            json!({ "description": prose(700) }),
+        )
+    }));
+    beads.into()
+}
+
+/// Pages about one subject, each naming some of the others, with as much said
+/// of each as of the user's at most.
+fn pages() -> Vec<(String, String)> {
+    let slug =
+        |n: usize| format!("how-to-review-agent-work-and-say-what-was-left-out-of-it-part-{n}");
+    let page = |n: usize| {
+        let links: Vec<String> = (1..=15)
+            .map(|step| format!("[[{}]]", slug((n + step) % PAGES)))
+            .collect();
+        let text = format!(
+            "---\nkind: note\nsummary: \"How to review agent work, part {n}: {}\"\n---\n\
+             # Review agent work, part {n}: {}\n\n{}\n\n{}\n",
+            line(900),
+            line(75),
+            links.join(", "),
+            prose(9_000)
+        );
+        (format!("knowledge/{}.md", slug(n)), text)
+    };
+    (0..PAGES).map(page).collect()
+}
+
+/// `command` as `door` answers it, and once the node has read its store.
+async fn read(door: SocketAddr, command: &str, arguments: &Value) -> Value {
+    let arguments = json!({ "command": command, "arguments": arguments });
+    let params = json!({ "name": "command_read", "arguments": arguments });
+    let (_, answer) = post(door, "/mcp/assistant", request("tools/call", params)).await;
+    assert_eq!(answer["result"]["isError"], false, "{command}: {answer}");
+    answer["result"]["structuredContent"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
+    let Some(tmux) = Server::start_in("ahjo-answers") else {
+        return;
+    };
+    let dir = tmux.dir().to_owned();
+    let (store, bin) = (dir.join("app"), dir.join("bin"));
+    std::fs::create_dir_all(store.join(".beads")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(store.join(".beads/list.json"), beads().to_string()).unwrap();
+    let comment = |n| json!({ "author": "me", "created_at": "2026-12-24T09:00:00Z", "text": format!("Note {n}: {}", prose(600)) });
+    let comments = json!([comment(1), comment(2)]);
+    std::fs::write(store.join(".beads/comments.json"), comments.to_string()).unwrap();
+    write_script(
+        &bin.join("bd"),
+        "#!/bin/sh\ncase \"$2\" in\n  list) cat .beads/list.json ;;\n  \
+         comments) cat .beads/comments.json ;;\n  config) echo '{\"value\":\"app\"}' ;;\n  \
+         *) exit 1 ;;\nesac\n",
+    );
+    for n in 0..SESSIONS {
+        let name = format!("cc-connector-work-for-it-{n:02}");
+        let folder = store.to_str().unwrap();
+        tmux.run(&["new-session", "-d", "-s", &name, "-c", folder, "sleep 600"]);
+        let issue = format!("bead:n1:{folder}#{EPIC}.{}", n % CHILDREN + 1);
+        tmux.run(&["set-option", "-t", &name, "@ahjo-issue", &issue]);
+    }
+    let brain = Brain::holding(&pages()).await;
+    let more = format!(
+        "[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n[issue]\nprojects = [\"beads {}\"]\n{}",
+        store.display(),
+        brain.bridge()
+    );
+    let (_tmux, node) = fresh_node_on(tmux, &more);
+    let (door, own) = (node.door(), node.address);
+
+    for tries in 0.. {
+        let listed = read(own, "session_list", &json!({})).await;
+        let found = read(
+            own,
+            "brain_search",
+            &json!({ "query": "review", "limit": 50 }),
+        )
+        .await;
+        if listed["total"].as_u64() >= Some(SESSIONS as u64)
+            && found["results"].as_array().unwrap().len() == PAGES
+        {
+            break;
+        }
+        assert!(tries < 200, "the node never read it all: {listed} {found}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // Each agent asks for something, and prompts wait to be sent.
+    for id in read(own, "session_list", &json!({})).await["sessions"]
+        .as_array()
+        .unwrap()
+    {
+        let id = &id["id"].as_str().unwrap()[1..];
+        let event = format!("http://{own}/api/agent/event?session=%24{id}&event=needs-input");
+        let asks = json!({ "message": line(300), "notification_type": "permission_prompt" });
+        let args = [event, asks.to_string()];
+        let report = move || ahjo_node_kit::hook::report(&args);
+        tokio::task::spawn_blocking(report).await.unwrap();
+    }
+    for n in 0..4 {
+        let prompt = json!({
+            "name": format!("{n}: {}", line(60)), "prompt": "Check", "every": 60,
+            "sessions": ["cc-connector-work-for-it-00"],
+        });
+        let params = json!({ "name": "scheduled_create", "arguments": prompt });
+        let (_, made) = post(own, "/mcp", request("tools/call", params)).await;
+        assert_eq!(made["result"]["isError"], false, "{made}");
+    }
+
+    let limits: Value = serde_json::from_str(BASELINE).unwrap();
+    let mut over = Vec::new();
+    for (command, arguments, ways) in asked() {
+        let short = read(door, command, &arguments).await;
+        let mut full = arguments.clone();
+        full["full"] = true.into();
+        let (full, whole) = (
+            read(door, command, &full).await,
+            read(own, command, &arguments).await,
+        );
+        let (now, all) = (short.to_string().len(), whole.to_string().len());
+        println!("{command}: {now} bytes of {all}");
+        let most = limits["answers"][command].as_u64().unwrap() as usize;
+        if now > most {
+            over.push(format!("{command}: {now} bytes, over {most}"));
+        }
+        let said = short["shortened"].as_str().unwrap_or_default();
+        for way in ways {
+            assert!(said.contains(way), "{command} names no {way}: {said}");
+        }
+        assert!(whole.get("shortened").is_none(), "{command}: {whole}");
+        match command {
+            // A page of them, whatever full says; and the time it was read.
+            "session_list" => assert_eq!(full["sessions"][0], whole["sessions"][0]),
+            "attention_show" => assert_eq!(full["issues"], whole["issues"]),
+            _ => assert_eq!(full, whole, "{command}"),
+        }
+    }
+
+    // What the ahjo skill says of everybody else, by its own examples.
+    let run = |more: &str| {
+        let url = format!("http://{own}");
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ahjo"));
+        command.args(["issue", "show", EPIC, "--json", "--node", &url]);
+        let out = command.args(more.split_whitespace()).output().unwrap();
+        assert!(out.status.success(), "{more}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert!(run("").get("shortened").is_none());
+    assert!(run("--no-full")["shortened"].is_string());
+    let three = run("--limit 3");
+    assert_eq!(three["family"].as_array().unwrap().len(), 3, "{three}");
+    assert!(three["shortened"].is_string(), "{three}");
+
+    assert!(
+        over.is_empty(),
+        "what a chat gets by default grew past `answers` in tests/mcp_quality.json:\n{}",
+        over.join("\n")
+    );
+}

@@ -16,6 +16,7 @@ pub(crate) use once::{CONFLICT as IDEMPOTENCY_CONFLICT, Once};
 mod rpc;
 mod sets;
 mod stdio;
+mod summary;
 mod upstream;
 
 use ahjo_core::{Error, NodeId};
@@ -37,6 +38,7 @@ pub use sets::{
 };
 pub use stdio::stdio;
 pub(crate) use stdio::{Relay, relay};
+pub use summary::{cut, shortened, summary};
 pub use upstream::Upstream;
 
 /// Which door a command call came in by: MCP, which agents and the `ahjo`
