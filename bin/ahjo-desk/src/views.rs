@@ -18,7 +18,7 @@ use crate::model::{self, Ask, Form, MediaKind};
 use crate::moving::{Moment, fade};
 use crate::panel::{BLOCK, LINE, readable};
 use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
-use ahjo_app_kit::frame::{self, Cover};
+use ahjo_app_kit::frame;
 use ahjo_app_kit::panel::{Act, EdgeColumn, Section};
 use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, theme, ty};
@@ -199,7 +199,7 @@ impl Render for DeskApp {
             .text_size(px(META))
             .relative()
             .child(body)
-            .children(frame::stack(&frame, Cover::Window, window, cx))
+            .children(frame::over_window(&frame, window, cx))
             // Ctrl+wheel a picture did not take sizes the whole app.
             .child(ahjo_app_kit::zoom::app_catch(self.app_wheel_handle(), {
                 let me = cx.entity().downgrade();

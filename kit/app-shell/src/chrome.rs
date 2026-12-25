@@ -3,7 +3,7 @@
 //! chord was typed with.
 
 use crate::shell::Shell;
-use ahjo_app_kit::frame::{self, Cover};
+use ahjo_app_kit::frame;
 use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
@@ -828,7 +828,7 @@ impl Render for Shell {
                     )
                     .children(right),
             )
-            .children(frame::stack(&frame, Cover::Window, window, cx))
+            .children(frame::over_window(&frame, window, cx))
             .children(self.render_echo(cx))
             .children(self.veils.theme())
             .child(ahjo_app_kit::zoom::app_catch(self.app_wheel.clone(), {

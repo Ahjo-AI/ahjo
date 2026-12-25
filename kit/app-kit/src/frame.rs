@@ -3,7 +3,7 @@
 //! among them) and layers, the status line and the toast. Swarm's hub holds
 //! one for the shell and its pages ([`crate::Hub::frame`]); Ahjo Desk and
 //! Ahjo Brain each hold their own. Either way the same functions here draw
-//! it ([`over_page`], [`notices`], [`stack`]), work its keys ([`key`], [`menu_key`],
+//! it ([`over_page`], [`over_window`], [`notices`]), work its keys ([`key`], [`menu_key`],
 //! [`dismiss_top`]) and give the keyboard back as it changes ([`settle`]),
 //! so a gesture behaves the same in every app.
 
@@ -884,6 +884,9 @@ fn menu_input(
 /// page: the status line (a failure stays until it is closed or replaced,
 /// other words go after a while) and a toast. Nothing when all is well.
 pub fn notices(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> {
+    if over_window_holds(frame, cx) {
+        return None;
+    }
     let column = notice_column(frame, size::NOTICE, cx)?
         .absolute()
         .right(px(size::HEAD_PAD))
@@ -901,20 +904,61 @@ pub fn notices(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> {
 /// the layer's buttons. The page itself keeps its size, so no terminal in
 /// it is resized. A toast alone moves nothing.
 pub fn over_page(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec<AnyElement> {
-    let mut layers = stack(frame, Cover::Page, window, cx);
-    let f = frame.read(cx);
-    let shapes = || {
-        f.stack.iter().filter_map(|s| match s {
-            Surface::Layer(l) if l.cover == Cover::Page => Some(l.shape),
-            _ => None,
-        })
-    };
-    let gives_way = f.status_shown().is_some() && shapes().any(|s| s != Shape::InPlace);
-    let covered = shapes().any(|s| s == Shape::Cover);
-    if !gives_way {
-        layers.extend(notices(frame, cx));
-        return layers;
+    let mut layers = stack(frame, Cover::Page, window, cx).layers;
+    match gives_way(frame, Cover::Page, cx) {
+        Some(depth) if !over_window_holds(frame, cx) => {
+            vec![above_notices(frame, Cover::Page, depth, layers, cx)]
+        }
+        _ => {
+            layers.extend(notices(frame, cx));
+            layers
+        }
     }
+}
+
+/// What stands over the whole window, at the end of its root element
+/// (relative): the layers covering it and the popups. A layer there gives
+/// way to what the status line says as one over the page does
+/// ([`over_page`]), and nothing else shows it meanwhile.
+pub fn over_window(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec<AnyElement> {
+    let over = stack(frame, Cover::Window, window, cx);
+    let mut out = match gives_way(frame, Cover::Window, cx) {
+        Some(depth) => vec![above_notices(frame, Cover::Window, depth, over.layers, cx)],
+        None => over.layers,
+    };
+    out.extend(over.beside);
+    out
+}
+
+/// The notices stand under a layer over the whole window.
+fn over_window_holds(frame: &Entity<AppFrame>, cx: &App) -> bool {
+    gives_way(frame, Cover::Window, cx).is_some()
+}
+
+/// The depth on the stack of the last layer over `cover` that has a room,
+/// while the status line says something that room gives way to.
+fn gives_way(frame: &Entity<AppFrame>, cover: Cover, cx: &App) -> Option<usize> {
+    let f = frame.read(cx);
+    f.status_shown()?;
+    let last = f.stack.iter().enumerate().filter(
+        |(_, s)| matches!(s, Surface::Layer(l) if l.cover == cover && l.shape != Shape::InPlace),
+    );
+    last.map(|(depth, _)| depth).last()
+}
+
+/// `layers` in a room that ends above the notices.
+fn above_notices(
+    frame: &Entity<AppFrame>,
+    cover: Cover,
+    depth: usize,
+    layers: Vec<AnyElement>,
+    cx: &mut App,
+) -> AnyElement {
+    let covered = frame
+        .read(cx)
+        .stack
+        .iter()
+        .any(|s| matches!(s, Surface::Layer(l) if l.cover == cover && l.shape == Shape::Cover));
     let bg = theme(cx).bg;
     let column = notice_column(frame, size::NOTICE, cx).map(|column| {
         let strip = div()
@@ -926,20 +970,19 @@ pub fn over_page(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec
             // Under a cover the page stays hidden here too.
             .when(covered, |d| d.bg(bg).occlude())
             .child(column.min_w_0().items_end().block_mouse_except_scroll());
-        // Over all the page draws, and under everything on the stack.
-        deferred(strip).with_priority(STACK - 1)
+        // Over all that is drawn under the layer and what takes a press
+        // outside its card, and under what opened over it.
+        deferred(strip).with_priority(STACK + depth)
     });
     let room = div().relative().flex_1().min_h_0().children(layers);
-    vec![
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .child(room)
-            .children(column)
-            .into_any_element(),
-    ]
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .child(room)
+        .children(column)
+        .into_any_element()
 }
 
 /// The same notices in the flow of what holds them, as wide as it: for
@@ -947,6 +990,9 @@ pub fn over_page(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec
 /// down rather than covering it (Desk's, at the top of the answer, where
 /// nothing drawn outside the window can cover them).
 pub fn notices_in(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> {
+    if over_window_holds(frame, cx) {
+        return None;
+    }
     let column = notice_column(frame, f32::INFINITY, cx)?;
     Some(column.w_full().into_any_element())
 }
@@ -1145,16 +1191,18 @@ pub fn of(window: &Window, cx: &App) -> Option<Entity<AppFrame>> {
     cx.try_global::<Frames>()?.0.get(&id)?.upgrade()
 }
 
+/// What [`stack`] drew.
+struct Over {
+    /// The layers, for the room they are over.
+    layers: Vec<AnyElement>,
+    /// What is placed in the window itself, whatever room the layers have.
+    /// It goes after them: at one priority the later is on top.
+    beside: Vec<AnyElement>,
+}
+
 /// What is on the stack over `cover`, bottom first, each over what opened
 /// before it: the layers covering it, and with the window the popups.
-/// Each goes where `cover` is drawn: a page's box (relative) or the
-/// window's.
-pub fn stack(
-    frame: &Entity<AppFrame>,
-    cover: Cover,
-    window: &Window,
-    cx: &mut App,
-) -> Vec<AnyElement> {
+fn stack(frame: &Entity<AppFrame>, cover: Cover, window: &Window, cx: &mut App) -> Over {
     if cover == Cover::Window {
         let id = window.window_handle().window_id();
         let frames = &mut cx.default_global::<Frames>().0;
@@ -1172,19 +1220,19 @@ pub fn stack(
             Surface::Layer(_) => None,
         }));
     }
-    let mut out = vec![];
+    let (mut layers, mut beside) = (vec![], vec![]);
     for (depth, s) in surfaces.into_iter().enumerate() {
         if cover == Cover::Window
             && let Surface::Layer(l) = &s
             && l.shape.closes_outside()
         {
-            out.push(outside(frame, l.name.clone(), depth));
+            beside.push(outside(frame, l.name.clone(), depth));
         }
         match s {
             Surface::Layer(l) if l.cover == cover => {
                 let id = l.view.entity_id().as_u64() as usize;
                 let layer = render_layer(frame, l, cx);
-                out.push(
+                layers.push(
                     deferred(
                         div().absolute().inset_0().child(layer).with_animation(
                             ("layer-in", id),
@@ -1198,7 +1246,7 @@ pub fn stack(
                 )
             }
             Surface::Popup(p) if cover == Cover::Window => {
-                out.push(render_popup(frame, depth, p, window, cx))
+                beside.push(render_popup(frame, depth, p, window, cx))
             }
             _ => {}
         }
@@ -1214,9 +1262,9 @@ pub fn stack(
             })
             .collect();
         crate::pointer::opened_from(window, things, cx);
-        out.push(web_views(frame));
+        beside.push(web_views(frame));
     }
-    out
+    Over { layers, beside }
 }
 
 /// What takes a press outside the card of layer `name`, `depth` on the
@@ -1604,7 +1652,7 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let (frame, passed) = (self.frame.clone(), self.passed.clone());
             // As an app draws its stack: the window's frame is then known.
-            let over = stack(&self.frame, Cover::Window, window, cx);
+            let over = over_window(&self.frame, window, cx);
             div()
                 .id("window")
                 .size_full()
@@ -1810,7 +1858,7 @@ mod tests {
     impl Render for Labels {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let (frame, passed) = (self.frame.clone(), self.passed.clone());
-            let over = stack(&self.frame, Cover::Window, window, cx);
+            let over = over_window(&self.frame, window, cx);
             div()
                 .id("window")
                 .size_full()
@@ -1938,7 +1986,7 @@ mod tests {
     impl Render for Keyboard {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let (frame, passed) = (self.frame.clone(), self.passed.clone());
-            let over = stack(&self.frame, Cover::Window, window, cx);
+            let over = over_window(&self.frame, window, cx);
             div()
                 .id("window")
                 .size_full()

@@ -7,7 +7,7 @@
 //! it draws a popup's, closes that layer alone in the same way. A toy page,
 //! made here, with a stand-in terminal.
 
-use ahjo_app_kit::frame::{Layer, Status};
+use ahjo_app_kit::frame::{Cover, Layer, Status};
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
 use ahjo_app_kit::{Build, Host, Mounted, Page, mount};
 use ahjo_app_shell::Shell;
@@ -688,6 +688,50 @@ fn a_failure_is_in_sight_while_a_layer_covers_the_page(cx: &mut TestAppContext) 
     assert!(drawn(cx, "status").is_none(), "closed");
     assert_eq!(drawn(cx, "covering"), Some(whole), "the layer has its room");
     assert_eq!(pressed.get(), 1);
+}
+
+/// The same of a layer over the whole window, filling it or a card in its
+/// middle: the failure is said once, clear of the layer, and closing it
+/// closes nothing else (ahjo-o622).
+#[gpui::test]
+fn a_failure_is_in_sight_while_a_layer_covers_the_window(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let page = drawn(cx, "term").expect("the page");
+    for is_card in [false, true] {
+        frame.update(cx, |f, cx| {
+            f.status = None;
+            cx.notify();
+        });
+        let view = cx.new(|_| Covering {
+            pressed: Rc::default(),
+        });
+        let layer = Layer::new("covering", view).cover(Cover::Window);
+        let layer = match is_card {
+            true => layer.card().middle().closes_outside(),
+            false => layer,
+        };
+        pad.update(cx, |p, cx| p.host.layer(layer, cx));
+        let whole = drawn(cx, "covering").expect("the layer");
+        frame.update(cx, |f, cx| f.report(Status::failure("Not sent"), cx));
+        let status = drawn(cx, "status").expect("the failure");
+        let layer = drawn(cx, "covering").expect("the layer");
+        assert!(layer.bottom() <= status.top(), "{layer:?} over {status:?}");
+        assert!(status.bottom() <= px(768.));
+        assert_eq!(drawn(cx, "term"), Some(page), "the page keeps its size");
+        click(cx, "status-close");
+        assert!(drawn(cx, "status").is_none(), "closed");
+        assert_eq!(drawn(cx, "covering"), Some(whole), "the layer stays");
+        // Beside the card closes it still, with the failure said.
+        if is_card {
+            frame.update(cx, |f, cx| f.report(Status::failure("Not sent"), cx));
+            press(cx, point(px(6.), px(700.)));
+            assert!(drawn(cx, "covering").is_none(), "closed from outside");
+            assert!(drawn(cx, "status").is_some(), "back over the page");
+        } else {
+            pad.update(cx, |p, cx| p.host.close_layer("covering", cx));
+        }
+    }
 }
 
 /// A layer that is one button to its foot, where notices stand.
