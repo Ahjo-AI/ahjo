@@ -501,6 +501,137 @@ fn a_chat_hears_only_of_its_own_page() {
     assert!(!said.contains(PRIVATE), "{said}");
 }
 
+/// One that may only write learns neither which files are on this machine nor
+/// where others' pages are, whatever it writes. One that reads is told, though
+/// of no file outside the folders whose links are checked.
+#[test]
+fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
+    let home = with_door(in_git(GOOD));
+    let shared = home.dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("here.md"), "").unwrap();
+    let shared = shared.display().to_string();
+    let policy = super::corpus::POLICY.replace("\"/srv\", \"/home\"", &format!("'{shared}'"));
+    home.write("brain.toml", &policy);
+    let twin = NOTE.replace("---\n#", "aliases: [\"the twins\"]\n---\n#");
+    home.write("knowledge/crew/castor.md", &twin);
+    home.write("knowledge/boats/pollux.md", &twin);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "twins"]);
+    let _serving = home.serve();
+    let writer = Chat::new(&home, "pine", "write");
+    let reader = Chat::new(&home, "oak", "read,write");
+    let log = json!({"title": "The log", "text": "Day one.", "subject": "Boats"});
+    let stored = reader.calls("brain_ingest_source", log.clone()).unwrap();
+
+    let page = |path: &str, text: String| json!({"path": path, "content": text, "new": true, "message": "Add"});
+    let field = |line: &str| NOTE.replace("---\n#", &format!("{line}\n---\n#"));
+    let edit = |name: &str, from: &str, to: &str| {
+        let edits = json!([{"old_text": from, "new_text": to}]);
+        json!({"slug": name, "message": "Mend", "edits": edits})
+    };
+    let links = format!("[a]({shared}/here.md) [b]({shared}/lost.md) [c]({shared}/../lost.md)");
+    // The change, what is still said of it to the writer, and what only the
+    // one who reads is told.
+    for (tool, asked, both, only) in [
+        (
+            "brain_write_page",
+            page("knowledge/crew/links.md", format!("{NOTE}\n{links}\n")),
+            "Created",
+            "shared/lost.md, which does not exist",
+        ),
+        (
+            "brain_write_page",
+            page(
+                "knowledge/crew/lark.md",
+                field("entity: person\naliases: [\"Ada Lark\"]"),
+            ),
+            "Created",
+            "as does knowledge/crew/ada.md",
+        ),
+        (
+            "brain_write_page",
+            page("knowledge/crew/hull.md", NOTE.into()),
+            "duplicate slug hull",
+            "knowledge/boats/hull.md",
+        ),
+        (
+            "brain_write_page",
+            page("knowledge/crew/link.md", format!("{NOTE}\n[[the twins]]\n")),
+            "broken link [[the twins]]",
+            "castor",
+        ),
+        (
+            "brain_write_page",
+            page(
+                "knowledge/crew/about.md",
+                field("about: [\"[[the twins]]\"]"),
+            ),
+            "about [[the twins]] is an alias of 2 pages",
+            "castor",
+        ),
+        (
+            "brain_edit_page",
+            edit("the twins", "# A note", "# Mended"),
+            "is 2 pages",
+            "knowledge/crew/castor.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "no such words", "x"),
+            "0 times",
+            "knowledge/boats/boats.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "Oak is cheap", "[[nowhere]] is cheap"),
+            "broken link [[nowhere]]",
+            "knowledge/boats/boats.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "Oak is cheap", "Oak is cheap"),
+            "No change",
+            "knowledge/boats/boats.md",
+        ),
+        (
+            "brain_ingest_source",
+            log,
+            "No change",
+            stored["path"].as_str().unwrap(),
+        ),
+    ] {
+        let told = |chat: &Chat, asked: &Value| match chat.calls(tool, asked.clone()) {
+            Ok(said) => said.to_string(),
+            Err((_, said)) => said,
+        };
+        let said = told(&writer, &asked);
+        holds(&said, &[both]);
+        for word in [
+            only,
+            "castor",
+            "pollux",
+            "lost.md",
+            "here.md",
+            "knowledge/boats",
+        ] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+        let mut asked = asked;
+        if said.contains("Created") {
+            // The same page from another chat, over the first.
+            asked["new"] = false.into();
+            asked["replace"] = true.into();
+            asked["content"] = format!("{}\nMore.\n", asked["content"].as_str().unwrap()).into();
+        }
+        let said = told(&reader, &asked);
+        holds(&said, &[only]);
+        for word in ["here.md", "../"] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+    }
+}
+
 #[test]
 fn a_connector_is_made_only_with_a_good_name_and_something_to_do() {
     let home = with_door(in_git(GOOD));

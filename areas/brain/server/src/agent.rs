@@ -449,6 +449,8 @@ struct Topic {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Receipt {
+    /// Absent when nothing changed and you may not read the brain.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     path: String,
     /// False when the page already read that way and nothing changed.
     committed: bool,
@@ -537,14 +539,15 @@ pub fn tools(server: &Server) -> AgentTools {
             server.reads(map),
             ask_context(server),
             server.runs(writes, |brain, asked: EditPage| {
+                let name = asked.slug.clone();
                 let request = PageEdit {
                     page: asked.slug,
                     edits: asked.edits,
                     message: signed(&asked.message, by().as_deref()),
                     local: false,
                 };
-                let done = crate::edit(brain, request)?;
-                written(done, "Updated")
+                let done = crate::edit(brain, request).and_then(|done| written(done, "Updated"));
+                done.map_err(|error| unplaced(brain, error, &name))
             }),
             server.runs(writes, |brain, asked: WritePage| {
                 // An empty base is of a page that never was.
@@ -652,6 +655,28 @@ fn unnamed(error: Error, path: &str) -> Error {
          as base; brain_edit_page changes a few words without it"
     );
     Error::new(error.code, message)
+}
+
+/// `error`, which refused to edit the page `name`, without the paths of the
+/// pages that name may mean when the caller may not read them: a title is no
+/// way to learn a path.
+fn unplaced(brain: &Brain, mut error: Error, name: &str) -> Error {
+    if mcp::may_read() {
+        return error;
+    }
+    match brain.paths(name).as_deref() {
+        Ok([]) if error.code == "unknown_page" => {}
+        Ok([path]) => error.message = error.message.replace(path, name),
+        // Then it cannot be said what of the message is a path.
+        Ok([]) | Err(_) => error.message = "nothing was changed; try again".into(),
+        Ok(several) => {
+            error.message = format!(
+                "\"{name}\" is {} pages; name one by its path",
+                several.len()
+            );
+        }
+    }
+    error
 }
 
 /// Answers a question; one with a key goes on when its caller leaves
@@ -1331,7 +1356,12 @@ fn receipt(
         let message = format!("brain check refuses this change; nothing was changed:\n{problems}");
         return Err(Error::new(CHECK_REFUSED, message));
     }
-    let mut receipt = told(&done.path, done.commit.as_deref());
+    let is_told = done.commit.is_some() || mcp::may_read();
+    let mut receipt = match is_told {
+        true => told(&done.path, done.commit.as_deref()),
+        // The page may be one that others wrote, met by its title or its text.
+        false => "No change: the brain has it already.".into(),
+    };
     let found = heard(done.warnings, &done.path);
     // A fault of the brain's own file is not for whoever writes a page to fix.
     let (rules, pages): (Vec<_>, Vec<_>) = (found.into_iter())
@@ -1349,10 +1379,10 @@ fn receipt(
         warnings.extend(done.unpushed.map(|unpushed| unpushed.text));
     }
     Ok(Receipt {
-        path: done.path,
+        path: if is_told { done.path } else { String::new() },
         committed: done.commit.is_some(),
         revision: done.commit,
-        version: done.version,
+        version: done.version.filter(|_| is_told),
         sha256,
         warnings,
         receipt,
