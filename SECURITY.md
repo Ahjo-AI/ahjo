@@ -101,9 +101,9 @@ says who wrote and allows nothing.
   A chat that reads an injected page could make any change; the mark below
   and the record are what show it afterwards. A set can still limit
   `command_change` to a list (`ToolSet::changes`); no connector's does. No
-  set reaches the `brain_*` commands: the sets that forward the brain's MCP
-  bridge list the bridge's tools instead, and `command_read` and
-  `command_change` run those too, by the bridge's own word on what only
+  set reaches the `brain_*` commands: the sets that forward the brain
+  server's MCP tools list those instead, and `command_read` and
+  `command_change` run those too, by that server's own word on what only
   reads. What they may do is decided by the server that serves the brain.
 - **The machine's processes.** Through `command_change` a connector
   reaches the `process_*` and `service_*` commands as an agent here does

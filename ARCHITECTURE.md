@@ -63,16 +63,18 @@ These boundaries hold across them:
   deleted at any time.
 - **The app reaches a node only over the node's WebSocket and HTTP
   interface.** No app crate depends on a node crate outside its tests.
-- **A brain is the user's, and Ahjo Brain's server is what writes it.** The
-  server checks each change and makes it a commit. What a brain holds and how
-  it is tended belong to that brain. The apps, the `brain` command and chats
-  send each change to the server and keep no knowledge rules of their own.
-  Swarm's tool sets forward the brain's own MCP tools, or leave the brain to
-  its own connector, and define no brain tool of their own, so every MCP
-  client sees one brain interface. Until the user's brain has moved to this
-  server (ahjo-ssz1.6), the program before it, Context Citadel
-  (`/srv/context-citadel`), serves that brain and writes it. After the move
-  its weekly editor still commits checked changes there (AH217).
+- **A brain belongs to its user, and Ahjo Brain's server is what writes it.**
+  The pages, the rules they are checked by and the instructions for tending
+  them are files in the brain itself. The server searches, checks and commits
+  by those rules. Its own checks are only those that hold for any brain, such
+  as broken links. The apps, the `brain` command and chats commit every change
+  through it and keep no knowledge rules of their own. Swarm's tool sets
+  forward the server's own MCP tools, or leave the brain to its own connector,
+  and define no brain tool of their own, so every MCP client sees one brain
+  interface. Our own brain has one other writer: Context Citadel's weekly
+  editor (`/srv/context-citadel`), which drafts in its own clone and commits
+  checked changes to the same pages, for as long as its check by a second
+  model is not part of Ahjo Brain (AH217).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
