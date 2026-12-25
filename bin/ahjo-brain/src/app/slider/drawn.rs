@@ -5,7 +5,7 @@ use super::*;
 use crate::app::views::{back_arrow, side_sheet};
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
 use ahjo_app_kit::widgets::{boundary, select};
-use gpui::{Div, ElementId, Hitbox, TextAlign, fill};
+use gpui::{Div, ElementId, Hitbox, MouseExitEvent, TextAlign, fill};
 
 /// What one frame of the strip shows.
 struct Shown {
@@ -379,13 +379,9 @@ impl BrainApp {
                     "changed-row",
                     slider.lit.lit().cloned(),
                     cx,
-                    cx.listener(|me, pick: &Pick<String>, _, cx| match pick {
-                        Pick::Point(path) => {
-                            if me.slider_mut().is_some_and(|it| it.lit.point(path.clone())) {
-                                cx.notify();
-                            }
-                        }
-                        Pick::Take(path) => me.open_row(path, cx),
+                    cx.listener(|me, pick: &Pick<Key>, _, cx| match pick {
+                        Pick::Point(row) => me.point_at(row, cx),
+                        Pick::Take(row) => me.open_row(row, cx),
                         Pick::Act(_) => {}
                     }),
                 );
@@ -400,6 +396,25 @@ impl BrainApp {
                     .collect()
             }),
         );
+        let me = cx.entity().downgrade();
+        let left = canvas(
+            |_, _, _| {},
+            boundary::paint(move |b: Bounds<Pixels>, _, window, _| {
+                let (moved, exited) = (me.clone(), me.clone());
+                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                    if !b.contains(&e.position) {
+                        let _ = moved.update(cx, |me, cx| me.left_list(cx));
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                    let _ = exited.update(cx, |me, cx| me.left_list(cx));
+                });
+            }),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         div()
             .debug_selector(|| "changed".into())
             .size_full()
@@ -409,7 +424,14 @@ impl BrainApp {
             .pb(px(chrome::INSET))
             .font_family(t.ty.reading)
             .child(above)
-            .child(below.flex_1().min_h_0())
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(below.size_full())
+                    .child(left),
+            )
             .into_any_element()
     }
 
@@ -420,7 +442,7 @@ impl BrainApp {
         k: f32,
         slider: &Slider,
         line: Line,
-        rows: &Rows<String>,
+        rows: &Rows<Key>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let list = &slider.list;
@@ -546,7 +568,7 @@ impl BrainApp {
         k: f32,
         (list, at): (&str, usize),
         row: &Row,
-        rows: &Rows<String>,
+        rows: &Rows<Key>,
     ) -> AnyElement {
         let ink = match (&self.data, row.page) {
             (Some(data), Some(page)) => {
@@ -559,7 +581,7 @@ impl BrainApp {
             false => count(n, "change"),
         });
         let selector = format!("{list}-{at}");
-        rows.row(row.path.clone())
+        rows.row(row.key.clone())
             .debug_selector(move || selector)
             .size_full()
             .px(px(d::ROW_PAD))
@@ -591,7 +613,7 @@ impl BrainApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let days = self.slider().map(Slider::title).unwrap_or_default();
-        let page = (self.data.as_ref()).and_then(|data| data.corpus.by_path(&opened.path));
+        let page = (self.data.as_ref()).and_then(|data| opened.key.page(&data.corpus));
         let prose = || {
             div()
                 .flex_none()
@@ -654,7 +676,9 @@ impl BrainApp {
                         .debug_selector(|| "old-and-new".into())
                         .pt(px(r::HEAD_GAP))
                         .child(merge::prose(
-                            ElementId::Name(format!("changed-{}", opened.path).into()),
+                            ElementId::Name(
+                                format!("changed-{}-{}", opened.key.nth, opened.key.path).into(),
+                            ),
                             words,
                             "",
                             &on,
