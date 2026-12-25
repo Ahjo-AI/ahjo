@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
-    Ask, Doc, GrillAnswer, Posted, ReadBy, Round, Status, Verdict, one_line, recommended,
+    Ask, GrillAnswer, Posted, ReadBy, Round, Status, Verdict, one_line, recommended,
 };
 use ahjo_desk_engine::{DraftAnswer, DraftComment, Seen, Store, check_is_open, verdicts};
 use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
@@ -485,14 +485,15 @@ fn tells_of_pictures(posted: &Posted) -> bool {
     texts.any(|text| pictures::are_in(text))
 }
 
-/// What `doc` is known by once it was read: made from its text, so that
-/// only who was given the text has it.
-fn mark_of(doc: &Doc) -> String {
-    let hash = Sha256::digest(doc.text.as_bytes());
-    hash.iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+/// What the document of `round` of the ask `id` is known by once it was
+/// read there. A hash of the text alone is told elsewhere, as the version of
+/// a file with the same text, so whose it is goes in too.
+fn mark_of(desk: &str, id: &str, round: i64, text: &str) -> String {
+    let whose = format!("{desk}\0{id}\0{round}\0");
+    let hash = Sha256::new().chain_update(whose).chain_update(text);
+    let hash = hash.finalize();
+    let start = hash.iter().take(8);
+    start.map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Cuts texts short unless all is asked for, and keeps what it cut.
@@ -655,7 +656,7 @@ fn answered(round: &Round) -> Option<String> {
 }
 
 fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error> {
-    let (_, _, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
+    let (desk, _, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
     let round = round_of(&ask, asked.round)?;
     let mut text = ask.text(round, ReadBy::Chat);
     if asked.full {
@@ -664,7 +665,8 @@ fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error>
         }
         return Ok(Words {
             text,
-            document_read: round.posted.doc.as_ref().map(mark_of),
+            document_read: (round.posted.doc.as_ref())
+                .map(|doc| mark_of(&desk, &ask.id, round.round, &doc.text)),
             left_out: None,
         });
     }
@@ -731,11 +733,12 @@ fn check_recommended(ask: &Ask, answers: &BTreeMap<String, GrillAnswer>) -> Resu
 
 /// Refuses an answer to an open ask whose document was not read as it
 /// stands. One that is over is refused by the store, which says so.
-fn check_document(ask: &Ask, read: Option<&str>) -> Result<(), Error> {
+fn check_document(desk: &str, ask: &Ask, read: Option<&str>) -> Result<(), Error> {
     let Some(doc) = ask.now.posted.doc.as_ref() else {
         return Ok(());
     };
-    if check_is_open(ask).is_err() || read == Some(&mark_of(doc)) {
+    let mark = mark_of(desk, &ask.id, ask.now.round, &doc.text);
+    if check_is_open(ask).is_err() || read == Some(&mark) {
         return Ok(());
     }
     let why = format!(
@@ -752,7 +755,7 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
     if let Some(why) = only_in_the_app(&ask) {
         return Err(Error::new("only_in_the_app", why));
     }
-    check_document(&ask, asked.document_read.as_deref())?;
+    check_document(&desk, &ask, asked.document_read.as_deref())?;
     check_recommended(&ask, &asked.answers)?;
     let answer = DraftAnswer {
         by: settings.user.clone(),
@@ -785,4 +788,22 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
         status: ask.now.status,
         id: ask.id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark_of;
+
+    #[test]
+    fn a_documents_mark_serves_one_round_of_one_ask() {
+        let mark = mark_of("lamps", "L1", 1, "The hinge");
+        for other in [
+            mark_of("gates", "L1", 1, "The hinge"),
+            mark_of("lamps", "L2", 1, "The hinge"),
+            mark_of("lamps", "L1", 2, "The hinge"),
+            mark_of("lamps", "L1", 1, "The hinges"),
+        ] {
+            assert_ne!(mark, other);
+        }
+    }
 }

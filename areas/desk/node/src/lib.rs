@@ -126,7 +126,14 @@ impl Area for Desk {
         match self.bridge {
             Some(_) => {
                 let unread = self.kept.folders().err();
-                let unset = |why: String| Unset::new(&why, &format!("files in chats: {WITHHELD}"));
+                let unset = |why: String| {
+                    // The reason may quote the settings, so no chat has it.
+                    let why = match mcp::through_connectors() {
+                        true => "a settings file of the Desk that reads",
+                        false => &*why,
+                    };
+                    Unset::new(why, &format!("files in chats: {WITHHELD}"))
+                };
                 unread.map(unset).into_iter().collect()
             }
             None => vec![Unset::new(

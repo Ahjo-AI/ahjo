@@ -9,11 +9,19 @@ use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, Parser, Tag, TextMergeStream};
 use regex::Regex;
 
-/// What the file of a picture, a clip or a page to look at ends in.
-const ENDS: &[&str] = &[
+/// What the file of a picture or a clip ends in.
+const PICTURES: &[&str] = &[
     "png", "apng", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "heic", "heif", "svg", "bmp",
-    "ico", "tif", "tiff", "mp4", "m4v", "webm", "mov", "mkv", "avi", "html", "htm", "pdf",
+    "ico", "tif", "tiff", "mp4", "m4v", "webm", "mov", "mkv", "avi", "ogv",
 ];
+
+/// What the file of a page to look at ends in. One on the web is something
+/// to read, as documentation and papers are.
+const PAGES: &[&str] = &["html", "htm", "pdf"];
+
+/// How an address on the web starts, and one of a file.
+const WEB: &[&str] = &["https://", "http://", "www.", "//"];
+const FILE: &str = "file://";
 
 /// HTML that puts something in the page: a tag, or CSS that names a file.
 static EMBEDS: LazyLock<Regex> = LazyLock::new(|| {
@@ -47,11 +55,12 @@ pub fn are_in(markdown: &str) -> bool {
     EMBEDS.is_match(&html) || leads.any(|found| is_one(found[1].trim_matches(['"', '\''])))
 }
 
-/// The web addresses written in `text`.
+/// The addresses written in `text`, on the web or of files.
 fn addresses(text: &str) -> impl Iterator<Item = &str> {
     let ends = |c: char| c.is_whitespace() || "<>()\"'“”".contains(c);
     let words = text.split(ends).filter_map(|word| {
-        let at = word.find("https://").or_else(|| word.find("http://"))?;
+        let starts = WEB[..3].iter().chain([&FILE]);
+        let at = starts.filter_map(|start| word.find(start)).min()?;
         Some(word[at..].trim_end_matches(['.', ',', ';', ':', '!', '*', '_']))
     });
     words.filter(|address| !address.is_empty())
@@ -61,12 +70,18 @@ fn addresses(text: &str) -> impl Iterator<Item = &str> {
 /// names.
 fn is_one(target: &str) -> bool {
     let target = target.trim();
-    let is_data = (target.get(..5)).is_some_and(|start| start.eq_ignore_ascii_case("data:"));
-    is_data
+    let starts = |with: &str| {
+        let start = target.get(..with.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(with))
+    };
+    let is_on_web = WEB.iter().any(|start| starts(start));
+    starts("data:")
         || target.split(['?', '#', '&', '=']).any(|part| {
             let part = percent_decode_str(part).decode_utf8_lossy().to_lowercase();
             let end = part.trim_end().rsplit_once('.');
-            end.is_some_and(|(_, end)| ENDS.contains(&end))
+            end.is_some_and(|(_, end)| {
+                PICTURES.contains(&end) || (!is_on_web && PAGES.contains(&end))
+            })
         })
 }
 
@@ -94,6 +109,11 @@ mod tests {
             "| a |\n|---|\n| [it](lamp.gif) |",
             "- see\n  > [it](lamp.gif)",
             "<https://a.example/lamp.jpg>",
+            "[e](e.ogv)",
+            "[a](file:///shots/a.html)",
+            "It is at file:///shots/a.html now",
+            "See www.a.example/lamp.png",
+            "[it](HTTPS://a.example/lamp.png)",
             "Look at https://a.example/my_lamp.jpg, please",
             "<img\n src=lamp>",
             "Text <video src=x></video>",
@@ -119,6 +139,10 @@ mod tests {
             "Written to lamp.png and `<img>`",
             "[the plan](plan.md) and https://a.example/plans/2.",
             "[png](notes/png)",
+            "[the docs](https://a.example/guide/index.html#top)",
+            "[a paper](http://a.example/2031.01234.pdf) and <https://a.example/b.htm>",
+            "https://a.example/c.html, www.a.example/d.pdf",
+            "[e](//a.example/e.html)",
             "A `Vec<T>` or Vec<T>, and <b>bold</b><br>",
             "It curls (as wire does)",
         ] {

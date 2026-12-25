@@ -490,7 +490,7 @@ async fn a_document_is_read_before_it_is_answered() {
         return;
     };
     let ask = json!({ "title": "Move on?", "doc": { "name": "plan.md", "text": "The hinge\n" } });
-    desk.post("lamps", None, ask).await;
+    desk.post("lamps", None, ask.clone()).await;
     let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
     let brief = desk.read("ask_read", json!({ "id": "L1" })).await.unwrap();
     for said in [&shown, &brief] {
@@ -513,14 +513,42 @@ async fn a_document_is_read_before_it_is_answered() {
         assert!(why.contains("ask_read with full"), "{why}");
         assert!(!why.contains(mark), "{why}");
     }
+    // Nor does what a file with the same text, another ask or another round
+    // is known by.
+    let copy = desk.tmux.dir().join("plan.md");
+    std::fs::write(&copy, "The hinge\n").unwrap();
+    let copy = desk.call(CHATGPT, "file_read", json!({ "path": copy, "lines": 1 }));
+    let version = copy.await.unwrap()["version"].as_str().unwrap().to_owned();
+    desk.post("lamps", None, ask.clone()).await;
+    let mark_of = async |id: &str| {
+        let read = desk.read("ask_read", json!({ "id": id, "full": true }));
+        read.await.unwrap()["document_read"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let other = mark_of("L2").await;
+    for guess in [&*version, &version[..16.min(version.len())], &other] {
+        answer["document_read"] = guess.into();
+        let [code, _] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
+        assert_eq!(code, "document_unread", "{guess:?}");
+    }
     answer["document_read"] = mark.into();
+    desk.change("ask_answer", answer.clone()).await.unwrap();
+    desk.post("lamps", Some("L1"), ask).await;
+    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
+    answer["round"] = 2.into();
+    answer["revision"] = shown["revision"].clone();
+    let [code, _] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
+    assert_eq!(code, "document_unread");
+    answer["document_read"] = mark_of("L1").await.into();
     desk.change("ask_answer", answer).await.unwrap();
 
     // A later round says that there were others, and what gives them.
     desk.post("lamps", Some("L1"), gate()).await;
     let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
     let left_out = shown["left_out"].as_str().unwrap();
-    assert!(left_out.contains("ask_read with round 1"), "{left_out}");
+    assert!(left_out.contains("Rounds 1 to 2"), "{left_out}");
 }
 
 /// Nor is one answered that shows or links to pictures in its document or
@@ -689,9 +717,13 @@ async fn a_desk_file_that_cannot_be_read_withholds_every_file() {
         let node = node_on(&desk.tmux, &format!("[desk]\nbridge = {bridge:?}\n"));
         let door = node.door();
         let areas = json!({ "command": "area_list", "arguments": {} });
-        let areas = || call(node.address, CHATGPT, "command_read", areas.clone());
-        let said = areas().await.unwrap().to_string();
+        let areas = |at| call(at, CHATGPT, "command_read", areas.clone());
+        let said = areas(node.address).await.unwrap().to_string();
         assert!(said.contains("other.toml"), "{text}: {said}");
+        // A chat hears that there is one, and not what it says.
+        let said = areas(door).await.unwrap().to_string();
+        assert!(said.contains("a settings file of the Desk"), "{said}");
+        assert!(!said.contains("other.toml"), "{text}: {said}");
 
         let asked = [
             ("file_read", json!({ "path": beside })),
@@ -716,7 +748,7 @@ async fn a_desk_file_that_cannot_be_read_withholds_every_file() {
             .unwrap();
         let refused = call(door, CHATGPT, "file_read", read(&kept)).await;
         assert_eq!(refused.unwrap_err()[0], "outside_roots");
-        let said = areas().await.unwrap().to_string();
+        let said = areas(node.address).await.unwrap().to_string();
         assert!(!said.contains("other.toml"), "{said}");
     }
 }
