@@ -8,7 +8,7 @@ use ahjo_app_kit::declared::{Cell, Column};
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
-use ahjo_app_kit::widgets::pane::{self, Col};
+use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::{Control, Hub, Setting};
 use gpui::{
     AnyWindowHandle, AppContext, Context, Entity, SharedString, Subscription, Window, div,
@@ -17,8 +17,10 @@ use gpui::{
 use serde_json::{Map, Value};
 
 const DATE_W: f32 = 96.;
-const NUMBER_W: f32 = 72.;
-const REMOVE_W: f32 = 64.;
+/// Wide enough for "Cache write" on one line.
+const NUMBER_W: f32 = 80.;
+/// The least a cell of words has before its row takes another line.
+const TEXT_LEAST: f32 = 160.;
 
 pub(crate) struct SettingTable {
     hub: Entity<Hub>,
@@ -100,7 +102,12 @@ impl SettingTable {
             let mut cells = vec![];
             for (i, column) in self.columns.iter().enumerate() {
                 let field = cx.new(|cx| {
-                    let mut field = TextField::new(cx, column.label);
+                    // Its label stands over it, and would be cut in a narrow one.
+                    let label = match column.cell {
+                        Cell::Text => column.label,
+                        Cell::Date | Cell::Number => "",
+                    };
+                    let mut field = TextField::new(cx, label);
                     field.set(&column.shown(row), false, cx);
                     field
                 });
@@ -199,42 +206,40 @@ impl Render for SettingTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t: Theme = theme(cx).clone();
         let id = format!("setting-{}-{}", self.owner.name(), self.setting.key);
-        let mut cols: Vec<Col> = self
-            .columns
-            .iter()
-            .map(|column| match column.cell {
-                Cell::Text => Col::fill(column.label),
-                Cell::Date => Col::fixed(column.label, DATE_W),
-                Cell::Number => Col::fixed(column.label, NUMBER_W),
-            })
-            .collect();
-        cols.push(Col::fixed("", REMOVE_W));
         let rows: Vec<_> = self
             .rows
             .iter()
             .enumerate()
             .map(|(row, cells)| {
-                let mut shown: Vec<_> = cells
-                    .iter()
-                    .zip(self.columns)
-                    .map(|(field, column)| {
-                        let selector = format!("{id}-{row}-{}", column.key);
-                        div()
-                            .debug_selector(move || selector)
-                            .w_full()
-                            .min_w_0()
-                            .child(field.clone())
-                            .into_any_element()
-                    })
-                    .collect();
+                let cells = cells.iter().zip(self.columns).map(|(field, column)| {
+                    let selector = format!("{id}-{row}-{}", column.key);
+                    let cell = match column.cell {
+                        Cell::Text => div().flex_grow(1.).flex_basis(px(TEXT_LEAST)).min_w_0(),
+                        Cell::Date => div().flex_none().w(px(DATE_W)),
+                        Cell::Number => div().flex_none().w(px(NUMBER_W)),
+                    };
+                    cell.debug_selector(move || selector)
+                        .child(pane::meta(&t, column.label, None))
+                        .child(field.clone())
+                });
                 let selector = format!("{id}-{row}-remove");
-                shown.push(
-                    pane::act(&t, SharedString::from(selector.clone()), "Remove")
-                        .debug_selector(move || selector)
-                        .on_click(cx.listener(move |table, _, _, cx| table.remove(row, cx)))
-                        .into_any_element(),
-                );
-                pane::table_row(&t, &cols, shown).into_any_element()
+                // Its cells go on to a next line where the page is too
+                // narrow for one, so all of them show at every width.
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(px(size::HEAD_GAP))
+                    .pb(px(size::HEAD_GAP))
+                    .border_b_1()
+                    .border_color(t.rule())
+                    .children(cells)
+                    .child(
+                        pane::act(&t, SharedString::from(selector.clone()), "Remove")
+                            .debug_selector(move || selector)
+                            .on_click(cx.listener(move |table, _, _, cx| table.remove(row, cx))),
+                    )
             })
             .collect();
         let selector = format!("{id}-add");
@@ -243,10 +248,9 @@ impl Render for SettingTable {
             .flex()
             .flex_col()
             .items_start()
+            .pt(px(size::HEAD_GAP))
             .gap(px(size::HEAD_GAP))
-            .when(!rows.is_empty(), |d| {
-                d.child(pane::table(&t, &cols, rows).w_full())
-            })
+            .children(rows)
             .children(self.refusal(cx).map(|why| {
                 div()
                     .debug_selector(|| "setting-table-refused".into())

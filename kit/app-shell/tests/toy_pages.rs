@@ -785,6 +785,16 @@ fn two_toy_pages_plug_in_through_their_host(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(rates(cx), kept);
     assert!(cx.debug_bounds("setting-table-refused").is_some());
+    // In a narrow window a row takes more lines and hides none of its cells.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.run_until_parked();
+    let name = cx.debug_bounds("setting-toy-a-rates-0-name").unwrap();
+    assert!(name.size.width >= px(160.), "{name:?}");
+    let remove = cx.debug_bounds("setting-toy-a-rates-0-remove").unwrap();
+    assert!(remove.right() <= px(1000.), "{remove:?}");
+    cx.simulate_resize(wide);
+    cx.run_until_parked();
     click(cx, "setting-toy-a-rates-0-remove");
     assert_eq!(rates(cx), serde_json::json!([]));
     click(cx, "settings-group-app");
