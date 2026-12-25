@@ -1129,6 +1129,20 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
         "{script}"
     );
     assert!(script.is_ascii(), "Windows PowerShell reads it as ANSI");
+    // And opens the Desk app on the desk here, main where there are more.
+    assert!(script.contains("$desk = ''"), "{script}");
+    let desks = machine.desk_file("main").parent().unwrap().to_owned();
+    std::fs::create_dir_all(&desks).unwrap();
+    for (name, port) in [("main", 7391), ("other", 7392)] {
+        let text = format!("[server]\ndata = \"/nowhere/{name}\"\nlisten = \"127.0.0.1:{port}\"\n");
+        std::fs::write(machine.desk_file(name), text).unwrap();
+        let script = String::from_utf8(get(&listen, "/install.ps1").1).unwrap();
+        assert!(
+            script.contains("$desk = 'http://127.0.0.1:7391'"),
+            "{script}"
+        );
+    }
+    std::fs::remove_dir_all(&desks).unwrap();
 
     // From the installed build, the apps alone: nothing restarts.
     let pid = machine.node_pid();

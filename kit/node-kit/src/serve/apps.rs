@@ -253,7 +253,9 @@ async fn script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
         .and_then(|h| h.to_str().ok())
         .unwrap_or("127.0.0.1");
     let desk = desk_for(host, apps.desk.as_deref(), || {
-        Instance::find(DESK, None).ok()?.reached_at()
+        (Instance::find(DESK, None).or_else(|_| Instance::find(DESK, Some("main"))))
+            .ok()?
+            .reached_at()
     });
     let text = install_script(&format!("http://{host}"), desk.as_deref());
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
@@ -261,8 +263,9 @@ async fn script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
 
 /// The desk the apps open on: the one `set` in the node's config, else the
 /// one installed here, when whoever asked reached the node as `host` on this
-/// very machine, as Windows does with a node in WSL. Another machine cannot
-/// use that address, so it is told none.
+/// very machine, as Windows does with a node in WSL. Another
+/// machine cannot use that address, so one that asks by the node's own name
+/// is told none.
 fn desk_for(
     host: &str,
     set: Option<&str>,

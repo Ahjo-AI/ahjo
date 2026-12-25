@@ -155,9 +155,9 @@ missing. Windows apps are built by hand on Windows
   - WSL stops about 15 seconds after you close its last terminal, and the
     node and its sessions stop with it. To keep them running, put
     `[general]` and `instanceIdleTimeout=-1` on two lines in `.wslconfig` in
-    your Windows user folder, then run `wsl --shutdown`, which ends
-    everything running in WSL. After Windows restarts, open a WSL terminal
-    once to start the node.
+    your Windows user folder, run `wsl --update` and then
+    `wsl --shutdown`, which ends everything running in WSL, and open your WSL
+    terminal again. After Windows restarts, open one once to start the node.
   - Linux outside WSL: turn on lingering with `loginctl enable-linger`, so
     the node keeps running when you log out.
 - tmux, Git and [Beads](https://github.com/gastownhall/beads#installation)

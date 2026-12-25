@@ -82,6 +82,7 @@ $app = Join-Path $config 'app.json'
 if (Test-Path -LiteralPath $app) {
   try { $settings = [IO.File]::ReadAllText($app) | ConvertFrom-Json }
   catch { throw "The apps are installed, but $app does not read as JSON; fix or remove it and run the line again." }
+  if (-not $settings) { $settings = New-Object PSObject } # an empty file
 } else { $settings = New-Object PSObject }
 if ($settings.node -ne $node) {
   $settings | Add-Member -Force -NotePropertyName node -NotePropertyValue $node
@@ -101,6 +102,7 @@ elseif (Test-Path -LiteralPath $brainOld) { $brainFrom = $brainOld }
 if ($brainFrom) {
   try { $brain = [IO.File]::ReadAllText($brainFrom) | ConvertFrom-Json }
   catch { throw "The apps are installed, but $brainFrom does not read as JSON; fix or remove it and run the line again." }
+  if (-not $brain) { $brain = New-Object PSObject } # an empty file
 } else { $brain = New-Object PSObject }
 $brainWrite = ($brainFrom -ne $brainJson) -or ($brain.from -ne $node)
 if ($brain.from -ne $node) {
@@ -119,6 +121,7 @@ if ($desk) {
   if (Test-Path -LiteralPath $deskJson) {
     try { $deskApp = [IO.File]::ReadAllText($deskJson) | ConvertFrom-Json }
     catch { throw "The apps are installed, but $deskJson does not read as JSON; fix or remove it and run the line again." }
+    if (-not $deskApp) { $deskApp = New-Object PSObject } # an empty file
   } else { $deskApp = New-Object PSObject }
   if (@($deskApp.desks | Where-Object { $_ }).Count -eq 0) {
     $deskApp | Add-Member -Force -NotePropertyName desks -NotePropertyValue @(@{ name = ''; url = $desk })

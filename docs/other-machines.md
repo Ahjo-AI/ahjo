@@ -64,9 +64,11 @@ builds themselves; you put them there once per build:
    app's top bar, brings everything to the node's build; running the line
    again repairs an install.
 
-   On the PC whose WSL holds the node, the Desk app opens on your desk. On
-   another machine it needs an address that reaches the desk's server, which
-   listens on `127.0.0.1:7320`. Forward that port as you did the node's, give
+   On the PC whose WSL holds the node, use `http://127.0.0.1:7300/install.ps1`:
+   the Desk app then opens on your desk. On another machine it needs an
+   address that reaches the desk's server, which listens on
+   `127.0.0.1:7320`. Forward that port with your network's own tool (for
+   Tailscale, `tailscale serve`), even if you set `listen` for the node. Give
    the name the other machine uses as `hosts = ["<your-node>"]` under
    `[server]` in `~/.config/ahjo/desk/main.toml`, and put
    `desk = "http://<your-node>:<port>"` under `[node]` in

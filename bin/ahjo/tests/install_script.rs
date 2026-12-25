@@ -800,7 +800,11 @@ fn wsl_without_systemd_stops_with_the_steps_to_turn_it_on() {
         .says("instanceIdleTimeout=-1");
     assert!(!trial.read("calls").contains("loginctl"));
 
-    // Elsewhere nothing is said of it.
+    // Desk's own words, and elsewhere nothing is said of it.
+    let trial = Trial::new().with_releases();
+    trial.set("kernel", "6.6.36.6-microsoft-standard-WSL2");
+    let ran = trial.run(&["desk"]);
+    ran.exits(0).says("and Ahjo Desk's server with it");
     let trial = Trial::new().with_releases();
     let ran = trial.run(&[]);
     ran.exits(0);
