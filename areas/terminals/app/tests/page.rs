@@ -7173,7 +7173,10 @@ fn a_menu_kills_the_session_it_was_opened_on(cx: &mut TestAppContext) {
     });
     tmux(&running, &["rename-session", "-t", "=alpha", "moved"]);
     tmux(&running, &["new-session", "-d", "-s", "alpha"]);
-    until(cx, "both listed", |cx| has(cx, "moved") && has(cx, "alpha"));
+    until(cx, "both listed", |cx| {
+        let known = page.read_with(cx, |p, _| p.fleet.all.iter().all(|s| s.created.is_some()));
+        known && has(cx, "moved") && has(cx, "alpha")
+    });
     cx.update(|window, cx| kill(window, cx));
     until(cx, "a session killed", |cx| {
         !has(cx, "moved") || !has(cx, "alpha")
@@ -7217,6 +7220,256 @@ fn peek_after_a_send_shows_the_session_it_went_to(cx: &mut TestAppContext) {
     until(cx, "Peek", |cx| page.read_with(cx, |p, _| p.peek.is_some()));
     let peeked = page.read_with(cx, |p, _| p.peek.as_ref().map(|peek| peek.key.name.clone()));
     assert_eq!(peeked.as_deref(), Some("moved"));
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// What the status line says.
+fn said(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    let status = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.read(cx).status.clone());
+    status.map(|s| s.text.to_string()).unwrap_or_default()
+}
+
+/// Gives alpha the name "moved" and beta the name "alpha" in what the app
+/// lists, both in one list, as two clients at once would.
+fn swap_names(p: &mut Terminals, node: &str) {
+    let renamed = |sessions: &mut Vec<ahjo_terminals_contract::Session>| {
+        for s in sessions {
+            s.name = match s.name.as_str() {
+                "alpha" => "moved".into(),
+                "beta" => "alpha".into(),
+                other => other.into(),
+            };
+        }
+    };
+    renamed(&mut p.fleet.get_mut(node).unwrap().sessions);
+    renamed(&mut p.fleet.all);
+}
+
+/// Waits until the app lists alpha and beta with when they were made, and
+/// gives their ids.
+fn both_known(
+    page: &Entity<Terminals>,
+    node: &str,
+    cx: &mut VisualTestContext,
+) -> [(Key, String); 2] {
+    ["alpha", "beta"].map(|name| {
+        let key = Key {
+            node: node.into(),
+            user: String::new(),
+            name: name.into(),
+        };
+        let known = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| {
+                let s = p.fleet.session(&key)?;
+                s.created.map(|_| s.id.clone())
+            })
+        };
+        until(cx, "a session and when it was made", |cx| {
+            known(cx).is_some()
+        });
+        let id = known(cx).unwrap();
+        (key, id)
+    })
+}
+
+/// While the node has not said when the session with alpha's id was made, it
+/// may be another's after a restart of tmux: Kill leaves it alone (ahjo-8g52).
+#[gpui::test]
+fn a_menu_kills_no_session_it_is_not_sure_of(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-kill-unsure") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "kill-unsure", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let [(alpha, _), _] = both_known(&page, &running.node, cx);
+    let kill = page.read_with(cx, |p, _| {
+        let rows = p.row_menu(&alpha);
+        let kill = rows.into_iter().find(|r| r.label.starts_with("Kill"));
+        kill.and_then(|r| r.run).expect("the menu kills")
+    });
+    cx.update(|window, cx| {
+        page.update(cx, |p, _| {
+            let all = p.fleet.all.iter_mut();
+            for s in all.filter(|s| s.name == "alpha") {
+                s.created = None;
+            }
+        });
+        kill(window, cx);
+    });
+    until(cx, "why alpha is not killed", |cx| {
+        said(&shell, cx).starts_with("Could not kill alpha: its device has not said")
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Nor does Edit name open for it: the name typed stays on offer until the
+/// node has said (ahjo-8g52).
+#[gpui::test]
+fn a_refused_name_waits_for_its_session_to_be_known(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-rename-unsure") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "rename-unsure", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let [(alpha, _), _] = both_known(&page, &running.node, cx);
+    refused_behind(&page, &running, &alpha, cx);
+    let status = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.read(cx).status.clone());
+    let edit = status.and_then(|s| s.action).expect("Edit name").1;
+    cx.update(|window, cx| {
+        page.update(cx, |p, _| {
+            for s in &mut p.fleet.all {
+                s.created = None;
+            }
+        });
+        edit(window, cx);
+    });
+    until(cx, "why the field stays shut", |cx| {
+        said(&shell, cx).starts_with("Could not rename alpha to beta: its device has not said")
+    });
+    assert!(cx.debug_bounds("session-name-field").is_none());
+    tmux(&running, &["new-window", "-d", "-t", "=alpha"]);
+    both_known(&page, &running.node, cx);
+    click(cx, "status-action".into());
+    until(cx, "the name's field", |cx| {
+        cx.debug_bounds("session-name-field").is_some()
+    });
+    let typed = page.read_with(cx, |p, cx| p.name_edit.read(cx).text(cx));
+    assert_eq!(typed, "beta");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Kill on the rail's picked rows ends the sessions picked, not one that
+/// took a picked one's name, and names one that is gone (ahjo-qkxz).
+#[gpui::test]
+fn a_pick_kills_the_sessions_picked(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-kill-picked") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "kill-picked", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let [(alpha, _), (beta, beta_id)] = both_known(&page, &running.node, cx);
+    let kill = |cx: &mut VisualTestContext, picked: &[&Key], change: fn(&mut Terminals, &str)| {
+        page.update(cx, |p, _| p.pick.clear());
+        for key in picked {
+            let row: &'static str = Box::leak(format!("row-{}", key.text()).into_boxed_str());
+            let row = cx.debug_bounds(row).expect("its row");
+            cx.simulate_click(row.center(), Modifiers::control());
+        }
+        cx.update(|window, cx| {
+            let run = page.update(cx, |p, _| {
+                let run = p.pick_menu().remove(0).run.expect("the menu kills");
+                change(p, &running.node);
+                run
+            });
+            run(window, cx);
+        });
+    };
+    // Both gone from the list: neither is touched.
+    let listed = page.read_with(cx, |p, _| p.fleet.all.clone());
+    kill(cx, &[&alpha, &beta], |p, _| {
+        for s in &mut p.fleet.all {
+            s.created = Some(1);
+        }
+    });
+    until(cx, "why neither is killed", |cx| {
+        said(&shell, cx) == "Killed 0 of 2 \u{2014} failed: alpha (it is gone), beta (it is gone)"
+    });
+
+    page.update(cx, |p, cx| {
+        p.fleet.all = listed;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    kill(cx, &[&alpha], swap_names);
+    until(cx, "one session killed", |_| {
+        tmux(&running, &["list-sessions", "-F", "#{session_id}"])
+            .lines()
+            .count()
+            == 1
+    });
+    let left = tmux(&running, &["list-sessions", "-F", "#{session_id}"]);
+    assert_eq!(left, beta_id, "beta runs on");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Tidy kills the sessions it asked about, and leaves one alone that took
+/// the name of one of them, saying so (ahjo-qkxz).
+#[gpui::test]
+fn tidy_kills_only_the_sessions_it_asked_about(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-tidy-moved") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "tidy-moved", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    both_known(&page, &running.node, cx);
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            // Neither is typed into, and both were quiet for days.
+            p.settings.workspace.tabs[0].windows[0].sessions.clear();
+            for s in &mut p.fleet.all {
+                (s.last, s.active) = (Some(0), Some(false));
+            }
+            let tidy = p.tidy();
+            p.tidy_list.selection = tidy.opening();
+            p.tidy_list
+                .selection
+                .pick
+                .keys
+                .retain(|k, _| k.ends_with(":alpha"));
+            let asked = tidy.to_end(&p.tidy_list.selection);
+            assert_eq!(asked.len(), 1);
+            swap_names(p, &running.node);
+            p.end_tidy(&asked, cx);
+            cx.notify();
+        });
+    });
+    until(cx, "what was left alone", |cx| {
+        said(&shell, cx) == "Killed 0 of 1 \u{2014} failed: alpha (it changed meanwhile)"
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A name refused as another is taken up is offered again once that one is
+/// done (ahjo-8g52).
+#[gpui::test]
+fn a_name_refused_beside_one_taken_up_is_offered_after_it(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-rename-refused-both") else {
+        return;
+    };
+    let (_, cx, settings) = open_with_alpha(&running, "rename-refused-both", cx);
+    cx.update(|window, _| window.activate_window());
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let named = |name: &str| Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: name.into(),
+    };
+    let typed =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.name_edit.read(cx).text(cx));
+    refused_behind(&page, &running, &named("alpha"), cx);
+    rename_from_menu(&page, &named("beta"), true, cx);
+    cx.simulate_input("al:pha");
+    click(cx, "status-action".into());
+    until(cx, "alpha's name taken up", |cx| typed(cx) == "beta");
+    commit_name(&page, "fine", cx);
+    until(cx, "alpha renamed fine", |cx| {
+        page.read_with(cx, |p, _| {
+            p.renames.is_empty() && p.fleet.session(&named("fine")).is_some()
+        }) && cx.debug_bounds("session-name-field").is_none()
+    });
+    click(cx, "status-action".into());
+    until(cx, "beta's name taken up", |cx| {
+        cx.debug_bounds("session-name-field").is_some()
+    });
+    assert_eq!(typed(cx), "al:pha");
+    commit_name(&page, "good", cx);
+    until(cx, "beta renamed good", |cx| {
+        page.read_with(cx, |p, _| {
+            let has = |name: &str| p.fleet.session(&named(name)).is_some();
+            has("good") && has("fine")
+        })
+    });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 

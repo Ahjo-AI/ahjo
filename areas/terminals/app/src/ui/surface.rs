@@ -6,8 +6,7 @@
 //! same view.
 
 use super::page::Terminals;
-use crate::remote::HeldBy;
-use crate::store::sessions::Key;
+use crate::store::sessions::{HeldBy, Key};
 use ahjo_app_kit::popup::PopupId;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, Render, Subscription,

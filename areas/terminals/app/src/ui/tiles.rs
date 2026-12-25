@@ -1297,7 +1297,7 @@ impl Terminals {
                 acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
                     .key("d"),
             );
-            items.push(acts.row("Peek", Act::Peek(key.clone())));
+            items.push(acts.row("Peek", self.peek_offer(key.clone()).1));
         } else if matches!(
             self.fleet.tile(Some(&Binding {
                 key: key.clone(),
@@ -1337,7 +1337,7 @@ impl Terminals {
                 .runs_on("sessions.send"),
             acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
                 .key("d"),
-            acts.row("Peek", Act::Peek(key.clone())),
+            acts.row("Peek", self.peek_offer(key.clone()).1),
             acts.row("Scroll back", Act::History(i)),
         ];
         let session = self.fleet.session(key);

@@ -6,7 +6,7 @@
 //! launch, kill, rename, mouse and look wait in `actions` until the page
 //! calls their commands.
 
-use crate::store::sessions;
+use crate::store::sessions::{self, HeldBy};
 use crate::store::workspace::LinkState;
 use crate::term::screen::Screen;
 use ahjo_terminals_contract::{
@@ -91,49 +91,6 @@ pub struct Started {
     /// The folder it started in, as the node resolved it.
     pub folder: String,
     pub warning: Option<String>,
-}
-
-/// A session as it was listed, to know it by when its name is another's:
-/// the one a match's pane was seen in, or one an offer is about.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HeldBy {
-    /// tmux's id.
-    pub id: String,
-    /// Its name as last listed.
-    pub name: String,
-    created: Option<i64>,
-}
-
-impl HeldBy {
-    pub fn of(s: &Session) -> Self {
-        Self {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            created: s.created,
-        }
-    }
-
-    /// One a launch started, before the node lists it.
-    pub fn started(id: String, name: String) -> Self {
-        Self {
-            id,
-            name,
-            created: None,
-        }
-    }
-
-    /// Whether `s` is that session, and not one with its number from a tmux
-    /// started again. `None` while the node has not said when `s` was made.
-    pub fn is(&self, s: &Session) -> Option<bool> {
-        if self.id != s.id {
-            return Some(false);
-        }
-        match (self.created, s.created) {
-            (Some(_), None) => None,
-            (Some(then), Some(now)) => Some(then == now),
-            (None, _) => Some(true),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

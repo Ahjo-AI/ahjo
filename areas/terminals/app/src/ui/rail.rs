@@ -161,13 +161,13 @@ impl Terminals {
         let mut shown = 0;
         // What a pick counts from: the rows as drawn, collapsed groups out.
         self.rail_shown.clear();
-        let mut existing = std::collections::HashSet::new();
-        for d in &devices {
-            for n in &d.nodes {
-                existing.extend(n.sessions.iter().map(|s| Key::of(s).text()));
-            }
-        }
-        self.pick.retain_existing(|k| existing.contains(k));
+        let nodes = devices.iter().flat_map(|d| &d.nodes);
+        let listed: Vec<_> = nodes.flat_map(|n| &n.sessions).collect();
+        self.pick.follow(|key, held| {
+            let node = key.split(':').next()?;
+            let s = (listed.iter()).find(|s| s.node == node && held.is(s) != Some(false))?;
+            Some(Key::of(s).text())
+        });
         for d in &devices {
             if !devices::visible_in_search(d, &query) {
                 continue;
@@ -681,7 +681,7 @@ impl Terminals {
         };
         let mut items = vec![];
         if peek {
-            items.push(acts.row("Peek", Act::Peek(key.clone())));
+            items.push(acts.row("Peek", self.peek_offer(key.clone()).1));
         }
         items.extend([
             acts.row(sees, Act::Sees(key.clone())),

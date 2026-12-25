@@ -400,6 +400,11 @@ impl Host {
         self.update_frame(cx, |f, cx| f.withdraw(at, cx));
     }
 
+    /// When what the status line shows now was said (its `Status::at`).
+    pub fn said_at(&self, cx: &App) -> Option<SystemTime> {
+        self.read_frame(cx, |f| f.status_shown().map(|s| s.at))?
+    }
+
     /// A moment's word in the status line.
     pub fn toast(&self, text: &str, cx: &mut App) {
         self.update_frame(cx, |f, cx| f.toast(text, cx));
