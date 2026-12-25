@@ -99,6 +99,8 @@ pub enum Question {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum After {
     Nothing,
+    /// The edit was discarded meanwhile: if this save fails, it is over.
+    Discarded,
     StopEditing(gpui::AnyWindowHandle),
     CloseTab(gpui::AnyWindowHandle),
 }

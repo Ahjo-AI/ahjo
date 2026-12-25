@@ -3056,7 +3056,7 @@ impl Render for BrainApp {
             root = root.child(self.note_veil(&t));
         }
         root = root
-            .children(frame::stack(&self.frame, Cover::Window, window, cx))
+            .children(frame::over_window(&self.frame, window, cx))
             .children(frame::notices(&self.frame, cx));
         // Ctrl+wheel the page read did not take sizes the whole app.
         let me = cx.entity().downgrade();

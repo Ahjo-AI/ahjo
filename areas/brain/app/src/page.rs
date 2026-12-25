@@ -1,7 +1,7 @@
 //! The brain area's part in Swarm: a page without a tab that owns the
 //! Ctrl+Shift+B chord, and the Brain it shows in the window's panel. The
 //! panel's requests live here; its state and drawing stay apart.
-use crate::state::{self, Brain, SETTLE_MS, STILL_READING_MS};
+use crate::state::{self, AGAIN_MS, Brain, SETTLE_MS};
 use ahjo_app_kit::widgets::select::Selectable;
 use ahjo_app_kit::{
     Host, Page,
@@ -78,7 +78,10 @@ impl Page for BrainPage {
         // The serving node came back: what the open panel lists is read
         // again from it.
         if state == Some(LinkState::Open) && self.panel.read(cx).is_open(cx) {
-            self.panel.update(cx, |panel, cx| panel.read_arrivals(cx));
+            self.panel.update(cx, |panel, cx| {
+                panel.read_arrivals(cx);
+                panel.search_again(cx);
+            });
         }
     }
 }
@@ -177,6 +180,7 @@ impl Panel {
             return;
         };
         self.read_arrivals(cx);
+        self.search_again(cx);
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, me), cx);
     }
@@ -225,14 +229,16 @@ impl Panel {
     }
 
     /// Searches after `ms` for what search `asked` was for, unless something
-    /// else is typed by then, and again while the brain still reads its pages.
+    /// else is typed by then, and again while the brain still reads its pages
+    /// or, with the panel in sight, could not answer.
     fn search_in(&self, ms: u64, asked: u32, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(ms))
                 .await;
             let _ = this.update(cx, |panel, cx| {
-                if panel.state.asked != asked {
+                let is_put_away = panel.state.search_error.is_some() && !panel.is_open(cx);
+                if panel.state.asked != asked || is_put_away {
                     return;
                 }
                 panel.call(
@@ -246,8 +252,8 @@ impl Panel {
                         }
                         // Later answers leave the list where it was scrolled.
                         panel.reveal |= is_first;
-                        if panel.state.may_find_more() {
-                            panel.search_in(STILL_READING_MS, asked, cx);
+                        if panel.state.is_unsettled() {
+                            panel.search_in(AGAIN_MS, asked, cx);
                         }
                     },
                     cx,
@@ -255,6 +261,13 @@ impl Panel {
             });
         })
         .detach();
+    }
+
+    /// Searches at once for what the brain could not answer.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = self.state.again() {
+            self.search_in(0, asked, cx);
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {

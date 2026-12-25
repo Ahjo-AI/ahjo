@@ -24,8 +24,8 @@
 //! Code may load it.
 
 use super::{
-    Roots, ancestors, below, git_root, glob, instruction, json_file, main_root, shadow, shown,
-    skills_in, source, with_imports,
+    Roots, ancestors, below, git_root, glob, instruction, json_file, main_root, once, shadow,
+    shown, skills_in, source, with_imports,
 };
 use ahjo_harness_contract::shape::{
     Hook, HookAt, Instruction, Load, Origin, SeenSkill, Server, Setting, Shape, Source,
@@ -65,7 +65,7 @@ pub fn settings_files(roots: &Roots, dir: &Path) -> Vec<Source> {
         more.sort();
         files.extend(more.iter().map(|p| source(p, Origin::Managed, false)));
     }
-    files
+    once(files)
 }
 
 pub fn read(roots: &Roots, dir: &Path) -> Shape {
