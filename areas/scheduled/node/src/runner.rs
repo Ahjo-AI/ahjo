@@ -159,8 +159,8 @@ impl Runner for SessionsRunner {
     }
 }
 
-/// A queued send, settled within `deadline`: one whose turn has not come
-/// by then is withdrawn unsent; one under way gets `grace` more, after
+/// A queued send, settled within `deadline`: one whose text has not begun
+/// to go in by then is withdrawn unsent; one under way gets `grace` more, after
 /// which it is unconfirmed (CHROTE's word) rather than failed.
 async fn settle<D>(d: &mut D, deadline: Duration, grace: Duration) -> Result<(), String>
 where
@@ -185,7 +185,7 @@ where
     }
 }
 
-/// A queued send that can be withdrawn before its turn.
+/// A queued send that can be withdrawn until its text goes in.
 trait Withdraw {
     /// True if it will never be sent; false if it is under way.
     fn withdraw(&self) -> bool;

@@ -820,7 +820,7 @@ impl Deliveries {
                 None => !starts(&turn),
             };
             if is_withdrawn {
-                // Its waiter gave up before its turn: never sent.
+                // Its waiter gave up before its text went in: never sent.
                 continue;
             }
             let mut current = Current {
