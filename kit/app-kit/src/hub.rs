@@ -113,6 +113,8 @@ pub struct Hub {
     pub settings: SettingsFile<Settings>,
     /// The window's stack, status line and toast.
     pub frame: Entity<AppFrame>,
+    /// When the settings' theme was last said to be unknown.
+    theme_unknown: Option<SystemTime>,
     /// The asks each page answers, by page id.
     answers: Vec<(&'static str, &'static [Answers])>,
     /// Nodes whose link is open, as last tracked.
@@ -207,6 +209,7 @@ impl Hub {
             fleet: Fleet::new(net, events),
             settings,
             frame,
+            theme_unknown: None,
             answers: vec![],
             heard: HashSet::new(),
             away: HashSet::new(),
@@ -229,15 +232,20 @@ impl Hub {
 
     /// Draws the app in the theme the settings name, when it is not the
     /// one drawn: every window draws again. A name no direction has is
-    /// reported, and the theme stays.
+    /// reported, and the theme stays; what was said goes once a name is known.
     pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
         let Some(direction) = Direction::from_key(&self.settings.theme) else {
             let text = format!(
                 "No theme is called {:?}; the theme stays as it was",
                 self.settings.theme
             );
-            return self.report(Status::failure(text), cx);
+            let status = Status::failure(text);
+            self.theme_unknown = Some(status.at);
+            return self.report(status, cx);
         };
+        if let Some(at) = self.theme_unknown.take() {
+            self.withdraw(at, cx);
+        }
         if cx.try_global::<Theme>().map(|t| t.direction) != Some(direction) {
             cx.set_global(Theme::new(direction));
             cx.refresh_windows();

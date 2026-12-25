@@ -519,6 +519,24 @@ fn the_theme_picker_is_a_popup_beside_its_control(cx: &mut TestAppContext) {
     assert_eq!(theme(cx), tried, "Enter kept it");
 }
 
+/// A theme picked in the app ends what was said of an unknown one
+/// (ahjo-k5ig, from its review).
+#[gpui::test]
+fn a_theme_picked_ends_what_was_said_of_an_unknown_one(cx: &mut TestAppContext) {
+    let (shell, cx, _) = start(cx);
+    let hub = shell.read_with(cx, |s, _| s.hub().clone());
+    hub.update(cx, |h, cx| {
+        h.settings.theme = "no-such-theme".into();
+        h.apply_theme(cx);
+    });
+    assert!(drawn(cx, "status").is_some(), "the unknown theme is said");
+    click(cx, "tab-settings");
+    click(cx, "setting-app-theme");
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    assert!(drawn(cx, "status").is_none(), "a known one was picked");
+}
+
 #[gpui::test]
 fn a_form_taller_than_the_window_keeps_its_actions_in_view(cx: &mut TestAppContext) {
     let (_, cx, _) = start(cx);
