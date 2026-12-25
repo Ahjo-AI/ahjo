@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use ahjo_core::Error;
-use ahjo_node_kit::{Command, Effect};
+use ahjo_node_kit::{Command, Effect, mcp};
 use ahjo_relay_engine::{WaitUntil, gate_commands, resume_commands};
 use ahjo_relays_contract::{
-    ResumeRequest, RunProjection, RunSendBack, UserPick, UserVerdict, plain_reason, run_commands::*,
+    ResumeRequest, RunProjection, RunSendBack, RunSummary, UserPick, UserVerdict, plain_reason,
+    run_commands::*,
 };
 
 use crate::{
@@ -23,10 +24,7 @@ pub fn commands(m: &Relays) -> Vec<Command> {
         command(m, Reads, |m, args: RunList| {
             let mut runs = m.coordinator.list(args.relay.as_deref(), false)?;
             runs.retain(|run| in_window(run, args.from, args.until));
-            Ok(RunsListed {
-                node: m.node.clone(),
-                runs,
-            })
+            page(m.node.clone(), runs, &args)
         }),
         command(m, Reads, show),
         Command::for_request(Reads, move |args: RunWait| wait(wait_on.clone(), args)),
@@ -473,6 +471,71 @@ pub(super) fn seat_wire(seat: ahjo_relay_engine::AgentSeat) -> ahjo_relays_contr
             seq: wait.seq,
         }),
     }
+}
+
+/// What a chat gets of the runs when it names no limit: this many at most,
+/// in about this many bytes. All of the user's took 140 KB (ahjo-90yz).
+const CHAT_PAGE: usize = 20;
+const CHAT_BYTES: usize = 6_000;
+/// How much of an output's value a chat gets, in characters.
+const CHAT_VALUE: usize = 160;
+
+/// The page of `runs`, the oldest first, that `args` asks for.
+fn page(node: String, mut runs: Vec<RunSummary>, args: &RunList) -> Result<RunsListed, Error> {
+    let total = runs.len();
+    let is_summary = mcp::summary(args.full);
+    let limit = match args.limit {
+        Some(0) => return Err(bad("limit is how many runs a page holds: at least 1")),
+        Some(limit) => Some(limit as usize),
+        None => is_summary.then_some(CHAT_PAGE),
+    };
+    if limit.is_none() && args.cursor.is_none() {
+        return Ok(RunsListed {
+            node,
+            runs,
+            total,
+            next_cursor: None,
+            shortened: None,
+        });
+    }
+    runs.reverse();
+    if let Some(cursor) = &args.cursor {
+        let Some(at) = runs.iter().position(|run| run.run_id == *cursor) else {
+            return Err(bad(format!(
+                "{cursor:?} is not a cursor this listing gave, or its run is gone; list again \
+                 without cursor"
+            )));
+        };
+        runs.drain(..=at);
+    }
+    let after = runs.len();
+    runs.truncate(limit.unwrap_or(usize::MAX));
+    let mut is_cut = false;
+    if is_summary {
+        for output in runs.iter_mut().flat_map(|run| &mut run.outputs) {
+            let value = mcp::cut(&output.value, CHAT_VALUE);
+            is_cut |= value != output.value || !output.picks.is_empty();
+            output.value = value;
+            output.picks.clear();
+        }
+        if args.limit.is_none() {
+            mcp::fit(&mut runs, CHAT_BYTES);
+        }
+    }
+    let left = after - runs.len();
+    let next = runs.last().filter(|_| left > 0);
+    let left_out = [
+        (is_summary && left > 0)
+            .then(|| format!("{left} older runs: next_cursor as cursor, or limit")),
+        is_cut.then(|| "the ends of long outputs and their picks: full, or run_show".to_owned()),
+    ];
+    Ok(RunsListed {
+        node,
+        next_cursor: next.map(|run| run.run_id.clone()),
+        runs,
+        total,
+        shortened: mcp::shortened(left_out.into_iter().flatten()),
+    })
 }
 
 /// Whether a run was going at some time in `[from, until)`: started before

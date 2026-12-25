@@ -88,7 +88,7 @@ async fn show(
         ),
         ask(
             &commands,
-            ahjo_relays_contract::run_commands::RunList::default()
+            ahjo_relays_contract::run_commands::RunList::every()
         ),
         ask(
             &commands,

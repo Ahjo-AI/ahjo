@@ -15,6 +15,8 @@ const SESSIONS: usize = 27;
 const CHILDREN: usize = 22;
 const OTHERS: usize = 240;
 const PAGES: usize = 40;
+const RUNS: usize = 60;
+const FAILURES: usize = 150;
 /// How many of the sessions ask for something on an ordinary day.
 const ASKING: usize = 3;
 
@@ -137,6 +139,50 @@ fn pages() -> Vec<(String, String)> {
     (0..PAGES).map(page).collect()
 }
 
+/// The ledger of the `n`th run, ended, with what it was given and gave as
+/// long as the user's.
+fn ledger(n: usize) -> String {
+    let at = |second| format!("2026-12-{:02}T{:02}:00:{second:02}Z", n / 24 + 1, n % 24);
+    let event = |seq: u64, kind: &str, data: Value| {
+        json!({
+            "ts": at(seq), "run_id": run(n), "seq": seq, "type": kind, "actor": "agent:cc-connector",
+            "relay_id": "rly_review", "relay_rev": 3, "data": data,
+        })
+    };
+    let input = json!({ "name": "brief", "kind": "text", "value": prose(900) });
+    let output = json!({
+        "name": "summary", "kind": "text", "value": prose(1_200), "card_id": "end_done",
+        "port_id": "in", "attempt": 1,
+    });
+    let started = json!({ "relay_slug": "review-a-change", "inputs": [input] });
+    let ended = json!({ "outputs": [output] });
+    let (first, last) = (
+        event(1, "run_started", started),
+        event(2, "run_succeeded", ended),
+    );
+    format!("{first}\n{last}\n")
+}
+
+fn run(n: usize) -> String {
+    format!("run_20261201_{n:04}")
+}
+
+/// The user's journal: a service that failed `FAILURES` times this week.
+fn journal() -> String {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_micros();
+    let failed = |n: usize| {
+        let at = (now - 3_600_000_000 * (n as u128 + 1)).to_string();
+        let entry = json!({
+            "__CURSOR": format!("c{n}"), "__REALTIME_TIMESTAMP": at, "_PID": "1", "_UID": "1000",
+            "MESSAGE_ID": "d9b373ed55a64feb8242e02dbe79a49c", "UNIT_RESULT": "exit-code",
+            "USER_UNIT": "gallery-of-pictures.service", "USER_INVOCATION_ID": format!("i{n}"),
+            "MESSAGE": line(200),
+        });
+        format!("{entry}\n")
+    };
+    (0..FAILURES).rev().map(failed).collect()
+}
+
 /// `command` as `door` answers it.
 async fn read(door: SocketAddr, command: &str, arguments: &Value) -> Value {
     runs(door, "command_read", command, arguments).await
@@ -191,6 +237,17 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
          comments) cat .beads/comments.json ;;\n  config) echo '{\"value\":\"app\"}' ;;\n  \
          update|dep) echo '[{}]' ;;\n  *) exit 1 ;;\nesac\n",
     );
+    std::fs::write(bin.join("journal"), journal()).unwrap();
+    write_script(
+        &bin.join("journalctl"),
+        "#!/bin/sh\ncase \"$*\" in\n  *--list-boots*) echo '[]' ;;\n  \
+         *--user*MESSAGE_ID*) cat \"$(dirname \"$0\")/journal\" ;;\nesac\n",
+    );
+    write_script(
+        &bin.join("systemctl"),
+        "#!/bin/sh\n[ \"$1\" = --user ] && shift\ncase \"$1\" in\n  list-*) echo '[]' ;;\n  \
+         show) shift; for a; do case \"$a\" in -*) ;; *) printf 'Id=%s\\nLoadState=loaded\\n\\n' \"$a\" ;; esac; done ;;\nesac\n",
+    );
     for n in 0..SESSIONS {
         let name = session(n);
         let folder = store.to_str().unwrap();
@@ -206,6 +263,11 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
     );
     let (_tmux, node) = fresh_node_on(tmux, &more);
     let (door, own) = (node.door(), node.address);
+    let ledgers = node.dir().join("relays/runs");
+    std::fs::create_dir_all(&ledgers).unwrap();
+    for n in 0..RUNS {
+        std::fs::write(ledgers.join(format!("{}.ndjson", run(n))), ledger(n)).unwrap();
+    }
 
     for tries in 0.. {
         let listed = read(own, "session_list", &json!({})).await;
@@ -278,6 +340,41 @@ async fn what_a_chat_gets_by_default_is_short_and_says_what_gives_the_rest() {
             _ => assert_eq!(full, whole, "{command}"),
         }
     }
+
+    // The newest of the runs and of what happened on the machine, and how
+    // many more there are (ahjo-90yz).
+    let short = runs(door, "command_read", "run_list", &json!({})).await;
+    let whole = runs(own, "command_read", "run_list", &json!({})).await;
+    held("run_list", &short, whole.to_string().len());
+    let all = whole["runs"].as_array().unwrap();
+    assert_eq!((all.len(), &short["total"]), (RUNS, &json!(RUNS)));
+    let page = short["runs"].as_array().unwrap();
+    assert_eq!(page[0]["run_id"], run(RUNS - 1).as_str());
+    let said = short["shortened"].as_str().unwrap();
+    let left = format!("{} older runs", RUNS - page.len());
+    for way in [&*left, "next_cursor as cursor", "limit", "full"] {
+        assert!(said.contains(way), "run_list names no {way}: {said}");
+    }
+    let full = runs(door, "command_read", "run_list", &json!({ "full": true })).await;
+    assert_eq!(full, whole);
+
+    let kinds = json!({ "kinds": ["failure"] });
+    let short = runs(door, "command_read", "event_list", &kinds).await;
+    let whole = runs(own, "command_read", "event_list", &kinds).await;
+    held("event_list", &short, whole.to_string().len());
+    let page = short["events"].as_array().unwrap();
+    assert_eq!(page[..], whole["events"].as_array().unwrap()[..page.len()]);
+    assert_eq!(whole["events"].as_array().unwrap().len(), FAILURES);
+    assert_eq!(short["left_out"], FAILURES - page.len());
+    let said = short["shortened"].as_str().unwrap();
+    for way in [
+        &*format!("{} older", FAILURES - page.len()),
+        "limit",
+        "until",
+    ] {
+        assert!(said.contains(way), "event_list names no {way}: {said}");
+    }
+    assert!(whole.get("shortened").is_none(), "{whole}");
 
     // A change to an issue answers a chat with as little of it (ahjo-v6a1).
     for (command, arguments) in [

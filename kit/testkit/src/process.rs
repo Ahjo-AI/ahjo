@@ -19,6 +19,11 @@ pub struct Node {
 }
 
 impl Node {
+    /// The folder it keeps its settings and what it makes in.
+    pub fn dir(&self) -> std::path::PathBuf {
+        self.home.join(".config/ahjo")
+    }
+
     /// Starts `command`, an `ahjo serve` without `--listen`, on `listen`, and
     /// returns once the node reports serving there. Port 0 takes the port the
     /// node binds, so no port is picked and released before it binds. A node

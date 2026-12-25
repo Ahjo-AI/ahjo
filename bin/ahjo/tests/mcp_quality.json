@@ -46,6 +46,8 @@
     "issue_edit": 6400,
     "issue_comment": 6700,
     "issue_link": 6400,
+    "run_list": 6300,
+    "event_list": 6300,
     "brain_search": 4300,
     "brain_show": 10200
   }

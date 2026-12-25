@@ -208,9 +208,8 @@ impl Terminals {
 
     fn read_relays(&mut self, opening: u64, node: String, cx: &mut Context<Self>) {
         let read = RunList {
-            relay: None,
             from: Some(now_ms()),
-            until: None,
+            ..RunList::default()
         };
         let task = self.host.call(NodeId(node.clone()), read, cx);
         cx.spawn(async move |page, cx| {
