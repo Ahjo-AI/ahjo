@@ -133,6 +133,7 @@ pub trait Channel: Send {
 }
 
 type Call = dyn Fn(Value) -> BoxFuture<'static, Result<Value, Error>> + Send + Sync;
+type Understands = dyn Fn(&Value) -> Result<(), Error> + Send + Sync;
 
 /// What running a command does to the node and what it reaches, declared
 /// with the command: an MCP client reads it as the tool's annotations
@@ -185,7 +186,7 @@ pub struct Command {
     pub output_schema: Arc<Value>,
     pub call: Arc<Call>,
     /// Refuses arguments it would not take whole, running nothing.
-    pub(crate) understands: Arc<dyn Fn(&Value) -> Result<(), Error> + Send + Sync>,
+    pub(crate) understands: Arc<Understands>,
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `command_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
