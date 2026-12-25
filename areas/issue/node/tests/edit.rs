@@ -15,7 +15,7 @@ static BD: OnceLock<String> = OnceLock::new();
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_issue::build_with(
         setup,
-        ahjo_issue::Bd::new(BD.get().unwrap()),
+        ahjo_issue::Bd::new(BD.get().unwrap()).waited_for(Duration::from_secs(30)),
         ahjo_issue::Gh::new("/nonexistent/gh-must-not-run"),
     )
 }
@@ -910,6 +910,11 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
     assert!(edited.contains("may have been made or not"), "{edited}");
     assert!(
         created.contains("issue_search a new item's title"),
+        "{created}"
+    );
+    // A search may answer from before the change (ahjo-k1dq.18).
+    assert!(
+        created.contains("with this store under earlier does not settle it"),
         "{created}"
     );
     assert!(shown.contains("try again in a minute"), "{shown}");

@@ -96,6 +96,17 @@ _Avoid_: session stem, handoff (for these)
 What needs the user across sessions, relay runs, scheduled prompts and
 issues, in one read: `attention_show` (`ahjo attention show`).
 
+## Brain
+
+**Inbox**:
+What has been put into a brain and is not filed yet: a thought, a link or a
+file.
+_Avoid_: intake, mouth
+
+**Original**:
+A thing put into a brain, kept whole as it came. A record
+(`/srv/GLOSSARY.md`).
+
 ## Scheduled prompts
 
 **Scheduled prompt**:

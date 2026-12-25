@@ -8,11 +8,17 @@
 //! `AHJO_AGENT_SEATS=claude,codex cargo test -p ahjo-terminals agent_seats_submit`.
 //! Linux and macOS only, as tmux is.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use ahjo_term::backend::tmux::Socket;
+use ahjo_term::backend::{Attaching, Backend, Reply, Stream};
 use ahjo_term::engine::{Engine, NotReady, NotSubmitted, PaneInputBlocked};
 use ahjo_testkit::fresh_dir;
 use ahjo_testkit::tmux::{Server, eventually, write_script};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
 
 /// The pane of the only session, once seeded.
 async fn seeded_pane(engine: &Engine) -> u32 {
@@ -677,6 +683,473 @@ async fn a_text_for_a_harness_that_quit_is_not_run_by_its_shell() {
     })
     .await;
     assert!(!ran.exists());
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: the shell a harness left is known by what read the terminal
+/// as the harness was started: one inside the pane's first shell, or one
+/// Ahjo has no name for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_that_quit_is_told_from_any_shell_it_was_started_in() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let other = server.dir().join("elvish");
+    std::fs::copy("/bin/bash", &other).unwrap();
+    let config = crate::launch::Config::parse("harness quits false").unwrap();
+    for (name, start) in [
+        ("inside", "/bin/bash".to_owned()),
+        ("unknown", format!("exec '{}'", other.display())),
+    ] {
+        let rc = server.dir().join("bashrc");
+        let startup = format!(
+            "PS1='$ '\nif [ -z \"$IN\" ]; then IN=1 {start} --noprofile --rcfile '{}' -i; fi\n",
+            rc.display()
+        );
+        if name == "inside" {
+            launched_shell(&server, &engine, &startup).await;
+        } else {
+            std::fs::write(&rc, &startup).unwrap();
+        }
+        let request = crate::launch::Launch {
+            harness: "quits".into(),
+            folder: server.dir().to_string_lossy().into_owned(),
+            name: name.into(),
+            flags: String::new(),
+            user: String::new(),
+            install_completion_hooks: false,
+            size: None,
+            issue: None,
+        };
+        let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+            .await
+            .unwrap();
+        assert_eq!(result.warning, None, "{name}");
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+        let marker = server.dir().join(format!("ran-{name}"));
+        let line = format!("touch '{}'", marker.display());
+        let sent = engine
+            .deliver_when_ready(pane, line, true, Duration::from_secs(20))
+            .await
+            .unwrap()
+            .await;
+        let error = sent.expect_err(name);
+        assert!(
+            error.is::<ahjo_term::engine::HarnessGone>(),
+            "{name}: {error:#}"
+        );
+        assert!(!marker.exists(), "{name}");
+    }
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: a shell without job control keeps what it runs in its own
+/// process group. A harness at work there is not taken for one that quit.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let other = server.dir().join("elvish");
+    std::fs::copy("/bin/bash", &other).unwrap();
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\nprintf '\\033[?2004h'\nexec cat > \"$1\"\n",
+    );
+    let rc = server.dir().join("bashrc");
+    // At the prompt: bash takes it back after its startup file.
+    let known = "PS1='$ '\nPROMPT_COMMAND='set +m'\n".to_owned();
+    let unknown = format!(
+        "{known}if [ -z \"$IN\" ]; then export IN=1; exec '{}' --noprofile --rcfile '{}' -i; fi\n",
+        other.display(),
+        rc.display()
+    );
+    for (name, startup) in [("known", known), ("unknown", unknown)] {
+        if name == "known" {
+            launched_shell(&server, &engine, &startup).await;
+        } else {
+            std::fs::write(&rc, &startup).unwrap();
+        }
+        let file = server.dir().join(format!("read-{name}"));
+        let line = format!("harness works {}", harness.display());
+        let config = crate::launch::Config::parse(&line).unwrap();
+        let request = crate::launch::Launch {
+            harness: "works".into(),
+            folder: server.dir().to_string_lossy().into_owned(),
+            name: name.into(),
+            flags: format!("'{}'", file.display()),
+            user: String::new(),
+            install_completion_hooks: false,
+            size: None,
+            issue: None,
+        };
+        let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+            .await
+            .unwrap();
+        assert_eq!(result.warning, None, "{name}");
+        eventually("the harness at work", || file.exists().then_some(())).await;
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+        let wait = Duration::from_secs(20);
+        let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+        let sent = sent.await.unwrap().await;
+        sent.unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        eventually("the brief", || {
+            read(&file).contains("a brief").then_some(())
+        })
+        .await;
+    }
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: a session marked as a harness's before the engine has listed
+/// it, as a launch that did not attach marks it, is one all the same. Which
+/// shell it was started from is not known then; a shell inside the pane's
+/// first one is told by its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    engine.ready().await;
+    let shell = "/bin/bash --noprofile --norc -i";
+    for (name, shell) in [
+        ("first", format!("exec {shell}")),
+        #[cfg(target_os = "linux")]
+        ("inside", format!("/bin/bash -c '{shell}; true'")),
+    ] {
+        let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", &shell]);
+        let id = id.trim();
+        engine.runs_harness(id);
+        engine.fresh().await;
+        let pane = eventually("its pane", || {
+            let sessions = engine.snapshot().sessions;
+            let pane = sessions.iter().find(|s| s.id == id)?.panes.first()?.id;
+            engine.text(pane).map(|_| pane)
+        })
+        .await;
+        // Its prompt again, now that it is followed: it could take a paste.
+        server.run(&["send-keys", "-t", id, "Enter"]);
+        let marker = server.dir().join(name);
+        let line = format!("touch '{}'", marker.display());
+        let error = engine
+            .deliver_when_ready(pane, line, true, Duration::from_secs(20))
+            .await
+            .unwrap()
+            .await
+            .expect_err(name);
+        assert!(
+            error.is::<ahjo_term::engine::HarnessGone>(),
+            "{name}: {error:#}"
+        );
+        assert!(!marker.exists(), "{name}");
+    }
+    engine.stop().await;
+}
+
+/// A tmux server whose followers are held back or lost.
+struct Interrupted {
+    socket: Socket,
+    /// No follower attaches until it has a permit.
+    opens: Arc<Semaphore>,
+    /// The next follower to press Enter is lost before tmux's answer. Its
+    /// own client stays until `lets_go` has a permit, so tmux does press it.
+    ends_at_enter: Arc<AtomicBool>,
+    lets_go: Arc<Semaphore>,
+}
+
+impl Interrupted {
+    fn new(server: &Server) -> Interrupted {
+        Interrupted {
+            socket: server.socket(),
+            opens: Arc::new(Semaphore::new(1)),
+            ends_at_enter: Arc::default(),
+            lets_go: Arc::new(Semaphore::new(0)),
+        }
+    }
+}
+
+impl Backend for Interrupted {
+    fn launch_gate(&self, channel: &str) -> Option<String> {
+        self.socket.launch_gate(channel)
+    }
+    fn has_pane_modes(&self) -> bool {
+        self.socket.has_pane_modes()
+    }
+    fn create_session<'a>(
+        &'a self,
+        spec: &'a ahjo_term::SessionSpec,
+    ) -> Reply<'a, ahjo_term::SessionRef> {
+        self.socket.create_session(spec)
+    }
+    fn kill_session<'a>(&'a self, session: &'a ahjo_term::SessionRef) -> Reply<'a, ()> {
+        self.socket.kill_session(session)
+    }
+    fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        self.socket.command(args)
+    }
+    fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
+        self.socket.size(session, cols, rows)
+    }
+    fn stream<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, Stream> {
+        self.socket.stream(args)
+    }
+    fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
+        Box::pin(async move {
+            drop(self.opens.acquire().await?);
+            let mut client = self.socket.attach(session).await?;
+            if !self.ends_at_enter.load(Ordering::SeqCst) {
+                return Ok(client);
+            }
+            let (app_read, mut to_app) = tokio::io::duplex(64 * 1024);
+            let (from_app, app_write) = tokio::io::duplex(64 * 1024);
+            let mut reader =
+                std::mem::replace(&mut client.reader, Box::pin(BufReader::new(app_read)));
+            let mut writer = std::mem::replace(&mut client.writer, Box::pin(app_write));
+            let watcher = client.watcher.take();
+            let (ends, lets_go) = (self.ends_at_enter.clone(), self.lets_go.clone());
+            tokio::spawn(async move {
+                let _watcher = watcher;
+                let mut asked = BufReader::new(from_app);
+                let (mut line, mut answer) = (Vec::new(), Vec::new());
+                loop {
+                    tokio::select! {
+                        read = asked.read_until(b'\n', &mut line) => {
+                            if read.unwrap_or(0) == 0 {
+                                break;
+                            }
+                            let presses = String::from_utf8_lossy(&line).contains(" Enter'");
+                            if presses && ends.swap(false, Ordering::SeqCst) {
+                                drop(to_app);
+                                let _ = writer.write_all(&line).await;
+                                let _ = writer.flush().await;
+                                let _ = lets_go.acquire().await;
+                                return;
+                            }
+                            if writer.write_all(&line).await.is_err() || writer.flush().await.is_err() {
+                                break;
+                            }
+                            line.clear();
+                        }
+                        read = reader.read_until(b'\n', &mut answer) => {
+                            if read.unwrap_or(0) == 0 || to_app.write_all(&answer).await.is_err() {
+                                break;
+                            }
+                            answer.clear();
+                        }
+                    }
+                }
+                let _ = writer.shutdown().await;
+            });
+            Ok(client)
+        })
+    }
+}
+
+/// ahjo-z6xf: a launch the engine did not attach to in time types no command,
+/// so no agent is there to wait for. A text for it goes into no shell, one
+/// Ahjo has no name for either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_for_an_agent_that_was_never_started_goes_into_no_shell() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("bootstrap", 80, 24);
+    let other = server.dir().join("elvish");
+    std::fs::copy("/bin/bash", &other).unwrap();
+    let shell = server.dir().join("shell");
+    write_script(
+        &shell,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = -c ]; then exec /bin/bash \"$@\"; fi\nexec '{}' --noprofile --norc -i\n",
+            other.display()
+        ),
+    );
+    server.run(&["set-option", "-g", "default-shell", shell.to_str().unwrap()]);
+    let mut held_back = Interrupted::new(&server);
+    let opens = Arc::new(Semaphore::new(0));
+    held_back.opens = opens.clone();
+    let engine = Engine::start(held_back);
+    let config = crate::launch::Config::parse("harness works cat").unwrap();
+    let request = crate::launch::Launch {
+        harness: "works".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "agent".into(),
+        flags: String::new(),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    let warning = result.warning.unwrap();
+    assert!(warning.contains("works did not start"), "{warning}");
+
+    opens.add_permits(1);
+    let pane = eventually("its pane", || {
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions
+            .iter()
+            .find(|s| s.id == result.id)?
+            .panes
+            .first()?
+            .id;
+        engine.text(pane).map(|_| pane)
+    })
+    .await;
+    // Its prompt again, now that it is followed: it could take a paste.
+    server.run(&["send-keys", "-t", &result.id, "Enter"]);
+    let marker = server.dir().join("ran");
+    let line = format!("touch '{}'", marker.display());
+    let sent = engine.deliver_when_ready(pane, line, true, Duration::from_secs(20));
+    let error = sent
+        .await
+        .unwrap()
+        .await
+        .expect_err("it went into the shell");
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert!(!marker.exists());
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: a launch can fail after its Enter was sent, when the client
+/// that sent it is lost before tmux answers. The agent comes up all the same,
+/// and a text that waits for it gets there.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_came_up_though_its_launch_failed_gets_its_text() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let lost = Interrupted::new(&server);
+    lost.ends_at_enter.store(true, Ordering::SeqCst);
+    let (ends, lets_go) = (lost.ends_at_enter.clone(), lost.lets_go.clone());
+    let engine = Engine::start(lost);
+    launched_shell(&server, &engine, "PS1='$ '\n").await;
+    // It says that it takes a paste with each line it reads.
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\n: > \"$1\"\nwhile IFS= read -r line; do printf '\\033[?2004h'; printf '%s\\n' \"$line\" >> \"$1\"; done\n",
+    );
+    let file = server.dir().join("read");
+    let config = format!("harness works {}", harness.display());
+    let config = crate::launch::Config::parse(&config).unwrap();
+    let request = crate::launch::Launch {
+        harness: "works".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "agent".into(),
+        flags: format!("'{}'", file.display()),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    let warning = result.warning.unwrap();
+    assert!(warning.contains("works did not start"), "{warning}");
+    assert!(!ends.load(Ordering::SeqCst), "lost at its Enter");
+    eventually("the agent, up all the same", || file.exists().then_some(())).await;
+    lets_go.add_permits(1);
+
+    engine.fresh().await;
+    let pane = eventually("its pane, followed anew", || {
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions
+            .iter()
+            .find(|s| s.id == result.id)?
+            .panes
+            .first()?
+            .id;
+        engine.text(pane).map(|_| pane)
+    })
+    .await;
+    server.run(&["send-keys", "-t", &result.id, "Enter"]);
+    let wait = Duration::from_secs(20);
+    let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the brief", || {
+        read(&file).contains("a brief").then_some(())
+    })
+    .await;
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: a session is still an agent's once the client that followed it
+/// is gone and another follows. One marked that no listing holds is not kept:
+/// a tmux that starts again gives its id to another.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_of_a_harness_lasts_as_long_as_its_session() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let shell = "exec /bin/bash --noprofile --norc -i";
+    let new = || {
+        let id = server.run(&["new-session", "-d", "-P", "-F", "#{session_id}", shell]);
+        id.trim().to_owned()
+    };
+    let first = new();
+    let engine = Engine::start(server.socket());
+    // The engine's own process attaches each time: only when tells them apart.
+    let followed_since = || {
+        let args = ["list-clients", "-t", &first, "-F", "#{client_created}"];
+        server.run(&args).trim().parse::<u64>().ok()
+    };
+    let pane_of = |id: String| {
+        let engine = &engine;
+        async move {
+            eventually("its pane", || {
+                let sessions = engine.snapshot().sessions;
+                let pane = sessions.iter().find(|s| s.id == id)?.panes.first()?.id;
+                engine.text(pane).map(|_| pane)
+            })
+            .await
+        }
+    };
+    pane_of(first.clone()).await;
+    engine.runs_harness(&first);
+    let before = eventually("a follower", followed_since).await;
+    eventually("the next second", || {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        (now > before).then_some(())
+    })
+    .await;
+    server.run(&["detach-client", "-s", &first]);
+    eventually("another follower", || {
+        followed_since().filter(|since| *since > before)
+    })
+    .await;
+    let pane = pane_of(first.clone()).await;
+    let wait = Duration::from_secs(20);
+    let brief = engine.deliver_when_ready(pane, "true".into(), true, wait);
+    let error = brief.await.unwrap().await.unwrap_err();
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+
+    // The id of the next session to come.
+    let number: u32 = first.trim_start_matches('$').parse().unwrap();
+    let next = format!("${}", number + 1);
+    engine.runs_harness(&next);
+    engine.fresh().await;
+    assert_eq!(new(), next);
+    engine.fresh().await;
+    let pane = pane_of(next.clone()).await;
+    // Its prompt again, now that it is followed: it turns bracketed paste on.
+    server.run(&["send-keys", "-t", &next, "Enter"]);
+    let marker = server.dir().join("ran");
+    let line = format!("touch '{}'", marker.display());
+    let sent = engine.deliver_when_ready(pane, line, true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the shell runs it", || marker.exists().then_some(())).await;
     engine.stop().await;
 }
 

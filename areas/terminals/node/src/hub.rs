@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::agent_events::hooks::Hooks;
@@ -20,11 +20,13 @@ use crate::agent_events::{Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
 use crate::place::{Found, Place, Places};
-use crate::private::PrivateWorkspaces;
+use crate::private::{self, PrivateWorkspaces};
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail};
+use ahjo_term::engine::{
+    Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typist, Untaken,
+};
 use ahjo_terminals_contract::commands::UnlistedServer;
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
@@ -182,16 +184,17 @@ impl Hub {
             }),
         };
         let private = self.private.as_ref().is_some_and(|private| {
-            let below = |path: &std::path::Path| private.holds(Some(&path.to_string_lossy()));
-            private.holds(launch_folder.as_deref())
-                || private.holds(now)
+            let roots = private.now();
+            let holds = |folder: Option<&str>| private::holds(&roots, folder);
+            holds(launch_folder.as_deref())
+                || holds(now)
                 || match &found {
-                    None => private.holds(None),
+                    None => holds(None),
                     Some(Found { ways, project }) => {
                         (ways.as_ref()).map_or_else(
-                            || private.holds(None),
-                            |ways| ways.iter().any(|way| below(way)),
-                        ) || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
+                            || holds(None),
+                            |ways| ways.iter().any(|way| roots.holds(way)),
+                        ) || (project.as_ref()).is_some_and(|p| roots.holds(p.folder.as_ref()))
                     }
                 }
         });
@@ -221,7 +224,9 @@ impl Hub {
             .command(&["list-panes", "-s", "-t", id, "-F", "#{pane_current_path}"])
             .await?;
         let mut folders = folders.lines().map(|f| Some(f).filter(|f| !f.is_empty()));
-        let is_private = self.place(&known).private || folders.any(|folder| private.holds(folder));
+        let roots = private.now();
+        let is_private =
+            self.place(&known).private || folders.any(|folder| private::holds(&roots, folder));
         if private.has_changed() {
             self.generation.send_modify(|n| *n += 1);
         }
@@ -718,6 +723,19 @@ impl Hub {
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
         let (server, pane) = self.pane(pane).context("unknown pane")?;
         server.engine.send_input(pane, data).await
+    }
+
+    /// What a client typed into the pane, told to `untaken` with the pane's
+    /// id and why if it goes nowhere ([`Engine::type_input`]).
+    pub async fn type_input(
+        &self,
+        pane: PaneId,
+        data: Vec<u8>,
+        untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
+    ) -> Result<()> {
+        let by = Typist { pane, untaken };
+        let (server, pane) = self.pane(pane).context("unknown pane")?;
+        server.engine.type_input(pane, data, by).await
     }
 
     /// Pastes `text` into the pane, then presses Enter if asked; text

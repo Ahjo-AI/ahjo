@@ -28,7 +28,7 @@ pub use channel::Channel;
 pub use config::{ADDING, Config};
 pub(crate) use edit::change_stands;
 pub use github::Gh;
-pub use poller::Issues;
+pub use poller::{Issues, Reading};
 
 /// An item known to be absent, as opposed to a tracker that failed to answer.
 #[derive(Debug)]

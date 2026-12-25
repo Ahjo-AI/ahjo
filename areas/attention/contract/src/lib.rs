@@ -130,7 +130,7 @@ pub struct Unavailable {
     pub part: String,
     /// The command that was run for it.
     pub command: String,
-    /// The error's code: area_off when its area is turned off, timeout when it did not answer in time, unlisted when a tmux server could not be listed and its sessions are told as they were.
+    /// The error's code: area_off when its area is turned off, timeout when it did not answer in time, unlisted when a tmux server could not be listed and its sessions are told as they were, earlier when a project is still being read and its issues are told as last read.
     pub code: String,
     pub message: String,
 }

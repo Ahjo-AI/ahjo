@@ -16,6 +16,7 @@ use ahjo_admission as engine;
 use ahjo_admission::{CardNeed, Class};
 use ahjo_host_contract::claims::{self, AskingSession, GpuNeed};
 use ahjo_host_contract::record::{Measured, UserRef};
+use ahjo_node_kit::private::PrivateList;
 use serde::Deserialize;
 
 use super::open::SETTINGS;
@@ -25,9 +26,9 @@ use super::starter::{LEDGER_UNREADABLE, NO_ROOM};
 use super::{
     Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Change, Error, Exit, Job, Outcome, Program,
     Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, is_of_windows,
-    own_group, words,
+    own_group, program, words,
 };
-use crate::host::processes::private::{self, PrivateList};
+use crate::host::processes::private;
 use crate::meter::machine;
 
 /// A starter starts itself again as this, in the job's scope.
@@ -47,11 +48,15 @@ const RUN_HELP: &str = "
 Wait until this machine has room for a command, run it, and say at the end
 what it held. It runs in a systemd scope of its own, and its room is kept
 until every process of it has ended. A command run inside such a job uses
-that job's room. Host does not give out this machine's room yet: without
+that job's room. Files, sockets and pipes the caller left open for it reach
+the command, as when a shell starts it, so a lock held through one stays held
+until the job lets go of it. Host does not give out this machine's room yet: without
 --state it refuses, and heavy run is the one to use.
 
   --memory          GiB: the most memory it may use, enforced. What is
-                    reserved is what such jobs held before, or else all of it
+                    reserved is what such jobs held before, or else all of
+                    it, as for every job that a shell runs, or a
+                    launcher such as taskset
   --hold            GiB: reserve this much instead; alone, it is the most too
   --windows-memory  GiB: what it needs of Windows' memory. For a command that
                     is a Windows program (.exe) it is --memory, or --hold,
@@ -562,7 +567,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
             return ends(NO_ROOM, &names_no(option, setting, &state));
         }
     }
-    let program = name_of(&wants.command[0]);
+    let program = program::name(&wants.command);
     if is_of_windows(&program) && programs.windows.is_none() {
         let of_it = format!("Windows' memory for {program}");
         return ends(NO_ROOM, &names_no(&of_it, "windows", &state));
@@ -993,12 +998,6 @@ fn token(value: OsString) -> Option<String> {
     let value = value.into_string().ok()?;
     let is_plain = |b: u8| b.is_ascii_alphanumeric() || b"_.:%-".contains(&b);
     ((1..=128).contains(&value.len()) && value.bytes().all(is_plain)).then_some(value)
-}
-
-/// The program's name alone.
-fn name_of(program: &OsStr) -> String {
-    let name = Path::new(program).file_name().unwrap_or(program);
-    name.to_string_lossy().chars().take(128).collect()
 }
 
 /// As the meter finds it.

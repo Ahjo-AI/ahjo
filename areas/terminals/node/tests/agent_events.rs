@@ -62,7 +62,11 @@ async fn an_agents_report_reaches_the_client_until_it_is_seen() {
     let launch = dir.join("launch.conf");
     std::fs::write(
         &launch,
-        format!("harness codex {}\nfolder /tmp", codex.display()),
+        format!(
+            "harness codex {}\nfolder {}",
+            codex.display(),
+            dir.display()
+        ),
     )
     .unwrap();
     let config = format!(
@@ -83,7 +87,7 @@ async fn an_agents_report_reaches_the_client_until_it_is_seen() {
     let launched = node
         .call(
             "session_launch",
-            serde_json::json!({"harness": "codex", "folder": "/tmp", "name": "told",
+            serde_json::json!({"harness": "codex", "folder": dir, "name": "told",
                 "flags": "--search", "install_completion_hooks": true}),
         )
         .await
