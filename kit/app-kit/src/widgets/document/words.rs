@@ -5,6 +5,7 @@
 //! it was. Marks are written anew only where letters came, went or took
 //! another style, so an edit changes no byte it is not about.
 
+use super::inline::address;
 use super::map::{Is, Piece, Style, begins, underline};
 use std::ops::Range;
 
@@ -344,6 +345,24 @@ impl Words {
             .sum()
     }
 
+    /// The bytes of the letter with `n` before it in a piece.
+    pub fn bytes_of(piece: &Piece, mut n: usize) -> Option<Range<usize>> {
+        for s in &piece.stretches {
+            let words = &piece.text[s.drawn.clone()];
+            let count = match s.is {
+                Is::Added(_) => 0,
+                _ if s.is_one() => 1,
+                _ => words.chars().count(),
+            };
+            if n < count {
+                let at = words.char_indices().nth(n).map_or(0, |(at, _)| at);
+                return piece.own(s.drawn.start + at);
+            }
+            n -= count;
+        }
+        None
+    }
+
     pub fn style(&self, span: usize) -> &Style {
         &self.marks[span].style
     }
@@ -426,6 +445,15 @@ impl Words {
         let len = self.letters.len();
         self.letters
             .drain(letters.start.min(len)..letters.end.min(len));
+    }
+
+    /// Takes letters out; a line does not begin with the spaces after them.
+    pub fn erase(&mut self, letters: Range<usize>) {
+        let at = letters.start;
+        self.cut(letters);
+        if at > 0 && self.letters[at - 1].char() == '\n' {
+            self.cut(at..self.spaces_after(at));
+        }
     }
 
     /// Where the spaces that end at `at` begin.
@@ -826,8 +854,67 @@ impl Words {
     /// Puts the styles where marks can write them.
     pub fn settle(&mut self, text: &str) {
         self.join_styles();
+        self.nest_styles();
         self.trim_styles();
         self.rewrite_marks(text);
+        // A line that is gone leaves the space its break was drawn as.
+        for l in self.letters.iter_mut().rev() {
+            let bytes = l.bytes(text);
+            if l.char() == '\n' && bytes.starts_with('\\') {
+                // With no line after it the backslash would be a letter.
+                let spaces = format!("  {}", &bytes[1..]);
+                l.write(spaces);
+            }
+            if l.char() != ' ' {
+                break;
+            }
+            if l.bytes(text).contains('\n') {
+                l.write(" ".into());
+            }
+        }
+    }
+
+    /// Marks stand in each other, never across: of two styles that overlap,
+    /// one ends where the other does and begins again.
+    fn nest_styles(&mut self) {
+        while let Some((span, letters)) = self.crossing() {
+            self.marks.push(Mark {
+                words: None,
+                ..self.marks[span].clone()
+            });
+            let new = self.marks.len() - 1;
+            for l in &mut self.letters[letters] {
+                l.spans
+                    .iter_mut()
+                    .filter(|s| **s == span)
+                    .for_each(|s| *s = new);
+                l.from = None;
+            }
+        }
+    }
+
+    /// A style that crosses another span, and the letters to part from it.
+    fn crossing(&self) -> Option<(usize, Range<usize>)> {
+        let runs = self.runs();
+        for n in 1..runs.len() {
+            let is_new = |r: &&(usize, usize)| !runs[n - 1].iter().any(|b| b.0 == r.0);
+            for (new, end) in runs[n].iter().filter(is_new) {
+                let ends_within = |r: &&(usize, usize)| r.0 != *new && r.1 < *end;
+                let old = runs[n].iter().filter(|r| !is_new(r)).find(ends_within);
+                let Some((old, meets)) = old else { continue };
+                // Best parted between words, where marks can stand.
+                let parts =
+                    |at: usize| self.letters[at - 1].is_space() || self.letters[at].is_space();
+                let (first, second) = ((*old, n..*meets), (*new, *meets..*end));
+                match (self.is_emphasis(*old), self.is_emphasis(*new)) {
+                    (true, true) if parts(*meets) && !parts(n) => return Some(second),
+                    (true, _) => return Some(first),
+                    (_, true) => return Some(second),
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     /// A style ends at its words: space at its edge stands outside.
@@ -888,6 +975,20 @@ impl Words {
         for span in 0..self.marks.len() {
             let mark = &self.marks[span];
             let is_code = mark.style == Style::Code;
+            if mark.open == "<" {
+                // What is left of an address, or typed in it, may be none.
+                let over = |l: &&Letter| l.spans.contains(&span);
+                let words: String = (self.letters.iter().filter(over))
+                    .map(|l| l.char_if(true))
+                    .collect();
+                if address(&words).is_none() {
+                    for l in self.letters.iter_mut().filter(|l| l.spans.contains(&span)) {
+                        l.spans.retain(|s| *s != span);
+                        l.from = None;
+                    }
+                }
+                continue;
+            }
             let is_named =
                 mark.open.starts_with("[[") && !mark.open.ends_with('|') && !mark.close.is_empty();
             if !(is_code || is_named) {
@@ -986,12 +1087,8 @@ impl Words {
             }
             Fix::Shrink => {
                 for at in changed {
-                    while let Some((n, s)) =
-                        self.edge(at, |l| l.is_space() || l.char().is_ascii_punctuation())
-                    {
-                        self.letters[n].spans.retain(|o| *o != s);
-                        self.letters[n].from = None;
-                    }
+                    self.shrink(at, true);
+                    self.shrink(at, false);
                 }
             }
             Fix::Drop => {
@@ -1015,19 +1112,29 @@ impl Words {
         }
     }
 
-    /// A letter `like` that at the change `at` begins or ends a style.
-    fn edge(&self, at: usize, like: impl Fn(&Letter) -> bool) -> Option<(usize, usize)> {
-        let ends = |n: usize, beyond: Option<usize>| {
-            let l = self.letters.get(n).filter(|l| like(l))?;
+    /// The styles that end at `at`, or begin there, let go of what is no
+    /// letter of a word: marks beside it are read by what is around them.
+    fn shrink(&mut self, mut at: usize, back: bool) {
+        loop {
+            let (n, beyond) = match (back, at.checked_sub(1)) {
+                (true, None) => return,
+                (true, Some(before)) => (before, Some(at)),
+                (false, before) => (at, before),
+            };
+            let Some(l) = self.letters.get(n).filter(|l| !l.char().is_alphanumeric()) else {
+                return;
+            };
             let beyond = beyond.and_then(|n| self.letters.get(n));
             let ends =
-                |s: &&usize| self.is_emphasis(**s) && !beyond.is_some_and(|b| b.spans.contains(s));
-            Some((n, *l.spans.iter().find(ends)?))
-        };
-        let before = at.checked_sub(1);
-        before
-            .and_then(|n| ends(n, Some(at)))
-            .or_else(|| ends(at, before))
+                |s: &usize| self.is_emphasis(*s) && !beyond.is_some_and(|b| b.spans.contains(s));
+            let kept: Vec<usize> = l.spans.iter().copied().filter(|s| !ends(s)).collect();
+            if kept.len() == l.spans.len() {
+                return;
+            }
+            self.letters[n].spans = kept;
+            self.letters[n].from = None;
+            at = if back { n } else { n + 1 };
+        }
     }
 
     fn escape(&mut self, text: &str, which: impl Fn(usize, &Letter) -> bool) {
@@ -1048,9 +1155,11 @@ impl Words {
             let line: String = self.letters[from..end].iter().map(Letter::char).collect();
             let has_box = ["[ ]", "[x]", "[X]"].iter().any(|b| line.starts_with(b));
             let first = from == 0;
+            // After a dash more of them are a rule.
+            let is_rule = |mark: char| line.chars().all(|c| c == mark || c == ' ');
             if begins(&line, !first)
                 || !first && underline(&line).is_some()
-                || first && is_item && has_box
+                || first && is_item && (has_box || is_rule('-') || is_rule('*'))
             {
                 let mark = (from..end).find(|n| self.letters[*n].char().is_ascii_punctuation());
                 if let Some(n) = mark

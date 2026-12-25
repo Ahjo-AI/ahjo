@@ -288,6 +288,26 @@ impl Flat {
     }
 }
 
+/// What `words` in `<` and `>` lead to, if they are an address.
+pub(super) fn address(words: &str) -> Option<String> {
+    if words.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>')) {
+        return None;
+    }
+    let is_scheme = words.split_once(':').is_some_and(|(s, to)| {
+        (2..=32).contains(&s.len())
+            && s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+.-".contains(&c))
+            && !to.is_empty()
+    });
+    if is_scheme {
+        return Some(words.to_string());
+    }
+    let (name, host) = words.split_once('@')?;
+    let is_mail = !name.is_empty() && host.contains('.') && !words.contains(['/', ':', '=']);
+    is_mail.then(|| format!("mailto:{words}"))
+}
+
 /// A stretch drawn as something else than its letters.
 struct Cut {
     at: Range<usize>,
@@ -439,22 +459,9 @@ impl Scan<'_> {
             return i + 1;
         };
         let words = &rest[..end];
-        let scheme = words.split_once(':').is_some_and(|(s, to)| {
-            (2..=32).contains(&s.len())
-                && s.starts_with(|c: char| c.is_ascii_alphabetic())
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"+.-".contains(&c))
-                && !to.is_empty()
-        });
-        let mail = words.split_once('@').is_some_and(|(name, host)| {
-            !name.is_empty() && host.contains('.') && !words.contains(['/', ':', '='])
-        });
-        if !rest[end..].starts_with('>') || !(scheme || mail) {
+        let target = address(words).filter(|_| rest[end..].starts_with('>'));
+        let Some(target) = target else {
             return i + 1;
-        }
-        let target = match scheme {
-            true => words.to_string(),
-            false => format!("mailto:{words}"),
         };
         let close = i + 1 + end;
         self.link(i..close + 1, i + 1..close, target);
