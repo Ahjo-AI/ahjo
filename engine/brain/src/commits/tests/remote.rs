@@ -168,6 +168,35 @@ fn a_refused_push_is_not_tried_again_until_something_changed() {
     pair.all_is_pushed();
 }
 
+/// Stopped while Git holds its lock on the remote's branch here, which it
+/// does as long as this hook runs.
+#[test]
+fn a_push_ended_with_the_brain_leaves_no_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut pair = Pair::new();
+    let hook = pair.home.top().join(".git/hooks/reference-transaction");
+    let lock = (pair.home.top()).join(".git/refs/remotes/origin/main.lock");
+    let brain = pair.home.brain();
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\ngrep -q refs/remotes/origin/main || exit 0\n\
+         [ \"$1\" = prepared ] || exit 0\n\
+         while [ -e .git/refs/remotes/origin/main.lock ]; do sleep 0.1; done >/dev/null 2>&1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    pair.commits(&brain, "two", false);
+    until("Git holds the lock", || lock.exists());
+    drop(brain);
+    assert!(!lock.exists(), "the lock was left");
+    fs::remove_file(&hook).unwrap();
+    let brain = pair.home.brain();
+    brain.remote.push_now();
+    assert_eq!(brain.unpushed(), None);
+    pair.all_is_pushed();
+}
+
 #[test]
 fn behind_the_remote_it_changes_nothing_and_a_pull_mends_it() {
     let mut pair = Pair::new();

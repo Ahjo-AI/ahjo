@@ -11,7 +11,7 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,6 +33,10 @@ const LONGEST: Duration = Duration::from_secs(600);
 const LOOK: Duration = Duration::from_secs(30);
 /// A push or a fetch that takes longer is ended.
 const PATIENCE: Duration = Duration::from_secs(120);
+
+/// How long an ended Git has to put away its locks.
+#[cfg(unix)]
+const GRACE: Duration = Duration::from_secs(5);
 
 /// A commit that is not on the remote.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -483,8 +487,7 @@ pub fn run(mut git: Command, is_over: impl Fn() -> bool) -> Result<Said, Error> 
             break Some(status);
         }
         if is_over() || began.elapsed() > PATIENCE {
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child);
             break None;
         }
         thread::sleep(pause);
@@ -498,6 +501,27 @@ pub fn run(mut git: Command, is_over: impl Fn() -> bool) -> Result<Said, Error> 
         out: text(out),
         err: text(err),
     })
+}
+
+/// Asks a running Git to end, so that it takes its locks with it: with one that
+/// a killed Git leaves on the remote's branch here, no push is seen to arrive
+/// and every fetch fails. One that does not end is killed.
+fn end(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // Not waited for yet, so the number is still its own.
+        // SAFETY: it only sends a signal.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        let asked = Instant::now();
+        while asked.elapsed() < GRACE {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn read_beside(from: Option<impl Read + Send + 'static>) -> Receiver<String> {
