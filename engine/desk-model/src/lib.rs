@@ -23,6 +23,7 @@ pub use delivery::{Target, Undelivered};
 pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply};
 pub use found::AskFound;
 pub use mark::{Mark, MarkKind, Stamp};
+pub use text::ReadBy;
 
 /// Every word of `text`, on one line.
 pub fn one_line(text: &str) -> String {

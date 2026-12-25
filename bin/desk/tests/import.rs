@@ -325,6 +325,9 @@ fn what_is_done_after_the_import_is_written_back_too() {
         .filter(|it| it["bead"] == "lamps-1" && it["text"] != Value::Null);
     let said: Vec<&str> = answered.map(|it| it["text"].as_str().unwrap()).collect();
     assert_eq!(said.len(), 3);
-    assert!(said[2].starts_with("L6 Robin: another round"), "{said:?}");
+    assert!(
+        said[2].starts_with("L6 Robin (on the command line): another round"),
+        "{said:?}"
+    );
     assert_eq!(back["brain"], state["brain"]);
 }

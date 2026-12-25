@@ -345,9 +345,8 @@ async fn a_connector_reaches_every_command() {
                 "command_change"
             };
             let relayed = json!({ "command": name, "arguments": wrong });
-            let forwarded = set
-                .forward
-                .is_some_and(|area| name.starts_with(&format!("{area}_")));
+            let forwarded =
+                (set.forward.iter()).any(|it| name.starts_with(&format!("{}_", it.area)));
             if forwarded {
                 let refused = error_of(&call(node.address, &path, run_with, relayed).await);
                 if refused["code"] != "unknown_command" {
@@ -692,7 +691,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     // `show`, as the brain's tools are after their rename; the others by search.
     let listed_of_theirs = || {
         let mut theirs = bridge_tools();
-        let named = ahjo::ASSISTANT.forwarded.unwrap();
+        let named = ahjo::ASSISTANT.forward[0].lists.unwrap();
         (theirs.as_array_mut().unwrap())
             .retain(|tool| tool["name"] == "guide" || named.iter().any(|&n| tool["name"] == n));
         assert_eq!(theirs.as_array().unwrap().len(), 2);

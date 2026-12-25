@@ -1,0 +1,15 @@
+[package]
+name = "ahjo-desk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ahjo-core = { path = "../../../kit/core" }
+ahjo-node-kit = { path = "../../../kit/node-kit" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }

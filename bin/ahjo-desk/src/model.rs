@@ -99,6 +99,9 @@ pub struct Answer {
     pub comment: String,
     pub answers: BTreeMap<String, GrillAnswer>,
     pub at: String,
+    /// Where he gave it when it was not in the app or on the Desk's page,
+    /// such as `ChatGPT`.
+    pub via: Option<String>,
     /// The files he attached.
     pub attachments: Vec<Attached>,
 }

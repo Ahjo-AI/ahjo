@@ -131,6 +131,9 @@ dependencies = [
  "ahjo-brain",
  "ahjo-brain-server",
  "ahjo-core",
+ "ahjo-desk",
+ "ahjo-desk-contract",
+ "ahjo-desk-server",
  "ahjo-files",
  "ahjo-harness",
  "ahjo-harness-contract",
@@ -432,6 +435,16 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ahjo-desk"
+version = "0.1.0"
+dependencies = [
+ "ahjo-core",
+ "ahjo-node-kit",
+ "anyhow",
+ "serde",
 ]
 
 [[package]]

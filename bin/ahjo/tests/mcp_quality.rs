@@ -108,6 +108,17 @@ const TUNED: &[Query] = &[
     ("ask the company brain a question", &["brain_ask"]),
     ("list the topics in the brain", &["brain_map"]),
     ("fix a wrong fact on a brain page", &["brain_edit_page"]),
+    // The Desk's: the first four are what a chat tried on 2026-12-25.
+    ("desk answer", &["ask_answer"]),
+    ("answer ask", &["ask_answer"]),
+    ("list desk asks", &["ask_list"]),
+    ("completion notice", &["ask_show", "ask_list", "ask_read"]),
+    ("open questions", &["ask_list"]),
+    ("what is waiting for me", &["ask_list"]),
+    (
+        "submit my answer to a question on the desk",
+        &["ask_answer"],
+    ),
 ];
 
 /// Intents written after the vocabulary was, to see that it generalises;
@@ -156,6 +167,15 @@ const HELD_OUT: &[Query] = &[
     ("history of a brain page", &["brain_page_history"]),
     ("read a brain source", &["brain_read_source"]),
     ("what does the brain know about a person", &["brain_entity"]),
+    ("which decisions are open on the desk", &["ask_list"]),
+    ("comment on a desk question", &["ask_comment"]),
+    ("find the ask about ropes", &["ask_search"]),
+    ("show ask AH194", &["ask_show"]),
+    ("read an earlier round of an ask", &["ask_read"]),
+    (
+        "pick an option on the desk for me",
+        &["ask_answer", "ask_show"],
+    ),
 ];
 
 const BASELINE: &str = include_str!("mcp_quality.json");
@@ -185,7 +205,13 @@ const LONG: usize = 240;
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     let brain = Brain::start().await;
-    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &brain.bridge()) else {
+    let (desk, _dir) = desk().await;
+    let bridges = format!(
+        "{}[desk]\nbridge = \"http://{}/mcp/agent\"\n",
+        brain.bridge(),
+        desk.address
+    );
+    let Some((_tmux, node)) = fresh_node_with("ahjo-mcp-quality", &bridges) else {
         return;
     };
     let address = node.address;
@@ -196,6 +222,14 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     )
     .await;
     let brains = names(&brains);
+    // The Desk's are Ahjo's own, so held to the same length, found or listed.
+    let asked = request("tools/list", json!({}));
+    let (_, desks) = post(desk.address, "/mcp/agent", asked).await;
+    for tool in desks["result"]["tools"].as_array().unwrap() {
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.chars().count() <= LONG, "{description}");
+    }
+    let desks = names(&desks);
     let mut measured = json!({ "sets": {}, "discovery": {} });
 
     // A description an agent reads is whole sentences, however its doc
@@ -239,7 +273,11 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         });
         // The set gives them by names they had before, or have now.
         let theirs = names_of(&|tool| brains.contains(&tool["name"]));
-        assert_eq!(Some(theirs.len()), set.forwarded.map(<[_]>::len));
+        let named = set
+            .forward
+            .iter()
+            .flat_map(|it| it.lists.unwrap_or_default());
+        assert_eq!(theirs.len(), named.count());
         assert!(long.is_empty(), "over {LONG} characters: {long:?}");
         assert!(unkeyed.is_empty(), "changes without a key: {unkeyed:?}");
         let empty = names_of(&|tool| says_nothing(&tool["inputSchema"]));
@@ -297,9 +335,9 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     }
 
     // What a chat is not shown it finds by name: every tool that was listed
-    // before the list was cut, and every one of the brain's.
-    let brains = brains.iter().map(|name| name.as_str().unwrap());
-    for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(brains) {
+    // before the list was cut, and every one of the brain's and the Desk's.
+    let theirs = (brains.iter().chain(&desks)).map(|name| name.as_str().unwrap());
+    for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(theirs) {
         let (found, _) = search(address, name).await;
         assert_eq!(found, [name]);
     }
@@ -731,6 +769,17 @@ impl Brain {
             self.server.address
         )
     }
+}
+
+/// Ahjo Desk's own server with one empty desk, in a folder of its own.
+async fn desk() -> (product::Server, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.toml");
+    let config = "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n";
+    std::fs::write(&file, config).unwrap();
+    let instance = Instance::load(product::DESK, &file).unwrap();
+    let server = product::serve(&instance, &[ahjo_desk_server::LISTING]).await;
+    (server.unwrap(), dir)
 }
 
 /// As [`fresh_node`], with `more` config after its own.

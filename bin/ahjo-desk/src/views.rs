@@ -727,6 +727,8 @@ impl DeskApp {
             Some(a) if answered_list => {
                 if a.verdict != "pick" && a.verdict != "marks" {
                     meta.push(verdict_words(a, ask));
+                } else if let Some(via) = &a.via {
+                    meta.push(format!("on {via}"));
                 }
                 (Gist::of_answer(a, ask), short_age(&a.at))
             }
@@ -2367,9 +2369,10 @@ fn counted(n: usize, thing: &str) -> String {
     }
 }
 
-/// What his answer came to, in a few words.
+/// What his answer came to, in a few words, and where he gave it when it was
+/// not here: a chat's never looks like one he sent himself.
 fn verdict_words(a: &model::Answer, round: &Ask) -> String {
-    match a.verdict.as_str() {
+    let words = match a.verdict.as_str() {
         "pick" => format!("Chose {}", a.options.join(", ")),
         "accept" => "Looks good".into(),
         "send back" => "Sent back".into(),
@@ -2386,15 +2389,23 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
         "close work" => "Closed work".into(),
         "grill" => format!("Answered {} of {}", a.answers.len(), round.questions.len()),
         v => v.to_string(),
+    };
+    match &a.via {
+        Some(via) => format!("{words} (on {via})"),
+        None => words,
     }
 }
 
 /// Where the words go on an ask already answered: that it was sent, and
 /// when; or that he dropped it.
 fn sent_note(t: &Theme, ask: &Ask) -> AnyElement {
+    let sent = |a: &model::Answer| match &a.via {
+        Some(via) => format!("Sent on {via} {}", age(&a.at)),
+        None => format!("Sent {}", age(&a.at)),
+    };
     let note = match (&ask.answer, ask.taken_off()) {
-        (Some(a), Some(off)) => format!("Sent {} · {} · read only", age(&a.at), off.to_lowercase()),
-        (Some(a), None) => format!("Sent {} · read only", age(&a.at)),
+        (Some(a), Some(off)) => format!("{} · {} · read only", sent(a), off.to_lowercase()),
+        (Some(a), None) => format!("{} · read only", sent(a)),
         (None, Some(off)) => format!("{off} {} · read only", age(ask.left_at())),
         (None, None) => "Read only".into(),
     };
@@ -2649,8 +2660,20 @@ fn with_notices(notices: Option<AnyElement>, below: AnyElement) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::heading;
+    use super::{heading, verdict_words};
+    use crate::model::{Answer, Ask};
     use time::{Date, Month};
+
+    #[test]
+    fn an_answer_given_in_a_chat_says_so() {
+        let mut answer: Answer =
+            serde_json::from_str(r#"{"verdict": "pick", "options": ["Oak"], "via": "ChatGPT"}"#)
+                .unwrap();
+        let said = |answer: &Answer| verdict_words(answer, &Ask::default());
+        assert_eq!(said(&answer), "Chose Oak (on ChatGPT)");
+        answer.via = None;
+        assert_eq!(said(&answer), "Chose Oak");
+    }
 
     #[test]
     fn what_he_decided_goes_under_its_day_then_its_month() {

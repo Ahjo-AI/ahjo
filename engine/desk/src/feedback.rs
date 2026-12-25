@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ahjo_core::Error;
 use ahjo_desk_model::{
-    Answer, Ask, Comment, Copied, GrillAnswer, Mark, MarkKind, Round, Status, Verdict,
+    Answer, Ask, Comment, Copied, GrillAnswer, Mark, MarkKind, Posted, Round, Status, Verdict,
 };
 
 use crate::copies::is_hash;
@@ -142,7 +142,7 @@ impl DraftAnswer {
         }
     }
 
-    /// Refuses a verdict that another kind of ask takes.
+    /// Refuses a verdict that another kind of ask takes ([`verdicts`]).
     fn check_kind(&self, ask: &Ask) -> Result<(), Error> {
         let posted = &ask.now.posted;
         let is_closing = self.verdict == Verdict::CloseWork;
@@ -218,6 +218,33 @@ impl DraftAnswer {
             }
         }
         Ok(answers)
+    }
+}
+
+/// The verdicts that an ask like `posted` takes, as [`DraftAnswer`] checks
+/// them, without the one of a job whose check passed.
+pub fn verdicts(posted: &Posted) -> &'static [Verdict] {
+    use Verdict::{
+        Accept, Acknowledge, CloseWork, Elsewhere, Grill, Marks, Pick, Reject, SendBack,
+    };
+    if posted.is_notice() {
+        &[CloseWork, SendBack]
+    } else if !posted.questions.is_empty() {
+        &[Grill, Elsewhere]
+    } else if posted.folder.is_some() {
+        &[SendBack, Elsewhere]
+    } else if posted.options.is_empty() {
+        &[Accept, SendBack, Reject, Acknowledge, Marks, Elsewhere]
+    } else {
+        &[
+            Pick,
+            Accept,
+            SendBack,
+            Reject,
+            Acknowledge,
+            Marks,
+            Elsewhere,
+        ]
     }
 }
 

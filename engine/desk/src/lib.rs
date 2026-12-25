@@ -21,7 +21,7 @@ mod store;
 pub use backup::{Backed, Lack, Source};
 pub use copies::{Copies, Incoming, Waiting, read as hash};
 pub use deliveries::Delivery;
-pub use feedback::{DraftAnswer, DraftComment, Seen};
+pub use feedback::{DraftAnswer, DraftComment, Seen, verdicts};
 pub use old::{Imported, Old};
 pub use page::{About, page};
 pub use patient::Patient;

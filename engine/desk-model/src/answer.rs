@@ -68,6 +68,18 @@ pub enum Verdict {
 }
 
 impl Answer {
+    /// Whose it is, and what it was given in when that said so: `Robin (on
+    /// ChatGPT)`.
+    pub fn signed(&self) -> String {
+        format!("{}{}", self.by, self.given_on())
+    }
+
+    /// What it was given in, to follow the user's name: ` (on ChatGPT)`.
+    /// Nothing where the user pressed it on the desk itself.
+    pub fn given_on(&self) -> String {
+        (self.via.as_ref()).map_or_else(String::new, |via| format!(" (on {})", one_line(via)))
+    }
+
     /// What it makes of the ask.
     pub fn status(&self) -> Status {
         match self.verdict {
