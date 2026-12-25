@@ -7305,6 +7305,87 @@ fn a_menu_kills_no_session_it_is_not_sure_of(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// Kill offered before the node said when alpha was made may meet another
+/// with its id after a restart of tmux: once there is a time it is refused,
+/// and offered anew it kills (ahjo-lcbo).
+#[gpui::test]
+fn a_kill_offered_before_its_session_had_a_time_is_refused(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-kill-untimed") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "kill-untimed", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let [(alpha, alpha_id), (beta, beta_id)] = both_known(&page, &running.node, cx);
+    let ids = || tmux(&running, &["list-sessions", "-F", "#{session_id}"]);
+    let kill = |p: &Terminals, key: &Key| {
+        let rows = p.row_menu(key);
+        let kill = rows.into_iter().find(|r| r.label.starts_with("Kill"));
+        kill.and_then(|r| r.run).expect("the menu kills")
+    };
+    let untimed = |p: &mut Terminals| {
+        let timed = p.fleet.all.clone();
+        for s in &mut p.fleet.all {
+            s.created = None;
+        }
+        timed
+    };
+    let timed = cx.update(|window, cx| {
+        let (run, timed) = page.update(cx, |p, _| {
+            let timed = untimed(p);
+            let run = kill(p, &alpha);
+            p.fleet.all = timed.clone();
+            (run, timed)
+        });
+        run(window, cx);
+        timed
+    });
+    until(cx, "why alpha is not killed", |cx| {
+        said(&shell, cx)
+            == "Could not kill alpha: its device has only now said when it started, try again"
+    });
+    assert_eq!(ids(), format!("{alpha_id}\n{beta_id}"));
+
+    // Picked then, both are refused until they are picked again.
+    let pick_both = |cx: &mut VisualTestContext| {
+        for key in [&alpha, &beta] {
+            let row: &'static str = Box::leak(format!("row-{}", key.text()).into_boxed_str());
+            let row = cx.debug_bounds(row).expect("its row");
+            cx.simulate_click(row.center(), Modifiers::control());
+        }
+    };
+    let kill_picked = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let row = page.update(cx, |p, _| p.pick_menu().remove(0));
+            row.run.expect("the menu kills")(window, cx);
+        });
+    };
+    page.update(cx, |p, _| untimed(p));
+    pick_both(cx);
+    page.update(cx, |p, _| p.fleet.all = timed);
+    kill_picked(cx);
+    let why = "it was picked before its device said when it started, pick it again";
+    until(cx, "why neither is killed", |cx| {
+        said(&shell, cx) == format!("Killed 0 of 2 \u{2014} failed: alpha ({why}), beta ({why})")
+    });
+    assert_eq!(ids(), format!("{alpha_id}\n{beta_id}"));
+    page.update(cx, |p, _| p.pick.clear());
+    pick_both(cx);
+    page.update(cx, |p, _| p.pick.keys.remove(&beta.text()));
+    kill_picked(cx);
+    until(cx, "alpha killed", |_| ids() == beta_id);
+
+    // A device that never says when its sessions were made can still end one.
+    cx.update(|window, cx| {
+        let run = page.update(cx, |p, _| {
+            untimed(p);
+            kill(p, &beta)
+        });
+        run(window, cx);
+    });
+    until(cx, "beta killed", |cx| said(&shell, cx) == "Killed beta");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// Nor does Edit name open for it: the name typed stays on offer until the
 /// node has said (ahjo-8g52).
 #[gpui::test]
