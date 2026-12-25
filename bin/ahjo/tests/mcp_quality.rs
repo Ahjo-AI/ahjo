@@ -886,7 +886,8 @@ fn fresh_node_on(tmux: Server, more: &str) -> (Server, Node) {
     std::fs::write(
         &config,
         format!(
-            "[terminals]\nsocket = {:?}\n[files]\nroots = [{:?}]\n{more}",
+            "[terminals]\nsocket = {:?}\n[media]\nprogram = \"media-gen\"\n\
+             [files]\nroots = [{:?}]\n{more}",
             tmux.socket_path(),
             tmux.dir()
         ),

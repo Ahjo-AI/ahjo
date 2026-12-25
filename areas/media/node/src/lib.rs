@@ -133,6 +133,12 @@ enum Status {
 }
 
 impl Area for Media {
+    fn hint(&self) -> Option<&'static str> {
+        (self.state.program.is_some()).then_some(
+            "You can make pictures: media_make, then media_show; video is an agent's job.",
+        )
+    }
+
     fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
         let program = ahjo_core::commands::Unset::new(
             "[media] program",

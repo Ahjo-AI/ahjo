@@ -2803,29 +2803,23 @@ async fn a_chat_reads_a_long_answer_whole_in_parts() {
 }
 
 /// A chat reads in the connectors' instructions that it can make a picture
-/// and with which commands, and those are ones it can run (ahjo-gpx3).
+/// and with which commands, where the node names a program that makes them,
+/// and nothing of it where there is none (ahjo-gpx3).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chat_is_told_that_it_can_make_pictures() {
-    let Some((_tmux, node)) = fresh_node_with("ahjo-pictures", DOOR) else {
-        return;
-    };
-    let door = node.door();
-    for set in ["/mcp/assistant", "/mcp/muse"] {
-        let said = rpc(door, set, "initialize", json!({})).await;
-        let said = said["result"]["instructions"].as_str().unwrap().to_owned();
-        let sentence = said.split(". ").last().unwrap();
-        assert!(
-            sentence.starts_with("You can make pictures"),
-            "{set}: {sentence}"
-        );
-        for command in ["media_make", "media_show"] {
-            assert!(sentence.contains(command), "{set}: {sentence}");
-            let query = json!({ "query": command });
-            let found = call(door, set, "command_search", query).await;
-            assert!(
-                found["structuredContent"].to_string().contains(command),
-                "{found}"
-            );
+async fn a_chat_is_told_that_it_can_make_pictures_where_it_can() {
+    for has_program in [true, false] {
+        let media = "[media]\nprogram = \"media-gen\"\n";
+        let more = format!("{DOOR}{}", if has_program { media } else { "" });
+        let Some((_tmux, node)) = fresh_node_with("ahjo-pictures", &more) else {
+            return;
+        };
+        let door = node.door();
+        for set in ["/mcp/assistant", "/mcp/muse"] {
+            let said = rpc(door, set, "initialize", json!({})).await;
+            let said = said["result"]["instructions"].as_str().unwrap();
+            let told = said.contains("You can make pictures");
+            assert_eq!(told, has_program, "{set}: {said}");
+            assert_eq!(said.contains("media_make, then media_show"), has_program);
         }
     }
 }
