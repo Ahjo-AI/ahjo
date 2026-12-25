@@ -84,8 +84,8 @@ impl Lock {
         }
         if is_held {
             tell(&format!(
-                "The lock on Host's ledger ({}) has been held for {} s, by {}. No job is given \
-                 room until it lets go: a process that is stopped goes on with kill -CONT",
+                "The lock on Host's ledger ({}) could not be had for {} s. {} has it now. No job \
+                 is given room until it lets go: a process that is stopped goes on with kill -CONT",
                 path.display(),
                 long.as_secs(),
                 holder(&file)
@@ -122,16 +122,20 @@ fn holder(lock: &File) -> String {
         // `1: FLOCK  ADVISORY  WRITE 1234 08:20:5678 0 EOF`, and with `->`
         // before FLOCK whoever waits for it. The device of some file systems
         // is another there than of the file.
-        let pid = locks.lines().find_map(|line| {
+        let mut pids = locks.lines().filter_map(|line| {
             let words: Vec<&str> = line.split_ascii_whitespace().collect();
             let is_it = words.get(1) == Some(&"FLOCK")
                 && words.get(5)?.rsplit(':').next() == Some(inode.as_str());
             is_it.then(|| words[4].to_owned())
-        })?;
+        });
+        // With two, one is of another file with this number on another device.
+        let (Some(pid), None) = (pids.next(), pids.next()) else {
+            return None;
+        };
         let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        Some(format!("process {pid} ({})", name.trim()))
+        Some(format!("Process {pid} ({})", name.trim()))
     };
-    find().unwrap_or_else(|| "a process that cannot be told".into())
+    find().unwrap_or_else(|| "A process that cannot be told".into())
 }
 
 /// The signals that stop a process, held off from this thread until this is
@@ -402,7 +406,7 @@ mod tests {
                 Lock::on(file, &path, Duration::from_millis(20), tell).map(drop)
             });
             let why = told.recv().unwrap();
-            let this = format!("by process {} (", std::process::id());
+            let this = format!("Process {} (", std::process::id());
             assert!(why.contains(&this), "{why}");
             assert!(!waits.is_finished());
             drop(lock);

@@ -314,16 +314,21 @@ impl Admission {
         if let Some(file) = files::exists(&self.folder, files::LEDGER)? {
             return Err(Error::NotEmpty(format!("{} is there", file.display())));
         }
+        match self.jobs_run() {
+            None => files::write(&self.folder, &Ledger::empty()),
+            Some(why) => Err(Error::NotEmpty(format!(
+                "{why}. ahjo host repair makes one with the jobs that run"
+            ))),
+        }
+    }
+
+    /// What says that a process runs in the job slice, or may.
+    fn jobs_run(&self) -> Option<String> {
         let slice = self.cgroups.join(&self.job_slice);
         match identity::populated(&self.cgroups, &slice) {
-            Standing::Over => files::write(&self.folder, &Ledger::empty()),
-            Standing::Holds => Err(Error::NotEmpty(format!(
-                "jobs run in {}. ahjo host repair makes one with them in it",
-                slice.display()
-            ))),
-            Standing::Unknown(why) => Err(Error::NotEmpty(format!(
-                "whether jobs run cannot be told ({why})"
-            ))),
+            Standing::Over => None,
+            Standing::Holds => Some(format!("jobs run in {}", slice.display())),
+            Standing::Unknown(why) => Some(format!("whether jobs run cannot be told ({why})")),
         }
     }
 
@@ -830,11 +835,15 @@ impl Admission {
                     asked.repeated_at = now;
                 }
                 // What an earlier ledger's readings say is no reason to tell.
-                let is_told = asked.waited_for.contains(&(reason, behind_another));
-                if !is_to_look_again && !is_told {
-                    asked.waited_for.push((reason, behind_another));
+                if !is_to_look_again {
+                    let why = (reason, behind_another);
+                    let told_at = asked.waited_for.iter().position(|told| *told == why);
+                    if let Some(at) = told_at {
+                        asked.waited_for.remove(at);
+                    }
+                    asked.waited_for.push(why);
                     // The claim itself has its answer.
-                    if !request.is_change {
+                    if told_at.is_none() && !request.is_change {
                         let event = ClaimEvent::Waited {
                             reason,
                             numbers: numbers(&short),

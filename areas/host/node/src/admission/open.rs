@@ -6,7 +6,6 @@
 
 use std::path::PathBuf;
 
-use super::identity::{self, Standing};
 use super::{Admission, Error, Ledger, files};
 
 /// The settings' file in the state folder.
@@ -22,7 +21,11 @@ impl Admission {
         }
         // One made just before by a process that was killed then.
         match files::read(&self.folder) {
-            Ok(ledger) if why_in_use(&ledger).is_none() => {}
+            Ok(ledger) if why_in_use(&ledger).is_none() => {
+                if let Some(why) = self.jobs_run() {
+                    return Err(Error::NotEmpty(why));
+                }
+            }
             _ => self.create_locked()?,
         }
         files::put_new(&self.folder, SETTINGS, settings.as_bytes())
@@ -43,13 +46,7 @@ impl Admission {
             Err(Error::NoLedger(_)) => None,
             Err(error) => return Err(error),
         };
-        let slice = self.cgroups.join(&self.job_slice);
-        let in_use = in_use.or_else(|| match identity::populated(&self.cgroups, &slice) {
-            Standing::Over => None,
-            Standing::Holds => Some(format!("jobs run in {}", slice.display())),
-            Standing::Unknown(why) => Some(format!("whether jobs run cannot be told ({why})")),
-        });
-        if let Some(why) = in_use {
+        if let Some(why) = in_use.or_else(|| self.jobs_run()) {
             return Err(Error::InUse(why));
         }
         let at = self.here()?.at;

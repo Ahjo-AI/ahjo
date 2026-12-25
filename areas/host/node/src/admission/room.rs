@@ -11,7 +11,9 @@ impl Admission {
     /// The ledger in words. The jobs' names are the record's: where that
     /// cannot be read they have none.
     pub(super) fn room(&self) -> Result<Vec<String>, Error> {
-        let shown = self.show()?;
+        let mut shown = self.show()?;
+        // What is over is cleared away here alone, for whoever asks to see.
+        self.reconcile(&mut shown.ledger, &self.here()?);
         let ledger = &shown.ledger;
         let asked = self.asked_by(|claim| ledger.has(claim));
         let whose = |claim: &str| {

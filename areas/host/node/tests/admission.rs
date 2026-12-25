@@ -202,6 +202,8 @@ enum Say {
     /// whether to wait for it.
     Change(String, Option<u64>, Option<u64>, bool),
     Repair,
+    Open,
+    Close,
     /// Heard while it waits.
     Stop,
     /// Asks for `Needs`, runs in a group of its own and ends. With a number,
@@ -309,6 +311,8 @@ fn child() {
             Say::Release(claim, exit) => done(host.release(&claim, exit, None)),
             Say::GiveUp(claim) => done(host.give_up(&claim)),
             Say::Repair => done(host.repair().map(|_| ())),
+            Say::Open => done(host.open(SETTINGS)),
+            Say::Close => done(host.close().map(|_| ())),
             Say::Stop => continue,
             Say::Run(claim, needs, together) => {
                 assert_eq!(wait(&claim, Class::Agent, needs), Ok(Outcome::Granted));
@@ -1580,6 +1584,157 @@ fn killed_at_any_step_a_job_leaves_a_whole_ledger_and_loses_no_line() {
     assert!(count(|left| left.had_unwritten) > 0);
     assert!(count(|left| left.was_told_twice) > 0);
     eprintln!("killed at {} steps", left.len());
+}
+
+const SETTINGS: &str = "what the settings say";
+
+/// Whether the state folder has the settings, whole, and whether a ledger
+/// that can be read.
+fn in_charge(machine: &Machine, at: &str) -> (bool, bool) {
+    let settings = std::fs::read_to_string(machine.dir.join("state/settings.toml"));
+    if let Ok(settings) = &settings {
+        assert_eq!(settings, SETTINGS, "{at}");
+    }
+    let has_ledger = match machine.host.show() {
+        Ok(_) => true,
+        Err(Error::NoLedger(_)) => false,
+        Err(error) => panic!("{at}: {error}"),
+    };
+    (settings.is_ok(), has_ledger)
+}
+
+/// Whoever else gives out this room looks for the settings alone.
+#[test]
+fn killed_at_any_step_host_is_in_charge_only_from_its_settings_on() {
+    let left = at_every_step(|step| {
+        let machine = Machine::without_ledger("kill-open", RULE);
+        let call = kills(&machine, &Say::Open, step);
+        let at = format!("opening, killed before call {step} ({call:?})");
+        let left = in_charge(&machine, &at);
+        assert_ne!(left, (true, false), "{at}");
+        match machine.host.open(SETTINGS) {
+            Err(Error::NotEmpty(_)) if left.0 => {}
+            again => assert_eq!(again, Ok(()), "{at}"),
+        }
+        assert_eq!(in_charge(&machine, &at), (true, true), "{at}");
+        machine.takes("job", memory(4));
+        call.map(|_| left)
+    });
+    assert!(left.contains(&(false, true)), "the ledger was there first");
+
+    let left = at_every_step(|step| {
+        let machine = Machine::without_ledger("kill-close", RULE);
+        machine.host.open(SETTINGS).unwrap();
+        let call = kills(&machine, &Say::Close, step);
+        let at = format!("closing, killed before call {step} ({call:?})");
+        let left = in_charge(&machine, &at);
+        assert_ne!(left, (false, true), "{at}");
+        machine
+            .host
+            .close()
+            .unwrap_or_else(|error| panic!("{at}: {error}"));
+        assert_eq!(in_charge(&machine, &at), (false, false), "{at}");
+        let mut names: Vec<String> = std::fs::read_dir(machine.dir.join("state"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .map(|name| name.split('-').next().unwrap().to_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["ledger.closed", "ledger.lock", "settings.closed"],
+            "{at}"
+        );
+        call.map(|_| left)
+    });
+    assert!(
+        left.contains(&(true, false)),
+        "the settings were there last"
+    );
+}
+
+#[test]
+fn host_is_not_put_in_charge_beside_jobs_its_ledger_does_not_know() {
+    let machine = Machine::without_ledger("open-populated", RULE);
+    let slice = machine.dir.join("cgroup").join(SLICE);
+    let populated = |is: u8| {
+        let events = format!("populated {is}\nfrozen 0\n");
+        std::fs::write(slice.join("cgroup.events"), events).unwrap();
+    };
+    for has_ledger in [false, true] {
+        populated(1);
+        let refused = machine.host.open(SETTINGS);
+        assert!(matches!(refused, Err(Error::NotEmpty(_))), "{refused:?}");
+        assert_eq!(in_charge(&machine, "refused"), (false, has_ledger));
+        populated(0);
+        if !has_ledger {
+            machine.host.create().unwrap();
+        }
+    }
+    assert_eq!(machine.host.open(SETTINGS), Ok(()));
+}
+
+#[test]
+fn nothing_that_waits_or_is_still_to_be_told_is_lost_when_host_is_closed() {
+    let machine = Machine::without_ledger("close-in-use", RULE);
+    machine.host.open(SETTINGS).unwrap();
+    let refused = |why: &str| {
+        match machine.host.close() {
+            Err(Error::InUse(told)) => assert!(told.starts_with(why), "{told}"),
+            other => panic!("{why}: {other:?}"),
+        }
+        assert_eq!(in_charge(&machine, why), (true, true));
+    };
+    machine.host.reserve_card(Some(CardNeed::Whole)).unwrap();
+    let mut waits = machine.waits("waits", Class::Agent, on_card(1, CardNeed::Whole));
+    refused("1 request waits");
+    machine.host.reserve_card(None).unwrap();
+    assert_eq!(waits.reply(), "granted");
+
+    let path = make_group(&machine.dir, "waits");
+    waits.does(Say::Confirm("waits".into(), path));
+    remove_group(&machine.dir, "waits");
+    refused("1 job has ended and is not in the record yet");
+    waits.does(Say::Release("waits".into(), Some(0)));
+
+    let record = machine.dir.join("claims.jsonl");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    machine.takes("job", memory(4));
+    machine.host.give_up("job").unwrap();
+    refused("3 lines are not in the record yet");
+    std::fs::remove_dir(&record).unwrap();
+    assert_eq!(machine.host.close().map(|aside| aside.len()), Ok(2));
+    assert_eq!(machine.record().len(), 3);
+}
+
+/// The last one is why it waits now, however often it was told before.
+#[test]
+fn a_reason_that_comes_again_is_the_last_in_the_ledger_and_once_in_the_record() {
+    let machine = Machine::new("reason-again", RULE);
+    let last = || {
+        machine.ledger().waiting[0]
+            .waited_for
+            .last()
+            .map(|why| why.0)
+    };
+    machine.host.reserve_card(Some(CardNeed::Whole)).unwrap();
+    let _waits = machine.waits("waits", Class::Agent, on_card(16, CardNeed::Whole));
+    assert_eq!(last(), Some(WaitReason::GpuReservation));
+    machine.takes("fills", memory(4));
+    machine.host.reserve_card(None).unwrap();
+    until("the pool to be why", || last() == Some(WaitReason::Pool));
+    machine.host.reserve_card(Some(CardNeed::Whole)).unwrap();
+    machine.host.give_up("fills").unwrap();
+    until("the card to be why again", || {
+        last() == Some(WaitReason::GpuReservation)
+    });
+    machine.passes();
+    let told = machine.waited_for("waits");
+    let of_card = told
+        .iter()
+        .filter(|why| why.0 == WaitReason::GpuReservation);
+    assert_eq!(of_card.count(), 1, "{told:?}");
 }
 
 #[test]

@@ -146,8 +146,11 @@ heavy run --memory 8 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release
 # Where Host gives out this machine's room, the new ahjo must know its ledger:
 # one that does not would leave every heavy job without room.
 HOST_STATE_DIR=/srv/data/host
-[ ! -e "$HOST_STATE_DIR/settings.toml" ] || target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null ||
-  { echo "deploy: the new ahjo cannot read Host's ledger; give admission back to heavy first (/srv/ops/host-admission/switch off), deploy, and switch on again" >&2; exit 1; }
+knows_hosts_ledger() {
+  [ ! -e "$HOST_STATE_DIR/settings.toml" ] || target/release/ahjo host room --state "$HOST_STATE_DIR" >/dev/null ||
+    { echo "deploy: the new ahjo cannot read Host's ledger; give admission back to heavy first (/srv/ops/host-admission/switch off), deploy, and switch on again" >&2; exit 1; }
+}
+knows_hosts_ledger
 # A Windows clone of its own, made again if it was removed.
 [ -d "$WIN/.git" ] || git clone -q "$(git remote get-url origin)" "$WIN"
 git -C "$WIN" fetch origin
@@ -157,6 +160,8 @@ git -C "$WIN" fetch -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
 # Checked out, not merged: a clone already past $C would stay on its newer commit.
 git -C "$WIN" checkout -q --detach "$C"
 (cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo)
+# Host may have been put in charge since.
+knows_hosts_ledger
 # From the upgrade on, the node may run this version, so its tag stays even
 # if what follows fails: removing it would give its number to another commit.
 PUSH=$MADE MADE=
