@@ -29,3 +29,4 @@ comes from:
   - `freehand-typed.txt`: a message typed into the composer, not yet sent.
   - `freehand-thinking.txt`: mid-turn, `● Writing… · esc to interrupt` over the composer and `enter queues a message` in the footer.
   - `freehand-working.txt`: mid-turn, a running command's row hanging under the status.
+- **Written by hand** in the shapes above, for `src/waiting/choices.rs`: `unnumbered-wrapped.txt` (an option without a number over two rows), `numbered-scrolled.txt` (the first options out of sight), `numbered-nested.txt` (numbers inside an option's text) and `numbered-ten.txt` (ten options).

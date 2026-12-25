@@ -189,6 +189,7 @@ impl RelaysPage {
                 pane: None,
                 lines: None,
                 all: None,
+                cursor: None,
             },
             cx,
         );
