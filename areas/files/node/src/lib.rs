@@ -32,6 +32,7 @@ pub mod guard;
 mod identity;
 mod images;
 mod index;
+mod place;
 mod receive;
 mod recent;
 pub mod roots;
