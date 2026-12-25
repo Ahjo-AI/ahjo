@@ -5,10 +5,12 @@
 //! `[desk]`: `bridge`, where the Desk's server gives its tools for agents
 //! (`http://127.0.0.1:7325/mcp/agent`). While it is set, the folders of the
 //! Desk's instances on this machine are withheld from the connectors' file
-//! tools, with nothing to configure ([`DeskFolders`]).
+//! tools, with nothing to configure ([`DeskFolders`]). While an instance's
+//! file cannot be read, the folders it names are not known, and every file is
+//! withheld from them: the node says so as it starts, and `ahjo area list`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ahjo_core::commands::Unset;
 use ahjo_desk_contract::DeskFolders;
@@ -32,6 +34,7 @@ struct Section {
 
 struct Desk {
     bridge: Option<Arc<Upstream>>,
+    kept: Arc<Kept>,
 }
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
@@ -40,13 +43,14 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         .map(agents_address)
         .transpose()?
         .map(Arc::new);
+    let kept = Arc::new(Kept::default());
     if bridge.is_some() {
-        let folders = Kept(kept()?);
-        setup
-            .provided
-            .provide::<dyn DeskFolders>(Arc::new(folders))?;
+        if let Err(why) = kept.folders() {
+            eprintln!("ahjo: {WITHHELD} until this is put right: {why}");
+        }
+        setup.provided.provide::<dyn DeskFolders>(kept.clone())?;
     }
-    Built::now(Desk { bridge })
+    Built::now(Desk { bridge, kept })
 }
 
 /// The Desk's server at `url`, which must be where it gives its tools for
@@ -66,11 +70,20 @@ fn agents_address(url: &str) -> anyhow::Result<Upstream> {
     Ok(upstream)
 }
 
-struct Kept(Vec<PathBuf>);
+/// What follows from a Desk file that cannot be read.
+const WITHHELD: &str = "the connectors' file tools reach no file";
+
+/// The folders withheld, once they are known.
+#[derive(Default)]
+struct Kept(OnceLock<Vec<PathBuf>>);
 
 impl DeskFolders for Kept {
-    fn folders(&self) -> Vec<PathBuf> {
-        self.0.clone()
+    fn folders(&self) -> Result<Vec<PathBuf>, String> {
+        if let Some(known) = self.0.get() {
+            return Ok(known.clone());
+        }
+        let read = kept().map_err(|error| format!("{error:#}"))?;
+        Ok(self.0.get_or_init(|| read).clone())
     }
 }
 
@@ -88,8 +101,7 @@ struct Backup {
 }
 
 /// The folder that holds the files of the Desk's instances here, and every
-/// folder those name for their own files. One that cannot be read stops the
-/// node: what it keeps would be open to chats.
+/// folder those name for their own files.
 fn kept() -> anyhow::Result<Vec<PathBuf>> {
     let (folder, instances) = Instance::every(DESK)?;
     let mut folders = vec![folder];
@@ -112,7 +124,11 @@ impl Area for Desk {
 
     fn unset(&self) -> Vec<Unset> {
         match self.bridge {
-            Some(_) => Vec::new(),
+            Some(_) => {
+                let unread = self.kept.folders().err();
+                let unset = |why: String| Unset::new(&why, &format!("files in chats: {WITHHELD}"));
+                unread.map(unset).into_iter().collect()
+            }
             None => vec![Unset::new(
                 "[desk] bridge",
                 "the Desk's asks in the connectors; the address of its server's tools",

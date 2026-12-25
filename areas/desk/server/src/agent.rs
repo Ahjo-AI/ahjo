@@ -10,14 +10,17 @@
 use std::collections::BTreeMap;
 
 use ahjo_core::{Error, TypedCommand};
-use ahjo_desk_contract::{Ask, GrillAnswer, ReadBy, Round, Status, Verdict, one_line, recommended};
+use ahjo_desk_contract::{
+    Ask, Doc, GrillAnswer, Posted, ReadBy, Round, Status, Verdict, one_line, recommended,
+};
 use ahjo_desk_engine::{DraftAnswer, DraftComment, Seen, Store, check_is_open, verdicts};
 use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::settings::Settings;
-use crate::{Desk, round_of, status};
+use crate::{Desk, pictures, round_of, status};
 
 /// How many asks a list or a search gives when not told, and at most.
 const ASKS: usize = 10;
@@ -89,7 +92,7 @@ struct Show {
 }
 
 /// Read one round of an ask in words: what was asked, the user's answer, marks and captions, and
-/// the comments. full adds the whole document, and the revision that answering it needs.
+/// the comments. full adds the whole document, and the document_read that answering it needs.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Read {
@@ -131,8 +134,11 @@ struct Give {
     id: String,
     /// As ask_show gave it: refused if a newer round has come.
     round: i64,
-    /// As ask_show gave it, or ask_read with full of a document: refused if the ask changed since.
+    /// As ask_show gave it: refused if the ask changed since.
     revision: i64,
+    /// Of an ask with a document: as ask_read with full gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_read: Option<String>,
     /// One that ask_show names, such as pick, accept or send back. marks is an answer in words
     /// alone, in comment.
     #[schemars(with = "String")]
@@ -184,9 +190,7 @@ struct Shown {
     kind: String,
     status: Status,
     round: i64,
-    /// Not given where the ask has a document: ask_read with full gives it with the text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    revision: Option<i64>,
+    revision: i64,
     /// The issue it is about.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     issue: String,
@@ -256,9 +260,9 @@ struct Asked {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 struct Words {
     text: String,
-    /// The current round's, once its document is given whole: for ask_answer.
+    /// Given with the whole document: ask_answer takes it as the sign that it was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    revision: Option<i64>,
+    document_read: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     left_out: Option<String>,
 }
@@ -457,37 +461,38 @@ fn only_in_the_app(ask: &Ask) -> Option<String> {
     }
     let replies = posted.replies.iter();
     let is_seen = posted.all_media().next().is_some()
-        || (posted.doc.as_ref()).is_some_and(|doc| shows_pictures(&doc.text))
+        || tells_of_pictures(posted)
         || ask.now.media_marks().next().is_some()
         || (replies.map(|reply| &reply.was)).any(|mark| !mark.kind.is_on_text());
     is_seen.then(|| {
         format!(
-            "{id} shows pictures or marks on them, which you cannot see: the user looks at them \
-             and answers in the Desk app"
+            "{id} shows or links to pictures, or has marks on them, which you cannot see: the \
+             user looks at them and answers in the Desk app"
         )
     })
 }
 
-/// What a picture's or a clip's file ends in.
-const PICTURES: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "mp4", "webm", "mov",
-];
+/// Whether a text of `posted` shows a picture or links to one.
+fn tells_of_pictures(posted: &Posted) -> bool {
+    let options = posted.options.iter();
+    let options = options.chain(posted.questions.iter().flat_map(|it| &it.options));
+    let questions = posted.questions.iter();
+    let texts = [&posted.question, &posted.recommend].into_iter();
+    let mut texts = texts
+        .chain(questions.flat_map(|it| [&it.question, &it.recommend]))
+        .chain(options.map(|it| &it.why))
+        .chain(posted.doc.as_ref().map(|doc| &doc.text));
+    texts.any(|text| pictures::are_in(text))
+}
 
-/// Whether a document's Markdown shows a picture or links to one, which its
-/// text alone does not give.
-fn shows_pictures(markdown: &str) -> bool {
-    let text = markdown.to_lowercase();
-    let is_picture = |rest: &str| {
-        let rest = rest.trim_start_matches([' ', '<', '"', '\'']);
-        let ends = |c: char| c.is_whitespace() || ")>\"'?#".contains(c);
-        let target = rest.split(ends).next().unwrap_or_default();
-        (target.rsplit_once('.')).is_some_and(|(_, end)| PICTURES.contains(&end))
-    };
-    let shows = ["![", "<img", "<picture", "<video", "<svg"];
-    // Links as `[words](target)`, `[name]: target` and in HTML.
-    let links = ["](", "]:", "href="];
-    shows.iter().any(|mark| text.contains(mark))
-        || (links.iter()).any(|link| text.split(link).skip(1).any(is_picture))
+/// What `doc` is known by once it was read: made from its text, so that
+/// only who was given the text has it.
+fn mark_of(doc: &Doc) -> String {
+    let hash = Sha256::digest(doc.text.as_bytes());
+    hash.iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Cuts texts short unless all is asked for, and keeps what it cut.
@@ -584,7 +589,7 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
     if let Some(doc) = &posted.doc {
         more.push(format!(
             "The text of the document {} is not shown: ask_read with full gives it, and the \
-             revision that answering needs",
+             document_read that answering needs",
             doc.name
         ));
     }
@@ -609,7 +614,7 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
         kind: posted.kind.clone(),
         status: now.status,
         round: now.round,
-        revision: posted.doc.is_none().then_some(ask.revision),
+        revision: ask.revision,
         issue: ask.bead.clone(),
         title: posted.title.clone(),
         question,
@@ -659,7 +664,7 @@ fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error>
         }
         return Ok(Words {
             text,
-            revision: (round.round == ask.now.round).then_some(ask.revision),
+            document_read: round.posted.doc.as_ref().map(mark_of),
             left_out: None,
         });
     }
@@ -670,7 +675,7 @@ fn read(store: &Store, settings: &Settings, asked: Read) -> Result<Words, Error>
     let left_out: Vec<String> = more.into_iter().chain(doc).collect();
     Ok(Words {
         text: short(&text, WORDS),
-        revision: None,
+        document_read: None,
         left_out: (!left_out.is_empty()).then(|| left_out.join(". ")),
     })
 }
@@ -724,12 +729,30 @@ fn check_recommended(ask: &Ask, answers: &BTreeMap<String, GrillAnswer>) -> Resu
     Ok(())
 }
 
+/// Refuses an answer to an open ask whose document was not read as it
+/// stands. One that is over is refused by the store, which says so.
+fn check_document(ask: &Ask, read: Option<&str>) -> Result<(), Error> {
+    let Some(doc) = ask.now.posted.doc.as_ref() else {
+        return Ok(());
+    };
+    if check_is_open(ask).is_err() || read == Some(&mark_of(doc)) {
+        return Ok(());
+    }
+    let why = format!(
+        "{} has a document, {}, to read before it is answered: ask_read with full gives its text, \
+         and the document_read to send with the answer",
+        ask.id, doc.name
+    );
+    Err(Error::new("document_unread", why))
+}
+
 fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Error> {
     let via = chat()?;
     let (desk, name, ask) = found(store, settings, &asked.id, asked.desk.as_deref())?;
     if let Some(why) = only_in_the_app(&ask) {
         return Err(Error::new("only_in_the_app", why));
     }
+    check_document(&ask, asked.document_read.as_deref())?;
     check_recommended(&ask, &asked.answers)?;
     let answer = DraftAnswer {
         by: settings.user.clone(),
@@ -745,20 +768,7 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
         round: Some(asked.round),
         revision: Some(asked.revision),
     };
-    let has_doc = ask.now.posted.doc.is_some();
-    let answered_now = store.answer_for_user(&desk, &ask.id, seen, answer);
-    let ask = answered_now.map_err(|error| match has_doc && error.code == "ask_changed" {
-        // The store's words name the revision, which goes with the text.
-        true => Error::new(
-            "ask_changed",
-            format!(
-                "The revision is not that of {} as it stands: ask_read with full gives its \
-                 document and the revision",
-                ask.id
-            ),
-        ),
-        false => error,
-    })?;
+    let ask = store.answer_for_user(&desk, &ask.id, seen, answer)?;
     // Only the Desk app types into a session.
     let session = (ask.now.posted.session.as_deref()).unwrap_or("that asked");
     let told = format!(

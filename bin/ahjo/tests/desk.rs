@@ -492,23 +492,28 @@ async fn a_document_is_read_before_it_is_answered() {
     let ask = json!({ "title": "Move on?", "doc": { "name": "plan.md", "text": "The hinge\n" } });
     desk.post("lamps", None, ask).await;
     let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
-    assert!(shown.get("revision").is_none(), "{shown}");
     let brief = desk.read("ask_read", json!({ "id": "L1" })).await.unwrap();
-    assert!(brief.get("revision").is_none(), "{brief}");
     for said in [&shown, &brief] {
+        assert!(said.get("document_read").is_none(), "{said}");
         let left_out = said["left_out"].as_str().unwrap();
         assert!(left_out.contains("plan.md"), "{left_out}");
     }
-    let mut answer = json!({ "id": "L1", "round": 1, "revision": 7, "verdict": "accept" });
-    let [code, why] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
-    assert_eq!(code, "ask_changed");
-    assert!(why.contains("ask_read with full"), "{why}");
-    let now = desk.kept("lamps", "L1").await.revision;
-    assert!(!why.contains(&format!("change {now}")), "{why}");
     let read = desk.read("ask_read", json!({ "id": "L1", "full": true }));
     let read = read.await.unwrap();
     assert!(read["text"].as_str().unwrap().contains("The hinge"));
-    answer["revision"] = read["revision"].clone();
+    let mark = read["document_read"].as_str().unwrap();
+    // Nothing else the chat was given stands for it.
+    let mut answer = json!({ "id": "L1", "round": 1, "revision": shown["revision"],
+        "verdict": "accept" });
+    let revision = shown["revision"].to_string();
+    for guess in [None, Some(&*revision), Some("plan.md"), Some("")] {
+        answer["document_read"] = guess.into();
+        let [code, why] = desk.change("ask_answer", answer.clone()).await.unwrap_err();
+        assert_eq!(code, "document_unread", "{guess:?}");
+        assert!(why.contains("ask_read with full"), "{why}");
+        assert!(!why.contains(mark), "{why}");
+    }
+    answer["document_read"] = mark.into();
     desk.change("ask_answer", answer).await.unwrap();
 
     // A later round says that there were others, and what gives them.
@@ -518,34 +523,50 @@ async fn a_document_is_read_before_it_is_answered() {
     assert!(left_out.contains("ask_read with round 1"), "{left_out}");
 }
 
-/// Nor is one answered whose document shows or links to pictures.
+/// Nor is one answered that shows or links to pictures in its document or
+/// in any of its words (what counts as one: `pictures` in the server).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_document_with_pictures_is_answered_in_the_app_alone() {
+async fn an_ask_whose_words_show_pictures_is_answered_in_the_app_alone() {
     let Some(desk) = Desk::start("ahjo-desk-drawn", "").await else {
         return;
     };
-    let texts = [
-        ("![The lamp](lamp.png)", true),
-        ("See [the lamp](/shots/Lamp.PNG \"by day\")", true),
-        ("See [it][1]\n\n[1]: shots/lamp.webp", true),
-        ("<img src=lamp>", true),
-        ("Written to `lamp.png`; see [the plan](plan.md)", false),
+    let look = "See [it](\n  shots/lamp%2Epng)";
+    let doc = |text: &str| json!({ "title": "?", "doc": { "name": "plan.md", "text": text } });
+    let asks = [
+        (doc(look), true),
+        (doc("`lamp.png` is in vec![1]; see [it](plan.md)"), false),
+        (json!({ "title": "?", "question": look }), true),
+        (json!({ "title": "?", "recommend": look }), true),
+        (
+            json!({ "title": "?", "options": [{ "name": "Ash", "why": look }] }),
+            true,
+        ),
+        (
+            json!({ "kind": "grill", "title": "?", "questions": [
+            { "title": "?", "question": look }] }),
+            true,
+        ),
+        (
+            json!({ "kind": "grill", "title": "?", "questions": [
+            { "title": "?", "options": [{ "name": "Ash", "why": look }] }] }),
+            true,
+        ),
     ];
-    for (at, (text, is_drawn)) in texts.into_iter().enumerate() {
+    for (at, (ask, is_drawn)) in asks.into_iter().enumerate() {
         let id = format!("L{}", at + 1);
-        let ask = json!({ "title": "This?", "doc": { "name": "plan.md", "text": text } });
-        desk.post("lamps", None, ask).await;
+        desk.post("lamps", None, ask.clone()).await;
         let shown = desk.read("ask_show", json!({ "id": id })).await.unwrap();
-        assert_eq!(shown.get("verdicts").is_none(), is_drawn, "{text}: {shown}");
+        assert_eq!(shown.get("verdicts").is_none(), is_drawn, "{ask}: {shown}");
         let read = desk.read("ask_read", json!({ "id": id, "full": true }));
-        let answer = json!({ "id": id, "round": 1, "verdict": "accept",
-            "revision": read.await.unwrap()["revision"] });
+        let answer = json!({ "id": id, "round": 1, "verdict": "marks", "comment": "Yes",
+            "revision": shown["revision"],
+            "document_read": read.await.unwrap()["document_read"] });
         let answered = desk.change("ask_answer", answer).await;
         let code = answered.err().map(|[code, _]| code);
         assert_eq!(
             code.as_deref(),
             is_drawn.then_some("only_in_the_app"),
-            "{text}"
+            "{ask}"
         );
     }
 }
@@ -638,6 +659,66 @@ async fn the_desks_own_folders_are_withheld_with_nothing_configured() {
     std::fs::write(&beside, "beside").unwrap();
     let read = json!({ "path": beside });
     desk.call(CHATGPT, "file_read", read).await.unwrap();
+}
+
+/// A Desk file that cannot be read may name any folder: the node starts and
+/// says so, and no file is open to a chat until the file reads. Then the
+/// folders it names are withheld, and the rest are open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desk_file_that_cannot_be_read_withholds_every_file() {
+    let Some(desk) = Desk::start("ahjo-desk-unread", "").await else {
+        return;
+    };
+    let shown = desk.tmux.dir();
+    let other = shown.join(INSTALLED).join("other.toml");
+    let elsewhere = shown.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (beside, kept) = (shown.join("beside.txt"), elsewhere.join("kept.txt"));
+    for file in [&beside, &kept] {
+        std::fs::write(file, "words").unwrap();
+    }
+    let good = format!("[server]\ndata = {elsewhere:?}\n");
+    let unread = [
+        "[server]\n".into(),
+        good.clone() + "newer = 1\n",
+        "[".into(),
+    ];
+    for text in unread {
+        std::fs::write(&other, &text).unwrap();
+        let bridge = format!("http://{}/mcp/agent", desk.server.address);
+        let node = node_on(&desk.tmux, &format!("[desk]\nbridge = {bridge:?}\n"));
+        let door = node.door();
+        let areas = json!({ "command": "area_list", "arguments": {} });
+        let areas = || call(node.address, CHATGPT, "command_read", areas.clone());
+        let said = areas().await.unwrap().to_string();
+        assert!(said.contains("other.toml"), "{text}: {said}");
+
+        let asked = [
+            ("file_read", json!({ "path": beside })),
+            ("file_list", json!({ "path": shown })),
+            ("file_list", json!({})),
+            ("file_write", json!({ "path": beside, "text": "x" })),
+        ];
+        for (tool, arguments) in asked {
+            let refused = call(door, CHATGPT, tool, arguments).await;
+            let [code, why] = refused.expect_err(&format!("{text}: {tool}"));
+            assert_eq!(code, "outside_roots", "{tool}: {why}");
+            assert!(why.contains("settings file of the Desk"), "{tool}: {why}");
+        }
+        let read = |file| json!({ "path": file });
+        call(node.address, CHATGPT, "file_read", read(&beside))
+            .await
+            .expect("the user's own calls reach it");
+
+        std::fs::write(&other, &good).unwrap();
+        call(door, CHATGPT, "file_read", read(&beside))
+            .await
+            .unwrap();
+        let refused = call(door, CHATGPT, "file_read", read(&kept)).await;
+        assert_eq!(refused.unwrap_err()[0], "outside_roots");
+        let said = areas().await.unwrap().to_string();
+        assert!(!said.contains("other.toml"), "{said}");
+    }
 }
 
 /// Another address of the Desk's server gives other tools, so the node

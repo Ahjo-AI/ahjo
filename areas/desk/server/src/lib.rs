@@ -79,6 +79,7 @@ mod drawn;
 mod job;
 mod media;
 mod paintings;
+mod pictures;
 mod records;
 mod settings;
 mod wire;

@@ -34,6 +34,7 @@
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use super::error::FilesError;
 
@@ -54,7 +55,7 @@ pub struct Roots {
     served_to_connectors: Vec<PathBuf>,
     /// Paths withheld from them whatever the config serves, such as the
     /// record of the chats' calls ([`Roots::keeping_from_connectors`]).
-    kept: Vec<PathBuf>,
+    kept: Arc<RwLock<Vec<PathBuf>>>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -135,7 +136,7 @@ impl Roots {
             withheld: Vec::new(),
             withheld_from_connectors: Vec::new(),
             served_to_connectors: Vec::new(),
-            kept: Vec::new(),
+            kept: Arc::default(),
             home,
             drives: DRIVES.into(),
         })
@@ -200,9 +201,14 @@ impl Roots {
 
     /// Withholds `path` too from the same calls whatever the config says: a
     /// chat may write the config, so no path served there opens it.
-    pub fn keeping_from_connectors(mut self, path: PathBuf) -> Roots {
-        self.kept.push(path);
+    pub fn keeping_from_connectors(self, path: PathBuf) -> Roots {
+        self.keep_from_connectors(vec![path]);
         self
+    }
+
+    /// The same for `paths` that become known while the node runs.
+    pub fn keep_from_connectors(&self, paths: Vec<PathBuf>) {
+        self.kept.write().unwrap().extend(paths);
     }
 
     /// Whether `path` is withheld from the current call: one through the
@@ -222,7 +228,7 @@ impl Roots {
         let is_in = |listed: &PathBuf| {
             path.starts_with(listed) || leads_to(listed).is_some_and(|real| path.starts_with(real))
         };
-        if self.kept.iter().any(is_in) {
+        if self.kept.read().unwrap().iter().any(is_in) {
             return true;
         }
         self.withheld_from_connectors.iter().any(is_in)
@@ -241,7 +247,8 @@ impl Roots {
 
     fn holds(&self, path: &Path) -> bool {
         let real = path.canonicalize().ok();
-        (self.withheld_from_connectors.iter().chain(&self.kept)).any(|listed| {
+        let kept = self.kept.read().unwrap();
+        (self.withheld_from_connectors.iter().chain(&*kept)).any(|listed| {
             listed.starts_with(path)
                 || real.as_ref().is_some_and(|real| {
                     listed.starts_with(real)
