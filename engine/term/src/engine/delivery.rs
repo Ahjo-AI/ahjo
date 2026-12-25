@@ -733,7 +733,9 @@ impl Deliveries {
         let start = self.start.lock().unwrap();
         let reader = start.readers.get(&current.pane);
         (current.shell.as_deref()).is_some_and(|shell| {
-            start.failed || shell_reads(shell) || reader.is_some_and(|reader| reader.reads(shell))
+            // Where the shell is known its harness may have come up all the
+            // same: tmux took the Enter and its answer was lost.
+            shell_reads(shell) || reader.map_or(start.failed, |reader| reader.reads(shell))
         })
     }
 

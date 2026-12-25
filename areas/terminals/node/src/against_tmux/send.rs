@@ -8,6 +8,8 @@
 //! `AHJO_AGENT_SEATS=claude,codex cargo test -p ahjo-terminals agent_seats_submit`.
 //! Linux and macOS only, as tmux is.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ahjo_term::backend::tmux::Socket;
@@ -15,6 +17,8 @@ use ahjo_term::backend::{Attaching, Backend, Reply, Stream};
 use ahjo_term::engine::{Engine, NotReady, NotSubmitted, PaneInputBlocked};
 use ahjo_testkit::fresh_dir;
 use ahjo_testkit::tmux::{Server, eventually, write_script};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
 
 /// The pane of the only session, once seeded.
 async fn seeded_pane(engine: &Engine) -> u32 {
@@ -849,14 +853,29 @@ async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
     engine.stop().await;
 }
 
-/// A tmux server that takes no follower until `opens` has a permit.
-#[derive(Clone)]
-struct SlowToAttach {
+/// A tmux server whose followers are held back or lost.
+struct Interrupted {
     socket: Socket,
-    opens: std::sync::Arc<tokio::sync::Semaphore>,
+    /// No follower attaches until it has a permit.
+    opens: Arc<Semaphore>,
+    /// The next follower to press Enter is lost before tmux's answer. Its
+    /// own client stays until `lets_go` has a permit, so tmux does press it.
+    ends_at_enter: Arc<AtomicBool>,
+    lets_go: Arc<Semaphore>,
 }
 
-impl Backend for SlowToAttach {
+impl Interrupted {
+    fn new(server: &Server) -> Interrupted {
+        Interrupted {
+            socket: server.socket(),
+            opens: Arc::new(Semaphore::new(1)),
+            ends_at_enter: Arc::default(),
+            lets_go: Arc::new(Semaphore::new(0)),
+        }
+    }
+}
+
+impl Backend for Interrupted {
     fn launch_gate(&self, channel: &str) -> Option<String> {
         self.socket.launch_gate(channel)
     }
@@ -884,7 +903,51 @@ impl Backend for SlowToAttach {
     fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
         Box::pin(async move {
             drop(self.opens.acquire().await?);
-            self.socket.attach(session).await
+            let mut client = self.socket.attach(session).await?;
+            if !self.ends_at_enter.load(Ordering::SeqCst) {
+                return Ok(client);
+            }
+            let (app_read, mut to_app) = tokio::io::duplex(64 * 1024);
+            let (from_app, app_write) = tokio::io::duplex(64 * 1024);
+            let mut reader =
+                std::mem::replace(&mut client.reader, Box::pin(BufReader::new(app_read)));
+            let mut writer = std::mem::replace(&mut client.writer, Box::pin(app_write));
+            let watcher = client.watcher.take();
+            let (ends, lets_go) = (self.ends_at_enter.clone(), self.lets_go.clone());
+            tokio::spawn(async move {
+                let _watcher = watcher;
+                let mut asked = BufReader::new(from_app);
+                let (mut line, mut answer) = (Vec::new(), Vec::new());
+                loop {
+                    tokio::select! {
+                        read = asked.read_until(b'\n', &mut line) => {
+                            if read.unwrap_or(0) == 0 {
+                                break;
+                            }
+                            let presses = String::from_utf8_lossy(&line).contains(" Enter'");
+                            if presses && ends.swap(false, Ordering::SeqCst) {
+                                drop(to_app);
+                                let _ = writer.write_all(&line).await;
+                                let _ = writer.flush().await;
+                                let _ = lets_go.acquire().await;
+                                return;
+                            }
+                            if writer.write_all(&line).await.is_err() || writer.flush().await.is_err() {
+                                break;
+                            }
+                            line.clear();
+                        }
+                        read = reader.read_until(b'\n', &mut answer) => {
+                            if read.unwrap_or(0) == 0 || to_app.write_all(&answer).await.is_err() {
+                                break;
+                            }
+                            answer.clear();
+                        }
+                    }
+                }
+                let _ = writer.shutdown().await;
+            });
+            Ok(client)
         })
     }
 }
@@ -909,11 +972,10 @@ async fn a_text_for_an_agent_that_was_never_started_goes_into_no_shell() {
         ),
     );
     server.run(&["set-option", "-g", "default-shell", shell.to_str().unwrap()]);
-    let opens = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let engine = Engine::start(SlowToAttach {
-        socket: server.socket(),
-        opens: opens.clone(),
-    });
+    let mut held_back = Interrupted::new(&server);
+    let opens = Arc::new(Semaphore::new(0));
+    held_back.opens = opens.clone();
+    let engine = Engine::start(held_back);
     let config = crate::launch::Config::parse("harness works cat").unwrap();
     let request = crate::launch::Launch {
         harness: "works".into(),
@@ -955,6 +1017,71 @@ async fn a_text_for_an_agent_that_was_never_started_goes_into_no_shell() {
         .expect_err("it went into the shell");
     assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
     assert!(!marker.exists());
+    engine.stop().await;
+}
+
+/// ahjo-z6xf: a launch can fail after its Enter was sent, when the client
+/// that sent it is lost before tmux answers. The agent comes up all the same,
+/// and a text that waits for it gets there.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_came_up_though_its_launch_failed_gets_its_text() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let lost = Interrupted::new(&server);
+    lost.ends_at_enter.store(true, Ordering::SeqCst);
+    let (ends, lets_go) = (lost.ends_at_enter.clone(), lost.lets_go.clone());
+    let engine = Engine::start(lost);
+    launched_shell(&server, &engine, "PS1='$ '\n").await;
+    // It says that it takes a paste with each line it reads.
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\n: > \"$1\"\nwhile IFS= read -r line; do printf '\\033[?2004h'; printf '%s\\n' \"$line\" >> \"$1\"; done\n",
+    );
+    let file = server.dir().join("read");
+    let config = format!("harness works {}", harness.display());
+    let config = crate::launch::Config::parse(&config).unwrap();
+    let request = crate::launch::Launch {
+        harness: "works".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "agent".into(),
+        flags: format!("'{}'", file.display()),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    let warning = result.warning.unwrap();
+    assert!(warning.contains("works did not start"), "{warning}");
+    assert!(!ends.load(Ordering::SeqCst), "lost at its Enter");
+    eventually("the agent, up all the same", || file.exists().then_some(())).await;
+    lets_go.add_permits(1);
+
+    engine.fresh().await;
+    let pane = eventually("its pane, followed anew", || {
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions
+            .iter()
+            .find(|s| s.id == result.id)?
+            .panes
+            .first()?
+            .id;
+        engine.text(pane).map(|_| pane)
+    })
+    .await;
+    server.run(&["send-keys", "-t", &result.id, "Enter"]);
+    let wait = Duration::from_secs(20);
+    let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the brief", || {
+        read(&file).contains("a brief").then_some(())
+    })
+    .await;
     engine.stop().await;
 }
 

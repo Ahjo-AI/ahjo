@@ -955,7 +955,8 @@ impl Engine {
 
     /// The harness session `id` was launched for ([`Engine::runs_harness`])
     /// was not started, so whatever reads there is a shell: a text that waits
-    /// for the harness, now or later, resolves to [`HarnessGone`].
+    /// for the harness, now or later, resolves to [`HarnessGone`]. Where its
+    /// command line went to a shell that was seen, that shell decides.
     pub fn harness_did_not_start(&self, id: &str) {
         let mut state = self.shared.state.lock().unwrap();
         let start = match state.sessions.get(id) {
@@ -1887,7 +1888,8 @@ struct HarnessStart {
     /// What read each launched pane's terminal as the harness's command line
     /// went in: the shell that reads again once the harness has gone.
     readers: HashMap<PaneId, LineReader>,
-    /// It never was ([`Engine::harness_did_not_start`]).
+    /// Its launch failed ([`Engine::harness_did_not_start`]). Decides for a
+    /// pane with no reader.
     failed: bool,
 }
 
