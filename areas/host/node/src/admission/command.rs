@@ -100,6 +100,11 @@ no room for it, and the job keeps what it had; 69 this runs in no job of
 Host's, or the state cannot be read; 125 it could not begin to ask, and
 nothing was changed; 2 the command line was wrong.";
 
+/// Said as a state folder is made ready: a job's own output is no place for it.
+const NO_PRIVATE_LIST: &str = "the settings name no private_workspaces, so every \
+job is recorded with its folder's path. If this machine has private workspaces, \
+name their list there, as [host] in the node's config does";
+
 const CREATE_HELP: &str = "
 Make the ledger of a state folder in which no job has room yet. It is not
 made over one that is there, or while a job runs in the folder's slice.
@@ -313,19 +318,20 @@ fn create(args: Vec<OsString>) -> i32 {
         Ok(state) => state,
         Err(why) => return ends(2, &format!("{why}\n{CREATE_USAGE}")),
     };
-    let done = match from {
-        None => Settings::read(&state).and_then(|settings| {
-            settings
-                .admission
-                .create()
-                .map_err(|error| error.to_string())
-        }),
-        Some(file) => Settings::read_from(&file, &state).and_then(|(settings, text)| {
-            let opened = settings.admission.open(&text);
-            opened.map_err(|error| error.to_string())
-        }),
-    };
-    done.map_or_else(|why| ends(1, &why), |()| 0)
+    let file = from.clone().unwrap_or_else(|| state.join(SETTINGS));
+    let done = Settings::read_from(&file, &state).and_then(|(settings, text)| {
+        let made = match from {
+            None => settings.admission.create(),
+            Some(_) => settings.admission.open(&text),
+        };
+        made.map_err(|error| error.to_string())?;
+        Ok(settings.private.list.is_some())
+    });
+    match done {
+        Err(why) => ends(1, &why),
+        Ok(true) => 0,
+        Ok(false) => ends(0, NO_PRIVATE_LIST),
+    }
 }
 
 fn room(args: Vec<OsString>) -> i32 {

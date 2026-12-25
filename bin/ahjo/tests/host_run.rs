@@ -112,7 +112,9 @@ impl Machine {
         for file in ["groups.jsonl", "attribution.jsonl"] {
             machine.put(&format!("state/{file}"), "");
         }
-        machine.settings("");
+        let list = machine.dir.join("private-workspaces.json");
+        machine.put("private-workspaces.json", r#"{"roots": []}"#);
+        machine.settings(&format!("private_workspaces = {list:?}\n"));
         let made = machine.ends(&["create"]);
         assert_eq!((made.code(), machine.said()), (Some(0), String::new()));
         machine
@@ -1130,6 +1132,12 @@ fn host_is_in_charge_from_its_settings_on_until_it_is_closed() {
     std::fs::remove_file(state.join("ledger.json")).unwrap();
     assert_eq!(machine.ends(&["close"]).code(), Some(0));
     assert!(!state.join("settings.toml").exists());
+
+    // Whoever puts Host in charge is told when no folder will be private.
+    machine.settings("");
+    let (code, said) = machine.told(&["create"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("name no private_workspaces"), "{said}");
 }
 
 #[test]
