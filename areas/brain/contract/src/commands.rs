@@ -204,6 +204,7 @@ pub struct BrainCollectionResult {
 pub struct BrainSync {
     /// The mark of the answer before this one.
     #[serde(default)]
+    #[schemars(extend("additionalProperties" = false))]
     pub after: PageMark,
 }
 

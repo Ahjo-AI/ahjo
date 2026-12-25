@@ -23,19 +23,30 @@ pub const KEY: &str = "idempotency_key";
 
 /// Moves a key from a relayed call's `arguments` to the relay's own, so
 /// the relay's call keeps it ([`super::sets`]) on the arguments as sent.
-/// One given to the relay itself wins; the inner one is dropped either way,
-/// so the relayed call never keeps a key on arguments a mark has changed.
-pub(crate) fn hoist(relay: &mut Value) {
+/// The inner one is dropped, so the relayed call never keeps a key on
+/// arguments a mark has changed. Two that differ are refused: the caller
+/// means one of them, and only it knows which.
+pub(crate) fn hoist(relay: &mut Value) -> Result<(), Error> {
     let Some(fields) = relay.as_object_mut() else {
-        return;
+        return Ok(());
     };
     let inner = (fields.get_mut("arguments"))
         .and_then(Value::as_object_mut)
-        .and_then(|a| a.remove(KEY));
-    if let Some(key) = inner
-        && !fields.contains_key(KEY)
-    {
-        fields.insert(KEY.into(), key);
+        .and_then(|a| a.remove(KEY))
+        .filter(|key| !key.is_null());
+    let Some(inner) = inner else {
+        return Ok(());
+    };
+    match fields.get(KEY).filter(|key| !key.is_null()) {
+        Some(outer) if *outer != inner => Err(Error::new(
+            "invalid_argument",
+            format!("two different {KEY} values, beside arguments and in them; send one"),
+        )),
+        Some(_) => Ok(()),
+        None => {
+            fields.insert(KEY.into(), inner);
+            Ok(())
+        }
     }
 }
 
@@ -254,6 +265,23 @@ mod tests {
             offer_key(&mut schema);
             assert_eq!(schema, odd);
         }
+    }
+
+    #[test]
+    fn a_key_moves_to_the_relay_and_two_that_differ_are_refused() {
+        let hoisted = |outer: Value, inner: Value| {
+            let mut args = json!({ "command": "lamp_light", KEY: outer,
+                "arguments": { "level": 2, KEY: inner } });
+            hoist(&mut args).map(|()| {
+                assert_eq!(args["arguments"], json!({ "level": 2 }));
+                args[KEY].clone()
+            })
+        };
+        assert_eq!(hoisted(json!(null), json!("a")).unwrap(), "a");
+        assert_eq!(hoisted(json!("a"), json!(null)).unwrap(), "a");
+        assert_eq!(hoisted(json!("a"), json!("a")).unwrap(), "a");
+        let refused = hoisted(json!("a"), json!("b")).unwrap_err();
+        assert_eq!(refused.code, "invalid_argument");
     }
 
     fn command(effect: Effect) -> Command {
