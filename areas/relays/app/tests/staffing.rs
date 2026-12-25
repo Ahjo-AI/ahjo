@@ -304,6 +304,8 @@ fn catalog_pickers_offer_sorted_agents_and_model_efforts_and_save_the_choice(
     // When the node refuses the places (another writer moved them), the pick
     // is still saved on the same seat. An ordinary pick first clears the
     // refused undo's notice, so the one seen after is this refusal's.
+    // Undo is back once the page has the pick's answer: a card moved before
+    // would wait for it, and go on the newly arranged places.
     let (before, _) = read();
     click(cx, "staffing-model-harness-default");
     until(cx, "an ordinary pick clears the notice", |cx| {
@@ -311,6 +313,7 @@ fn catalog_pickers_offer_sorted_agents_and_model_efforts_and_save_the_choice(
         now == before + 1
             && seat.model == ahjo_relays_contract::HARNESS_DEFAULT_MODEL
             && cx.debug_bounds("relays-error").is_none()
+            && cx.debug_bounds("undo").is_some()
     });
     rt.block_on(common::call(
         &client,
