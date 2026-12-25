@@ -133,28 +133,39 @@ fn add_round(ask: &Ask, round: &Round, user: &str, lines: &mut Vec<String>) {
         false => &posted.asked_by,
     };
     add(format!(
-        "Asked {} by {by} ({}); answered {}.",
+        "Asked {} by {} ({}); answered {}.",
         day(&round.created_at),
+        one_line(by),
         posted.kind,
         day(&given.at)
     ));
     if !posted.question.is_empty() && posted.question != posted.title {
-        add(format!("**Question:** {}", posted.question.trim()));
+        let question = given_text(&posted.question, user);
+        add(format!("**Question:** {question}"));
     }
     if let Some(notice) = &posted.notice {
         let follows = notice.follows.as_ref().map(|id| format!(" (follows {id})"));
         let (ending, follows) = (notice.ending.word(), follows.unwrap_or_default());
         add(format!("**Ending:** {ending}{follows}"));
-        add(format!("**Outcome:** {}", notice.outcome.trim()));
-        add(format!("**Evidence:** {}", notice.evidence.trim()));
-        add(format!("**Retro:** {}", notice.retro.trim()));
+        add(format!(
+            "**Outcome:** {}",
+            given_text(&notice.outcome, user)
+        ));
+        add(format!(
+            "**Evidence:** {}",
+            given_text(&notice.evidence, user)
+        ));
+        add(format!("**Retro:** {}", given_text(&notice.retro, user)));
     }
     if let Some(doc) = &posted.doc {
-        let path = doc.path.as_ref().map(|path| format!(" `{path}`"));
+        let path = doc
+            .path
+            .as_ref()
+            .map(|path| format!(" `{}`", one_line(path)));
         add(format!(
             "**Document to mark:** {}{}, {} lines as posted (the posted text is in the desk: \
              `desk show {} --round {number} --json`).",
-            doc.name,
+            one_line(&doc.name),
             path.unwrap_or_default(),
             doc.text.lines().count(),
             ask.id
@@ -184,7 +195,7 @@ fn add_round(ask: &Ask, round: &Round, user: &str, lines: &mut Vec<String>) {
         lines.push("**Conversation:**".into());
         for said in &round.comments {
             let from = match &said.session {
-                Some(session) if *session != said.author => format!(" ({session})"),
+                Some(session) if *session != said.author => format!(" ({})", one_line(session)),
                 _ => String::new(),
             };
             let (author, text) = (one_line(&said.author), one_line(&said.text));
@@ -208,7 +219,7 @@ fn add_question(
         String::new(),
     ]);
     if !question.question.is_empty() {
-        lines.extend([question.question.trim().to_owned(), String::new()]);
+        lines.extend([given_text(&question.question, user), String::new()]);
     }
     add_shown(&question.media, lines);
     add_options(&question.options, lines);
@@ -307,7 +318,7 @@ fn shown(media: &Media) -> String {
     let caption = (media.caption.as_deref())
         .filter(|caption| !caption.is_empty())
         .map(|caption| format!(": {}", one_line(caption)));
-    let (id, path) = (&media.id, &media.path);
+    let (id, path) = (&media.id, one_line(&media.path));
     format!("- {id} `{path}`{}", caption.unwrap_or_default())
 }
 
@@ -332,7 +343,37 @@ fn add_options(options: &[Choice], lines: &mut Vec<String>) {
     lines.push(String::new());
 }
 
-/// The answer in a few words, what counts in bold.
+/// An agent's text as it gave it, but for a backslash that keeps a line of it
+/// from reading as a round, a question, an answer or the conversation, which
+/// only the desk itself writes.
+fn given_text(text: &str, user: &str) -> String {
+    let answer = format!("{user}:**");
+    let mut out = String::with_capacity(text.len());
+    for line in text.trim().split_inclusive(['\n', '\r']) {
+        let words = line.trim_start();
+        out.push_str(&line[..line.len() - words.len()]);
+        let heading = words.trim_start_matches('#');
+        let is_numbered = |name: &str| {
+            let rest = heading.trim_start().strip_prefix(name);
+            rest.is_some_and(|rest| rest.starts_with(|next: char| next.is_ascii_digit()))
+        };
+        let bold = words.strip_prefix("**");
+        let is_said =
+            |rest: &&str| rest.starts_with(&answer) || rest.starts_with("Conversation:**");
+        if heading.len() < words.len() && (is_numbered("Round ") || is_numbered("Q")) {
+            out.push('\\');
+            out.push_str(words);
+        } else if let Some(rest) = bold.filter(is_said) {
+            out.push_str("\\*\\*");
+            out.push_str(rest);
+        } else {
+            out.push_str(words);
+        }
+    }
+    out
+}
+
+/// The answer in a few words on one line, what counts in bold.
 fn answer(round: &Round) -> String {
     let Some(given) = &round.answer else {
         return String::new();
@@ -344,7 +385,7 @@ fn answer(round: &Round) -> String {
                 .map_or_else(|| name.clone(), |at| option_text(options, at))
         };
         let picked: Vec<String> = given.options.iter().map(named).collect();
-        return format!("picked **{}**", picked.join(", "));
+        return format!("picked **{}**", one_line(&picked.join(", ")));
     }
     let words = round.answer_words().unwrap_or_default();
     let past = match words.as_str() {
@@ -354,7 +395,7 @@ fn answer(round: &Round) -> String {
         "reject" => "rejected",
         other => other,
     };
-    format!("**{past}**")
+    format!("**{}**", one_line(past))
 }
 
 fn answered_at(round: &Round) -> String {
