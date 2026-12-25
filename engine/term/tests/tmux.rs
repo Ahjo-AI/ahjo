@@ -828,7 +828,7 @@ async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
         return;
     };
     for (name, cat) in [("cat", "exec cat -v"), ("bash", "cat -v; true")] {
-        let script = format!("printf \"\\033[?2004hready\"; stty raw -echo; {cat}");
+        let script = format!("stty raw -echo; printf \"\\033[?2004hready\"; {cat}");
         let program = format!("exec bash -c '{script}'");
         server.run(&["new-session", "-d", "-s", name, "-x", "80", &program]);
     }
