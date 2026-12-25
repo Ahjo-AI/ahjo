@@ -51,9 +51,9 @@
 //!
 //! After a lone Escape, bash takes the next byte as part of the same key,
 //! however late it comes: a paste would lose the ESC it opens with and be
-//! read as typed. So where Escape was the last key sent to a pane, a paste
-//! into bash follows a Ctrl+G, which ends that key and keeps the line
-//! ([`end_escape`]).
+//! read as typed, and an Enter would not run the line. So where Escape was
+//! the last key sent to a pane, what goes into bash follows a Ctrl+G, which
+//! ends that key and keeps the line ([`end_escape`]).
 //!
 //! A program may also put a question up after it looked ready, as Codex
 //! draws its composer first and its update menu over it later. So a delivery
@@ -254,8 +254,11 @@ fn guarded_input(pane: PaneId, pid: Option<&str>, command: &str) -> String {
     )
 }
 
-/// Presses Ctrl+G if bash reads the pane. Only bash: agents and editors bind
-/// the key. Either branch answers once.
+/// Presses Ctrl+G if tmux names the pane bash. Only bash: agents and editors
+/// bind the key. tmux also says bash of a script that waits for an agent it
+/// started, so this is asked only where [`shell_reads`]; that is false off
+/// Linux, where the Escape stays. A bash script in its own `read` looks like a
+/// prompt and gets the key too. Either branch answers once.
 fn end_escape(pane: PaneId) -> String {
     let bash = "#{==:#{pane_current_command},bash}";
     format!(
@@ -477,7 +480,9 @@ pub(super) enum Step {
     /// The tmux guard and its selected branch each reply in control mode.
     Guard,
     GuardResult,
-    /// The Ctrl+G before a paste, if bash reads; its branch replies too.
+    /// The pane's pid, to see what an Escape was left with.
+    Escaped,
+    /// The Ctrl+G, if it is bash; its branch replies too.
     EndEscape,
     Submit,
 }
@@ -490,6 +495,8 @@ enum Phase {
         quiet_since: Instant,
         check: Instant,
     },
+    /// Finding out what reads the pane, after a lone Escape.
+    Escaped,
     Pasting,
     /// Waiting until then to press Enter.
     Settling(Instant),
@@ -534,10 +541,9 @@ impl Current {
         }
     }
 
-    /// Asks tmux for the pane's pid and to paste the text, from the
-    /// session's own buffer, so sessions delivering at once never paste
-    /// each other's text.
-    fn paste(
+    /// Sends the text, or the Enter of an empty one. After a lone Escape it
+    /// first asks what reads the pane.
+    fn begin(
         &mut self,
         session: &str,
         has_pane_modes: bool,
@@ -545,8 +551,58 @@ impl Current {
         out: &mut String,
         pending: &mut VecDeque<Pending>,
     ) {
+        if escaped.remove(&self.pane) && has_pane_modes {
+            self.phase = Phase::Escaped;
+            self.outstanding = 1;
+            let step = Pending::Delivery(Step::Escaped);
+            send(out, pending, pid_command(self.pane), step);
+        } else {
+            self.put_in(session, has_pane_modes, false, out, pending);
+        }
+    }
+
+    fn put_in(
+        &mut self,
+        session: &str,
+        has_pane_modes: bool,
+        ends_escape: bool,
+        out: &mut String,
+        pending: &mut VecDeque<Pending>,
+    ) {
+        if !self.text.is_empty() {
+            self.paste(session, has_pane_modes, ends_escape, out, pending);
+            return;
+        }
+        // Nothing pasted, so nothing to settle.
+        self.phase = Phase::Submitting;
+        self.outstanding = 1;
         let pane = self.pane;
-        let ends_escape = escaped.remove(&pane) && has_pane_modes;
+        if ends_escape {
+            self.outstanding += 1;
+            let step = Pending::Delivery(Step::EndEscape);
+            send(out, pending, end_escape(pane), step);
+        }
+        let enter = format!("send-keys -t %{pane} Enter");
+        let (command, step) = if has_pane_modes {
+            (guarded_input(pane, None, &enter), Step::Guard)
+        } else {
+            (enter, Step::Submit)
+        };
+        send(out, pending, command, Pending::Delivery(step));
+    }
+
+    /// Asks tmux for the pane's pid and to paste the text, from the
+    /// session's own buffer, so sessions delivering at once never paste
+    /// each other's text.
+    fn paste(
+        &mut self,
+        session: &str,
+        has_pane_modes: bool,
+        ends_escape: bool,
+        out: &mut String,
+        pending: &mut VecDeque<Pending>,
+    ) {
+        let pane = self.pane;
         let buffer = buffer_name(session);
         let paste = format!("paste-buffer -p -d -b {buffer} -t %{pane}");
         let paste = if has_pane_modes {
@@ -842,7 +898,7 @@ impl Deliveries {
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
             Readiness::Ready if quiet && starts(&current.turn) => {
-                current.paste(
+                current.begin(
                     session,
                     self.has_pane_modes,
                     &mut self.escaped,
@@ -978,6 +1034,12 @@ impl Deliveries {
                     );
                 }
             }
+            Step::Escaped if ok => {
+                let reads = lines.first().is_some_and(|pid| shell_reads(pid));
+                current.put_in(session, self.has_pane_modes, reads, out, pending);
+                return None;
+            }
+            Step::Escaped => {}
             // What its branch answers comes next, and says nothing.
             Step::EndEscape if ok => pending.push_front(Pending::Input),
             Step::EndEscape => {}
@@ -1053,41 +1115,20 @@ impl Deliveries {
                 paste_failed: false,
                 blocked: None,
             };
-            match waits {
-                _ if current.text.is_empty() => {}
-                Some(wait) => {
-                    let now = Instant::now();
-                    current.waited = Some(now);
-                    current.phase = Phase::Readying {
-                        deadline: now + wait,
-                        quiet_since: now,
-                        check: now + pace.quiet().min(wait),
-                    };
-                }
-                None => current.paste(
-                    session,
-                    self.has_pane_modes,
-                    &mut self.escaped,
-                    out,
-                    pending,
-                ),
-            }
-            if current.text.is_empty() && !current.pasting && enter {
-                // Nothing pasted, so nothing to settle.
-                current.phase = Phase::Submitting;
-                current.outstanding = 1;
-                let pane = current.pane;
-                self.escaped.remove(&pane);
-                let enter = format!("send-keys -t %{pane} Enter");
-                let (command, step) = if self.has_pane_modes {
-                    (guarded_input(pane, None, &enter), Step::Guard)
-                } else {
-                    (enter, Step::Submit)
+            if let Some(wait) = waits {
+                let now = Instant::now();
+                current.waited = Some(now);
+                current.phase = Phase::Readying {
+                    deadline: now + wait,
+                    quiet_since: now,
+                    check: now + pace.quiet().min(wait),
                 };
-                send(out, pending, command, Pending::Delivery(step));
-            } else if current.text.is_empty() && !current.pasting {
+            } else if current.text.is_empty() && !enter {
                 let _ = current.done.send(Heard::Delivered);
                 continue;
+            } else {
+                let modes = self.has_pane_modes;
+                current.begin(session, modes, &mut self.escaped, out, pending);
             }
             self.current = Some(current);
             return;

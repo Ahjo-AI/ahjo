@@ -800,25 +800,59 @@ async fn text_sent_to_bash_after_escape_arrives_whole() {
     engine.stop().await;
 }
 
-/// Agents and editors bind Ctrl+G, so only bash gets it.
+/// Enter alone after a lone Escape was taken as part of the key too.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_alone_after_escape_runs_the_line_in_bash() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    let line = b"echo a-$((40+2))".to_vec();
+    engine.send_input(pane, line).await.unwrap();
+    engine.send_input(pane, vec![0x1b]).await.unwrap();
+    let sent = engine.deliver(pane, String::new(), true).await;
+    sent.unwrap().await.expect("tmux took the Enter");
+    read_text(&engine, pane, "\na-42").await;
+    engine.stop().await;
+}
+
+/// Agents and editors bind Ctrl+G, so only bash gets it, and not for a
+/// program that a bash script waits for, which tmux names bash too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
     let Some(server) = Server::start() else {
         return;
     };
-    let program = "printf '\\033[?2004hready'; stty raw -echo; exec cat -v";
-    server.run(&["new-session", "-d", "-s", "agent", "-x", "80", program]);
+    for (name, cat) in [("cat", "exec cat -v"), ("bash", "cat -v; true")] {
+        let script = format!("printf \"\\033[?2004hready\"; stty raw -echo; {cat}");
+        let program = format!("exec bash -c '{script}'");
+        server.run(&["new-session", "-d", "-s", name, "-x", "80", &program]);
+    }
     let engine = Engine::start(server.socket());
-    let pane = seeded_pane(&engine).await;
-    read_text(&engine, pane, "ready").await;
-    eventually("cat to run", || {
-        (server.display("agent", "#{pane_current_command}") == "cat").then_some(())
-    })
-    .await;
-    engine.send_input(pane, vec![0x1b]).await.unwrap();
-    let sent = engine.deliver(pane, "text".into(), false).await;
-    sent.unwrap().await.expect("tmux took the text");
-    read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+    for name in ["cat", "bash"] {
+        let pane = eventually("the pane to be seeded", || {
+            let sessions = engine.snapshot().sessions;
+            let session = sessions.iter().find(|session| session.name == name)?;
+            let pane = session.panes.first()?;
+            pane.synced.then_some(pane.id)
+        })
+        .await;
+        read_text(&engine, pane, "ready").await;
+        eventually("cat to run", || {
+            (server.display(name, "#{pane_current_command}") == name).then_some(())
+        })
+        .await;
+        engine.send_input(pane, vec![0x1b]).await.unwrap();
+        // Shown by cat, so it reads by now.
+        read_text(&engine, pane, "ready^[").await;
+        let sent = engine.deliver(pane, "text".into(), false).await;
+        sent.unwrap().await.expect("tmux took the text");
+        read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+    }
     engine.stop().await;
 }
 
