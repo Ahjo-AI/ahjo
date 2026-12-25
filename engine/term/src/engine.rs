@@ -1843,20 +1843,10 @@ fn is_child_wait(wchan: &str) -> bool {
     wchan.split('.').next() == Some("do_wait")
 }
 
-/// Whether a shell with this command line runs the file it names first. One
-/// after options is not looked for: they may take it (`--rcfile`), and a shell
-/// at its prompt is not to be missed.
-#[cfg(target_os = "linux")]
-fn runs_file(line: &[u8]) -> bool {
-    let first = line.split(|byte| *byte == 0).nth(1).unwrap_or_default();
-    !first.is_empty() && !first.starts_with(b"-") && !first.starts_with(b"+")
-}
-
 /// Whether what has the terminal of the pane whose first process is `pid` is
 /// a shell at rest: that process itself, or a shell started inside it. False
-/// where it cannot be read, for a shell that runs a harness, for a harness
-/// that is a shell's script (`bash wrapper.sh`), and for one that took a
-/// shell's place (`exec`).
+/// where it cannot be read, for a shell that runs a harness, and for a
+/// harness that took a shell's place (`exec`).
 fn shell_reads(pid: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -1868,9 +1858,7 @@ fn shell_reads(pid: &str) -> bool {
         };
         let front = front.to_string();
         let name = std::fs::read_to_string(format!("/proc/{front}/comm"));
-        name.is_ok_and(|name| SHELLS.contains(&name.trim()))
-            && !waits_for_child(&front)
-            && !std::fs::read(format!("/proc/{front}/cmdline")).is_ok_and(|line| runs_file(&line))
+        name.is_ok_and(|name| SHELLS.contains(&name.trim())) && !waits_for_child(&front)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -3237,22 +3225,6 @@ mod tests {
         assert!(is_child_wait("do_wait") && is_child_wait("do_wait.part.0"));
         for at in ["futex_do_wait", "wait_woken", "do_sigsuspend", "0", ""] {
             assert!(!is_child_wait(at), "{at}");
-        }
-    }
-
-    /// ahjo-5hx9: a shell at its prompt is told from one that runs a script.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_shell_that_runs_a_file_is_told_by_its_command_line() {
-        assert!(runs_file(b"bash\0wrapper.sh\0--flag\0"));
-        for line in [
-            "-bash\0",
-            "bash\0--rcfile\0rc\0-i\0",
-            "zsh\0+x\0",
-            "sh\0\0",
-            "",
-        ] {
-            assert!(!runs_file(line.as_bytes()), "{line:?}");
         }
     }
 

@@ -807,22 +807,32 @@ async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
     engine.stop().await;
 }
 
-/// ahjo-5hx9: a harness that is a shell's script, reading the terminal itself,
-/// is not taken for the shell it was started from.
+/// ahjo-5hx9: a harness that a shell's script runs gets its text. Once it has
+/// quit, a `read` the script is left at gets none: later lines of that text
+/// could reach the shell the script was started from.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_harness_run_as_a_shells_script_gets_its_text() {
+async fn a_harness_in_a_shells_script_gets_its_text_and_the_script_none() {
     let Some(server) = Server::start() else {
         return;
     };
     let engine = Engine::start(server.socket());
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\nprintf '\\033[?2004h'\n: > \"$1\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1\"\n",
+    );
     let script = server.dir().join("wrapper.sh");
     write_script(
         &script,
-        "printf '\\033[?2004h'\n: > \"$1\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1\"\nread -r _\n",
+        format!(
+            "'{}' \"$1\"\n: > \"$1.over\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1.over\"\n",
+            harness.display()
+        ),
     );
     launched_shell(&server, &engine, "PS1='$ '\n").await;
-    let file = server.dir().join("read-by-script");
+    let file = server.dir().join("read-by-harness");
+    let over = server.dir().join("read-by-harness.over");
     let config = crate::launch::Config::parse("harness script bash").unwrap();
     let request = crate::launch::Launch {
         harness: "script".into(),
@@ -837,7 +847,7 @@ async fn a_harness_run_as_a_shells_script_gets_its_text() {
     let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
         .await
         .unwrap();
-    eventually("the script at work", || file.exists().then_some(())).await;
+    eventually("the harness at work", || file.exists().then_some(())).await;
     let sessions = engine.snapshot().sessions;
     let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
     let wait = Duration::from_secs(20);
@@ -847,6 +857,15 @@ async fn a_harness_run_as_a_shells_script_gets_its_text() {
         read(&file).contains("a brief").then_some(())
     })
     .await;
+
+    eventually("the script without its harness", || {
+        over.exists().then_some(())
+    })
+    .await;
+    let sent = engine.deliver_when_ready(pane, "another".into(), true, wait);
+    let error = sent.await.unwrap().await.expect_err("the script got it");
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert_eq!(read(&over), "");
     engine.stop().await;
 }
 
