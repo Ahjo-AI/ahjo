@@ -54,11 +54,14 @@ pub fn choices<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<Choices> {
 /// The options of a menu without numbers, drawn in `rows` with the row
 /// `marked` chosen; `None` if options may be out of sight above, or there are
 /// more than two rows: one of them may go on with the option above it, which
-/// nothing on the screen tells from an option of its own.
+/// nothing on the screen tells from an option of its own. Nor is a row with a
+/// number one of these: it is another menu's, with the mark on a row below it
+/// that has none.
 fn unnumbered(rows: &[&str], marked: usize, above: Option<&str>) -> Option<Choices> {
     // A list that scrolls says so in the row above, and at the screen's top
     // nothing says that it does not.
-    if rows.len() != 2 || above?.contains(['↑', '⋮', '…']) {
+    let is_numbered = |row: &&str| option_text(row.trim_start()).is_some();
+    if rows.len() != 2 || rows.iter().any(is_numbered) || above?.contains(['↑', '⋮', '…']) {
         return None;
     }
     let told = rows.iter().enumerate().map(|(i, row)| {
@@ -105,7 +108,14 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
         option(row).filter(|option| option.from == chosen.from || option.to == chosen.to)
     };
     // Rows of an option after its first stand further in than its number.
-    let goes_on = |row: &str| row.is_empty() || indent(row) > chosen.from;
+    // A divider may set the last option apart.
+    let goes_on = |row: &str| indent(row) > chosen.from || row.trim_matches([' ', '─']).is_empty();
+    // Claude Code's question that takes several answers: a number ticks its
+    // option, and a row right below the last, with no number, goes on.
+    let is_ticked = ["[ ]", "[✔]"]
+        .iter()
+        .any(|tick| chosen.text.starts_with(tick));
+    let label = chosen.to + 2;
     let mut starts = vec![marked];
     let mut top = chosen.number;
     for i in (0..marked).rev() {
@@ -139,7 +149,9 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
     let ends = starts.iter().copied().skip(1).chain([end]);
     let told = starts.iter().copied().zip(ends).filter_map(|(from, to)| {
         let begun = option(&rows[from])?;
-        let more = rows[from + 1..to].iter().take_while(|row| !row.is_empty());
+        let more = (rows[from + 1..to].iter())
+            .take_while(|row| !row.trim_matches([' ', '─']).is_empty())
+            .take_while(|row| !is_ticked || indent(row) > label);
         let text = more.fold(begun.text, |text, row| format!("{text} {}", words(row)));
         Some(Choice {
             number: begun.number,
@@ -151,6 +163,10 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
         // The menu takes the first digit it gets.
         told: told.filter(|choice| choice.number < 10).collect(),
         left_out: match (top > 1, last > 9) {
+            _ if is_ticked => Some(
+                "A number only ticks its option or takes the tick away; the row that goes on, \
+                 below them, has no number.",
+            ),
             (true, true) => Some(
                 "The options before these are out of sight, and those from 10 on have no key of \
                  their own.",
@@ -243,6 +259,55 @@ mod tests {
         ];
         assert_eq!(choices(wrapped), Some(Choices::unsure()));
         assert_eq!(told("unnumbered-wrapped.txt"), Choices::unsure());
+    }
+
+    /// Claude Code 2.1.358's own question, as captured.
+    #[test]
+    fn claude_codes_question_is_told_with_its_last_option() {
+        let menu = told("claude-ask.txt");
+        let options = [
+            (1, "Green Like moss"),
+            (2, "Blue Like the sea"),
+            (3, "Red Like autumn"),
+            (4, "Type something else"),
+        ];
+        assert_eq!(texts(&menu), options);
+        assert_eq!(menu.left_out, None);
+    }
+
+    /// One that takes several answers ends in a row without a number, which
+    /// is said to be left out and is no part of the option above it.
+    #[test]
+    fn a_question_that_takes_several_answers_says_what_has_no_number() {
+        let menu = told("claude-ask-several.txt");
+        let last = (4, "[ ] Type something else");
+        assert_eq!(texts(&menu).last(), Some(&last));
+        assert_eq!(menu.told[0].text, "[✔] Seal A seal that lives near water");
+        assert!(menu.left_out.unwrap().contains("has no number"));
+        // With the mark on that row, the option above it is not number 1.
+        assert_eq!(told("claude-ask-several-next.txt"), Choices::unsure());
+    }
+
+    #[test]
+    fn an_option_below_a_divider_is_told() {
+        let rows = |marked: usize| {
+            let mark = |n: usize| if n == marked { "❯" } else { " " };
+            [
+                "Which one?".to_owned(),
+                format!("{} 1. Cabin", mark(1)),
+                format!("{} 2. Tent", mark(2)),
+                "─────────────".to_owned(),
+                format!("{} 3. Chat about this", mark(3)),
+                String::new(),
+                "Enter to select · Esc to cancel".to_owned(),
+            ]
+        };
+        for marked in 1..=3 {
+            let rows = rows(marked);
+            let menu = choices(rows.iter().map(String::as_str)).unwrap();
+            let options = [(1, "Cabin"), (2, "Tent"), (3, "Chat about this")];
+            assert_eq!(texts(&menu), options, "{marked}");
+        }
     }
 
     #[test]

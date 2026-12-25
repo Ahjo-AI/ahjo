@@ -293,6 +293,13 @@ mod tests {
             fixture("claude-trust.txt").as_deref(),
             Some("Is this a project you created or one you trust?")
         );
+        for (name, asked) in [
+            ("claude-ask.txt", "Which colour should the island be?"),
+            ("claude-ask-several.txt", "Which animals live there?"),
+            ("claude-ask-several-next.txt", "Which animals live there?"),
+        ] {
+            assert_eq!(fixture(name).as_deref(), Some(asked), "{name}");
+        }
         assert_eq!(
             fixture("claude-permission.txt").as_deref(),
             Some("Do you want to proceed?")
