@@ -1063,16 +1063,29 @@ fn a_page_with_a_link_left_open_is_saved() {
 /// saved all the same.
 #[test]
 fn a_link_broken_over_lines_is_warned_of() {
-    let made = Made::of(&[("notes/tides.md", "---\nkind: note\n---\n# Tides\n")]);
+    let policy = "[collections.notes]\n[collections.records]\nrecords = true\n[kinds.note]\n";
+    let tides = "---\nkind: note\n---\n# Tides\n";
+    let made = Made::of(&[("brain.toml", policy), ("notes/tides.md", tides)]);
     let page = "---\nkind: note\n---\n# Moon\n\nIt pulls the [[tides|seas\nand lakes]].\n";
+    let warned = |paths: Option<&[String]>| -> Vec<String> {
+        let checked = made.brain.check(paths).unwrap();
+        assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+        let warnings = checked.warnings.into_iter();
+        warnings.map(|found| found.text).collect()
+    };
+    let told = |path: &str| {
+        [format!(
+            "{path}: body line 3 has a link broken over lines; write it on one line"
+        )]
+    };
     made.put("notes/moon.md", page);
     made.commit();
-    let checked = made.brain.check(None).unwrap();
-    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
-    let warnings: Vec<&str> = (checked.warnings.iter())
-        .map(|found| found.text.as_str())
-        .collect();
-    let told =
-        "notes/moon.md: [[tides]] is broken over lines, so it is no link; write it on one line";
-    assert_eq!(warnings, [told]);
+    assert_eq!(warned(None), told("notes/moon.md"));
+    // A Record is told of when it is written, and left as it is after.
+    let record = "records/old.md";
+    made.put(record, page);
+    fs::remove_file(made.root().join("notes/moon.md")).unwrap();
+    assert_eq!(warned(Some(&[record.to_owned()])), told(record));
+    made.commit();
+    assert!(warned(None).is_empty());
 }

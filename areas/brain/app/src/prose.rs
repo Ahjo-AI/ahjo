@@ -38,7 +38,8 @@ pub fn wiki_links_named(source: &str, name: impl Fn(&str) -> Option<String>) -> 
             {
                 let inner = &rest[2..end];
                 let (target, label) = inner.split_once('|').unwrap_or((inner, inner));
-                if !target.trim().is_empty() && !inner.contains(['[', ']']) {
+                if !target.trim().is_empty() && !target.contains('`') && !inner.contains(['[', ']'])
+                {
                     let named = (!inner.contains('|'))
                         .then(|| name(target.split('#').next().unwrap_or(target).trim()))
                         .flatten()
@@ -172,6 +173,11 @@ mod tests {
                 |_| None
             ),
             "[read](first#part) `[[literal]]`\n```\n[[code]]\n```\n"
+        );
+        let mixed = "[[`code`]] [[first|the `x` one]]";
+        assert_eq!(
+            wiki_links_named(mixed, |_| None),
+            "[[`code`]] [the `x` one](first)"
         );
     }
 }

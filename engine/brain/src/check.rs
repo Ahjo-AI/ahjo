@@ -12,7 +12,7 @@ use regex::Regex;
 use crate::commits::is_gone;
 use crate::expiry::today;
 use crate::front::split;
-use crate::links::{broken_over_lines, decoded, links, without_code};
+use crate::links::{CODE, broken_over_lines, decoded, links, without_code};
 use crate::page::{self, Page};
 use crate::pages::{self, Edge, Files, Pages};
 use crate::policy::{self, Policy, is_inside, retired_words, top};
@@ -470,12 +470,13 @@ impl Check<'_> {
 
     /// Links broken over lines, links to files of this machine that are not
     /// there, and, for pages being changed, new references to files that get
-    /// deleted. A Record keeps the paths it was written with.
+    /// deleted. A Record keeps the paths it was written with, and is read only
+    /// when it is being changed.
     fn citations(&self, page: &Page, is_change: bool, found: &mut Found) {
         let policy = self.policy;
         let is_kept = (policy.collection(&page.collection)).is_some_and(|known| known.records);
         let volatile = policy.is_volatile.as_ref().filter(|_| is_change);
-        if policy.is_inbox(&page.path) {
+        if policy.is_inbox(&page.path) || is_kept && !is_change {
             return;
         }
         // One that is gone by now is the next check's to tell of.
@@ -484,12 +485,11 @@ impl Check<'_> {
         };
         let text = String::from_utf8_lossy(&bytes);
         let body = split(&text).body;
-        for target in broken_over_lines(body) {
+        for line in broken_over_lines(body) {
+            let line = line + 1;
             found.at(
                 &page.path,
-                format!(
-                    "[[{target}]] is broken over lines, so it is no link; write it on one line"
-                ),
+                format!("body line {line} has a link broken over lines; write it on one line"),
             );
         }
         if is_kept {
@@ -588,6 +588,7 @@ pub(crate) fn host_links(text: &str, folders: &[String]) -> Vec<(usize, String)>
     let link = Regex::new(&link).expect("escaped folders make a pattern");
     let found = link.captures_iter(text);
     let targets = found.filter_map(|found| found.get(1).or(found.get(2)));
+    let targets = targets.filter(|target| !target.as_str().contains(CODE));
     (targets.filter_map(|target| Some((target.start(), target.as_str().split('#').next()?))))
         .map(|(at, target)| (at, decoded(target).into_owned()))
         .collect()
