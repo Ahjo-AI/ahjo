@@ -60,7 +60,10 @@ folders and seats those runs point to (`relays/folder-attempts`,
 `swarm-<page>.png`, `desk.png` and `brain.png`, go to the folder it prints,
 with the build and node logs. It stops only what it started, by process
 id, on any exit. A try takes about a minute when the try builds are warm;
-a commit far from the last one tried adds its compile time.
+a commit far from the last one tried adds its compile time. Tries go one at a
+time: a second one says whose try it waits for and starts when that one ends,
+so it needs no loop of yours. Run it as a background job, since the wait and
+`heavy`'s queue can outlast your tool's time limit.
 
 A journey is walked with `--step`s, run in Swarm in order after the
 pages: `open` (as `--page`), `click <x> <y>` at the pixels of the last
