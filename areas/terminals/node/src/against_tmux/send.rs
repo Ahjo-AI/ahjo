@@ -10,6 +10,8 @@
 
 use std::time::{Duration, Instant};
 
+use ahjo_term::backend::tmux::Socket;
+use ahjo_term::backend::{Attaching, Backend, Reply, Stream};
 use ahjo_term::engine::{Engine, NotReady, NotSubmitted, PaneInputBlocked};
 use ahjo_testkit::fresh_dir;
 use ahjo_testkit::tmux::{Server, eventually, write_script};
@@ -844,6 +846,115 @@ async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
         );
         assert!(!marker.exists(), "{name}");
     }
+    engine.stop().await;
+}
+
+/// A tmux server that takes no follower until `opens` has a permit.
+#[derive(Clone)]
+struct SlowToAttach {
+    socket: Socket,
+    opens: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+impl Backend for SlowToAttach {
+    fn launch_gate(&self, channel: &str) -> Option<String> {
+        self.socket.launch_gate(channel)
+    }
+    fn has_pane_modes(&self) -> bool {
+        self.socket.has_pane_modes()
+    }
+    fn create_session<'a>(
+        &'a self,
+        spec: &'a ahjo_term::SessionSpec,
+    ) -> Reply<'a, ahjo_term::SessionRef> {
+        self.socket.create_session(spec)
+    }
+    fn kill_session<'a>(&'a self, session: &'a ahjo_term::SessionRef) -> Reply<'a, ()> {
+        self.socket.kill_session(session)
+    }
+    fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        self.socket.command(args)
+    }
+    fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
+        self.socket.size(session, cols, rows)
+    }
+    fn stream<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, Stream> {
+        self.socket.stream(args)
+    }
+    fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
+        Box::pin(async move {
+            drop(self.opens.acquire().await?);
+            self.socket.attach(session).await
+        })
+    }
+}
+
+/// ahjo-z6xf: a launch the engine did not attach to in time types no command,
+/// so no agent is there to wait for. A text for it goes into no shell, one
+/// Ahjo has no name for either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_for_an_agent_that_was_never_started_goes_into_no_shell() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("bootstrap", 80, 24);
+    let other = server.dir().join("elvish");
+    std::fs::copy("/bin/bash", &other).unwrap();
+    let shell = server.dir().join("shell");
+    write_script(
+        &shell,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = -c ]; then exec /bin/bash \"$@\"; fi\nexec '{}' --noprofile --norc -i\n",
+            other.display()
+        ),
+    );
+    server.run(&["set-option", "-g", "default-shell", shell.to_str().unwrap()]);
+    let opens = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let engine = Engine::start(SlowToAttach {
+        socket: server.socket(),
+        opens: opens.clone(),
+    });
+    let config = crate::launch::Config::parse("harness works cat").unwrap();
+    let request = crate::launch::Launch {
+        harness: "works".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "agent".into(),
+        flags: String::new(),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    let warning = result.warning.unwrap();
+    assert!(warning.contains("works did not start"), "{warning}");
+
+    opens.add_permits(1);
+    let pane = eventually("its pane", || {
+        let sessions = engine.snapshot().sessions;
+        let pane = sessions
+            .iter()
+            .find(|s| s.id == result.id)?
+            .panes
+            .first()?
+            .id;
+        engine.text(pane).map(|_| pane)
+    })
+    .await;
+    // Its prompt again, now that it is followed: it could take a paste.
+    server.run(&["send-keys", "-t", &result.id, "Enter"]);
+    let marker = server.dir().join("ran");
+    let line = format!("touch '{}'", marker.display());
+    let sent = engine.deliver_when_ready(pane, line, true, Duration::from_secs(20));
+    let error = sent
+        .await
+        .unwrap()
+        .await
+        .expect_err("it went into the shell");
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert!(!marker.exists());
     engine.stop().await;
 }
 

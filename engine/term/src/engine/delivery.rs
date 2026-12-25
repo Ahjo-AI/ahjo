@@ -65,7 +65,7 @@ use anyhow::{Result, bail};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::{LineReader, Pending, Readers, send, shell_reads};
+use super::{LineReader, Pending, Start, send, shell_reads};
 use crate::control::{self, PaneId};
 
 /// How long a paste settles before Enter: CHROTE's proven delay.
@@ -607,16 +607,14 @@ pub(super) struct Deliveries {
     queue: VecDeque<Queued>,
     current: Option<Current>,
     left: Option<Left>,
-    /// What read each launched pane's terminal as its harness's command line
-    /// went in: the shell that reads again once the harness has gone.
-    readers: Readers,
+    start: Start,
 }
 
 impl Deliveries {
-    pub fn new(has_pane_modes: bool, readers: Readers) -> Self {
+    pub fn new(has_pane_modes: bool, start: Start) -> Self {
         let mut new = Self::default();
         new.has_pane_modes = has_pane_modes;
-        new.readers = readers;
+        new.start = start;
         new
     }
 
@@ -726,15 +724,16 @@ impl Deliveries {
     }
 
     /// Whether the delivery in flight is for a harness ([`Delivery::shell`])
-    /// and the shell that one ran in reads the terminal instead.
+    /// and the shell that one ran in reads the terminal instead, as it does
+    /// when none was ever started.
     pub fn shell_reads(&self) -> bool {
         let Some(current) = &self.current else {
             return false;
         };
-        let readers = self.readers.lock().unwrap();
-        let reader = readers.get(&current.pane);
+        let start = self.start.lock().unwrap();
+        let reader = start.readers.get(&current.pane);
         (current.shell.as_deref()).is_some_and(|shell| {
-            shell_reads(shell) || reader.is_some_and(|reader| reader.reads(shell))
+            start.failed || shell_reads(shell) || reader.is_some_and(|reader| reader.reads(shell))
         })
     }
 
@@ -900,7 +899,7 @@ impl Deliveries {
                 if current.pace == Pace::FreshShell
                     && let Some(reader) = current.pid.as_deref().and_then(LineReader::now)
                 {
-                    self.readers.lock().unwrap().insert(current.pane, reader);
+                    (self.start.lock().unwrap().readers).insert(current.pane, reader);
                 }
             }
             Step::Guard if ok => {

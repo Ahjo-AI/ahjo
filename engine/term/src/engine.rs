@@ -203,7 +203,7 @@ struct State {
     /// Sessions launched to run a harness that no listing has held yet, or
     /// none since what followed them ended ([`Engine::runs_harness`]). One
     /// that the next listing lacks has gone, and its id may come again.
-    launched: HashMap<String, Readers>,
+    launched: HashMap<String, Start>,
 }
 
 /// A server whose last listing failed ([`Engine::unlisted`]).
@@ -233,7 +233,7 @@ struct Session {
     /// It was launched to run a harness, not as a shell
     /// ([`Engine::runs_harness`]).
     harness: bool,
-    readers: Readers,
+    start: Start,
 }
 
 impl Session {
@@ -948,9 +948,21 @@ impl Engine {
             Some(session) => session.harness = true,
             // A launch may be ahead of the listing.
             None => {
-                state.launched.insert(id.to_owned(), Readers::default());
+                state.launched.insert(id.to_owned(), Start::default());
             }
         }
+    }
+
+    /// The harness session `id` was launched for ([`Engine::runs_harness`])
+    /// was not started, so whatever reads there is a shell: a text that waits
+    /// for the harness, now or later, resolves to [`HarnessGone`].
+    pub fn harness_did_not_start(&self, id: &str) {
+        let mut state = self.shared.state.lock().unwrap();
+        let start = match state.sessions.get(id) {
+            Some(session) => session.start.clone(),
+            None => state.launched.entry(id.to_owned()).or_default().clone(),
+        };
+        start.lock().unwrap().failed = true;
     }
 
     /// As [`Engine::deliver_when_ready`], a brief and its Enter for the
@@ -1285,7 +1297,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             following: !shared.lazy,
                             read: None,
                             harness: launched.is_some(),
-                            readers: launched.unwrap_or_default(),
+                            start: launched.unwrap_or_default(),
                         },
                     );
                     drop(state);
@@ -1347,8 +1359,8 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                 // The session may live on, and is then listed anew.
                 let mut state = shared.state.lock().unwrap();
                 let harness = state.sessions.get(&id).filter(|session| session.harness);
-                if let Some(readers) = harness.map(|session| session.readers.clone()) {
-                    state.launched.insert(id.clone(), readers);
+                if let Some(start) = harness.map(|session| session.start.clone()) {
+                    state.launched.insert(id.clone(), start);
                 }
                 drop(state);
                 forget_session(&shared, &id);
@@ -1868,8 +1880,18 @@ struct LineReader {
     line: Vec<u8>,
 }
 
-/// Each launched pane's, kept while its session lives.
-type Readers = Arc<Mutex<HashMap<PaneId, LineReader>>>;
+/// How the harness of a launched session was started, kept while the session
+/// lives.
+#[derive(Default)]
+struct HarnessStart {
+    /// What read each launched pane's terminal as the harness's command line
+    /// went in: the shell that reads again once the harness has gone.
+    readers: HashMap<PaneId, LineReader>,
+    /// It never was ([`Engine::harness_did_not_start`]).
+    failed: bool,
+}
+
+type Start = Arc<Mutex<HarnessStart>>;
 
 impl LineReader {
     /// What has the terminal now of the pane whose first process is `pane`.
@@ -2048,13 +2070,13 @@ async fn follow_inner(
     let mut pending = VecDeque::new();
 
     let mut seat = Seat::default();
-    let readers = {
+    let start = {
         let state = shared.state.lock().unwrap();
         let session = state.sessions.get(session);
-        session.map(|session| session.readers.clone())
+        session.map(|session| session.start.clone())
     };
     let mut deliveries =
-        Deliveries::new(shared.backend.has_pane_modes(), readers.unwrap_or_default());
+        Deliveries::new(shared.backend.has_pane_modes(), start.unwrap_or_default());
     // When Enter is due for the delivery whose paste is settling.
     let settle = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(settle);
