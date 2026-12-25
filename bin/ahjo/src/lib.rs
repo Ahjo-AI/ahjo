@@ -295,8 +295,8 @@ macro_rules! assistant {
                     + &connector_rules(node)
                     + "\n\nThe company brain's own tools come as it serves them to every client: \
                 the few used most are listed, and command_search finds the rest, such as those \
-                that write and edit its pages. So it does for the Desk, where agents ask the user to \
-                decide (ask_list, ask_show, ask_answer): submit only an answer the user gave in this chat."
+                that write and edit its pages. So it does the Desk's, \
+                where agents ask the user to decide."
             },
         }
     };

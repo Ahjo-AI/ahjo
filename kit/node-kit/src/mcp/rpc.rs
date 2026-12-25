@@ -331,6 +331,18 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| Failed::new(INVALID_PARAMS, "name is required"))?;
+    // MCP lets a request carry fields that a server does not know. One of
+    // these in place of the arguments would run the tool without any.
+    if params.get("arguments").is_none_or(Value::is_null)
+        && let Some(sent) = ["args", "input"]
+            .iter()
+            .find(|at| params.get(**at).is_some())
+    {
+        return Err(Failed::new(
+            INVALID_PARAMS,
+            format!("{name} was not run: send its arguments as arguments, not {sent}"),
+        ));
+    }
     let Some(command) = mcp.command(reach, name) else {
         if let Some(answer) = forward(mcp, reach, caller, name, params).await {
             return answer;

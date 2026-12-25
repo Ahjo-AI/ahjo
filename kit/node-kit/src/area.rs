@@ -367,15 +367,23 @@ fn check_output(name: &str, published: &Value, answer: &Value) {
     }
 }
 
-/// Whether `args` read as an `Input` with no field left over, at any depth.
-/// (serde buffers a flattened or untagged type, and hides what is left over
-/// inside one.)
-fn understood<Input: DeserializeOwned>(args: &Value) -> Result<(), Error> {
+/// `args` as an `Input`, and the fields left over, at any depth. (serde
+/// buffers a flattened or untagged type, and hides what is left over inside
+/// one.)
+fn read_whole<Input: DeserializeOwned>(
+    args: &Value,
+) -> (Result<Input, serde_json::Error>, Vec<String>) {
     let mut unknown = Vec::new();
-    let read: Result<Input, _> = serde_ignored::deserialize(args, |path| {
+    let read = serde_ignored::deserialize(args, |path| {
         // It writes the step into an `Option` as `?`.
         unknown.push(path.to_string().replace("?.", ""));
     });
+    (read, unknown)
+}
+
+/// Whether `args` read as an `Input` with no field left over, at any depth.
+fn understood<Input: DeserializeOwned>(args: &Value) -> Result<(), Error> {
+    let (read, unknown) = read_whole::<Input>(args);
     let why = match read {
         Err(error) => error.to_string(),
         Ok(_) if unknown.is_empty() => return Ok(()),
@@ -385,7 +393,8 @@ fn understood<Input: DeserializeOwned>(args: &Value) -> Result<(), Error> {
 }
 
 /// Check the keys before deserializing so an unknown key is always named,
-/// even when a required argument is missing too.
+/// even when a required argument is missing too. One left over further in,
+/// as in a list of edits, is refused as well.
 fn typed_arguments<Input: DeserializeOwned>(
     args: Value,
     fields: &[String],
@@ -415,5 +424,13 @@ fn typed_arguments<Input: DeserializeOwned>(
             unknown.join(", ")
         )));
     }
-    serde_json::from_value(args).map_err(|error| invalid(error.to_string()))
+    let (read, unknown) = read_whole(&args);
+    let read = read.map_err(|error| invalid(error.to_string()))?;
+    if !unknown.is_empty() {
+        return Err(invalid(format!(
+            "unknown arguments: {}",
+            unknown.join(", ")
+        )));
+    }
+    Ok(read)
 }

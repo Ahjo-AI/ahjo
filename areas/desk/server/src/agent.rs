@@ -34,7 +34,7 @@ const INSTRUCTIONS: &str = "Ahjo Desk: what the user's agents ask the user to de
     ask_answer records an answer the user gave you: only what the user said, never your own guess.";
 
 /// List the desk's open questions, the asks waiting for the user to decide, newest first, on every
-/// desk; completion notices, which say how work ended, are among them. status lists others.
+/// desk; completion notices, which say how work came out, are among them. status lists others.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct List {
@@ -102,7 +102,7 @@ struct Read {
     full: bool,
 }
 
-/// Say something under an ask on the desk, in your own name and never as the user. Its agent reads
+/// Say something under an ask on the desk, in your own name and never as the user. Who asked sees
 /// it; the ask still waits for its answer.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

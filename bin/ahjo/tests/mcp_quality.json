@@ -2,31 +2,52 @@
   "sets": {
     "muse": {
       "tools": 15,
-      "list_bytes": 12557,
-      "instructions_bytes": 1719,
-      "tokens_estimate": 3569
+      "list_bytes": 12555,
+      "instructions_bytes": 1634,
+      "tokens_estimate": 3547
     },
     "assistant": {
       "tools": 15,
-      "list_bytes": 12557,
-      "instructions_bytes": 1719,
-      "tokens_estimate": 3569
+      "list_bytes": 12555,
+      "instructions_bytes": 1634,
+      "tokens_estimate": 3547
     }
   },
   "discovery": {
     "tuned": {
-      "queries": 67,
+      "queries": 58,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.71,
-      "mean_answer_bytes": 612
+      "precision_at_3": 0.86,
+      "mean_answer_bytes": 490
     },
     "held_out": {
-      "queries": 43,
+      "queries": 37,
       "recall_at_1": 0.95,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.64,
-      "mean_answer_bytes": 627
+      "precision_at_3": 0.7,
+      "mean_answer_bytes": 537
+    },
+    "word_forms": {
+      "queries": 2,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.5,
+      "mean_answer_bytes": 623
+    },
+    "desk": {
+      "queries": 7,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.69,
+      "mean_answer_bytes": 635
+    },
+    "desk_held_out": {
+      "queries": 6,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "precision_at_3": 0.81,
+      "mean_answer_bytes": 548
     }
   }
 }

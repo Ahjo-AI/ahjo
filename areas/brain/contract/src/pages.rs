@@ -190,6 +190,7 @@ pub struct PageEdit {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TextEdit {
     /// The text as it is, which must be in the page exactly once.
     pub old_text: String,
@@ -237,6 +238,7 @@ pub struct PageNew {
     pub title: String,
     /// What else it says of itself.
     #[serde(default)]
+    #[schemars(extend("additionalProperties" = false))]
     pub about: NewFields,
 }
 
@@ -257,6 +259,7 @@ pub struct SourceAdd {
     pub external: bool,
     /// What else its page says of itself.
     #[serde(default)]
+    #[schemars(extend("additionalProperties" = false))]
     pub about: NewFields,
 }
 
@@ -339,6 +342,7 @@ pub struct KeptClear {
 pub struct PageSync {
     /// `mark` of the answer before; nothing the first time.
     #[serde(default)]
+    #[schemars(extend("additionalProperties" = false))]
     pub after: PageMark,
 }
 

@@ -99,8 +99,6 @@ const TUNED: &[Query] = &[
     ("mark a bead as blocked by another", &["issue_link"]),
     ("duplicate of another issue", &["issue_link"]),
     ("add a note to a bead", &["issue_comment"]),
-    ("comment on issue", &["issue_comment"]),
-    ("comments on an issue", &["issue_list_comments"]),
     ("what needs my attention", &["attention_show"]),
     ("what changed since I last looked", &["attention_show"]),
     ("show the overview", &["attention_show"]),
@@ -108,7 +106,18 @@ const TUNED: &[Query] = &[
     ("ask the company brain a question", &["brain_ask"]),
     ("list the topics in the brain", &["brain_map"]),
     ("fix a wrong fact on a brain page", &["brain_edit_page"]),
-    // The Desk's: the first four are what a chat tried on 2026-12-25.
+];
+
+/// Intents that differ only in the form of a word (ahjo-k1dq.16), measured
+/// apart so that the figures of the others stay comparable.
+const WORD_FORMS: &[Query] = &[
+    ("comment on issue", &["issue_comment"]),
+    ("comments on an issue", &["issue_list_comments"]),
+];
+
+/// The Desk's questions (ahjo-ljqb.2), measured apart for the same reason. The
+/// first four are what a chat tried on 2026-12-25.
+const DESK: &[Query] = &[
     ("desk answer", &["ask_answer"]),
     ("answer ask", &["ask_answer"]),
     ("list desk asks", &["ask_list"]),
@@ -119,6 +128,28 @@ const TUNED: &[Query] = &[
         "submit my answer to a question on the desk",
         &["ask_answer"],
     ),
+];
+
+/// The Desk's that its vocabulary was not tuned on.
+const DESK_HELD_OUT: &[Query] = &[
+    ("which decisions are open on the desk", &["ask_list"]),
+    ("comment on a desk question", &["ask_comment"]),
+    ("find the ask about ropes", &["ask_search"]),
+    ("show ask AH194", &["ask_show"]),
+    ("read an earlier round of an ask", &["ask_read"]),
+    (
+        "pick an option on the desk for me",
+        &["ask_answer", "ask_show"],
+    ),
+];
+
+/// The groups of questions, by their names in the baseline.
+const QUESTIONS: &[(&str, &[Query])] = &[
+    ("tuned", TUNED),
+    ("held_out", HELD_OUT),
+    ("word_forms", WORD_FORMS),
+    ("desk", DESK),
+    ("desk_held_out", DESK_HELD_OUT),
 ];
 
 /// Intents written after the vocabulary was, to see that it generalises;
@@ -167,15 +198,6 @@ const HELD_OUT: &[Query] = &[
     ("history of a brain page", &["brain_page_history"]),
     ("read a brain source", &["brain_read_source"]),
     ("what does the brain know about a person", &["brain_entity"]),
-    ("which decisions are open on the desk", &["ask_list"]),
-    ("comment on a desk question", &["ask_comment"]),
-    ("find the ask about ropes", &["ask_search"]),
-    ("show ask AH194", &["ask_show"]),
-    ("read an earlier round of an ask", &["ask_read"]),
-    (
-        "pick an option on the desk for me",
-        &["ask_answer", "ask_show"],
-    ),
 ];
 
 const BASELINE: &str = include_str!("mcp_quality.json");
@@ -300,7 +322,10 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         );
     }
 
-    for (name, queries) in [("tuned", TUNED), ("held_out", HELD_OUT)] {
+    // Where a tool of the Desk's stands among the first for what is not asked of it.
+    let mut stray = Vec::new();
+    for &(name, queries) in QUESTIONS {
+        let is_of_desk = [DESK, DESK_HELD_OUT].contains(&queries);
         let (mut at1, mut at3, mut precision, mut bytes) = (0, 0, 0.0, 0);
         let mut missed = Vec::new();
         for (query, answers) in queries {
@@ -308,6 +333,9 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             assert!(size <= 1_000, "{query}: the matches take {size} bytes");
             bytes += size;
             let top: Vec<&str> = found.iter().take(3).map(String::as_str).collect();
+            if !is_of_desk && top.iter().any(|n| desks.iter().any(|desk| desk == n)) {
+                stray.push(format!("{name}: {query} -> {top:?}"));
+            }
             if top.first().is_some_and(|n| answers.contains(n)) {
                 at1 += 1;
             } else {
@@ -333,6 +361,12 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             "missed": missed,
         });
     }
+
+    assert!(
+        stray.is_empty(),
+        "the Desk's tools are in the way:\n{}",
+        stray.join("\n")
+    );
 
     // What a chat is not shown it finds by name: every tool that was listed
     // before the list was cut, and every one of the brain's and the Desk's.
@@ -384,7 +418,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
     if std::env::var("AHJO_MCP_BASELINE").as_deref() == Ok("write") {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mcp_quality.json");
         let mut kept = measured.clone();
-        for name in ["tuned", "held_out"] {
+        for &(name, _) in QUESTIONS {
             kept["discovery"][name]
                 .as_object_mut()
                 .unwrap()
@@ -412,7 +446,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             ));
         }
     }
-    for name in ["tuned", "held_out"] {
+    for &(name, _) in QUESTIONS {
         let (now, was) = (&measured["discovery"][name], &baseline["discovery"][name]);
         for key in ["recall_at_1", "recall_at_3", "precision_at_3"] {
             let (now, was) = (now[key].as_f64().unwrap(), was[key].as_f64().unwrap_or(0.0));
@@ -470,6 +504,24 @@ async fn every_listed_tool_refuses_an_argument_it_does_not_name() {
                 assert!(accepted.contains(&&**field), "{name}, {field}: {why}");
             }
         }
+    }
+
+    // Every tool of the node and of the brain says so at every depth.
+    for address in [node.address, brain.server.address] {
+        let list = request("tools/list", json!({}));
+        let (_, listed) = post(address, "/mcp", list).await;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() > 15, "{listed}");
+        let mut open = Vec::new();
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            open_objects(&tool["inputSchema"], name, &mut open);
+        }
+        assert!(
+            open.is_empty(),
+            "these take any field:\n{}",
+            open.join("\n")
+        );
     }
 
     // By its old name and through command_read too, a key beside the
@@ -680,6 +732,24 @@ async fn search(address: SocketAddr, query: &str) -> (Vec<String>, usize) {
         names.push(command["name"].as_str().unwrap().to_owned());
     }
     (names, found.to_string().len())
+}
+
+/// Adds to `open` where in `schema` an object names its fields and does not
+/// say that it takes no other.
+fn open_objects(schema: &Value, at: &str, open: &mut Vec<String>) {
+    if schema["properties"].is_object() && schema.get("additionalProperties").is_none() {
+        open.push(at.to_owned());
+    }
+    let inner: Vec<(String, &Value)> = match schema {
+        Value::Object(fields) => fields.iter().map(|(key, of)| (key.clone(), of)).collect(),
+        Value::Array(items) => (items.iter().enumerate())
+            .map(|(key, of)| (key.to_string(), of))
+            .collect(),
+        _ => return,
+    };
+    for (key, of) in inner {
+        open_objects(of, &format!("{at}/{key}"), open);
+    }
 }
 
 /// The commands whose schema alone takes about 2,000 bytes or more. Asked for

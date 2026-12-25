@@ -39,8 +39,8 @@ const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as 
     brain_ingest_source a whole document. Each write is a Git commit, so brain_page_history \
     shows it and it can be undone.";
 
-/// Ask the Brain what needs several pages put together. An agent reads them, which takes a minute
-/// or more: brain_search is faster when a page would do. Each claim quotes the page it rests on.
+/// Ask the Brain a question that needs several pages. An agent reads them, which takes a minute or
+/// more: brain_search is faster when a page would do. Each claim quotes the page it rests on.
 /// `missing` is what the Brain does not hold.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct AskContext {
