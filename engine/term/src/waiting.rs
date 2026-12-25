@@ -131,15 +131,22 @@ fn form_asks(form: &Form, rows: &[&str], heads: &[bool]) -> String {
     clip(asks)
 }
 
-/// `Question 1/2 (2 unanswered)`, `Field 1/1`.
+/// `Question 1/2 (2 unanswered)`, `Field 1/1`, or in a pane too small for
+/// the whole question `page 2/10 · Q1/1`, with the time left in place of the
+/// `Q1/1` where it answers itself.
 fn form_heading(row: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let of = |n: &str| (n.split_once('/')).is_some_and(|(at, of)| number(at) && number(of));
+    if let Some((page, which)) = (row.strip_prefix("page ")).and_then(|row| row.split_once(" · "))
+    {
+        return of(page)
+            && (which.strip_prefix('Q').is_some_and(of) || which.starts_with("auto-resolves in "));
+    }
     let Some(rest) = (row.strip_prefix("Question ")).or_else(|| row.strip_prefix("Field ")) else {
         return false;
     };
     let (count, more) = rest.split_once(' ').unwrap_or((rest, "("));
-    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    more.starts_with('(')
-        && (count.split_once('/')).is_some_and(|(at, of)| number(at) && number(of))
+    more.starts_with('(') && of(count)
 }
 
 /// The rows with text, unframed, and for each whether a blank row came

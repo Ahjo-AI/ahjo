@@ -320,7 +320,7 @@ fn asks(look: &Look, session: &str) -> Option<String> {
     };
     let menu = menu(look);
     let words = match menu.as_ref().map(|menu| menu.takes) {
-        Some(Takes::Words) => Some(format!(
+        Some(Takes::Words | Takes::Value) => Some(format!(
             "It takes words. Answer it with session_reply {}.",
             json!({ "session": session, "text": "<the answer>" })
         )),
@@ -953,7 +953,7 @@ fn cursor_of(sessions: &[SessionWaited]) -> String {
 
 /// `session reply`: the text typed into the agent and submitted, or, while
 /// its screen asks with a menu, the option's key pressed. A question that
-/// takes words gets the text.
+/// takes words gets the text, and a connector's form the text alone.
 pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> {
     let text = args.text;
     if text.trim().is_empty() {
@@ -965,7 +965,7 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     let (info, pane) = target(&ctx, &args.session, None).await?;
     let _follow = ctx.hub.subscribe(pane);
     // A node just started knows that it asks before it has the screen.
-    let _ = visible(&ctx, pane).await;
+    visible(&ctx, pane).await?;
     let before = look(&ctx, &info.id, pane, None);
     let menu = menu(&before);
     let takes = menu.as_ref().map(|menu| menu.takes);
@@ -974,7 +974,28 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
         (State::NeedsInput, Some(question)) if takes == Some(Takes::Draft) => {
             bail!("{} asks {question:?}. {DRAFT}", info.name)
         }
-        (State::NeedsInput, Some(question)) if takes != Some(Takes::Words) => {
+        // Its screen may be shown by another program, or left there by an
+        // agent that was killed: a shell would run the words.
+        (State::NeedsInput, Some(question))
+            if matches!(takes, Some(Takes::Words | Takes::Value)) =>
+        {
+            if !runs_agent(&ctx, pane).await? {
+                bail!(
+                    "{} shows {question:?}, but no agent runs there to take an answer",
+                    info.name
+                );
+            }
+            if takes == Some(Takes::Value) {
+                // The value is the connector's: no sender, and no file in
+                // its place.
+                ctx.hub.deliver_whole(pane, text).await?.await?;
+            } else {
+                let text = said(text, args.issue.as_deref(), true)?;
+                ctx.hub.deliver(pane, text, true).await?.await?;
+            }
+            false
+        }
+        (State::NeedsInput, Some(question)) => {
             let key = text.trim();
             let number = key.parse::<usize>().ok();
             let keys = match (&menu, number) {

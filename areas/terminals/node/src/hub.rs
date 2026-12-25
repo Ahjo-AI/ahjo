@@ -749,6 +749,18 @@ impl Hub {
         self.deliver_as(pane, text, enter, false, None).await
     }
 
+    /// Pastes `text` as it is and presses Enter; refused where it is so long
+    /// that it would go as a file.
+    pub async fn deliver_whole(&self, pane: PaneId, text: String) -> Result<Delivering> {
+        if let Some(above) = self.long_sends.as_ref().map(LongSends::above)
+            && text.len() > above
+        {
+            bail!("this answer goes in as it is, and more than {above} bytes are not pasted");
+        }
+        self.deliver_as(pane, text, true, false, Some(usize::MAX))
+            .await
+    }
+
     /// A brief and its Enter for the harness just launched in the pane, once
     /// it is ready for a paste (#242): never typed into the shell it ran in.
     pub async fn deliver_brief(&self, pane: PaneId, text: String) -> Result<Delivering> {

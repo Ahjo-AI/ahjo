@@ -72,7 +72,7 @@ fn asks(session: &Value) -> bool {
 
 async fn start(tmux: &Tmux, launch: &Path, dir: std::path::PathBuf) -> Node {
     let config = format!(
-        "[terminals]\nsocket = {:?}\nlaunch = {launch:?}\n",
+        "[terminals]\nsocket = {:?}\nlaunch = {launch:?}\nsend_file_above_kib = 1\n",
         tmux.socket_path()
     );
     Node::start_in(dir, &[ahjo_terminals::LISTING], &config)
@@ -134,6 +134,22 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
     let read = std::fs::read_to_string(dir.join("codex.read")).unwrap();
     assert!(read.contains("the blue one"), "{read:?}");
 
+    // Another program that shows the screen gets no words.
+    let shows = format!("cat '{}'; exec cat", dir.join("codex.screen").display());
+    tmux.run(&["new-session", "-d", "-s", "shown", &shows]);
+    listed(&node, "the screen shown", |list| {
+        asks_now(named(list, "shown"))
+    })
+    .await;
+    let reply = json!({"session": "shown", "text": "rm everything"});
+    let refused = node.call("session_reply", reply).await.unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("no agent runs"),
+        "{refused:?}"
+    );
+    let shown = tmux.run(&["capture-pane", "-p", "-t", "shown"]);
+    assert!(!shown.contains("rm everything"), "{shown}");
+
     // Asked again, it is news again.
     tmux.run(&["send-keys", "-t", "told", "Enter"]);
     listed(&node, "the second report", |list| {
@@ -182,8 +198,41 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
     }
     assert_eq!(read(), before);
 
+    // A connector's form gets the value alone, whoever sends it.
+    let form = "../../../engine/term/tests/fixtures/waiting/codex-form-words.txt";
+    let form = Path::new(env!("CARGO_MANIFEST_DIR")).join(form);
+    std::fs::copy(form, dir.join("codex.screen")).unwrap();
+    tmux.run(&["send-keys", "-t", "told", "Enter", "Enter"]);
+    listed(&node, "the field", |list| {
+        named(list, "told").to_string().contains("Enter a name")
+    })
+    .await;
+    let lead = json!({ ahjo_node_kit::from::META:
+        { "name": "lead", "id": "$4", "harness": "openai-codex" } });
+    let before = read();
+    let long = json!({"session": "told", "text": "a".repeat(1100)});
+    let refused = node
+        .call_with_meta("session_reply", long, lead.clone())
+        .await
+        .unwrap_err();
+    assert!(format!("{refused:?}").contains("as it is"), "{refused:?}");
+    assert_eq!(read(), before);
+    let reply = json!({"session": "told", "text": "Ada"});
+    node.call_with_meta("session_reply", reply, lead)
+        .await
+        .unwrap();
+    listed(&node, "the value taken", |list| {
+        !asks_field(named(list, "told"))
+    })
+    .await;
+    assert_eq!(read(), format!("{before}Ada\n"));
+
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn asks_field(session: &Value) -> bool {
+    session.to_string().contains("Enter a name")
 }
 
 /// Whether the list says it waits, whatever was reported.

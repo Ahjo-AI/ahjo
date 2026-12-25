@@ -44,7 +44,7 @@ pub struct Hooks {
     /// `http://<addr>/api/agent/event`, as a process on this host reaches it.
     url: String,
     /// Where the files go, one per session: Claude Code's settings, and
-    /// for Codex the question last reported.
+    /// for Codex a mark of the question last reported.
     dir: PathBuf,
     /// Codex's own config, whose `notify` a Codex launch passes on.
     codex_config: PathBuf,
@@ -279,7 +279,7 @@ impl Hooks {
     }
 
     /// The file of a Codex session whose questions the node reports, holding
-    /// the one it reported last while that is on screen.
+    /// the mark of the one it reported last while that is on screen.
     fn asked(&self, session: &str) -> PathBuf {
         self.dir.join(format!("codex-{}.asked", encode(session)))
     }
@@ -301,12 +301,11 @@ impl Hooks {
         if created.is_some_and(|created| (written.as_secs() as i64) < created) {
             return false;
         }
-        // One line, so that a question without words is told from none.
-        let line = format!("{question}\n");
-        if std::fs::read_to_string(&path).is_ok_and(|last| last == line) {
+        let mark = question_mark(question);
+        if std::fs::read_to_string(&path).is_ok_and(|last| last == mark) {
             return false;
         }
-        if let Err(error) = write_atomically(&path, &line) {
+        if let Err(error) = write_atomically(&path, &mark) {
             eprintln!("ahjo: a restart may report a question again: {error:#}");
         }
         true
@@ -349,6 +348,16 @@ impl Hooks {
             }
         }
     }
+}
+
+/// What is kept of a question to know it again: its hash, not its words,
+/// which may be from a private session. Another build of the node may hash
+/// it otherwise, and then reports it once more.
+fn question_mark(question: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    question.hash(&mut hash);
+    format!("{:016x}\n", hash.finish())
 }
 
 /// Writes `path` whole or not at all: a new file under a name of its own,
@@ -552,6 +561,9 @@ mod tests {
         );
         flags(&h, "codex", "", "$7").unwrap();
         assert!(h.codex_asks("$7", Some(now), "Go on?"));
+        let kept = dir.join("agent-hooks").join("codex-%247.asked");
+        let kept = std::fs::read_to_string(kept).unwrap();
+        assert!(!kept.is_empty() && !kept.contains("Go on"), "{kept:?}");
         // As after a restart: nothing but the file knows.
         let again = hooks(&dir);
         assert!(!again.codex_asks("$7", Some(now), "Go on?"));
