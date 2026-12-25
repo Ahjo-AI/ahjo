@@ -39,6 +39,8 @@ struct State {
     sessions: Vec<SessionInfo>,
     users: Vec<String>,
     refusing: Vec<String>,
+    /// Those in a private workspace ([`FakeSessions::set_private`]).
+    private: Option<Vec<String>>,
     delivered: Vec<Delivered>,
     next: u32,
     /// How often the servers restarted: their identity.
@@ -61,7 +63,10 @@ pub struct FakeSessions {
 impl FakeSessions {
     fn new() -> FakeSessions {
         FakeSessions {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                private: Some(vec![]),
+                ..State::default()
+            }),
             changed: watch::channel(0).0,
             renames: broadcast::channel(16).0,
             held: watch::channel(false).0,
@@ -165,6 +170,13 @@ impl FakeSessions {
         self.state.lock().unwrap().refusing.push(name.to_owned());
     }
 
+    /// Says that the sessions named `names` are in a private workspace;
+    /// with `None`, which are cannot be told.
+    pub fn set_private(&self, names: Option<&[&str]>) {
+        let names = names.map(|names| names.iter().map(|n| (*n).to_owned()).collect());
+        self.state.lock().unwrap().private = names;
+    }
+
     /// Everything delivered so far, in order.
     pub fn delivered(&self) -> Vec<Delivered> {
         self.state.lock().unwrap().delivered.clone()
@@ -192,6 +204,15 @@ impl Sessions for FakeSessions {
                 self.waiting.fetch_sub(1, Ordering::SeqCst);
             }
             Ok(self.list())
+        })
+    }
+
+    fn private_names(&self) -> Reply<'_, Vec<String>> {
+        Box::pin(async move {
+            match self.state.lock().unwrap().private.clone() {
+                Some(names) => Ok(names),
+                None => bail!("the sessions were not listed in time"),
+            }
         })
     }
 

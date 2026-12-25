@@ -632,6 +632,7 @@ dependencies = [
  "ahjo-core",
  "ahjo-host-contract",
  "ahjo-node-kit",
+ "ahjo-term",
  "ahjo-testkit",
  "anyhow",
  "axum",

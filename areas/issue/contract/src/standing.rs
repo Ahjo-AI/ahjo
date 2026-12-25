@@ -18,9 +18,6 @@ const QUIET: SignedDuration = SignedDuration::from_hours(2);
 const ASK_LABEL: &str = "ask-";
 /// The label the desk keeps on a Bead while its Completion notice is open.
 const NOTICE_LABEL: &str = "notice-";
-/// The label of a Bead that waits on the user. Agents set it by hand too,
-/// so alone it does not show that anything asks.
-const WAITS_ON_USER: &str = "needs-wisqi";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +154,8 @@ pub struct Live {
 /// Every Bead the rule may look up, over one moment of sessions and runs.
 pub struct Board<'a> {
     items: HashMap<&'a str, &'a Item>,
+    /// The label of a Bead that waits on the user.
+    waits_on_user: &'a str,
     live: &'a Live,
     now: Timestamp,
 }
@@ -173,11 +172,12 @@ impl<'a> Board<'a> {
             ProjectView::Beads(store) => store.items.as_deref().unwrap_or_default(),
             ProjectView::Github(_) => &[],
         });
-        Board::of(beads, live, now)
+        Board::of(beads, snapshot.waits_on_user(), live, now)
     }
 
     pub fn of(
         beads: impl IntoIterator<Item = &'a Item>,
+        waits_on_user: &'a str,
         live: &'a Live,
         now: Timestamp,
     ) -> Board<'a> {
@@ -187,7 +187,12 @@ impl<'a> Board<'a> {
             // A blocker in another store is kept as its bare id.
             items.insert(item.id.as_str(), item);
         }
-        Board { items, live, now }
+        Board {
+            items,
+            waits_on_user,
+            live,
+            now,
+        }
     }
 
     /// How `item` stands. When several fit, the first in this order wins:
@@ -320,7 +325,7 @@ impl<'a> Board<'a> {
 
     /// It says it waits on the user, and no ask on it is open.
     fn asks_nobody(&self, item: &Item) -> bool {
-        item.labels.iter().any(|l| l == WAITS_ON_USER) && asks(item).next().is_none()
+        item.labels.iter().any(|l| l == self.waits_on_user) && asks(item).next().is_none()
     }
 
     /// Who leads `item` and whether they move it: the session its assignee

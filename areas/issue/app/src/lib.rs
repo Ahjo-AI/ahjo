@@ -1623,6 +1623,7 @@ const PICK: &str = "Project…";
 fn combined(snapshots: &BTreeMap<String, Arc<Snapshot>>) -> Snapshot {
     Snapshot {
         refreshed: 0,
+        waits_on_user: None,
         projects: snapshots
             .values()
             .flat_map(|s| s.projects.iter().cloned())

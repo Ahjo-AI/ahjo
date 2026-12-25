@@ -839,6 +839,32 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
     node.stop().await;
 }
 
+/// A private workspace's session can have any name: a public unit's log
+/// does not say it, and says nothing while the private ones are not known.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_units_log_names_no_private_session() {
+    let dir = ahjo_testkit::fresh_dir("host-private-session");
+    let (config, _) = fake_machine(&dir);
+    let areas = [ahjo_testkit::sessions::LISTING, ahjo_host::LISTING];
+    let node = Node::start(&areas, &config).await.unwrap();
+    let said = async || {
+        let log = node
+            .call("service_read", json!({"id": "user/web.service"}))
+            .await
+            .unwrap();
+        [0, 1].map(|line| log["lines"][line]["text"].as_str().unwrap().to_owned())
+    };
+    let open = "session [private] working on [private]";
+    assert_eq!(said().await, ["listening", open]);
+    // `listening` is what the first line says.
+    node.fake_sessions().set_private(Some(&["listening"]));
+    assert_eq!(said().await, ["[private]", open]);
+    node.fake_sessions().set_private(None);
+    assert_eq!(said().await, ["[private]", "[private]"]);
+    node.stop().await;
+}
+
 /// Without the private workspaces' list no unit can be told not to be
 /// private: every log is refused, no heavy process says its folder, and
 /// the node says why once.

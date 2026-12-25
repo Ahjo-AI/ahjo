@@ -16,6 +16,7 @@ use std::sync::Arc;
 pub(crate) fn snapshot() -> Snapshot {
     Snapshot {
         refreshed: 0,
+        waits_on_user: None,
         projects: vec![
             store(
                 "/srv/data/context",
@@ -492,6 +493,7 @@ fn says_it_is_reading_while_no_project_has_answered(cx: &mut TestAppContext) {
         work.update(cx, |w, cx| {
             let reading = Snapshot {
                 refreshed: 0,
+                waits_on_user: None,
                 projects: vec![Project::Beads(Store {
                     folder: "/srv/data/context".into(),
                     ..Default::default()
@@ -851,6 +853,7 @@ fn the_list_and_the_item_say_how_work_stands(cx: &mut TestAppContext) {
                 "node".into(),
                 Arc::new(Snapshot {
                     refreshed: 0,
+                    waits_on_user: None,
                     projects: vec![store("/srv/w", items)],
                 }),
             );
@@ -949,4 +952,14 @@ fn comments_are_read_again_after_one_that_may_have_arrived(cx: &mut TestAppConte
         assert_eq!(w.comments_of(some), Some(&Comments::Reading(held, 1)));
         assert_eq!(w.comments_of(none), Some(&Comments::Reading(Vec::new(), 2)));
     });
+}
+
+#[test]
+fn the_label_for_work_that_waits_on_the_user_shows_only_without_an_ask() {
+    let labels = |all: &[&str]| all.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    let shown =
+        |all: &[&str]| crate::view::labels_beside_asks(&labels(all), "needs-anna").join(" ");
+    assert_eq!(shown(&["ui", "needs-anna", "ask-KQ9"]), "ui");
+    assert_eq!(shown(&["ui", "needs-anna"]), "ui needs-anna");
+    assert_eq!(shown(&["needs-user", "ask-KQ9"]), "needs-user");
 }

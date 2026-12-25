@@ -27,6 +27,7 @@ use super::{
     Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, is_of_windows,
     own_group, words,
 };
+use crate::host::processes::private::{self, PrivateList};
 use crate::meter::machine;
 
 /// A starter starts itself again as this, in the job's scope.
@@ -99,6 +100,11 @@ no room for it, and the job keeps what it had; 69 this runs in no job of
 Host's, or the state cannot be read; 125 it could not begin to ask, and
 nothing was changed; 2 the command line was wrong.";
 
+/// Said as a state folder is made ready: a job's own output is no place for it.
+const NO_PRIVATE_LIST: &str = "the settings name no private_workspaces, so every \
+job is recorded with its folder's path. If this machine has private workspaces, \
+name their list there, as [host] in the node's config does";
+
 const CREATE_HELP: &str = "
 Make the ledger of a state folder in which no job has room yet. It is not
 made over one that is there, or while a job runs in the folder's slice.
@@ -115,7 +121,9 @@ made over one that is there, or while a job runs in the folder's slice.
            WSL's file cache back; what is not named is taken not to be there),
            swap_gib, wsl_floor_gib, windows_floor_gib, card_headroom_gib,
            all_core_jobs, windows_ramp_s, front_after_s, repeated_within_s,
-           repeat_every_s, look_every_s, sample_every_s, starts_within_s";
+           repeat_every_s, look_every_s, sample_every_s, starts_within_s, and
+           private_workspaces (the list of private workspaces, as [host] in the
+           node's config names it: a job in one is recorded without its folder)";
 
 const CLOSE_HELP: &str = "
 End what ahjo host create began: the ledger and then settings.toml get another
@@ -310,19 +318,20 @@ fn create(args: Vec<OsString>) -> i32 {
         Ok(state) => state,
         Err(why) => return ends(2, &format!("{why}\n{CREATE_USAGE}")),
     };
-    let done = match from {
-        None => Settings::read(&state).and_then(|settings| {
-            settings
-                .admission
-                .create()
-                .map_err(|error| error.to_string())
-        }),
-        Some(file) => Settings::read_from(&file, &state).and_then(|(settings, text)| {
-            let opened = settings.admission.open(&text);
-            opened.map_err(|error| error.to_string())
-        }),
-    };
-    done.map_or_else(|why| ends(1, &why), |()| 0)
+    let file = from.clone().unwrap_or_else(|| state.join(SETTINGS));
+    let done = Settings::read_from(&file, &state).and_then(|(settings, text)| {
+        let made = match from {
+            None => settings.admission.create(),
+            Some(_) => settings.admission.open(&text),
+        };
+        made.map_err(|error| error.to_string())?;
+        Ok(settings.private.list.is_some())
+    });
+    match done {
+        Err(why) => ends(1, &why),
+        Ok(true) => 0,
+        Ok(false) => ends(0, NO_PRIVATE_LIST),
+    }
 }
 
 fn room(args: Vec<OsString>) -> i32 {
@@ -576,11 +585,12 @@ fn run_job(args: Vec<OsString>) -> i32 {
         programs,
         appears_within,
         sample_every,
+        private,
     } = settings;
     let asker = Asker {
         program: Measured::Value(program),
         user: user(),
-        project_folder: project_folder(),
+        project_folder: project_folder(&private),
         session: session(&var),
         within: var(CLAIM_VARIABLE).and_then(token),
         kind: wants.kind,
@@ -787,6 +797,8 @@ struct Settings {
     programs: Programs,
     appears_within: Duration,
     sample_every: Duration,
+    /// The private workspaces, in which no job's folder is recorded.
+    private: PrivateList,
 }
 
 /// Each time in seconds. What is not said is as heavy and gpu-lock have it,
@@ -812,6 +824,8 @@ struct Written {
     card: Option<PathBuf>,
     #[serde(default)]
     hand_back: Vec<String>,
+    /// The shared list `[host] private_workspaces` names in the node's config.
+    private_workspaces: Option<PathBuf>,
     /// Other trees than the kernel's, which tests have.
     cgroups: Option<PathBuf>,
     proc: Option<PathBuf>,
@@ -876,6 +890,10 @@ impl Settings {
             },
             appears_within: time("starts_within_s", written.starts_within_s, 60.)?,
             sample_every: time("sample_every_s", written.sample_every_s, 0.2)?,
+            private: PrivateList {
+                list: written.private_workspaces,
+                home: std::env::var_os("HOME").map(PathBuf::from),
+            },
             admission: Admission {
                 record: folder.join("claims.jsonl"),
                 folder,
@@ -978,16 +996,11 @@ fn name_of(program: &OsStr) -> String {
     name.to_string_lossy().chars().take(128).collect()
 }
 
-/// As the meter finds it: the nearest folder that holds a Beads store.
-fn project_folder() -> Measured<String> {
-    let here = match std::env::current_dir() {
-        Ok(here) => here,
-        Err(error) => return Measured::not(format!("its working folder: {error}")),
-    };
-    let mut above = here.ancestors();
-    match above.find(|folder| folder.join(".beads/metadata.json").is_file()) {
-        Some(folder) => Measured::Value(folder.to_string_lossy().into_owned()),
-        None => Measured::not("its working folder is in no project"),
+/// As the meter finds it.
+fn project_folder(private: &PrivateList) -> Measured<String> {
+    match std::env::current_dir() {
+        Ok(here) => private::project_folder(&here, private).into(),
+        Err(error) => Measured::not(format!("its working folder: {error}")),
     }
 }
 

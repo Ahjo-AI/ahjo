@@ -28,6 +28,7 @@ fn board() -> Board {
     done_blocker.family.blockers = vec!["x-2".into()];
     let s = Snapshot {
         refreshed: 0,
+        waits_on_user: None,
         projects: vec![
             Project::Beads(Store {
                 folder: "/srv/x".into(),
@@ -165,6 +166,7 @@ pub fn store(folder: &str, mut items: Vec<Item>) -> Project {
 fn board_of(projects: Vec<Project>) -> Board {
     Board::from_snapshot(&Snapshot {
         refreshed: 0,
+        waits_on_user: None,
         projects,
     })
 }

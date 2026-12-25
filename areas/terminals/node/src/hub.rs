@@ -448,6 +448,15 @@ impl Hub {
             .context("the sessions were not listed in time")
     }
 
+    /// Refuses when a server's last listing failed: its sessions here are
+    /// then not known to be those it holds now ([`Engine::unlisted`]).
+    pub fn all_listed(&self) -> Result<()> {
+        match self.servers.iter().find_map(|s| s.engine.unlisted()) {
+            Some(why) => bail!("the sessions could not be listed: {why}"),
+            None => Ok(()),
+        }
+    }
+
     /// Every server's sessions, with hub ids.
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let mut all = Vec::new();

@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use ahjo_host_contract::record::{
     GroupAttribution, GroupEvent, GroupSample, HOURS_VERSION, HourLoad, LinuxMemory, LoadGroup,
-    LoadUse, MachineSample, Measured, MinuteLoad,
+    LoadUse, MachineSample, Measured, MinuteLoad, PRIVATE_FOLDER,
 };
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -50,8 +50,9 @@ pub fn hour_of(t: u64) -> u64 {
     t - t % HOUR_MS
 }
 
-/// The name a heavy job under a private workspace is told by.
-pub const PRIVATE_JOB: &str = "private workspace";
+/// The name a heavy job under a private workspace is told by: what is
+/// recorded for its folder, so a job recorded so is told the same.
+pub const PRIVATE_JOB: &str = PRIVATE_FOLDER;
 
 /// The name a heavy job is told by when nothing else may name it.
 pub const HEAVY_JOB: &str = "heavy job";
@@ -96,8 +97,12 @@ impl Privacy {
 
     /// Whether a job in `folder` may be named: the list reads, and the
     /// folder is neither under a private root nor above one. A folder
-    /// above one may be all that was found of a job inside the root.
+    /// above one may be all that was found of a job inside the root. One
+    /// recorded as [`PRIVATE_FOLDER`] never is, whatever the list says now.
     pub fn may_name(&self, folder: &str) -> bool {
+        if folder == PRIVATE_FOLDER {
+            return false;
+        }
         let folder = Path::new(folder);
         match self {
             Privacy::Roots(roots) => !roots

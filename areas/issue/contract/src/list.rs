@@ -236,6 +236,7 @@ mod tests {
                 ..StoreView::default()
             })],
             refreshed: 4,
+            waits_on_user: None,
         };
         let open = serde_json::to_value(List::of(&snapshot, false)).unwrap();
         assert_eq!(
@@ -293,6 +294,7 @@ mod tests {
                 ..RepoView::default()
             })],
             refreshed: 0,
+            waits_on_user: None,
         };
         let listed = List::of(&snapshot, false);
         let items: Vec<(&str, &str, Option<&str>)> = listed.projects[0]
