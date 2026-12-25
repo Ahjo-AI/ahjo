@@ -1,6 +1,6 @@
 //! Restart interrupted runs from their durable snapshots.
+use crate::Coordinator;
 use crate::coordinator::Control;
-use crate::{BindingsSnapshot, Coordinator};
 use ahjo_relay_model::RunStart;
 use std::{io, path::PathBuf, sync::Arc};
 
@@ -92,10 +92,6 @@ impl Coordinator {
                 runs.join(format!("{id}.snapshot.toml")),
             )?)
             .map_err(|e| io::Error::other(e.to_string()))?;
-            let bindings: BindingsSnapshot = toml::from_str(&std::fs::read_to_string(
-                runs.join(format!("{id}.bindings.toml")),
-            )?)
-            .map_err(io::Error::other)?;
             let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
             let step_id = events[0]
                 .data
@@ -148,83 +144,84 @@ impl Coordinator {
                 recovery_error = Some(error.to_string());
             }
             let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
-            let projection = self.run(id).map_err(crate::error::to_io)?;
-            if finalizing || !only_waiting(&relay, &events, &projection) {
-                let open: Vec<_> = crate::run_open_dispatch::unresolved(&events)
-                    .into_iter()
-                    .filter(|dispatch| {
-                        !crate::run_open_dispatch::failed_completion(&events, dispatch)
-                    })
-                    .collect();
-                let pending = pending_capture(&events);
-                // A command the crash cut short may have done half its work:
-                // running it again is a person's call, so no resume follows.
-                let command = (!finalizing && recovery_error.is_none())
-                    .then(|| crate::command_step::cut_short(&relay, &events))
-                    .flatten();
-                // What the command started outlived the crash: stop it, so a
-                // resumed attempt never runs beside it.
-                let killed =
-                    command.is_some() && crate::command_step::stop_left_running(&relay, &events);
-                let restarted = recovery_error.is_none() && command.is_none();
-                let code = if let Some(error) = &recovery_error {
-                    publication_error_code(error)
-                } else if finalizing {
-                    "run_finalization_interrupted"
-                } else if command.is_some() {
-                    "command_interrupted"
-                } else {
-                    "coordinator_interrupted"
-                };
-                let reason = match (&recovery_error, &command) {
-                    (Some(error), _) => error.clone(),
-                    (None, Some(step)) => format!(
-                        "Ahjo stopped before it kept the result of step {:?}'s command, which may have done some or all of its work. Check what it did before you resume: that runs it again from the start",
-                        relay.card_name(step)
-                    ),
-                    (None, None) if open.is_empty() => {
-                        "Ahjo restarted between steps; resume to continue".into()
-                    }
-                    (None, None) => {
-                        "Ahjo restarted while a step was working; resume to pick it up".into()
-                    }
-                };
-                if !finalizing {
-                    self.append(id, crate::RunEvent { kind:"error".into(), timestamp:crate::run_storage::now(), data:serde_json::json!({"code":"coordinator_interrupted","message":if open.is_empty() {"coordinator restarted between steps"} else {"coordinator restarted with open dispatches"},"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>()}).as_object().unwrap().clone(), ..Default::default() })?;
+            let open: Vec<_> = crate::run_open_dispatch::unresolved(&events)
+                .into_iter()
+                .filter(|dispatch| !crate::run_open_dispatch::failed_completion(&events, dispatch))
+                .collect();
+            let pending = pending_capture(&events);
+            // A command the crash cut short may have done half its work:
+            // running it again is a person's call, so no resume follows.
+            let command = (!finalizing && recovery_error.is_none())
+                .then(|| crate::command_step::cut_short(&relay, &events))
+                .flatten();
+            // What the command started outlived the crash: stop it, so a
+            // resumed attempt never runs beside it.
+            let killed =
+                command.is_some() && crate::command_step::stop_left_running(&relay, &events);
+            // An older node's run toward a gate the user decides never goes
+            // on, so its block says that, not to resume it.
+            let refused = (!finalizing && recovery_error.is_none() && command.is_none())
+                .then(|| crate::authoring::refuse_resuming_user_gates(id, &relay).err())
+                .flatten();
+            let restarted = recovery_error.is_none() && command.is_none() && refused.is_none();
+            let code = if let Some(error) = &recovery_error {
+                publication_error_code(error)
+            } else if finalizing {
+                "run_finalization_interrupted"
+            } else if command.is_some() {
+                "command_interrupted"
+            } else if let Some(refused) = &refused {
+                &refused.code
+            } else {
+                "coordinator_interrupted"
+            };
+            let reason = match (&recovery_error, &command) {
+                (Some(error), _) => error.clone(),
+                (None, None) if let Some(refused) = &refused => refused.message.clone(),
+                (None, Some(step)) => format!(
+                    "Ahjo stopped before it kept the result of step {:?}'s command, which may have done some or all of its work. Check what it did before you resume: that runs it again from the start",
+                    relay.card_name(step)
+                ),
+                (None, None) if open.is_empty() => {
+                    "Ahjo restarted between steps; resume to continue".into()
                 }
-                let mut data = serde_json::json!({"code":code,"reason":reason,"resume_allowed":true,"resume_policy":"explicit","open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>(),"pending_output":pending}).as_object().unwrap().clone();
-                if let Some(step) = command {
-                    data.insert("blocked_card_id".into(), step.into());
+                (None, None) => {
+                    "Ahjo restarted while a step was working; resume to pick it up".into()
                 }
-                if killed {
-                    data.insert("command_group_killed".into(), true.into());
-                }
-                self.append(
-                    id,
-                    crate::RunEvent {
-                        kind: "run_blocked".into(),
-                        timestamp: crate::run_storage::now(),
-                        data,
-                        ..Default::default()
-                    },
-                )?;
-                if restarted {
-                    interrupted.push(id.to_owned());
-                }
-                continue;
+            };
+            if !finalizing {
+                self.append(id, crate::RunEvent { kind:"error".into(), timestamp:crate::run_storage::now(), data:serde_json::json!({"code":"coordinator_interrupted","message":if open.is_empty() {"coordinator restarted between steps"} else {"coordinator restarted with open dispatches"},"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>()}).as_object().unwrap().clone(), ..Default::default() })?;
             }
-            self.inner
-                .controls
-                .lock()
-                .unwrap()
-                .insert(id.into(), control.clone());
-            let owner = self.clone();
-            let run_id = id.to_owned();
-            self.spawn_worker(move || {
-                crate::run_worker::execute(
-                    owner, run_id, relay, bindings, start, workspace, control,
-                )
-            });
+            let mut data = serde_json::json!({"code":code,"reason":reason,"resume_allowed":refused.is_none(),"resume_policy":if refused.is_none() {"explicit"} else {"authoring"},"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>(),"pending_output":pending}).as_object().unwrap().clone();
+            // The gate it was left at, for the run's page to name.
+            let gate = (refused.is_some())
+                .then(|| self.run(id).map_err(crate::error::to_io))
+                .transpose()?
+                .and_then(|run| run.waiting_gates.into_iter().next())
+                .map(|gate| gate.gate_id)
+                .unwrap_or_default();
+            if let Some(step) = command {
+                data.insert("blocked_card_id".into(), step.into());
+            }
+            if !gate.is_empty() {
+                data.insert("blocked_gate_id".into(), gate.clone().into());
+            }
+            if killed {
+                data.insert("command_group_killed".into(), true.into());
+            }
+            self.append(
+                id,
+                crate::RunEvent {
+                    kind: "run_blocked".into(),
+                    gate_id: gate,
+                    timestamp: crate::run_storage::now(),
+                    data,
+                    ..Default::default()
+                },
+            )?;
+            if restarted {
+                interrupted.push(id.to_owned());
+            }
         }
         for id in interrupted {
             self.resume_after_restart(&id);
@@ -259,35 +256,4 @@ pub(crate) fn publication_error_code(detail: &str) -> &'static str {
 
 pub(crate) fn pending_capture(events: &[crate::RunEvent]) -> Option<serde_json::Value> {
     events.iter().rev().find(|event| event.kind == "output_capture_pending" && !crate::run_capture::discarded(events, event) && !events.iter().any(|output| matches!(output.kind.as_str(), "card_output" | "card_output_pending") && output.card_id == event.card_id && output.attempt == event.attempt)).map(|event| serde_json::json!({"step_id":event.card_id,"attempt":event.attempt,"output":event.data}))
-}
-
-pub(crate) fn only_waiting(
-    relay: &ahjo_relay_model::Relay,
-    events: &[crate::RunEvent],
-    projection: &ahjo_relay_model::RunProjection,
-) -> bool {
-    let replay = crate::run_replay::Replay::read(relay, events);
-    let unrouted_verdict = events.iter().any(|decision| {
-        decision.kind == "user_verdict_recorded"
-            && !events.iter().any(|routed| {
-                routed.kind == "gate_verdict"
-                    && routed.gate_id == decision.gate_id
-                    && routed.data.get("requested_seq") == decision.data.get("requested_seq")
-            })
-    });
-    let ready = replay.ports.iter().any(|(node, ports)| {
-        relay.step(node).is_some_and(|step| {
-            step.inputs.iter().all(|p| ports.contains_key(&p.id))
-                && ports.values().any(|(_, unread)| *unread)
-        })
-    });
-    !projection.waiting_gates.is_empty()
-        && crate::run_folder::pending(events).is_none()
-        && crate::run_workspace::pending(events).is_none()
-        && replay.open.is_empty()
-        && replay.evaluating.is_empty()
-        && replay.queue.values().all(|q| q.is_empty())
-        && replay.unfinished.is_empty()
-        && !unrouted_verdict
-        && !ready
 }

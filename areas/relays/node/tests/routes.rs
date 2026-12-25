@@ -83,14 +83,6 @@ async fn relay_commands_on_a_node_with_fake_sessions() {
         ("run_resume", json!({"run":"run_missing"})),
         ("run_abort", json!({"run":"run_missing", "reason":"stop"})),
         ("run_land", json!({"run":"run_missing", "force":false})),
-        (
-            "run_approve",
-            json!({"run":"run_missing", "gate":"g", "seq":1}),
-        ),
-        (
-            "run_pick",
-            json!({"run":"run_missing", "gate":"g", "seq":1, "attempt":1}),
-        ),
     ] {
         let error = node.call(command, body).await.unwrap_err();
         assert_eq!(error.code, "not_found", "{command}: {error}");
@@ -201,7 +193,7 @@ async fn run_changes_arrive_on_the_socket_through_completion() {
     std::fs::create_dir_all(&folder).unwrap();
     let relay = include_str!("fixtures/solo-lab.relay.toml")
         .replace("to = \"end_done:in\"", "to = \"gate_review:in\"")
-        + "\n[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n";
+        + "\n[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"code\"]\ncheck = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"hello\"\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n";
     std::fs::write(folder.join("hello.relay.toml"), relay).unwrap();
     let client = NodeClient::new(Some(&format!("{}/", node.url()))).unwrap();
     std::fs::write(
@@ -271,16 +263,8 @@ async fn run_changes_arrive_on_the_socket_through_completion() {
     let legacy = node.call("relay_run", json!({"relay":"hello", "input":"inp_hello", "expected_rev":1, "inputs":{"brief":"hello"}, "work":"gh:example/project#1"})).await.unwrap_err();
     assert_eq!(legacy.code, "invalid_argument");
     assert!(legacy.message.contains("work"));
-    // Only a node from before nobody could put the user on a gate starts a
-    // run that waits for them; this one stands in for it.
-    std::fs::write(
-        ahjo_relay_engine::Store::root_in(node.dir()).join("old-node-runs"),
-        "",
-    )
-    .unwrap();
     let started = node.call("relay_run", json!({"relay":"hello", "input":"inp_hello", "expected_rev":1, "inputs":{"brief":"hello"}, "issue":"gh:example/project#1"})).await.unwrap();
     let id = started["run_id"].as_str().unwrap();
-    let mut answered = false;
     let final_run = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         'stream: loop {
             let Message::Binary(frame) = socket.next().await.unwrap().unwrap() else {
@@ -292,42 +276,15 @@ async fn run_changes_arrive_on_the_socket_through_completion() {
             let runs: Vec<ahjo_relays_contract::RunProjection> =
                 serde_json::from_slice(&frame[1..]).unwrap();
             for run in runs.into_iter().filter(|r| r.run_id == id) {
-                if let Some(gate) = run.waiting_gates.first() && !answered {
-                    let shown = node.call("run_show", json!({"run":id})).await.unwrap();
-                    let request = shown["asks"].as_array().unwrap().iter().find(|ask| ask["gate"] == gate.gate_id).unwrap();
-                    assert_eq!(request["request"]["requested_seq"], gate.requested_seq);
-                    for (body, code) in [
-                        (json!({"run":id,"gate":gate.gate_id,"seq":gate.requested_seq,"seat_id":"-invalid"}), "invalid_input"),
-                        (json!({"run":id,"gate":gate.gate_id,"seq":1}), "conflict"),
-                    ] {
-                        assert_eq!(node.call("run_approve", body).await.unwrap_err().code, code);
-                    }
-                    node.call("run_approve", json!({"run":id,"gate":gate.gate_id,"seq":gate.requested_seq,"reason":"  accepted\n","actor":"agent:http"})).await.unwrap();
-                    let duplicate = node.call("run_approve", json!({"run":id,"gate":gate.gate_id,"seq":gate.requested_seq})).await.unwrap_err();
-                    assert_eq!(duplicate.code, "conflict");
-                    answered = true;
+                if run.r#final {
+                    break 'stream run;
                 }
-                if run.r#final { break 'stream run; }
             }
-
         }
     })
     .await
     .expect("run reaches a final projection");
-    assert!(answered);
-    let ledger = ahjo_relay_engine::Ledger::new(
-        ahjo_relay_engine::Store::root_in(node.dir()).join(format!("runs/{id}.ndjson")),
-        id,
-    );
-    let events = ledger.read().unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|event| event.kind == "user_verdict_recorded"
-                && event.data["reason"] == "  accepted\n"
-                && event.actor == "agent:http"
-                && event.data["decided_by"] == "agent:http")
-    );
+    assert_eq!(final_run.status, "succeeded");
     let unknown = node
         .call(
             "run_resume",

@@ -238,7 +238,9 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                     .collect(),
             });
         }
-        if result.r#final {
+        // One an older node left at a user gate waits for nobody: no command
+        // answers it.
+        if result.r#final || result.block_code == "invalid_gate_kind" {
             result.waiting_gates.clear();
         } else if result.status != "blocked" && !result.waiting_gates.is_empty() {
             result.status = "waiting_user".into();

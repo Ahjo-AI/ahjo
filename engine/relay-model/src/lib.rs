@@ -54,7 +54,6 @@ pub use layout::{LAYOUT_SCHEMA, Layout, LayoutCard, LayoutWire};
 pub use relay::{RELAY_SCHEMA, Relay, RelayArchive, RelayListing};
 pub use run::{
     ResumeMode, ResumeRequest, RunInput, RunOutput, RunSessionSummary, RunStart, RunSummary,
-    UserPick, UserVerdict,
 };
 pub use run_attempts::{
     AttemptCommand, AttemptInput, AttemptOutput, AttemptPick, AttemptSeat, AttemptTokens,
@@ -63,13 +62,10 @@ pub use run_attempts::{
 };
 pub use run_conversation::{Action, Said, SeatConversation, Speaker};
 pub use run_evidence::{RunArtifact, RunBrief, RunEvidence, RunProblem, WrittenFile};
-pub use run_gates::{
-    DecisionInput, DecisionLimit, DecisionRoute, DecisionTarget, DecisionTargetKind, GateDecision,
-    GateState, RunGate,
-};
+pub use run_gates::{GateState, RunGate};
 pub use run_projection::{
-    DeskAsk, Escalation, GateInput, GateRequest, PublicEvent, PublicInputRef, PublicOrigin,
-    RunProjection, RunSendBack, WaitingGate, plain_reason,
+    DeskAsk, Escalation, PublicEvent, PublicInputRef, PublicOrigin, RunProjection, RunSendBack,
+    WaitingGate, plain_reason,
 };
 pub use run_timeline::{
     MarkKind, NamedPaths, RunTimeline, SpanEnd, SpanKind, TimelineMark, TimelineSpan, TurnWait,

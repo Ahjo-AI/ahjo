@@ -1,13 +1,12 @@
-//! The same decision prompts guide a driver in run show and run wait.
+//! The same next commands guide a driver in run show and run wait.
 
 use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_node_kit::{Command, Effect, mcp};
-use ahjo_relay_engine::{WaitUntil, gate_commands, resume_commands};
+use ahjo_relay_engine::{WaitUntil, resume_commands};
 use ahjo_relays_contract::{
-    ResumeRequest, RunProjection, RunSendBack, RunSummary, UserPick, UserVerdict, plain_reason,
-    run_commands::*,
+    ResumeRequest, RunProjection, RunSendBack, RunSummary, plain_reason, run_commands::*,
 };
 
 use crate::{
@@ -28,35 +27,6 @@ pub fn commands(m: &Relays) -> Vec<Command> {
         }),
         command(m, Reads, show),
         Command::for_request(Reads, move |args: RunWait| wait(wait_on.clone(), args)),
-        command(m, Writes, |m, args: RunApprove| {
-            verdict(
-                m,
-                &args.run,
-                &args.gate,
-                UserVerdict {
-                    requested_seq: args.seq,
-                    verdict: "pass".into(),
-                    reason: args.reason.unwrap_or_default(),
-                    seat_id: args.seat_id.unwrap_or_default(),
-                    actor: decision_actor(args.actor),
-                },
-            )
-        }),
-        command(m, Writes, |m, args: RunReject| {
-            verdict(
-                m,
-                &args.run,
-                &args.gate,
-                UserVerdict {
-                    requested_seq: args.seq,
-                    verdict: "fail".into(),
-                    reason: args.reason.unwrap_or_default(),
-                    seat_id: args.seat_id.unwrap_or_default(),
-                    actor: decision_actor(args.actor),
-                },
-            )
-        }),
-        command(m, Writes, pick),
         command(m, Writes, resume),
         command(m, Destroys, abort),
         command(m, Writes, |m, args: RunLand| {
@@ -103,20 +73,7 @@ fn show(m: &Relays, args: RunShow) -> Result<RunShown, Error> {
             error
         }
     })?;
-    let mut asks = asks(&run);
-    for ask in &mut asks {
-        if let Some(gate) = &ask.gate {
-            match m.coordinator.gate_driver_request(id, gate) {
-                Ok(request) if Some(request.requested_seq) == ask.seq => {
-                    ask.request = Some(request);
-                }
-                // A newer request or its decision can arrive after the snapshot.
-                Ok(_) => (),
-                Err(error) if error.code == "gate_not_waiting" => (),
-                Err(error) => return Err(error),
-            }
-        }
-    }
+    let asks = asks(&run);
     let sent_back = m.coordinator.send_back(&run)?;
     let why = why(&run, &asks, sent_back.as_ref())
         .unwrap_or_else(|| format!("Run is {}.", run.status.replace('_', " ")));
@@ -316,108 +273,33 @@ async fn wait(m: Relays, args: RunWait) -> Result<RunWaited, Error> {
     })
 }
 
+/// What the run needs of its driver: how to go on, where it is blocked.
 fn asks(run: &RunProjection) -> Vec<RunAsk> {
-    let mut asks: Vec<_> = run
-        .waiting_gates
-        .iter()
-        .map(|gate| {
-            let (what, why) = if gate.pick.is_some() {
-                (
-                    "Pick an attempt",
-                    format!("Gate {} waits for an attempt to be picked.", gate.gate_id),
-                )
-            } else {
-                (
-                    "Approve or reject",
-                    format!("Gate {} waits for approval or rejection.", gate.gate_id),
-                )
+    if run.status != "blocked" {
+        return Vec::new();
+    }
+    (run.events.iter().rev())
+        .find(|event| event.kind == "run_blocked")
+        .map(|event| {
+            let why = match plain_reason(&event.detail) {
+                why if why.is_empty() => run.block_code.replace('_', " "),
+                why => why,
             };
             RunAsk {
-                gate: Some(gate.gate_id.clone()),
-                seq: Some(gate.requested_seq),
-                step: None,
-                what: what.into(),
-                why: Some(why),
-                commands: gate_commands(&run.run_id, gate),
-                request: None,
-            }
-        })
-        .collect();
-    if run.status == "blocked"
-        && let Some(event) = run
-            .events
-            .iter()
-            .rev()
-            .find(|event| event.kind == "run_blocked")
-    {
-        let why = match plain_reason(&event.detail) {
-            why if why.is_empty() => run.block_code.replace('_', " "),
-            why => why,
-        };
-        asks.insert(
-            0,
-            RunAsk {
-                gate: None,
-                seq: None,
                 step: Some(event.card_id.clone()),
                 what: run.block_code.clone(),
                 why: Some(why),
                 commands: resume_commands(run),
-                request: None,
-            },
-        );
-    }
-    asks
+            }
+        })
+        .into_iter()
+        .collect()
 }
 
 fn next(asks: &[RunAsk]) -> Vec<String> {
     asks.iter()
         .flat_map(|ask| ask.commands.iter().cloned())
         .collect()
-}
-
-fn verdict(
-    m: &Relays,
-    id: &str,
-    gate: &str,
-    verdict: UserVerdict,
-) -> Result<DecisionRecorded, Error> {
-    if verdict.requested_seq == 0 {
-        return Err(bad("seq must be positive"));
-    }
-    m.coordinator
-        .record_verdict(required(id, "run")?, required(gate, "gate")?, verdict)?;
-    Ok(DecisionRecorded {
-        node: m.node.clone(),
-        run_id: id.into(),
-    })
-}
-
-fn pick(m: &Relays, args: RunPick) -> Result<DecisionRecorded, Error> {
-    if args.seq == 0 {
-        return Err(bad("seq must be positive"));
-    }
-    if args.attempt <= 0 {
-        return Err(bad("attempt must be positive"));
-    }
-    let id = required(&args.run, "run")?;
-    let gate = required(&args.gate, "gate")?;
-    m.coordinator.record_pick(
-        id,
-        gate,
-        UserPick {
-            requested_seq: args.seq,
-            step: args.step.unwrap_or_default(),
-            attempt: args.attempt,
-            reason: args.reason.unwrap_or_default(),
-            seat_id: args.seat_id.unwrap_or_default(),
-            actor: decision_actor(args.actor),
-        },
-    )?;
-    Ok(DecisionRecorded {
-        node: m.node.clone(),
-        run_id: args.run,
-    })
 }
 
 fn decision_actor(actor: Option<String>) -> String {

@@ -3,9 +3,10 @@
 //! a gate's sets its loop's attempts and, in a run, says which attempt the work
 //! is on; an end's says how a run ends there; an input's starts a run; a
 //! wire's names its two cards and takes it off the board. On a run's
-//! board each reads what the card did and is, and takes only answers.
+//! board each reads what the card did and is.
 use ahjo_app_kit::Host;
 use ahjo_node_kit::{Built, Listing, Setup};
+use ahjo_relay_engine::{ExecutionSink, Executor, LabExecutor, StepExecution, StepResult};
 use ahjo_testkit::app::{Served, Started, bounds, click, serve, until};
 use ahjo_testkit::{node::Node, sessions};
 use gpui::{
@@ -14,14 +15,25 @@ use gpui::{
 };
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-fn lab(setup: &Setup) -> anyhow::Result<Built> {
-    ahjo_relays::build_with_executor(setup, Some(Box::new(ahjo_relay_engine::LabExecutor)))
+/// The lab, whose step works on in its second attempt while `hold` stands.
+struct Held(Arc<AtomicBool>);
+impl Executor for Held {
+    fn execute_step(
+        &self,
+        execution: StepExecution,
+        sink: ExecutionSink,
+    ) -> Result<StepResult, ahjo_core::Error> {
+        let most = Instant::now() + Duration::from_secs(20);
+        while execution.attempt == 2 && self.0.load(Ordering::SeqCst) && Instant::now() < most {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        LabExecutor.execute_step(execution, sink)
+    }
 }
-const RELAYS: Listing = Listing {
-    build: &lab,
-    ..ahjo_relays::LISTING
-};
 
 /// A fix the user reviews, sent back to the fixer up to three times.
 const RELAY: &str = r#"schema = 7
@@ -96,20 +108,35 @@ struct Fixture {
     relay: PathBuf,
     settings: PathBuf,
     run: Option<String>,
+    hold: Arc<AtomicBool>,
 }
 
 fn start(with_run: bool) -> Served<Fixture> {
     serve(move || async move {
-        let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, RELAYS], "")
+        let hold = Arc::new(AtomicBool::new(true));
+        let relays = Listing {
+            build: Box::leak(Box::new({
+                let hold = hold.clone();
+                move |setup: &Setup| -> anyhow::Result<Built> {
+                    ahjo_relays::build_with_executor(setup, Some(Box::new(Held(hold.clone()))))
+                }
+            })),
+            ..ahjo_relays::LISTING
+        };
+        let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, relays], "")
             .await
             .unwrap();
         let dir = node.dir().join("relays/relays");
         std::fs::create_dir_all(&dir).unwrap();
-        // A node from before nobody could put the user on a gate started
-        // runs on such an older board; this one stands in for it.
-        std::fs::write(node.dir().join("relays/old-node-runs"), "").unwrap();
         let relay = dir.join("fix.relay.toml");
-        std::fs::write(&relay, RELAY).unwrap();
+        // A run's gate is a check that nothing passes: nobody can start a run
+        // on a gate the user decides, as the board's is.
+        let check = "kinds = [\"code\"]\ncheck = \"output_absent\"\ncheck_version = \"1\"\ncheck_value = \"lab-fake output\"";
+        let text = match with_run {
+            true => RELAY.replace("kinds = [\"user\"]", check),
+            false => RELAY.to_owned(),
+        };
+        std::fs::write(&relay, text).unwrap();
         let run = if with_run {
             let answer = node
                 .call(
@@ -129,6 +156,7 @@ fn start(with_run: bool) -> Served<Fixture> {
                 relay,
                 settings,
                 run,
+                hold,
             },
         )
     })
@@ -401,30 +429,23 @@ fn a_runs_gate_says_which_attempt_the_work_is_on(cx: &mut TestAppContext) {
     click(cx, &row);
     until(cx, "the run's view", |cx| has(cx, "run-graph"));
     click(cx, "run-graph");
-    until(cx, "the first attempt waits on the user", |cx| {
-        has(cx, "gate-tries-gate_review: ↺ attempt 1 of 3")
-    });
-    // In a run the gate opens its details beside it, with the user's
-    // answer; no panel.
-    click(cx, "relay-card-gate_review");
-    until(cx, "send back on the gate's card", |cx| {
-        has(cx, "run-details") && has(cx, "run-details-gate-fail")
-    });
-    assert!(
-        has(cx, "run-details-gate-pass"),
-        "both answers are the card's acts"
-    );
-    assert!(!has(cx, "panel-gate-fail"), "and not buttons in its body");
-    assert!(!has(cx, "card-panel"));
-    // The card reads the plan and takes only the user's answer.
-    assert!(has(
-        cx,
-        "run-fact: Goes back to Fix, up to 3 attempts; then the run fails"
-    ));
-    assert!(!has(cx, "tries-more") && !has(cx, "step-save"));
-    click(cx, "run-details-gate-fail");
     until(cx, "the second attempt", |cx| {
         has(cx, "gate-tries-gate_review: ↺ attempt 2 of 3")
+    });
+    // In a run the gate opens its details beside it; no panel.
+    click(cx, "relay-card-gate_review");
+    until(cx, "the plan on the gate's card", |cx| {
+        has(cx, "run-details")
+            && has(
+                cx,
+                "run-fact: Goes back to Fix, up to 3 attempts; then the run fails",
+            )
+    });
+    assert!(!has(cx, "card-panel"));
+    assert!(!has(cx, "tries-more") && !has(cx, "step-save"));
+    running.hold.store(false, Ordering::SeqCst);
+    until(cx, "the third attempt", |cx| {
+        has(cx, "gate-tries-gate_review: ↺ attempt 3 of 3")
     });
     // The input says what the run was given; the end, whether it ended
     // there. A press outside a card only closes it.

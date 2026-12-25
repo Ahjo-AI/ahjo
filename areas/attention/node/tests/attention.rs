@@ -51,16 +51,18 @@ const BEADS: &str = r#"[
    "updated_at": "2026-12-01T10:00:00Z"}
 ]"#;
 
-/// A relay whose one step's result waits at the user's gate.
+/// A relay whose one step's result its gate always fails, and whose spent
+/// limit then waits.
 fn relay() -> String {
     let solo = include_str!("../../../relays/node/tests/fixtures/solo-lab.relay.toml")
         .replace("to = \"end_done:in\"", "to = \"gate_review:in\"");
     format!(
-        "{solo}\n[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\
-         criterion = \"Is this ready?\"\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\n\
-         outcome = \"rejected\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\n\
-         to = \"end_done:in\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\n\
-         to = \"end_rejected:in\"\n"
+        "{solo}\n[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"code\"]\n\
+         check = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"never said\"\n\n\
+         [[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n\
+         [[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"fmn_work:port_in\"\n\n\
+         [[limit]]\nid = \"lim_stop\"\ntitle = \"Try once\"\nscope = \"fmn_work\"\n\
+         attempts = 1\nwhen_spent = \"stop\"\n"
     )
 }
 
@@ -162,8 +164,7 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         .unwrap_err();
     assert!(refused.message.contains("held"), "{refused}");
 
-    // A run at the user's gate, as a node from before nobody could put the
-    // user on a gate started it.
+    // A run whose spent limit waits, as a node from before AH160 started it.
     let folder = node.dir().join("relays/relays");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("hello.relay.toml"), relay()).unwrap();
@@ -180,7 +181,7 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         .call("run_wait", json!({"run": run, "timeout":60}))
         .await
         .unwrap();
-    assert_eq!(waited["outcome"], "needs-you", "{waited}");
+    assert_eq!(waited["status"], "blocked", "{waited}");
 
     let shown = node.call("attention_show", json!({})).await.unwrap();
     let text = shown.to_string();
@@ -196,9 +197,9 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         "{asking}"
     );
     assert_eq!(asking["next"], format!("ahjo session show '{alpha}'"));
-    let gate = find(attention, &run);
-    assert_eq!(gate["next"], format!("ahjo run show {run}"));
-    assert!(gate["why"].as_str().unwrap().contains("gate"), "{gate}");
+    let blocked = find(attention, &run);
+    assert_eq!(blocked["next"], format!("ahjo run show {run}"));
+    assert_eq!(blocked["why"], "blocked: limit_reached", "{blocked}");
     find(lines(&shown, &["runs", "waiting"]), &run);
     // Nobody works on what agent-one holds; work never started is no news.
     let look = lines(&shown, &["issues", "look"]);

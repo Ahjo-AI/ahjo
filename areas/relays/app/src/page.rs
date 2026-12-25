@@ -472,45 +472,6 @@ impl RelaysPage {
             if previous.is_some_and(|old| old.event_count >= run.event_count) || run.r#final {
                 continue;
             }
-            for gate in &run.waiting_gates {
-                if previous.is_some_and(|old| {
-                    old.waiting_gates
-                        .iter()
-                        .any(|g| g.gate_id == gate.gate_id && g.requested_seq == gate.requested_seq)
-                }) {
-                    continue;
-                }
-                if !window.is_window_active() {
-                    let page = cx.entity().downgrade();
-                    let run_id = run.run_id.clone();
-                    let run_node = node.clone();
-                    self.host.notify(
-                        SystemNotification {
-                            tag: format!("relay-{}-{}-{}", node, run.run_id, gate.requested_seq)
-                                .into(),
-                            // Only a run an older node left at a user gate
-                            // waits for a person; there it is true.
-                            title: format!("{} waits for you", run.relay_slug).into(),
-                            body: format!("Gate {} is waiting for your answer", gate.gate_id)
-                                .into(),
-                            actions: vec![],
-                        },
-                        move |_, cx| {
-                            let _ = page.update(cx, |page, cx| {
-                                page.host.show(cx);
-                                page.wanted = Some(Wanted {
-                                    what: "run".into(),
-                                    id: run_id.clone(),
-                                    node: Some(run_node.clone()),
-                                    part: None,
-                                });
-                                page.resolve_wanted(cx);
-                            });
-                        },
-                        cx,
-                    );
-                }
-            }
             let blocked_seq = |run: &ahjo_relays_contract::RunProjection| {
                 run.events
                     .iter()
@@ -847,8 +808,9 @@ impl RelaysPage {
         } else if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft before leaving it.".into());
         } else if self.run.busy {
-            self.state.error =
-                Some("A gate answer is being sent; open it again once it is answered.".into());
+            self.state.error = Some(
+                "The run is being told what you asked; open it again once it has answered.".into(),
+            );
         } else if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
             self.state.error = Some("The relay is being saved; open it again once saved.".into());
         } else {
@@ -2064,7 +2026,7 @@ impl RelaysPage {
             })
             .children(
                 matches!(ed.kind, EditKind::Gate)
-                    .then(|| self.gate_run_part(&t, &ed.id, false, cx))
+                    .then(|| self.gate_run_part(&t, &ed.id))
                     .flatten(),
             )
             .child(kit::label(&t, "Title"))
@@ -2800,7 +2762,7 @@ impl Page for RelaysPage {
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.prices = Self::prices_kept(&self.host, cx);
         // The run shown may have a cost to say now.
-        self.sync_gate(cx);
+        self.sync_run(cx);
         cx.notify();
     }
     const KINDS: ahjo_core::frame::Kinds = ahjo_relays_contract::PAGE_KINDS;
@@ -2950,7 +2912,7 @@ impl Page for RelaysPage {
         self.sync_start_runs(node.as_str(), cx);
         self.resolve_wanted(cx);
         if kind == ahjo_relays_contract::RUNS_SNAPSHOT {
-            self.sync_gate(cx);
+            self.sync_run(cx);
         }
         if kind == ahjo_relays_contract::SNAPSHOT
             && self

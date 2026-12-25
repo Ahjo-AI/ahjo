@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSeat, DeskAsk, GateDecision, PublicEvent, Relay, ResumeMode, RunAttempts, RunEvidence,
-    RunGate, RunInput, RunOutput, RunSendBack, RunSummary, RunTimeline, SeatConversation,
+    AgentSeat, DeskAsk, PublicEvent, Relay, ResumeMode, RunAttempts, RunEvidence, RunGate,
+    RunInput, RunOutput, RunSendBack, RunSummary, RunTimeline, SeatConversation,
 };
 
 /// List runs, optionally for one relay, and optionally only those that
@@ -58,7 +58,7 @@ pub struct RunShow {
     pub attempts: bool,
     #[serde(default)]
     pub evidence: bool,
-    /// The run in time: each step's work, a gate's wait for you, the
+    /// The run in time: each step's work, an older run's wait for you, the
     /// run's blocks until a resume, and the moments between.
     #[serde(default)]
     pub timeline: bool,
@@ -92,36 +92,6 @@ pub enum WaitFor {
     Final,
     AnyChange,
 }
-
-macro_rules! decision {
-    ($(#[$description:meta])* $name:ident $($field:ident: $type:ty),*) => {
-        $(#[$description])*
-        #[derive(Debug, Deserialize, Serialize, JsonSchema)]
-        #[serde(deny_unknown_fields)]
-        pub struct $name {
-            pub run: String,
-            pub gate: String,
-            /// The sequence from run show or run wait.
-            pub seq: u64,
-            $(pub $field: $type,)*
-            pub reason: Option<String>,
-            /// The id of the seat whose agent types the decision for the actor, as
-            /// when the user answers in a seat's session.
-            pub seat_id: Option<String>,
-            /// Who acted: `user` for the user, otherwise an agent, as
-            /// `agent:<name>` or a bare name; `agent:ahjo` when left out.
-            pub actor: Option<String>,
-        }
-    };
-}
-
-decision!(/// Approve a pending user gate.
-    RunApprove);
-decision!(/// Reject a pending user gate.
-    RunReject);
-decision!(/// Pick an attempt at a pending user gate. Where several steps feed
-    /// the gate, name the picked attempt's step too.
-    RunPick attempt: i64, step: Option<String>);
 
 /// Abort a run.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -303,17 +273,11 @@ pub struct RunWaited {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct RunAsk {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub gate: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seq: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     pub what: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     pub commands: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request: Option<GateDecision>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -321,12 +285,6 @@ pub struct RunResult {
     pub name: String,
     pub kind: String,
     pub value: String,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct DecisionRecorded {
-    pub node: String,
-    pub run_id: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -353,9 +311,6 @@ ahjo_core::typed_commands! {
     RunList => "run_list", RunsListed;
     RunShow => "run_show", RunShown;
     RunWait => "run_wait", RunWaited;
-    RunApprove => "run_approve", DecisionRecorded;
-    RunReject => "run_reject", DecisionRecorded;
-    RunPick => "run_pick", DecisionRecorded;
     RunResume => "run_resume", RunChanged;
     RunAbort => "run_abort", RunChanged;
     RunLand => "run_land", RunLanded;
