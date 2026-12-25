@@ -93,8 +93,9 @@ pub enum Question {
     Close,
 }
 
-/// What follows once a save on its way lands with nothing typed since, in
-/// the window that asked. A save that fails takes it along.
+/// What follows once a save on its way lands, in the window that asked. With
+/// more typed since, editing goes on, and a tab to close is saved again
+/// first. A save that fails takes it along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum After {
     Nothing,
@@ -145,8 +146,9 @@ pub struct Opened {
     /// Their changes and the edit put together, while the view shows them
     /// in place of the editor.
     pub seeing: Option<std::rc::Rc<Seeing>>,
-    /// The text a save was refused with: the view opens once theirs is
-    /// read, unless something was typed since.
+    /// The text a save was refused with, while the file is read to say what
+    /// became of it: the question waits for that, and the view opens then
+    /// unless something was typed since.
     pub see_due: Option<String>,
     /// The newest read or landed save the page heard about it, by the
     /// page's count.
@@ -272,6 +274,12 @@ impl Opened {
         (self.node.clone(), self.path.clone())
     }
 
+    /// It is at `path` from now on.
+    pub fn go_to(&mut self, path: String) {
+        self.name = super::store::paths::base_name(&path).to_owned();
+        self.path = path;
+    }
+
     /// After `sent` was written to `target` (this file, or a copy beside
     /// it), an edit that began from version `over`: the file as the device
     /// now has it.
@@ -279,8 +287,7 @@ impl Opened {
         self.saving = None;
         self.same_on_disk();
         if target != self.path {
-            self.path = target.to_owned();
-            self.name = super::store::paths::base_name(target).to_owned();
+            self.go_to(target.to_owned());
         }
         let base = version(sent.as_bytes());
         if let Some(j) = self.joins.iter_mut().rfind(|j| j.after.1 == over) {

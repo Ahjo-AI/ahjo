@@ -22,6 +22,9 @@ impl FilesPage {
         // What was read before may be older than what refused the save.
         o.theirs = None;
         o.see_due = Some(mine);
+        // Nor may a read asked for before now answer this question.
+        self.asked += 1;
+        o.heard = self.asked;
         let (node, path) = o.key();
         self.copy_ordinal = 1;
         self.read(node, path, true, cx);

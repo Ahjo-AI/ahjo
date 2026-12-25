@@ -167,6 +167,9 @@ pub struct FilesPage {
     pub name_field: Entity<TextField>,
     /// A name renamed where it is shown.
     pub name_edit: Entity<InlineEdit>,
+    /// When the status line said why the name was refused: taken back once
+    /// one is accepted or the naming ends.
+    name_refused: Option<std::time::SystemTime>,
     copy_ordinal: usize,
     pub drawn: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// The pictures the open Markdown shows, by node, the Markdown's path
@@ -284,9 +287,10 @@ pub struct FilesPage {
     /// the folders holding any of it.
     pub(crate) repos: HashMap<String, Vec<ahjo_files_contract::FileState>>,
     no_repo: std::collections::HashSet<String>,
-    status_asked: std::collections::HashSet<String>,
-    /// Repositories that changed while they were being read: read again.
-    status_due: std::collections::HashSet<String>,
+    /// The folders, each on its node, whose repository is being read.
+    status_asked: std::collections::HashSet<store::tabs::Key>,
+    /// Those that changed while they were being read: read again.
+    status_due: std::collections::HashSet<store::tabs::Key>,
     pub states: HashMap<String, char>,
     pub(crate) renames: HashMap<String, Rename>,
     pub holding: std::collections::HashSet<String>,
@@ -828,6 +832,7 @@ impl FilesPage {
             naming_in: None,
             name_field,
             name_edit: name_edit.clone(),
+            name_refused: None,
             copy_ordinal: 1,
             drawn: Vec::new(),
             md_pictures: Default::default(),
@@ -1150,6 +1155,10 @@ impl FilesPage {
         if self.tree.node != node {
             self.tree.choose_node(node);
             self.recent = None;
+            // What git said is by path, and of the node shown before.
+            self.repos.clear();
+            self.no_repo.clear();
+            self.mark_states();
             self.roots(cx);
             self.refresh_recent(cx);
         }
@@ -1207,11 +1216,11 @@ impl FilesPage {
         }
     }
     pub fn refresh_recent(&mut self, cx: &mut Context<Self>) {
-        if self.recent_asked || self.tree.node.is_empty() {
-            return;
-        }
         if self.side == Side::Changes && !self.is_panel {
             self.ask_session_status(cx);
+        }
+        if self.recent_asked || self.tree.node.is_empty() {
+            return;
         }
         self.recent_asked = true;
         self.recent_at = Some(std::time::Instant::now());
@@ -1847,6 +1856,8 @@ impl FilesPage {
                 window.focus(&self.media_focus, cx);
             }
         }
+        // Also for a tab that comes back: another node may have been shown.
+        self.ask_status(&paths::parent(&path), cx);
         let key = (self.tree.node.clone(), path.clone());
         let same = self.opened.as_ref().is_some_and(|o| o.key() == key);
         if !same {
@@ -1892,7 +1903,6 @@ impl FilesPage {
         self.symbols.clear();
         self.opened = Some(Opened::reading(node.clone(), path.clone()));
         self.follow_open(&path);
-        self.ask_status(&paths::parent(&path), cx);
         self.keep(cx);
         let kind = store::kinds::kind(&name);
         if matches!(
@@ -1928,6 +1938,12 @@ impl FilesPage {
                     return;
                 };
                 o.heard = asked;
+                // Nothing of it was shown yet to keep the place of.
+                let again = again && !matches!(o.show, Show::Reading);
+                if s != 200 {
+                    // It cannot be said what a question about it waits for.
+                    o.see_due = None;
+                }
                 let edited = p.drafts.contains_key(&(node.clone(), path.clone()))
                     || p.opened.as_ref().is_some_and(|o| o.editing);
                 if s != 200 {
@@ -2030,11 +2046,11 @@ impl FilesPage {
                 o.saved = text.clone();
                 o.base = draft.as_ref().map_or(version, |d| d.base.clone());
                 o.pretty = pretty.clone();
+                let see_due = o.see_due.take();
                 o.same_on_disk();
-                o.asks.take_if(|q| *q == open::Question::Conflict);
-                if earlier.is_some() {
-                    o.on_disk = OnDisk::Changed;
-                    o.theirs = Some(theirs);
+                let is_earlier = earlier.is_some();
+                if !is_earlier {
+                    o.asks.take_if(|q| *q == open::Question::Conflict);
                 }
                 let lang = syntax::lang(&name);
                 let line = p.pending_line.take();
@@ -2068,10 +2084,12 @@ impl FilesPage {
                         }
                     }
                 });
-                if line.is_some()
-                    && let Some(o) = p.opened.as_mut()
-                {
-                    o.source = true;
+                if let Some(o) = p.opened.as_mut() {
+                    o.source |= line.is_some();
+                    o.see_due = see_due.filter(|_| is_earlier);
+                }
+                if is_earlier {
+                    p.theirs_read(theirs, cx);
                 }
                 if is_text && !again {
                     p.read_changes(cx);
@@ -2362,6 +2380,7 @@ impl FilesPage {
         if !self.tree.writable() {
             return;
         }
+        self.end_naming(cx);
         let text = match &naming {
             Naming::Rename(path) => paths::base_name(path).to_owned(),
             _ => String::new(),
@@ -2454,8 +2473,23 @@ impl FilesPage {
                 }
             }
     }
-    pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Nothing is being named, and nothing said of a name refused.
+    fn end_naming(&mut self, cx: &mut Context<Self>) {
         self.naming = None;
+        if let Some(at) = self.name_refused.take() {
+            self.host.withdraw(at, cx);
+        }
+    }
+    /// Says why the name typed for `naming` was refused.
+    fn refuse_name(&mut self, naming: &Naming, why: String, cx: &mut Context<Self>) {
+        let status = Status::failure(why);
+        if self.naming.as_ref() == Some(naming) {
+            self.name_refused = Some(status.at);
+        }
+        self.host.report(status, cx);
+    }
+    pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_naming(cx);
         self.name_edit.update(cx, |edit, cx| edit.revert(cx));
         self.name_field
             .update(cx, |field, cx| field.set("", false, cx));
@@ -2488,12 +2522,12 @@ impl FilesPage {
         if let Naming::Rename(from) = &naming
             && (name.is_empty() || name == paths::base_name(from))
         {
-            self.naming = None;
+            self.end_naming(cx);
             cx.notify();
             return;
         }
         if let Some(reason) = paths::bad_name(&name) {
-            self.fail(reason.into(), cx);
+            self.refuse_name(&naming, reason.into(), cx);
             self.resume_naming(&naming, typing, window, cx);
             return;
         }
@@ -2540,7 +2574,7 @@ impl FilesPage {
             let answer = task.await;
             let _ = this.update_in(cx, |p, window, cx| {
                 if let Err(error) = answer {
-                    p.fail(error.message, cx);
+                    p.refuse_name(&naming, error.message, cx);
                     p.resume_naming(&naming, typing, window, cx);
                     cx.notify();
                     return;
@@ -2550,7 +2584,7 @@ impl FilesPage {
                     let (at, from, to) = (node.clone(), from.clone(), made.clone());
                     p.tell_others(move |p, cx| p.moved(&at, &from, &to, cx), cx);
                 }
-                p.naming = None;
+                p.end_naming(cx);
                 p.name_field
                     .update(cx, |field, cx| field.set("", false, cx));
                 p.tree.open.insert(folder.clone());
