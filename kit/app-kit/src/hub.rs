@@ -1068,10 +1068,15 @@ impl KeepsSettings for Hub {
         if old.node != self.settings.node {
             self.connect(cx);
         }
-        if old.theme != self.settings.theme {
+        let is_theme_known = Direction::from_key(&self.settings.theme).is_some();
+        if old.theme != self.settings.theme || !is_theme_known {
             self.apply_theme(cx);
         }
         cx.emit(HubEvent::SettingsReloaded(changed));
+        if !is_theme_known {
+            // What was said of it stays to be read.
+            return;
+        }
         let path = self
             .settings
             .path()
