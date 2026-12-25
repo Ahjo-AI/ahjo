@@ -18,12 +18,14 @@ use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{HarnessGone, NotReady, NotSubmitted, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
+use ahjo_term::waiting::{Choices, Takes, choices};
 use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{
     MAX_SEND,
     commands::{AgentState as State, *},
 };
 use anyhow::{Context, Result, bail};
+use serde_json::json;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::agent_events::{Event, Kind};
@@ -268,6 +270,77 @@ pub(crate) fn report_summary(event: &Event) -> AgentReport {
     }
 }
 
+/// The menu on the agent's screen, as its options are told and chosen.
+fn menu(look: &Look) -> Option<Choices> {
+    choices(look.screen.as_deref()?.lines())
+}
+
+/// The options a number chooses, and what to do about any other.
+fn offered(menu: Option<&Choices>, session: &str) -> String {
+    let told: Vec<String> = (menu.iter().flat_map(|menu| &menu.told))
+        .map(|choice| format!("{} {}", choice.number, choice.text))
+        .collect();
+    let mut said = Vec::new();
+    if !told.is_empty() {
+        said.push(format!("Options: {}.", told.join("; ")));
+    }
+    said.extend(menu.and_then(|menu| menu.left_out).map(str::to_owned));
+    if told.is_empty() || said.len() > 1 {
+        let which = if told.is_empty() { "one" } else { "another" };
+        let keys = json!({ "session": session, "keys": ["Down"] });
+        // A chat reaches it only through the command that changes things.
+        let call = match ahjo_node_kit::mcp::summary(None) {
+            true => format!(
+                "command_change {}",
+                json!({ "command": "session_send_keys", "arguments": keys })
+            ),
+            false => format!("session_send_keys {keys}"),
+        };
+        said.push(format!(
+            "Choose {which} by hand: move the mark with {call}, look with session_show, then \
+             send Enter."
+        ));
+    }
+    said.join(" ")
+}
+
+/// Said of a question someone is writing an answer to.
+const DRAFT: &str = "Someone has begun to write an answer in it, which a reply would be added to: \
+                     leave it to them.";
+
+/// What a waiting agent asks, its options, and the call that answers it, as
+/// an answer says them after a sentence of its own; `None` when it asks
+/// nothing. Which option is the user's to choose: nothing here chooses.
+fn asks(look: &Look, session: &str) -> Option<String> {
+    let question = look.question.as_ref()?;
+    // A narrow screen cuts the question off.
+    let question = match question.is_empty() {
+        true => "It asks something; its screen shows what.".to_owned(),
+        false => format!("It asks: {question:?}."),
+    };
+    let menu = menu(look);
+    let words = match menu.as_ref().map(|menu| menu.takes) {
+        Some(Takes::Words) => Some(format!(
+            "It takes words. Answer it with session_reply {}.",
+            json!({ "session": session, "text": "<the answer>" })
+        )),
+        Some(Takes::Draft) => Some(DRAFT.to_owned()),
+        Some(Takes::Choice) | None => None,
+    };
+    if let Some(words) = words {
+        return Some(format!("{question} {words}"));
+    }
+    let offered = offered(menu.as_ref(), session);
+    let answer = match menu.is_some_and(|menu| !menu.told.is_empty()) {
+        true => format!(
+            " Answer it with session_reply {}.",
+            json!({ "session": session, "text": "<the option's number>" })
+        ),
+        false => String::new(),
+    };
+    Some(format!("{question} {offered}{answer}"))
+}
+
 /// The details shared by each answer about a session's agent.
 fn detail(look: &Look, lines: usize) -> AgentDetail {
     AgentDetail {
@@ -449,6 +522,11 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         None => None,
     };
     let short = issue.as_ref().map(|issue| short(&issue.reference));
+    // The words of a brief the caller gave none of, for it to send if this
+    // launch cannot.
+    let lead_brief = (args.brief.is_none())
+        .then(|| short.as_deref().map(lead))
+        .flatten();
     let brief = match (args.brief.as_deref().map(str::trim), &short) {
         (Some(""), _) => bail!("brief is empty: say what the agent is to do"),
         (Some(brief), None) => Some(brief.to_owned()),
@@ -602,13 +680,19 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
          and answer it with session_reply; from a shell, ahjo session show {} --wait 60.",
         info.name, info.name
     );
+    let text = lead_brief.as_deref().unwrap_or("<the brief>");
+    let mut again = json!({ "session": info.name, "text": text });
+    if let Some(issue) = &short {
+        again["issue"] = json!(issue);
+    }
+    let asks = asks(&now, &info.name).map_or_else(String::new, |asks| format!(" {asks}"));
     let said = match (&sent, &now.state) {
         (Err(_), _) if quit => format!(
             "Opened {} in Swarm, but {} quit before it took the brief, which was not sent. Its \
              screen says why; launch again once that is put right.",
             info.name, harness.id
         ),
-        (Err(why), _) if pasted => format!("Opened {} in Swarm, but {why}.", info.name),
+        (Err(why), _) if pasted => format!("Opened {} in Swarm, but {why}.{asks}", info.name),
         (Ok(()), _) if quit => format!(
             "Opened {} in Swarm, but {} quit as the brief went in and did not take it: its \
              shell runs nothing again. Its screen says why; launch again once that is put right.",
@@ -621,22 +705,21 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
             now.state.word()
         ),
         (Ok(()), _) => format!(
-            "Opened {} in Swarm and sent {} the brief; it is {} after {} s.",
+            "Opened {} in Swarm and sent {} the brief; it is {} after {} s.{asks}",
             info.name,
             harness.id,
             now.state.word(),
             begun.elapsed().as_secs()
         ),
+        (Err(_), _) if now.question.is_some() => format!(
+            "Opened {} in Swarm, but the brief was not sent: the agent asks something \
+             first.{asks} Once it asks nothing more, send the brief with session_reply {again}.",
+            info.name
+        ),
         (Err(why), _) => format!(
-            "Opened {} in Swarm, but the brief was not sent: {why}.{} Send the brief with \
-             session_reply once it is answered.",
-            info.name,
-            match &now.question {
-                Some(question) => format!(
-                    " It asks: {question:?}; answer with session_reply and the option's number."
-                ),
-                None => String::new(),
-            }
+            "Opened {} in Swarm, but the brief was not sent: {why}. Once session_show shows it \
+             ready, send the brief with session_reply {again}.",
+            info.name
         ),
     };
     Ok(SessionLaunched {
@@ -692,6 +775,7 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
             name: None,
             state: State::Gone,
             detail: None,
+            above: None,
             waited_seconds: None,
         });
     };
@@ -718,13 +802,63 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     }
     Ok(SessionShown {
         node: ctx.node.clone(),
+        above: above(&ctx, &info.name, pane, &now, lines).await,
         detail: Some(detail(&now, lines)),
+        say: asks(&now, &info.name),
         name: Some(info.name.clone()),
         session: info.id,
         state: now.state,
-        say: None,
         waited_seconds: (wait > 0).then(|| begun.elapsed().as_secs()),
     })
+}
+
+/// What `session show` says of the lines above the `lines` it gives, which an
+/// answer longer than the screen starts in: how many there are and the call
+/// that reads them (ahjo-8zt8.10). `None` where there are none, or where the
+/// terminals' server does not count them (the Windows holder).
+async fn above(
+    ctx: &Ctx,
+    session: &str,
+    pane: PaneId,
+    look: &Look,
+    lines: usize,
+) -> Option<String> {
+    let screen = look.screen.as_deref()?.lines().count();
+    let (server, own) = ctx.hub.pane(pane)?;
+    let target = format!("%{own}");
+    let format = "#{alternate_on} #{history_size}";
+    let asked = ["display-message", "-p", "-t", &target, format];
+    let told = server.backend().command(&asked).await.ok()?;
+    let (alternate, history) = told.trim().split_once(' ')?;
+    let left_out = screen.saturating_sub(lines);
+    // A program on the alternate screen, as Codex is, keeps what it showed
+    // before to itself; the history is the shell's from before it.
+    let is_alternate = alternate == "1";
+    let (rows, read) = match is_alternate {
+        true => (left_out, json!({ "session": session })),
+        false => (
+            history.parse::<usize>().ok()? + left_out,
+            json!({ "session": session, "all": true }),
+        ),
+    };
+    let call = match ahjo_node_kit::mcp::summary(None) {
+        true => format!(
+            "command_read {}",
+            json!({ "command": "session_read", "arguments": read })
+        ),
+        false => format!("session_read {read}"),
+    };
+    match (rows, is_alternate) {
+        (0, false) => None,
+        (0, true) => Some("nothing: its program keeps only this screen in the terminal".into()),
+        (_, false) => Some(format!(
+            "{rows} more lines: {call}; next_cursor in its answer gives the ones above it"
+        )),
+        (_, true) => Some(format!(
+            "{rows} more lines of this screen: {call}; its program keeps nothing above the screen \
+             in the terminal"
+        )),
+    }
 }
 
 /// How long `session wait` waits for a change when not told.
@@ -830,32 +964,48 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     }
     let (info, pane) = target(&ctx, &args.session, None).await?;
     let _follow = ctx.hub.subscribe(pane);
+    // A node just started knows that it asks before it has the screen.
+    let _ = visible(&ctx, pane).await;
     let before = look(&ctx, &info.id, pane, None);
-    let takes_words = (before.screen.as_deref())
-        .is_some_and(|screen| ahjo_term::waiting::takes_words(screen.lines()));
+    let menu = menu(&before);
+    let takes = menu.as_ref().map(|menu| menu.takes);
     let pressed = match (&before.state, &before.question) {
         (State::Gone, _) => bail!("{} has ended", info.name),
-        (State::NeedsInput, Some(question)) if !takes_words => {
+        (State::NeedsInput, Some(question)) if takes == Some(Takes::Draft) => {
+            bail!("{} asks {question:?}. {DRAFT}", info.name)
+        }
+        (State::NeedsInput, Some(question)) if takes != Some(Takes::Words) => {
             let key = text.trim();
-            // A menu that numbers no option takes arrows and Enter.
-            let keys = key
-                .parse::<usize>()
-                .ok()
-                .zip(before.screen.as_deref())
-                .and_then(|(n, screen)| ahjo_term::waiting::menu_keys(screen.lines(), n));
-            if let Some(keys) = keys {
-                ctx.hub.send_input(pane, keys).await?;
-                true
-            } else if !(key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric())) {
-                bail!(
+            let number = key.parse::<usize>().ok();
+            let keys = match (&menu, number) {
+                (Some(menu), Some(n)) => {
+                    let chosen = menu.told.iter().find(|choice| choice.number == n);
+                    let chosen = chosen.with_context(|| {
+                        format!(
+                            "{} asks {question:?}, and {n} is no option of it that a number \
+                             chooses. {}",
+                            info.name,
+                            offered(Some(menu), &info.name)
+                        )
+                    })?;
+                    chosen.keys.clone()
+                }
+                (None, _) => bail!(
+                    "{} asks {question:?}, but its options could not be read: look with \
+                     session_show, then reply again",
+                    info.name
+                ),
+                _ if key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                    key.as_bytes().to_vec()
+                }
+                _ => bail!(
                     "{} asks {question:?} and waits on its menu: reply with the number of an \
                      option, as session_show shows the screen",
                     info.name
-                );
-            } else {
-                ctx.hub.send_input(pane, key.as_bytes().to_vec()).await?;
-                true
-            }
+                ),
+            };
+            ctx.hub.send_input(pane, keys).await?;
+            true
         }
         _ => {
             let text = said(text, args.issue.as_deref(), runs_agent(&ctx, pane).await?)?;

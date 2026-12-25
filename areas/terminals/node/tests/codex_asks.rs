@@ -20,10 +20,10 @@ const CODEX: &str = r#"
 use std::io::{BufRead, Write};
 fn main() {
     let me = std::env::args().next().unwrap();
-    let question = std::fs::read_to_string(format!("{me}.screen")).unwrap();
     let mut lines = std::io::stdin().lock().lines();
     let mut asks = true;
     loop {
+        let question = std::fs::read_to_string(format!("{me}.screen")).unwrap();
         let screen = if asks { question.as_str() } else { "  Thank you." };
         print!("\x1b[2J\x1b[H{}", screen.replace('\n', "\r\n"));
         std::io::stdout().flush().unwrap();
@@ -121,7 +121,13 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
     assert!(untold.is_null(), "it was launched without: {untold}");
     let first = event["at"].as_u64().unwrap();
 
-    // The question takes words, and is answered with them.
+    // The question takes words, which session_show says, and is answered
+    // with them.
+    let shown = node
+        .call("session_show", json!({"session": "told"}))
+        .await
+        .unwrap();
+    assert!(shown.to_string().contains("It takes words."), "{shown}");
     let reply = json!({"session": "told", "text": "the blue one"});
     node.call("session_reply", reply).await.unwrap();
     listed(&node, "the answer", |list| !asks_now(named(list, "told"))).await;
@@ -154,6 +160,27 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
     let list = listed(&node, "the list", |_| true).await;
     let event = &named(&list, "told")["event"];
     assert!(event.is_null(), "reported before the restart: {event}");
+
+    // An answer someone has begun to write is left to them.
+    let begun = "../../../engine/term/tests/fixtures/waiting/codex-form.txt";
+    let begun = Path::new(env!("CARGO_MANIFEST_DIR")).join(begun);
+    std::fs::copy(begun, dir.join("codex.screen")).unwrap();
+    tmux.run(&["send-keys", "-t", "told", "Enter", "Enter"]);
+    listed(&node, "the form", |list| {
+        named(list, "told")
+            .to_string()
+            .contains("Complete your order")
+    })
+    .await;
+    let read = || std::fs::read_to_string(dir.join("codex.read")).unwrap();
+    let before = read();
+    for text in ["1", "y", "the blue one"] {
+        let reply = json!({"session": "told", "text": text});
+        let refused = node.call("session_reply", reply).await.unwrap_err();
+        let said = format!("{refused:?}");
+        assert!(said.contains("begun to write"), "{text}: {said}");
+    }
+    assert_eq!(read(), before);
 
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();

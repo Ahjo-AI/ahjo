@@ -310,9 +310,9 @@ impl RelaysPage {
         }
     }
 
-    pub(super) fn waiting(&self) -> HashSet<String> {
+    pub(super) fn deciding(&self) -> words::Deciding {
         self.selected_run()
-            .map(|r| r.waiting_gates.iter().map(|g| g.gate_id.clone()).collect())
+            .map(words::Deciding::of)
             .unwrap_or_default()
     }
 
@@ -320,7 +320,7 @@ impl RelaysPage {
         let Some(window) = &self.run.attempt_window else {
             return vec![];
         };
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let looked = &self.run.grid.looked;
         window
             .attempts()
@@ -329,7 +329,7 @@ impl RelaysPage {
                 let (items, reading) = grid::items(a, |p| looked.get(p));
                 Lane {
                     attempt: a.clone(),
-                    outcome: words::outcome(a, &waiting),
+                    outcome: words::outcome(a, &deciding),
                     items,
                     reading,
                 }
@@ -810,12 +810,12 @@ impl RelaysPage {
 
     /// A verdict in full: the gate's reason and each line of its evidence.
     fn open_verdict(&mut self, attempt: &StepAttempt, cx: &mut Context<Self>) {
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let mut text = String::new();
         for v in &attempt.verdicts {
             text += &format!(
                 "{}\n\n{}\n",
-                words::verdict_headline(v, &waiting),
+                words::verdict_headline(v, &deciding),
                 v.reason.text
             );
             for e in &v.evidence {
@@ -935,7 +935,7 @@ impl RelaysPage {
             .rev()
             .find(|a| {
                 matches!(
-                    words::outcome(a, &self.waiting()),
+                    words::outcome(a, &self.deciding()),
                     Outcome::Pass | Outcome::Picked
                 )
             })
@@ -1728,7 +1728,7 @@ impl RelaysPage {
         };
         let lane = &lanes[at];
         let n = lane.attempt.attempt;
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let image = match self.run.grid.full.get(&item.path) {
             Some(Image::Ready(i)) => Some(i.clone()),
             _ => match self.run.grid.thumbs.get(&item.path) {
@@ -1873,7 +1873,7 @@ impl RelaysPage {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(words::verdict_headline(v, &waiting)),
+                                .child(words::verdict_headline(v, &deciding)),
                         ),
                 )
                 .child(

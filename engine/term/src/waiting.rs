@@ -16,7 +16,10 @@
 //! of their own (`Question 1/2 (2 unanswered)`), and some take words rather
 //! than an option, so there the heading and the footer decide.
 
+mod choices;
 pub mod harness;
+
+pub use choices::{Choice, Choices, Takes, choices};
 
 /// The rows at the bottom of the screen that may hold the marked option.
 /// Below it come the other options, the footer, and maybe a status line.
@@ -36,8 +39,8 @@ const MAX_QUESTION: usize = 200;
 pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let drawn: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
     let (rows, heads) = with_text(drawn.iter().copied());
-    if let Some(form) = codex_form(&rows, &heads) {
-        return Some(form.asks);
+    if let Some(form) = codex_form(&rows) {
+        return Some(form_asks(&form, &rows, &heads));
     }
     let bottom = rows.len().saturating_sub(MARK_WITHIN);
     let numbered = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i]));
@@ -82,37 +85,40 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
 }
 
 /// One of Codex's questions (`Question 1/2 (2 unanswered)`) or a connector's
-/// form it shows (`Field 1/5 (2 required unanswered)`).
+/// form it shows (`Field 1/5 (2 required unanswered)`), by its rows.
 struct Form {
-    /// What it asks: the first paragraph under its heading.
-    asks: String,
-    /// It has options to choose from; without them it takes words.
-    options: bool,
+    heading: usize,
+    footer: usize,
 }
 
 /// How many rows of text at the bottom of the screen may hold a form's
 /// footer, which a narrow pane wraps.
 const FORM_FOOTER: usize = 4;
 
-/// The form at the bottom of `rows` (those with text, unframed, `heads`
-/// saying which had a blank row above), or `None`: its heading, and under it
-/// a footer that says how to submit, with no composer below.
-fn codex_form(rows: &[&str], heads: &[bool]) -> Option<Form> {
-    let heading = rows.iter().rposition(|row| form_heading(row))?;
+/// The row of a form's footer, which says how to submit, at the bottom of
+/// `rows` (those with text, unframed) with no composer below it.
+fn form_footer(rows: &[&str]) -> Option<usize> {
     let footer = rows.iter().rposition(|row| row.contains(" to submit"))?;
-    if footer <= heading
-        || footer + FORM_FOOTER < rows.len()
-        || rows[footer..].iter().any(|row| row.starts_with(['›', '❯']))
-    {
-        return None;
-    }
-    let options = rows[heading + 1..footer]
-        .iter()
-        .any(|row| marked_option(row));
+    let last = footer + FORM_FOOTER >= rows.len()
+        && !(rows[footer..].iter()).any(|row| row.starts_with(['›', '❯']));
+    last.then_some(footer)
+}
+
+/// The form at the bottom of `rows`, or `None`: its heading, and under it
+/// its footer.
+fn codex_form(rows: &[&str]) -> Option<Form> {
+    let footer = form_footer(rows)?;
+    let heading = rows[..footer].iter().rposition(|row| form_heading(row))?;
+    Some(Form { heading, footer })
+}
+
+/// What `form` asks: the first paragraph under its heading.
+fn form_asks(form: &Form, rows: &[&str], heads: &[bool]) -> String {
     // A connector's form names its server before it asks.
-    let first = heading + 1 + usize::from(rows[heading + 1].starts_with("Server: "));
+    let first = form.heading + 1;
+    let first = first + usize::from(rows[first].starts_with("Server: "));
     let mut asks = String::new();
-    for at in first..footer {
+    for at in first..form.footer {
         let answer = rows[at].starts_with('›') || option_text(rows[at]).is_some();
         if answer || (at > first && heads[at]) {
             break;
@@ -122,10 +128,7 @@ fn codex_form(rows: &[&str], heads: &[bool]) -> Option<Form> {
         }
         asks.push_str(rows[at]);
     }
-    Some(Form {
-        asks: clip(asks),
-        options,
-    })
+    clip(asks)
 }
 
 /// `Question 1/2 (2 unanswered)`, `Field 1/1`.
@@ -137,13 +140,6 @@ fn form_heading(row: &str) -> bool {
     let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     more.starts_with('(')
         && (count.split_once('/')).is_some_and(|(at, of)| number(at) && number(of))
-}
-
-/// Whether the screen asks for words, not for one of its options: what is
-/// typed there and submitted is the answer.
-pub fn takes_words<'a>(rows: impl IntoIterator<Item = &'a str>) -> bool {
-    let (rows, heads) = with_text(rows.into_iter().map(str::trim_end));
-    codex_form(&rows, &heads).is_some_and(|form| !form.options)
 }
 
 /// The rows with text, unframed, and for each whether a blank row came
@@ -249,25 +245,6 @@ fn unnumbered_option(row: &str, marks: &[char]) -> Option<usize> {
     (!rest.trim().is_empty() && option_text(rest).is_none()).then(|| row.len() - text.len())
 }
 
-/// The keys that choose option `n` (from 1) of a menu whose options are
-/// not numbered (Antigravity's, Claude Code's folder-trust question):
-/// arrows from the marked option to it, then Enter. `None` when the screen
-/// shows no such menu, or it has no option `n`; a numbered menu's key is
-/// its number.
-pub fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
-    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    let menu = unnumbered_menu(&rows)?;
-    let to = n.checked_sub(1).filter(|&to| to < menu.count)?;
-    let arrow: &[u8] = if to > menu.marked {
-        b"\x1b[B"
-    } else {
-        b"\x1b[A"
-    };
-    let mut keys = arrow.repeat(to.abs_diff(menu.marked));
-    keys.push(b'\r');
-    Some(keys)
-}
-
 /// A row without a box's side borders, trimmed.
 fn unframe(row: &str) -> &str {
     row.trim()
@@ -355,6 +332,13 @@ fn ends_sentence(row: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The keys of option `n` of a menu whose options carry no numbers.
+    fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
+        let told = choices(rows)?.told;
+        let chosen = told.into_iter().find(|choice| choice.number == n)?;
+        chosen.keys.ends_with(b"\r").then_some(chosen.keys)
+    }
 
     fn text(name: &str) -> String {
         let path = format!(
@@ -530,22 +514,6 @@ mod tests {
             ),
         ] {
             assert_eq!(fixture(name).as_deref(), Some(asks), "{name}");
-        }
-    }
-
-    #[test]
-    fn only_a_question_without_options_takes_words() {
-        let takes = |name: &str| takes_words(text(name).lines());
-        assert!(takes("codex-question-words.txt"));
-        assert!(takes("codex-form.txt"));
-        for name in [
-            "codex-question.txt",
-            "codex-question-notes.txt",
-            "codex-form-options.txt",
-            "codex-exec.txt",
-            "codex-working.txt",
-        ] {
-            assert!(!takes(name), "{name}");
         }
     }
 

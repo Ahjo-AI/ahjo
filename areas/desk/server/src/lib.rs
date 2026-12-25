@@ -44,7 +44,8 @@
 //!
 //! [desk.desks.lamps.world]         # what the app wears around its asks
 //! ground = "#101820"               # with raised, line, ink and dim; the rest of
-//! paintings = { stage = "art/stage.jpg" }  # them in the contract's World
+//! paintings = { stage = "art/stage.jpg" }  # them in the contract's World. loop and
+//!                                  # loop-narrow are its stage as clips, moving
 //!
 //! [desk.backup]                    # backups made by whoever runs `desk backup`, such
 //! folder = "/mnt/big/desk-backup"  # as a timer: health says when the last failed,
@@ -98,7 +99,8 @@ use ahjo_desk_contract::{
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
     InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, Verdict, WorkShow,
+    PagesRewritten, ReadBy, Round, Status, Target, Undelivered, Untold, UntoldList, UntoldListed,
+    UntoldTake, UntoldTaken, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
@@ -344,6 +346,20 @@ impl Area for Desk {
                 Ok(AsksTaken {
                     asks: asks.iter().map(Ask::line).collect(),
                 })
+            }),
+            self.command(Effect::Reads, |store, desk, _: UntoldList| {
+                let line = |ask: Ask| Untold {
+                    round: ask.now.round,
+                    session: ask.now.posted.session.unwrap_or_default(),
+                    tmux: ask.now.posted.tmux,
+                    id: ask.id,
+                };
+                let asks = store.untold(desk)?.into_iter().map(line).collect();
+                Ok(UntoldListed { asks })
+            }),
+            self.command(Effect::Writes, |store, desk, asked: UntoldTake| {
+                let ask = store.take_telling(desk, &asked.id, asked.round)?;
+                Ok(UntoldTaken { ask })
             }),
             self.command(Effect::Reads, |store, desk, asked: InboxList| {
                 let (asks, upto) = store.inbox(desk, &asked.reader)?;

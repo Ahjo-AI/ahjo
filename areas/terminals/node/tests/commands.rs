@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ahjo_testkit::node::Node as TestNode;
-use ahjo_testkit::tmux::{Server, capture, compile_program, eventually, runs_in, session_text};
+use ahjo_testkit::tmux::{
+    Server, capture, compile_program, eventually, eventually_async, runs_in, session_text,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1259,5 +1261,162 @@ async fn launcher_lists_accessible_folders_and_explains_missing_ones() {
         .await
         .unwrap_err();
     assert!(error.contains("absolute"), "{error}");
+    node.stop().await;
+}
+
+/// Starts `name` on the test's server, 100 columns by 30 rows, running
+/// `script`, and waits until the node shows `shows` on its screen.
+async fn run_script(node: &Node, name: &str, script: &str, shows: &str) {
+    let new = ["new-session", "-d", "-x", "100", "-y", "30", "-s", name];
+    node.tmux.run(&[&new[..], &["bash", "-c", script]].concat());
+    shown(node, name, shows).await;
+}
+
+/// Waits until `name`'s screen has `text`, and answers `session_show`.
+async fn shown(node: &Node, name: &str, text: &str) -> Value {
+    eventually_async(&format!("{text} on {name}'s screen"), async || {
+        let shown = node.call("session_show", json!({ "session": name })).await;
+        shown.ok().filter(|shown| {
+            let screen = shown["screen"].as_str();
+            screen.is_some_and(|screen| screen.contains(text))
+        })
+    })
+    .await
+}
+
+/// A cursor goes on with the lines it was given for, and with no others:
+/// another session's, a restarted pane's, or those that stand in its place
+/// once the oldest went (ahjo-8zt8.10).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_is_refused_once_its_lines_are_not_there() {
+    let Some(node) = Node::start("read-cursor").await else {
+        return;
+    };
+    node.tmux.run(&["set-option", "-g", "history-limit", "100"]);
+    let script = "for n in $(seq 80); do echo \"row $n\"; done; read -r; \
+                  for n in $(seq 81 200); do echo \"row $n\"; done; sleep 600";
+    for name in ["one", "two"] {
+        run_script(&node, name, script, "row 80").await;
+    }
+    let read = async |name: &str, cursor: &Value| {
+        let part = json!({ "session": name, "lines": 10, "cursor": cursor });
+        node.call("session_read", part).await
+    };
+    let start = json!({ "session": "one", "lines": 10 });
+    let last = node.call("session_read", start.clone()).await.unwrap();
+    let cursor = &last["next_cursor"];
+    let above = read("one", cursor).await.unwrap();
+    assert!(
+        above["text"].as_str().unwrap().ends_with("row 70"),
+        "{above}"
+    );
+    let refused = |answer: Result<Value, String>| {
+        let error = answer.unwrap_err();
+        assert!(error.contains("start again without cursor"), "{error}");
+    };
+    refused(read("two", cursor).await);
+
+    // Lines above the history's limit go, and others stand where they did.
+    node.tmux.run(&["send-keys", "-t", "one", "Enter"]);
+    shown(&node, "one", "row 200").await;
+    refused(read("one", cursor).await);
+
+    let last = node.call("session_read", start).await.unwrap();
+    let other = "for n in $(seq 200); do echo \"new $n\"; done; sleep 600";
+    let respawn = ["respawn-pane", "-k", "-t", "one", "bash", "-c", other];
+    node.tmux.run(&respawn);
+    shown(&node, "one", "new 200").await;
+    refused(read("one", &last["next_cursor"]).await);
+    node.stop().await;
+}
+
+/// Rows of the screen that `session_show` left out are said to be there on
+/// the alternate screen too, though nothing is above it.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_show_says_what_it_left_out_of_an_alternate_screen() {
+    let Some(node) = Node::start("show-alternate").await else {
+        return;
+    };
+    let script =
+        "printf '\\033[?1049h\\033[H'; for n in $(seq 25); do echo \"row $n\"; done; sleep 600";
+    run_script(&node, "full", script, "row 25").await;
+    let show = async |lines: u32| {
+        let shown = node
+            .call("session_show", json!({ "session": "full", "lines": lines }))
+            .await
+            .unwrap();
+        shown["above"].as_str().unwrap().to_owned()
+    };
+    let above = show(5).await;
+    assert!(above.starts_with("20 more lines of this screen"), "{above}");
+    let (_, call) = above.split_once("session_read ").expect(&above);
+    let mut call = serde_json::Deserializer::from_str(call).into_iter::<Value>();
+    let read = node
+        .call("session_read", call.next().unwrap().unwrap())
+        .await;
+    let read = read.unwrap();
+    assert!(
+        read["text"].as_str().unwrap().starts_with("row 1\n"),
+        "{read}"
+    );
+    assert!(show(40).await.starts_with("nothing"));
+    node.stop().await;
+}
+
+/// The number a caller gives chooses the option it was told by that number,
+/// and one that none was told by presses nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_menu_takes_only_the_numbers_it_was_told_by() {
+    let Some(node) = Node::start("reply-numbers").await else {
+        return;
+    };
+    let fixture = |name: &str| {
+        let root = env!("CARGO_MANIFEST_DIR");
+        format!("{root}/../../../engine/term/tests/fixtures/waiting/{name}")
+    };
+    let ask = |name: &str, bytes: u32| {
+        format!(
+            "stty -echo; cat {:?}; read -rsn{bytes} keys; clear; printf 'took %q' \"$keys\"; sleep 600",
+            fixture(name)
+        )
+    };
+    let reply = async |session: &str, text: &str| {
+        let args = json!({ "session": session, "text": text });
+        node.call("session_reply", args).await
+    };
+    run_script(&node, "ten", &ask("numbered-ten.txt", 1), "Option 10").await;
+    let asked = shown(&node, "ten", "Option 10").await;
+    let said = asked["say"].as_str().unwrap();
+    assert!(
+        said.contains("9 Option 9") && !said.contains("10 Option 10"),
+        "{said}"
+    );
+    assert!(said.contains("session_send_keys"), "{said}");
+    let refused = reply("ten", "10").await.unwrap_err();
+    assert!(refused.contains("session_send_keys"), "{refused}");
+    reply("ten", "9").await.unwrap();
+    shown(&node, "ten", "took 9").await;
+
+    // The third row may be an option or the second's end.
+    run_script(
+        &node,
+        "unclear",
+        &ask("unnumbered-wrapped.txt", 3),
+        "now on",
+    )
+    .await;
+    let asked = shown(&node, "unclear", "now on").await;
+    let said = asked["say"].as_str().unwrap();
+    assert!(
+        !said.contains("Options:") && said.contains("by hand"),
+        "{said}"
+    );
+    assert!(!said.contains("session_reply"), "{said}");
+    reply("unclear", "2").await.unwrap_err();
+    let screen = shown(&node, "unclear", "now on").await;
+    assert!(
+        !screen["screen"].as_str().unwrap().contains("took"),
+        "{screen}"
+    );
     node.stop().await;
 }

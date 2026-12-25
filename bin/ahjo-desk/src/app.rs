@@ -83,6 +83,10 @@ pub struct DeskState {
     pub world: Option<World>,
     /// Its world has been asked for: once, when the desk first answers.
     world_asked: bool,
+    /// The sessions of asks answered elsewhere are being told.
+    telling: bool,
+    /// Something changed meanwhile: once more after that.
+    tell_again: bool,
     /// How many times its asks were asked for: only the last read counts.
     reads: u64,
     /// What was read of it is about to be kept on disk.
@@ -102,6 +106,8 @@ impl DeskState {
             reach: Reach::Loading,
             world: None,
             world_asked: false,
+            telling: false,
+            tell_again: false,
             reads: 0,
             keeping: false,
             status: None,
@@ -381,6 +387,10 @@ pub struct DeskApp {
     /// The answers handed on, by desk, ask and round: a press after that
     /// sends nothing again.
     pub handed: std::collections::HashSet<(String, String, u32)>,
+    /// The answers given elsewhere that this app took on to tell, and those
+    /// it offered another session for, as `handed`.
+    taken: std::collections::HashSet<DraftKey>,
+    offered: std::collections::HashSet<DraftKey>,
     /// What Close work would end, by notice and round, as the node last
     /// said; those it is being asked about, and the notices whose sessions
     /// are ending.
@@ -420,6 +430,8 @@ pub struct DeskApp {
     /// what a mark's card is placed inside.
     pub stage_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub drawn_at: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
+    /// The pictures on the surface, the one in front first.
+    pub(crate) staged: Vec<crate::stage::Staged>,
     /// The shape (width over height) of the picture in front, as last
     /// shown: how the pictures compared at once are laid out.
     pub last_shape: Rc<Cell<f32>>,
@@ -429,6 +441,8 @@ pub struct DeskApp {
     pub lens: Option<String>,
     /// When the world's air woke and was last stirred.
     pub air: Rc<crate::air::Clock>,
+    /// The stage at rest, moving.
+    pub(crate) rest: crate::rest::Rest,
     play_gen: u64,
     /// He has chosen an ask; until then the queue's first is in front.
     chosen: bool,
@@ -562,7 +576,7 @@ impl DeskApp {
         cx.subscribe_in(&pen, window, Self::on_pen).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.behind = !window.is_window_active();
-            this.follow(!this.behind || this.is_leaving(), cx);
+            this.follow(cx);
             if window.is_window_active() {
                 this.refresh_all(cx);
                 this.read_connections(cx);
@@ -705,6 +719,8 @@ impl DeskApp {
             checking: Default::default(),
             handing: Default::default(),
             handed: Default::default(),
+            taken: Default::default(),
+            offered: Default::default(),
             ends: Default::default(),
             ends_reading: Default::default(),
             ending: Default::default(),
@@ -727,11 +743,13 @@ impl DeskApp {
             rooms: Rc::new(RefCell::new(vec![])),
             stage_at: Rc::new(Cell::new(None)),
             drawn_at: Rc::new(RefCell::new(vec![])),
+            staged: vec![],
             last_shape: Rc::new(Cell::new(16. / 9.)),
             track: Rc::new(RefCell::new(None)),
             held: None,
             lens: None,
             air: Rc::default(),
+            rest: Default::default(),
             play_gen: 0,
             chosen: false,
             only: None,
@@ -757,7 +775,7 @@ impl DeskApp {
         app.read_statuses(cx);
         app.discover(cx);
         app.refresh_all(cx);
-        app.follow(true, cx);
+        app.follow(cx);
         settings_file::watch(&mut app, cx);
         app
     }
@@ -854,6 +872,24 @@ impl DeskApp {
     /// The world desk `d`'s asks wear, if it declares one.
     pub fn world(&self, d: usize) -> Option<&World> {
         self.desks.get(d)?.world.as_ref()
+    }
+
+    /// The theme desk `d`'s rows and head are drawn in, in a window that
+    /// wears `worn`: its world's. A desk without one keeps the faces of the
+    /// theme chosen, in the colours of the ground it stands on, which may be
+    /// another desk's world.
+    pub fn theme_of(
+        &self,
+        d: usize,
+        worn: &ahjo_app_kit::theme::Theme,
+    ) -> ahjo_app_kit::theme::Theme {
+        match self.world(d) {
+            Some(world) => world.theme(&self.base),
+            None => ahjo_app_kit::theme::Theme {
+                ty: self.base.ty.clone(),
+                ..worn.clone()
+            },
+        }
     }
 
     /// Open asks on desk `d`. A notice asks nothing and is not counted.
@@ -1233,7 +1269,8 @@ impl DeskApp {
             && let Some(media) = &m.media
             && let Some(i) = self.items().iter().position(|it| &it.media.id == media)
         {
-            if i != self.view.item {
+            // One of the pictures compared stays where it is, uncovered.
+            if !self.uncover(i, m) && i != self.view.item {
                 self.show_item(i, cx);
             }
             if let (Some(f), Some((_, p))) = (m.frame, self.player.as_mut()) {
@@ -1287,11 +1324,20 @@ impl DeskApp {
         Some((p.seconds(p.at), p.at as u64))
     }
 
-    /// Starts a mark at `n` (0 to 1 across the shown media).
-    pub fn draw_start(&mut self, n: [f64; 2], cx: &mut Context<Self>) {
-        let Some(item) = self.shown_item().filter(|_| !self.read_only()) else {
+    /// Where the clip is when `media` is that clip: a picture compared with
+    /// one has no moment.
+    pub fn clip_of(&self, media: &str) -> Option<(f64, u64)> {
+        let front = self.shown_item()?;
+        (front.media.id == media && front.kind() == Some(MediaKind::Video))
+            .then(|| self.clip_at())
+            .flatten()
+    }
+
+    /// Starts a mark on `media` at `n` (0 to 1 across it).
+    pub fn draw_start(&mut self, media: &str, n: [f64; 2], cx: &mut Context<Self>) {
+        if self.read_only() {
             return;
-        };
+        }
         if let Some((_, p)) = self.player.as_mut()
             && p.playing
         {
@@ -1299,9 +1345,9 @@ impl DeskApp {
         }
         self.drawing = Some(Drawing {
             tool: self.tool,
-            media: item.media.id.clone(),
+            media: media.to_string(),
             points: vec![n],
-            at: self.clip_at(),
+            at: self.clip_of(media),
         });
         cx.notify();
     }
@@ -1334,16 +1380,24 @@ impl DeskApp {
         }
     }
 
-    /// A note on the whole of what is shown, its words taking the
-    /// keyboard: one to a picture or page, one to a clip's frame; asked
-    /// again, the one there opens.
+    /// A note on the whole of what is shown (`note_on`): fading, of the
+    /// picture that shows more.
     pub fn note(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.facing_item(None) {
+            self.note_on(&item, cx);
+        }
+    }
+
+    /// A note on the whole of `item`, its words taking the keyboard: one to
+    /// a picture or page, one to a clip's frame; asked again, the one there
+    /// opens.
+    pub fn note_on(&mut self, item: &Item, cx: &mut Context<Self>) {
         if self.read_only() {
             return;
         }
-        let Some(item) = self.shown_item() else {
-            return;
-        };
+        if self.is_covered(&item.media.id) {
+            return self.no_marks_on_his(cx);
+        }
         if item.doc || item.kind() == Some(MediaKind::Text) {
             // The document is marked by its words, an attached text not at
             // all; a word on all of it is his answer.
@@ -1354,9 +1408,7 @@ impl DeskApp {
         {
             p.pause();
         }
-        let at = (item.kind() == Some(MediaKind::Video))
-            .then(|| self.clip_at())
-            .flatten();
+        let at = self.clip_of(&item.media.id);
         let there = self.marks().into_iter().find(|m| {
             marks::is_whole(m)
                 && m.media.as_deref() == Some(item.media.id.as_str())
@@ -2300,6 +2352,7 @@ impl DeskApp {
                         }
                         app.carry_drafts(d, cx);
                         app.checked(d, cx);
+                        app.tell_elsewhere(d, cx);
                     }
                     Err(desk::Unread::Away(e)) => app.desks[d].reach = Reach::Away(e),
                     Err(desk::Unread::Wrong(e)) => {
@@ -2377,7 +2430,7 @@ impl DeskApp {
             self.desks.push(DeskState::new(place));
             self.settle(self.desks.len() - 1, cx);
         }
-        self.follow(true, cx);
+        self.follow(cx);
     }
 
     /// Desk `d`'s world, worn at once, then each of its paintings as it
@@ -2409,13 +2462,14 @@ impl DeskApp {
                 .unwrap_or_default();
             for place in places {
                 let svg = cx.update(|cx| cx.svg_renderer());
-                let got = match desk::off(desk::media(desk::painting_url(&base, place))).await {
-                    Ok(bytes) => decode(cx, ImageFormat::Jpeg, bytes, svg)
-                        .await
-                        .map(|(image, ..)| image)
-                        .ok_or_else(|| format!("its {} painting does not decode", place.key())),
-                    Err(e) => Err(e.message),
-                };
+                let got =
+                    match desk::off(desk::media(desk::painting_url(&base, &place.key()))).await {
+                        Ok(bytes) => decode(cx, ImageFormat::Jpeg, bytes, svg)
+                            .await
+                            .map(|(image, ..)| image)
+                            .ok_or_else(|| format!("its {} painting does not decode", place.key())),
+                        Err(e) => Err(e.message),
+                    };
                 let _ = this.update(cx, |app, cx| match got {
                     Ok(p) => {
                         if let Some(w) = app.desks[d].world.as_mut() {
@@ -2433,11 +2487,13 @@ impl DeskApp {
         .detach();
     }
 
-    /// Follows every desk's changes while the window is in front, or he is
-    /// leaving; a desk in the background costs its server nothing.
-    pub(crate) fn follow(&mut self, on: bool, cx: &mut Context<Self>) {
+    /// Follows every desk's changes. With the window behind another, unless he
+    /// is leaving, nothing is read or drawn: a desk is only waited on, for
+    /// what he answers in the window in front, whose session is to be told.
+    pub(crate) fn follow(&mut self, cx: &mut Context<Self>) {
         let generation = self.live.fetch_add(1, Ordering::Relaxed) + 1;
-        if !on {
+        let reads = !self.behind || self.is_leaving();
+        if !reads && !self.config.tell_session {
             return;
         }
         for d in 0..self.desks.len() {
@@ -2450,6 +2506,7 @@ impl DeskApp {
                 base,
                 self.live.clone(),
                 generation,
+                reads,
                 move || {
                     let _ = tx.try_send(());
                 },
@@ -2457,7 +2514,11 @@ impl DeskApp {
             cx.spawn(async move |this, cx| {
                 while rx.recv().await.is_ok() {
                     while rx.try_recv().is_ok() {}
-                    if this.update(cx, |app, cx| app.refresh(d, cx)).is_err() {
+                    let heard = this.update(cx, |app, cx| match reads {
+                        true => app.refresh(d, cx),
+                        false => app.tell_elsewhere(d, cx),
+                    });
+                    if heard.is_err() {
                         break;
                     }
                 }
@@ -2483,7 +2544,20 @@ impl DeskApp {
     }
 
     pub(crate) fn drop_files(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
-        self.attach(paths.iter().cloned().map(Pasted::File).collect(), cx);
+        self.drop_at(None, paths, cx);
+    }
+
+    /// Files dropped on the compared picture `place`: they go with his
+    /// answer, and the first picture of them is compared in its place until
+    /// he sends it.
+    pub(crate) fn drop_at(
+        &mut self,
+        place: Option<String>,
+        paths: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        let files = paths.iter().cloned().map(Pasted::File).collect();
+        self.attach(files, place, cx);
     }
 
     fn paste_pictures(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
@@ -2497,10 +2571,10 @@ impl DeskApp {
                 _ => {}
             }
         }
-        self.attach(pasted, cx);
+        self.attach(pasted, None, cx);
     }
 
-    fn attach(&mut self, pasted: Vec<Pasted>, cx: &mut Context<Self>) {
+    fn attach(&mut self, pasted: Vec<Pasted>, mut place: Option<String>, cx: &mut Context<Self>) {
         let Some(draft) = self.draft_key() else {
             return;
         };
@@ -2538,10 +2612,17 @@ impl DeskApp {
                     match got {
                         Ok(a) => {
                             let answer = app.drafts.entry(draft.clone()).or_default();
+                            let is_picture = a.name.is_none();
                             if let Some(name) = a.name {
                                 answer.file_names.insert(a.id.clone(), name);
                             }
-                            answer.attachments.push(a.id);
+                            let is_there = answer.attachments.contains(&a.id);
+                            if place.is_none() || !is_there {
+                                answer.attachments.push(a.id.clone());
+                            }
+                            if is_picture && let Some(media) = place.take() {
+                                answer.stand_in(media, &a.id);
+                            }
                             app.drafts_changed = true;
                             // The round may be over since.
                             let d = app.desks.iter().position(|d| d.place.url == draft.0);
@@ -2562,8 +2643,7 @@ impl DeskApp {
     /// it goes nowhere unless sent.
     pub fn unpaste(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(d) = self.draft_mut() {
-            d.file_names.remove(id);
-            d.attachments.retain(|p| p != id);
+            d.take_out(id);
         }
         cx.notify();
     }
@@ -2673,11 +2753,169 @@ impl DeskApp {
 
     // ---- Telling the agent ----
 
+    /// Sessions of asks he answered elsewhere are being told, or wait for
+    /// the node.
+    pub fn tells(&self) -> bool {
+        self.desks.iter().any(|desk| desk.telling)
+    }
+
+    /// Tells the sessions of desk `d`'s asks that he answered in a chat or
+    /// on the browser page, as of an answer sent from here. The desk gives
+    /// each telling to one app, once. One is taken only when its session runs
+    /// on this node: until then it stays with the desk, for the app that can
+    /// tell it. While the node does not say what runs, it is asked again.
+    pub(crate) fn tell_elsewhere(&mut self, d: usize, cx: &mut Context<Self>) {
+        if !self.config.tell_session || !self.desks[d].shown {
+            return;
+        }
+        if self.desks[d].telling {
+            // What was answered since may be missing from what is told now.
+            self.desks[d].tell_again = true;
+            return;
+        }
+        self.desks[d].telling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let starts = this.update(cx, |app, _| {
+                    app.desks[d].tell_again = false;
+                    (app.desks[d].place.url.clone(), app.config.node())
+                });
+                let Ok((base, node)) = starts else { return };
+                if Self::tell_untold(&this, d, base, node, cx).await {
+                    let while_away = Duration::from_millis(tokens::TELL_AGAIN_MS);
+                    cx.background_executor().timer(while_away).await;
+                    let _ = this.update(cx, |app, _| app.desks[d].tell_again = true);
+                }
+                let goes_on = this.update(cx, |app, _| {
+                    let tells = app.config.tell_session && app.desks[d].shown;
+                    let again = tells && app.desks[d].tell_again;
+                    app.desks[d].telling = again;
+                    again
+                });
+                if !matches!(goes_on, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Tells what there is to tell now; whether some of it waits for the node
+    /// to say what runs there.
+    async fn tell_untold(
+        this: &gpui::WeakEntity<Self>,
+        d: usize,
+        base: String,
+        node: String,
+        cx: &mut gpui::AsyncApp,
+    ) -> bool {
+        // A desk that cannot say is read again soon, and asked then.
+        let untold = desk::off(desk::untold(base.clone())).await;
+        let untold = untold.unwrap_or_default();
+        if untold.is_empty() {
+            return false;
+        }
+        let Ok(live) = desk::off(desk::live(node)).await else {
+            return true;
+        };
+        let mut waits = false;
+        for it in untold {
+            if live.asker(&it.session, it.tmux.as_ref()).is_none() {
+                match live.is_partial {
+                    true => waits = true,
+                    false => {
+                        let _ = this.update(cx, |app, cx| app.offer_untold(d, &it, cx));
+                    }
+                }
+                continue;
+            }
+            // Once taken it is told, or he is: he does not leave in between.
+            if this.update(cx, |app, _| app.follows()).is_err() {
+                return false;
+            }
+            let take = desk::take_telling(base.clone(), it.id.clone(), it.round);
+            let got = desk::off(take).await;
+            let _ = this.update(cx, |app, cx| {
+                let went_well = got.is_ok();
+                match got {
+                    Ok(Some(ask)) => {
+                        app.taken.insert((base.clone(), ask.id.clone(), ask.round));
+                        // The ask may have gone to another session meanwhile.
+                        match live.asker(&ask.session, ask.tmux.as_ref()) {
+                            Some(to) => app.tell_to(d, &ask, Some(to.clone()), cx),
+                            None => app.fail(
+                                format!(
+                                    "{} is answered, but {} was not told: it is not on this node",
+                                    ask.id, ask.session
+                                ),
+                                cx,
+                            ),
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let words = format!(
+                            "{} may not know that {} is answered: {}",
+                            it.session, it.id, e.message
+                        );
+                        app.fail(words, cx);
+                    }
+                }
+                app.followed(went_well, cx);
+            });
+        }
+        waits
+    }
+
+    /// The session to be told of his answer to `it` does not run on this
+    /// node: where the answer can go instead is offered, once, when he is
+    /// here. The desk keeps the telling meanwhile.
+    fn offer_untold(&mut self, d: usize, it: &desk::Untold, cx: &mut Context<Self>) {
+        let at: DraftKey = (self.desks[d].place.url.clone(), it.id.clone(), it.round);
+        if self.behind || self.offered.contains(&at) {
+            return;
+        }
+        let asks = &self.desks[d].asks;
+        let answered = |ask: &&Ask| ask.id == it.id && ask.round == it.round && !ask.is_open();
+        let Some(ask) = asks.iter().find(answered).cloned() else {
+            return;
+        };
+        self.offered.insert(at.clone());
+        let node = self.config.node();
+        cx.spawn(async move |this, cx| {
+            let looked = desk::off(Self::where_to(node)).await;
+            let _ = this.update(cx, |app, cx| match looked {
+                Ok((live, projects, agents)) => {
+                    app.offer(d, &ask, &live.names(), &projects, &agents, cx)
+                }
+                // It is offered at the next look.
+                Err(_) => drop(app.offered.remove(&at)),
+            });
+        })
+        .detach();
+    }
+
+    /// Where an answer can go whose session is gone: what runs on `node`, its
+    /// projects and its agents.
+    async fn where_to(
+        node: String,
+    ) -> Result<(desk::Live, Vec<desk::Project>, Vec<String>), Error> {
+        let live = desk::live(node.clone()).await?;
+        let projects = desk::projects(node.clone()).await?;
+        Ok((live, projects, desk::harnesses(node).await?))
+    }
+
     /// He answered `ask` on desk `d`: its session hears so through Ahjo
     /// Swarm, when he wants that and the ask says where it came from. A
     /// note that does not arrive is said, not hidden; when its session is
     /// gone, the failure offers where the answer can go instead.
     pub fn tell(&mut self, d: usize, ask: &Ask, cx: &mut Context<Self>) {
+        self.tell_to(d, ask, None, cx);
+    }
+
+    /// Tells the session `to`; without, the one the ask came from, or the one
+    /// of its name.
+    fn tell_to(&mut self, d: usize, ask: &Ask, to: Option<desk::Running>, cx: &mut Context<Self>) {
         if !self.config.tell_session || ask.session.trim().is_empty() {
             return;
         }
@@ -2685,17 +2923,26 @@ impl DeskApp {
         let mut ask = ask.clone();
         self.follows();
         cx.spawn(async move |this, cx| {
-            // A node that does not say is told by the name there is, and
-            // why it did not work said below.
-            if let Ok(now) = desk::off(desk::session_now(node.clone(), ask.clone())).await {
-                ask.session = now;
-            }
-            let session = ask.session.clone();
+            let session = match to {
+                Some(to) => {
+                    ask.session = to.name;
+                    to.id
+                }
+                None => {
+                    // A node that does not say is told by the name there is,
+                    // and why it did not work said below.
+                    let now = desk::off(desk::session_now(node.clone(), ask.clone())).await;
+                    if let Ok(now) = now {
+                        ask.session = now;
+                    }
+                    ask.session.clone()
+                }
+            };
             let got = desk::off(desk::tell(node.clone(), session.clone(), note)).await;
             let error = match got {
                 Ok(()) => {
                     let _ = this.update(cx, |app, cx| {
-                        app.told(d, &ask, session, cx);
+                        app.told(d, &ask, ask.session.clone(), cx);
                         app.followed(true, cx);
                     });
                     return;
@@ -2704,12 +2951,12 @@ impl DeskApp {
             };
             // Gone, or there and not reached: only the node can say.
             let looked = desk::off(async move {
-                let live = desk::sessions(node.clone()).await?;
-                if live.contains(&session) {
+                let live = desk::live(node.clone()).await?;
+                let runs = |it: &desk::Running| it.id == session || it.name == session;
+                if live.sessions.iter().any(runs) {
                     return Ok(None);
                 }
-                let projects = desk::projects(node.clone()).await?;
-                Ok::<_, ahjo_app_kit::Error>(Some((live, projects, desk::harnesses(node).await?)))
+                Self::where_to(node).await.map(Some)
             })
             .await;
             let _ = this.update(cx, |app, cx| {
@@ -2717,7 +2964,7 @@ impl DeskApp {
                 let words = format!("Sent, but {} was not told: {}", ask.session, error.message);
                 match looked {
                     Ok(Some((live, projects, agents))) => {
-                        app.offer(d, &ask, &live, &projects, &agents, cx)
+                        app.offer(d, &ask, &live.names(), &projects, &agents, cx)
                     }
                     Ok(None) => app.fail(words, cx),
                     Err(e) => app.fail(
@@ -2747,10 +2994,17 @@ impl DeskApp {
         cx: &mut Context<Self>,
     ) {
         let gone = ask.session.clone();
+        // One answered elsewhere may have its session on another node.
+        let said = match ask.answer.as_ref().and_then(|answer| answer.via.as_ref()) {
+            Some(via) => format!(
+                "{} answered on {via}, but {gone} is not on this node",
+                ask.id
+            ),
+            None => format!("{} sent, but {gone} is gone", ask.id),
+        };
         let Some(project) = desk::project_of(&ask.bead, projects) else {
             let words = format!(
-                "{} sent, but {gone} is gone, and no project on this node keeps {}: start its session by hand",
-                ask.id,
+                "{said}, and no project on this node keeps {}: start its session by hand",
                 if ask.bead.is_empty() {
                     "an issue it names"
                 } else {
@@ -2768,8 +3022,8 @@ impl DeskApp {
                 Ok(agent) => Handing::Start(project.clone(), agent),
                 Err(why) => {
                     let words = format!(
-                        "{} sent, but {gone} is gone, and no session works on {}'s asks; none can be started: {why}",
-                        ask.id, project.name
+                        "{said}, and no session works on {}'s asks; none can be started: {why}",
+                        project.name
                     );
                     return self.fail(words, cx);
                 }
@@ -2777,17 +3031,11 @@ impl DeskApp {
         };
         let (words, act) = match &to {
             Handing::Owner(owner) => (
-                format!(
-                    "{} sent, but {gone} is gone. {owner} works on {}'s asks now",
-                    ask.id, project.name
-                ),
+                format!("{said}. {owner} works on {}'s asks now", project.name),
                 format!("Send to {owner}"),
             ),
             Handing::Start(project, agent) => (
-                format!(
-                    "{} sent, but {gone} is gone, and no session works on {}'s asks",
-                    ask.id, project.name
-                ),
+                format!("{said}, and no session works on {}'s asks", project.name),
                 format!(
                     "Start a {} session in {}",
                     desk::agent_name(agent),
@@ -2815,11 +3063,6 @@ impl DeskApp {
             return;
         }
         let node = self.config.node();
-        // A fresh session takes a brief of lines; a running one a note on one.
-        let brief = match &to {
-            Handing::Owner(_) => desk::handover_note(&self.config, &ask, &ask.session),
-            Handing::Start(..) => desk::handover(&self.config, &ask, &ask.session),
-        };
         let doing = match &to {
             Handing::Owner(owner) => format!("Sending {} to {owner}…", ask.id),
             Handing::Start(project, agent) => format!(
@@ -2835,6 +3078,49 @@ impl DeskApp {
         cx.spawn(async move |this, cx| {
             let id = ask.id.clone();
             let base = desk.url.clone();
+            // Of an answer given elsewhere the desk may keep the telling still:
+            // it is taken first, so that nobody else tells it too.
+            let is_elsewhere = ask.answer.as_ref().is_some_and(|it| it.via.is_some());
+            let taken = match is_elsewhere {
+                true => desk::off(desk::take_telling(base.clone(), id.clone(), ask.round)).await,
+                false => Ok(Some(ask.clone())),
+            };
+            let brief = this.update(cx, |app, cx| {
+                let ask = match taken {
+                    Ok(Some(now)) => {
+                        app.taken.insert(answer.clone());
+                        Ok(now)
+                    }
+                    Ok(None) if app.taken.contains(&answer) => Ok(ask.clone()),
+                    Ok(None) => Err(None),
+                    Err(e) => Err(Some(e)),
+                };
+                match ask {
+                    // A fresh session takes a brief of lines; a running one a
+                    // note on one.
+                    Ok(ask) => Some(match &to {
+                        Handing::Owner(_) => desk::handover_note(&app.config, &ask, &ask.session),
+                        Handing::Start(..) => desk::handover(&app.config, &ask, &ask.session),
+                    }),
+                    Err(why) => {
+                        app.handing.remove(&key);
+                        app.frame.update(cx, |f, cx| f.withdraw(said, cx));
+                        match why {
+                            Some(e) => {
+                                app.stays(cx);
+                                app.fail(format!("{} went nowhere: {}", key.1, e.message), cx);
+                            }
+                            None => app.toast(
+                                format!("{} · its session was told meanwhile", key.1),
+                                cx,
+                            ),
+                        }
+                        app.leave_when_done(cx);
+                        None
+                    }
+                }
+            });
+            let Ok(Some(brief)) = brief else { return };
             let done = desk::off(async move {
                 let session = match to {
                     Handing::Owner(owner) => {
@@ -3100,6 +3386,9 @@ impl DeskApp {
         self.config.tell_session = !self.config.tell_session;
         self.config.told.insert(crate::connections::SWARM.into());
         self.keep_config(cx);
+        for d in 0..self.desks.len() {
+            self.tell_elsewhere(d, cx);
+        }
         cx.notify();
     }
 
@@ -3211,7 +3500,7 @@ impl DeskApp {
                 for d in 0..app.desks.len() {
                     app.settle(d, cx);
                 }
-                app.follow(true, cx);
+                app.follow(cx);
             });
         })
         .detach();
@@ -3270,7 +3559,7 @@ impl DeskApp {
             }
             self.leave_when_done(cx);
         }
-        self.follow(true, cx);
+        self.follow(cx);
         cx.notify();
     }
 
@@ -3298,7 +3587,7 @@ impl DeskApp {
                         let d = app.desks.len() - 1;
                         app.settle(d, cx);
                     }
-                    app.follow(true, cx);
+                    app.follow(cx);
                 });
             })
             .detach();
@@ -3595,7 +3884,7 @@ impl KeepsSettings for DeskApp {
             for d in 0..self.desks.len() {
                 self.settle(d, cx);
             }
-            self.follow(true, cx);
+            self.follow(cx);
         }
         if old.agent != self.config.agent {
             let agent = self.config.agent.clone();
