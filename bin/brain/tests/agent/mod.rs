@@ -710,6 +710,59 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert_eq!(paged[..slugs(&every).len()], slugs(&every));
 }
 
+/// A cursor goes on in its own search alone, and what changed before it since
+/// is said: a page more or less there moves all that follows (ahjo-rq6w).
+#[test]
+fn a_cursor_holds_to_its_search_and_says_when_the_results_changed() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let first = json!({"query": "oak", "limit": 1, "collection": "all"});
+    let first = agent.calls("brain_search", first);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let next = |more: Value| {
+        let mut asked = json!({"query": "oak", "limit": 1, "cursor": cursor});
+        for (key, value) in more.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        asked
+    };
+    for other in [json!({"query": "tar"}), json!({"kind": "source"})] {
+        let (code, said) = agent.refused("brain_search", next(other));
+        assert_eq!(code, "bad_request");
+        assert!(said.contains("is of another search"), "{said}");
+    }
+    for made_up in ["1", "1.2", "x.1.1", "1.1.1.1"] {
+        let (code, said) = agent.refused("brain_search", next(json!({"cursor": made_up})));
+        assert_eq!(code, "bad_request");
+        assert!(said.contains("is not a cursor"), "{said}");
+    }
+    let changed = |answer: &Value| {
+        let said = answer["message"].as_str().unwrap_or_default();
+        said.contains("has changed since")
+    };
+    // `collection: all` is no other search than one that names none.
+    let second = agent.calls("brain_search", next(json!({})));
+    assert_ne!(second["results"][0]["id"], first["results"][0]["id"]);
+    assert!(!changed(&second), "{second}");
+
+    // One that comes first now moves the first result to the second page.
+    let text = format!(
+        "{}\n\nOak oak oak.\n",
+        NOTE.replacen("title: ", "title: Oak, ", 1)
+    );
+    let made = json!({"path": "knowledge/boats/oak.md", "content": text, "message": "Oak.",
+        "new": true});
+    agent.calls("brain_write_page", made);
+    let now = agent.calls("brain_search", json!({"query": "oak", "limit": 1}));
+    assert_ne!(now["results"][0]["id"], first["results"][0]["id"], "{now}");
+    let second = agent.calls("brain_search", next(json!({})));
+    assert!(changed(&second), "{second}");
+    let fresh = json!({"query": "oak", "limit": 1, "cursor": now["next_cursor"]});
+    let second = agent.calls("brain_search", fresh);
+    assert!(!changed(&second), "{second}");
+}
+
 /// SECURITY.md: Swarm says which chat a call is for, and a write has its name.
 #[test]
 fn what_swarm_passes_on_for_a_chat_has_the_chats_name_in_the_history() {

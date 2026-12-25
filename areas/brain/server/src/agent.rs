@@ -845,15 +845,76 @@ fn related(page: &Page, relation: Option<&str>) -> Related {
     }
 }
 
+/// Where a search goes on: after how many results, of which search, and
+/// which pages those were.
+struct Cursor {
+    start: usize,
+    search: u64,
+    before: u64,
+}
+
+impl Cursor {
+    /// `found` is what the search finds now, from its first result on.
+    fn new(start: usize, search: u64, found: &[ahjo_brain_engine::Found]) -> Self {
+        let before = &found[..start.min(found.len())];
+        let mut before: Vec<&str> = before.iter().map(|one| &*one.page.slug).collect();
+        // Another order among them moves nothing after them.
+        before.sort_unstable();
+        Cursor {
+            start,
+            search,
+            before: hashed(&before),
+        }
+    }
+
+    fn read(told: &str) -> Option<Self> {
+        let mut parts = told.split('.');
+        let start = parts.next()?.parse().ok()?;
+        let mut hash = || u64::from_str_radix(parts.next()?, 16).ok();
+        let (search, before) = (hash()?, hash()?);
+        (parts.next().is_none() && start <= MOST_FOUND).then_some(Cursor {
+            start,
+            search,
+            before,
+        })
+    }
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{:x}.{:x}", self.start, self.search, self.before)
+    }
+}
+
+fn hashed(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     let is_summary = mcp::summary(asked.full);
     let limit = limit(asked.limit, if is_summary { CHAT_RESULTS } else { RESULTS })?;
-    let start = match &asked.cursor {
-        None => 0,
-        Some(cursor) => (cursor.parse::<usize>().ok())
-            .filter(|start| *start <= MOST_FOUND)
-            .ok_or_else(|| bad(format!("{cursor:?} is not a cursor this search gave")))?,
+    // What agents were told to say for every collection.
+    let collection = asked.collection.filter(|name| name != "all");
+    let search = hashed(&(&asked.query, &asked.kind, &asked.facet, &collection));
+    let cursor = match &asked.cursor {
+        None => None,
+        Some(told) => {
+            let cursor = Cursor::read(told)
+                .ok_or_else(|| bad(format!("{told:?} is not a cursor a search gave")))?;
+            if cursor.search != search {
+                return Err(bad(
+                    "this cursor is of another search: give it with the query, kind, facet and \
+                     collection that search had, or search without it"
+                        .into(),
+                ));
+            }
+            Some(cursor)
+        }
     };
+    let start = cursor.as_ref().map_or(0, |cursor| cursor.start);
     let Results {
         found,
         renamed,
@@ -864,16 +925,25 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         words: asked.query,
         kind: asked.kind,
         facet: asked.facet,
-        // What agents were told to say for every collection.
-        collection: asked.collection.filter(|name| name != "all"),
+        collection,
         is_archive: false,
         limit: Some(start + limit + 1),
     })?;
     let has_match = found.iter().any(|found| !found.is_weak);
+    let has_changed =
+        (cursor.as_ref()).is_some_and(|c| c.before != Cursor::new(start, search, &found).before);
+    let next = Cursor::new(start + limit, search, &found);
     let (found, truncated) = first(found.into_iter().skip(start).collect(), limit);
     let mut told: Vec<String> = (renamed.iter())
         .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
         .collect();
+    if has_changed {
+        told.push(
+            "What this search finds has changed since the answer before, so a result may be \
+             missing here or come twice. Search without cursor for all of it as it is now."
+                .into(),
+        );
+    }
     if !unmended.is_empty() {
         told.push(format!(
             "The spelling of {} could not be checked yet. Search again in a moment.",
@@ -928,7 +998,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     Ok(SearchResults {
         results: found.into_iter().map(result).collect(),
         truncated,
-        next_cursor: truncated.then(|| (start + limit).to_string()),
+        next_cursor: truncated.then(|| next.to_string()),
         has_match,
         message: (!told.is_empty()).then(|| told.join(" ")),
         shortened: mcp::shortened(left_out.into_iter().flatten().map(str::to_owned)),
