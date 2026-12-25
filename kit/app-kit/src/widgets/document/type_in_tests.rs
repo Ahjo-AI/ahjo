@@ -527,6 +527,49 @@ fn the_page_changes_the_text_as_a_step_or_beside_them(cx: &mut TestAppContext) {
     assert!(t.keys("ctrl-y").ends_with("See [[tides]]|"));
 }
 
+/// What somebody else wrote comes in around the caret, and undoing goes on
+/// with what was typed here.
+#[gpui::test]
+fn somebody_elses_words_come_in_beside_the_steps(cx: &mut TestAppContext) {
+    let mut t = typist("One.\n\nTwo.\n\nThree.\n", true, cx);
+    t.keys("ctrl-home down end");
+    t.types(" Mine.");
+    t.told();
+    (t.d).update(t.cx, |d, cx| {
+        d.join("Zero.\n\nOne.\n\nTwo. Mine.\n\nThree. Theirs.\n", cx)
+    });
+    let shown = "Zero.\n\nOne.\n\nTwo. Mine.|\n\nThree. Theirs.\n";
+    assert_eq!(t.shown(), shown);
+    assert_eq!(t.told(), []);
+    let undone = t.keys("ctrl-z ctrl-z");
+    assert_eq!(undone, shown.replace(" Mine.", ""));
+    assert_eq!(t.keys("ctrl-shift-z ctrl-shift-z"), shown);
+
+    // Also where the same place was typed in here, and that undone by hand.
+    t.keys("ctrl-end");
+    t.types("x");
+    t.keys("backspace");
+    let trio = "Zero.\n\nOne.\n\nTwo. Mine.\n\nTrio\n";
+    (t.d).update(t.cx, |d, cx| d.join(trio, cx));
+    let undone = t.keys("ctrl-z ctrl-z ctrl-z ctrl-z");
+    assert!(
+        undone.contains("Trio") && !undone.contains("Theirs."),
+        "{undone}"
+    );
+}
+
+/// Brackets that open no link are told of, and those of a link or of code
+/// are not.
+#[gpui::test]
+fn brackets_that_open_no_link_are_found(cx: &mut TestAppContext) {
+    let text = "a [[b\n\n[[oak]] `[[c` [\\[d\n\n```\n[[e\n```\n\n- [[[f\n";
+    let t = typist(text, true, cx);
+    let found = t.d.read_with(t.cx, |d, _| d.open_brackets());
+    let first = text.find("[[b").unwrap() + 1;
+    let last = text.find("[[[f").unwrap();
+    assert_eq!(found, [first, last + 1, last + 2]);
+}
+
 /// Find looks in the words as they are drawn, over marks they do not show,
 /// and a place gone to is chosen and in view.
 #[gpui::test]

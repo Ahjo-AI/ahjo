@@ -10,7 +10,7 @@
 mod pieces;
 pub mod rows;
 
-pub use pieces::{Kind, Merge, Row, Side, Sign};
+pub use pieces::{Kind, Merge, Row, Side, Sign, line_puts};
 
 use crate::theme::{Theme, alpha, fade, size};
 use crate::widgets::kit::{self, Kind as Button};
@@ -280,7 +280,10 @@ impl RenderOnce for Prose {
                 let words = pointed.get(&i).cloned().unwrap_or_default();
                 let to = first.filter(|(row, _)| *row == i).map(|(_, it)| it);
                 let row = &self.rows[i];
-                column = column.child(prose_row(&t, row, self.place, &self.on, words, to));
+                let is_mine = row.sign == Sign::Plain
+                    && matches!(self.kinds[row.piece], Kind::Mine | Kind::Both);
+                let line = prose_row(&t, row, is_mine, self.place, &self.on, words, to);
+                column = column.child(line);
             }
         }
         column
@@ -310,17 +313,58 @@ fn bring(text: TextLayout, at: usize, to: &Pointed) -> impl IntoElement {
     .size_full()
 }
 
+/// Whose the washes of [`prose`] are, for a page where a person has to
+/// tell their own words from somebody else's.
+pub fn legend(t: &Theme, merge: &Merge) -> Div {
+    let rows = merge.rows();
+    let has = |sign: Sign| rows.iter().any(|row| row.sign == sign);
+    let is_mine = (merge.pieces.iter()).any(|p| matches!(p.kind, Kind::Mine | Kind::Both));
+    let named = |colour: gpui::Hsla, sign: &'static str, whose: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(size::HEAD_PAD))
+            .child(
+                div()
+                    .w(px(size::CONTROL))
+                    .flex()
+                    .justify_center()
+                    .bg(alpha(colour, WASH))
+                    .text_color(colour)
+                    // One without a sign is as tall.
+                    .child(if sign.is_empty() { "\u{a0}" } else { sign }),
+            )
+            .child(whose)
+    };
+    div()
+        .debug_selector(|| "merge-legend".into())
+        .flex()
+        .flex_wrap()
+        .gap(px(size::HEAD_GAP))
+        .text_size(px(size::TEXT))
+        .text_color(t.text2)
+        .when(is_mine, |d| d.child(named(t.accent, "", "Yours")))
+        .when(has(Sign::Came), |d| d.child(named(t.done, "+", "Theirs")))
+        .when(has(Sign::Gone), |d| {
+            d.child(named(t.error, "-", "Taken out by them"))
+        })
+}
+
 /// A line of the text, with a line under its words `pointed` out, and
 /// `first` where those are the first of them.
 fn prose_row(
     t: &Theme,
     row: &Row,
+    is_mine: bool,
     place: &str,
     on: &OnChoice,
     pointed: Range<usize>,
     first: Option<&Pointed>,
 ) -> Div {
-    let (sign, wash) = sign_of(t, row);
+    let (sign, wash) = match is_mine {
+        true => ("", Some(t.accent)),
+        false => sign_of(t, row),
+    };
     let words = match nothing(row, place) {
         Some(words) => div().text_color(t.dim).child(words),
         // An empty line keeps its height.

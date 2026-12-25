@@ -1,6 +1,7 @@
 //! An unsaved edit and somebody else's change to the same text, put together
 //! line by line: what only one side changed is taken, and where both changed
 //! the same lines the user picks.
+use crate::widgets::undo::{Put, same_ends};
 use similar::{Algorithm, DiffOp, TextDiff, capture_diff_slices_deadline};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -111,6 +112,48 @@ fn changes(old: &[String], new: &[String]) -> Vec<(Range<usize>, Range<usize>)> 
         }
     }
     out
+}
+
+/// What makes `now` of `was`: line by line, and in a line from the first
+/// letter that differs to the last.
+pub fn line_puts(was: &str, now: &str) -> Vec<Put> {
+    let (old, new) = (lines(was), lines(now));
+    let (mut o, mut n) = (Ends::of(&old), Ends::of(&new));
+    let puts = changes(&old, &new).into_iter().map(|(at, with)| {
+        let (at, with) = (o.bytes(at), &now[n.bytes(with)]);
+        let (head, tail) = same_ends(&was[at.clone()], with);
+        let with = with[head..with.len() - tail].to_string();
+        (at.start + head..at.end - tail, with)
+    });
+    puts.collect()
+}
+
+/// Where lines end in their text, asked from its first line on.
+struct Ends<'a> {
+    lines: &'a [String],
+    line: usize,
+    byte: usize,
+}
+
+impl Ends<'_> {
+    fn of(lines: &[String]) -> Ends<'_> {
+        Ends {
+            lines,
+            line: 0,
+            byte: 0,
+        }
+    }
+
+    fn byte(&mut self, line: usize) -> usize {
+        let on = &self.lines[self.line..line];
+        self.byte += on.iter().map(String::len).sum::<usize>();
+        self.line = line;
+        self.byte
+    }
+
+    fn bytes(&mut self, lines: Range<usize>) -> Range<usize> {
+        self.byte(lines.start)..self.byte(lines.end)
+    }
 }
 
 /// The lines a side has for `was`, given its changes there.
@@ -336,25 +379,50 @@ impl Merge {
         after
     }
 
-    /// In a line: what changed, and whether the edit changed it too.
-    /// `place` is where it changed, as " on disk", or nothing.
-    pub fn says(&self, place: &str) -> String {
+    /// How many lines somebody else changed, and how many of them the edit
+    /// changed too.
+    pub fn changed_lines(&self) -> (usize, usize) {
+        let said = |lines: &[String]| lines.iter().filter(|l| !l.trim().is_empty()).count();
         let (mut all, mut both) = (0, 0);
         for p in &self.pieces {
             if !matches!(p.kind, Kind::Theirs | Kind::Both) {
                 continue;
             }
             // A place picked as one may hold lines that did not change.
-            let n: usize = changes(&self.was[p.was.clone()], &self.theirs[p.theirs.clone()])
+            let (before, after) = (&self.was[p.was.clone()], &self.theirs[p.theirs.clone()]);
+            let n: usize = changes(before, after)
                 .iter()
-                .map(|(was, theirs)| was.len().max(theirs.len()))
+                .map(|(was, theirs)| {
+                    let (was, now) = (&before[was.clone()], &after[theirs.clone()]);
+                    // A blank line between paragraphs is not one to a reader.
+                    said(was).max(said(now)).max(1)
+                })
                 .sum();
             all += n;
             if p.kind == Kind::Both {
                 both += n;
             }
         }
+        (all, both)
+    }
+
+    /// In a line: what changed, and whether the edit changed it too.
+    /// `place` is where it changed, as " on disk"; or nothing, where it is
+    /// a person's or an agent's doing and is said to be.
+    pub fn says(&self, place: &str) -> String {
         let count = |n: usize| if n == 1 { "line" } else { "lines" };
+        let (all, both) = self.changed_lines();
+        if place.is_empty() {
+            return match (all, both) {
+                (0, _) => "What somebody else changed is in your text already.".into(),
+                (n, 0) => format!("Somebody else changed {n} other {}.", count(n)),
+                (1, _) => "Somebody else changed 1 line that you changed too.".into(),
+                (n, b) if n == b => {
+                    format!("Somebody else changed {n} lines that you changed too.")
+                }
+                (n, b) => format!("Somebody else changed {n} lines, {b} of them yours too."),
+            };
+        }
         match (all, both) {
             (0, _) => format!("What changed{place} is in your edit already."),
             (n, 0) => format!("{n} other {} changed{place}.", count(n)),
@@ -473,6 +541,39 @@ mod tests {
         // Line endings and a last line without one stay as they are.
         let m = Merge::of("a\r\nb\r\nc", "a\r\nb\r\nmine", "theirs\r\nb\r\nc");
         assert_eq!(m.text().as_deref(), Some("theirs\r\nb\r\nmine"));
+    }
+
+    /// A person's page says who changed it, and counts no blank lines.
+    #[test]
+    fn a_page_says_that_somebody_else_changed_it() {
+        let says = |mine: &str, theirs: &str| Merge::of("a\nb\nc\n", mine, theirs).says("");
+        assert_eq!(
+            says("a\nb\nmine\n", "a\n\nnew\nb\nc\n"),
+            "Somebody else changed 1 other line."
+        );
+        assert_eq!(
+            says("a\nb\nmine\n", "a\nb\ntheirs\n"),
+            "Somebody else changed 1 line that you changed too."
+        );
+        assert_eq!(
+            says("a\nb\nmine\n", "x\nb\ntheirs\n"),
+            "Somebody else changed 2 lines, 1 of them yours too."
+        );
+    }
+
+    #[test]
+    fn a_text_is_made_of_another_line_by_line() {
+        for (was, now, puts) in [
+            ("a\nb\nc\n", "a\nnew\nb\nc d\n", 2),
+            ("a\r\nb", "é\r\nb\r\n", 1),
+            ("", "a\n", 1),
+            ("a\n", "", 1),
+        ] {
+            let made = line_puts(was, now);
+            assert_eq!(made.len(), puts, "{made:?}");
+            assert_eq!(crate::widgets::undo::with_puts(was, &made), now);
+        }
+        assert_eq!(line_puts("one two\n", "one 2 two\n"), [(4..4, "2 ".into())]);
     }
 
     #[test]

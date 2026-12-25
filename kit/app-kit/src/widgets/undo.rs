@@ -59,6 +59,44 @@ pub fn same_ends(a: &str, b: &str) -> (usize, usize) {
     (head, tail)
 }
 
+/// A text put in place of a stretch of another.
+pub type Put = (Range<usize>, String);
+
+/// `text` with `puts` made in it, which are in order and apart.
+pub fn with_puts(text: &str, puts: &[Put]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, with) in puts {
+        out.push_str(&text[from..at.start]);
+        out.push_str(with);
+        from = at.end;
+    }
+    out + &text[from..]
+}
+
+/// Where the caret at `i` stands once `puts` are made. Lines put in where it
+/// stands come before it, but for those that begin after its own line.
+pub fn put_at(puts: &[Put], i: usize) -> usize {
+    let (mut was, mut now) = (0, 0);
+    for (at, with) in puts {
+        let is_after = at.is_empty() && with.starts_with(['\n', '\r']);
+        if i < at.start || i == at.start && (is_after || !at.is_empty()) {
+            break;
+        }
+        now += at.start - was;
+        if i < at.end {
+            let mut on = (i - at.start).min(with.len());
+            while !with.is_char_boundary(on) {
+                on -= 1;
+            }
+            return now + on;
+        }
+        now += with.len();
+        was = at.end;
+    }
+    now + i - was
+}
+
 /// Texts as they stood, the newest whole.
 #[derive(Default)]
 struct Stack {
@@ -120,6 +158,41 @@ impl Stack {
         self.top.is_none()
     }
 
+    /// Makes `puts`, made in the text `now` the newest of these leads to,
+    /// in all of them too.
+    fn put(&mut self, now: &str, puts: &[Put], stays: bool) {
+        let (mut after, mut puts) = (now.to_string(), puts.to_vec());
+        let mut states = vec![];
+        while let Some(mut state) = self.pop() {
+            let (head, tail) = same_ends(&state.text, &after);
+            let step = head..after.len() - tail;
+            let mut its = vec![];
+            for (at, with) in puts {
+                if at.end <= step.start {
+                    its.push((at, with));
+                } else if at.start >= step.end {
+                    let place = |i: usize| i + state.text.len() - after.len();
+                    its.push((place(at.start)..place(at.end), with));
+                } else if stays {
+                    *self = Self::default();
+                    return self.push_all(states);
+                }
+            }
+            puts = its;
+            state.selected = put_at(&puts, state.selected.start)..put_at(&puts, state.selected.end);
+            after = std::mem::take(&mut state.text);
+            state.text = with_puts(&after, &puts);
+            states.push(state);
+        }
+        self.push_all(states);
+    }
+
+    fn push_all(&mut self, newest_first: Vec<TextState>) {
+        for state in newest_first.into_iter().rev() {
+            self.push(state);
+        }
+    }
+
     fn clear(&mut self) {
         *self = Self::default();
     }
@@ -168,6 +241,16 @@ impl TextHistory {
     /// Forgets every step: the text was replaced, not edited.
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// `puts` were made in the text `now` beside the steps: undoing and
+    /// redoing keep them. In a step that wrote over the same place they go
+    /// with it, or where they must `stay`, that step and those past it are
+    /// forgotten.
+    pub fn put(&mut self, now: &str, puts: &[Put], stays: bool) {
+        self.undo.put(now, puts, stays);
+        self.redo.put(now, puts, stays);
+        self.open = None;
     }
 
     /// Whether there is a step to undo, or to redo.
@@ -322,6 +405,60 @@ mod tests {
         };
         h.record(state("hello there!"), typing, start);
         assert_eq!(h.undo.len(), 4, "a whole edit never joins, nor is joined");
+    }
+
+    /// What somebody else put in the text beside the steps is in every one
+    /// of them, back and on again.
+    #[test]
+    fn what_is_put_in_beside_the_steps_stays_in_all_of_them() {
+        let texts = ["a\nz\n", "a b\nz\n", "a b\nz y\n", "a b\nz y x\n"];
+        let ring = || {
+            let mut h = TextHistory::default();
+            for text in &texts[..3] {
+                h.record(state(text), TextEdit::Whole, Instant::now());
+            }
+            let now = h.undo(state(texts[3])).unwrap();
+            assert_eq!(now.text, texts[2]);
+            h
+        };
+        let mut h = ring();
+        let puts = [(0..0, "New\n".to_string()), (4..4, "Mid\n".to_string())];
+        h.put(texts[2], &puts, true);
+        let mut now = state(&with_puts(texts[2], &puts));
+        assert_eq!(now.text, "New\na b\nMid\nz y\n");
+        for was in ["New\na b\nMid\nz\n", "New\na\nMid\nz\n"] {
+            now = h.undo(now).unwrap();
+            assert_eq!(now.text, was);
+        }
+        assert!(!h.can_undo());
+        for on in ["a b\nMid\nz\n", "a b\nMid\nz y\n", "a b\nMid\nz y x\n"] {
+            now = h.redo(now).unwrap();
+            assert_eq!(now.text, format!("New\n{on}"));
+        }
+
+        // Where a step wrote over the same place, it goes no further back;
+        // what the page itself put there goes with the step.
+        let puts = [(1..3, " c".to_string())];
+        let mut h = ring();
+        h.put(texts[2], &puts, true);
+        let now = h.undo(state("a c\nz y\n")).unwrap();
+        assert_eq!(now.text, "a c\nz\n");
+        assert!(!h.can_undo());
+        let mut h = ring();
+        h.put(texts[2], &puts, false);
+        let now = h.undo(state("a c\nz y\n")).unwrap();
+        assert_eq!(h.undo(now).unwrap().text, texts[0]);
+    }
+
+    #[test]
+    fn a_caret_keeps_its_line_as_lines_are_put_in() {
+        let put = |at: Range<usize>, with: &str| [(at, with.to_string())];
+        assert_eq!(put_at(&put(2..2, "new\n"), 2), 6);
+        assert_eq!(put_at(&put(2..2, "\nnew"), 2), 2);
+        assert_eq!(put_at(&put(2..5, "é"), 2), 2);
+        assert_eq!(put_at(&put(2..5, "é"), 3), 2);
+        assert_eq!(put_at(&put(2..5, "é"), 5), 4);
+        assert_eq!(put_at(&put(2..5, "é"), 9), 8);
     }
 
     #[test]

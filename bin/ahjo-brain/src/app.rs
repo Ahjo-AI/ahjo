@@ -1463,7 +1463,10 @@ impl BrainApp {
     /// A save of `ed` ended. On show it says so itself; one that was left is
     /// told of here.
     fn told(&mut self, ed: &Entity<Editor>, is_saved: bool, cx: &mut Context<Self>) {
-        let (title, is_waiting) = (ed.read(cx).title(cx), ed.read(cx).is_waiting());
+        let (mut title, is_waiting) = (ed.read(cx).title(cx), ed.read(cx).is_waiting());
+        if is_saved {
+            title.extend(ed.read(cx).others());
+        }
         if let Some(i) = self.leaving.iter().position(|l| l == ed) {
             self.leaving.remove(i);
             match is_saved {

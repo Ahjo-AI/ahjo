@@ -16,7 +16,7 @@ use crate::tokens::{self, reader as r};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, theme};
-use ahjo_app_kit::widgets::document::{Document, DocumentEvent, Look, Page};
+use ahjo_app_kit::widgets::document::{Document, DocumentEvent, Kind, Look, Page};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Render,
@@ -357,6 +357,16 @@ pub fn age(updated: i32, today: i32) -> String {
     }
 }
 
+/// What the line over a page's title says of it after its subject.
+fn facts(page: &corpus::Page, today: i32) -> Vec<String> {
+    let minutes = (page.words as f32 / 220.).ceil().max(1.) as u32;
+    let kind = Some(page.kind.clone()).filter(|kind| !kind.is_empty());
+    let updated = page.updated.map(|u| format!("updated {}", age(u, today)));
+    (kind.into_iter().chain(updated))
+        .chain([format!("{minutes} min read")])
+        .collect()
+}
+
 /// A link's colour: its page's subject's, and quieter for the web and for a
 /// page that is not there.
 fn ink(data: &Data, to: Target, t: &Theme) -> Hsla {
@@ -425,6 +435,23 @@ impl Reader {
             })),
             ..page_of(data, self.shown.clone(), path)
         }
+    }
+
+    /// The page's words, or that it has none: on the empty line where they
+    /// are typed, and while there is no such line under the title.
+    fn words(&self, has_words: bool, has_line: bool, t: &Theme) -> Div {
+        let words = div().relative().child(self.paper.document.clone());
+        if has_words {
+            return words;
+        }
+        let says = foot(&self.paper.document)
+            .debug_selector(|| "no-words".into())
+            .text_color(t.dim)
+            .child("This page has no words yet.");
+        words.child(match has_line {
+            true => says.absolute().left_0().bottom_0(),
+            false => says,
+        })
     }
 
     /// The summary and the line that close the page's head, under its
@@ -550,23 +577,21 @@ impl Render for Reader {
         let hue = data.hues[page.subject];
         let k = self.k();
         let mut meta = vec![data.corpus.subjects[page.subject].name.clone()];
-        meta.push(page.kind.clone());
-        if let Some(u) = page.updated {
-            meta.push(format!("updated {}", age(u, data.today)));
-        }
-        let minutes = (page.words as f32 / 220.).ceil().max(1.) as u32;
-        meta.push(format!("{minutes} min read"));
+        meta.extend(facts(page, data.today));
         let look = look(&t, self.text);
         self.paper.document.update(cx, |d, cx| d.set_look(look, cx));
         let is_read = matches!(self.read, Some(Ok(())));
-        let (has_title, has_words, summary) = {
+        let (has_title, has_words, has_line, summary) = {
             let d = self.paper.document.read(cx);
             let (head, _) = front::split(d.text());
             let summary = front::field(&head.fields, "summary").unwrap_or_default();
+            let words = d.blocks().iter().skip(usize::from(d.has_title()));
             (
                 is_read && d.has_title(),
-                (d.blocks().iter().skip(usize::from(d.has_title())))
+                words
+                    .clone()
                     .any(|b| b.pieces.iter().any(|p| !p.text.trim().is_empty())),
+                words.last().is_some_and(|b| b.kind == Kind::Para),
                 summary.to_owned(),
             )
         };
@@ -614,11 +639,7 @@ impl Render for Reader {
                 .into_any_element(),
             Some(Ok(())) => div()
                 .when(has_title, |d| d.pt(px(r::HEAD_ROW)))
-                .child(self.paper.document.clone())
-                .when(!has_words, |d| {
-                    let says = foot(&self.paper.document).text_color(t.dim);
-                    d.child(says.child("This page has no words yet."))
-                })
+                .child(self.words(has_words, has_line, &t))
                 .into_any_element(),
         };
         let out = data.corpus.out[p].clone();
@@ -706,6 +727,16 @@ mod tests {
         assert_eq!(sheet_width(4000., 1.), r::MAX);
         // Read bigger, the sheet widens with its measure.
         assert!(sheet_width(1920., 1.3) > sheet_width(1920., 1.));
+    }
+
+    #[test]
+    fn a_page_without_a_kind_leaves_no_gap_for_it() {
+        let of = |kind| {
+            let read = corpus::made::of_kind(kind, corpus::made::page("sea/a.md", "A", &[]));
+            facts(&corpus::Corpus::new(&[read]).pages[0], 0)
+        };
+        assert_eq!(of("topic"), ["topic", "1 min read"]);
+        assert_eq!(of(""), ["1 min read"]);
     }
 
     #[test]

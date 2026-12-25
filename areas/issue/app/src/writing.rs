@@ -789,6 +789,7 @@ impl Issue {
                 .flex_col()
                 .gap(px(size::HEAD_GAP))
                 .child(line)
+                .child(merge::legend(t, merge))
                 .child(merge::prose(
                     SharedString::from(format!("issue-both-{}", part_id(part))),
                     merge,

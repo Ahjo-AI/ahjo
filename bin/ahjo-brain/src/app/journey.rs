@@ -479,6 +479,68 @@ fn a_page_with_no_words_is_typed_in(cx: &mut TestAppContext) {
     }
 }
 
+/// That a page has no words is said on the line where they are typed, until
+/// the first of them.
+#[gpui::test]
+fn a_page_says_that_it_has_no_words_where_they_go(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    made.put("sea/bare.md", "---\nsummary: Nothing yet\n---\n");
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/bare.md"), cx);
+    let ed = writing(&app, cx);
+    let says = held_still(cx, "no-words");
+    let caret = ed.read_with(cx, |ed, cx| ed.paper.document.read(cx).caret().unwrap());
+    assert!(says.contains(&caret.center()), "{says:?}, {caret:?}");
+    cx.simulate_input("A");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("no-words"), None);
+}
+
+/// A save that failed is told of by the title at the top of the page.
+#[gpui::test]
+fn a_page_not_saved_is_named_as_its_top_names_it(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    for path in ["sea/bare.md", "notes/_inbox/bare.md"] {
+        made.put(path, "---\nsummary: Nothing yet\n---\n");
+        let (app, cx) = open((&made, &server.url), 1440., Some(path), cx);
+        writing(&app, cx);
+        cx.simulate_input("It has words, and leads [[nowhere]].");
+        turns_to(&app, "sea/kelp.md", cx);
+        until_saved(&app, cx);
+        let said = app.read_with(cx, |a, cx| {
+            a.frame.read(cx).status_shown().unwrap().text.clone()
+        });
+        assert_eq!(
+            said,
+            "bare was not saved. Your text is kept: open the page."
+        );
+    }
+}
+
+/// Two brackets typed as words and never closed do not keep a page from the
+/// brain, which looks for the end of a link lines on.
+#[gpui::test]
+fn brackets_left_open_are_plain_letters(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let ed = writing(&app, cx);
+    cx.simulate_input(" Not [[a link");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("See [[birch]] and [[ke");
+    saves(&ed, cx);
+    let saved = made.committed("sea/tides.md");
+    assert!(
+        saved.ends_with("[[kelp]]. Not [\\[a link\n\nSee [[birch]] and [\\[ke\n"),
+        "{saved}"
+    );
+    // A page can still be picked for the last ones.
+    cx.simulate_input("l");
+    shown(cx, "picks");
+    cx.simulate_keystrokes("enter");
+    saves(&ed, cx);
+    let saved = made.committed("sea/tides.md");
+    assert!(saved.ends_with("See [[birch]] and [[kelp]]\n"), "{saved}");
+}
+
 /// Agents read the brain and not a draft: a page left open in a window that
 /// is not used comes to the brain, once.
 #[gpui::test]
@@ -535,44 +597,223 @@ fn a_page_changed_meanwhile_is_not_written_over(cx: &mut TestAppContext) {
     });
 }
 
-/// What two people wrote in different places is put together by Save both.
-/// That undone, theirs is still not written over.
+/// Somebody else changes the title of the page at tides while it is typed
+/// in here, and puts a paragraph under it.
+fn retitled(made: &Made) -> String {
+    let theirs = made
+        .committed("sea/tides.md")
+        .replace("# Tides\n", "# The tides\n\nTheirs.\n");
+    made.put("sea/tides.md", &theirs);
+    theirs
+}
+
+/// What somebody else changed in other lines is saved together with what is
+/// typed here, and nobody is asked. The caret and the steps to undo stay,
+/// and undoing never takes theirs out.
+#[gpui::test]
+fn other_lines_changed_meanwhile_are_saved_together(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let ed = writing(&app, cx);
+    cx.simulate_input(" Mine.");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let theirs = retitled(&made);
+    let says = |cx: &mut VisualTestContext| ed.read_with(cx, |ed, cx| ed.status(cx).to_string());
+    saves(&ed, cx);
+    let both = theirs.replace("[[kelp]].", "[[kelp]]. Mine.");
+    assert_eq!(made.committed("sea/tides.md"), both);
+    ed.read_with(cx, |ed, cx| assert_eq!(ed.text(cx), both));
+    assert_eq!(says(cx), "Saved, with 2 lines somebody else changed");
+    // Said once.
+    cx.simulate_input(" More.");
+    saves(&ed, cx);
+    assert_eq!(says(cx), "Saved");
+    let more = both.replace("Mine.", "Mine. More.");
+    assert_eq!(made.committed("sea/tides.md"), more);
+    // Changed again, with nothing to save here: it comes in as well.
+    let theirs = theirs.replace("# The tides", "# All tides");
+    made.put("sea/tides.md", &more.replace("# The tides", "# All tides"));
+    app.update(cx, |a, cx| a.look_again(cx));
+    until(cx, "their title", |cx| {
+        ed.read_with(cx, |ed, cx| ed.text(cx).contains("# All tides"))
+    });
+    cx.simulate_input(" End.");
+    ed.read_with(cx, |ed, cx| {
+        assert!(ed.text(cx).contains("Mine. More. End."))
+    });
+    // Back to before anything was typed.
+    cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z");
+    ed.read_with(cx, |ed, cx| assert_eq!(ed.text(cx), theirs));
+    turns_to(&app, "sea/kelp.md", cx);
+    until_saved(&app, cx);
+    assert_eq!(made.committed("sea/tides.md"), theirs);
+}
+
+/// So it is when the page is left, and said; and when the app closes.
+#[gpui::test]
+fn other_lines_changed_are_saved_together_also_after_leaving(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    writing(&app, cx);
+    cx.simulate_input(" Mine.");
+    let begun = made.committed("sea/tides.md");
+    let theirs = retitled(&made);
+    turns_to(&app, "sea/kelp.md", cx);
+    until_saved(&app, cx);
+    let both = theirs.replace("[[kelp]].", "[[kelp]]. Mine.");
+    assert_eq!(made.committed("sea/tides.md"), both);
+    assert_eq!(tides_draft(&made), None);
+    let said = app.read_with(cx, |a, cx| a.frame.read(cx).toast.clone().unwrap().text);
+    assert_eq!(said, "Saved: The tides, with 2 lines somebody else changed");
+
+    // Closed, the app does nothing more itself.
+    made.put("sea/tides.md", &begun);
+    turns_to(&app, "sea/tides.md", cx);
+    until(cx, "the page as it was", |cx| {
+        app.read_with(cx, |a, cx| {
+            (a.editing.as_ref()).is_some_and(|ed| ed.read(cx).text(cx) == begun)
+        })
+    });
+    writing(&app, cx);
+    cx.simulate_input(" Mine.");
+    retitled(&made);
+    assert!(cx.simulate_close());
+    app.read_with(cx, |a, _| a.saves.wait(LAST_SAVES));
+    assert_eq!(made.committed("sea/tides.md"), both);
+    assert_eq!(tides_draft(&made), None);
+}
+
+/// So it is with what a crash left.
+#[gpui::test]
+fn what_a_crash_left_is_put_together_with_theirs(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let begun = made.committed("sea/tides.md");
+    let left = Draft {
+        path: "sea/tides.md".into(),
+        text: begun.replace("[[kelp]].", "[[kelp]]. Mine."),
+        base: begun,
+        version: Some("an older one".into()),
+        goes_by_itself: true,
+    };
+    let theirs = retitled(&made);
+    draft::keep_draft(&made.cache(), &left).unwrap();
+    let (app, cx) = open((&made, &server.url), 1440., None, cx);
+    until(cx, "the draft to go", |_| tides_draft(&made).is_none());
+    until_saved(&app, cx);
+    let both = theirs.replace("[[kelp]].", "[[kelp]]. Mine.");
+    assert_eq!(made.committed("sea/tides.md"), both);
+}
+
+/// What is typed while a save finds theirs goes on over the two together;
+/// typed in the same line as theirs, it is asked about.
+#[gpui::test]
+fn what_is_typed_while_the_two_are_put_together_stays(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let ed = writing(&app, cx);
+    cx.simulate_input(" Mine.");
+    let theirs = retitled(&made);
+    // In one go, so that the save cannot end in between.
+    app.update(cx, |_, cx| {
+        ed.update(cx, |ed, cx| ed.save(cx));
+        let document = ed.read(cx).paper.document.clone();
+        let text = document.read(cx).text().replace("Mine.", "Mine. Since.");
+        document.update(cx, |d, cx| d.change_to(&text, None, cx));
+        assert!(ed.read(cx).is_saving());
+    });
+    until(cx, "the save to end", |cx| {
+        ed.read_with(cx, |ed, _| !ed.is_saving())
+    });
+    let both = theirs.replace("[[kelp]].", "[[kelp]]. Mine. Since.");
+    ed.read_with(cx, |ed, cx| assert_eq!(ed.text(cx), both));
+    saves(&ed, cx);
+    assert_eq!(made.committed("sea/tides.md"), both);
+
+    let theirs = both.replace("# The tides", "# All tides");
+    made.put("sea/tides.md", &theirs);
+    cx.simulate_input(" End.");
+    app.update(cx, |_, cx| {
+        ed.update(cx, |ed, cx| ed.save(cx));
+        let document = ed.read(cx).paper.document.clone();
+        let text = document
+            .read(cx)
+            .text()
+            .replace("# The tides", "# My tides");
+        document.update(cx, |d, cx| d.change_to(&text, None, cx));
+    });
+    until(cx, "the save to end", |cx| {
+        ed.read_with(cx, |ed, _| !ed.is_saving())
+    });
+    shown(cx, "both");
+    let saved = made.committed("sea/tides.md");
+    assert_eq!(saved, theirs.replace("Since.", "End. Since."));
+    ed.read_with(cx, |ed, cx| assert!(ed.text(cx).contains("# My tides")));
+}
+
+/// Where both changed the same line, Save both puts the text together as
+/// the user picked. That undone, theirs is still not written over.
 #[gpui::test]
 fn both_texts_are_put_together_and_that_can_be_undone(cx: &mut TestAppContext) {
     let (made, server) = sea_and_wood();
     let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
     let ed = writing(&app, cx);
+    let theirs_too = || {
+        let text = made.committed("sea/tides.md");
+        made.put("sea/tides.md", &text.replace("See [[", "They see [["));
+    };
     cx.simulate_input(" Mine.");
-    let theirs = made
-        .committed("sea/tides.md")
-        .replace("# Tides", "# The tides");
-    made.put("sea/tides.md", &theirs);
+    theirs_too();
     saves(&ed, cx);
     shown(cx, "both");
+    shown(cx, "merge-legend");
+    click(cx, "keep-theirs-1");
     click(cx, "conflict-both");
-    until(cx, "both in the brain", |_| {
-        let text = made.committed("sea/tides.md");
-        text.contains("# The tides") && text.contains("Mine.")
-    });
     until(cx, "the save to end", |cx| {
         ed.read_with(cx, |ed, cx| !ed.is_saving() && !ed.unsaved(cx))
     });
     let both = made.committed("sea/tides.md");
+    assert!(both.contains("They see") && !both.contains("Mine."));
     cx.simulate_keystrokes("ctrl-z");
-    ed.read_with(cx, |ed, cx| assert!(!ed.text(cx).contains("The tides")));
+    ed.read_with(cx, |ed, cx| assert!(ed.text(cx).contains("Mine.")));
     saves(&ed, cx);
     shown(cx, "both");
     assert_eq!(made.committed("sea/tides.md"), both);
 
-    // Also when it is undone before that save has ended.
-    let theirs = both.replace("# The tides", "# All tides");
+    // Also when other lines were changed after that, and all is undone.
+    // Ctrl+S is Save both here, and the keys go on in the words.
+    click(cx, "keep-theirs-1");
+    saves(&ed, cx);
+    let theirs = retitled(&made);
+    cx.simulate_input(" End.");
+    saves(&ed, cx);
+    let saved = made.committed("sea/tides.md");
+    assert!(saved.contains("# The tides") && saved.contains(" End."));
+    for _ in 0..6 {
+        if !ed.read_with(cx, |ed, cx| ed.text(cx).contains("Mine.")) {
+            cx.simulate_keystrokes("ctrl-z");
+        }
+    }
+    ed.read_with(cx, |ed, cx| assert!(ed.text(cx).contains("Mine.")));
+    saves(&ed, cx);
+    shown(cx, "both");
+    let saved = made.committed("sea/tides.md");
+    assert!(
+        saved.contains("They see") && saved.contains("Theirs."),
+        "{saved}, {theirs}"
+    );
+}
+
+/// Save both, undone before that save has ended: what the brain has of
+/// theirs by then stays.
+#[gpui::test]
+fn save_both_undone_while_it_saves_keeps_theirs(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., Some("sea/tides.md"), cx);
+    let ed = writing(&app, cx);
+    cx.simulate_input(" Mine.");
+    let theirs = retitled(&made).replace("See [[", "They see [[");
     made.put("sea/tides.md", &theirs);
-    cx.simulate_keystrokes("escape");
-    cx.simulate_input(" More.");
-    turns_to(&app, "sea/kelp.md", cx);
-    until_saved(&app, cx);
-    turns_to(&app, "sea/tides.md", cx);
-    let ed = reading_in(&app, cx);
+    saves(&ed, cx);
     shown(cx, "both");
     click(cx, "keep-mine-3");
     // In one go, so that the save cannot end in between.
@@ -583,15 +824,15 @@ fn both_texts_are_put_together_and_that_can_be_undone(cx: &mut TestAppContext) {
         let document = ed.paper.document.clone();
         document.update(cx, |d, cx| d.change_to(&mine, None, cx));
     });
-    ed.read_with(cx, |ed, _| assert!(ed.is_saving()));
     until(cx, "the save to end", |cx| {
         ed.read_with(cx, |ed, _| !ed.is_saving())
     });
-    let both = made.committed("sea/tides.md");
-    assert!(both.contains("# All tides") && both.contains("More."));
+    ed.update_in(cx, |ed, window, cx| ed.focus(window, cx));
+    ed.read_with(cx, |ed, cx| assert!(!ed.text(cx).contains("Theirs.")));
     saves(&ed, cx);
-    shown(cx, "both");
-    assert_eq!(made.committed("sea/tides.md"), both);
+    let saved = made.committed("sea/tides.md");
+    let both = theirs.replace("They see", "See");
+    assert_eq!(saved, both.replace("[[kelp]].", "[[kelp]]. Mine."));
 }
 
 /// A page that somebody else changed, left: both texts are there when it is
@@ -609,6 +850,9 @@ fn both_texts_come_back_with_a_page_that_was_left(cx: &mut TestAppContext) {
     until_saved(&app, cx1);
     let draft = tides_draft(&made).expect("the draft");
     assert_eq!(draft.base, begun, "typed in the page before theirs");
+    let said = |a: &BrainApp, cx: &App| a.frame.read(cx).status_shown().unwrap().text.clone();
+    let words = "Somebody else changed Tides. Your text is kept: open the page to see both.";
+    app.read_with(cx1, |a, cx| assert_eq!(said(a, cx), words));
     turns_to(&app, "sea/tides.md", cx1);
     shown(cx1, "both");
     drop((app, ed));

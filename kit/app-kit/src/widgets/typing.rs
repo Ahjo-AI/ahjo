@@ -12,7 +12,7 @@
 //! [`word_right`], works out the bytes itself, and edits with
 //! [`Typing::replace_ranges`].
 
-use super::undo::{TextEdit, TextHistory, TextState, starts_word};
+use super::undo::{Put, TextEdit, TextHistory, TextState, put_at, starts_word, with_puts};
 use std::ops::Range;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
@@ -273,6 +273,16 @@ impl Typing {
         };
         self.replace_range(r, "", at..at, edit);
         true
+    }
+
+    /// Makes `puts`, in order and apart, beside the steps to undo; `stays`
+    /// as [`TextHistory::put`] has it. What is chosen or composed stays so.
+    pub(super) fn put_beside(&mut self, puts: &[Put], stays: bool) {
+        self.history.put(&self.text, puts, stays);
+        for r in [&mut self.selected].into_iter().chain(&mut self.marked) {
+            *r = put_at(puts, r.start)..put_at(puts, r.end);
+        }
+        self.text = with_puts(&self.text, puts);
     }
 
     pub(super) fn can_undo(&self) -> bool {

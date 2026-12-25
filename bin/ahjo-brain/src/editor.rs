@@ -5,9 +5,10 @@
 //! are not in the brain they are a draft in the app's cache, written at each
 //! pause; and once the page is left, or by Ctrl+S, the brain's home checks
 //! and commits them. One stay in a page is so one commit, and a page left as
-//! it was is none. Where somebody else changed the page meanwhile both texts
-//! are shown, and nothing is written over theirs. The page's bytes, its
-//! header among them, are in reach in the Markdown view (Ctrl+E).
+//! it was is none. What somebody else changed meanwhile in other lines is
+//! saved together with it. Where both changed the same lines both texts are
+//! shown, and nothing is written over theirs. The page's bytes, its header
+//! among them, are in reach in the Markdown view (Ctrl+E).
 
 use crate::brain::{Brain, NotWritten, Over, Shown, Written, is_away, is_gone};
 use crate::draft::{self, Draft};
@@ -24,11 +25,12 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::merge::{self, Choice, Merge, OnChoice};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::syntax::MARKDOWN;
+use ahjo_app_kit::widgets::undo::{put_at, with_puts};
 use ahjo_app_kit::{Error, frame};
 use gpui::{
     Anchor, AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, StyleRefinement,
-    Window, anchored, canvas, deferred, div, prelude::*, px,
+    Focusable, Hsla, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StyleRefinement, Window, anchored, canvas, deferred, div, prelude::*, px,
 };
 use std::ops::Range;
 use std::path::Path;
@@ -148,9 +150,12 @@ pub struct Editor {
     /// there was no such page.
     base: String,
     version: Option<String>,
-    /// The text and what it was typed in, before it was put together with
-    /// somebody else's.
-    before: Option<(String, String, Option<String>)>,
+    /// Each time the text was put together with somebody else's as a step
+    /// to undo: the text before, and what that was typed in.
+    before: Vec<(String, String, Option<String>)>,
+    /// The lines somebody else changed that came into the text since a save
+    /// was last told of.
+    others: usize,
     stand: Stand,
     /// It was saved, and no letter typed since.
     is_saved: bool,
@@ -272,7 +277,8 @@ impl Editor {
             title: opened.title,
             base,
             version: opened.version,
-            before: None,
+            before: vec![],
+            others: 0,
             stand: Stand::Fine,
             is_saved: false,
             is_left: false,
@@ -306,7 +312,7 @@ impl Editor {
         document.update(cx, |d, cx| d.open(kept.text, me.typed_page(), cx));
         match version {
             Some(version) => {
-                me.changed_by_others(theirs, version, cx);
+                me.changed_by_others(me.base.clone(), theirs, version, cx);
             }
             None => me.stand = Stand::Gone,
         }
@@ -390,12 +396,16 @@ impl Editor {
         &self.begun_as
     }
 
-    /// What the page is called, by its words as they are now.
+    /// What it is called where it is on show, by its words as they are now.
     pub fn title(&self, cx: &App) -> String {
         let body = front::split(self.text(cx)).1;
-        match self.is_filed_note() {
+        match self.is_note() {
             true => front::title(body),
-            false => front::heading(body).unwrap_or(&self.title).to_owned(),
+            // A heading further down is not at the top of the page.
+            false => (front::heading(body))
+                .filter(|_| body.trim_start().starts_with('#'))
+                .unwrap_or(&self.title)
+                .to_owned(),
         }
     }
 
@@ -407,11 +417,15 @@ impl Editor {
     }
 
     /// How it stands, in a few words.
-    pub fn status(&self, cx: &App) -> &'static str {
+    pub fn status(&self, cx: &App) -> SharedString {
         if let Some(lock) = self.lock {
-            return lock.says();
+            return lock.says().into();
         }
-        match self.stand {
+        let is_all = matches!(self.stand, Stand::Fine) && !self.written(cx);
+        if let Some(others) = self.others().filter(|_| is_all && self.is_saved) {
+            return format!("Saved{others}").into();
+        }
+        let says = match self.stand {
             Stand::Saving => "Saving…",
             Stand::Waits => "Kept here until the brain is back",
             Stand::Refused(_) | Stand::Both { .. } | Stand::Gone => "Not saved",
@@ -423,6 +437,16 @@ impl Editor {
             },
             Stand::Fine if self.is_note() => "Esc files it in the inbox",
             Stand::Fine => "Saves when you leave",
+        };
+        says.into()
+    }
+
+    /// What of somebody else's was saved with it, as said after its name.
+    pub fn others(&self) -> Option<String> {
+        match self.others {
+            0 => None,
+            1 => Some(", with 1 line somebody else changed".into()),
+            n => Some(format!(", with {n} lines somebody else changed")),
         }
     }
 
@@ -500,12 +524,15 @@ impl Editor {
         if !self.unsaved(cx) {
             if let Some(code) = &self.code {
                 code.update(cx, |c, cx| c.reload(&text, cx));
+                document.update(cx, |d, cx| d.set(text.clone(), cx));
+                (self.base, self.version) = (text, Some(version));
+                self.before.clear();
+            } else {
+                self.bring_in(&text.clone(), text, version, cx);
             }
-            document.update(cx, |d, cx| d.set(text.clone(), cx));
-            (self.base, self.version, self.before) = (text, Some(version), None);
             self.stand = Stand::Fine;
         } else if was_away {
-            self.changed_by_others(text, version, cx);
+            self.changed_by_others(self.base.clone(), text, version, cx);
         }
         cx.notify();
     }
@@ -552,14 +579,16 @@ impl Editor {
     // ---- What was typed is kept.
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        self.is_saved = false;
+        if std::mem::take(&mut self.is_saved) {
+            self.others = 0;
+        }
         // Undone to before it was put together with theirs, it does not
         // have theirs, and is not written over them.
-        let words = |text: &str| front::split(text).1.to_string();
-        if (self.before.as_ref()).is_some_and(|(mine, ..)| words(mine) == words(self.text(cx)))
-            && let Some((_, base, version)) = self.before.take()
-        {
-            (self.base, self.version) = (base, version);
+        let now = front::split(self.text(cx)).1;
+        let is_undone = |(mine, ..): &(String, _, _)| front::split(mine).1 == now;
+        if let Some(n) = self.before.iter().rposition(is_undone) {
+            (_, self.base, self.version) = self.before.swap_remove(n);
+            self.before.truncate(n);
         }
         self.look_for_link(cx);
         if self.finding {
@@ -683,7 +712,13 @@ impl Editor {
         let ctrl = (m.control || m.platform) && !m.alt && !m.shift;
         match k.key.as_str() {
             "f" if ctrl => self.open_find(window, cx),
-            "s" if ctrl => self.save(cx),
+            "s" if ctrl => {
+                let was_both = self.is_both_shown();
+                self.save(cx);
+                if was_both && !self.is_both_shown() {
+                    self.focus(window, cx);
+                }
+            }
             "e" if ctrl => self.turn_over(window, cx),
             // One thing at a time, from the last opened.
             "escape" if self.picking.is_some() => self.picking = None,
@@ -764,22 +799,13 @@ impl Editor {
 
     // ---- To the brain.
 
-    /// The text as it is saved on `day`, and the summary filled in for a
-    /// note. A page says the day it was updated, where it keeps one; the
-    /// rest of its header is the writer's.
-    fn dated(&self, day: &str, cx: &App) -> (String, Option<String>) {
-        let (mut head, body) = front::split(self.text(cx));
-        let mut auto = None;
-        head.fields = match self.is_filed_note() {
-            true => {
-                let (fields, summary) =
-                    front::fill_note(&head.fields, body, day, self.filled.as_deref());
-                auto = summary;
-                fields
-            }
-            false => front::fill_page(&head.fields, day),
-        };
-        (front::join(&head, body), auto)
+    /// How the text's header is filled in as it is saved on `day`.
+    fn dating(&self, day: &str) -> Dating {
+        Dating {
+            is_note: self.is_filed_note(),
+            filled: self.filled.clone(),
+            day: day.to_owned(),
+        }
     }
 
     /// Changes the header under the words, beside the steps to undo.
@@ -802,6 +828,28 @@ impl Editor {
         }
     }
 
+    /// Writes each `[[` typed as words and never closed as two plain
+    /// letters. The brain takes it for the start of a link up to the next
+    /// `]]`, however far, and refuses a page with a link to nowhere.
+    fn close_brackets(&mut self, cx: &mut Context<Self>) {
+        // In the Markdown view the writer has the say.
+        if self.code.is_some() {
+            return;
+        }
+        let d = self.paper.document.read(cx);
+        let (text, mut open) = (d.text(), d.open_brackets());
+        open.retain(|at| {
+            let from = text[..*at].rfind('\n').map_or(0, |i| i + 1);
+            let line = text[from..].lines().next().unwrap_or_default();
+            !self.base.lines().any(|was| was == line)
+        });
+        if !open.is_empty() {
+            let puts: Vec<_> = (open.iter().map(|at| (*at..*at, "\\".to_owned()))).collect();
+            let text = with_puts(text, &puts);
+            self.amend(&text, cx);
+        }
+    }
+
     /// Hands what was typed to the brain, if anything was. It is never
     /// written over what somebody else wrote: then both are shown, and this
     /// saves the two together, once every place is picked. A page taken out
@@ -816,11 +864,11 @@ impl Editor {
         if self.lock.is_some() || !self.written(cx) {
             return;
         }
+        self.close_brackets(cx);
         let today = time::OffsetDateTime::now_local()
             .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
             .date();
         let day = today.to_string();
-        let text = self.dated(&day, cx).0;
         self.title = self.title(cx);
         // A note not yet in the brain is named by its first line.
         let named = self.fresh.as_ref().is_some_and(|f| f.named);
@@ -840,11 +888,16 @@ impl Editor {
         self.keep_now(cx);
         self.stand = Stand::Saving;
         cx.notify();
-        let (brain, sent, held) = (self.brain.clone(), text.clone(), self.saves.begin());
-        let (path, typed) = (self.path.clone(), self.text(cx).to_string());
+        let (brain, held, dating) = (self.brain.clone(), self.saves.begin(), self.dating(&day));
+        let (path, base, typed) = (
+            self.path.clone(),
+            self.base.clone(),
+            self.text(cx).to_string(),
+        );
+        let sent = typed.clone();
         // It runs to its end also when the app does not wait for it.
         let job = runtime().spawn(async move {
-            let saved = write(&brain, name, sent, message, over).await;
+            let saved = write(&brain, name, (&base, &typed), dating, message, over).await;
             if let (Ok(Saved::Written(_)), Some(cache)) = (&saved, brain.folder())
                 && draft::read_draft(cache, &path).is_some_and(|d| d.text == typed)
             {
@@ -861,10 +914,20 @@ impl Editor {
             me.update(cx, |me, cx| {
                 me.stand = Stand::Fine;
                 match saved {
-                    Ok(Ok(Saved::Written(written))) => {
+                    Ok(Ok(Saved::Written(all))) => {
                         let typed_in = (me.base.clone(), me.version.clone());
                         let is_undone = me.version != sent_over;
-                        me.is_written(text, &day, written, cx);
+                        me.filled = all.auto.or(me.filled.take());
+                        if !is_undone && all.is_joined {
+                            // What was typed since the save began goes on
+                            // over theirs, or stands beside it.
+                            let version = all.written.version.clone();
+                            if !me.changed_by_others(sent, all.text.clone(), version, cx) {
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        me.is_written(all.text, &day, all.written, cx);
                         // Undone meanwhile to before it was put together
                         // with theirs: the next save finds theirs there.
                         if is_undone {
@@ -873,8 +936,12 @@ impl Editor {
                         me.goes_on(cx);
                     }
                     Ok(Ok(Saved::Changed(Some(theirs)))) => {
-                        if me.changed_by_others(theirs.text, theirs.version, cx) {
-                            me.goes_on(cx);
+                        let was = me.base.clone();
+                        if me.changed_by_others(was, theirs.text, theirs.version, cx) {
+                            match me.unsaved(cx) {
+                                true => me.save(cx),
+                                false => me.goes_on(cx),
+                            }
                         }
                     }
                     Ok(Ok(Saved::Changed(None))) => me.not_saved(Stand::Gone, cx),
@@ -897,7 +964,7 @@ impl Editor {
     /// The brain has `text`, sent on `day`; what was typed since is typed
     /// in that.
     fn is_written(&mut self, text: String, day: &str, written: Written, cx: &mut Context<Self>) {
-        let (now, auto) = self.dated(day, cx);
+        let (now, auto) = self.dating(day).dated(self.text(cx));
         self.filled = auto.or(self.filled.take());
         let was = std::mem::replace(&mut self.path, written.path);
         self.begun_as = self.path.clone();
@@ -926,23 +993,24 @@ impl Editor {
 
     // ---- Somebody else's text.
 
-    /// The page is `theirs` now. Where they left its words alone, what was
+    /// The page was `was` and is `theirs` now. Where they changed other lines, what was
     /// typed goes on over theirs at once, and this answers so; else the two
     /// stand beside each other until the user puts them together.
     fn changed_by_others(
         &mut self,
+        was: String,
         theirs: String,
         version: String,
         cx: &mut Context<Self>,
     ) -> bool {
         let mine = self.text(cx).to_string();
-        let merge = Merge::of(&self.base, &mine, &theirs);
-        let words = |text: &str| front::split(text).1.to_string();
-        if let Some(both) = merge.text().filter(|both| words(both) == words(&mine)) {
-            (self.base, self.version) = (theirs, Some(version));
-            self.amend(&both, cx);
+        let merge = Merge::of(&was, &mine, &theirs);
+        if let Some(both) = merge.text() {
+            self.others += lines_of_others(&was, &mine, &theirs);
+            self.bring_in(&both, theirs, version, cx);
             return true;
         }
+        self.base = was;
         let stand = Stand::Both {
             merge,
             version,
@@ -950,6 +1018,44 @@ impl Editor {
         };
         self.not_saved(stand, cx);
         false
+    }
+
+    /// Makes `both` of the text and `theirs`, beside the steps to undo.
+    fn bring_in(&mut self, both: &str, theirs: String, version: String, cx: &mut Context<Self>) {
+        // What was put together before as a step can only be undone together
+        // with what comes after it.
+        if self.code.is_some() || !self.before.is_empty() {
+            return self.put_together(both, theirs, version, cx);
+        }
+        (self.base, self.version) = (theirs, Some(version));
+        (self.paper.document).update(cx, |d, cx| d.join(both, cx));
+    }
+
+    /// Makes `both` of the text and `theirs`, as a step to undo.
+    fn put_together(
+        &mut self,
+        both: &str,
+        theirs: String,
+        version: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mine = self.text(cx).to_string();
+        let base = std::mem::replace(&mut self.base, theirs);
+        let was = self.version.replace(version);
+        if front::split(&mine).1 == front::split(both).1 {
+            return self.amend(both, cx);
+        }
+        self.before.push((mine, base, was));
+        match &self.code {
+            Some(code) => code.update(cx, |c, cx| {
+                let puts = merge::line_puts(c.text(), both);
+                let chosen = c.selection();
+                c.replace_all(&[0..c.text().len()], both, cx);
+                let place = |at| put_at(&puts, at);
+                c.select(place(chosen.start)..place(chosen.end), cx);
+            }),
+            None => (self.paper.document).update(cx, |d, cx| d.change_to(both, None, cx)),
+        }
     }
 
     fn is_both_shown(&self) -> bool {
@@ -980,18 +1086,9 @@ impl Editor {
         let Some(text) = merge.text() else {
             return;
         };
-        let (mine, theirs) = (merge.mine(), merge.theirs());
-        let version = Some(version.clone());
-        let was = std::mem::replace(&mut self.base, theirs);
-        let was = (mine, was, std::mem::replace(&mut self.version, version));
-        self.before = Some(was).filter(|(mine, ..)| *mine != text);
+        let (theirs, version) = (merge.theirs(), version.clone());
         self.stand = Stand::Fine;
-        match &self.code {
-            Some(code) => code.update(cx, |c, cx| {
-                c.replace_all(&[0..c.text().len()], &text, cx);
-            }),
-            None => (self.paper.document).update(cx, |d, cx| d.change_to(&text, None, cx)),
-        }
+        self.put_together(&text, theirs, version, cx);
         match self.unsaved(cx) {
             true => self.save(cx),
             false => self.goes_on(cx),
@@ -1017,6 +1114,42 @@ impl Editor {
     }
 }
 
+/// How a text's header is filled in as it is saved.
+struct Dating {
+    is_note: bool,
+    /// The note's summary as last filled from its words.
+    filled: Option<String>,
+    day: String,
+}
+
+impl Dating {
+    /// The text as it is saved, and the summary filled in for a note. A page
+    /// says the day it was updated, where it keeps one; the rest of its
+    /// header is the writer's.
+    fn dated(&self, text: &str) -> (String, Option<String>) {
+        let (mut head, body) = front::split(text);
+        let mut auto = None;
+        head.fields = match self.is_note {
+            true => {
+                let filled = self.filled.as_deref();
+                let (fields, summary) = front::fill_note(&head.fields, body, &self.day, filled);
+                auto = summary;
+                fields
+            }
+            false => front::fill_page(&head.fields, &self.day),
+        };
+        (front::join(&head, body), auto)
+    }
+}
+
+/// How many lines of a page's words somebody else changed, its text having
+/// been `was`.
+fn lines_of_others(was: &str, mine: &str, theirs: &str) -> usize {
+    let words = |text| front::split(text).1;
+    let merge = Merge::of(words(was), words(mine), words(theirs));
+    merge.changed_lines().0
+}
+
 /// What a save writes.
 enum Place {
     /// The page at this path.
@@ -1027,32 +1160,55 @@ enum Place {
 
 /// How a save ended.
 enum Saved {
-    Written(Written),
-    /// Not written: someone else changed the page meanwhile, and this is how
-    /// it is now. None: it is gone.
+    Written(All),
+    /// Not written: someone else changed the same lines meanwhile, and this
+    /// is how the page is now. None: it is gone.
     Changed(Option<Shown>),
+}
+
+/// What a save wrote.
+struct All {
+    written: Written,
+    text: String,
+    /// The summary filled in for a note.
+    auto: Option<String>,
+    /// It has what somebody else wrote meanwhile.
+    is_joined: bool,
 }
 
 /// How many names a new note is tried under.
 const NAMES: usize = 1000;
 
+/// Writes `mine`, typed in `was`, and with it what somebody else changed in
+/// other lines meanwhile. All of it is done here, so that it is also when
+/// the app ends without waiting for more than this.
 async fn write(
     brain: &Brain,
     name: Place,
-    text: String,
+    (was, mine): (&str, &str),
+    dating: Dating,
     message: String,
-    over: Over,
+    mut over: Over,
 ) -> Result<Saved, Error> {
+    let written = |written, (text, auto), is_joined| {
+        Ok(Saved::Written(All {
+            written,
+            text,
+            auto,
+            is_joined,
+        }))
+    };
     let path = match name {
         Place::Of(path) => path,
         Place::First(stem) => {
+            let sent = dating.dated(mine);
             for n in 1..=NAMES {
                 let path = match n {
                     1 => format!("{stem}.md"),
                     n => format!("{stem}-{n}.md"),
                 };
-                match brain.write(&path, &text, &message, Over::Nothing).await {
-                    Ok(written) => return Ok(Saved::Written(written)),
+                match brain.write(&path, &sent.0, &message, Over::Nothing).await {
+                    Ok(done) => return written(done, sent, false),
                     Err(NotWritten::Changed) => {}
                     Err(NotWritten::Refused(why)) => return Err(why),
                 }
@@ -1061,15 +1217,37 @@ async fn write(
             return Err(Error::new("no_name_left", why));
         }
     };
-    match brain.write(&path, &text, &message, over).await {
-        Ok(written) => return Ok(Saved::Written(written)),
-        Err(NotWritten::Changed) => {}
-        Err(NotWritten::Refused(why)) => return Err(why),
-    }
-    match brain.show(&path).await {
-        Ok(theirs) => Ok(Saved::Changed(Some(theirs))),
-        Err(error) if is_gone(&error) => Ok(Saved::Changed(None)),
-        Err(error) => Err(error),
+    let (mut was, mut mine, mut is_joined) = (was.to_owned(), mine.to_owned(), false);
+    loop {
+        let sent = dating.dated(&mine);
+        match brain.write(&path, &sent.0, &message, over.clone()).await {
+            Ok(done) => return written(done, sent, is_joined),
+            Err(NotWritten::Changed) => {}
+            Err(NotWritten::Refused(why)) => return Err(why),
+        }
+        let theirs = match brain.show(&path).await {
+            Ok(theirs) => theirs,
+            Err(error) if is_gone(&error) => return Ok(Saved::Changed(None)),
+            Err(error) => return Err(error),
+        };
+        if matches!(&over, Over::Version(version) if *version == theirs.version) {
+            let why = "The brain says that the page changed, and has it as it was.";
+            return Err(Error::new("not_written", why));
+        }
+        let Some(both) = Merge::of(&was, &mine, &theirs.text).text() else {
+            return Ok(Saved::Changed(Some(theirs)));
+        };
+        is_joined = true;
+        if both == theirs.text {
+            let done = Written {
+                path,
+                version: theirs.version,
+                commit: None,
+            };
+            return written(done, (both, None), true);
+        }
+        over = Over::Version(theirs.version);
+        (was, mine) = (theirs.text, both);
     }
 }
 
@@ -1172,6 +1350,7 @@ impl Editor {
                 .gap(px(size::HEAD_GAP))
                 .text_size(px(e::TEXT))
                 .child(pane::asks(t, merge.says(""), choices))
+                .child(merge::legend(t, merge))
                 .child(merge::prose("both-texts", merge, "", &on))
                 .into_any_element(),
         )

@@ -3,10 +3,12 @@
 //! kit's [`Typing`](crate::widgets::typing::Typing).
 
 use super::edit::{Edit, On, Reach};
-use super::map::{Block, Item, Kind, Style};
+use super::inline::wiki_len;
+use super::map::{Block, Item, Kind, Span, Style};
 use super::view::{Document, DocumentEvent, moved};
 use crate::menu::MenuRow;
 use crate::widgets::field::{self, CARET};
+use crate::widgets::merge::line_puts;
 use crate::widgets::select;
 use crate::widgets::typing::{next, previous, word_left, word_right};
 use crate::widgets::undo::{TextEdit, same_ends};
@@ -226,6 +228,32 @@ impl Document {
         is_words.then(|| (&*b.pieces[piece].text, at))
     }
 
+    /// The second bracket of every `[[` that opens no link and is no code: a
+    /// plain letter here, while another reader may look for its end lines on.
+    pub fn open_brackets(&self) -> Vec<usize> {
+        let text = &self.typing.text;
+        let words = self
+            .blocks
+            .iter()
+            .filter(|b| !matches!(b.kind, Kind::Code(_)));
+        let mut found = vec![];
+        for p in words.flat_map(|b| &b.pieces) {
+            for (i, _) in p.text.match_indices('[') {
+                let (Some(one), Some(two)) = (p.own(i), p.own(i + 1)) else {
+                    continue;
+                };
+                let is_code = |s: &Span| s.style == Style::Code && s.drawn.contains(&i);
+                let is_link = [one.start, two.start]
+                    .iter()
+                    .any(|at| wiki_len(&text[*at..]).is_some());
+                if &text[one.start..two.end] == "[[" && !is_link && !p.spans.iter().any(is_code) {
+                    found.push(two.start);
+                }
+            }
+        }
+        found
+    }
+
     /// Puts `markdown` in place of the words `drawn` of the text the caret
     /// is in, as one step to undo, and the caret after it.
     pub fn put(&mut self, drawn: Range<usize>, markdown: &str, cx: &mut Context<Self>) {
@@ -244,52 +272,50 @@ impl Document {
     /// Makes the text `text`, as one step to undo, the caret at `at` or
     /// where it was in the words.
     pub fn change_to(&mut self, text: &str, at: Option<usize>, cx: &mut Context<Self>) {
-        if self.become_text(text, at, true, cx) {
-            self.after(cx);
-            cx.emit(DocumentEvent::Changed);
+        let was = self.typing.text.clone();
+        if was == text {
+            return;
         }
+        let moved = moved(&was, text);
+        let chosen = self.typing.selected.clone();
+        let selected = match at {
+            Some(at) => at..at,
+            None => moved(chosen.start)..moved(chosen.end),
+        };
+        let (head, tail) = same_ends(&was, text);
+        let with = text[head..text.len() - tail].to_string();
+        let change = (head..was.len() - tail, with);
+        (self.typing).replace_ranges(&[change], selected, TextEdit::Whole);
+        self.became(&was, cx);
+        self.after(cx);
+        cx.emit(DocumentEvent::Changed);
     }
 
     /// Makes the text `text`, beside the steps to undo: for what the page
     /// itself keeps in it out of sight, such as the day it was saved.
     pub fn amend(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.become_text(text, None, false, cx);
+        self.put_beside(text, false, cx);
     }
 
-    fn become_text(
-        &mut self,
-        text: &str,
-        at: Option<usize>,
-        step: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// Makes the text `text`, which has what somebody else wrote besides:
+    /// undoing goes on with what was typed here and never takes theirs out.
+    pub fn join(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.put_beside(text, true, cx);
+    }
+
+    fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) {
         let was = self.typing.text.clone();
-        if was == text {
-            return false;
+        if was != text {
+            self.typing.put_beside(&line_puts(&was, text), stays);
+            self.became(&was, cx);
         }
-        let moved = moved(&was, text);
-        let (chosen, reversed) = (self.typing.selected.clone(), self.typing.reversed);
-        let selected = match at {
-            Some(at) => at..at,
-            None => moved(chosen.start)..moved(chosen.end),
-        };
-        match step {
-            true => {
-                let (head, tail) = same_ends(&was, text);
-                let with = text[head..text.len() - tail].to_string();
-                let change = (head..was.len() - tail, with);
-                (self.typing).replace_ranges(&[change], selected, TextEdit::Whole);
-            }
-            false => {
-                self.typing.text = text.to_string();
-                self.typing.selected = selected;
-                self.typing.reversed = reversed;
-            }
-        }
+    }
+
+    /// The text was `was` and is another now.
+    fn became(&mut self, was: &str, cx: &mut Context<Self>) {
         self.next = None;
-        let blocks = self.page.read(text, self.typing.cursor());
-        self.show(&was, blocks, cx);
-        true
+        let blocks = self.page.read(&self.typing.text, self.typing.cursor());
+        self.show(was, blocks, cx);
     }
 
     /// Puts the caret after the last words.
