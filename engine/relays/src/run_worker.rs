@@ -100,7 +100,7 @@ pub fn execute(
                 (
                     "explicit",
                     format!(
-                        "Ahjo shut down while step {:?} ran its command, and stopped it; resume to run it again",
+                        "Ahjo shut down while step {:?} ran its command, and stopped it; it may have done part of its work. Check what it did before you resume: that runs it again from the start",
                         relay.card_name(step)
                     ),
                 )
