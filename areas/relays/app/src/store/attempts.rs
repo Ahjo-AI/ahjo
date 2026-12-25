@@ -419,10 +419,16 @@ mod tests {
         let later = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1,
             "tokens":{"input":1,"cache_write":2,"cache_read":3,"output":4}});
         let counted = "1 in · 2 cache write · 3 cache read · 4 out";
-        assert_eq!(said("running", later.clone()).as_deref(), Some(counted));
+        let price = "no price for its model";
+        assert_eq!(
+            said("running", later.clone()),
+            Some(format!("{counted} · {price}"))
+        );
         assert_eq!(
             said("stopped", later),
-            Some(format!("{counted} · 1 turn\u{2019}s tokens not known"))
+            Some(format!(
+                "{counted} · 1 turn\u{2019}s tokens not known · {price}"
+            ))
         );
     }
     #[test]
