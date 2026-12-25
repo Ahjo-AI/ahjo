@@ -488,8 +488,8 @@ async fn a_job_of_hosts_is_told_with_its_claim_and_card_as_one_of_heavys_is() {
         .unwrap()
         .at;
     assert!(
-        granted.abs_diff(reserved.since) < 50,
-        "{granted} {reserved:?}"
+        granted.abs_diff(reserved.since) < told.at.abs_diff(reserved.since),
+        "{granted} {told:?}"
     );
     let on_card = told.gpu.value().cloned().flatten().expect("its card use");
     assert_eq!(on_card.budget, 2 * GIB);

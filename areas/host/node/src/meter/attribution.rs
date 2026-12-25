@@ -85,7 +85,7 @@ pub async fn attribute(
     let host = unit
         .strip_prefix("host-")
         .and_then(|rest| rest.strip_suffix(".scope"))
-        .map(|claim| grant(records, claim, at));
+        .map(|claim| grant(records, claim));
     let procs = super::cgroup::processes(dir);
     let pid = match heavy.as_ref().map(|(_, pid)| *pid) {
         Some(pid) if procs.contains(&pid) => Some(pid),
@@ -133,13 +133,9 @@ pub async fn attribute(
     }
 }
 
-/// What Host's ledger in `folder` says the job of `claim` has at `at`, and
-/// what of that is of the graphics card.
-fn grant(
-    folder: &Path,
-    claim: &str,
-    at: u64,
-) -> Result<(HeavyReservation, Option<GpuClaim>), String> {
+/// What Host's ledger in `folder` says the job of `claim` has, and what of
+/// that is of the graphics card.
+fn grant(folder: &Path, claim: &str) -> Result<(HeavyReservation, Option<GpuClaim>), String> {
     let ledger = files::read(folder).map_err(|error| match error {
         Error::NoLedger(_) => "Host's ledger is not there".to_owned(),
         Error::Unreadable { why, .. } | Error::Broken { why, .. } => {
@@ -153,8 +149,8 @@ fn grant(
     } = granted
         .find(|grant| grant.claim == claim)
         .ok_or("Host's ledger has no such job")?;
-    // The ledger's times are on a clock of their own.
-    let since = at.saturating_sub(clock_ms().saturating_sub(granted_at));
+    // The ledger's times are on a clock of their own: both are read now.
+    let since = super::now_ms().saturating_sub(clock_ms().saturating_sub(granted_at));
     let card = needs.card.map(|card| GpuClaim {
         budget: match card {
             CardNeed::Whole => 0,
