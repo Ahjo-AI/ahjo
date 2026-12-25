@@ -246,7 +246,7 @@ impl Panel {
                         }
                         // Later answers leave the list where it was scrolled.
                         panel.reveal |= is_first;
-                        if panel.state.partial.is_some() {
+                        if panel.state.may_find_more() {
                             panel.search_in(STILL_READING_MS, asked, cx);
                         }
                     },

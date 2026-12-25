@@ -91,6 +91,10 @@ pub struct BrainSearchResults {
     /// The brain has not read every page yet, so more may be found in a moment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<PartialIndex>,
+    /// Words that no page holds and whose spelling could not be checked yet,
+    /// so more may be found in a moment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmended: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
