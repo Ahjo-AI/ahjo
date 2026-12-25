@@ -17,8 +17,8 @@ use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
     AskSearch, AskShow, AskTake, AskWait, Attachment, AttachmentList, AttachmentsListed,
     DeliveryDrop, DeliveryRetry, DeskBackup, DeskFind, DraftMedia, DrawnPicture, End, InboxList,
-    InboxMarkSeen, KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, Round, Status, Undelivered,
-    Verdict,
+    InboxMarkSeen, KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, ReadBy, Round, Status,
+    Undelivered, Verdict,
 };
 use ahjo_desk_server::{Backed, LISTING, Records};
 use ahjo_node_kit::product::{Args, BadWords, DESK, Held, Instance, serve};
@@ -299,7 +299,7 @@ impl Server {
     ) -> Result<(), Failed> {
         let mut words = Vec::new();
         for round in rounds {
-            let mut said = ask.text(round);
+            let mut said = ask.text(round, ReadBy::CommandLine);
             // The files are the home's.
             let is_here = self.instance.here().is_ok();
             if is_here && !args.has("--json") && round.media_marks().next().is_some() {
@@ -922,7 +922,7 @@ async fn export(args: Args) -> Result<(), Failed> {
         whole.push(server.show(&ask.id).await?);
     }
     let words: Vec<String> = (whole.iter())
-        .map(|ask| format!("## {}\n", ask.text(&ask.now)))
+        .map(|ask| format!("## {}\n", ask.text(&ask.now, ReadBy::CommandLine)))
         .collect();
     print(&args, &whole, words.join("\n"))
 }

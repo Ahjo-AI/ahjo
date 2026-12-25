@@ -2,6 +2,7 @@
 //! Desk's server sends it; `desk` puts the server's into it. Read
 //! leniently: a field added later is ignored, a missing one is empty. Nothing here does I/O.
 
+use ahjo_desk_contract as wire;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -99,8 +100,18 @@ pub struct Answer {
     pub comment: String,
     pub answers: BTreeMap<String, GrillAnswer>,
     pub at: String,
+    /// Where he gave it when it was not in the app or on the Desk's page,
+    /// such as `ChatGPT`.
+    pub via: Option<String>,
     /// The files he attached.
     pub attachments: Vec<Attached>,
+}
+
+impl Answer {
+    /// Where it was given, to follow whose it is ([`wire::given_on`]).
+    pub fn given_on(&self) -> String {
+        wire::given_on(self.via.as_deref())
+    }
 }
 
 /// The check a hands job's Done runs on its `out/`.
@@ -465,8 +476,8 @@ impl Ask {
     }
 
     /// The question of the round before that this one follows (named by
-    /// `was`, or the same title), and what he answered then.
-    pub fn followed_up(&self, q: &Question) -> Option<(u32, &Question, Option<&GrillAnswer>)> {
+    /// `was`, or the same title), the round, and what he answered then.
+    pub fn followed_up(&self, q: &Question) -> Option<(&Ask, &Question, Option<&GrillAnswer>)> {
         let prev = self.previous_grill()?;
         let old = match &q.was {
             Some(was) => prev.questions.iter().find(|o| &o.id == was),
@@ -476,7 +487,28 @@ impl Ask {
                 .find(|o| o.title.trim() == q.title.trim()),
         }?;
         let answer = prev.answer.as_ref().and_then(|a| a.answers.get(&old.id));
-        Some((prev.round(), old, answer))
+        Some((prev, old, answer))
+    }
+
+    /// What the round before asked in the question that `q` follows, and
+    /// what he said to it, with where he said it when that was a chat.
+    pub fn said_before(&self, q: &Question) -> Option<String> {
+        let (before, old, answer) = self.followed_up(q)?;
+        let was = match answer {
+            None => "nothing".into(),
+            Some(a) => {
+                let pick = a.pick.clone().unwrap_or_default();
+                match (pick.is_empty(), a.comment.trim()) {
+                    (true, "") => "nothing".into(),
+                    (false, "") => pick,
+                    (true, words) => format!("“{words}”"),
+                    (false, words) => format!("{pick} — “{words}”"),
+                }
+            }
+        };
+        let on = (before.answer.as_ref()).map_or_else(String::new, Answer::given_on);
+        let (round, title) = (before.round(), old.title.trim());
+        Some(format!("Round {round} asked “{title}”; you said{on} {was}"))
     }
 
     /// Every media item of the ask, its own first, then each option's.
@@ -495,95 +527,21 @@ impl Ask {
     }
 }
 
-const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-
-/// Whether the name brings its own letter or number ("B: a place",
-/// "2. Vessels"), and which.
-fn own_label(name: &str) -> Option<(&str, &str)> {
-    let mut chars = name.char_indices();
-    let (_, first) = chars.next()?;
-    let digits = name
-        .char_indices()
-        .take_while(|(_, c)| c.is_ascii_digit())
-        .count();
-    let end = if first.is_ascii_uppercase() {
-        1
-    } else if (1..=2).contains(&digits) {
-        digits
-    } else {
-        return None;
-    };
-    let rest = &name[end..];
-    let sep = rest.chars().next()?;
-    if !matches!(sep, ':' | '.' | ')') {
-        return None;
-    }
-    Some((&name[..end], rest[1..].trim_start()))
-}
-
-/// The option's letter as the user sees it: its own when its name
-/// brings one, else A, B, C by place.
+/// The option's letter as the user sees it ([`wire::letter`]).
 pub fn letter(options: &[Choice], i: usize) -> String {
-    match own_label(&options[i].name) {
-        Some((own, _)) => own.to_string(),
-        None => LETTERS
-            .get(i)
-            .map(|b| (*b as char).to_string())
-            .unwrap_or_else(|| "?".into()),
-    }
+    let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
+    wire::letter(&names, i).unwrap_or("?").into()
 }
 
 /// The option's name without the letter it brings.
 pub fn label(options: &[Choice], i: usize) -> String {
-    let name = options[i].name.as_str();
-    match own_label(name) {
-        Some((_, rest)) if !rest.is_empty() => rest.to_string(),
-        _ => name.to_string(),
-    }
+    wire::label(&options[i].name).into()
 }
 
-/// Which option a recommendation names: the whole name, or its start
-/// ("Quiet: keeps the floor readable" names "Quiet"), or its letter
-/// ("B: ..."), and only when exactly one option fits.
+/// Which option a recommendation names, if any ([`wire::recommended`]).
 pub fn recommended(options: &[Choice], recommend: &str) -> Option<usize> {
-    let r = recommend.trim();
-    if r.is_empty() || options.is_empty() {
-        return None;
-    }
-    let fits: Vec<usize> = (0..options.len())
-        .filter(|&i| {
-            let name = options[i].name.as_str();
-            let label = label(options, i);
-            names(r, name) || (!label.is_empty() && names(r, &label))
-        })
-        .collect();
-    if let [one] = fits.as_slice() {
-        return Some(*one);
-    }
-    if fits.len() > 1 {
-        // The longest name that fits is the one meant ("Only while
-        // holding" over "Only").
-        return fits.into_iter().max_by_key(|&i| options[i].name.len());
-    }
-    // "B: because" or "B." names option B.
-    let (head, sep) = r.split_at(r.char_indices().nth(1).map_or(r.len(), |(i, _)| i));
-    if head.len() == 1 && (sep.is_empty() || sep.starts_with([':', '.', ')', ','])) {
-        return (0..options.len()).find(|&i| letter(options, i) == head);
-    }
-    None
-}
-
-/// `r` starts with `name` and the name ends there (not "Quietly" for
-/// "Quiet").
-fn names(r: &str, name: &str) -> bool {
-    let name = name.trim();
-    if name.is_empty() || !r.starts_with(name) {
-        return false;
-    }
-    r[name.len()..]
-        .chars()
-        .next()
-        .is_none_or(|c| !c.is_alphanumeric())
+    let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
+    wire::recommended(&names, recommend)
 }
 
 /// How long an ask takes to answer, roughly, in taps: the queue answers
@@ -729,11 +687,20 @@ mod tests {
             "history":[{"id":"BQ1","round":1,"questions":[{"id":"q1","title":"Sky?"},{"id":"q2","title":"Grid?"}],
             "answer":{"verdict":"grill","answers":{"q1":{"pick":"Moss","comment":""}}}}]}"#;
         let ask: Ask = serde_json::from_str(json).unwrap();
-        let (round, old, answer) = ask.followed_up(&ask.questions[0]).unwrap();
-        assert_eq!((round, old.id.as_str()), (1, "q1"));
+        let (before, old, answer) = ask.followed_up(&ask.questions[0]).unwrap();
+        assert_eq!((before.round(), old.id.as_str()), (1, "q1"));
         assert_eq!(answer.unwrap().pick.as_deref(), Some("Moss"));
         let (_, old, answer) = ask.followed_up(&ask.questions[1]).unwrap();
         assert_eq!(old.title, "Grid?");
         assert!(answer.is_none());
+        // What he said on a chat is not told as said here.
+        let said = |ask: &Ask| ask.said_before(&ask.questions[0]).unwrap();
+        assert_eq!(said(&ask), "Round 1 asked “Sky?”; you said Moss");
+        let mut ask = ask;
+        ask.history[0].answer.as_mut().unwrap().via = Some("ChatGPT".into());
+        assert_eq!(
+            said(&ask),
+            "Round 1 asked “Sky?”; you said (on ChatGPT) Moss"
+        );
     }
 }

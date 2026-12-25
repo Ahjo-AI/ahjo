@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use ahjo_desk_model::{
-    Ask, Choice, Mark, MarkKind, Media, Question, Round, Verdict, one_line, option_text,
+    Answer, Ask, Choice, Mark, MarkKind, Media, Question, Round, Verdict, one_line, option_text,
 };
 use serde_json::Value;
 
@@ -105,8 +105,9 @@ fn summary(ask: &Ask, last: &Round, about: &About) -> String {
         said += &format!(": \"{comment}\"");
     }
     let (day, title) = (day(&answered_at(last)).to_owned(), &last.posted.title);
+    let on = (last.answer.as_ref()).map_or_else(String::new, Answer::given_on);
     let text = format!(
-        "{project} decision desk {id} ({bead}), round {number}, {day}: {title} {user} {said}"
+        "{project} decision desk {id} ({bead}), round {number}, {day}: {title} {user}{on} {said}"
     );
     match text.chars().count() > SUMMARY {
         true => {
@@ -172,10 +173,9 @@ fn add_round(ask: &Ask, round: &Round, user: &str, lines: &mut Vec<String>) {
         "" => String::new(),
         comment => format!(": \"{comment}\""),
     };
-    lines.push(format!("**{user}:** {}{comment}", answer(round)));
-    if given.verdict == Verdict::Marks {
-        lines.push("No verdict: the marks, words and comments are the answer.".into());
-    }
+    let on = given.given_on();
+    lines.push(format!("**{user}{on}:** {}{comment}", answer(round)));
+    lines.extend(round.without_verdict());
     let files = given.attachments.iter();
     lines.extend(files.map(|file| format!("Attached: {}", one_line(&file.name))));
     lines.push(String::new());
@@ -219,13 +219,15 @@ fn add_question(
     if let Some((before, old)) = ask.followed_up(round, question) {
         let (number, title) = (before.round, one_line(&old.title));
         let said = one_line(&before.grill_words(old));
+        let on = (before.answer.as_ref()).map_or_else(String::new, Answer::given_on);
         lines.extend([
-            format!("Follows round {number}'s \"{title}\", where {user} {said}."),
+            format!("Follows round {number}'s \"{title}\", where {user}{on} {said}."),
             String::new(),
         ]);
     }
     let said = one_line(&round.grill_words(question));
-    lines.extend([format!("**{user}:** {said}"), String::new()]);
+    let on = (round.answer.as_ref()).map_or_else(String::new, Answer::given_on);
+    lines.extend([format!("**{user}{on}:** {said}"), String::new()]);
 }
 
 /// The marks, each so that it reads alone.
