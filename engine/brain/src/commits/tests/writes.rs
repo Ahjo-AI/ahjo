@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use super::{Repository, WATCH, patient, settle, when};
-use crate::commits::Settle;
+use super::{Repository, Turn, WATCH, patient, settle, when};
+use crate::commits::git::Repo;
+use crate::commits::queue::in_line;
+use crate::commits::{Settle, folder};
 use crate::writes::version;
 use crate::{Brain, From, Written};
 
@@ -443,6 +445,39 @@ fn edited_after_a_kill(
         assert_eq!(desk.home.status(), ["MM other.md"], "{at}");
     }
     true
+}
+
+/// One who waits to commit gets the turn after the settling, and finds
+/// nothing stopped any more (ahjo-2vw8).
+#[test]
+fn a_write_is_settled_in_the_turn_that_commits_it() {
+    let mut desk = Desk::new("");
+    assert!(desk.home.die("journaled", "write over"));
+    desk.save(ALONE, "# Mine\n\nEdited.\n");
+    let pages = desk.home.pages();
+    settle(&pages, patient()).unwrap();
+    let brain = desk.home.brain();
+    let stopped = brain.kept().unwrap().1.remove(0);
+
+    let waiting = Rc::new(Cell::new(None));
+    let waits = waiting.clone();
+    when("done", move || {
+        let dir = folder(&Repo::of(&pages).unwrap().unwrap());
+        let line = dir.clone();
+        waits.set(Some(std::thread::spawn(move || {
+            let turn = Turn::take(&pages, patient()).unwrap();
+            turn.stopped().len()
+        })));
+        while in_line(&line) < 2 {
+            std::thread::yield_now();
+        }
+    });
+    let done = brain.settle(&stopped.id, Settle::Finish, false).unwrap();
+    WATCH.set(None);
+    assert!(done.committed.commit.is_some());
+    let waiting = waiting.take().expect("the settling came to its end");
+    assert_eq!(waiting.join().unwrap(), 0, "still listed as stopped");
+    assert!(brain.kept().unwrap().1.is_empty());
 }
 
 /// The server lives, and somebody saves at every step: as a new file, and into

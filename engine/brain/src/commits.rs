@@ -79,6 +79,8 @@ pub struct Turn {
     deadline: Instant,
     /// Whether its commit waits for another to be pushed with.
     pub is_local: bool,
+    /// The stopped write that it settles.
+    pub settles: Option<String>,
     /// What settling an earlier commit did.
     pub settled: Option<String>,
 }
@@ -502,6 +504,7 @@ impl Turn {
             journal,
             deadline,
             is_local: false,
+            settles: None,
             settled: None,
         };
         turn.clear_scratch();

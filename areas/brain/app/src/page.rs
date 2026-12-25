@@ -1,7 +1,7 @@
 //! The brain area's part in Swarm: a page without a tab that owns the
 //! Ctrl+Shift+B chord, and the Brain it shows in the window's panel. The
 //! panel's requests live here; its state and drawing stay apart.
-use crate::state::{self, Brain, SETTLE_MS};
+use crate::state::{self, Brain, SETTLE_MS, STILL_READING_MS};
 use ahjo_app_kit::widgets::select::Selectable;
 use ahjo_app_kit::{
     Host, Page,
@@ -220,9 +220,16 @@ impl Panel {
             cx.notify();
             return;
         };
+        self.search_in(SETTLE_MS, asked, cx);
+        cx.notify();
+    }
+
+    /// Searches after `ms` for what search `asked` was for, unless something
+    /// else is typed by then, and again while the brain still reads its pages.
+    fn search_in(&self, ms: u64, asked: u32, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(SETTLE_MS))
+                .timer(Duration::from_millis(ms))
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 if panel.state.asked != asked {
@@ -232,9 +239,15 @@ impl Panel {
                     BrainSearch {
                         query: panel.state.query.clone(),
                     },
-                    move |panel, result, _| {
-                        if panel.state.found(asked, result) {
-                            panel.reveal = true;
+                    move |panel, result, cx| {
+                        let is_first = panel.state.searching;
+                        if !panel.state.found(asked, result) {
+                            return;
+                        }
+                        // Later answers leave the list where it was scrolled.
+                        panel.reveal |= is_first;
+                        if panel.state.partial.is_some() {
+                            panel.search_in(STILL_READING_MS, asked, cx);
                         }
                     },
                     cx,
@@ -242,7 +255,6 @@ impl Panel {
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {

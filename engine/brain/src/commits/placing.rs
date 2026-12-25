@@ -658,6 +658,15 @@ impl Turn {
         Ok(Some(writes))
     }
 
+    /// Marks the stopped operation that this turn `settles`, if any, in the
+    /// turn that did it: no other comes between.
+    pub fn mark_settled(&self) -> Result<(), Error> {
+        match &self.settles {
+            Some(id) => self.settled(id, false),
+            None => Ok(()),
+        }
+    }
+
     /// The stopped operation `id` is settled, with its files as they are: a
     /// page that is gone has its own last file again if `is_left`.
     pub fn settled(&self, id: &str, is_left: bool) -> Result<(), Error> {
