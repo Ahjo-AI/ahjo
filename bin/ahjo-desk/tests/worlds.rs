@@ -303,3 +303,38 @@ fn a_worlds_stage_moves_while_someone_is_there(cx: &mut gpui::TestAppContext) {
     come(cx);
     moves_until(cx, "the narrow clip", |cx| is_moving(cx, Loop::Narrow));
 }
+
+/// A desk without a world shares the list with one that has: its rows and
+/// its head read on the ground the window wears, whichever desk's ask is in
+/// front and whichever theme is chosen (ahjo-1om0.2).
+#[gpui::test]
+fn a_desk_without_a_world_reads_beside_one_that_has(cx: &mut gpui::TestAppContext) {
+    use ahjo_app_kit::theme::{Direction, contrast, theme};
+    let korpi = FakeDesk::in_world("Korpi", vec![picture_ask("KQ1")]);
+    let plain = FakeDesk::start(vec![words_ask("AH1")]);
+    let dir = scratch("plain-beside-world");
+    let (app, cx) = open_desks(&[("Korpi", &korpi), ("Ahjo", &plain)], &dir, cx);
+    until(cx, "Korpi's world and both asks", |cx| {
+        app.read_with(cx, |a, _| a.world(0).is_some() && a.queue().len() == 2)
+    });
+    for chosen in Direction::ALL {
+        app.update(cx, |a, cx| a.set_theme(Some(chosen), cx));
+        for (d, id) in [(0, "KQ1"), (1, "AH1")] {
+            app.update(cx, |a, cx| a.open(Some((d, id.into())), cx));
+            cx.run_until_parked();
+            let worn = cx.update(|_, cx| theme(cx).clone());
+            app.read_with(cx, |a, _| {
+                let own = a.world(0).unwrap().theme(&a.base).surface;
+                assert_eq!(worn.surface == own, d == 0, "{id} in front");
+                let rows = a.theme_of(1, &worn);
+                for ink in [rows.text, rows.text2] {
+                    for ground in [worn.surface, worn.raised] {
+                        let reads = contrast(ink, ground);
+                        assert!(reads >= 4.5, "{chosen:?}, {id} in front: {reads}");
+                    }
+                }
+                assert_eq!(rows.ty.display, a.base.ty.display, "in its own face");
+            });
+        }
+    }
+}

@@ -865,6 +865,24 @@ impl DeskApp {
         self.desks.get(d)?.world.as_ref()
     }
 
+    /// The theme desk `d`'s rows and head are drawn in, in a window that
+    /// wears `worn`: its world's. A desk without one keeps the faces of the
+    /// theme chosen, in the colours of the ground it stands on, which may be
+    /// another desk's world.
+    pub fn theme_of(
+        &self,
+        d: usize,
+        worn: &ahjo_app_kit::theme::Theme,
+    ) -> ahjo_app_kit::theme::Theme {
+        match self.world(d) {
+            Some(world) => world.theme(&self.base),
+            None => ahjo_app_kit::theme::Theme {
+                ty: self.base.ty.clone(),
+                ..worn.clone()
+            },
+        }
+    }
+
     /// Open asks on desk `d`. A notice asks nothing and is not counted.
     pub fn waiting_on(&self, d: usize) -> usize {
         let asks = self.desks[d].asks.iter();

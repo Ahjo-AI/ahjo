@@ -474,12 +474,8 @@ impl DeskApp {
         let queue = self.listed();
         let answered_list = self.list == List::Answered;
         let by_project = !answered_list && self.config.order == crate::desk::Order::ByProject;
-        // Each desk's theme in its world, made once for all its rows.
-        let worlds: Vec<Option<Theme>> = self
-            .desks
-            .iter()
-            .map(|d| d.world.as_ref().map(|w| w.theme(&self.base)))
-            .collect();
+        // Each desk's theme, made once for all its rows.
+        let themes: Vec<Theme> = (0..self.desks.len()).map(|d| self.theme_of(d, t)).collect();
         let mut rows: Vec<AnyElement> = Vec::new();
         // What he answered goes under the day it left Waiting (AH124).
         let now = time::OffsetDateTime::now_utc();
@@ -506,7 +502,6 @@ impl DeskApp {
                     day_was = Some(day);
                 }
             }
-            let rt = worlds[k.0].clone().unwrap_or_else(|| self.base.clone());
             // Its mark stands alone while it goes from row to row, and the
             // row lights as it comes.
             let on = match moment.filter(|_| self.mark_travels(moment)) {
@@ -515,7 +510,7 @@ impl DeskApp {
                 None => 1.,
             };
             let words = DeskApp::row_words(moment, k);
-            let row = self.ask_row(t, &rt, k, &ask, (width, on, words), cx);
+            let row = self.ask_row(t, &themes[k.0], k, &ask, (width, on, words), cx);
             let (key, right) = (k.clone(), Target::Ask(k.clone()));
             let row = div().flex_none().child(
                 // Known by its ask, not its place: asks arrive and leave
@@ -572,7 +567,7 @@ impl DeskApp {
                         .flex()
                         .flex_col()
                         .child(self.rows_gone(moment, &queue, &|d| {
-                            worlds[d].as_ref().map(|world| world.surface)
+                            self.world(d).map(|_| themes[d].surface)
                         }))
                         .child(
                             pane::scroll("rail")
@@ -1015,8 +1010,7 @@ impl DeskApp {
     ) -> Stateful<Div> {
         let name = self.desks[d].name();
         let world = self.world(d);
-        let wt = world.map(|w| w.theme(&self.base));
-        let gt = wt.as_ref().unwrap_or(&self.base);
+        let gt = &self.theme_of(d, t);
         let waiting = self.waiting_on(d);
         div()
             .id(("group", d))
@@ -1318,10 +1312,7 @@ impl DeskApp {
                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.open_on_web(cx))),
             );
         let face = (moment.filter(|m| m.opens).zip(key.as_ref())).map(|(m, key)| {
-            let mut face = self.base.clone();
-            if let Some(world) = self.world(key.0) {
-                face = world.theme(&self.base);
-            }
+            let face = self.theme_of(key.0, t);
             let row = m.before.rows.get(key).map(|row| f32::from(row.size.width));
             let width = row.unwrap_or(tokens::FOLDED_ROW.0);
             self.ask_row(t, &face, key, ask, (width, 0., 1.), cx)
