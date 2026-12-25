@@ -6,7 +6,7 @@ use super::*;
 pub(super) enum Waiting {
     /// `sent` is the open card, and what stood in its fields when this was asked.
     Board {
-        patch: RelayChange,
+        patch: Box<RelayChange>,
         sent: Option<(String, EditorSnapshot)>,
     },
     Move {
@@ -73,7 +73,7 @@ impl RelaysPage {
                 Waiting::Board { patch, sent } => {
                     let is_gone = deleted_card(&patch).is_some_and(|id| !self.on_board(id));
                     if !is_gone {
-                        self.write_board_sent(patch, WriteMode::Queued, sent, cx);
+                        self.write_board_sent(*patch, WriteMode::Queued, sent, cx);
                     }
                 }
                 Waiting::Move { id, to } => self.move_waited(&id, to, cx),

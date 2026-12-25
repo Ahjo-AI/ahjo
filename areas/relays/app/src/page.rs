@@ -1248,7 +1248,10 @@ impl RelaysPage {
     fn write_board(&mut self, patch: RelayChange, mode: WriteMode, cx: &mut Context<Self>) {
         let sent = (self.editor.as_ref()).map(|ed| (ed.id.clone(), self.editor_snapshot(ed, cx)));
         if self.is_saving() {
-            self.wait(waiting::Waiting::Board { patch, sent });
+            self.wait(waiting::Waiting::Board {
+                patch: Box::new(patch),
+                sent,
+            });
             return;
         }
         self.write_board_sent(patch, mode, sent, cx);
@@ -1290,7 +1293,7 @@ impl RelaysPage {
         let deleted_card = waiting::deleted_card(&patch).map(str::to_owned);
         self.writing = true;
         self.in_flight = Some(waiting::Waiting::Board {
-            patch: patch.clone(),
+            patch: Box::new(patch.clone()),
             sent: None,
         });
         let request = edits::board_edit(slug, vec![patch.clone()], relay.rev, etag);
