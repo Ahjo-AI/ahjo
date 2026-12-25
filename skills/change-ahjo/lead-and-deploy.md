@@ -60,15 +60,21 @@ folders and seats those runs point to (`relays/folder-attempts`,
 `swarm-<page>.png`, `desk.png` and `brain.png`, go to the folder it prints,
 with the build and node logs. It stops only what it started, by process
 id, on any exit. A try takes about a minute when the try builds are warm;
-a commit far from the last one tried adds its compile time.
+a commit far from the last one tried adds its compile time. Tries go one at a
+time: a second one says whose try it waits for and starts when that one ends,
+so it needs no loop of yours. Run it as a background job, since the wait and
+`heavy`'s queue can outlast your tool's time limit.
 
 A journey is walked with `--step`s, run in Swarm in order after the
 pages: `open` (as `--page`), `click <x> <y>` at the pixels of the last
-screenshot, `type <text>`, `key enter|escape|tab|...` and `shot <name>`
+screenshot, `dblclick <x> <y>`, `type <text>`, `key enter|escape|tab|...` and `shot <name>`
 (`swarm-<name>.png`). Clicks and keys are posted to the scratch window
 alone, never through their keyboard or mouse. They carry no Alt or Ctrl, so
 a chord runs from the Keys panel: click Keys at the tab bar's right,
-type the row's words and press Enter. Take a first try's screenshot to find
+type the row's words and press Enter. `copied <x> <y> <x2> <y2>` drags over
+text, prints what the app copied and puts the user's clipboard back as it
+was; on a locked Windows no program gets the clipboard, so it fails, says so
+and touches nothing. Take a first try's screenshot to find
 the Keys button:
 
 ```sh
@@ -81,14 +87,15 @@ A step that starts with `desk` or `brain` runs in that app instead
 (`shot <name>` then saves `desk-<name>.png`). A click lands in the deepest
 window under its pixel, so a click on a web view's page reaches the page,
 and `eval <script>` reads a value back from the app's web page through its
-DevTools port, printed and kept in `eval.txt`. The fake desk publishes an
-HTML page (`try-page`, shown first); Comment, then a mark on its heading
-(the pixels are for the default size):
+DevTools port, printed and kept in `eval.txt`. The fake desk opens on a
+choice (`try-pick`) and publishes an HTML page (`try-page`): open it from
+the list, then Comment, then a mark on its heading (the pixels are for the
+default size):
 
 ```sh
-skills/change-ahjo/try-windows <commit> --app desk --step 'desk eval document.title' \
-  --step 'desk click 850 51' --step 'desk click 900 120' --step 'desk shot marked' \
-  --step "desk eval document.querySelectorAll('[data-desk-mark]').length"
+skills/change-ahjo/try-windows <commit> --app desk --step 'desk click 157 265' --step 'desk wait 3' \
+  --step 'desk eval document.title' --step 'desk click 907 53' --step 'desk click 1010 133' \
+  --step 'desk shot marked' --step "desk eval document.querySelectorAll('[data-desk-mark]').length"
 ```
 
 The scratch files hold two HTML prototypes for Files to run (ADR 0006):

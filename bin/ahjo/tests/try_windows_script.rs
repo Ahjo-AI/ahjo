@@ -1,0 +1,172 @@
+//! `skills/change-ahjo/try-windows`, up to its builds: tries take turns. Run
+//! as a copy with its Windows folders replaced by the trial's own and with
+//! stand-ins for `git`, `heavy` and `wslpath`, so that nothing here reaches
+//! Windows, the user's apps or the real try checkouts. The stand-in builds
+//! fail, which ends a try before it starts any app.
+#![cfg(target_os = "linux")]
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ahjo_testkit::tmux::write_script;
+use ahjo_testkit::{fresh_dir, timeout};
+
+const SCRIPT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../skills/change-ahjo/try-windows"
+);
+
+const GIT: &str = r#"#!/bin/sh
+case "$*" in *rev-parse*) echo 0123456789abcdef0123456789abcdef01234567 ;; esac
+"#;
+
+/// A build that leaves a server running, as cargo may leave sccache's, waits
+/// for the trial's word and then fails.
+const HEAVY: &str = r#"#!/bin/sh
+sleep 60 > /dev/null 2>&1 &
+echo $$ >> "$TRIAL/builds"
+echo $! >> "$TRIAL/servers"
+while [ ! -e "$TRIAL/go" ]; do sleep 0.05; done
+exit 1
+"#;
+
+struct Trial {
+    dir: PathBuf,
+}
+
+impl Trial {
+    fn new() -> Trial {
+        let dir = fresh_dir("ahjo-try-windows-script");
+        // The WSL checkout too, which the stand-in `git` does not make.
+        for made in ["tools", "home/.cache/ahjo-dev/try", "win", "run"] {
+            std::fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        let wslpath = "#!/bin/sh\necho \"$2\"\n";
+        for (name, text) in [("git", GIT), ("heavy", HEAVY), ("wslpath", wslpath)] {
+            write_script(&dir.join("tools").join(name), text);
+        }
+        let mut script = std::fs::read_to_string(SCRIPT).unwrap();
+        for (name, value) in [("WIN", "win"), ("RUN", "run/$$")] {
+            let lines: Vec<&str> = (script.lines())
+                .filter(|line| line.starts_with(&format!("{name}=")))
+                .collect();
+            let [line] = lines[..] else {
+                panic!("the script sets {name} on one line of its own: {lines:?}")
+            };
+            let own = format!("{name}=\"{}/{value}\"", dir.display());
+            script = script.replace(line, &own);
+        }
+        write_script(&dir.join("try-windows"), script);
+        Trial { dir }
+    }
+
+    fn start(&self, commit: &str) -> Child {
+        let tools = self.dir.join("tools");
+        Command::new("/bin/bash")
+            .arg(self.dir.join("try-windows"))
+            .args([commit, "--app", "swarm"])
+            .current_dir(&self.dir)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
+            .env("HOME", self.dir.join("home"))
+            .env("AHJO_TMUX", "true")
+            .env("TRIAL", &self.dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Starts a try and waits until both its builds run.
+    fn start_building(&self, commit: &str) -> Child {
+        let child = self.start(commit);
+        let until = Instant::now() + timeout(Duration::from_secs(20));
+        while self.pids("servers").len() < 2 {
+            assert!(Instant::now() < until, "the try never came to build");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child
+    }
+
+    /// The `builds` that ran, or the `servers` they left running.
+    fn pids(&self, kind: &str) -> Vec<String> {
+        let pids = std::fs::read_to_string(self.dir.join(kind)).unwrap_or_default();
+        pids.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        // Lets every stand-in build end, on a failed test too.
+        let _ = std::fs::write(self.dir.join("go"), "");
+        for pid in self.pids("servers") {
+            let _ = Command::new("kill").arg(pid).status();
+        }
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn is_running(pid: &str) -> bool {
+    Path::new("/proc").join(pid).exists()
+}
+
+/// ahjo-upx1: a second try waits, says once whose try it waits for, and has
+/// its turn when that one ends, whatever its builds left running.
+#[test]
+fn a_second_try_waits_its_turn_and_says_whose_it_waits_for() {
+    let trial = Trial::new();
+    let mut first = trial.start_building("first-commit");
+
+    let mut second = trial.start("second-commit");
+    let mut said = BufReader::new(second.stderr.take().unwrap());
+    let mut waits = String::new();
+    said.read_line(&mut waits).unwrap();
+    let whose = format!(
+        "first-commit, pid {} in {}",
+        first.id(),
+        trial.dir.display()
+    );
+    assert!(
+        waits.contains("waiting for another try to end: "),
+        "{waits}"
+    );
+    assert!(waits.contains(&whose), "{waits}");
+    assert_eq!(
+        trial.pids("servers").len(),
+        2,
+        "the second try did not wait"
+    );
+
+    std::fs::write(trial.dir.join("go"), "").unwrap();
+    let mut rest = String::new();
+    said.read_to_string(&mut rest).unwrap();
+    first.wait().unwrap();
+    second.wait().unwrap();
+    assert!(!rest.contains("waiting"), "{rest}");
+    assert!(rest.contains("build failed"), "{rest}");
+    // The first try's builds left servers that run on: none held its turn.
+    for pid in &trial.pids("servers")[..2] {
+        assert!(
+            is_running(pid),
+            "the second try waited for what the first one's build left running"
+        );
+    }
+}
+
+/// The next try uses the same checkouts, so a stopped one leaves no build at
+/// work in them, nor queued for its turn there.
+#[test]
+fn a_stopped_try_stops_its_builds() {
+    let trial = Trial::new();
+    let mut stopped = trial.start_building("a-commit");
+    let pid = stopped.id().to_string();
+    assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+    stopped.wait().unwrap();
+    for build in trial.pids("builds") {
+        assert!(!is_running(&build), "build {build} runs on");
+    }
+}

@@ -7,9 +7,13 @@
 #                                its window placed off every screen
 #   shot <app> <png>             capture the app's window, wherever it is
 #   click <app> <x> <y>          a left click at the screenshot's pixel x, y
+#   dblclick <app> <x> <y>       a double click there, as click's
 #   rclick <app> <x> <y>         a right click there, as click's
 #   select <app> <x> <y> <x2> <y2>  the left button held from x, y to x2, y2
 #                                and let go there, as selecting words
+#   copied <app> <x> <y> <x2> <y2>  select's drag, and the text the app then
+#                                put on the clipboard, as JSON in result.txt
+#                                (null for none); the clipboard is put back
 #   hover <app> <selector>       the mouse over the middle of that element
 #                                of the app's web page, through DevTools
 #   drag <app> <selector> <dx> <dy>  a left-button drag from the middle of
@@ -101,6 +105,124 @@ function Shown-Page([string]$app) {
     }
     $page
 }
+# The user's clipboard, held in this process's memory alone while a step reads
+# what an app copied. Kept whole or not at all: what cannot be put back as it
+# was stops the step before anything is changed.
+function Add-Clip {
+    Add-Type @"
+using System; using System.Collections.Generic; using System.ComponentModel;
+using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class Clip {
+  [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll", SetLastError = true)] static extern bool EmptyClipboard();
+  [DllImport("user32.dll", SetLastError = true)] static extern uint EnumClipboardFormats(uint format);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetClipboardData(uint format);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetClipboardData(uint format, IntPtr data);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClipboardFormatName(uint format, StringBuilder name, int max);
+  [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr m);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr m);
+  [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr m);
+  [DllImport("user32.dll")] static extern IntPtr CopyImage(IntPtr image, uint type, int w, int h, uint flags);
+  [DllImport("gdi32.dll")] static extern IntPtr CopyEnhMetaFile(IntPtr m, IntPtr none);
+  const uint Text = 13, Bitmap = 2, MetafilePict = 3, Palette = 9, EnhMetafile = 14;
+  static List<KeyValuePair<uint, object>> held;
+  static uint kept;
+
+  // Another program has the clipboard for moments: asked again until then.
+  static void Open(IntPtr window, int seconds) {
+    for (int i = 0; !OpenClipboard(window); i++) {
+      int error = Marshal.GetLastWin32Error();
+      if (i >= seconds * 10) throw new Win32Exception(error, "Windows refused the clipboard (OpenClipboard error " + error + ")");
+      Thread.Sleep(100);
+    }
+  }
+  static string Name(uint format) {
+    var name = new StringBuilder(256);
+    return GetClipboardFormatName(format, name, 256) > 0 ? name.ToString() : "format " + format;
+  }
+  static byte[] Bytes(IntPtr memory) {
+    IntPtr at = memory == IntPtr.Zero ? IntPtr.Zero : GlobalLock(memory);
+    if (at == IntPtr.Zero) return null;
+    try {
+      var bytes = new byte[(long)GlobalSize(memory)];
+      Marshal.Copy(at, bytes, 0, bytes.Length);
+      return bytes;
+    } finally { GlobalUnlock(memory); }
+  }
+
+  // Holds all the clipboard has; changes nothing.
+  public static void Keep(IntPtr window) {
+    var all = new List<KeyValuePair<uint, object>>();
+    Open(window, 2);
+    try {
+      for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f)) {
+        // Windows makes these again from the bitmap and the enhanced
+        // metafile it lists beside them.
+        if (f == Palette || f == MetafilePict) continue;
+        // OLE's notes on the program that copied, not something copied.
+        if (Name(f) == "DataObject" || Name(f) == "Ole Private Data") continue;
+        // 0x80 to 0x8F and 0x200 to 0x3FF mean something to their owner alone.
+        bool own = (f >= 0x80 && f < 0x90) || (f >= 0x200 && f < 0x400);
+        object data = null;
+        if (f == EnhMetafile || f == Bitmap) {
+          IntPtr from = GetClipboardData(f);
+          IntPtr copy = f == Bitmap ? CopyImage(from, 0, 0, 0, 0) : CopyEnhMetaFile(from, IntPtr.Zero);
+          if (copy != IntPtr.Zero) data = copy;
+        } else if (!own) data = Bytes(GetClipboardData(f));
+        if (data == null) throw new Exception("the clipboard holds what this step could not put back (" + Name(f) + "): left as it is, nothing selected");
+        all.Add(new KeyValuePair<uint, object>(f, data));
+      }
+    } finally { CloseClipboard(); }
+    held = all;
+    kept = GetClipboardSequenceNumber();
+  }
+
+  // The text put there since Keep, null for none, with what was held put
+  // back. A clipboard nobody wrote to is not touched; one that another
+  // program than those named wrote to is the user's, so neither read nor
+  // changed.
+  public static string TakeAndPutBack(IntPtr window, string[] programs) {
+    for (int i = 0; GetClipboardSequenceNumber() == kept; i++) {
+      if (i >= 20) return null;
+      Thread.Sleep(100);
+    }
+    // Long, since what is held is lost if Windows locks just now.
+    Open(window, 60);
+    try {
+      uint pid; GetWindowThreadProcessId(GetClipboardOwner(), out pid);
+      // gpui copies without an owner.
+      if (GetClipboardOwner() != IntPtr.Zero) {
+        string by = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+        if (Array.IndexOf(programs, by) < 0) throw new Exception(by + " wrote to the clipboard meanwhile: left as it is, not read");
+      }
+      byte[] bytes = Bytes(GetClipboardData(Text));
+      string text = bytes == null ? null : Encoding.Unicode.GetString(bytes);
+      if (text != null && text.IndexOf('\0') >= 0) text = text.Substring(0, text.IndexOf('\0'));
+      if (!EmptyClipboard()) throw new Win32Exception(Marshal.GetLastWin32Error());
+      var lost = new List<string>();
+      foreach (var one in held) {
+        IntPtr data;
+        if (one.Value is IntPtr) data = (IntPtr)one.Value;
+        else {
+          var was = (byte[])one.Value;
+          data = GlobalAlloc(2, (UIntPtr)(ulong)was.Length);  // GMEM_MOVEABLE
+          IntPtr at = GlobalLock(data);
+          if (at != IntPtr.Zero) { Marshal.Copy(was, 0, at, was.Length); GlobalUnlock(data); }
+        }
+        if (SetClipboardData(one.Key, data) == IntPtr.Zero) lost.Add(Name(one.Key));
+      }
+      if (lost.Count > 0) throw new Exception("NOT put back on the clipboard: " + string.Join(", ", lost));
+      return text;
+    } finally { CloseClipboard(); }
+  }
+}
+"@
+}
 # Taken by one run only: a step whose start had to be asked for again is not
 # done twice.
 $n = $null
@@ -124,6 +246,7 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref POINT p);
   [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr h, POINT p, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint GetClassLong(IntPtr h, int index);
   [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int max);
   [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] public static extern int RmStartSession(out uint session, int flags, System.Text.StringBuilder key);
@@ -259,7 +382,7 @@ public static class Win {
             if (-not $ok) { throw "PrintWindow refused $app's window" }
             $b.Save($png, [System.Drawing.Imaging.ImageFormat]::Png); $b.Dispose()
         }
-        "click" {
+        { $_ -in "click", "dblclick" } {
             $app, $x, $y = $words[1], [int]$words[2], [int]$words[3]
             $h = Window-Of ([int]((Get-Content -LiteralPath (Join-Path $Run "$app.pid"))[0]))
             # A screenshot is the whole window: its pixel is the window's
@@ -274,9 +397,20 @@ public static class Win {
             [Win]::PostMessage($h, 0x0201, [IntPtr]1, $at) | Out-Null       # WM_LBUTTONDOWN
             Start-Sleep -Milliseconds 80
             [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $at) | Out-Null  # WM_LBUTTONUP
+            if ($words[0] -eq "dblclick") {
+                # The second press as Windows itself sends it: a message of
+                # its own to a window whose class asks for one (CS_DBLCLKS, a
+                # web view's), a plain press to the others, which count.
+                $asks = [Win]::GetClassLong($h, -26) -band 0x0008           # GCL_STYLE
+                $press = if ($asks) { 0x0203 } else { 0x0201 }              # WM_LBUTTONDBLCLK
+                Start-Sleep -Milliseconds 40
+                [Win]::PostMessage($h, $press, [IntPtr]1, $at) | Out-Null
+                Start-Sleep -Milliseconds 40
+                [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $at) | Out-Null
+            }
             Start-Sleep -Milliseconds 700
         }
-        { $_ -in "rclick", "select" } {
+        { $_ -in "rclick", "select", "copied" } {
             # Posted as click's are, to the deepest child under the first
             # pixel; a held button's moves carry MK_LBUTTON, as a real
             # drag's do, so the app sees the button held.
@@ -287,6 +421,18 @@ public static class Win {
             Write-Utf8 "result.txt" (Class-Of $h)
             $lp = { param($px, $py) [IntPtr](($py -shl 16) -bor ($px -band 0xffff)) }
             $at = & $lp $p.X $p.Y
+            if ($words[0] -eq "copied") {
+                Add-Clip
+                # Windows lets only a program with a window put data there.
+                $own = New-Object System.Windows.Forms.Form
+                try { [Clip]::Keep($own.Handle) } catch {
+                    $here = (Get-Process -Id $PID).SessionId
+                    if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $here }) {
+                        throw "Windows is locked, and no program gets the clipboard then: nothing selected, the clipboard not touched. Run it when it is unlocked."
+                    }
+                    throw $_.Exception.GetBaseException().Message
+                }
+            }
             [Win]::PostMessage($h, 0x0200, [IntPtr]::Zero, $at) | Out-Null  # WM_MOUSEMOVE
             Start-Sleep -Milliseconds 150
             if ($words[0] -eq "rclick") {
@@ -303,6 +449,11 @@ public static class Win {
                 }
                 Start-Sleep -Milliseconds 80
                 [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $to) | Out-Null  # WM_LBUTTONUP
+            }
+            if ($words[0] -eq "copied") {
+                try { $text = [Clip]::TakeAndPutBack($own.Handle, @("ahjo-$app", "msedgewebview2")) }
+                catch { throw $_.Exception.GetBaseException().Message }
+                Write-Utf8 "result.txt" $(if ($null -eq $text) { "null" } else { ConvertTo-Json -InputObject $text -Compress })
             }
             Start-Sleep -Milliseconds 700
         }
