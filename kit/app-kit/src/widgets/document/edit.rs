@@ -560,7 +560,9 @@ impl<'a> On<'a> {
                 false => (into.lead.clone(), into.depth),
             };
             let own = part.lead.clone();
-            part.lead = format!("{lead}{own}");
+            // The first space after a quote's mark is the mark's.
+            let space = if lead.ends_with('>') { " " } else { "" };
+            part.lead = format!("{lead}{space}{own}");
             part.quotes += into.quotes;
             part.depth += depth;
             if n > 0 {

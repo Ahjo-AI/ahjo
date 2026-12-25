@@ -447,12 +447,16 @@ impl Words {
             .drain(letters.start.min(len)..letters.end.min(len));
     }
 
-    /// Takes letters out; a line does not begin with the spaces after them.
+    /// Takes letters out; a line does not begin with the spaces after them,
+    /// and spaces alone are no words.
     pub fn erase(&mut self, letters: Range<usize>) {
         let at = letters.start;
         self.cut(letters);
         if at > 0 && self.letters[at - 1].char() == '\n' {
             self.cut(at..self.spaces_after(at));
+        }
+        if at == 0 && self.letters.iter().all(Letter::is_space) {
+            self.letters.clear();
         }
     }
 
