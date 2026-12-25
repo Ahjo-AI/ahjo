@@ -2622,3 +2622,74 @@ async fn a_chats_launch_at_a_start_up_question_says_how_to_go_on() {
         .await;
     }
 }
+
+/// A chat gets an agent's whole answer, longer than its screen and than one
+/// tool result, by reads alone: `session_show` names the call, and each part
+/// says how to get the one before it (ahjo-8zt8.10).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_reads_a_long_answer_whole_in_parts() {
+    let Some((tmux, node)) = fresh_node_with("ahjo-long-answer", DOOR) else {
+        return;
+    };
+    // Says when anything is typed into it, as an agent asked again would be.
+    let agent = "stty -echo; for n in $(seq 400); do \
+                 echo \"line $n of what the agent found, in words that take some room\"; done; \
+                 read -rsn1; echo asked; sleep 600";
+    let size = ["-x", "100", "-y", "30"];
+    let new = ["new-session", "-d", "-s", "agent"];
+    tmux.run(&[&new[..], &size[..], &["bash", "-c", agent]].concat());
+    let captured = || tmux.run(&["capture-pane", "-p", "-S", "-", "-t", "agent"]);
+    ahjo_testkit::tmux::eventually("the whole answer written", || {
+        captured().contains("line 400 of").then_some(())
+    })
+    .await;
+    let door = node.door();
+    let chat =
+        async |tool: &str, arguments: Value| call(door, "/mcp/assistant", tool, arguments).await;
+    let mut shown = json!(null);
+    for tries in 0.. {
+        let answer = chat("session_show", json!({ "session": "agent" })).await;
+        shown = answer["structuredContent"].clone();
+        if shown["screen"]
+            .as_str()
+            .is_some_and(|screen| screen.contains("line 400 of"))
+        {
+            break;
+        }
+        assert!(tries < 100, "the session was never read: {shown}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!shown["screen"].as_str().unwrap().contains("line 300 of"));
+
+    let above = shown["above"].as_str().expect("what is above the screen");
+    let (_, read) = above.split_once("command_read ").expect(above);
+    let mut read: Value = serde_json::from_str(read).unwrap();
+    let (mut whole, mut parts) = (Vec::new(), 0);
+    loop {
+        let answer = chat("command_read", read.clone()).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        let part = &answer["structuredContent"];
+        assert!(part.to_string().len() < 11_000, "{part}");
+        let lines = part["text"].as_str().unwrap().lines();
+        whole.splice(0..0, lines.map(str::to_owned));
+        parts += 1;
+        let Some(next) = part["next_cursor"].as_str() else {
+            break;
+        };
+        let cut = part["cut"].as_str().unwrap();
+        assert!(
+            cut.contains(&format!("the same call with cursor {next}")),
+            "{cut}"
+        );
+        read["arguments"]["cursor"] = json!(next);
+    }
+    assert!(parts > 1, "{parts}");
+    assert_eq!(whole, captured().trim_end().lines().collect::<Vec<_>>());
+    assert!(whole[0].starts_with("line 1 of"), "{}", whole[0]);
+    assert!(!whole.iter().any(|line| line == "asked"));
+
+    read["arguments"]["cursor"] = json!("4000");
+    let gone = error_of(&chat("command_read", read).await);
+    let gone = gone["message"].as_str().unwrap();
+    assert!(gone.contains("read again without cursor"), "{gone}");
+}

@@ -518,30 +518,68 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
     let (session, pane) = target(&ctx, &args.session, args.pane).await?;
     let (server, own) = ctx.hub.pane(pane).context("the pane went")?;
     let input_blocked = server.engine.input_blocked(own).await?;
-    let (cut, text) = if all || args.lines.is_some() {
+    let (cut, next_cursor, text) = if all || args.lines.is_some() || args.cursor.is_some() {
         let capture = search::capture(server.backend(), own).await?;
         let plain = strip_escapes(&capture);
         let lines: Vec<_> = plain.trim_end().lines().collect();
-        let keep = args.lines.unwrap_or(lines.len());
-        let left_out = lines.len().saturating_sub(keep);
-        let cut = (left_out > 0).then(|| {
-            format!(
-                "the newest {keep} of {} lines; --lines <n> or --all for more",
-                lines.len()
-            )
+        // A cursor is how many lines are above the part it came with.
+        let end = match &args.cursor {
+            None => lines.len(),
+            Some(cursor) => (cursor.trim().parse().ok())
+                .filter(|end| (1..=lines.len()).contains(end))
+                .with_context(|| {
+                    format!("{cursor:?} is no cursor of this session's lines now; read again without cursor")
+                })?,
+        };
+        let mut start = end.saturating_sub(args.lines.unwrap_or(end));
+        let is_chat = ahjo_node_kit::mcp::summary(None);
+        if is_chat {
+            start += end - start - newest_within(&lines[start..end], CHAT_PART);
+        }
+        let of = lines.len();
+        let cut = (start > 0 || end < of).then(|| match (is_chat, &args.cursor) {
+            (false, None) => {
+                format!(
+                    "the newest {} of {of} lines; --lines <n> or --all for more",
+                    end - start
+                )
+            }
+            _ if start == 0 => format!("lines 1 to {end} of {of}: the first there are"),
+            _ => format!(
+                "lines {} to {end} of {of}; for the ones above, the same call with cursor {start}",
+                start + 1
+            ),
         });
-        (cut, lines[left_out..].join("\n"))
+        let next = (start > 0).then(|| start.to_string());
+        (cut, next, lines[start..end].join("\n"))
     } else {
-        (None, visible(&ctx, pane).await?.trim_end().into())
+        (None, None, visible(&ctx, pane).await?.trim_end().into())
     };
     Ok(SessionReadout {
         node: ctx.node.clone(),
         session: session.id,
         pane,
         cut,
+        next_cursor,
         input_blocked,
         text,
     })
+}
+
+/// The most bytes of lines that a chat gets in one answer of `session read`:
+/// its client cuts a long answer, and the whole scrollback was 70 KB
+/// (ahjo-8zt8.10).
+const CHAT_PART: usize = 10_000;
+
+/// How many of the last of `lines` take at most `most` bytes in an answer,
+/// one at least.
+fn newest_within(lines: &[&str], most: usize) -> usize {
+    let mut taken = 0;
+    let fits = lines.iter().rev().take_while(|line| {
+        taken += ahjo_node_kit::mcp::size(line);
+        taken <= most
+    });
+    fits.count().max(1).min(lines.len())
 }
 
 async fn send_text(ctx: Arc<Ctx>, args: SessionSend) -> Result<SessionSent> {

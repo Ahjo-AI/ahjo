@@ -728,6 +728,7 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
             name: None,
             state: State::Gone,
             detail: None,
+            above: None,
             waited_seconds: None,
         });
     };
@@ -754,6 +755,7 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     }
     Ok(SessionShown {
         node: ctx.node.clone(),
+        above: above(&ctx, &info.name, pane, &now, lines).await,
         detail: Some(detail(&now, lines)),
         say: asks(&now, &info.name),
         name: Some(info.name.clone()),
@@ -761,6 +763,41 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         state: now.state,
         waited_seconds: (wait > 0).then(|| begun.elapsed().as_secs()),
     })
+}
+
+/// What `session show` says of the lines above the `lines` it gives, which an
+/// answer longer than the screen starts in: how many there are and the call
+/// that reads them (ahjo-8zt8.10). `None` where there are none, or where the
+/// terminals' server does not count them (the Windows holder).
+async fn above(
+    ctx: &Ctx,
+    session: &str,
+    pane: PaneId,
+    look: &Look,
+    lines: usize,
+) -> Option<String> {
+    let screen = look.screen.as_deref()?.lines().count();
+    let (server, own) = ctx.hub.pane(pane)?;
+    let target = format!("%{own}");
+    let format = "#{alternate_on} #{history_size}";
+    let asked = ["display-message", "-p", "-t", &target, format];
+    let told = server.backend().command(&asked).await.ok()?;
+    let (alternate, history) = told.trim().split_once(' ')?;
+    // A program on the alternate screen, as Codex is, keeps what it showed
+    // before to itself; the history is the shell's from before it.
+    if alternate == "1" {
+        return Some("nothing: its program keeps only this screen in the terminal".into());
+    }
+    let rows = history.parse::<usize>().ok()? + screen.saturating_sub(lines);
+    let read = json!({ "session": session, "all": true });
+    let call = match ahjo_node_kit::mcp::summary(None) {
+        true => format!(
+            "command_read {}",
+            json!({ "command": "session_read", "arguments": read })
+        ),
+        false => format!("session_read {read}"),
+    };
+    (rows > 0).then(|| format!("{rows} more lines; the whole, newest part first: {call}"))
 }
 
 /// How long `session wait` waits for a change when not told.
