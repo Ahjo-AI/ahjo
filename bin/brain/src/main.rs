@@ -5,6 +5,7 @@
 
 mod connector;
 mod show;
+mod used;
 mod write;
 
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use ahjo_node_kit::serve::stopped;
 use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
+use serde_json::json;
 
 const USAGE: &str = "brain: read what is known, and write it down.
 
@@ -98,6 +100,10 @@ usage:
 
 PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve and
 mcp takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
+
+A program named as this brain's settings file but ending in .used, beside it, is handed a line of
+JSON for each search, show, ask, new page and commit. Without one, no record is kept of them;
+with BRAIN_READ_ONLY=1 it is told nothing.
 
 AHJO_BRAIN names the server's instance, or its file, where this machine has several.
 BRAIN_READ_ONLY=1 refuses every command that changes the brain. BRAIN_NO_SYNC=1 commits without
@@ -373,10 +379,20 @@ fn no_page(args: &Args, name: &str) -> Result<ExitCode, Failed> {
 
 async fn show(args: Args) -> Result<ExitCode, Failed> {
     let page = args.named().join(" ");
-    let shown = match meant(None)?.call(&PageShow { page: page.clone() }).await {
-        Err(error) if error.code == UNKNOWN_PAGE => return no_page(&args, &page),
-        shown => shown?,
+    let brain = meant(None)?;
+    let answer = brain.call(&PageShow { page: page.clone() }).await;
+    let is_unknown = matches!(&answer, Err(error) if error.code == UNKNOWN_PAGE);
+    let found = match &answer {
+        Ok(shown) => Some(1 + shown.others.len()),
+        Err(_) => is_unknown.then_some(0),
     };
+    if let Some(found) = found {
+        used::tell(&brain, json!({"cmd": "show", "slug": page, "found": found}));
+    }
+    if is_unknown {
+        return no_page(&args, &page);
+    }
+    let shown = answer?;
     print(&args, &shown, show::page(&page, &shown))?;
     Ok(ExitCode::SUCCESS)
 }
@@ -426,7 +442,20 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
         expired: args.has("--expired"),
         limit,
     };
-    let found = meant(None)?.call(&request).await?;
+    let brain = meant(None)?;
+    let found = brain.call(&request).await?;
+    let top: Vec<&str> = (found.found.iter().take(3))
+        .map(|one| one.page.slug.as_str())
+        .collect();
+    let what = json!({
+        "cmd": "search",
+        "query": asked,
+        "collection": if request.expired { Some("expired") } else { request.collection.as_deref() },
+        "results": found.found.len(),
+        "has_match": found.has_match,
+        "top": top,
+    });
+    used::tell(&brain, what);
     let notes = show::of_search(&asked, &found);
     let is_brief = args.has("--brief");
     let mut lines = Vec::new();
@@ -444,7 +473,12 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
 
 async fn ask(args: Args) -> Result<ExitCode, Failed> {
     let question = args.named().join(" ");
-    let answered = meant(None)?.call(&QuestionAsk { question }).await?;
+    let brain = meant(None)?;
+    let request = QuestionAsk { question };
+    let answered = brain.call(&request).await;
+    let what = json!({"cmd": "ask", "q": request.question, "ok": answered.is_ok()});
+    used::tell(&brain, what);
+    let answered = answered?;
     print(&args, &answered, show::answer(&answered))?;
     Ok(match answered.claims.is_empty() {
         true => ExitCode::from(NOT_SO),

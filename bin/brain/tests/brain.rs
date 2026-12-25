@@ -10,6 +10,8 @@ mod days;
 mod limits;
 mod mixed;
 mod tend;
+#[cfg(unix)]
+mod used;
 mod writes;
 
 use std::path::{Path, PathBuf};

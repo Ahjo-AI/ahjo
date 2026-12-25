@@ -1302,13 +1302,19 @@ fn the_most_a_job_held_is_seen_though_it_let_go_of_it() {
 }
 
 /// What a job's script says of its own group, as the kernel would.
+/// `holds` returns once its starter has read the figures, or a job that ends
+/// at once could be gone unread. Its `memory.events`, which a starter reads
+/// last, is a pipe for two readings: the second began after the first ended.
 const HOLDS: &str = r#"
 G="$D/cgroup/$AHJO_STARTER_GROUP"
 holds() {
     printf 'anon %s\nshmem 0\nkernel 0\nfile_mapped %s\n' "$1" "$2" > "$G/stat.new"
     echo "$3" > "$G/peak.new"
     mv "$G/peak.new" "$G/memory.peak"; mv "$G/stat.new" "$G/memory.stat"
+    mkfifo "$G/one" "$G/two"; : > "$G/none"; mv "$G/one" "$G/memory.events"
+    read_then two; read_then none
 }
+read_then() { exec 4> "$G/memory.events"; mv "$G/$1" "$G/memory.events"; exec 4>&-; }
 "#;
 
 const PROJECT: &str = "/w/x";
