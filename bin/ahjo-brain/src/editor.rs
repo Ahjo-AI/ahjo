@@ -462,13 +462,13 @@ impl Editor {
 
     /// How it stands, in a few words.
     pub fn status(&self, cx: &App) -> SharedString {
-        if let Some(lock) = self.lock {
+        match self.lock {
             // Typed in before it was a record.
-            let kept = match lock == Lock::Record && self.unsaved(cx) {
-                true => ". What you typed is kept here, not saved",
-                false => "",
-            };
-            return format!("{}{kept}", lock.says()).into();
+            Some(Lock::Record) if self.unsaved(cx) => {
+                return "A record now. Your text is kept here.".into();
+            }
+            Some(lock) => return lock.says().into(),
+            None => {}
         }
         let is_all = matches!(self.stand, Stand::Fine) && !self.written(cx);
         if let Some(others) = self.others().filter(|_| is_all && self.is_saved) {
