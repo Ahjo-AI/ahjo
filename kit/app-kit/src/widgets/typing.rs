@@ -166,6 +166,11 @@ impl Typing {
 
     /// Puts `with` in place of the bytes `r` and selects `selected` of the
     /// text that makes, as the one step `edit` to undo. Ends composing.
+    ///
+    /// `r` lies within the text as it is, `selected` within the text as it
+    /// becomes; each runs forward and starts and ends on a character's
+    /// edge. An owner deleting whole letters names whole letters
+    /// ([`Typing::previous`], [`Typing::next`]): that is not checked.
     pub(super) fn replace_range(
         &mut self,
         r: Range<usize>,
@@ -173,8 +178,34 @@ impl Typing {
         selected: Range<usize>,
         edit: TextEdit,
     ) {
+        debug_assert!(
+            r.start <= r.end && self.text.is_char_boundary(r.start),
+            "{r:?} starts on no edge of the text"
+        );
+        debug_assert!(
+            self.text.is_char_boundary(r.end),
+            "{r:?} ends on no edge of the text"
+        );
+        debug_assert!(
+            selected.start <= selected.end
+                && self.is_edge_after(&r, with, selected.start)
+                && self.is_edge_after(&r, with, selected.end),
+            "{selected:?} is no selection of the text made"
+        );
         self.note(edit);
         self.put(r, with, selected);
+    }
+
+    /// Whether `at` is a character's edge once `with` stands in place of `r`.
+    fn is_edge_after(&self, r: &Range<usize>, with: &str, at: usize) -> bool {
+        let end = r.start + with.len();
+        if at <= r.start {
+            self.text.is_char_boundary(at)
+        } else if at <= end {
+            with.is_char_boundary(at - r.start)
+        } else {
+            self.text.is_char_boundary(at - end + r.end)
+        }
     }
 
     fn put(&mut self, r: Range<usize>, with: &str, selected: Range<usize>) {
@@ -429,6 +460,34 @@ mod tests {
         t.replace_and_mark_text_in_range(None, "ni", None);
         assert!(t.undo());
         assert_eq!((t.text.as_str(), t.marked), ("", None));
+    }
+
+    #[test]
+    fn an_input_method_names_a_range_while_not_composing() {
+        let mut t = typing("sää yö");
+        t.replace_text_in_range(Some(4..6), "on");
+        assert_eq!((t.text.as_str(), t.cursor()), ("sää on", 8));
+        assert_eq!(t.marked, None);
+        assert!(t.undo(), "an edit like a key's, with its own step");
+        assert_eq!(t.text, "sää yö");
+    }
+
+    #[test]
+    fn an_input_method_names_a_range_while_composing() {
+        let mut t = typing("sää yö");
+        t.replace_and_mark_text_in_range(Some(4..6), "ni", None);
+        assert_eq!((t.text.as_str(), t.marked.clone()), ("sää ni", Some(6..8)));
+        // Only a part of what was composed so far.
+        t.replace_and_mark_text_in_range(Some(4..5), "kä", Some(1..1));
+        assert_eq!((t.text.as_str(), t.marked.clone()), ("sää käi", Some(6..9)));
+        assert_eq!(t.selected, 7..7);
+        // It ends over the range named, not over what is marked.
+        t.replace_text_in_range(Some(4..7), "kissa");
+        assert_eq!((t.text.as_str(), t.cursor()), ("sää kissa", 11));
+        assert_eq!(t.marked, None);
+        assert!(t.undo());
+        assert_eq!(t.text, "sää yö");
+        assert!(!t.undo(), "composing was the only step");
     }
 
     #[test]
