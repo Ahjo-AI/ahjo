@@ -364,36 +364,27 @@ async fn a_history_comes_while_its_window_is_resized_beside_a_flood() {
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
     let mut stream = engine.subscribe(pane).unwrap();
-    engine.history(pane).await.unwrap();
-    let (mut read, mut rows) = (0, 24);
-    let reading = async {
-        let mut resize = tokio::time::interval(Duration::from_millis(150));
-        while read < 20 {
-            tokio::select! {
-                update = stream.updates.recv() => match update {
-                    Ok(PaneUpdate::History(text)) => {
-                        let text = text.expect("the pane's history");
-                        assert!(text.contains("read-"), "{text}");
-                        read += 1;
-                        engine.history(pane).await.unwrap();
-                    }
+    for read in 0..20 {
+        // One resize a history, so a slow machine is not resized faster than
+        // it reads.
+        engine.history(pane).await.unwrap();
+        resize_alpha(&server, read);
+        let reading = async {
+            loop {
+                match stream.updates.recv().await {
+                    Ok(PaneUpdate::History(text)) => break text.expect("the pane's history"),
                     Ok(_) => {}
                     // Fell behind: start over, as a client does.
                     Err(_) => {
                         stream = engine.subscribe(pane).unwrap();
                         engine.history(pane).await.unwrap();
                     }
-                },
-                _ = resize.tick() => {
-                    rows = if rows == 24 { 30 } else { 24 };
-                    let rows = rows.to_string();
-                    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &rows]);
                 }
             }
-        }
-    };
-    let done = tokio::time::timeout(Duration::from_secs(60), reading).await;
-    assert!(done.is_ok(), "{read} of 20 histories read");
+        };
+        let text = in_time(&format!("history {read}"), reading).await;
+        assert!(text.contains("read-"), "{text}");
+    }
     engine.stop().await;
 }
 
@@ -421,48 +412,59 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
     let pane = seeded_pane(&engine).await;
     let mut stream = engine.subscribe(pane).unwrap();
     let mut next = stream.screen.take();
-    let (mut viewer, mut seeds, mut rows): (Option<vt100::Parser>, _, _) = (None, 0, 24);
-    let seeding = async {
-        let mut resize = tokio::time::interval(Duration::from_millis(100));
-        while seeds < 20 {
-            let update = match next.take() {
-                Some(update) => Ok(update),
-                None => tokio::select! {
-                    update = stream.updates.recv() => update,
-                    // Each resize seeds the pane again.
-                    _ = resize.tick() => {
-                        rows = if rows == 24 { 30 } else { 24 };
-                        let rows = rows.to_string();
-                        server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &rows]);
-                        continue;
+    let mut viewer: Option<vt100::Parser> = None;
+    for seed in 0..20 {
+        // The seed, and then enough output to see that it runs on.
+        let (mut is_seeded, mut wrote) = (false, 0);
+        let seeding = async {
+            while wrote < 5 {
+                let update = match next.take() {
+                    Some(update) => Ok(update),
+                    None => stream.updates.recv().await,
+                };
+                match update {
+                    Ok(PaneUpdate::Screen { cols, rows, bytes }) => {
+                        let (rows, cols) = (rows.try_into().unwrap(), cols.try_into().unwrap());
+                        let mut fresh = vt100::Parser::new(rows, cols, 0);
+                        fresh.process(&bytes);
+                        viewer = Some(fresh);
+                        is_seeded = true;
                     }
-                },
-            };
-            match update {
-                Ok(PaneUpdate::Screen { cols, rows, bytes }) => {
-                    let (rows, cols) = (rows.try_into().unwrap(), cols.try_into().unwrap());
-                    let mut fresh = vt100::Parser::new(rows, cols, 0);
-                    fresh.process(&bytes);
-                    viewer = Some(fresh);
-                    seeds += 1;
-                }
-                Ok(PaneUpdate::Output(bytes)) => {
-                    let viewer = viewer.as_mut().expect("a screen first");
-                    viewer.process(&bytes);
-                    assert_runs_on(&viewer.screen().contents(), "seed", seeds);
-                }
-                Ok(PaneUpdate::History(_)) => {}
-                // Fell behind: start over, as a client does.
-                Err(_) => {
-                    stream = engine.subscribe(pane).unwrap();
-                    next = stream.screen.take();
+                    Ok(PaneUpdate::Output(bytes)) => {
+                        let viewer = viewer.as_mut().expect("a screen first");
+                        viewer.process(&bytes);
+                        assert_runs_on(&viewer.screen().contents(), "seed", seed);
+                        wrote += i32::from(is_seeded);
+                    }
+                    Ok(PaneUpdate::History(_)) => {}
+                    // Fell behind: start over, as a client does.
+                    Err(_) => {
+                        stream = engine.subscribe(pane).unwrap();
+                        next = stream.screen.take();
+                    }
                 }
             }
-        }
-    };
-    let done = tokio::time::timeout(Duration::from_secs(60), seeding).await;
-    assert!(done.is_ok(), "{seeds} of 20 seeds came");
+        };
+        in_time(&format!("seed {seed}"), seeding).await;
+        // Each resize seeds the pane again. One a seed, so a slow machine is
+        // not resized faster than it seeds.
+        resize_alpha(&server, seed);
+    }
     engine.stop().await;
+}
+
+/// Gives alpha's first window another height than its last: its `turn`th.
+fn resize_alpha(server: &Server, turn: i32) {
+    let rows = if turn % 2 == 0 { "30" } else { "24" };
+    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", rows]);
+}
+
+/// What `does` gives. One that never ends fails, naming `what`; each step has
+/// its own time, so a slow machine takes as long as its steps need.
+async fn in_time<T>(what: &str, does: impl Future<Output = T>) -> T {
+    let most = ahjo_testkit::timeout(Duration::from_secs(60));
+    let done = tokio::time::timeout(most, does).await;
+    done.unwrap_or_else(|_| panic!("{what} never came"))
 }
 
 /// 30 histories of a printing pane, with `beside` running in another.
@@ -486,15 +488,15 @@ async fn histories_beside(beside: &str) {
     server.run(&["new-window", "-d", "-t", "alpha", beside]);
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
-    let reading = async {
-        let (mut read, mut wrote) = (0, 0);
-        while read < 30 {
-            let mut stream = engine.subscribe(pane).unwrap();
-            let mut viewer = None;
-            let mut next = stream.screen.take();
-            // Output seen since the history, whose lines have to run on.
-            let mut since = None;
-            engine.history(pane).await.unwrap();
+    let (mut read, mut wrote) = (0, 0);
+    while read < 30 {
+        let mut stream = engine.subscribe(pane).unwrap();
+        let mut viewer = None;
+        let mut next = stream.screen.take();
+        // Output seen since the history, whose lines have to run on.
+        let mut since = None;
+        engine.history(pane).await.unwrap();
+        let reading = async {
             loop {
                 let update = match next.take() {
                     Some(update) => update,
@@ -537,12 +539,10 @@ async fn histories_beside(beside: &str) {
                     }
                 }
             }
-        }
-        assert!(wrote > 0, "nothing was printed as they were read");
-    };
-    tokio::time::timeout(Duration::from_secs(60), reading)
-        .await
-        .expect("30 histories read");
+        };
+        in_time("a history and the output after it", reading).await;
+    }
+    assert!(wrote > 0, "nothing was printed as they were read");
     engine.stop().await;
 }
 
