@@ -31,10 +31,11 @@
 //! is not followed. Elsewhere it is written by its resolved name. A transfer
 //! holds its destination folder so (`hold`) through each step it takes there.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use super::error::FilesError;
 use super::place::Place as Stands;
@@ -57,6 +58,9 @@ pub struct Roots {
     /// Paths withheld from them whatever the config serves, such as the
     /// record of the chats' calls ([`Roots::keeping_from_connectors`]).
     kept: Arc<RwLock<Vec<PathBuf>>>,
+    /// Those of both that could not be looked at when last asked of, each
+    /// named in the node's log once ([`Roots::unlooked`]).
+    unlooked: Arc<Mutex<HashSet<PathBuf>>>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -138,6 +142,7 @@ impl Roots {
             withheld_from_connectors: Vec::new(),
             served_to_connectors: Vec::new(),
             kept: Arc::default(),
+            unlooked: Arc::default(),
             home,
             drives: DRIVES.into(),
         })
@@ -228,7 +233,11 @@ impl Roots {
 
     fn withholds(&self, path: &Path) -> bool {
         let stands = Stands::new(path);
-        let is_in = |listed: &PathBuf| stands.is_in(listed);
+        let is_in = |listed: &PathBuf| {
+            let looked = stands.looks_in(listed);
+            self.unlooked(listed, looked.as_ref().err());
+            looked.unwrap_or(true)
+        };
         if self.kept.read().unwrap().iter().any(is_in) {
             return true;
         }
@@ -237,6 +246,26 @@ impl Roots {
                 path.starts_with(listed)
                     || own_path(listed).is_some_and(|own| path.starts_with(own))
             })
+    }
+
+    /// Names in the node's log a withheld path that cannot be looked at,
+    /// since it closes every file to chats: once, and again when it could be
+    /// looked at in between. A chat is not told, as that would name the path.
+    /// Answers whether it was named now.
+    fn unlooked(&self, listed: &Path, error: Option<&io::Error>) -> bool {
+        let mut unlooked = self.unlooked.lock().unwrap();
+        let Some(error) = error else {
+            unlooked.remove(listed);
+            return false;
+        };
+        let new = unlooked.insert(listed.to_owned());
+        if new {
+            eprintln!(
+                "ahjo: [files] {}, withheld from chats, cannot be looked at ({error}); chats get no file until it can",
+                listed.display()
+            );
+        }
+        new
     }
 
     /// Whether moving or deleting `path` would move or delete something
@@ -257,10 +286,29 @@ impl Roots {
         })
     }
 
-    /// The paths withheld from connectors that are not there now.
+    /// Names those withheld paths that cannot be looked at now
+    /// ([`Roots::unlooked`]), before a chat meets them.
+    pub fn name_unlooked(&self) {
+        let any = Stands::new(Path::new("/"));
+        let kept = self.kept.read().unwrap();
+        for listed in self.withheld_from_connectors.iter().chain(&*kept) {
+            self.unlooked(listed, any.looks_in(listed).err().as_ref());
+        }
+    }
+
+    /// The paths withheld from connectors that are not there now. One that
+    /// cannot be looked at is not among them ([`Roots::unlooked`]).
     pub fn withheld_from_connectors_missing(&self) -> impl Iterator<Item = &Path> {
         (self.withheld_from_connectors.iter())
-            .filter(|p| fs::symlink_metadata(p).is_err())
+            .filter(|p| {
+                let looked = fs::symlink_metadata(p);
+                looked.is_err_and(|error| {
+                    matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    )
+                })
+            })
             .map(PathBuf::as_path)
     }
 
@@ -856,6 +904,35 @@ mod tests {
         }
         assert!(roots.holds(&root.join("dotfiles")));
         assert!(!roots.holds(&real.join("config.toml")));
+    }
+
+    /// A withheld path that cannot be looked at closes every file to chats.
+    /// It is named in the log once, not for each file asked for, and again
+    /// after it could be looked at.
+    #[cfg(unix)]
+    #[test]
+    fn a_withheld_path_that_cannot_be_looked_at_is_named_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new();
+        let root = scratch.dir("root");
+        let shut = scratch.dir("root/shut");
+        let open = scratch.file("root/open", "x");
+        let key = scratch.file("root/shut/key", "x");
+        let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
+        let roots = (roots.withholding_from_connectors(vec![key.clone()], vec![])).unwrap();
+        let set = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        let named = || roots.unlooked.lock().unwrap().contains(&key);
+        assert!(!roots.withholds(&open) && !named());
+        set(0o000);
+        // Root looks at it all the same.
+        if fs::metadata(&key).is_err() {
+            assert!(roots.withholds(&open) && named());
+            let error = io::Error::from(io::ErrorKind::PermissionDenied);
+            assert!(!roots.unlooked(&key, Some(&error)), "named once");
+            assert_eq!(roots.withheld_from_connectors_missing().count(), 0);
+        }
+        set(0o755);
+        assert!(!roots.withholds(&open) && !named());
     }
 
     /// A withheld file or folder is withheld by every name that opens it,

@@ -45,10 +45,14 @@ impl<'a> Place<'a> {
     /// Whether the path is `folder` (a file or a folder, there or not) or
     /// lies under it, or may be for all the file system says.
     pub fn is_in(&self, folder: &Path) -> bool {
-        self.path.starts_with(folder) || self.looks_in(folder).unwrap_or(true)
+        self.looks_in(folder).unwrap_or(true)
     }
 
-    fn looks_in(&self, folder: &Path) -> io::Result<bool> {
+    /// As [`Place::is_in`], or why `folder` cannot be looked at.
+    pub fn looks_in(&self, folder: &Path) -> io::Result<bool> {
+        if self.path.starts_with(folder) {
+            return Ok(true);
+        }
         let mut nearest = None;
         for at in folder.ancestors() {
             if let Some(standing) = self.there(at)? {

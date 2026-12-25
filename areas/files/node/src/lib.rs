@@ -423,6 +423,7 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
             missing.display()
         );
     }
+    files.roots.name_unlooked();
     let dir = section
         .drops
         .map(|p| setup.config.path(&p))
