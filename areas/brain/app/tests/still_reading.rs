@@ -1,8 +1,9 @@
 //! The Brain panel while the brain's own server has not read every page: it
 //! says so, and shows what the search finds once the page is read, with
-//! nothing typed again (ahjo-80jk).
+//! nothing typed again (ahjo-80jk); and while it answers no search.
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_brain_contract::pages::{FoundPage, PageLine, PageSearch, PagesFound, PartialIndex};
+use ahjo_core::Error;
 use ahjo_node_kit::product::{self, BRAIN, Instance};
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing};
 use ahjo_testkit::app::{Served, Started, serve, until};
@@ -15,6 +16,8 @@ use std::time::Duration;
 
 /// Whether the brain has read the page that the words are on.
 static HAS_READ: AtomicBool = AtomicBool::new(false);
+/// Whether it refuses every search.
+static IS_REFUSING: AtomicBool = AtomicBool::new(false);
 
 /// A stand-in for the brain's server, which reads when the test says.
 struct Reading;
@@ -22,6 +25,9 @@ struct Reading;
 impl Area for Reading {
     fn commands(&self) -> Vec<Command> {
         let search = |_: PageSearch| async {
+            if IS_REFUSING.load(Ordering::Relaxed) {
+                return Err(Error::new("unavailable", "The brain is starting."));
+            }
             let has_read = HAS_READ.load(Ordering::Relaxed);
             let page = PageLine {
                 path: "notes/lagoon.md".into(),
@@ -105,5 +111,21 @@ fn what_the_brain_reads_later_is_found_with_nothing_typed_again(cx: &mut TestApp
     until(cx, "the page, read now", |cx| {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.debug_bounds("brain-result-0").is_some()
+    });
+
+    // Refused, other words show why and none of the last words' pages; the
+    // brain answering again, they are searched with nothing typed (ahjo-kbn6).
+    IS_REFUSING.store(true, Ordering::Relaxed);
+    cx.simulate_input("s");
+    cx.executor().advance_clock(Duration::from_millis(250));
+    until(cx, "why not", |cx| {
+        cx.debug_bounds("brain-search-error").is_some()
+    });
+    assert!(cx.debug_bounds("brain-result-0").is_none());
+    IS_REFUSING.store(false, Ordering::Relaxed);
+    until(cx, "searched again", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.debug_bounds("brain-result-0").is_some()
+            && cx.debug_bounds("brain-search-error").is_none()
     });
 }

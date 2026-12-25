@@ -5,8 +5,8 @@
 /// How long typing must rest before a search goes out (CHROTE `SETTLE_MS`).
 pub const SETTLE_MS: u64 = 200;
 /// How long until the same is searched again while the brain still reads its
-/// pages.
-pub const STILL_READING_MS: u64 = 2000;
+/// pages, or could not answer.
+pub const AGAIN_MS: u64 = 2000;
 /// From this many results the list says it is the best of more.
 pub const LIMIT: usize = 50;
 
@@ -35,6 +35,9 @@ pub struct Brain {
     pub results: Vec<Hit>,
     pub selected: usize,
     pub search_error: Option<String>,
+    /// The same words may be answered later: the brain could not answer,
+    /// not that it would not take them.
+    may_answer_later: bool,
     /// The brain had not read every page yet when it gave these results.
     pub partial: Option<PartialIndex>,
     /// The way back: (path, title) of every page reached by a link since a
@@ -62,6 +65,7 @@ impl Brain {
         self.asked += 1;
         self.query = query.trim().to_string();
         self.search_error = None;
+        self.may_answer_later = false;
         self.partial = None;
         if self.query.is_empty() {
             self.results.clear();
@@ -82,6 +86,8 @@ impl Brain {
         let marked = self.marked().filter(|_| !self.searching);
         self.searching = false;
         self.partial = None;
+        self.search_error = None;
+        self.may_answer_later = false;
         match result {
             Ok(r) => {
                 self.results = r.results;
@@ -90,9 +96,28 @@ impl Brain {
                     .and_then(|path| self.results.iter().position(|hit| hit.path == path))
                     .unwrap_or(0);
             }
-            Err(error) => self.search_error = Some(error.message),
+            Err(error) => {
+                // What stood there answered other words, or these before.
+                self.results.clear();
+                self.selected = 0;
+                self.may_answer_later = error.code != ahjo_brain_contract::BAD_REQUEST;
+                self.search_error = Some(error.message);
+            }
         }
         true
+    }
+
+    /// Whether the same words are to be searched again after a while.
+    pub fn is_unsettled(&self) -> bool {
+        self.partial.is_some() || self.may_answer_later
+    }
+
+    /// The number of a new search for the words the brain could not answer.
+    pub fn again(&mut self) -> Option<u32> {
+        self.may_answer_later.then(|| {
+            self.asked += 1;
+            self.asked
+        })
     }
 
     /// The pages the list shows: the results while searching, else what
