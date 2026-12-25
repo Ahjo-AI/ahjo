@@ -1185,10 +1185,30 @@ async fn a_server_that_cannot_be_listed_is_named_with_the_age_of_its_sessions() 
     mode(0o000);
     own.run(&["new-session", "-d", "-s", "new", "sleep 600"]);
     let listed = call("session_list", json!({})).await.unwrap();
+    let theirs = call("session_show", json!({ "session": "theirs" })).await;
     let searched = call("session_search", json!({ "query": "x" })).await;
     let waited = call("session_wait", json!({})).await;
     let missing = call("session_read", json!({ "session": "nope" })).await;
+    // Nor is one said to have ended that may be there (ahjo-j474).
+    let unknown = call("session_show", json!({ "session": "nope" })).await;
+    let mine = call("session_show", json!({ "session": "mine" })).await;
     mode(0o700);
+    let age = "the sessions of guest could not be listed";
+    let unknown = unknown.unwrap_err().to_string();
+    for part in ["it is not known whether", age, "last were ", " s ago"] {
+        assert!(unknown.contains(part), "{unknown}");
+    }
+    // What is still known of it is told with its age; else that it is not known.
+    let said = match theirs {
+        Ok(shown) => {
+            assert_ne!(shown["state"], "gone", "{shown}");
+            shown["say"].to_string()
+        }
+        Err(error) => error.to_string(),
+    };
+    assert!(said.contains(age) && said.contains(" s ago"), "{said}");
+    let mine = mine.unwrap();
+    assert!(mine.get("say").is_none(), "{mine}");
     assert_eq!(names(&listed), ["mine", "new", "theirs"], "{listed}");
     for answer in [&listed, &searched.unwrap(), &waited.unwrap()] {
         let unlisted = answer["unlisted"].as_array().unwrap();
@@ -1205,6 +1225,13 @@ async fn a_server_that_cannot_be_listed_is_named_with_the_age_of_its_sessions() 
     );
     let after = call("session_list", json!({})).await.unwrap();
     assert!(after.get("unlisted").is_none(), "{after}");
+    let ended = call("session_show", json!({ "session": "nope" })).await;
+    assert_eq!(ended.unwrap()["state"], "gone");
+    // Several of one name are not none.
+    own.run(&["new-session", "-d", "-s", "theirs", "sleep 600"]);
+    let several = call("session_show", json!({ "session": "theirs" })).await;
+    let several = several.unwrap_err().to_string();
+    assert!(several.contains("several sessions"), "{several}");
     node.stop().await;
 }
 

@@ -280,7 +280,13 @@ impl std::fmt::Display for UnlistedServer {
             Some(user) => write!(f, "the sessions of {user} could not be listed")?,
             None => write!(f, "the node's own sessions could not be listed")?,
         }
-        write!(f, " ({})", self.why)
+        write!(f, " ({}), ", self.why)?;
+        let Some(last) = self.last_listed else {
+            return write!(f, "and never were");
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let ago = now.map_or(0, |now| now.as_secs().saturating_sub(last));
+        write!(f, "and last were {ago} s ago")
     }
 }
 
@@ -633,6 +639,8 @@ pub struct SessionShown {
     pub state: AgentState,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub detail: Option<AgentDetail>,
+    /// What to know of this answer: that the session has ended, or that its
+    /// server could not be listed and how old what is told is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub say: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

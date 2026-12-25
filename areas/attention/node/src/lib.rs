@@ -106,7 +106,7 @@ async fn show(
             part: "sessions".to_owned(),
             command: (*command).to_owned(),
             code: "unlisted".to_owned(),
-            message: format!("{server}: those told are of an earlier listing"),
+            message: format!("{server}: those told are of that listing"),
         }));
     }
     if let (command, Ok(listed)) = &issues {

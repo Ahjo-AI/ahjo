@@ -27,7 +27,7 @@ use anyhow::{Context, Result, bail};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::agent_events::{Event, Kind};
-use crate::commands::{Ctx, find, target, visible};
+use crate::commands::{Ctx, find, known, target, visible};
 use crate::launch::{Launch, SHELL, check_name};
 use crate::projects;
 
@@ -682,7 +682,7 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     let wait = args.wait.unwrap_or_default().min(MAX_WAIT);
     let lines = args.lines.map_or(TAIL, |lines| lines.get());
     let wanted = args.session;
-    let Ok(info) = find(&ctx, &wanted) else {
+    let Some(info) = known(&ctx, &wanted)? else {
         return Ok(SessionShown {
             node: ctx.node.clone(),
             say: Some(format!(
@@ -716,13 +716,25 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         }
         now = look(&ctx, &info.id, pane, None);
     }
+    if now.state == State::Gone {
+        // It is let go of too when only the connection to it ended.
+        ctx.hub.ready().await?;
+        now = look(&ctx, &info.id, pane, None);
+    }
+    let mut unlisted = ctx.hub.unlisted().into_iter();
+    let unlisted = unlisted.find(|server| server.user == info.user);
+    if let (State::Gone, Some(server)) = (now.state, &unlisted) {
+        bail!("it is not known whether {} still runs: {server}", info.name);
+    }
     Ok(SessionShown {
         node: ctx.node.clone(),
         detail: Some(detail(&now, lines)),
         name: Some(info.name.clone()),
         session: info.id,
         state: now.state,
-        say: None,
+        say: unlisted.map(|server| {
+            format!("{server}: this is of the session as it was then, and it may have ended since")
+        }),
         waited_seconds: (wait > 0).then(|| begun.elapsed().as_secs()),
     })
 }
