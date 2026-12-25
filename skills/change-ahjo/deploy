@@ -142,7 +142,9 @@ if [ -z "$TAG" ]; then
 else
   echo "deploy: $C is already $TAG; its notes stand"
 fi
-heavy run --memory 8 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm
+# Desk's server is installed here too (ahjo-ssz1.4.2), and the upgrade takes its
+# program from beside the new ahjo: without it, it refuses.
+heavy run --memory 9 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm -p desk -p ahjo-app-desk
 # Where Host gives out this machine's room, the new ahjo must know its ledger:
 # one that does not would leave every heavy job without room.
 HOST_STATE_DIR=/srv/data/host
