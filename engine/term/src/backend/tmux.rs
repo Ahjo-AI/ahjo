@@ -67,6 +67,27 @@ impl Socket {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// Runs a command that must not stop half-way: tmux drops what is left of
+    /// one whose client goes, so it runs on when the caller stops waiting.
+    /// `undo` runs when it fails.
+    async fn finish(&self, args: &[&str], undo: &[&str]) -> anyhow::Result<String> {
+        let owned = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let (socket, args, undo) = (self.clone(), owned(args), owned(undo));
+        let task = tokio::spawn(async move {
+            let run = async |args: &[String]| {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                socket.run(&args).await
+            };
+            let done = run(&args).await;
+            if done.is_err() {
+                // The error that is told is why it failed.
+                let _ = run(&undo).await;
+            }
+            done
+        });
+        task.await.context("running tmux")?
+    }
+
     fn args(&self) -> Vec<OsString> {
         match self {
             Socket::Default => vec![],
@@ -76,9 +97,23 @@ impl Socket {
     }
 }
 
-/// How the session `id` ends: the shell script that hangs up what its panes
-/// run and waits for it to exit, the condition that the session is still
-/// there then, and the command that ends it.
+/// How a session ends, in the order the parts run.
+struct Ending {
+    /// Formats to the commands that keep its windows open when what runs in
+    /// them exits.
+    keep: String,
+    /// The shell script that hangs up what its panes run and waits for it to
+    /// exit.
+    hang_up: String,
+    /// The condition that the session is still there then.
+    still_there: String,
+    kill: String,
+    /// Formats to the commands that take `keep` back, for an ending that
+    /// failed on the way.
+    let_go: String,
+}
+
+/// How the session `id` ends.
 ///
 /// `kill-session` alone closes each pane's terminal, and the kernel wakes a
 /// shell reading it before it sends the hangup. On a busy machine the shell
@@ -91,9 +126,14 @@ impl Socket {
 /// as its own user and with its own panes' pids; a window that is in
 /// another session too lives on and is left alone.
 ///
-/// `run-shell` takes some other session when its target is gone, so the
-/// script names pids only where the id matches.
-fn ending(id: &str) -> anyhow::Result<[String; 3]> {
+/// Its windows stay open until `kill-session` closes them together. When they
+/// closed one by one as their shells exited, tmux told its control clients
+/// that the current window had changed after the last one was gone, and
+/// before 3.8 that crashes the server with every session on it (ahjo-w1e9).
+///
+/// `run-shell` takes some other session when its target is gone, so what it
+/// runs names panes and pids only where the id matches.
+fn ending(id: &str) -> anyhow::Result<Ending> {
     if id
         .strip_prefix('$')
         .is_none_or(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()))
@@ -101,16 +141,20 @@ fn ending(id: &str) -> anyhow::Result<[String; 3]> {
         bail!("invalid session id");
     }
     let is_it = format!("#{{==:#{{session_id}},{id}}}");
-    let panes = "#{W:#{?window_linked,,#{P:#{?pane_dead,,#{pane_pid} }}}}";
-    Ok([
-        format!(
-            "{{ pids=\"#{{?{is_it},{panes},}}\"; for pid in $pids; do kill -HUP $pid; done; n=0; \
+    // `each` for every pane of the windows no other session has.
+    let panes = |each: &str| format!("#{{?{is_it},#{{W:#{{?window_linked,,#{{P:{each}}}}}}},}}");
+    let pids = panes("#{?pane_dead,,#{pane_pid} }");
+    Ok(Ending {
+        keep: panes("set-option -p -t #{pane_id} remain-on-exit on ; "),
+        hang_up: format!(
+            "{{ pids=\"{pids}\"; for pid in $pids; do kill -HUP $pid; done; n=0; \
              for pid in $pids; do while [ $n -lt 40 ] && kill -0 $pid; do \
              sleep 0.05; n=$((n + 1)); done; done; }} >/dev/null 2>&1; true"
         ),
-        is_it,
-        format!("kill-session -t {id}"),
-    ])
+        let_go: panes("set-option -p -u -t #{pane_id} remain-on-exit ; "),
+        kill: format!("kill-session -t {id}"),
+        still_there: is_it,
+    })
 }
 
 impl Backend for Socket {
@@ -200,24 +244,32 @@ impl Backend for Socket {
     fn kill_session<'a>(&'a self, session: &'a crate::SessionRef) -> Reply<'a, ()> {
         Box::pin(async move {
             let id = &session.session_id;
-            let [hang_up, still_there, kill] = ending(id)?;
+            let Ending {
+                keep,
+                hang_up,
+                still_there,
+                kill,
+                let_go,
+            } = ending(id)?;
             let generation = session.generation;
             let condition = format!(
                 "#{{&&:#{{==:#{{pid}},{}}},#{{==:#{{start_time}},{}}}}}",
                 generation.pid, generation.start_time
             );
             let kill = format!(
-                "has-session -t {id} ; run-shell -t {id} '{hang_up}' ; if-shell -F -t {id} '{still_there}' '{kill}'"
+                "has-session -t {id} ; run-shell -t {id} -C '{keep}' ; \
+                 run-shell -t {id} '{hang_up}' ; if-shell -F -t {id} '{still_there}' '{kill}'"
             );
-            let reply = self
-                .run(&[
-                    "if-shell",
-                    "-F",
-                    &condition,
-                    &kill,
-                    "display-message -p generation-changed",
-                ])
-                .await?;
+            let undo = format!("run-shell -t {id} -C '{let_go}'");
+            let args = [
+                "if-shell",
+                "-F",
+                &condition,
+                &kill,
+                "display-message -p generation-changed",
+            ];
+            let undo = ["if-shell", "-F", &condition, &undo];
+            let reply = self.finish(&args, &undo).await?;
             if reply.trim() == "generation-changed" {
                 bail!("server generation changed");
             }
@@ -227,11 +279,23 @@ impl Backend for Socket {
 
     fn end_session<'a>(&'a self, session: &'a str) -> Reply<'a, ()> {
         Box::pin(async move {
-            let [hang_up, still_there, kill] = ending(session)?;
-            self.run(&[
+            let Ending {
+                keep,
+                hang_up,
+                still_there,
+                kill,
+                let_go,
+            } = ending(session)?;
+            let args = [
                 "has-session",
                 "-t",
                 session,
+                ";",
+                "run-shell",
+                "-t",
+                session,
+                "-C",
+                &keep,
                 ";",
                 "run-shell",
                 "-t",
@@ -244,8 +308,9 @@ impl Backend for Socket {
                 session,
                 &still_there,
                 &kill,
-            ])
-            .await?;
+            ];
+            let undo = ["run-shell", "-t", session, "-C", &let_go];
+            self.finish(&args, &undo).await?;
             Ok(())
         })
     }

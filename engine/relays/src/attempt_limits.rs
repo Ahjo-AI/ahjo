@@ -24,8 +24,9 @@ impl AttemptLimits {
     pub fn is_spent(&self) -> bool {
         self.spent.load(Ordering::Acquire)
     }
-    /// Raise `spent` because the attempt's time ran out.
-    pub(crate) fn time_out(&self) {
+    /// Raise `spent` because the attempt's time ran out: the run's timer does,
+    /// and so may an executor that rehearses it without waiting.
+    pub fn time_out(&self) {
         self.timed_out.store(true, Ordering::Release);
         self.spent.store(true, Ordering::Release);
     }

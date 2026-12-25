@@ -46,7 +46,7 @@
 //! from anywhere in the panel. The rules are `store::send`'s.
 
 use super::launcher::SEND;
-use super::page::{Act, Terminals};
+use super::page::Terminals;
 use super::surface;
 use crate::http;
 use crate::store::send;
@@ -541,10 +541,11 @@ impl Terminals {
                 [name] => self.send_targets.iter().find(|k| &k.name == name).cloned(),
                 _ => None,
             };
+            let peek = peek.map(|k| self.peek_offer(k));
             self.send.files.clear();
             self.send_message.update(cx, |f, cx| f.set("", false, cx));
             self.host.close_panel(surface::SEND, cx);
-            self.report(&send::arrived_all(&reached, enter), false, peek_at(peek));
+            self.report(&send::arrived_all(&reached, enter), false, peek);
             self.save(cx);
         } else {
             // Only those not reached stay to be sent again.
@@ -596,7 +597,8 @@ impl Terminals {
                 self.send_message.update(cx, |f, cx| f.set("", false, cx));
                 self.host.close_panel(surface::SEND, cx);
                 let said = send::arrived(&k.name, launched, enter);
-                self.report(&said, false, peek_at(Some(k)));
+                let peek = self.peek_offer(k);
+                self.report(&said, false, Some(peek));
                 self.save(cx);
                 cx.notify();
                 return;
@@ -1222,12 +1224,6 @@ impl Terminals {
         }
         list
     }
-}
-
-/// The button on the word that a send arrived: Peek at the session it
-/// went to.
-fn peek_at(session: Option<Key>) -> Option<(String, Act)> {
-    session.map(|k| ("Peek".to_string(), Act::Peek(k)))
 }
 
 /// Writes each file on the target's node, in order: their paths there, or
