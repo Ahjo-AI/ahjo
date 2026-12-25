@@ -177,6 +177,11 @@ impl Home {
         let said = format!("lead\\t$3\\tcodex\\t{folder}\\t{folder}\\t{folder}\\n");
         std::fs::write(&tmux, format!("#!/bin/sh\nprintf '{said}'\n")).unwrap();
         std::fs::set_permissions(&tmux, PermissionsExt::from_mode(0o755)).unwrap();
+        // The node of this machine names no private workspace.
+        let settings = self.config().with_file_name("config.toml");
+        if !settings.exists() {
+            std::fs::write(settings, "").unwrap();
+        }
         let mut command = self.command(args);
         (command.env("AHJO_TMUX", tmux)).envs([("TMUX", "/none,1,0"), ("TMUX_PANE", "%1")]);
         command

@@ -27,17 +27,7 @@ use ahjo_node_kit::private::{PrivateList, PrivateRoots};
 /// as far as it exists; one under a root is never looked at on disk.
 /// Every unit does while the roots are not known.
 pub fn holds(private: &PrivateRoots, home: Option<&Path>, name: &str, said: &str) -> bool {
-    let Ok(roots) = private.known() else {
-        return true;
-    };
-    let words: Vec<&str> = name
-        .split(['@', '-', '_', '.'])
-        .filter(|w| !w.is_empty())
-        .collect();
-    if roots.iter().any(|root| {
-        let folder = root.file_name().and_then(|f| f.to_str());
-        folder.is_some_and(|f| words.contains(&f))
-    }) {
+    if private.in_name(name) {
         return true;
     }
     let paths: Vec<PathBuf> = said

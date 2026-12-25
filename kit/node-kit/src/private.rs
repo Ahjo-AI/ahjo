@@ -152,6 +152,17 @@ impl PrivateRoots {
         self.standing(Some(folder)) != Standing::NotPrivate
     }
 
+    /// Whether `name`, a unit's or a session's, has the folder name of a root
+    /// as one of its words, or may, while the roots are not known.
+    pub fn in_name(&self, name: &str) -> bool {
+        let words: Vec<&str> = name.split(['@', '-', '_', '.']).collect();
+        self.known().map_or(true, |roots| {
+            (roots.iter())
+                .filter_map(|root| root.file_name()?.to_str())
+                .any(|folder| words.contains(&folder))
+        })
+    }
+
     /// Whether `folder` is, or may be, above a private root. It is not
     /// private itself, but may be all that was found of something inside.
     pub fn may_be_below(&self, folder: &Path) -> bool {
@@ -200,6 +211,18 @@ mod tests {
         ] {
             assert_eq!(roots.may_be_below(Path::new(folder)), above, "{folder}");
         }
+    }
+
+    #[test]
+    fn a_name_with_a_roots_folder_as_a_word_is_told() {
+        let roots = PrivateRoots::named(vec!["/home/u/tavern".into(), "/".into()]);
+        for name in ["tavern", "tavern-books", "desk@tavern", "a_tavern.b"] {
+            assert!(roots.in_name(name), "{name}");
+        }
+        for name in ["taverns", "Lead", "home", ""] {
+            assert!(!roots.in_name(name), "{name}");
+        }
+        assert!(PrivateRoots::default().in_name("lead"));
     }
 
     #[test]

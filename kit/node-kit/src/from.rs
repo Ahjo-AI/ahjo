@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::identity::Identity;
-use crate::private::PrivateList;
+use crate::private::{PrivateList, PrivateRoots};
 
 /// The key in a `tools/call` request's `_meta` that names the calling
 /// session.
@@ -55,8 +55,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Whether what leaves the machine for good may name it: its own machine
-    /// says that its folders are in no private workspace. One that does not
-    /// say so may be in one.
+    /// says that its folders are in no private workspace, nor is it named
+    /// after one. One that does not say so may be in one.
     #[serde(default)]
     pub is_open: bool,
 }
@@ -279,7 +279,7 @@ impl Session {
             harness: Some(harness.to_owned()),
             model,
             effort: effort.filter(|e| !e.trim().is_empty()),
-            is_open: are_open(&folders, Identity::config_dir().ok().as_deref()),
+            is_open: are_open(name, &folders, Identity::config_dir().ok().as_deref()),
         })
     }
 }
@@ -288,34 +288,41 @@ impl Session {
 /// was, and where the pane is now.
 const FOLDERS: &str = "#{session_path}\t#{pane_start_path}\t#{pane_current_path}";
 
-/// Whether none of `folders`, as tmux told them, is in a private workspace, by
-/// the lists that the node's settings in `config` name. What cannot be told,
-/// such as a list that does not read or a folder that is gone, may be in one.
-fn are_open(folders: &[&str], config: Option<&Path>) -> bool {
+/// Whether none of a session's `folders`, as tmux told them, is in a private
+/// workspace, nor has its `name` the name of one, by the lists that the node's
+/// settings in `config` name. What cannot be told, such as a list that does
+/// not read or a folder that is gone, may be in one.
+fn are_open(name: &str, folders: &[&str], config: Option<&Path>) -> bool {
     let Some(lists) = config.and_then(private_lists) else {
         return false;
     };
+    let read: Vec<PrivateRoots> = lists.iter().map(PrivateList::read).collect();
     let is_open = |folder: &&str| {
-        let real = std::fs::canonicalize(folder);
-        real.is_ok_and(|real| {
-            lists.iter().all(|list| {
-                let roots = list.read();
-                !roots.holds(Path::new(folder)) && !roots.holds(&real)
-            })
+        std::fs::canonicalize(folder).is_ok_and(|real| {
+            let held = |roots: &PrivateRoots| roots.holds(Path::new(folder)) || roots.holds(&real);
+            !read.iter().any(held)
         })
     };
-    folders.len() == FOLDERS.split('\t').count() && folders.iter().all(is_open)
+    folders.len() == FOLDERS.split('\t').count()
+        && folders.iter().all(is_open)
+        && !read.iter().any(|roots| roots.in_name(name))
 }
 
 /// The lists of private workspaces that the node's settings in the folder
-/// `config` name; none where those do not read.
+/// `config` name; none where those do not read. A node runs with defaults
+/// until it has settings, so there it has no list; without either, nothing
+/// here says what is private.
 fn private_lists(config: &Path) -> Option<Vec<PrivateList>> {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Names {
         private_workspaces: Option<PathBuf>,
     }
-    let config = Config::load(&config.join(crate::config::FILE)).ok()?;
+    let file = config.join(crate::config::FILE);
+    if !file.exists() && !Identity::made_in(config) {
+        return None;
+    }
+    let config = Config::load(&file).ok()?;
     let mut lists = Vec::new();
     for area in ["host", "terminals"] {
         if let Some(list) = config.section::<Names>(area).ok()?.private_workspaces {
@@ -500,10 +507,20 @@ mod tests {
         let config = at.join("node");
         let is_open = |folders: [&str; 3]| {
             let folders = folders.map(|folder| at.join(folder).display().to_string());
-            are_open(&folders.each_ref().map(String::as_str), Some(&config))
+            are_open(
+                "lead",
+                &folders.each_ref().map(String::as_str),
+                Some(&config),
+            )
         };
         let open = ["open"; 3];
-        // No list named, nothing is private.
+        // No node here, so nothing says what is private.
+        assert!(!is_open(open));
+        // One that runs without settings, and settings that name no list.
+        std::fs::write(config.join("node"), "").unwrap();
+        assert!(is_open(open));
+        std::fs::remove_file(config.join("node")).unwrap();
+        std::fs::write(config.join("config.toml"), "").unwrap();
         assert!(is_open(open) && is_open(["työ"; 3]));
         let list = at.join("list.json");
         std::fs::write(
@@ -515,6 +532,14 @@ mod tests {
             let named = format!("[{area}]\nprivate_workspaces = {list:?}\n");
             std::fs::write(config.join("config.toml"), named).unwrap();
             assert!(is_open(open), "{area}");
+            let (at, config) = (at.join("open").display().to_string(), Some(&*config));
+            for (name, is_named) in [("työ", true), ("a-työ", true), ("työt", false)] {
+                assert_eq!(
+                    are_open(name, &[at.as_str(); 3], config),
+                    !is_named,
+                    "{name}"
+                );
+            }
             for private in ["työ", "työ/deep", "open/link", "gone"] {
                 for place in 0..3 {
                     let mut folders = open;
@@ -524,9 +549,9 @@ mod tests {
             }
         }
         // What is not told, a list that does not read, and settings that do not.
-        assert!(!are_open(&[], Some(&config)));
-        assert!(!are_open(&["", "", ""], Some(&config)));
-        assert!(!are_open(&["/"; 3], None));
+        assert!(!are_open("lead", &[], Some(&config)));
+        assert!(!are_open("lead", &["", "", ""], Some(&config)));
+        assert!(!are_open("lead", &["/"; 3], None));
         std::fs::write(&list, "{").unwrap();
         assert!(!is_open(open));
         std::fs::write(config.join("config.toml"), "[host").unwrap();
