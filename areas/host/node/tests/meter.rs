@@ -4,20 +4,30 @@
 //! machine's own is measured or touched.
 #![cfg(target_os = "linux")]
 
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ahjo_admission::{CardNeed, Class, Needs};
+use ahjo_host::admission::{
+    Admission, Ages, Ask, Asker, Card, Ledger, Outcome, Pool, Readings, Taken, Windows, clock_ms,
+};
+use ahjo_host::heavy::Heavy;
+use ahjo_host::history;
 use ahjo_host::meter::{Meter, Settings, Sources};
 use ahjo_host_contract::Reading;
+use ahjo_host_contract::claims::{self, AskedOf, ClaimEvent, ClaimLine};
+use ahjo_host_contract::history::JobOutcome;
 use ahjo_host_contract::record::{
     FoundBy, GroupAttribution, GroupEvent, GroupSample, HourLoad, MachineSample, Measured,
-    SampleCadence,
+    SampleCadence, UserRef,
 };
 use ahjo_node_kit::events::Log;
 
 const MANAGER: &str = "user.slice/user-1000.slice/user@1000.service";
+const GIB: u64 = 1 << 30;
 
 struct Machine {
     dir: PathBuf,
@@ -60,7 +70,6 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
             root,
             tops: vec!["user.slice".into()],
             other_slices: vec!["system.slice".into()],
-            job_slices: vec!["heavyjobs.slice".into()],
             proc: "/proc".into(),
             uid: 1000,
             journalctl: Some(journalctl),
@@ -313,6 +322,216 @@ async fn a_jobs_life_is_measured_from_outside_and_its_end_read_from_the_journal(
         }
     }
     drop(meter);
+    std::fs::remove_dir_all(&machine.dir).unwrap();
+}
+
+/// Host's admission as `ahjo host run` sets it up: its ledger beside the
+/// meter's records, its jobs in a slice of their own.
+fn admission(machine: &Machine) -> Admission {
+    Admission {
+        folder: machine.settings.records.clone(),
+        record: machine.settings.records.join("claims.jsonl"),
+        cgroups: machine.root().to_owned(),
+        job_slice: Path::new(MANAGER).join("hostjobs.slice"),
+        proc: "/proc".into(),
+        limits: ahjo_admission::Settings {
+            pool: 16 * GIB,
+            wsl_total: 32 * GIB,
+            wsl_floor: 8 * GIB,
+            windows_floor: 4 * GIB,
+            windows_ramp_ms: 1,
+            all_core_jobs: 2,
+            card_headroom: 0,
+            front_after_ms: 600_000,
+            repeated_within_ms: 600_000,
+        },
+        // Old readings are another test's.
+        ages: Ages {
+            windows: 600_000,
+            card: 600_000,
+            pool: 600_000,
+            wsl: 600_000,
+        },
+        meter_tells_within: Duration::ZERO,
+        look_every: Duration::from_secs(1),
+        repeat_every: Duration::from_secs(1),
+        tell: |why| eprintln!("{why}"),
+    }
+}
+
+/// Asks for `hold` bytes in this process's name, on a machine with room for
+/// all its pool lets in, until there is an answer or `stop` is closed.
+fn ask(
+    host: &Admission,
+    claim: &str,
+    hold: u64,
+    card: Option<CardNeed>,
+    stop: std::os::unix::net::UnixStream,
+) -> Outcome {
+    let read = |ledger: &Ledger| {
+        let with_group = ledger.granted.iter().filter(|g| g.group.is_some());
+        Readings {
+            windows: Some(Taken {
+                at: clock_ms(),
+                value: Windows::Absent,
+            }),
+            card: Some(Taken {
+                at: clock_ms(),
+                value: Card {
+                    total: 16 * GIB,
+                    free: 16 * GIB,
+                },
+            }),
+            card_fails: None,
+            pool: Some(Taken {
+                at: clock_ms(),
+                value: Pool {
+                    held: with_group.map(|g| (g.claim.clone(), Some(0))).collect(),
+                    other: 0,
+                },
+            }),
+            wsl_available: Some(Taken {
+                at: clock_ms(),
+                value: 30 * GIB,
+            }),
+        }
+    };
+    let ask = Ask {
+        claim: claim.into(),
+        class: Class::Agent,
+        needs: Needs {
+            hold,
+            ceiling: hold,
+            windows: 0,
+            card,
+            all_cores: false,
+        },
+        from: None,
+        unit: Some(format!("host-{claim}.scope")),
+        asker: Asker {
+            program: Measured::Value("sleep".into()),
+            user: UserRef {
+                uid: 1000,
+                name: None,
+            },
+            project_folder: Measured::Value("/w/project".into()),
+            session: Measured::not("a test"),
+            within: None,
+            kind: None,
+            declared: claims::Needs {
+                wsl_memory: Some(hold),
+                wsl_ceiling: None,
+                windows_memory: None,
+                gpu: None,
+                all_cores: false,
+            },
+        },
+    };
+    host.wait(ask, read, Some(stop.as_fd())).unwrap()
+}
+
+/// A job Host admitted, from its asking to its end, beside a job of
+/// heavy's: Host's ledger and claims, the meter, and what `ahjo heavy`
+/// answers from the one record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_of_hosts_is_told_with_its_claim_and_card_as_one_of_heavys_is() {
+    let machine = Machine::new("meter-host-job");
+    let host = admission(&machine);
+    std::fs::create_dir_all(machine.root().join(&host.job_slice)).unwrap();
+    std::fs::write(
+        machine.root().join(&host.job_slice).join("cgroup.events"),
+        "populated 0\n",
+    )
+    .unwrap();
+    host.create().unwrap();
+    let meter = machine.start();
+
+    let (_open, stop) = std::os::unix::net::UnixStream::pair().unwrap();
+    let card = Some(CardNeed::Memory(2 * GIB));
+    assert_eq!(ask(&host, "runs", 3 * GIB, card, stop), Outcome::Granted);
+    let (mut job, mut other) = (job_process(&machine.dir), job_process(&machine.dir));
+    let unit = "host-runs.scope";
+    let rel = host.job_slice.join(unit);
+    machine.group(rel.to_str().unwrap(), job.id());
+    std::fs::write(
+        machine.root().join(&rel).join("cgroup.events"),
+        "populated 1\n",
+    )
+    .unwrap();
+    host.confirm("runs", &rel).unwrap();
+    let heavys = format!("{MANAGER}/heavyjobs.slice/heavy-other.scope");
+    machine.group(&heavys, other.id());
+
+    let groups = machine
+        .until::<GroupEvent>("groups.jsonl", "both jobs", |lines| {
+            appeared(lines, unit).is_some() && appeared(lines, "heavy-other.scope").is_some()
+        })
+        .await;
+    let (group, _, cadence) = appeared(&groups, unit).unwrap();
+    assert_eq!(cadence, SampleCadence::Job);
+    let lines = machine
+        .until::<GroupAttribution>("attribution.jsonl", "its attribution", |lines| {
+            lines.iter().any(|a| a.group == group)
+        })
+        .await;
+    let told = lines.iter().find(|a| a.group == group).unwrap();
+    assert_eq!(told.pid, Measured::Value(job.id()));
+    let reserved = told.heavy.as_ref().expect("Host's reservation");
+    assert_eq!((reserved.memory, reserved.windows_memory), (3 * GIB, 0));
+    assert!(told.at.abs_diff(reserved.since) < 600_000, "{reserved:?}");
+    let on_card = told.gpu.value().cloned().flatten().expect("its card use");
+    assert_eq!(on_card.budget, 2 * GIB);
+
+    // Another request, for more than the pool has left.
+    let (open, stop) = std::os::unix::net::UnixStream::pair().unwrap();
+    let waiting = {
+        let host = host.clone();
+        std::thread::spawn(move || ask(&host, "waits", 14 * GIB, None, stop))
+    };
+    machine
+        .until::<ClaimLine>("claims.jsonl", "the wait", |lines| {
+            lines.iter().any(|line| {
+                line.claim == "waits" && matches!(line.event, ClaimEvent::Waited { .. })
+            })
+        })
+        .await;
+    let heavy = Heavy::new(Some(machine.settings.records.clone()), "/proc".into());
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    let shown = heavy.show("n".into(), now()).unwrap();
+    assert_eq!((shown.running, shown.waiting), (2, 1), "{shown:?}");
+    drop(open);
+    assert_eq!(waiting.join().unwrap(), Outcome::Stopped);
+
+    // A sample first, so its memory is measured.
+    machine
+        .until::<GroupSample>("series", "a sample", |lines| {
+            lines.iter().any(|s| s.group == group && s.held().is_some())
+        })
+        .await;
+    std::fs::remove_dir_all(machine.root().join(&rel)).unwrap();
+    job.kill().unwrap();
+    job.wait().unwrap();
+    host.release("runs", Some(0), None).unwrap();
+    machine
+        .until::<GroupEvent>("groups.jsonl", "its end", |lines| {
+            lines
+                .iter()
+                .any(|l| matches!(l, GroupEvent::Ended(e) if e.group == group))
+        })
+        .await;
+    let shown = heavy.show("n".into(), now()).unwrap();
+    assert_eq!((shown.running, shown.waiting), (1, 0), "{shown:?}");
+    let records = Some(machine.settings.records.as_path());
+    let private = &machine.settings.private;
+    let listed = history::show(records, private, Default::default(), "n".into(), now()).unwrap();
+    let job = listed.jobs.iter().find(|job| job.claim == "runs").unwrap();
+    assert_eq!(job.asked_of, AskedOf::Host);
+    assert_eq!(job.project.as_deref(), Some("project"));
+    assert_eq!(job.outcome, JobOutcome::Done);
+    assert_eq!(job.held_at_least, Measured::Value(1030));
+    drop(meter);
+    other.kill().unwrap();
+    other.wait().unwrap();
     std::fs::remove_dir_all(&machine.dir).unwrap();
 }
 

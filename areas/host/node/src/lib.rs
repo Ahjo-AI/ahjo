@@ -12,7 +12,9 @@
 //!   there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
 //!   `ahjo_host_contract::record`. The machine's load hour by hour
-//!   (`load_show`) is read from there.
+//!   (`load_show`) is read from there. Host's own admission keeps its
+//!   ledger in the same folder, from which the meter tells what a job of
+//!   Host's reserved.
 //! - `boot_check`: the boot check's report the software reading shows;
 //!   not named, there is none.
 //! - `private_workspaces`: the shared list of private workspaces, whose

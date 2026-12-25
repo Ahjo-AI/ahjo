@@ -464,19 +464,27 @@ fn heavy_names(hour: &HourLoad) -> Vec<&str> {
     names
 }
 
-/// Three heavy jobs: one in a folder below a private root, one in a folder
+/// Three heavy jobs, two of them Host's: one in a folder below a private root, one in a folder
 /// whose name only begins like the root's, one in an ordinary project.
 fn heavy_jobs(r: &Records, root: &Path) {
     let manager = "user.slice/user-1000.slice/user@1000.service";
     let beside = r.dir.join("tavernish/public-tool");
-    for (group, folder) in [
-        ("hidden", root.join("secret-subproject")),
-        ("beside", beside),
-        ("open", PathBuf::from("/srv/ahjo")),
+    for (group, scope, folder) in [
+        (
+            "hidden",
+            "hostjobs.slice/host-hidden.scope",
+            root.join("secret-subproject"),
+        ),
+        ("beside", "heavyjobs.slice/heavy-beside.scope", beside),
+        (
+            "open",
+            "hostjobs.slice/host-open.scope",
+            PathBuf::from("/srv/ahjo"),
+        ),
     ] {
         r.group_in(
             group,
-            &format!("{manager}/heavyjobs.slice/heavy-{group}.scope"),
+            &format!("{manager}/{scope}"),
             None,
             HOUR0 - MINUTE,
             folder.to_str().unwrap(),

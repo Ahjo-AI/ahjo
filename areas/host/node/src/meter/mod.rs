@@ -5,7 +5,7 @@
 //!
 //! - **Groups** are found by the kernel's inotify events on each slice
 //!   (`tree.rs`), so finding them costs nothing while nothing changes.
-//! - **Samples.** A job (a group in a job slice, `heavyjobs.slice`) is read
+//! - **Samples.** A job (a group in one of [`JOB_SLICES`]) is read
 //!   every [`JOB_EVERY`] while one runs, and not at all while none does;
 //!   what it holds is read every [`HELD_EVERY`] too, for its peak.
 //!   Every other group, each slice and the machine are read once a minute,
@@ -74,6 +74,21 @@ pub const JOB_EVERY: Duration = Duration::from_secs(2);
 /// reads 0.2 s apart none by that much (ahjo-xzfe, 2026-12-23).
 pub const HELD_EVERY: Duration = Duration::from_millis(200);
 
+/// The slice heavy starts its jobs in.
+pub const HEAVY_SLICE: &str = "heavyjobs.slice";
+
+/// The slice Host starts its jobs in, each as `host-<claim>.scope`.
+pub const HOST_SLICE: &str = "hostjobs.slice";
+
+/// The slices whose groups are jobs, whichever tool gave them room: nothing
+/// that reads the records tells one tool's from the other's by its slice.
+pub const JOB_SLICES: [&str; 2] = [HEAVY_SLICE, HOST_SLICE];
+
+/// Whether the group at `path`, below the cgroup root, is a job.
+pub(crate) fn is_job(path: &str) -> bool {
+    path.split('/').any(|part| JOB_SLICES.contains(&part))
+}
+
 /// What the meter reads and where it writes; [`Settings::of_this_machine`]
 /// is the real machine, a test points each at a fake.
 #[derive(Clone, Debug)]
@@ -88,8 +103,6 @@ pub struct Settings {
     pub root: PathBuf,
     pub tops: Vec<PathBuf>,
     pub other_slices: Vec<PathBuf>,
-    /// Slices whose groups are jobs, read every `job_every`.
-    pub job_slices: Vec<String>,
     pub proc: PathBuf,
     /// This node's user: only its journal is readable.
     pub uid: u32,
@@ -120,7 +133,6 @@ impl Settings {
             root: "/sys/fs/cgroup".into(),
             tops: vec!["user.slice".into()],
             other_slices: vec!["system.slice".into()],
-            job_slices: vec!["heavyjobs.slice".into()],
             proc: "/proc".into(),
             uid: unsafe { libc::getuid() },
             journalctl: journalctl(),
@@ -437,14 +449,8 @@ fn inode_at(dir: &Path) -> Option<u64> {
 }
 
 impl State {
-    fn cadence(&self, rel: &Path) -> SampleCadence {
-        let in_job_slice = rel.components().any(|part| {
-            self.settings
-                .job_slices
-                .iter()
-                .any(|slice| part.as_os_str() == slice.as_str())
-        });
-        if in_job_slice {
+    fn cadence(rel: &Path) -> SampleCadence {
+        if is_job(&rel.to_string_lossy()) {
             SampleCadence::Job
         } else {
             SampleCadence::Minute
@@ -462,7 +468,7 @@ impl State {
             inode,
             unit: unit(rel),
             uid: tree::uid(rel),
-            cadence: self.cadence(rel),
+            cadence: State::cadence(rel),
             since,
             last_sample_at: None,
             held_peak: None,
@@ -697,6 +703,7 @@ impl State {
         self.store.group(&line).map_err(written)?;
         self.fold.sorting.group(&line);
         let sources = self.settings.sources.clone();
+        let records = self.settings.records.clone();
         let private = self.settings.private.clone();
         let dir = self.settings.root.join(&rel);
         let after = self.settings.attribute_after;
@@ -711,7 +718,8 @@ impl State {
                 return;
             }
             let attribution =
-                attribution::attribute(&sources, &private, &dir, &unit, &group, now_ms()).await;
+                attribution::attribute(&sources, &records, &private, &dir, &unit, &group, now_ms())
+                    .await;
             let sample = cgroup::sample(&dir, &group, now_ms()).ok();
             // Read from the group it was meant for, not one that took its
             // path meanwhile; a group gone or replaced so soon has no

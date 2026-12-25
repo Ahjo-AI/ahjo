@@ -175,7 +175,7 @@ impl Drop for StopsHeldOff {
 }
 
 /// The ledger as it is on disk. It is replaced whole, so this needs no lock.
-pub(super) fn read(folder: &Path) -> Result<Ledger, Error> {
+pub(crate) fn read(folder: &Path) -> Result<Ledger, Error> {
     #[derive(Deserialize)]
     struct Versioned {
         version: u32,

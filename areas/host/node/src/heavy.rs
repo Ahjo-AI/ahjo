@@ -1,7 +1,7 @@
-//! `heavy_show`: how heavy's jobs have fared, from Host's records. heavy's
-//! claims (`claims.jsonl`) give when each job asked for room and when it
-//! was given it; the meter's groups (`groups.jsonl`) give each job's scope
-//! starting and ending, and how it ended.
+//! `heavy_show`: how heavy's and Host's jobs have fared, from Host's
+//! records. Their claims (`claims.jsonl`) give when each job asked for room
+//! and when it was given it; the meter's groups (`groups.jsonl`) give each
+//! job's scope starting and ending, and how it ended.
 //!
 //! The files only grow, so each is read once: an answer reads on from
 //! where the last one stopped, and the first starts a little over a week
@@ -27,6 +27,8 @@ use ahjo_host_contract::{
     heavy::{HEAVY_BACK, HeavyEnd, HeavyHour, HeavyShown, HeavyTally},
     record::{GroupEnding, GroupEvent},
 };
+
+use crate::meter::is_job;
 
 /// How much further back than the week the first read starts: a claim
 /// asked before the week and given room in it, a job started before it
@@ -91,7 +93,7 @@ impl Heavy {
             .and_then(|stat| boot_time(&stat));
         // The asker still runs when its process started no later than it
         // asked: a process started after is another given the same pid.
-        // The pids are heavy's as the node sees them: both run in the
+        // The pids are the askers' as the node sees them: all run in the
         // host's pid namespace. A start can read late by a clock step
         // ([`START_SLACK`]); with no boot time or no process, the claim
         // is not taken as waiting.
@@ -323,7 +325,7 @@ impl Kept {
                 continue;
             };
             match claim.event {
-                ClaimEvent::Asked(a) if a.by == AskedOf::Heavy => {
+                ClaimEvent::Asked(a) if matches!(a.by, AskedOf::Heavy | AskedOf::Host) => {
                     self.asking.insert(
                         claim.claim,
                         Asking {
@@ -356,7 +358,7 @@ impl Kept {
             if line.contains("\"event\":\"started\"") {
                 return true;
             }
-            if line.contains("\"appeared\"") && line.contains("heavyjobs.slice") {
+            if line.contains("\"appeared\"") && text_of(line, "path").is_some_and(is_job) {
                 if let Some(group) = text_of(line, "group") {
                     started.insert(group.to_owned());
                 }
@@ -374,9 +376,7 @@ impl Kept {
         }
         for line in lines {
             match serde_json::from_str::<GroupEvent>(&line) {
-                Ok(GroupEvent::Appeared(a))
-                    if a.path.split('/').any(|p| p == "heavyjobs.slice") =>
-                {
+                Ok(GroupEvent::Appeared(a)) if is_job(&a.path) => {
                     self.running.insert(a.group);
                 }
                 // The meter started again: what it does not go on with

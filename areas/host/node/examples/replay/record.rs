@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 
 use ahjo_admission::CardNeed;
 use ahjo_host::admission::project_of;
+use ahjo_host::meter::HEAVY_SLICE;
 use ahjo_host_contract::claims::{Asked, AskedHow, AskedOf, ClaimEvent, ClaimLine, GpuNeed};
 use ahjo_host_contract::record::{GroupEvent, GroupSample, MachineSample, Measured};
 use anyhow::{Context, Result};
 use flate2::read::MultiGzDecoder;
-
-pub const HEAVY_SLICE: &str = "heavyjobs.slice";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {

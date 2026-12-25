@@ -1,7 +1,7 @@
-//! How heavy's jobs have fared: how many wait and run now, and how many
-//! ended done, failed or stopped for memory over the last day and week,
-//! with how long they waited. One read command, `heavy_show`, answers it
-//! from Host's records: heavy's claims (`claims.jsonl`, [`crate::claims`])
+//! How heavy's and Host's jobs have fared: how many wait and run now, and
+//! how many ended done, failed or stopped for memory over the last day and
+//! week, with how long they waited. One read command, `heavy_show`, answers
+//! it from Host's records: their claims (`claims.jsonl`, [`crate::claims`])
 //! for the waits, and the meter's groups (`groups.jsonl`,
 //! [`crate::record`]) for the jobs' runs and ends.
 //!
@@ -16,7 +16,7 @@ use std::time::Duration;
 /// How far back the answer reaches: a week.
 pub const HEAVY_BACK: u64 = 7 * 24 * 3_600_000;
 
-/// Show how heavy's jobs have fared on this machine: how many wait for
+/// Show how heavy jobs have fared on this machine: how many wait for
 /// room and how many run now, and for the last 24 hours and the last 7
 /// days how many ended done, failed, or stopped for memory, and the
 /// longest wait; and the same for each hour of the week that had any,
@@ -32,7 +32,7 @@ pub struct HeavyShown {
     pub node: String,
     /// When the answer was read, Unix ms.
     pub now: u64,
-    /// Jobs asking heavy for room and not given it yet, whose asking
+    /// Jobs asking heavy or Host for room and not given it yet, whose asking
     /// process still runs.
     pub waiting: u32,
     /// Of those, how long the longest has waited so far, ms.
@@ -49,7 +49,7 @@ pub struct HeavyShown {
     /// is off the hour by a half (India, parts of Australia) a local day
     /// built from them is off by that half hour at each end.
     pub hours: Vec<HeavyHour>,
-    /// When heavy's claims begin, Unix ms, when that is less than 7 days
+    /// When the claims begin, Unix ms, when that is less than 7 days
     /// ago: no wait before it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_from: Option<u64>,

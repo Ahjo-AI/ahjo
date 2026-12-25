@@ -272,10 +272,11 @@ impl GroupSample {
     }
 }
 
-/// Who a group belongs to, from heavy's and gpu-lock's files and the
-/// group's process, while heavy and gpu-lock still admit work. Read once,
-/// a second after the group appears. Only these fields are read from the
-/// process: never its arguments or the rest of its environment.
+/// Who a group belongs to, from the files of the tool that gave it room
+/// (Host's ledger, or heavy's and gpu-lock's while they still admit work)
+/// and the group's process. Read once, a second after the group appears.
+/// Only these fields are read from the process: never its arguments or the
+/// rest of its environment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupAttribution {
     pub v: u32,
@@ -299,11 +300,14 @@ pub struct GroupAttribution {
     /// started from. A daemon a session's command started (a build cache,
     /// a language server) carries that session even under a service.
     pub session: Measured<SessionRef>,
-    /// heavy's reservation, when heavy admitted the group.
+    /// heavy's or Host's reservation, when it admitted the group. The unit
+    /// tells which: heavy's is `heavy-<token>.scope`, Host's
+    /// `host-<claim>.scope`, which names its claim in `claims.jsonl`.
     pub heavy: Option<HeavyReservation>,
-    /// gpu-lock's claim, when gpu-lock admitted the group's process; null
-    /// when it did not. Lines written before 2026-12-13 say null for every
-    /// group: the meter misread gpu-lock's file, so there null says nothing.
+    /// gpu-lock's claim, when gpu-lock admitted the group's process, or what
+    /// Host gave its job of the graphics card; null when neither did. Lines
+    /// written before 2026-12-13 say null for every group: the meter misread
+    /// gpu-lock's file, so there null says nothing.
     pub gpu: Measured<Option<GpuClaim>>,
 }
 
@@ -326,8 +330,8 @@ pub struct SessionRef {
     pub key: Option<String>,
 }
 
-/// What heavy reserved for the group. heavy writes the reservation it
-/// applied: a job that declared nothing shows the whole pool here.
+/// What heavy or Host reserved for the group. heavy writes the reservation
+/// it applied: a job that declared nothing shows the whole pool here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeavyReservation {
     pub memory: u64,
@@ -335,11 +339,10 @@ pub struct HeavyReservation {
     pub since: u64,
 }
 
-/// What gpu-lock granted the group's process.
+/// What gpu-lock granted the group's process, or Host its job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GpuClaim {
-    /// The graphics card memory it was budgeted; 0 means gpu-lock's whole-card
-    /// default.
+    /// The graphics card memory it was budgeted; 0 means the whole card.
     pub budget: u64,
     pub lane: Option<String>,
     pub priority: Option<i64>,
@@ -488,7 +491,7 @@ pub enum LoadGroup {
     AgentHarnesses,
     /// The decision desks (`desk@<name>` units).
     Desks,
-    /// What heavy admitted (`heavyjobs.slice`).
+    /// What heavy or Host admitted: a group in either's slice.
     HeavyJobs,
     /// Every other measured group: services, the user's programs, logins.
     Services,

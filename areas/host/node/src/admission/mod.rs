@@ -48,7 +48,7 @@
 //! A process and those that judge it must share a pid namespace and `/proc`.
 
 pub mod command;
-mod files;
+pub(crate) mod files;
 mod identity;
 mod ledger;
 mod machine;

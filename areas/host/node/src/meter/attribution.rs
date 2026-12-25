@@ -1,6 +1,7 @@
-//! Who a group belongs to, while heavy and gpu-lock still admit work: their
-//! own files for what they reserved, and the group's process for its
-//! program, folder, user and session.
+//! Who a group belongs to: the files of the tool that gave it room for what
+//! was reserved (Host's ledger, or heavy's and gpu-lock's own while they
+//! still admit work), and the group's process for its program, folder, user
+//! and session.
 //!
 //! Only named fields are read. heavy's reservation carries a `note` (by
 //! default the command line) and gpu-lock's claim a `purpose`; neither is
@@ -10,9 +11,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use ahjo_admission::CardNeed;
 use ahjo_host_contract::record::{
     GpuClaim, GroupAttribution, HeavyReservation, Measured, RECORD_VERSION, SessionRef, UserRef,
 };
+
+use crate::admission::{Error, Grant, clock_ms, files};
 
 /// Where attribution reads from; tests point these at fakes.
 #[derive(Clone, Debug)]
@@ -64,8 +68,10 @@ fn token(value: &str) -> bool {
 
 /// The group at `dir` (`unit` its last part), attributed at `at`; its
 /// project folder is told against the private workspaces of `private`.
+/// Host's ledger is in `records`, the folder its claims go to.
 pub async fn attribute(
     sources: &Sources,
+    records: &Path,
     private: &super::hours::PrivateList,
     dir: &Path,
     unit: &str,
@@ -76,10 +82,18 @@ pub async fn attribute(
         .strip_prefix("heavy-")
         .and_then(|rest| rest.strip_suffix(".scope"))
         .and_then(|token| reservation(sources.heavy_state.as_deref()?, token));
+    let host = unit
+        .strip_prefix("host-")
+        .and_then(|rest| rest.strip_suffix(".scope"))
+        .map(|claim| grant(records, claim, at));
     let procs = super::cgroup::processes(dir);
     let pid = match heavy.as_ref().map(|(_, pid)| *pid) {
         Some(pid) if procs.contains(&pid) => Some(pid),
         _ => procs.first().copied(),
+    };
+    let reserved = match &host {
+        Some(host) => host.as_ref().ok().map(|(reserved, _)| reserved.clone()),
+        None => heavy.map(|(reserved, _)| reserved),
     };
     let Some(pid) = pid else {
         return GroupAttribution {
@@ -91,7 +105,7 @@ pub async fn attribute(
             user: Measured::not("no process in it"),
             project_folder: Measured::not("no process in it"),
             session: Measured::not("no process in it"),
-            heavy: heavy.map(|(reserved, _)| reserved),
+            heavy: reserved,
             gpu: Measured::not("no process in it"),
         };
     };
@@ -109,13 +123,53 @@ pub async fn attribute(
             Ok(environment) => session(environment).await.into(),
             Err(why) => Measured::not(why.clone()),
         },
-        heavy: heavy.map(|(reserved, _)| reserved),
-        gpu: match &sources.gpu_claims {
-            Some(claims) => gpu_claim(claims, pid),
-            None => Ok(None),
+        heavy: reserved,
+        gpu: match (host, &sources.gpu_claims) {
+            (Some(host), _) => host.map(|(_, card)| card),
+            (None, Some(claims)) => gpu_claim(claims, pid),
+            (None, None) => Ok(None),
         }
         .into(),
     }
+}
+
+/// What Host's ledger in `folder` says the job of `claim` has at `at`, and
+/// what of that is of the graphics card.
+fn grant(
+    folder: &Path,
+    claim: &str,
+    at: u64,
+) -> Result<(HeavyReservation, Option<GpuClaim>), String> {
+    let ledger = files::read(folder).map_err(|error| match error {
+        Error::NoLedger(_) => "Host's ledger is not there".to_owned(),
+        Error::Unreadable { why, .. } | Error::Broken { why, .. } => {
+            format!("Host's ledger: {why}")
+        }
+        other => other.to_string(),
+    })?;
+    let mut granted = ledger.granted.into_iter();
+    let Grant {
+        granted_at, needs, ..
+    } = granted
+        .find(|grant| grant.claim == claim)
+        .ok_or("Host's ledger has no such job")?;
+    // The ledger's times are on a clock of their own.
+    let since = at.saturating_sub(clock_ms().saturating_sub(granted_at));
+    let card = needs.card.map(|card| GpuClaim {
+        budget: match card {
+            CardNeed::Whole => 0,
+            CardNeed::Memory(memory) => memory,
+        },
+        lane: None,
+        priority: None,
+        admitted: Some(since),
+    });
+    let reserved = HeavyReservation {
+        memory: needs.hold,
+        windows_memory: needs.windows,
+        since,
+    };
+    Ok((reserved, card))
 }
 
 /// heavy's reservation for the job `token`, and the job's process.
@@ -360,7 +414,16 @@ mod tests {
             home: None,
         };
 
-        let attribution = attribute(&sources, &private, &group, "heavy-abc.scope", "b:1", 9).await;
+        let attribution = attribute(
+            &sources,
+            &root,
+            &private,
+            &group,
+            "heavy-abc.scope",
+            "b:1",
+            9,
+        )
+        .await;
         assert_eq!(attribution.pid, Measured::Value(4242));
         assert_eq!(attribution.program, Measured::Value("cargo".into()));
         assert_eq!(
@@ -421,7 +484,16 @@ mod tests {
             r#"{"claims": {"a": {"pid": 4242, "budget": 8192, "lane": "fix the login for anna"}}}"#,
         )
         .unwrap();
-        let attribution = attribute(&sources, &private, &group, "heavy-abc.scope", "b:1", 10).await;
+        let attribution = attribute(
+            &sources,
+            &root,
+            &private,
+            &group,
+            "heavy-abc.scope",
+            "b:1",
+            10,
+        )
+        .await;
         assert!(!ran.exists(), "the process's own AHJO_TMUX was run");
         assert!(matches!(attribution.session, Measured::NotMeasured { .. }));
         assert_eq!(
@@ -456,9 +528,33 @@ mod tests {
             gpu_claims: None,
             ..sources.clone()
         };
-        let attribution = attribute(&unnamed, &private, &group, "heavy-abc.scope", "b:1", 11).await;
+        let attribution = attribute(
+            &unnamed,
+            &root,
+            &private,
+            &group,
+            "heavy-abc.scope",
+            "b:1",
+            11,
+        )
+        .await;
         assert_eq!(attribution.heavy, None);
         assert_eq!(attribution.gpu, Measured::Value(None));
+        // A job of Host's is told from Host's ledger alone, and one that is
+        // not there is never told to be off the card.
+        let attribution = attribute(
+            &sources,
+            &root,
+            &private,
+            &group,
+            "host-abc.scope",
+            "b:1",
+            12,
+        );
+        let attribution = attribution.await;
+        assert_eq!(attribution.pid, Measured::Value(4242));
+        assert_eq!(attribution.heavy, None);
+        assert_eq!(attribution.gpu, Measured::not("Host's ledger is not there"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

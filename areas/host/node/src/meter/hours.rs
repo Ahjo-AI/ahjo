@@ -268,7 +268,7 @@ impl Sorting {
             return (LoadGroup::Services, THE_REST.into());
         };
         let in_slice = |slice: &str| known.path.split('/').any(|part| part == slice);
-        if in_slice("heavyjobs.slice") {
+        if super::is_job(&known.path) {
             let name = self
                 .privacy
                 .job_name(known.project.as_deref(), known.program.as_deref());

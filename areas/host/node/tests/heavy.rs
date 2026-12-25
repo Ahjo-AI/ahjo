@@ -17,6 +17,7 @@ const BOOT: &str = "this-boot";
 /// When the machine booted, Unix ms: whole seconds, as `/proc/stat` says.
 const BOOTED: u64 = NOW - 10 * DAY;
 const SLICE: &str = "user.slice/user-1000.slice/user@1000.service/heavyjobs.slice";
+const HOSTS: &str = "user.slice/user-1000.slice/user@1000.service/hostjobs.slice";
 /// What a claim carries that must never reach the answer.
 const PRIVATE: [&str; 5] = [
     "/home/u/secret-project",
@@ -79,10 +80,14 @@ impl Records {
     }
 
     fn asked(&self, claim: &str, at: u64, pid: u32, boot: &str) {
+        self.asked_of("heavy", claim, at, pid, boot);
+    }
+
+    fn asked_of(&self, by: &str, claim: &str, at: u64, pid: u32, boot: &str) {
         self.add(
             "claims.jsonl",
             json!({"event": "asked", "v": 1, "boot_id": boot, "claim": claim, "at": at, "lost": 0,
-                   "by": "heavy", "how": "run", "pid": pid, "program": PRIVATE[1],
+                   "by": by, "how": "run", "pid": pid, "program": PRIVATE[1],
                    "user": {"uid": 1000, "name": PRIVATE[4]}, "project_folder": PRIVATE[0],
                    "session": {"tmux_pane": PRIVATE[2], "harness": "claude-code", "key": PRIVATE[3]},
                    "within": null, "priority": null,
@@ -111,10 +116,14 @@ impl Records {
     }
 
     fn appeared(&self, group: &str, at: u64, unit: &str) {
+        let slice = match unit.starts_with("host-") {
+            true => HOSTS,
+            false => SLICE,
+        };
         self.add(
             "groups.jsonl",
             json!({"event": "appeared", "v": 1, "group": group, "at": at,
-                   "path": format!("{SLICE}/{unit}"), "unit": unit, "uid": 1000,
+                   "path": format!("{slice}/{unit}"), "unit": unit, "uid": 1000,
                    "cadence": "job", "found": "event"}),
         );
     }
@@ -508,16 +517,53 @@ fn a_replaced_or_regrown_file_is_read_afresh() {
     assert_eq!((shown.day.done, shown.day.failed), (0, 6));
 }
 
-/// Host's claims are not heavy's, and a claims line that cannot be read is
-/// told, once, for as long as the week holds it.
+/// Host's jobs and requests count as heavy's do, in one record of both.
 #[test]
-fn hosts_claims_are_passed_over_and_unread_lines_counted() {
+fn jobs_of_both_slices_are_counted_together() {
+    let r = Records::new("heavy-both");
+    r.job(1, NOW - 3 * HOUR, 1_000, NOW - 2 * HOUR, "success", 0);
+    let host = |claim: &str, at: u64, pid: u32| r.asked_of("host", claim, at, pid, BOOT);
+    let (at, unit) = (NOW - 3 * HOUR, "host-killed.scope");
+    host("killed", at, 201);
+    r.granted("killed", at + 90_000, unit);
+    r.appeared("gh1", at + 90_000, unit);
+    r.ended("gh1", NOW - 2 * HOUR, "oom-kill", 1);
+    // One of each runs, and one of each waits.
+    r.appeared("g2", NOW - HOUR, "heavy-2.scope");
+    host("runs", NOW - HOUR, 202);
+    r.granted("runs", NOW - HOUR, "host-runs.scope");
+    r.appeared("gh2", NOW - HOUR, "host-runs.scope");
+    r.asked("c3", NOW - 60_000, 103, BOOT);
+    r.runs(103);
+    host("waits", NOW - 120_000, 203);
+    r.runs(203);
+    // And one of Host's whose process is gone.
+    host("gone", NOW - 180_000, 204);
+
+    let shown = r.heavy().show("n".into(), NOW).unwrap();
+    assert_eq!((shown.running, shown.waiting), (2, 2));
+    assert_eq!(shown.waiting_longest_ms, Some(120_000));
+    let day = HeavyTally {
+        done: 1,
+        failed: 0,
+        stopped_for_memory: 1,
+        end_not_read: 0,
+        longest_wait_ms: Some(90_000),
+    };
+    assert_eq!(shown.day, day);
+}
+
+/// A request Host refused no longer waits, and a claims line that cannot be
+/// read is told, once, for as long as the week holds it.
+#[test]
+fn a_refused_request_of_hosts_does_not_wait_and_unread_lines_are_counted() {
     let r = Records::new("heavy-host-claims");
     r.job(1, NOW - HOUR, 60_000, NOW - HOUR / 2, "success", 0);
     let heavy = r.heavy();
     let before = heavy.show("n".into(), NOW).unwrap();
     assert_eq!(before.not_read, None);
     let at = NOW - 1000;
+    r.runs(1);
     r.add_text(
         "claims.jsonl",
         &format!(

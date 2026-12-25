@@ -1,8 +1,8 @@
 //! Heavy and GPU jobs that failed or were stopped for memory, from Host's
 //! records ([`ahjo_host_contract::record`], [`ahjo_host_contract::claims`]):
-//! a heavy job is a group under `heavyjobs.slice` whose end systemd read
-//! as anything but success, or in which a process was killed for memory;
-//! a GPU job is a gpu-lock claim released with a nonzero exit. A job under
+//! a heavy job is a group in one of [`crate::meter::JOB_SLICES`] whose end
+//! systemd read as anything but success, or in which a process was killed
+//! for memory; a GPU job is a gpu-lock claim released with a nonzero exit. A job under
 //! a private workspace is told as one, never by its folder or program.
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,7 @@ use ahjo_host_contract::{
 use super::{Read, Window};
 use crate::heavy::unread_claims;
 use crate::meter::hours::{HEAVY_JOB, PRIVATE_JOB, PrivateList};
+use crate::meter::is_job;
 
 /// What a job is told by, and whether that hides it.
 struct Named {
@@ -159,9 +160,9 @@ fn heavy(
     // Only a heavy job's appearing and a bad ending in the window are
     // parsed.
     each_line(&dir.join("groups.jsonl"), |line| {
-        if line.contains("\"appeared\"") && line.contains("heavyjobs.slice") {
+        if line.contains("\"appeared\"") && text_of(line, "path").is_some_and(is_job) {
             if let Ok(GroupEvent::Appeared(a)) = serde_json::from_str(line)
-                && a.path.split('/').any(|p| p == "heavyjobs.slice")
+                && is_job(&a.path)
             {
                 jobs.insert(a.group.clone(), a);
             }
@@ -385,6 +386,7 @@ mod tests {
     use std::path::PathBuf;
 
     const SLICE: &str = "user.slice/user-1000.slice/user@1000.service/heavyjobs.slice";
+    const HOSTS: &str = "user.slice/user-1000.slice/user@1000.service/hostjobs.slice";
 
     fn appeared(group: &str, unit: &str, path: &str) -> String {
         json!({"event": "appeared", "v": 1, "group": group, "at": 1000, "path": path,
@@ -420,18 +422,14 @@ mod tests {
                    "boot_id": "x", "gap_from": null, "continuing": []})
             .to_string(),
             appeared("g-oom", "heavy-a.scope", &format!("{SLICE}/heavy-a.scope")),
-            appeared("g-fail", "heavy-b.scope", &format!("{SLICE}/heavy-b.scope")),
+            appeared("g-fail", "host-b.scope", &format!("{HOSTS}/host-b.scope")),
             appeared("g-ok", "heavy-c.scope", &format!("{SLICE}/heavy-c.scope")),
             appeared(
                 "g-stopped",
                 "heavy-d.scope",
                 &format!("{SLICE}/heavy-d.scope"),
             ),
-            appeared(
-                "g-hidden",
-                "heavy-e.scope",
-                &format!("{SLICE}/heavy-e.scope"),
-            ),
+            appeared("g-hidden", "host-e.scope", &format!("{HOSTS}/host-e.scope")),
             appeared("g-service", "web.service", "user.slice/web.service"),
             ended("g-oom", 2000, "oom-kill", false, 1),
             ended("g-fail", 3000, "exit-code", false, 0),
@@ -513,6 +511,7 @@ mod tests {
             (None, None)
         );
         assert_eq!(read.events[0].unit.as_deref(), Some("heavy-a.scope"));
+        assert_eq!(read.events[1].unit.as_deref(), Some("host-b.scope"));
         assert!(!hidden.detail.contains("secret-tool") && !hidden.detail.contains(&hideaway));
         assert!(
             read.events[0].detail.contains("cargo"),
