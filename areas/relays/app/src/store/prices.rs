@@ -97,6 +97,8 @@ impl Prices {
         let mut cost = Cost::default();
         let mut add = |model: &str, tokens| match self.spent(model, tokens, &day) {
             Some(dollars) => *cost.dollars.get_or_insert(0.) += dollars,
+            // Without any price set, money is not spoken of.
+            None if self.is_empty() => {}
             None => {
                 let name = if model.is_empty() { "its model" } else { model };
                 cost.unpriced.insert(name.to_owned());
@@ -254,6 +256,14 @@ mod tests {
             Some("$1.00, no price for astra")
         );
         assert_eq!(said("2026-12-05", json!([])), None);
+    }
+
+    #[test]
+    fn without_any_price_set_nothing_is_said_of_money() {
+        let spent = attempt("2026-12-05", json!([seat("opus", [5, 0, 0, 5])]));
+        let none = Prices::default();
+        assert_eq!(none.attempt(&spent).words(), None);
+        assert_eq!(none.seat(&spent.seats[0], &spent).price_words(), None);
     }
 
     #[test]
