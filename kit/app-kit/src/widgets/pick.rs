@@ -291,7 +291,8 @@ impl<K: Clone + PartialEq + Hash + 'static> Rows<K> {
                 move |bounds, window, cx| {
                     if reveal.replace(false) {
                         pane::reveal(&scroll, bounds, cx);
-                        window.refresh();
+                        // Asked while a frame is drawn, it would not count.
+                        window.defer(cx, |window, _| window.refresh());
                     }
                 },
                 |_, _, _, _| {},

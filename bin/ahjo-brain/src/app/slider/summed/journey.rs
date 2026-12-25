@@ -378,6 +378,25 @@ fn an_answer_older_than_its_days_says_so(cx: &mut TestAppContext) {
     app.read_with(cx, |a, _| assert_eq!(a.sums.len(), 1));
 }
 
+/// Where the sheet hides the sky, nothing else draws the next frame.
+#[gpui::test]
+fn the_keys_bring_a_statement_into_view(cx: &mut TestAppContext) {
+    let made = worked_on();
+    let server = made.serve();
+    let agent = Agent::before(&server.url);
+    agent.answers(200, of_the_week());
+    let (_, cx) = opened((&made, &agent), cx);
+    cx.simulate_resize(gpui::size(px(760.), px(460.)));
+    click(cx, "sum-up");
+    let sheet = shown(cx, "summed");
+    let last = shown(cx, "statement-3");
+    assert!(last.bottom() > sheet.bottom(), "there is no need to scroll");
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    let last = bounds(cx, "statement-3").unwrap();
+    assert!(last.bottom() <= sheet.bottom(), "{last:?} in {sheet:?}");
+}
+
 /// A quote is found though the page marks it up and breaks its lines
 /// elsewhere, at its own end of the days, and where it changed.
 #[test]
