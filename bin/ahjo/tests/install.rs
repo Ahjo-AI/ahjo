@@ -4792,6 +4792,98 @@ async fn a_follower_that_serves_a_brain_takes_its_nodes_model() {
     let again = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
     assert_eq!(again["changed"], false, "{again}");
     assert_eq!(std::fs::read(&model).unwrap(), b"theirs");
+    let said = |upgraded: &Value, what: &str| {
+        let summary = upgraded["summary"].as_str().unwrap();
+        assert!(summary.contains(what), "{summary}");
+    };
+    said(&again, &format!("{} is not replaced", model.display()));
+
+    // Nor is one whose files this ahjo does not know, while the programs are.
+    std::fs::write(&model, "second").unwrap();
+    let third = home.brain_build("third", 2);
+    home.succeeded(&home.ahjo(&third.ahjo, "upgrade", &[]));
+    let manifest = home.handed_out("manifest.json");
+    let known = std::fs::read_to_string(&manifest).unwrap();
+    let other = known.replace("\"model.onnx\"", "\"model-3.onnx\"");
+    std::fs::write(&manifest, other).unwrap();
+    let upgraded = follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &[]));
+    assert_eq!(upgraded["changed"], true, "{upgraded}");
+    said(&upgraded, "of other files than this ahjo knows");
+    assert_eq!(std::fs::read(&model).unwrap(), b"second");
+
+    // The node's model written into is not what it hands out: its manifest
+    // would be wrong, and no follower would take its programs.
+    std::fs::write(home.model().join("model.onnx"), "edited").unwrap();
+    assert_eq!(
+        std::fs::read(home.handed_out("model.onnx")).unwrap(),
+        b"third"
+    );
+}
+
+/// `upgrade brain --from` a program with no `ahjo` of its build at hand
+/// leaves the one the products have, which may be newer than the one running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_products_upgrade_leaves_ahjo_when_none_of_its_build_is_there() {
+    let Some(tmux) = Server::start_in("ahjo-none-beside") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    machine.succeeded(&machine.install_brain_build(&first, &["--listen", &another_address()]));
+    let second = machine.brain_build("second", 2);
+    std::fs::remove_file(&second.ahjo).unwrap();
+    let running = machine.build("running");
+    let from = ["upgrade", "brain", "--timeout", HEALTHY_WITHIN, "--from"];
+    let from = [&from[..], &[second.brain.to_str().unwrap()]].concat();
+    let upgraded = machine.succeeded(&machine.product(&running, &from));
+    assert!(same_bytes(&machine.placed("brain"), &second.brain));
+    let ahjo = machine.placed("ahjo");
+    assert!(same_bytes(&ahjo, &first.ahjo));
+    let summary = upgraded["summary"].as_str().unwrap();
+    let left = format!("Left {} as it was", ahjo.display());
+    assert!(summary.contains(&left), "{summary}");
+}
+
+/// The one `ahjo` of the products stays the one install recorded when the
+/// user changed it, whatever folder the first product is in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_ahjo_is_left_and_no_other_is_put_elsewhere() {
+    let Some(tmux) = Server::start_in("ahjo-changed-elsewhere") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    let brain_file = machine.dir.join("xdg/ahjo/brain/main.toml");
+    std::fs::create_dir_all(brain_file.parent().unwrap()).unwrap();
+    std::fs::write(&brain_file, "[lamps]\nroom = \"hall\"\n").unwrap();
+    let install = |product: &str, program: &Path, root: &str| {
+        let (root, at) = (machine.dir.join(root), another_address());
+        let mut args = vec!["install", product, "main", "--timeout", HEALTHY_WITHIN];
+        args.extend(["--root", root.to_str().unwrap(), "--listen", &at]);
+        args.extend(["--from", program.to_str().unwrap()]);
+        machine.succeeded(&machine.product(&first.ahjo, &args))
+    };
+    // The product an upgrade takes first is the one apart from `ahjo`.
+    let mut programs = [("brain", &first.brain), ("desk", &first.desk)];
+    if ahjo_node_kit::product::PRODUCTS[0].name == "brain" {
+        programs.reverse();
+    }
+    install(programs[0].0, programs[0].1, "root");
+    let ahjo = machine.placed("ahjo");
+    std::fs::write(&ahjo, "theirs").unwrap();
+    install(programs[1].0, programs[1].1, "root-2");
+    let elsewhere = machine.dir.join("root-2/bin/ahjo");
+    assert!(!elsewhere.exists(), "install put another");
+
+    let second = machine.brain_build("second", 2);
+    let upgraded = machine.succeeded(&machine.ahjo(&second.ahjo, "upgrade", &[]));
+    let summary = upgraded["summary"].as_str().unwrap();
+    let left = format!("Left {}: it changed since", ahjo.display());
+    assert!(summary.contains(&left), "{summary}");
+    assert!(!elsewhere.exists(), "the upgrade put another");
+    assert_eq!(std::fs::read(&ahjo).unwrap(), b"theirs");
+    let record = std::fs::read_to_string(machine.dir.join("xdg/ahjo/installed-ahjo.json"));
+    assert!(record.unwrap().contains(ahjo.to_str().unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

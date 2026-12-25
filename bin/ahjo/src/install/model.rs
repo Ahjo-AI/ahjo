@@ -106,14 +106,23 @@ pub(super) fn in_place() -> Vec<(String, PathBuf)> {
     records().ok().and_then(whole).unwrap_or_default()
 }
 
-/// Where each file goes, by name, for a build of the node this machine
-/// follows: none when one there is the user's own, since a model is
-/// replaced whole.
-pub(super) fn wanted() -> Result<Vec<(&'static str, PathBuf)>, Error> {
+/// Where the model goes, for a build of the node this machine follows.
+#[derive(Default)]
+pub(super) struct Wanted {
+    /// Each file by name; none where no brain is served.
+    pub files: Vec<(&'static str, PathBuf)>,
+    /// One there that is not install's to replace, and why: since a model
+    /// is replaced whole, all of it stays.
+    pub own: Option<(PathBuf, &'static str)>,
+}
+
+pub(super) fn wanted() -> Result<Wanted, Error> {
     let to = installed()?;
     let files: Vec<_> = (FILES.iter().map(|name| (*name, to.join(name)))).collect();
-    let is_free = (files.iter().zip(records()?)).all(|((_, to), record)| record.may_replace(to));
-    Ok(if is_free { files } else { Vec::new() })
+    let own = (files.iter().zip(records()?))
+        .find(|((_, to), record)| !record.may_replace(to))
+        .map(|((_, to), record)| (to.clone(), record.why_left(to)));
+    Ok(Wanted { files, own })
 }
 
 /// Puts `files` in place, and says so. Whether any changed.

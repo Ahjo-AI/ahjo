@@ -277,11 +277,14 @@ pub fn stage(
     let _ = std::fs::remove_dir_all(&next);
     std::fs::create_dir(&next).map_err(|e| io("creating", &next, e))?;
     let filled = (|| {
-        let put = |files: &[(String, PathBuf)]| {
+        // An installed program is replaced, never written into, so a link to
+        // it stays what the manifest says.
+        type Put = fn(&Path, &Path) -> Result<(), Error>;
+        let put = |files: &[(String, PathBuf)], put: Put| {
             let mut listed = Vec::new();
             for (name, from) in files {
                 let path = next.join(name);
-                link_or_copy(from, &path)?;
+                put(from, &path)?;
                 let read = std::fs::read(&path).map_err(|e| io("reading", &path, e))?;
                 listed.push(File {
                     name: name.clone(),
@@ -295,8 +298,8 @@ pub fn stage(
         let manifest = Manifest {
             version: version.to_owned(),
             number,
-            files: put(files)?,
-            model: put(model)?,
+            files: put(files, link_or_copy)?,
+            model: put(model, copy)?,
         };
         let path = next.join(MANIFEST);
         std::fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap())
@@ -321,7 +324,13 @@ pub(super) fn link_or_copy(from: &Path, to: &Path) -> Result<(), Error> {
     if std::fs::hard_link(&from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(&from, to)
+    copy(&from, to)
+}
+
+/// Copies `from`'s file to `to`: for one the user may write into, such as
+/// the model's, where a link would change with it.
+pub(super) fn copy(from: &Path, to: &Path) -> Result<(), Error> {
+    std::fs::copy(from, to)
         .map(|_| ())
         .map_err(|e| io(&format!("copying {} to", from.display()), to, e))
 }

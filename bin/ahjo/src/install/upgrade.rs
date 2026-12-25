@@ -370,7 +370,7 @@ pub(super) async fn upgrade(
                         (products.iter()).any(|it| searches_here(it.product, &it.instances));
                     let model = match searches {
                         true => model::wanted()?,
-                        false => Vec::new(),
+                        false => model::Wanted::default(),
                     };
                     follow::fetch(follows, &installed, &model, &beside, false).await?
                 }
@@ -378,7 +378,7 @@ pub(super) async fn upgrade(
             };
             match fetched {
                 release::Fetched::Ready(release) => Some(release),
-                release::Fetched::Current { release } => {
+                release::Fetched::Current { release, left } => {
                     let what = match &node {
                         Some(_) => service.clone(),
                         None => "this machine".into(),
@@ -393,8 +393,10 @@ pub(super) async fn upgrade(
                              Name the version to put it in again."
                         ),
                     };
+                    let mut lines = vec![summary];
+                    lines.extend(left);
                     return Ok(json!({
-                        "summary": summary,
+                        "summary": lines.join("\n"),
                         "changed": false,
                         "version": release,
                         "release": follows.is_none().then_some(&release),
@@ -470,30 +472,40 @@ pub(super) async fn upgrade(
             std::env::current_exe()
                 .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))
         };
-        let new = match (&release, scope, &flags.from) {
-            (Some(release), ..) => release.ahjo.clone(),
-            // Beside the program `--from` names, when it is of its build.
-            (None, Scope::Product(_), Some(program)) => {
-                let beside = program.with_file_name("ahjo");
-                match version_of(&beside).is_ok_and(|version| version == part.version) {
-                    true => beside,
-                    false => running()?,
-                }
-            }
-            (None, _, Some(ahjo)) => ahjo.clone(),
-            (None, _, None) => running()?,
-        };
-        // `--from` may name another program: nothing else is `ahjo`.
-        version_of(&new)?;
         let (record, to) = ahjo_for(&part.program)?;
-        go_along(
-            (!node_here).then_some("ahjo"),
-            new,
-            to,
-            record,
-            &mut part.swaps,
-            &mut part.left,
-        );
+        let new = match (&release, scope, &flags.from) {
+            (Some(release), ..) => Some(release.ahjo.clone()),
+            // Beside the program `--from` names, or the one running, when it
+            // is of its build: any other may be older than the one there.
+            (None, Scope::Product(_), Some(program)) => {
+                let is_its =
+                    |ahjo: &PathBuf| version_of(ahjo).is_ok_and(|version| version == part.version);
+                [program.with_file_name("ahjo"), running()?]
+                    .into_iter()
+                    .find(is_its)
+            }
+            (None, _, Some(ahjo)) => Some(ahjo.clone()),
+            (None, _, None) => Some(running()?),
+        };
+        match new {
+            Some(new) => {
+                // `--from` may name another program: nothing else is `ahjo`.
+                version_of(&new)?;
+                go_along(
+                    (!node_here).then_some("ahjo"),
+                    new,
+                    to,
+                    record,
+                    &mut part.swaps,
+                    &mut part.left,
+                );
+            }
+            None => part.left.push(format!(
+                "Left {} as it was: no ahjo of {} is beside the program --from names.",
+                to.display(),
+                part.version
+            )),
+        }
     }
     let mut swarm = None;
     let mut windows_apps = None;
@@ -955,10 +967,7 @@ fn go_along(
     }
     match record.may_replace(&to) {
         true => swaps.push(Swap::new(name, new, to, Some(record))),
-        false => left.push(format!(
-            "Left {}: ahjo install did not put it there.",
-            to.display()
-        )),
+        false => left.push(format!("Left {}: {}.", to.display(), record.why_left(&to))),
     }
 }
 
@@ -1094,6 +1103,7 @@ async fn finish(
         )),
         None => {}
     }
+    lines.extend(release.into_iter().flat_map(|release| release.left.clone()));
     let mut products = Vec::new();
     // The new builds are healthy, so nothing can need the old ones again.
     // What is in place is recorded as install's own first: a record left

@@ -346,11 +346,12 @@ fn checked(node: &str, manifest: &Manifest) -> Result<(), Error> {
 /// is at), fetched into a folder in `beside` and checked file by file, or
 /// `Current` when every one of them is the node's already. With `always`,
 /// it is fetched whatever is installed (ahjo install). `model` is what a
-/// brain served here searches with, file by file, as `installed` is.
+/// brain served here searches with; one the node offers and this machine
+/// does not take is said (`left`).
 pub async fn fetch(
     record: &Record,
     installed: &[(&str, PathBuf)],
-    model: &[(&str, PathBuf)],
+    model: &model::Wanted,
     beside: &Path,
     always: bool,
 ) -> Result<Fetched, Error> {
@@ -364,17 +365,12 @@ pub async fn fetch(
                 .map(|file| (*name, file))
         })
         .collect();
-    // Whole or not at all. A node without one, or whose newer model has
-    // other files, hands out programs all the same, and the one here stays.
-    let model: Vec<(&str, &PathBuf, &ahjo_node_kit::serve::apps::File)> = (model.iter())
-        .map(|(name, path)| {
-            let file = manifest.model.iter().find(|file| file.name == *name)?;
-            Some((*name, path, file))
-        })
-        .collect::<Option<_>>()
-        .unwrap_or_default();
     let has = |path: &Path, file: &ahjo_node_kit::serve::apps::File| {
         Ok::<_, Error>(path.exists() && release::sha256(path)? == file.sha256)
+    };
+    let (model, left) = match not_taken(&record.node, model, &manifest, has)? {
+        Some(why) => (Vec::new(), vec![why]),
+        None => (offered_model(model, &manifest).unwrap_or_default(), vec![]),
     };
     if !always {
         let mut current = true;
@@ -397,6 +393,7 @@ pub async fn fetch(
         if current {
             return Ok(Fetched::Current {
                 release: manifest.version,
+                left,
             });
         }
     }
@@ -458,7 +455,7 @@ pub async fn fetch(
             let to = folder.join(name);
             // A model is large and seldom changes: what is here is not sent.
             match has(path, file)? {
-                true => super::apps::link_or_copy(path, &to)?,
+                true => super::apps::copy(path, &to)?,
                 false => download(name, file, &to).await?,
             }
         }
@@ -476,7 +473,65 @@ pub async fn fetch(
         app,
         programs,
         origin: Origin::Node(record.node.clone()),
+        left,
     }))
+}
+
+/// The model's files as `manifest` lists them, each with where it goes here:
+/// whole, or none when the node's has other files.
+fn offered_model<'a>(
+    model: &'a model::Wanted,
+    manifest: &'a Manifest,
+) -> Option<
+    Vec<(
+        &'static str,
+        &'a PathBuf,
+        &'a ahjo_node_kit::serve::apps::File,
+    )>,
+> {
+    if manifest.model.len() != model.files.len() {
+        return None;
+    }
+    (model.files.iter())
+        .map(|(name, path)| {
+            let file = manifest.model.iter().find(|file| file.name == *name)?;
+            Some((*name, path, file))
+        })
+        .collect()
+}
+
+/// Why the model `node` offers is not taken, when a brain is served here and
+/// another one stays: the programs are taken all the same.
+fn not_taken(
+    node: &str,
+    model: &model::Wanted,
+    manifest: &Manifest,
+    has: impl Fn(&Path, &ahjo_node_kit::serve::apps::File) -> Result<bool, Error>,
+) -> Result<Option<String>, Error> {
+    let Some((_, first)) = model.files.first() else {
+        return Ok(None);
+    };
+    if manifest.model.is_empty() {
+        return Ok(None);
+    }
+    let why = match (offered_model(model, manifest), &model.own) {
+        (None, _) => format!("the one {node} has is of other files than this ahjo knows"),
+        (Some(_), None) => return Ok(None),
+        (Some(files), Some((own, why))) => {
+            let mut same = true;
+            for (_, path, file) in files {
+                same &= has(path, file)?;
+            }
+            if same {
+                return Ok(None);
+            }
+            format!("{} is not replaced, as {why}", own.display())
+        }
+    };
+    let folder = first.parent().unwrap_or(first).display();
+    Ok(Some(format!(
+        "Left what Ahjo Brain searches by meaning with in {folder}: {why}."
+    )))
 }
 
 /// Enrolls this machine with `node`: checks it is a peer on the tailnet,
@@ -497,7 +552,7 @@ pub async fn enroll(node: &str, binary: &Path) -> Result<(Record, Release), Erro
         ("ahjo", binary.to_owned()),
         ("ahjo-swarm", super::app_path(binary)),
     ];
-    match fetch(&record, &installed, &[], beside, true).await? {
+    match fetch(&record, &installed, &model::Wanted::default(), beside, true).await? {
         Fetched::Ready(build) => Ok((record, build)),
         Fetched::Current { .. } => unreachable!("fetched always"),
     }
