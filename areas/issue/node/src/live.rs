@@ -23,7 +23,6 @@ pub async fn read(commands: &Commands) -> Live {
         ask(commands, RunList::default(), WAIT)
     );
     let sessions = sessions.ok().map(|listed| {
-        let sessions = listed.sessions.into_iter();
         let worker = |s: ahjo_terminals_contract::commands::SessionSummary| Worker {
             name: s.name,
             issue: s.issue,
@@ -32,7 +31,7 @@ pub async fn read(commands: &Commands) -> Live {
                 .last_output
                 .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok()),
         };
-        sessions.map(worker).collect()
+        listed.whole().map(worker).collect()
     });
     let runs = match runs {
         Ok(listed) => {

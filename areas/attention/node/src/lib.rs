@@ -17,7 +17,8 @@ use ahjo_core::{Error, TypedCommand};
 use ahjo_issue_contract::commands::{IssuesListed, ListIssues};
 use ahjo_node_kit::{Area, Built, Command, Commands, Effect, Listing, Setup};
 
-pub use shape::{Read, shape};
+use ahjo_node_kit::mcp;
+pub use shape::{Most, Read, WHOLE, shape};
 
 pub const LISTING: Listing = Listing {
     name: "attention",
@@ -69,6 +70,12 @@ async fn show(
             )
         })?),
     };
+    let is_summary = mcp::summary(request.full);
+    let limit = match request.limit {
+        None => None,
+        Some(limit @ 1..=100) => Some(limit as usize),
+        Some(_) => return Err(Error::new("invalid_argument", "limit is from 1 to 100")),
+    };
     let now = jiff::Timestamp::now();
     let mut unavailable = Vec::new();
     let (sessions, runs, scheduled, issues) = tokio::join!(
@@ -96,7 +103,10 @@ async fn show(
         scheduled: kept("scheduled", scheduled, &mut unavailable),
         issues: kept("issues", issues, &mut unavailable),
     };
-    let mut shown = shape(read, now, since);
+    let mut shown = shape(read, now, since, &Most::new(is_summary, limit));
+    if is_summary {
+        shape::shorten(&mut shown);
+    }
     shown.node = node;
     shown.unavailable = unavailable;
     Ok(shown)

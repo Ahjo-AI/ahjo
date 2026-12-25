@@ -53,7 +53,9 @@ pub fn issue(stands: IssueStands, limit: Option<usize>) -> IssueSummary {
     let length = item.body.chars().count();
     let body = body(&item, length);
     if body != item.body {
-        left_out.push(format!("the text is cut, {length} characters whole: full"));
+        left_out.push(format!(
+            "the text is cut, {length} characters whole: full, before you replace any of it"
+        ));
     }
 
     let mut family = relatives(&item, &shown.family);

@@ -111,14 +111,14 @@ fn refs(lines: &Lines) -> Vec<&str> {
 
 #[test]
 fn a_busy_node_fits_in_eight_kilobytes_with_what_was_left_out_counted() {
-    let shown = shape(busy(), now(), None);
+    let shown = shape(busy(), now(), None, &WHOLE);
     let text = serde_json::to_string(&shown).unwrap();
     assert!(text.len() < 8 * 1024, "{} bytes: {text}", text.len());
 
     // 5 sessions ask, 5 reports are unseen, 2 runs wait, 1 failed today,
     // 1 prompt is held and 1 failed: 15, of which 10 are shown.
-    assert_eq!(shown.attention.lines.len(), ATTENTION);
-    assert_eq!(shown.attention.left_out, 15 - ATTENTION);
+    assert_eq!(shown.attention.lines.len(), WHOLE.attention);
+    assert_eq!(shown.attention.left_out, 15 - WHOLE.attention);
     // The held prompt has no time and comes first.
     assert_eq!(shown.attention.lines[0].reference, "tsk_0000");
     assert_eq!(
@@ -155,23 +155,26 @@ fn a_busy_node_fits_in_eight_kilobytes_with_what_was_left_out_counted() {
     );
 
     assert_eq!(shown.scheduled.paused, 1);
-    assert_eq!(shown.scheduled.active.lines.len(), SCHEDULED);
+    assert_eq!(shown.scheduled.active.lines.len(), WHOLE.scheduled);
     assert_eq!(shown.scheduled.active.left_out, 1);
     assert_eq!(shown.scheduled.active.lines[0].reference, "tsk_0000");
 
-    assert_eq!(shown.issues.projects.len(), PROJECTS);
+    assert_eq!(shown.issues.projects.len(), WHOLE.projects);
     assert_eq!(shown.issues.projects_left_out, 1);
     assert_eq!(shown.issues.projects[0].open, 30);
     assert_eq!(shown.issues.projects[0].in_progress, 5);
     assert_eq!(shown.issues.projects[0].blocked, 6);
-    assert_eq!(shown.issues.in_progress.lines.len(), IN_PROGRESS);
-    assert_eq!(shown.issues.in_progress.left_out, 21 * 5 - IN_PROGRESS);
+    assert_eq!(shown.issues.in_progress.lines.len(), WHOLE.in_progress);
+    assert_eq!(
+        shown.issues.in_progress.left_out,
+        21 * 5 - WHOLE.in_progress
+    );
 }
 
 #[test]
 fn since_keeps_only_lines_changed_after_it_and_whole_counts() {
     let since = "2026-12-03T11:30:00Z".parse().unwrap();
-    let shown = shape(busy(), now(), Some(since));
+    let shown = shape(busy(), now(), Some(since), &WHOLE);
     let attention = refs(&shown.attention);
     // The held prompt has no time and stays, as do the sessions asking
     // and reporting in the last quarter hour and the run waiting since
@@ -185,12 +188,12 @@ fn since_keeps_only_lines_changed_after_it_and_whole_counts() {
     assert_eq!(refs(&shown.runs.running), ["run_0001abcdef"]);
     assert!(shown.runs.ended.lines.is_empty());
     assert_eq!(shown.sessions.total, 35);
-    assert_eq!(shown.issues.projects.len(), PROJECTS);
+    assert_eq!(shown.issues.projects.len(), WHOLE.projects);
 }
 
 #[test]
 fn a_part_not_read_is_empty_not_invented() {
-    let shown = shape(Read::default(), now(), None);
+    let shown = shape(Read::default(), now(), None, &WHOLE);
     assert_eq!(shown.sessions.total, 0);
     assert!(shown.attention.lines.is_empty());
     assert!(shown.issues.projects.is_empty());
@@ -204,4 +207,26 @@ fn text_is_one_line_cut_short_and_words_are_quoted_for_a_shell() {
     assert_eq!(shell_word("o/n#3"), "o/n#3");
     assert_eq!(shell_word("$3"), "'$3'");
     assert_eq!(shell_word("it's"), r"'it'\''s'");
+}
+
+/// A chat reads what needs attention, a few lines of the rest, and which
+/// argument gives more (ahjo-k1dq.14).
+#[test]
+fn a_summary_keeps_what_needs_attention_and_says_what_it_left_out() {
+    let whole = shape(busy(), now(), None, &WHOLE);
+    let mut short = shape(busy(), now(), None, &Most::new(true, None));
+    shorten(&mut short);
+    assert_eq!(refs(&short.attention), refs(&whole.attention));
+    assert!(short.attention.lines.iter().all(|l| !l.next.is_empty()));
+    assert_eq!(short.issues.in_progress.lines.len(), 4);
+    assert_eq!(short.issues.in_progress.left_out, 21 * 5 - 4);
+    assert!(short.issues.in_progress.lines[0].next.is_empty());
+    assert_eq!(short.sessions.total, whole.sessions.total);
+    let said = short.shortened.unwrap();
+    assert!(said.contains("more lines: limit"), "{said}");
+    assert!(said.contains("next outside attention: full"), "{said}");
+
+    let more = shape(busy(), now(), None, &Most::new(true, Some(50)));
+    assert_eq!(more.issues.in_progress.lines.len(), 50);
+    assert_eq!(more.attention.left_out, 0);
 }
