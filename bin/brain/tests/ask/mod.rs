@@ -314,15 +314,12 @@ fn an_answer_says_when_its_words_were_written_and_whose_they_are() {
         told(source(0)),
         ("unknown".into(), day("2031-02-03"), day("2031-02-05"))
     );
-    assert_eq!(
-        told(source(1)),
-        ("user".into(), day("2031-02-05"), day("2031-02-05"))
-    );
+    assert_eq!(told(source(1)), ("unknown".into(), None, day("2031-02-05")));
     holds(
         &home.brain(&["ask", "yard"]),
         &[
-            "\"the crane was mended again\"\n    of 2031-02-03; whose words is not known\n",
-            "\"The glass fogs at dawn.\"\n    the user's words, of 2031-02-05\n",
+            "\"the crane was mended again\"\n    of 2031-02-03, on the page since 2031-02-05; whose words is not known\n",
+            "\"The glass fogs at dawn.\"\n    whose words is not known, nor when; on the page since 2031-02-05\n",
         ],
     );
 }

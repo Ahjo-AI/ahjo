@@ -1,8 +1,9 @@
 //! An answered ask as a page for a brain: what each round asked and showed,
 //! and what the user answered, in Markdown. It is written anew from the
 //! records whenever a round is answered, so it always holds every one.
-//! Ahjo Brain reads from its lines whose words are whose and of which day
-//! (`engine/brain`, said.rs): change the two together.
+//! Ahjo Brain reads from its lines, and from the message it is committed
+//! with, whose words are whose and of which day (`engine/brain`, said.rs):
+//! change them together.
 
 use std::collections::BTreeMap;
 

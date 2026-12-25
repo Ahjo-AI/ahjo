@@ -566,13 +566,12 @@ fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
             let [_, _, old, new, how] = words[..] else {
                 return Err(failed(format!("git said {how:?} of a file in {commit}")));
             };
-            let made = |to: String| (to.clone(), Some(to), repo.zero.as_str());
             let file = match how.as_bytes().first() {
-                Some(b'R') => match (first, inside(next())) {
-                    (Some(from), to) => Some((from, to, old)),
-                    (None, to) => to.map(made),
-                },
-                Some(b'C') => inside(next()).map(made),
+                Some(b'R') => {
+                    let both = first.zip(inside(next()));
+                    both.map(|(from, to)| (from, Some(to), old))
+                }
+                Some(b'C') => inside(next()).map(|to| (to.clone(), Some(to), repo.zero.as_str())),
                 Some(b'D') => first.map(|from| (from, None, old)),
                 _ => first.map(|path| (path.clone(), Some(path), old)),
             };

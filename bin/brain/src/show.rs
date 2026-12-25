@@ -87,7 +87,8 @@ fn recorded(source: &Citation) -> String {
         Whose::Unknown => "whose words is not known".to_owned(),
     };
     let when = match (&source.said_on, &source.on_page_since) {
-        (Some(day), _) => format!("of {day}"),
+        (Some(day), Some(since)) => format!("of {day}, on the page since {since}"),
+        (Some(day), None) => format!("of {day}"),
         (None, Some(day)) => format!("nor when; on the page since {day}"),
         (None, None) => "nor when".into(),
     };

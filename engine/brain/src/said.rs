@@ -63,37 +63,29 @@ impl Brain {
         let quote = plain(quote);
         let versions = self.own(commits::history(&self.folder.root, &page.path, None)?)?;
         let brought = self.brought(&versions, &quote)?;
-        let on_page_since = brought.map(|at| versions[at].time[..10].to_owned());
+        let on_page_since = (brought.as_ref()).map(|(at, _)| versions[*at].time[..10].to_owned());
         let split = front::split(&text);
-        let fields = Fields::read(&split);
-        let first = brought.filter(|at| at + 1 == versions.len());
-        let signed = brought.and_then(|at| signer(&versions[at].message, is_chat));
         let parts = if page.origin == "desk" {
-            // Only as Desk itself wrote it.
-            let is_desks = (brought.map(|at| &versions[at].message))
-                .is_some_and(|message| message.starts_with("desk: "));
-            match is_desks && signed.is_none() {
-                true => of_desk(split.body),
-                false => Vec::new(),
-            }
-        } else if page.kind == "user-note" && page.origin == "ahjo-brain" {
-            // The app's own notes: the user's words as they first kept them.
-            let day = on_page_since.clone().filter(|_| first.is_some());
-            let whose = match day.is_some() && signed.is_none() {
-                true => Whose::User,
-                false => Whose::Unknown,
-            };
-            vec![Part {
-                text: split.body.to_owned(),
-                day: day.filter(|_| whose == Whose::User),
-                whose,
-                name: None,
-            }]
+            // As the desk wrote it: what others did to the page since may
+            // have put its words elsewhere.
+            brought.map_or_else(Vec::new, |(at, text)| {
+                let signed = signer(&versions[at].message, is_chat);
+                let messages = versions[at..].iter().map(|it| it.message.as_str());
+                match signed {
+                    None => of_desk(front::split(&text).body, messages),
+                    Some(_) => Vec::new(),
+                }
+            })
         } else {
-            let handed = first.filter(|at| versions[*at].message.starts_with("Inbox: "));
+            let handed = brought.filter(|(at, _)| {
+                at + 1 == versions.len() && versions[*at].message.starts_with("Inbox: ")
+            });
             // A stored document's page shows the document's words.
-            let handed = handed.filter(|_| fields.get("sha256").is_none());
-            let handed = handed.and_then(|_| handed_on(split.body, signed));
+            let is_document = Fields::read(&split).get("sha256").is_some();
+            let handed = handed.filter(|_| !is_document).and_then(|(at, text)| {
+                let signed = signer(&versions[at].message, is_chat);
+                handed_on(front::split(&text).body, signed)
+            });
             match handed {
                 Some(part) if has(&plain(&part.text), &quote) => vec![part],
                 _ => dated(split.body, on_page_since.as_deref()),
@@ -141,19 +133,18 @@ impl Brain {
     }
 
     /// Which of `versions`, the newest first, brought `quote` onto the page
-    /// to stay. None when it is not committed.
-    fn brought(&self, versions: &[Version], quote: &str) -> Result<Option<usize>, Error> {
+    /// to stay, and the page as it was then. None when it is not committed.
+    fn brought(&self, versions: &[Version], quote: &str) -> Result<Option<(usize, String)>, Error> {
         let files: Vec<(String, &str)> = (versions.iter())
             .map(|version| (version.commit.clone(), version.path.as_str()))
             .collect();
-        let texts = past::texts_of(self, &files)?;
-        let with = texts.iter().take_while(|text| {
-            text.as_ref().is_some_and(|text| {
+        let texts = past::texts_of(self, &files)?.into_iter().map_while(|text| {
+            text.filter(|text| {
                 let split = front::split(text);
                 has(&plain(split.body), quote) || has(&plain(split.front), quote)
             })
         });
-        Ok(with.count().checked_sub(1))
+        Ok(texts.enumerate().last())
     }
 }
 
@@ -179,28 +170,41 @@ fn handed_on(body: &str, chat: Option<&str>) -> Option<Part> {
 
 /// The words on a page that Ahjo Desk wrote (`engine/desk`, page.rs): each
 /// round has what an agent asked, then what the user answered. An agent's
-/// question may hold any text, so a round that is not built just so has no
-/// words of anyone's.
-fn of_desk(body: &str) -> Vec<Part> {
-    static USER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)^(.+)'s answers on the .+ decision desk, as text: ").unwrap()
-    });
+/// question may hold any text, also one that is built like more questions,
+/// answers and rounds, so a round counts only where that agrees with what the
+/// desk says itself: which rounds its `messages` in Git name, and how many
+/// questions the round's answer is to.
+fn of_desk<'a>(body: &str, messages: impl Iterator<Item = &'a str> + Clone) -> Vec<Part> {
+    static MESSAGE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^desk: (.+?)'s answers, (.+)$").unwrap());
     static ROUND: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^## Round ([1-9]\d{0,5}): ").unwrap());
+    let Some(user) = (messages.clone().next())
+        .and_then(|message| MESSAGE.captures(message))
+        .map(|found| found[1].to_owned())
+    else {
+        return Vec::new();
+    };
     let lines: Vec<&str> = body.lines().collect();
-    let number = |line: &str| ROUND.captures(line)?[1].parse::<u32>().ok();
     let rounds: Vec<(usize, u32)> = (lines.iter().enumerate())
-        .filter_map(|(at, line)| Some((at, number(line)?)))
+        .filter_map(|(at, line)| Some((at, ROUND.captures(line)?[1].parse().ok()?)))
         .collect();
-    let Some((first, _)) = rounds.first() else {
+    let id = (lines.iter()).find_map(|line| line.strip_prefix("# ")?.split(": ").next());
+    let (Some(id), Some((first, _))) = (id, rounds.first()) else {
         return Vec::new();
     };
-    let before = lines[..*first].join("\n");
-    let Some(user) = USER.captures(&before).map(|found| found[1].to_owned()) else {
-        return Vec::new();
+    let is_named = |number: u32| {
+        let name = format!("{id} round {number}");
+        (messages.clone())
+            .filter_map(|message| MESSAGE.captures(message))
+            .any(|found| found[1] == user && found[2].split(", ").any(|round| round == name))
     };
-    // The last round comes first.
-    if !rounds.is_sorted_by(|one, next| one.1 > next.1) {
+    let intro = format!("{user}'s answers on the ");
+    let is_desks = lines[..*first].iter().any(|line| line.starts_with(&intro))
+        // The last round comes first.
+        && rounds.is_sorted_by(|one, next| one.1 > next.1)
+        && rounds.iter().all(|(_, number)| is_named(*number));
+    if !is_desks {
         return Vec::new();
     }
     let ends = (rounds.iter().skip(1).map(|(at, _)| *at)).chain([lines.len()]);
@@ -231,20 +235,24 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
         .filter(|(_, line)| line.starts_with(&mark))
         .map(|(at, _)| at)
         .collect();
+    let (last, others) = answers.split_last()?;
+    // Nothing an agent wrote comes to be the last answer: the desk writes it
+    // after all that was asked.
+    let (count, verdict) = verdict(lines, *last, &mark);
     // An answer to each question, then one to the round.
-    let is_whole = answers.len() == questions.len() + 1
+    let is_whole = questions.len() == count
+        && others.len() == count
         && (questions.iter().enumerate()).all(|(at, line)| {
             QUESTION
                 .captures(lines[*line])
                 .is_some_and(|found| found[1] == (at + 1).to_string())
                 && *line < answers[at]
-                && answers[at] < *questions.get(at + 1).unwrap_or(&answers[at + 1])
+                && answers[at] < *questions.get(at + 1).unwrap_or(last)
         });
     let is_blank = |lines: &[&str]| lines.iter().all(|line| line.trim().is_empty());
-    let nexts = questions.iter().skip(1).chain(answers.last());
+    let nexts = questions.iter().skip(1).chain([last]);
     let is_whole = is_whole
-        && (answers[..questions.len()].iter().zip(nexts))
-            .all(|(answer, next)| is_blank(&lines[answer + 1..*next]));
+        && (others.iter().zip(nexts)).all(|(answer, next)| is_blank(&lines[answer + 1..*next]));
     if !is_whole {
         return None;
     }
@@ -254,20 +262,20 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
     let is_desks = |line: &str| {
         line.starts_with("Follows round ") || line.starts_with("**Document to mark:**")
     };
+    // Whoever asks says who that is, so the user's name there proves nothing.
+    let is_agents = asker.as_deref() != Some(user);
     let mut asks = |lines: &[&str]| {
-        parts.extend(lines.split(|line| is_desks(line)).map(|lines| Part {
+        let own = lines.split(|line| is_desks(line)).filter(|_| is_agents);
+        parts.extend(own.map(|lines| Part {
             text: lines.join("\n"),
-            whose: match asker.as_deref() == Some(user) {
-                true => Whose::User,
-                false => Whose::Agent,
-            },
-            name: asker.clone().filter(|name| name != user),
+            whose: Whose::Agent,
+            name: asker.clone(),
             day: Some(asked.clone()),
         }));
     };
     asks(&lines[..1]);
-    asks(&lines[3..*questions.first().unwrap_or(&answers[0])]);
-    for (question, answer) in questions.iter().zip(&answers) {
+    asks(&lines[3..*questions.first().unwrap_or(last)]);
+    for (question, answer) in questions.iter().zip(others) {
         asks(&lines[*question..*answer]);
     }
     let of_user = |text: String, day: Option<&String>| Part {
@@ -276,20 +284,24 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
         name: None,
         day: day.cloned(),
     };
-    let (last, others) = answers.split_last()?;
-    parts.extend((others.iter()).map(|at| of_user(lines[*at].to_owned(), Some(&answered))));
+    for (question, answer) in questions.iter().zip(others) {
+        let said = to_question(&lines[*question..=*answer], &mark);
+        parts.extend(said.map(|text| of_user(text.to_owned(), Some(&answered))));
+    }
+    let Some(own) = verdict else {
+        return Some(parts);
+    };
     // The comment on the round has lines of its own, up to its closing mark.
-    let more = match lines[*last].split_once(": \"") {
-        Some((_, comment)) if !comment.ends_with('"') => {
-            let end = lines[last + 1..]
-                .iter()
-                .position(|line| line.ends_with('"'))?;
-            end + 1
+    let more = match own.has_comment && !lines[*last].ends_with('"') {
+        true => {
+            let rest = &lines[last + 1..];
+            rest.iter().position(|line| line.ends_with('"'))? + 1
         }
-        _ => 0,
+        false => 0,
     };
     let end = last + more + 1;
-    parts.push(of_user(lines[*last..end].join("\n"), Some(&answered)));
+    let text = (own.text).map(|first| [&[first], &lines[last + 1..end]].concat().join("\n"));
+    parts.extend(text.map(|text| of_user(text, Some(&answered))));
 
     let mut talks = (lines[end..].iter()).filter(|line| **line == "**Conversation:**");
     let is_one = talks.next().is_some() && talks.next().is_none();
@@ -301,19 +313,106 @@ fn of_round(lines: &[&str], user: &str) -> Option<Vec<Part>> {
         else {
             continue;
         };
-        let author = author.split(" (").next().unwrap_or(author);
+        // An agent gives its own name, which may be the user's and more: the
+        // desk refuses only the user's alone.
+        let is_users = author == user && !text.contains(": ");
+        if !is_users && author.starts_with(user) {
+            continue;
+        }
         // The desk keeps no day of it on the page.
-        parts.push(match author == user {
+        parts.push(match is_users {
             true => of_user(text.to_owned(), None),
             false => Part {
                 text: text.to_owned(),
                 whose: Whose::Agent,
-                name: Some(author.to_owned()),
+                name: author.split(" (").next().map(str::to_owned),
                 day: None,
             },
         });
     }
     Some(parts)
+}
+
+/// What on the first line of the answer to a round is the user's own.
+struct Own<'a> {
+    /// The verdict comes along where it is one of the desk's own.
+    text: Option<&'a str>,
+    has_comment: bool,
+}
+
+/// How many questions the round's answer, on line `at`, is to, and what of it
+/// is the user's own; none where that cannot be told from the name of an
+/// option or from what a check said.
+fn verdict<'a>(lines: &[&'a str], at: usize, mark: &str) -> (usize, Option<Own<'a>>) {
+    static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
+        let words = "accept(?:ed)?|sen[dt] back|acknowledge|reject(?:ed)?|move on\
+            |another round|can't do this|closed the work|answered elsewhere|(?:his )?words only\
+            |marks only(?: \\(\\d+ (?:pin|mark)s?\\))?|answered \\d+ of (\\d+) questions\
+            |\\d+ files?";
+        let more = r"(?: \+ \d+ (?:pin|mark)s?)?(?: \+ \d+ files?|, with \d+ (?:file|picture)s?)?";
+        Regex::new(&format!(r#"^\*\*(?:done|(?:{words}){more})\*\*(?:$|: ")"#)).unwrap()
+    });
+    static PICKED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^picked \*\*(.+?)\*\*(?:$|: "(.*)$)"#).unwrap());
+    static CHECKED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^\*\*done, .*?\*\*(?:$|: "(.*)$)"#).unwrap());
+    let whole = lines[at];
+    let line = &whole[mark.len()..];
+    if let Some(known) = KNOWN.captures(line) {
+        let count = known.get(1).and_then(|count| count.as_str().parse().ok());
+        let own = Own {
+            text: Some(whole),
+            has_comment: !known[0].ends_with('*'),
+        };
+        return (count.unwrap_or(0), Some(own));
+    }
+    let comment = |found: &regex::Captures<'a>, at: usize| {
+        let text = found.get(at).map(|words| words.as_str());
+        Own {
+            text,
+            has_comment: text.is_some(),
+        }
+    };
+    if let Some(picked) = PICKED.captures(line) {
+        let is_clear = !is_in_an_option(&lines[..at], &picked[1], "**");
+        return (0, is_clear.then_some(comment(&picked, 2)));
+    }
+    // What the check said is nowhere else on the page. Where it holds the
+    // marks after it itself, the desk's own come later.
+    if let Some(done) = CHECKED.captures(line) {
+        let rest = done.get(1).map_or("", |words| words.as_str());
+        let is_clear = !lines[at + 1..]
+            .iter()
+            .chain([&rest])
+            .any(|it| it.contains("**"));
+        return (0, is_clear.then_some(comment(&done, 1)));
+    }
+    (0, None)
+}
+
+/// What is the user's own in the answer to a question, the last of `lines`.
+fn to_question<'a>(lines: &[&'a str], mark: &str) -> Option<&'a str> {
+    static KNOWN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^(?:skipped$|\d+ (?:pin|mark)s? only$|wrote ")"#).unwrap());
+    let (whole, asked) = lines.split_last()?;
+    let line = &whole[mark.len()..];
+    if KNOWN.is_match(line) {
+        return Some(whole);
+    }
+    let picked = (line.strip_prefix("picked "))
+        .or_else(|| line.strip_prefix("took the recommendation, "))?;
+    let (option, comment) = picked.split_once(" \u{2014} \"")?;
+    (!is_in_an_option(asked, option, "\u{2014}\"")).then_some(comment)
+}
+
+/// Whether one of the options that `asked` lists has the last of `names` with
+/// `after` right behind it, so that a mark there is not the desk's.
+fn is_in_an_option(asked: &[&str], names: &str, after: &str) -> bool {
+    let bare = |text: &str| text.split_whitespace().collect::<String>();
+    let name = names.rsplit(", ").next().unwrap_or(names);
+    let name = bare(name) + after;
+    let mut options = asked.iter().filter(|line| line.starts_with("- "));
+    options.any(|line| bare(line).contains(&name))
 }
 
 /// The body in parts of one date each: that of the entry a line is in, which
@@ -328,8 +427,8 @@ fn dated(body: &str, since: Option<&str>) -> Vec<Part> {
         let (Ok(day), Ok(written)) = (day.parse::<Date>(), &written) else {
             return false;
         };
-        // The commit may be of the day before, by its own clock.
-        day <= written.saturating_add(1.day()) && *written <= day.saturating_add(LATE.days())
+        // One of a day to come says what is planned, not when that was said.
+        day <= *written && *written <= day.saturating_add(LATE.days())
     };
     let day_of = |text: &str| entry_day(text).map(|day| Some(day).filter(is_entry));
 
