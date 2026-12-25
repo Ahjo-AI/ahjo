@@ -11,6 +11,7 @@
 //! few minutes while it shows, never the meter's series. Opening an hour
 //! is the one ask that reads them, on the node.
 
+use crate::host_store::bytes;
 use crate::load_store::{
     self as store, DAY, DAYS, HOUR, LastDay, Measure, NodeLoad, Opened, group_name,
 };
@@ -397,11 +398,7 @@ impl HostPage {
                 (
                     SharedString::from(p.name.clone()),
                     p.thread_hours,
-                    SharedString::from(format!(
-                        "{:.1} · {}",
-                        p.thread_hours,
-                        store::gb_fine(p.memory)
-                    )),
+                    SharedString::from(format!("{:.1} · {}", p.thread_hours, bytes(p.memory))),
                 )
             })
             .collect();
@@ -636,7 +633,7 @@ fn top_users(t: &Theme, h: &HourLoad) -> Div {
                 .child(div().text_color(t.text).child(format!(
                     "{} · {}",
                     pct(u.processor),
-                    store::gb_fine(u.memory)
+                    bytes(u.memory)
                 ))),
         );
     }
