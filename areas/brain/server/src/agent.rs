@@ -666,10 +666,12 @@ fn unnamed(error: Error, path: &str) -> Error {
     Error::new(error.code, message)
 }
 
-/// All that one who may not read hears of an edit that was not made: how often
-/// its old text is in the page would tell what the page says.
-const NOT_EDITED: &str = "the edit was not made: each old text must be in the page exactly once, \
-                          and the page must read differently after it";
+/// All that one who may not read hears of an edit that was not made. Were it
+/// told which of these was wrong, it could test what the page says.
+const NOT_EDITED: &str = "the edit was not made: an old text is not in the page exactly once, or \
+                          the page as edited is the same or does not pass the brain check, which \
+                          looks at its front matter (kind, summary, facets, aliases, entity) and \
+                          at whether each link and relation leads to one page";
 
 /// `error`, which refused to edit the page `name`, without the paths of the
 /// pages that name may mean when the caller may not read them: a title is no
@@ -678,9 +680,8 @@ fn unplaced(brain: &Brain, mut error: Error, name: &str) -> Error {
     if mcp::may_read() {
         return error;
     }
-    if error.code == EDIT_UNCLEAR {
-        error.message = NOT_EDITED.into();
-        return error;
+    if [EDIT_UNCLEAR, CHECK_REFUSED].contains(&error.code.as_str()) {
+        return Error::new(EDIT_UNCLEAR, NOT_EDITED);
     }
     match brain.paths(name).as_deref() {
         Ok([]) if error.code == "unknown_page" => {}

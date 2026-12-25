@@ -602,8 +602,8 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
         (
             "brain_edit_page",
             edit("Building boats", "Oak is cheap", "[[nowhere]] is cheap"),
-            "broken link [[nowhere]]",
-            "knowledge/boats/boats.md",
+            "the edit was not made",
+            "broken link [[nowhere]] in knowledge/boats/boats.md",
         ),
         (
             "brain_ingest_source",
@@ -640,6 +640,37 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
         for word in ["here.md", "../"] {
             assert!(!said.contains(word), "{word}: {said}");
         }
+    }
+}
+
+/// One that may only write cannot test what a page says: an edit that is not
+/// made is answered the same whether its old text is there or not (ahjo-ndl6).
+#[test]
+fn a_chat_that_may_not_read_hears_the_same_of_every_edit_not_made() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let writer = Chat::new(&home, "pine", "write");
+    let reader = Chat::new(&home, "oak", "read,write");
+    let answer = |chat: &Chat, edits: &[(&str, &str)]| {
+        let edits: Vec<Value> = (edits.iter())
+            .map(|(old, new)| json!({"old_text": old, "new_text": new}))
+            .collect();
+        let asked = json!({"slug": "Building boats", "message": "Mend", "edits": edits});
+        let params = json!({"name": "brain_edit_page", "arguments": asked});
+        chat.asks("tools/call", params).1["result"].to_string()
+    };
+    let is_there = "Oak is cheap";
+    let absent = answer(&writer, &[("no such words", "[[nowhere]]")]);
+    holds(&absent, &["the edit was not made"]);
+    for (edits, why) in [
+        (&[(is_there, "[[nowhere]]")][..], "broken link [[nowhere]]"),
+        (&[("kind: topic", "kind: nonsense")], "nonsense"),
+        (&[("a", "b")], "exactly once"),
+        (&[(is_there, "x y z"), ("x y z", is_there)], "No change"),
+        (&[(is_there, "x y z"), ("no such words", "x")], "edit 2"),
+    ] {
+        assert_eq!(answer(&writer, edits), absent, "{edits:?}");
+        holds(&answer(&reader, edits), &[why]);
     }
 }
 
