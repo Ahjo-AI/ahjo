@@ -428,6 +428,9 @@ pub mod days {
     pub const ROW_LINE: f32 = 24.;
     pub const ROW_PAD: f32 = 7.;
     pub const COUNT: f32 = super::size::NOTE;
+    /// The words a statement rests on, under it.
+    pub const QUOTE: f32 = 14.;
+    pub const QUOTE_LINE: f32 = 21.;
     /// The share of what is seen that a page key moves.
     pub const PAGE: f32 = 0.9;
 }

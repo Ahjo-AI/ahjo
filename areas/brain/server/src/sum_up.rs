@@ -282,7 +282,8 @@ fn held(
         text: statement.trim().to_owned(),
         path: path.clone(),
         title: title(page).to_owned(),
-        is_there: brain.has_page(path)?,
+        // Once it is deleted, a page at its path is another.
+        is_there: page.after.is_some() && brain.has_page(path)?,
         quote,
     }))
 }

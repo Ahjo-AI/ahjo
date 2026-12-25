@@ -198,13 +198,15 @@ pub fn installed(
             .find(|kind| is_here(*kind)),
     };
     let Some(kind) = one else {
-        let wanted = match agent {
-            Some(kind) => format!("{}, which [{of}] names,", kind.program()),
-            None => "Claude Code or Codex".into(),
+        let missing = match agent {
+            Some(kind) => format!(
+                "Its settings name {} ([{of}]), which is not installed there. Install it",
+                kind.program()
+            ),
+            None => "Neither Claude Code nor Codex is installed there. Install one".into(),
         };
         let message = format!(
-            "this is done by your own coding agent, and {wanted} is not on the brain's machine. \
-             Install it there and sign in"
+            "this needs a coding agent on the brain's computer. {missing} there and sign in"
         );
         return Err(Error::new(NO_AGENT, message));
     };

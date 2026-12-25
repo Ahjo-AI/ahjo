@@ -166,7 +166,10 @@ fn a_brain_that_does_not_hold_it_says_so_and_a_failure_is_told_apart() {
     assert_eq!(code, 1);
     holds(
         &err,
-        &["your own coding agent", "is not on the brain's machine"],
+        &[
+            "this needs a coding agent on the brain's computer",
+            "Its settings name claude ([brain.ask]), which is not installed there",
+        ],
     );
 }
 
