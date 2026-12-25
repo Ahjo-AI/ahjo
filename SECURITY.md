@@ -259,9 +259,9 @@ tests are in `kit/node-kit/tests/areas.rs`.
 
 - **Ahjo holds no tracker token.** The node reads GitHub through `gh`, which
   holds the token (`areas/issue/node/src/issues/github.rs`).
-- **The repository is public.** `deploy/` holds unit files, profiles and
-  examples without secrets. The secrets, the real hostnames and the user's
-  own tunnel config stay outside the repository.
+- **The repository is public.** `deploy/` holds examples without
+  secrets. The secrets, the real hostnames and the user's own tunnel config
+  stay outside the repository.
 - **A leaked release key is retired, never handed over.** `ahjo upgrade
   --release` trusts only the Minisign key compiled into the build that runs
   it. A key changes through a release signed with the old key whose build

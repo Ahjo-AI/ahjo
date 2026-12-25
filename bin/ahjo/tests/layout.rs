@@ -735,3 +735,27 @@ fn no_file_names_a_real_tailnet() {
         found.join("\n")
     );
 }
+
+/// `deploy/` is read by whoever runs Ahjo on a machine of their own: a
+/// unit or an example that names this one's folders belongs with the
+/// machine's own configuration (`ahjo install` writes a node's unit).
+#[test]
+fn deploy_names_no_machines_folders() {
+    let dir = root().join("deploy");
+    let mut named = vec![];
+    for entry in std::fs::read_dir(&dir).expect("deploy/ is there") {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).expect("a text file");
+        let lines = text.lines().enumerate();
+        for (n, line) in
+            lines.filter(|(_, line)| ["/home/", "/srv/"].iter().any(|at| line.contains(at)))
+        {
+            named.push(format!("{}:{}: {line}", path.display(), n + 1));
+        }
+    }
+    assert!(
+        named.is_empty(),
+        "these name a machine's folders:\n{}",
+        named.join("\n")
+    );
+}
