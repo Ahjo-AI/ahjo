@@ -390,7 +390,8 @@ impl Coordinator {
             "run_unread",
             format!(
                 "nothing was started: {}, so this request_id may have made that run already. \
-                 Move the run's files ({id}.*) out of the relays' runs folder, then start again",
+                 Repair it and restart the node. Only if that run did not do this work, move its \
+                 files ({id}.*) out of the relays' runs folder instead, then start again",
                 fault.what(&id, "ndjson")
             ),
         )))
