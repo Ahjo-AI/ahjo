@@ -11,8 +11,9 @@ mod tmux_socket;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 pub use client::{ControlClient, Reader, Watcher, Writer};
 
@@ -79,6 +80,15 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Run a command and collect its reply.
     fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String>;
+
+    /// [`Backend::command`] for one that may take long: where commands have a
+    /// limit ([`crate::engine::Engine::backend`]), it is `wait` instead.
+    fn command_within<'a>(&'a self, args: &'a [&'a str], wait: Duration) -> Reply<'a, String> {
+        Box::pin(async move {
+            (tokio::time::timeout(wait, self.command(args)).await)
+                .map_err(|_| anyhow!("{} took too long", args[0]))?
+        })
+    }
 
     /// Set a new session's initial size without pinning it.
     fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()>;

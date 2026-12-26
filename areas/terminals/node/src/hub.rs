@@ -613,12 +613,8 @@ impl Hub {
         let session = (sessions.into_iter()).find(|s| s.panes.iter().any(|p| p.id == pane))?;
         let at = self.events.answer(&session.id)?.at;
         if session.panes.len() > 1 {
-            let (server, _) = self.pane(pane)?;
-            let program = match server.is_silent() {
-                true => None,
-                false => timeout(PROGRAM_WAIT, self.foreground(pane)).await.ok(),
-            };
-            if let Some(Ok(program)) = program {
+            let program = timeout(PROGRAM_WAIT, self.foreground(pane)).await;
+            if let Ok(Ok(program)) = program {
                 crate::agent::kind_of(&program)?;
             }
         }

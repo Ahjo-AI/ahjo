@@ -640,9 +640,8 @@ fn is_session_id(id: &str) -> bool {
 
 /// Runs a command on the backend, returning its reply.
 async fn run(backend: &dyn Backend, args: &[&str]) -> Result<String> {
-    tokio::time::timeout(TMUX_TIMEOUT, backend.command(args))
+    (backend.command_within(args, TMUX_TIMEOUT))
         .await
-        .with_context(|| format!("command {} took too long", args[0]))?
         .with_context(|| format!("command {}", args[0]))
 }
 
