@@ -3,8 +3,8 @@
 //! [`choices`], so a number never chooses another option than the one told.
 
 use super::{
-    MARK_WITHIN, QUESTION_WITHIN, clip, codex_form, form_footer, is_below_numbered, marked_option,
-    option_text, unframe, unnumbered_menu, with_text,
+    MARK_WITHIN, QUESTION_WITHIN, clip, codex_form, form_footer, is_above_composer,
+    is_below_numbered, marked_option, option_text, unframe, unnumbered_menu, with_text,
 };
 
 /// One option of a menu.
@@ -77,6 +77,7 @@ pub fn choices<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<Choices> {
             let above = menu.first.checked_sub(1).map(|i| rows[i]);
             Some(unnumbered(options, menu.marked, above).unwrap_or_else(Choices::unsure))
         }
+        None if is_above_composer(&rows) => None,
         None => numbered(&rows),
     }
 }

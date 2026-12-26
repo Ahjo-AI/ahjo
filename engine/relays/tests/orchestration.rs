@@ -1,7 +1,7 @@
 //! A lab seat side makes real dispatch records and uses testkit's fake Sessions.
 use ahjo_relay_engine::{
     AgentSeat, Coordinator, Dispatch, DispatchResult, PublishedTurn, RunSettings, SEAT_ASKS,
-    SeatEvent, SeatExecutor, SeatFuture, SeatId, SeatSide, TurnWorkspace,
+    SEAT_UNSENT, SeatEvent, SeatExecutor, SeatFuture, SeatId, SeatSide, TurnWorkspace,
 };
 use ahjo_relay_model::RunStart;
 use ahjo_term::{Sessions, Start};
@@ -30,7 +30,8 @@ struct Entry {
     result: Option<DispatchResult>,
     alive: bool,
     notifications: Vec<String>,
-    /// How many notifications its open question still refuses.
+    /// How many notifications its open question still refuses. The next go
+    /// in without their Enter.
     refuses: usize,
 }
 impl SeatSide for LabSeats {
@@ -174,7 +175,8 @@ impl SeatSide for LabSeats {
             return Box::pin(async { Err(asks) });
         }
         entry.notifications.push(text.into());
-        Box::pin(async { Ok(()) })
+        let unsent = ahjo_relay_engine::Error::new(SEAT_UNSENT, "it came to ask something");
+        Box::pin(async { Err(unsent) })
     }
     fn end_seat(&self, seat: &SeatId, cause: &str) -> SeatFuture<'_, String> {
         let seat = seat.clone();
@@ -427,6 +429,11 @@ async fn lead_output_reaches_gate_and_lost_workers_are_reported() {
         e.kind == "worker_observation" && e.data["outcome"] == "gone" && e.seat_id == "seat_a"
     });
     assert_eq!(gone.count(), 1, "seen once, though told at the second try");
+    let told = (seats.entries.lock().unwrap().values())
+        .flat_map(|entry| entry.notifications.clone())
+        .filter(|text| text.contains("is gone"))
+        .count();
+    assert_eq!(told, 1, "not pasted twice");
     assert!(
         ledger
             .iter()

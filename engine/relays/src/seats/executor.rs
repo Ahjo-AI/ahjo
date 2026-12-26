@@ -136,6 +136,10 @@ impl SeatExecutor {
                             match self.seats.notify(&id, &text).await {
                                 // The lead is told once its question is answered.
                                 Err(error) if error.code == super::SEAT_ASKS => continue,
+                                // It is there to read: again would be twice.
+                                Err(error) if error.code == super::SEAT_UNSENT => {
+                                    eprintln!("ahjo: dispatch {id} is told that worker {} is gone: {error}", worker.id);
+                                }
                                 told => told.map_err(|e| e.message)?,
                             }
                             lost.insert(worker.id.clone());
