@@ -495,8 +495,19 @@ pub struct NodeState {
     pub fails_lists: usize,
     /// Its projects cannot be read.
     pub fails_projects: bool,
-    /// It cannot list one of its tmux servers.
+    /// It cannot list one of its tmux servers, alice's.
     pub is_partial: bool,
+    /// The sessions on alice's server: they stay in the list, and take
+    /// nothing, while that cannot be listed.
+    pub on_alice: Vec<String>,
+    /// Sessions that ask the user something: a send to one is refused.
+    pub asking: Vec<String>,
+    /// Its list has not seen yet that they ask.
+    pub hides_asking: bool,
+    /// It takes a send and its answer is lost.
+    pub loses_answers: bool,
+    /// How many of the next launches fail.
+    pub fails_launches: usize,
     /// Every send: the session's name and the text.
     pub sent: Vec<(String, String)>,
     /// Every launch's arguments.
@@ -547,6 +558,10 @@ impl FakeNode {
                     };
                     let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     let reply = node_call(&call["params"], &state);
+                    let is_send = call["params"]["name"] == "session_send";
+                    if is_send && state.lock().unwrap().loses_answers {
+                        return;
+                    }
                     let bytes = json!({"jsonrpc": "2.0", "id": 1, "result": reply}).to_string();
                     let _ = write!(
                         stream,
@@ -615,6 +630,12 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             if !s.live.contains(&session) {
                 return failed("session_failed", format!("no session named {session}"));
             }
+            if s.asking.contains(&session) {
+                return failed("pane_input_blocked", "the pane asks something".into());
+            }
+            if s.is_partial && s.on_alice.contains(&session) {
+                return failed("session_failed", "alice's server does not answer".into());
+            }
             if s.deaf.contains(&session) {
                 return failed("session_failed", format!("{session} did not take the text"));
             }
@@ -626,10 +647,23 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             s.fails_lists -= 1;
             failed("failed", "no list now".into())
         }
-        "session_list" => done(
-            json!({"node": "test", "sessions": s.live.iter().enumerate().map(|(i, n)| json!({"id": format!("${i}"), "name": n, "created": 7})).collect::<Vec<_>>(),
-                "unlisted": if s.is_partial { vec![json!({"server": "alice", "why": "no answer"})] } else { vec![] }}),
-        ),
+        "session_list" => {
+            let listed = |(i, name): (usize, &String)| {
+                let is_seen = s.asking.contains(name) && !s.hides_asking;
+                let mut session = json!({"id": format!("${i}"), "name": name, "created": 7,
+                    "state": if is_seen { "needs-input" } else { "idle" }});
+                if s.on_alice.contains(name) {
+                    session["user"] = json!("alice");
+                }
+                session
+            };
+            let sessions: Vec<Value> = s.live.iter().enumerate().map(listed).collect();
+            let unlisted = match s.is_partial {
+                true => vec![json!({"user": "alice", "why": "no answer"})],
+                false => vec![],
+            };
+            done(json!({"node": "test", "sessions": sessions, "unlisted": unlisted}))
+        }
         "project_list" if s.fails_projects => failed("failed", "no projects now".into()),
         "project_list" => {
             let mut projects: Vec<Value> = (s.projects.iter())
@@ -646,6 +680,10 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         "launcher_list" => done(
             json!({"harnesses": s.harnesses.iter().map(|h| json!({"id": h, "command": h, "flags": ""})).collect::<Vec<_>>()}),
         ),
+        "session_launch" if s.fails_launches > 0 => {
+            s.fails_launches -= 1;
+            failed("session_failed", "tmux started nothing".into())
+        }
         "session_launch" => {
             // A repeat of the same key gets the first launch, as the node's does.
             let key = &args["idempotency_key"];

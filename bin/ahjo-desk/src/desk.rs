@@ -15,7 +15,7 @@ use crate::model::{Answer, Ask};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
-use ahjo_app_kit::link::server::{Product, is_away};
+use ahjo_app_kit::link::server::{MAYBE_SENT, Product, is_away};
 pub use ahjo_app_kit::link::server::{off, runtime};
 use ahjo_app_kit::settings_file::SettingsFile;
 use serde::{Deserialize, Serialize};
@@ -722,6 +722,10 @@ async fn call(
     }
 }
 
+/// The node's code for a session that takes no words now: its Enter would
+/// answer what the session asks him, or tmux has its keys. Nothing was typed.
+pub const TAKES_NOTHING: &str = "pane_input_blocked";
+
 /// Types `note` into session `session` through the node at `node` and
 /// presses Enter (the node's `session_send`).
 pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
@@ -730,26 +734,9 @@ pub async fn tell(node: String, session: String, note: String) -> Result<(), Err
     Ok(())
 }
 
-/// What the session an ask came from is called now, as the node at `node`
-/// says: it may have been renamed since. Else as the ask says.
-pub async fn session_now(node: String, ask: Ask) -> Result<String, Error> {
-    let Some(tmux) = &ask.tmux else {
-        return Ok(ask.session);
-    };
-    let listed = call(
-        &node,
-        "session_list",
-        serde_json::json!({}),
-        Duration::from_secs(10),
-    )
-    .await?;
-    let sessions = listed["sessions"].as_array();
-    let now = sessions.into_iter().flatten().find(|session| {
-        session["id"].as_str() == Some(&tmux.id)
-            && session["created"].as_i64() == Some(tmux.created)
-    });
-    let name = now.and_then(|session| session["name"].as_str());
-    Ok(name.map_or(ask.session, str::to_owned))
+/// Whether a note that failed with `e` may be in its session all the same.
+pub fn may_have_arrived(e: &Error) -> bool {
+    [MAYBE_SENT, "not_submitted"].contains(&e.code.as_str())
 }
 
 /// A session running on a node: its id there, which it is sent to by, and its
@@ -759,6 +746,8 @@ pub struct Running {
     pub id: String,
     pub created: i64,
     pub name: String,
+    /// It asks him something, which an Enter would answer.
+    pub asks: bool,
 }
 
 /// The sessions running on a node.
@@ -766,7 +755,8 @@ pub struct Running {
 pub struct Live {
     pub sessions: Vec<Running>,
     /// A tmux server there could not be listed: a session that is not among
-    /// these may run all the same.
+    /// these may run all the same. What the node last knew of that server's
+    /// sessions is left out, as nothing reaches them now.
     pub is_partial: bool,
 }
 
@@ -800,20 +790,25 @@ pub async fn live(node: String) -> Result<Live, Error> {
         Duration::from_secs(10),
     )
     .await?;
+    let unlisted = listed["unlisted"].as_array();
+    let unlisted: Vec<&serde_json::Value> = unlisted.into_iter().flatten().collect();
+    // The node's own server has no user, in both lists.
+    let is_away = |s: &serde_json::Value| unlisted.iter().any(|it| it["user"] == s["user"]);
     let running = |s: &serde_json::Value| {
         Some(Running {
             id: s["id"].as_str()?.to_owned(),
             created: s["created"].as_i64().unwrap_or_default(),
             name: s["name"].as_str()?.to_owned(),
+            asks: s["state"] == "needs-input",
         })
     };
     let sessions = listed["sessions"].as_array();
-    let unlisted = listed["unlisted"].as_array();
     Ok(Live {
         sessions: (sessions.into_iter().flatten())
+            .filter(|s| !is_away(s))
             .filter_map(running)
             .collect(),
-        is_partial: unlisted.is_some_and(|servers| !servers.is_empty()),
+        is_partial: !unlisted.is_empty(),
     })
 }
 
