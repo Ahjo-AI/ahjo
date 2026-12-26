@@ -53,8 +53,8 @@ use super::halfway::{self, Journal, Phase, Stops, step};
 use super::placed::{Record, ahjo_beside_a_node, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
 use super::{
-    Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, model,
-    place, previous, release, served, source, state, systemctl, unit_dir, version_of,
+    Answered, Closed, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only,
+    model, place, previous, release, served, source, state, systemctl, unit_dir, version_of,
     version_of_program,
 };
 
@@ -1045,6 +1045,7 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
             let part = &mut journal.parts[at];
             let is_swarm = part.is_swarm();
             let server = &mut part.servers[of];
+            let before = super::closed_areas(&server.listen).await;
             let restarted = systemctl(&["restart", &server.service]);
             // One not restarted may run on as the old build: never let by.
             let let_by = server.crashed && restarted.is_ok();
@@ -1060,7 +1061,10 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
                         false,
                         &server.service,
                         flags.timeout,
-                    ) => answered.err(),
+                    ) => match answered {
+                        Ok(_) => newly_closed(before, &server.listen).await,
+                        Err(why) => Some(why),
+                    },
                 },
                 Err(error) => Some(error.message),
             };
@@ -1086,6 +1090,17 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
         }
     }
     None
+}
+
+/// What a server that answers as its new build closed as it started and the
+/// build before it had open: that build is put back, with its data, as for one
+/// that does not start. None when the build before did not answer, as the new
+/// one is then no worse.
+async fn newly_closed(before: Option<Vec<Closed>>, listen: &str) -> Option<String> {
+    let before = before?;
+    let now = super::closed_areas(listen).await?;
+    let new = (now.iter()).find(|now| before.iter().all(|was| was.area != now.area))?;
+    Some(format!("it closed the area {}: {}", new.area, new.why))
 }
 
 /// After every part serves as its new build: records what is in place and

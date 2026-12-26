@@ -349,6 +349,7 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         if let Some(answer) = forward(mcp, reach, caller, name, params).await {
             return answer;
         }
+        let closed = mcp.closed(reach, name);
         // An unknown name could be anything, so the log doesn't echo it; the
         // connectors' private record keeps it, as a chat's fumble.
         call_log::record(
@@ -367,9 +368,14 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
                     super::notice::call_id(),
                     super::notice::Started::now(),
                     false,
-                    Err("unknown tool".to_owned()),
+                    Err(closed
+                        .as_ref()
+                        .map_or_else(|| "unknown tool".to_owned(), Error::to_string)),
                 ),
             );
+        }
+        if let Some(closed) = closed {
+            return Ok(content(Err(closed), None));
         }
         let elsewhere = mcp.elsewhere(reach, name);
         return Err(Failed::new(

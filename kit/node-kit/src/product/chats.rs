@@ -252,6 +252,7 @@ impl Chats {
             Vec::new(),
             Vec::new(),
             &[],
+            &[],
             &NodeSection::default(),
         )
         .unkeyed();

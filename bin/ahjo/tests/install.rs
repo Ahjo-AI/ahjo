@@ -529,6 +529,40 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     assert_eq!(digest(&machine.handed_out("ahjo")), digest(&slow));
 }
 
+/// A build that answers but closes an area the build before it had open is
+/// put back like one that does not start (ahjo-sbb7).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_closes_an_area_is_rolled_back() {
+    let Some(tmux) = Server::start_in("ahjo-closing-build") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.build("first");
+    machine.succeeded(&machine.install(&first));
+    let closing = machine.dir.join("builds/closing");
+    std::fs::create_dir(&closing).unwrap();
+    let closing = closing.join("ahjo");
+    // Beside the installed one, so it hands out the Linux build from there.
+    let real = machine.installed().with_file_name("real-ahjo");
+    std::fs::copy(AHJO, &real).unwrap();
+    write_script(
+        &closing,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in serve) rm -rf '{a}'; echo > '{a}' ;; esac\nexec '{r}' \"$@\"\n",
+            a = machine.dir.join("xdg/ahjo/agents").display(),
+            r = real.display()
+        ),
+    );
+    let out = machine.ahjo(
+        &first,
+        "upgrade",
+        &["--from", closing.to_str().unwrap(), "--timeout", "20"],
+    );
+    let error = machine.refused(&out, "upgrade_failed").to_string();
+    assert!(error.contains("it closed the area harness"), "{error}");
+    assert!(same_bytes(&machine.installed(), &first));
+}
+
 /// A node that crashes as it starts is restarted by systemd, which says
 /// `activating` until then: that is waited for, not taken for a node that
 /// has stopped (ahjo-nryz).

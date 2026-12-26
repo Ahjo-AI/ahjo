@@ -208,10 +208,12 @@ impl Coordinator {
                 .create(true)
                 .truncate(false)
                 .open(root.join("coordinator.lock"))?;
-            lock.try_lock().map_err(|e| {
-                io::Error::other(format!(
-                    "another coordinator owns this state directory: {e}"
-                ))
+            lock.try_lock().map_err(|e| match e {
+                std::fs::TryLockError::WouldBlock => io::Error::other(crate::Error::new(
+                    "coordinator_held",
+                    format!("another coordinator owns this state directory: {e}"),
+                )),
+                std::fs::TryLockError::Error(e) => e,
             })?;
             let runs = root.join("runs");
             let mut set_aside = SetAside::default();

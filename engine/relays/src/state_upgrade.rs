@@ -16,8 +16,8 @@
 //! renamed last, so a folder still named `missions` is upgraded once more.
 //! The worktrees to repair are written down before that rename and crossed
 //! off once repaired, so a stop between the two still repairs them on the
-//! next start. A worktree that will not repair stops the start, saying what
-//! to run.
+//! next start. A worktree that will not repair keeps the areas that call
+//! this from opening, saying what to run.
 
 use std::fs;
 use std::io;

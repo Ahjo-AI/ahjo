@@ -715,6 +715,23 @@ async fn healthy(
     answers(listen, None, version, version_alone, service, timeout).await
 }
 
+/// An area a server closed as it started, for its stored data did not open.
+#[derive(serde::Deserialize)]
+struct Closed {
+    area: String,
+    why: String,
+}
+
+/// The areas the server on `listen` says it closed; none for a build from
+/// before a server could close one, and `None` when it does not answer.
+async fn closed_areas(listen: &str) -> Option<Vec<Closed>> {
+    let client = NodeClient::new(Some(&health_url(listen))).ok()?;
+    let asked = client.request(Method::GET, "/api/health", None, None);
+    let answer = tokio::time::timeout(Duration::from_secs(2), asked).await;
+    let (health, _) = answer.ok()?.ok()?;
+    Some(serde_json::from_value(health["closed"].clone()).unwrap_or_default())
+}
+
 /// Whether a unit in systemd's `state` has stopped and stays stopped.
 /// systemd reports a unit it will restart after a crash (`Restart=`) as
 /// `activating` for the whole of `RestartSec`, never as `inactive` or

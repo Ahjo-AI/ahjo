@@ -39,6 +39,7 @@ pub(crate) use addressed::elsewhere;
 pub use hello::hello;
 pub use trust::Trust;
 
+use crate::closed::Closed;
 use crate::config::{Config, NodeSection};
 use crate::events::{self, Log};
 use crate::identity::Identity;
@@ -88,6 +89,7 @@ impl Default for Liveness {
 pub(crate) struct Shared {
     pub(crate) node: Identity,
     pub(crate) off: Vec<&'static str>,
+    pub(crate) closed: Vec<Closed>,
     /// Each built area, with how it is listed.
     pub(crate) areas: BuiltAreas,
     /// View control's side of every connection; a product's server has none.
@@ -258,11 +260,12 @@ pub async fn start_with_config_commit(
         provided: Provided::default(),
         commands: Commands::default(),
     };
-    let (built, off) = build(&setup, areas)?;
+    let (built, off, closed) = build(&setup, areas)?;
     let own = Arc::new(Own {
         config: setup.config.clone(),
         areas: names.clone(),
         built: built.clone(),
+        closed: closed.clone(),
         node: node.id.clone(),
         views: Arc::default(),
         dir: dir.clone(),
@@ -286,6 +289,7 @@ pub async fn start_with_config_commit(
             node.id.clone(),
             groups,
             off.clone(),
+            &closed,
             sets,
             &told,
         )
@@ -303,6 +307,7 @@ pub async fn start_with_config_commit(
     let shared = Arc::new(Shared {
         node: node.clone(),
         off,
+        closed,
         areas: built,
         views: Some(own.views.clone()),
         liveness,
@@ -388,35 +393,49 @@ impl Running {
     }
 }
 
-/// Builds the areas the config leaves on, and names those it turns off. Each
-/// area is built and fills what it provides, then those that read what
-/// others provide finish: the list's order does not matter.
-pub(crate) fn build(setup: &Setup, areas: &[Listing]) -> Result<(BuiltAreas, Vec<&'static str>)> {
+/// Builds the areas the config leaves on, and names those it turns off and
+/// those that closed ([`crate::closed`]). Each area is built and fills what
+/// it provides, then those that read what others provide finish: the list's
+/// order does not matter.
+pub(crate) fn build(
+    setup: &Setup,
+    areas: &[Listing],
+) -> Result<(BuiltAreas, Vec<&'static str>, Vec<Closed>)> {
     let mut started = Vec::new();
     let mut off = Vec::new();
+    let mut closed = Vec::new();
+    let mut close = |listed: &Listing, error: anyhow::Error| {
+        let Some(area) = Closed::by(&error, listed, &setup.dir) else {
+            return Err(error.context(format!("starting {}", listed.name)));
+        };
+        eprintln!("ahjo: {area}");
+        setup.events.record(area.area, true, area.to_string());
+        closed.push(area);
+        Ok(())
+    };
     for &listed in areas {
         if !setup.config.enabled(listed.name)? {
             off.push(listed.name);
             continue;
         }
-        let name = listed.name;
-        started.push((
-            listed,
-            (listed.build)(setup).with_context(|| format!("starting {name}"))?,
-        ));
+        match (listed.build)(setup) {
+            Ok(area) => started.push((listed, area)),
+            Err(error) => close(&listed, error)?,
+        }
     }
     setup.provided.seal();
     let mut built = Vec::new();
     for (listed, area) in started {
         let area = match area {
-            Built::Now(area) => area,
-            Built::Then(finish) => {
-                finish(&setup.provided).with_context(|| format!("starting {}", listed.name))?
-            }
+            Built::Now(area) => Ok(area),
+            Built::Then(finish) => finish(&setup.provided),
         };
-        built.push((listed, area));
+        match area {
+            Ok(area) => built.push((listed, area)),
+            Err(error) => close(&listed, error)?,
+        }
     }
-    Ok((built, off))
+    Ok((built, off, closed))
 }
 
 /// Lets areas run one another's commands through the same calls, once every
@@ -463,7 +482,7 @@ pub(crate) fn groups(areas: &[(Listing, Arc<dyn Area>)]) -> Result<Vec<Group>, E
 }
 
 /// `GET /api/health`: this node answers, saying what it is, which areas it
-/// turned off and its process id, by which an installer tells its own unit's
+/// turned off, which it closed and why, and its process id, by which an installer tells its own unit's
 /// node from another on the port. Installers and clients read it.
 async fn health(State(shared): State<Arc<Shared>>) -> Response {
     axum::Json(serde_json::json!({
@@ -474,6 +493,7 @@ async fn health(State(shared): State<Arc<Shared>>) -> Response {
         "device": shared.node.device,
         "environment": shared.node.environment.name(),
         "off": shared.off,
+        "closed": shared.closed,
         "pid": std::process::id(),
         "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
     }))
