@@ -4295,6 +4295,7 @@ fn unsaved_file_holds_the_window_until_the_user_decides(cx: &mut TestAppContext)
 #[cfg(unix)]
 #[gpui::test]
 fn read_markdown_json_text_binary_and_permission_error(cx: &mut TestAppContext) {
+    use ahjo_app_kit::widgets::code::Mark;
     use ahjo_files_app::open::Show;
     use std::os::unix::fs::PermissionsExt;
     let root = ahjo_testkit::fresh_dir("files-read-finish");
@@ -4338,6 +4339,19 @@ fn read_markdown_json_text_binary_and_permission_error(cx: &mut TestAppContext) 
                     )
                 })
             })
+    });
+    // What changed is marked on its blocks by the lines they had when the
+    // text was read: a draw does not read it again.
+    page.update(cx, |p, _| {
+        let o = p.opened.as_mut().unwrap();
+        o.changes = Some(ahjo_files_app::store::marks::Changes {
+            marks: vec![(1, Mark::New)],
+            ..Default::default()
+        });
+        let text = std::mem::take(&mut o.saved);
+        assert_eq!(p.block_marks(), [None, Some(Mark::New)]);
+        let o = p.opened.as_mut().unwrap();
+        (o.saved, o.changes) = (text, None);
     });
     click(cx, "files-edit");
     until(cx, "its source to edit", |cx| {
