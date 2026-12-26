@@ -10,10 +10,11 @@
 //! letter, a new line is a step of its own to undo, and composed text is
 //! noted for undo when it is finished, not when it begins.
 
+use super::merge::line_puts;
 use super::pane;
 use super::syntax::{self, Carry, Lang, Token};
 use super::typing;
-use super::undo::{TextEdit, TextHistory, TextState, starts_word};
+use super::undo::{TextEdit, TextHistory, TextState, put_at, starts_word};
 use crate::theme::{FAMILY, Theme, alpha, size, theme};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -372,6 +373,32 @@ impl Code {
         }
         let at = ranges[0].start + with.len();
         self.after_change(at..at, cx);
+    }
+
+    /// Makes the text `text` beside the steps to undo, as
+    /// [`Document::amend`](super::document::Document::amend) does.
+    pub fn amend(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.put_beside(text, false, cx);
+    }
+
+    /// Makes the text `text`, which has what somebody else wrote besides, as
+    /// [`Document::join`](super::document::Document::join) does.
+    pub fn join(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.put_beside(text, true, cx);
+    }
+
+    fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) {
+        if self.text == text {
+            return;
+        }
+        let puts = line_puts(&self.text, text);
+        self.history.put(&self.text, &puts, stays);
+        for r in [&mut self.selected].into_iter().chain(&mut self.marked) {
+            *r = put_at(&puts, r.start)..put_at(&puts, r.end);
+        }
+        self.text = text.to_owned();
+        self.reindex();
+        cx.notify();
     }
 
     /// The text was changed in place: find its lines again, select `sel`.
@@ -2297,6 +2324,26 @@ mod tests {
 
     /// Undo goes back to before composing began, never to the letters half
     /// composed, whether or not the input method names the range (ahjo-txkp).
+    #[gpui::test]
+    fn undoing_never_takes_out_what_somebody_else_wrote(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let (code, cx) = cx.add_window_view(|_, cx| Code::new(cx));
+        cx.update(|window, cx| {
+            code.update(cx, |c, cx| {
+                c.set("one\ntwo\n", cx);
+                c.edit(true, window, cx);
+                c.select(7..7, cx);
+                c.insert(" mine", cx);
+                c.join("one\ntheirs\ntwo mine\n", cx);
+                assert_eq!(c.selection(), 19..19);
+                c.restore(true, cx);
+                assert_eq!(c.text(), "one\ntheirs\ntwo\n");
+                c.restore(false, cx);
+                assert_eq!(c.text(), "one\ntheirs\ntwo mine\n");
+            });
+        });
+    }
+
     #[gpui::test]
     fn a_composed_word_undoes_whole(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(crate::theme::Theme::default()));

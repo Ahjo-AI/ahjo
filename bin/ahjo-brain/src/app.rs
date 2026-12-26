@@ -1453,6 +1453,12 @@ impl BrainApp {
             EditorEvent::Saved | EditorEvent::NotSaved => {
                 me.told(&ed, *ev == EditorEvent::Saved, cx)
             }
+            EditorEvent::Discarded => me.frame.update(cx, |f, cx| {
+                // What may be said is that its text is kept.
+                if let Some(at) = f.status_shown().map(|said| said.at) {
+                    f.withdraw(at, cx);
+                }
+            }),
             EditorEvent::Leave if me.note.as_ref() == Some(&ed) => me.leave_note(cx),
             EditorEvent::Leave => me.leave_field = true,
             EditorEvent::Follow(to) => me.follow(&ed, to, cx),
@@ -1503,7 +1509,18 @@ impl BrainApp {
         if ed.read(cx).is_gone() {
             self.took_out(ed, cx);
             let kept = self.kept(ed, cx);
+            if !ed.read(cx).can_keep() {
+                self.held.push(ed.clone());
+            }
             self.fail(format!("{title} was taken out of the brain. {kept}"), cx);
+        } else if !ed.read(cx).can_keep() {
+            // It is only in this editor, which opening the page goes on in.
+            self.leaving.push(ed.clone());
+            let words = format!(
+                "{title} was not saved, and your text could not be kept on this computer. Open \
+                 the page before you close the app."
+            );
+            self.fail(words, cx);
         } else if ed.read(cx).is_both() {
             let words = format!(
                 "Somebody else changed {title}. Your text is kept: open the page to see both."
@@ -1596,7 +1613,9 @@ impl BrainApp {
         ed.update(cx, |ed, cx| ed.leave(cx));
         if ed.read(cx).is_saving() {
             self.leaving.push(ed);
-        } else if ed.read(cx).unsaved(cx) && ed.read(cx).lock().is_none() {
+        } else if ed.read(cx).unsaved(cx)
+            && (ed.read(cx).lock().is_none() || !ed.read(cx).can_keep())
+        {
             self.tell_not_saved(&ed, cx);
         }
     }
@@ -1701,6 +1720,11 @@ impl BrainApp {
     /// How to come back to what `ed` has, which has no page to open.
     fn kept(&self, ed: &Entity<Editor>, cx: &App) -> String {
         let ed = ed.read(cx);
+        if !ed.can_keep() {
+            return "Your text could not be kept on this computer: Ctrl+N opens it until you \
+                    close the app."
+                .into();
+        }
         match (ed.is_of(&self.brain), ed.of()) {
             (true, _) => "Your text is kept: Ctrl+N opens it.".into(),
             (false, Some(name)) => {

@@ -46,7 +46,7 @@ fn this_run(cache: &Path) -> String {
         return name.clone();
     }
     let name = format!("{}-{}", std::process::id(), millis());
-    let lock = hold(cache, &name);
+    let lock = hold(cache, &name, File::lock);
     if let Err(err) = &lock {
         log::warn!("another run of the app may take over the drafts of this one: {err}");
     }
@@ -55,22 +55,32 @@ fn this_run(cache: &Path) -> String {
 }
 
 /// Takes the lock of the run called `name`, which is there only once it is
-/// held.
-fn hold(cache: &Path, name: &str) -> std::io::Result<File> {
+/// held. On a disk that has no locks it says so in words.
+fn hold(
+    cache: &Path,
+    name: &str,
+    locks: impl Fn(&File) -> std::io::Result<()>,
+) -> std::io::Result<File> {
     let file = lock_file(cache, name);
     std::fs::create_dir_all(cache.join("drafts"))?;
     let new = file.with_extension("lock-new");
     let lock = File::create(&new)?;
-    lock.lock()?;
+    let held = locks(&lock);
+    if let Err(err) = &held {
+        std::fs::write(&new, format!("not locked: {err}"))?;
+    }
     std::fs::rename(new, file)?;
-    Ok(lock)
+    held.map(|()| lock)
 }
 
 /// Whether the run called `name` is still open. Where that cannot be told,
 /// it is taken to be.
 fn is_open(cache: &Path, name: &str) -> bool {
     match File::open(lock_file(cache, name)) {
-        Ok(lock) => lock.try_lock().is_err(),
+        Ok(lock) => {
+            let is_told_by_it = lock.metadata().is_ok_and(|it| it.len() == 0);
+            !is_told_by_it || lock.try_lock().is_err()
+        }
         Err(err) => err.kind() != ErrorKind::NotFound,
     }
 }
@@ -218,7 +228,7 @@ pub fn gone_draft(cache: &Path, has: impl Fn(&str) -> bool, except: &[String]) -
 #[cfg(test)]
 pub fn kept_by_another(cache: &Path, draft: &Draft) -> (PathBuf, File) {
     let run = format!("another-{}", millis());
-    let held = hold(cache, &run).unwrap();
+    let held = hold(cache, &run, File::lock).unwrap();
     let file = draft_file(cache, &draft.path, &run);
     write_draft(&file, draft).unwrap();
     (file, held)
@@ -272,6 +282,24 @@ mod tests {
         assert_eq!(texts(), [""; 0]);
         let left = std::fs::read_dir(dir.join("drafts")).unwrap().count();
         assert_eq!(left, 1, "only the lock of this run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_that_could_not_lock_counts_as_open() {
+        let dir = std::env::temp_dir().join(format!("ahjo-brain-unlocked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let none = |_: &File| Err(ErrorKind::Unsupported.into());
+        assert!(hold(&dir, "another", none).is_err());
+        let draft = Draft {
+            path: "sea/tides.md".into(),
+            base: String::new(),
+            version: None,
+            text: "theirs".into(),
+            goes_by_itself: true,
+        };
+        write_draft(&draft_file(&dir, &draft.path, "another"), &draft).unwrap();
+        assert_eq!(unsent(&dir), []);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -56,6 +56,8 @@ pub enum EditorEvent {
     Saved,
     /// A save did not write the page; the editor says why.
     NotSaved,
+    /// The user discarded what was typed.
+    Discarded,
     /// Escape, or a note's Done.
     Leave,
     /// A link in a note was followed.
@@ -122,25 +124,15 @@ enum Stand {
     Gone,
 }
 
-/// A text of the brain that was typed in. Undoing takes the text back to
-/// the one it was typed in then: what the two differ in is the user's own,
-/// and somebody else's lines are never taken for lines the user took out.
+/// What the brain holds, as last read or written here. There is one for the
+/// whole page: every change of somebody else's in it was put, as it came,
+/// into each text that undoing and redoing can reach, so what one of those
+/// differs in is the user's own. A text it was not put into is of an era
+/// before (see [`Editor::era`]).
 struct Base {
     text: String,
     /// None: there was no such page.
     version: Option<String>,
-    /// How it came, where that was a step to undo.
-    came: Option<Came>,
-}
-
-/// The user's text and somebody else's put together, as a step to undo.
-struct Came {
-    /// Which text the user's was typed in, and that text then.
-    from: usize,
-    was: String,
-    /// The user's text before, and the two together.
-    mine: String,
-    both: String,
 }
 
 /// The open `[[`: where its typed words start, and the pages offered.
@@ -161,18 +153,18 @@ pub struct Editor {
     /// Draws the document as the page read; a note draws its own.
     reader: Option<Entity<Reader>>,
     /// The Markdown view, while it is open.
-    code: Option<Entity<Code>>,
+    pub(crate) code: Option<Entity<Code>>,
     find: Entity<TextField>,
     finding: bool,
     found: Vec<Range<usize>>,
     path: String,
     title: String,
-    /// The texts of the brain that were typed in, by the numbers the
-    /// document and the Markdown view keep with their steps to undo.
-    bases: Vec<Base>,
-    /// The newest version of the page whose text came in here, or was
-    /// written from here.
-    known: Option<String>,
+    base: Base,
+    /// The number that the document and the Markdown view keep with each
+    /// text that has all of `base` that is somebody else's. Of a text with
+    /// another number nobody knows what the user took out and what came
+    /// since: saving it takes nothing out, and asks where the two differ.
+    era: usize,
     /// The lines somebody else changed that came into the text since a save
     /// was last told of.
     others: usize,
@@ -190,6 +182,10 @@ pub struct Editor {
     /// Whether the draft on this computer has the words as they are. None:
     /// it is not written yet.
     is_kept: Option<bool>,
+    /// Whether the last draft came to be written.
+    can_keep: bool,
+    /// It is asked whether to discard what was typed.
+    is_discarding: bool,
     /// A note not yet in the brain.
     fresh: Option<Fresh>,
     /// The note's summary as last filled from its words.
@@ -299,12 +295,11 @@ impl Editor {
             begun_as: opened.path.clone(),
             path: opened.path,
             title: opened.title,
-            known: opened.version.clone(),
-            bases: vec![Base {
+            base: Base {
                 text: base,
                 version: opened.version,
-                came: None,
-            }],
+            },
+            era: 0,
             others: 0,
             stand: Stand::Fine,
             is_saved: false,
@@ -315,6 +310,8 @@ impl Editor {
             pending: 0,
             turns: Turns::default(),
             is_kept: None,
+            can_keep: true,
+            is_discarding: false,
             fresh: opened.fresh,
             filled,
             focus: cx.focus_handle(),
@@ -328,22 +325,23 @@ impl Editor {
             return me;
         }
         document.update(cx, |d, cx| d.set_page(me.typed_page(), cx));
-        let first = &mut me.bases[0];
-        let Some(kept) = opened.draft.filter(|d| d.text != first.text) else {
+        let Some(kept) = opened.draft.filter(|d| d.text != me.base.text) else {
             return me;
         };
-        if first.version.is_some() && kept.base == first.text {
+        if me.base.version.is_some() && kept.base == me.base.text {
             // Typed in the page as it is: undo goes back to that.
             document.update(cx, |d, cx| d.change_to(&kept.text, None, cx));
             return me;
         }
-        let theirs = std::mem::replace(&mut first.text, kept.base);
-        let version = std::mem::replace(&mut first.version, kept.version);
-        me.known = first.version.clone();
+        let was = Base {
+            text: kept.base,
+            version: kept.version,
+        };
+        let theirs = std::mem::replace(&mut me.base, was);
         document.update(cx, |d, cx| d.open(kept.text, me.typed_page(), cx));
-        match version {
+        match theirs.version {
             Some(version) => {
-                me.changed_by_others(me.bases[0].text.clone(), theirs, version, cx);
+                me.changed_by_others(theirs.text, version, cx);
             }
             None => me.stand = Stand::Gone,
         }
@@ -365,23 +363,28 @@ impl Editor {
         }
     }
 
-    /// Which of its texts of the brain the text is typed in.
-    fn at(&self, cx: &App) -> usize {
+    fn typed_in(&self, cx: &App) -> usize {
         match &self.code {
             Some(code) => code.read(cx).typed_in(),
             None => self.paper.document.read(cx).typed_in(),
         }
     }
 
-    fn base(&self, cx: &App) -> &Base {
-        &self.bases[self.at(cx)]
+    fn set_typed_in(&self, era: usize, cx: &mut Context<Self>) {
+        match &self.code {
+            Some(code) => code.update(cx, |c, _| c.set_typed_in(era)),
+            None => (self.paper.document).update(cx, |d, _| d.set_typed_in(era)),
+        }
     }
 
-    /// Typed and not yet in the brain; or undone to before a text that the
-    /// brain has had since.
+    /// Undone to a text that somebody else's changes were not put into.
+    fn is_of_before(&self, cx: &App) -> bool {
+        self.typed_in(cx) != self.era && self.unsaved(cx)
+    }
+
+    /// Typed and not yet in the brain.
     pub fn unsaved(&self, cx: &App) -> bool {
-        let base = self.base(cx);
-        self.text(cx) != base.text || base.version != self.known
+        self.text(cx) != self.base.text
     }
 
     /// Something was typed: a note begun and left as it began holds nothing
@@ -465,7 +468,11 @@ impl Editor {
         match self.lock {
             // Typed in before it was a record.
             Some(Lock::Record) if self.unsaved(cx) => {
-                return "A record now. Your text is kept here.".into();
+                return match self.can_keep {
+                    true => "A record now. Your text is kept here.",
+                    false => "A record now. Your text is not kept.",
+                }
+                .into();
             }
             Some(lock) => return lock.says().into(),
             None => {}
@@ -584,15 +591,15 @@ impl Editor {
         let page = self.typed_page();
         let document = self.paper.document.clone();
         document.update(cx, |d, cx| d.set_page(page, cx));
-        if is_kept || self.is_saving() || self.known.as_ref() == Some(&shown.version) {
+        if is_kept || self.is_saving() || self.base.version.as_ref() == Some(&shown.version) {
             return;
         }
         let (text, version) = (shown.text.clone(), shown.version.clone());
         if !self.unsaved(cx) {
-            self.bring_in(&text.clone(), text, version, cx);
+            self.put_together(&text.clone(), &text.clone(), text, version, cx);
             self.stand = Stand::Fine;
         } else if was_away {
-            self.changed_by_others(self.base(cx).text.clone(), text, version, cx);
+            self.changed_by_others(text, version, cx);
         }
         cx.notify();
     }
@@ -604,7 +611,7 @@ impl Editor {
         } else {
             self.show_both(false, cx);
             let (text, may_type) = (self.text(cx).to_string(), self.lock.is_none());
-            let typed_in = self.at(cx);
+            let typed_in = self.typed_in(cx);
             let code = cx.new(|cx| {
                 let mut c = Code::new(cx);
                 c.set_wrap(true, cx);
@@ -648,6 +655,7 @@ impl Editor {
             self.others = 0;
         }
         self.is_kept = None;
+        self.has_base(cx);
         self.look_for_link(cx);
         if self.finding {
             self.refind(cx);
@@ -679,15 +687,20 @@ impl Editor {
     /// the draft once it is; `now`, or in the background.
     pub(crate) fn keep_draft(&mut self, now: bool, cx: &mut Context<Self>) {
         let Some(cache) = self.brain.folder().map(Path::to_owned) else {
+            self.can_keep = false;
             return;
         };
         self.pending += 1;
         let path = self.path.clone();
-        let base = self.base(cx);
         let draft = self.written(cx).then(|| Draft {
             path: path.clone(),
-            base: base.text.clone(),
-            version: base.version.clone(),
+            // None is known: it is empty, and the two are put together
+            // without one when it is opened again.
+            base: match self.is_of_before(cx) {
+                true => String::new(),
+                false => self.base.text.clone(),
+            },
+            version: self.base.version.clone(),
             text: self.text(cx).to_string(),
             // A note not yet in the brain goes there when it is closed.
             goes_by_itself: self.fresh.is_none(),
@@ -707,7 +720,8 @@ impl Editor {
             }
         };
         if now {
-            self.is_kept = turn.take(keep).flatten();
+            let kept = turn.take(keep).flatten();
+            self.has_kept(kept);
             return;
         }
         let pending = self.pending;
@@ -716,12 +730,46 @@ impl Editor {
             let kept = kept.await;
             let _ = me.update(cx, |me, cx| {
                 if me.pending == pending {
-                    me.is_kept = kept;
+                    me.has_kept(kept);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn has_kept(&mut self, kept: Option<bool>) {
+        self.is_kept = kept;
+        self.can_keep = kept != Some(false);
+    }
+
+    /// Whether what is typed can be kept on this computer.
+    pub fn can_keep(&self) -> bool {
+        self.can_keep
+    }
+
+    fn asks_to_discard(&mut self, is_asked: bool, cx: &mut Context<Self>) {
+        self.is_discarding = is_asked;
+        cx.notify();
+    }
+
+    /// Puts the page back as the brain has it: what was typed is gone.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        self.is_discarding = false;
+        self.code = None;
+        let stand = std::mem::replace(&mut self.stand, Stand::Fine);
+        if let Stand::Both { merge, version, .. } = stand {
+            self.base = Base {
+                text: merge.theirs(),
+                version: Some(version),
+            };
+        }
+        let (text, page) = (self.base.text.clone(), self.typed_page());
+        (self.paper.document).update(cx, |d, cx| d.open(text, page, cx));
+        self.set_typed_in(self.era, cx);
+        self.keep_now(cx);
+        cx.emit(EditorEvent::Discarded);
+        cx.notify();
     }
 
     // ---- Links to pages.
@@ -888,20 +936,8 @@ impl Editor {
 
     /// Changes the header under the words, beside the steps to undo.
     fn amend(&mut self, text: &str, cx: &mut Context<Self>) {
-        let head = |text: &str| text.len() - front::split(text).1.len();
         match &self.code {
-            Some(code) => code.update(cx, |c, cx| {
-                let (was, now) = (head(c.text()), head(text));
-                if c.text()[..was] != text[..now] {
-                    let place = |at: usize| match at.checked_sub(was) {
-                        Some(on) => now + on,
-                        None => at.min(now),
-                    };
-                    let chosen = c.selection();
-                    c.replace_all(&[0..was], &text[..now], cx);
-                    c.select(place(chosen.start)..place(chosen.end), cx);
-                }
-            }),
+            Some(code) => code.update(cx, |c, cx| c.amend(text, cx)),
             None => (self.paper.document).update(cx, |d, cx| d.amend(text, cx)),
         }
     }
@@ -914,7 +950,7 @@ impl Editor {
         if self.code.is_some() {
             return;
         }
-        let (d, base) = (self.paper.document.read(cx), &self.base(cx).text);
+        let (d, base) = (self.paper.document.read(cx), &self.base.text);
         let (text, mut open) = (d.text(), d.open_brackets());
         open.retain(|at| {
             let from = text[..*at].rfind('\n').map_or(0, |i| i + 1);
@@ -946,6 +982,16 @@ impl Editor {
             return;
         }
         self.close_brackets(cx);
+        if self.is_of_before(cx)
+            && let Some(version) = self.base.version.clone()
+        {
+            if !self.changed_by_others(self.base.text.clone(), version, cx) {
+                return;
+            }
+            if !self.unsaved(cx) {
+                return self.goes_on(cx);
+            }
+        }
         let today = time::OffsetDateTime::now_local()
             .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
             .date();
@@ -962,13 +1008,11 @@ impl Editor {
             (true, false) => format!("Write on a note in Ahjo Brain: {}", self.title),
             (false, _) => format!("Edit {} in Ahjo Brain", self.title),
         };
-        let sent_at = self.at(cx);
-        let base = &self.bases[sent_at];
-        let over = match (&self.stand, &base.version) {
+        let over = match (&self.stand, &self.base.version) {
             (Stand::Gone, _) | (_, None) => Over::Nothing,
             (_, Some(version)) => Over::Version(version.clone()),
         };
-        let base = base.text.clone();
+        let base = self.base.text.clone();
         self.keep_now(cx);
         self.stand = Stand::Saving;
         cx.notify();
@@ -999,24 +1043,26 @@ impl Editor {
                         me.filled = all.auto.or(me.filled.take());
                         let version = all.written.version.clone();
                         if !all.is_joined {
-                            me.typed_in_now(sent_at, all.text);
-                            me.bases[sent_at].version = Some(version);
-                        } else if me.at(cx) != sent_at {
-                            // Undone or made again meanwhile: the next save
-                            // finds theirs there.
-                            me.typed_in_now(sent_at, sent);
-                        } else if !me.changed_by_others(sent, all.text, version, cx) {
-                            // What was typed since the save began goes on
-                            // over theirs, or stands beside it.
-                            cx.notify();
-                            return;
+                            me.base = Base {
+                                text: all.text,
+                                version: Some(version),
+                            };
+                            me.has_base(cx);
+                        } else {
+                            // The brain has what was sent, and theirs. What
+                            // was typed since goes on over the two, or
+                            // stands beside them.
+                            me.base.text = sent;
+                            if !me.changed_by_others(all.text, version, cx) {
+                                cx.notify();
+                                return;
+                            }
                         }
                         me.is_written(&day, all.written, cx);
                         me.goes_on(cx);
                     }
                     Ok(Ok(Saved::Changed(Some(theirs)))) => {
-                        let was = me.base(cx).text.clone();
-                        if me.changed_by_others(was, theirs.text, theirs.version, cx) {
+                        if me.changed_by_others(theirs.text, theirs.version, cx) {
                             match me.unsaved(cx) {
                                 true => me.save(cx),
                                 false => me.goes_on(cx),
@@ -1046,7 +1092,6 @@ impl Editor {
         self.filled = auto.or(self.filled.take());
         let was = std::mem::replace(&mut self.path, written.path);
         self.begun_as = self.path.clone();
-        self.known = Some(written.version);
         self.fresh = None;
         self.amend(&now, cx);
         // What was typed since is kept under the page's name before the
@@ -1071,25 +1116,37 @@ impl Editor {
 
     // ---- Somebody else's text.
 
-    /// The page was `was` and is `theirs` now. Where they changed other lines, what was
+    /// The text has all of the base that is somebody else's: it is as the
+    /// brain has it.
+    fn has_base(&mut self, cx: &mut Context<Self>) {
+        if self.typed_in(cx) != self.era && !self.unsaved(cx) {
+            self.set_typed_in(self.era, cx);
+        }
+    }
+
+    /// The text and `theirs`, by what the user's is known to have changed.
+    fn merged(&self, theirs: &str, cx: &App) -> Merge {
+        match self.is_of_before(cx) || self.base.text.is_empty() {
+            true => Merge::of_two(self.text(cx), theirs),
+            false => Merge::of(&self.base.text, self.text(cx), theirs),
+        }
+    }
+
+    /// The page is `theirs` now. Where they changed other lines, what was
     /// typed goes on over theirs at once, and this answers so; else the two
     /// stand beside each other until the user puts them together.
     fn changed_by_others(
         &mut self,
-        was: String,
         theirs: String,
         version: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mine = self.text(cx).to_string();
-        let at = self.at(cx);
-        if self.bases[at].text != was {
-            self.typed_in_now(at, was.clone());
-        }
-        let merge = Merge::of(&was, &mine, &theirs);
+        let merge = self.merged(&theirs, cx);
         if let Some(both) = merge.text() {
-            self.others += lines_of_others(&was, &mine, &theirs);
-            self.bring_in(&both, theirs, version, cx);
+            if !self.is_of_before(cx) {
+                self.others += lines_of_others(&self.base.text, self.text(cx), &theirs);
+            }
+            self.put_together(&both, &both, theirs, version, cx);
             return true;
         }
         let stand = Stand::Both {
@@ -1101,91 +1158,72 @@ impl Editor {
         false
     }
 
-    /// The brain had `text` where the user's was typed in the text numbered
-    /// `at`, as what they typed was saved. It has so also what they typed
-    /// before that, in the texts it came from: each is now with it, and
-    /// undoing it is a change to save.
-    fn typed_in_now(&mut self, mut at: usize, mut text: String) {
-        loop {
-            let base = &mut self.bases[at];
-            base.text = text;
-            let Some(came) = &base.came else {
-                return;
-            };
-            // As both had it, and then with what was typed since; where
-            // that was in somebody else's lines, it is theirs.
-            let shared = Merge::of(&came.was, &came.mine, &came.both).agreed();
-            text = Merge::of(&came.both, &base.text, &shared).text_with(Side::Theirs);
-            at = came.from;
-        }
-    }
-
-    /// Makes `both` of the text and `theirs`, beside the steps to undo.
-    fn bring_in(&mut self, both: &str, theirs: String, version: String, cx: &mut Context<Self>) {
-        // What was put together before as a step can only be undone together
-        // with what comes after it.
-        if self.code.is_some() || self.bases.len() > 1 {
-            return self.put_together(both, theirs, version, cx);
-        }
-        self.known = Some(version.clone());
-        let base = &mut self.bases[0];
-        (base.text, base.version) = (theirs, Some(version));
-        (self.paper.document).update(cx, |d, cx| d.join(both, cx));
-    }
-
-    /// Makes `both` of the text and `theirs`, as a step to undo.
+    /// Makes `both` of the text and `theirs`, which is what the brain has
+    /// from now on. What is only theirs goes in beside the steps to undo,
+    /// which gives `beside`; what the user gave up of their own is a step,
+    /// and the texts before it are of an era before.
     fn put_together(
         &mut self,
         both: &str,
+        beside: &str,
         theirs: String,
         version: String,
         cx: &mut Context<Self>,
     ) {
-        let (mine, from) = (self.text(cx).to_string(), self.at(cx));
-        let typed_in = self.bases.len();
-        self.known = Some(version.clone());
-        self.bases.push(Base {
+        let mut is_new_era = self.is_of_before(cx) || both != beside;
+        // Under the Markdown is the page as it was when that was opened,
+        // which a step goes back to.
+        let document = self.paper.document.clone();
+        if self.code.is_some() && document.read(cx).typed_in() == self.era {
+            let under = Merge::of(&self.base.text, document.read(cx).text(), &theirs);
+            match under.text() {
+                Some(under) => document.update(cx, |d, cx| d.join(&under, cx)),
+                None => is_new_era = true,
+            }
+        }
+        if !self.is_of_before(cx) {
+            match &self.code {
+                Some(code) => code.update(cx, |c, cx| c.join(beside, cx)),
+                None => document.update(cx, |d, cx| d.join(beside, cx)),
+            }
+        }
+        if self.text(cx) != both {
+            match &self.code {
+                Some(code) => code.update(cx, |c, cx| {
+                    let puts = merge::line_puts(c.text(), both);
+                    let chosen = c.selection();
+                    c.replace_all(&[0..c.text().len()], both, cx);
+                    let place = |at| put_at(&puts, at);
+                    c.select(place(chosen.start)..place(chosen.end), cx);
+                }),
+                None => document.update(cx, |d, cx| d.change_to(both, None, cx)),
+            }
+        }
+        self.era += usize::from(is_new_era);
+        self.set_typed_in(self.era, cx);
+        self.base = Base {
             text: theirs,
             version: Some(version),
-            came: Some(Came {
-                from,
-                was: self.bases[from].text.clone(),
-                mine: mine.clone(),
-                both: both.to_owned(),
-            }),
-        });
-        match &self.code {
-            _ if front::split(&mine).1 == front::split(both).1 => self.amend(both, cx),
-            Some(code) => code.update(cx, |c, cx| {
-                let puts = merge::line_puts(c.text(), both);
-                let chosen = c.selection();
-                c.replace_all(&[0..c.text().len()], both, cx);
-                let place = |at| put_at(&puts, at);
-                c.select(place(chosen.start)..place(chosen.end), cx);
-            }),
-            None => (self.paper.document).update(cx, |d, cx| d.change_to(both, None, cx)),
-        }
-        match &self.code {
-            Some(code) => code.update(cx, |c, _| c.set_typed_in(typed_in)),
-            None => (self.paper.document).update(cx, |d, _| d.set_typed_in(typed_in)),
-        }
+        };
     }
 
     /// Whether the two are on show to be put together. A record's never are.
-    fn is_both_shown(&self) -> bool {
+    pub(crate) fn is_both_shown(&self) -> bool {
         self.lock != Some(Lock::Record) && matches!(self.stand, Stand::Both { is_shown: true, .. })
     }
 
     /// Shows both texts, if there are two, or goes back to the user's own.
-    fn show_both(&mut self, on: bool, cx: &mut Context<Self>) {
-        let (mine, was) = (self.text(cx).to_string(), &self.bases[self.at(cx)].text);
+    pub(crate) fn show_both(&mut self, on: bool, cx: &mut Context<Self>) {
+        let now = match &self.stand {
+            Stand::Both { merge, .. } if on => Some(self.merged(&merge.theirs(), cx)),
+            _ => None,
+        };
         if let Stand::Both {
             merge, is_shown, ..
         } = &mut self.stand
         {
             // Typed on or undone since.
-            let now = Merge::of(was, &mine, &merge.theirs());
-            if on && !merge.same(&now) {
+            if let Some(now) = now.filter(|now| !merge.same(now)) {
                 *merge = now;
             }
             *is_shown = on;
@@ -1201,13 +1239,32 @@ impl Editor {
         let Some(text) = merge.text() else {
             return;
         };
+        if merge.mine() != self.text(cx) {
+            return self.show_both(true, cx);
+        }
         let (theirs, version) = (merge.theirs(), version.clone());
+        let beside = merge.clone().text_with(Side::Mine);
         self.stand = Stand::Fine;
-        self.put_together(&text, theirs, version, cx);
+        self.put_together(&text, &beside, theirs, version, cx);
         match self.unsaved(cx) {
             true => self.save(cx),
             false => self.goes_on(cx),
         }
+    }
+
+    /// Picks a side in each place where there are two: the lines not picked,
+    /// and the text put together.
+    #[cfg(test)]
+    pub fn picked(&mut self, mut side: impl FnMut() -> Side) -> (String, String) {
+        let Stand::Both { merge, .. } = &mut self.stand else {
+            panic!("there are not two texts");
+        };
+        for piece in &mut merge.pieces {
+            piece.pick = (piece.kind == merge::Kind::Both).then(&mut side);
+        }
+        let left = (merge.rows().into_iter()).filter(|row| row.sign == merge::Sign::Left);
+        let left: Vec<String> = left.map(|row| row.text).collect();
+        (left.join("\n"), merge.text().unwrap())
     }
 
     fn chose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -1411,38 +1468,77 @@ impl Editor {
 
     /// Why it is not saved, and what can be done, over the words.
     fn trouble(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let kept = match self.can_keep {
+            true => "Your text is kept",
+            false => "Your text could not be kept on this computer",
+        };
         if self.lock == Some(Lock::Record) {
-            return None;
+            return self.unsaved(cx).then(|| self.discards(kept, t, cx));
         }
         let (words, act): (String, Option<AnyElement>) = match &self.stand {
             Stand::Refused(why) => (format!("Not saved: {why}"), None),
             Stand::Gone => {
-                let words = "This page was taken out of the brain. Your text is kept, and \
-                             Ctrl+S puts it back as a new page.";
-                (words.into(), None)
+                let words = format!(
+                    "This page was taken out of the brain. {kept}. Ctrl+S puts it back as a new \
+                     page."
+                );
+                (words, None)
             }
             Stand::Both { is_shown, .. } if !is_shown => {
                 let show = pane::act(t, "show-both", "Show both")
                     .debug_selector(|| "show-both".into())
                     .on_click(cx.listener(|me, _, _, cx| me.show_both(true, cx)));
-                let words = "Somebody else changed this page. Your text is kept.";
-                (words.into(), Some(show.into_any_element()))
+                let words = format!("Somebody else changed this page. {kept}.");
+                (words, Some(show.into_any_element()))
             }
             _ => return None,
         };
-        Some(
-            div()
-                .debug_selector(|| "not-saved".into())
-                .flex_none()
-                .px(px(e::PAD))
-                .py(px(size::HEAD_GAP))
-                .bg(t.surface)
-                .border_b_1()
-                .border_color(t.divider)
-                .text_size(px(size::TEXT))
-                .child(pane::asks(t, words, act))
-                .into_any_element(),
-        )
+        Some(self.over_words(words, act, t))
+    }
+
+    /// What was typed before the page was a record can only be discarded,
+    /// which is asked twice: nothing brings it back.
+    fn discards(&self, kept: &str, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let act =
+            |id: &'static str, label: &'static str, does: fn(&mut Self, &mut Context<Self>)| {
+                pane::act(t, id, label)
+                    .debug_selector(move || id.into())
+                    .on_click(cx.listener(move |me, _, _, cx| does(me, cx)))
+                    .into_any_element()
+            };
+        if self.is_discarding {
+            let words = "Discard your text? It is nowhere else, and does not come back.";
+            let acts = [
+                act("discard", "Discard my text", Self::discard),
+                act("keep", "Keep it", |me, cx| me.asks_to_discard(false, cx)),
+            ];
+            return self.over_words(words.into(), acts, t);
+        }
+        let words = format!("This page is a record now, which is not typed in. {kept}.");
+        let ask = act("ask-discard", "Discard my text…", |me, cx| {
+            me.asks_to_discard(true, cx)
+        });
+        self.over_words(words, [ask], t)
+    }
+
+    /// `words` over the page's own, with their `acts`.
+    fn over_words(
+        &self,
+        words: String,
+        acts: impl IntoIterator<Item = AnyElement>,
+        t: &Theme,
+    ) -> AnyElement {
+        div()
+            .debug_selector(|| "not-saved".into())
+            .flex_none()
+            .px(px(e::PAD))
+            .py(px(size::HEAD_GAP))
+            .bg(t.surface)
+            .border_b_1()
+            .border_color(t.divider)
+            .text_size(px(size::TEXT))
+            .child(pane::asks(t, words, acts))
+            .into_any_element()
     }
 
     /// Both texts, theirs beside what was typed.

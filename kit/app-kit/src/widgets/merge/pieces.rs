@@ -266,6 +266,19 @@ impl Merge {
         out
     }
 
+    /// The two where nobody knows the text both began from: a line that only
+    /// one of them has stays, and where each has its own the user picks.
+    pub fn of_two(mine: &str, theirs: &str) -> Self {
+        let (ours, others) = (lines(mine), lines(theirs));
+        let (mut both, mut at) = (String::new(), 0);
+        for (gone, _) in changes(&ours, &others) {
+            both.extend(ours[at..gone.start].iter().map(String::as_str));
+            at = gone.end;
+        }
+        both.extend(ours[at..].iter().map(String::as_str));
+        Self::of(&both, mine, theirs)
+    }
+
     /// A key that both added to the header, each in a place of its own, is
     /// one place to pick: with both lines the header would have it twice.
     fn ask_of_keys(&mut self) {
@@ -407,15 +420,6 @@ impl Merge {
             piece.pick = Some(side);
         }
         self.text().unwrap_or_default()
-    }
-
-    /// The text both began from, with what both changed alike.
-    pub fn agreed(&self) -> String {
-        let lines = self.pieces.iter().flat_map(|piece| match piece.kind {
-            Kind::Kept => &self.mine[piece.mine.clone()],
-            _ => &self.was[piece.was.clone()],
-        });
-        lines.map(String::as_str).collect()
     }
 
     pub fn is_settled(&self) -> bool {
@@ -603,13 +607,15 @@ mod tests {
     }
 
     #[test]
-    fn what_both_changed_alike_is_agreed_on() {
-        let m = Merge::of(
-            "a\n-\nb\n-\nc\n-\nd\n",
-            "A\n-\nmine\n-\nc\n-\nD\n",
-            "A\n-\nb\n-\ntheirs\n-\nd!\n",
+    fn of_two_texts_alone_nothing_is_taken_out() {
+        let m = Merge::of_two("a\n-\nmine\n-\nc\n", "a\n-\nb\n-\nc\n-\nnew\n");
+        assert_eq!(
+            kinds(&m),
+            [Kind::Kept, Kind::Both, Kind::Kept, Kind::Theirs]
         );
-        assert_eq!(m.agreed(), "A\n-\nb\n-\nc\n-\nd\n");
+        // A line only one of them has stays, whoever wrote or took it out.
+        let m = Merge::of_two("a\nmine\nb\n", "a\nb\ntheirs\n");
+        assert_eq!(m.text().as_deref(), Some("a\nmine\nb\ntheirs\n"));
     }
 
     #[test]
