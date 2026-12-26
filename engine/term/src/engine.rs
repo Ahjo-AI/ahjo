@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -197,6 +197,9 @@ struct Shared {
     /// How many are looking at the session list ([`Engine::look`]); while
     /// none are, the supervisor lists the server only when asked or told.
     lookers: AtomicUsize,
+    /// When someone last began to: each count of a session's clients made
+    /// since is told, also one that is as before.
+    looked_at: Mutex<Option<Instant>>,
     /// Asks the supervisor to list the server now.
     wake: Notify,
     /// How many times [`Engine::fresh`] has asked for a listing.
@@ -245,6 +248,8 @@ struct Session {
     /// Who holds the session's sizing seat through us, if anyone.
     seat: Option<u64>,
     facts: Option<Facts>,
+    /// When tmux was asked for the clients `facts` counts.
+    counted: Option<Instant>,
     activity: Activity,
     /// A listing-only session has no control client until output is needed.
     follow: Option<Arc<Notify>>,
@@ -313,7 +318,7 @@ struct Pane {
     looked: u64,
     /// When Ahjo last typed or sent into the pane: a program shows what it
     /// made of that only a moment later.
-    input_at: Option<std::time::Instant>,
+    input_at: Option<Instant>,
     /// When tmux was last seen to give the pane a new size, and when its
     /// program first wrote text after that: its redraw for the size began.
     resized: Option<(tokio::time::Instant, Option<tokio::time::Instant>)>,
@@ -410,6 +415,9 @@ pub struct SessionInfo {
     pub seat: Option<u64>,
     /// `None` until tmux has told us.
     pub facts: Option<Facts>,
+    /// When tmux was asked for the clients that [`Facts::foreign_clients`]
+    /// counts: one who attached since may be missing. `None` until counted.
+    pub counted: Option<Instant>,
     pub activity: Activity,
     /// Panes whose screen asks the user something, and the question
     /// (empty if it isn't on screen). See [`crate::waiting`].
@@ -546,6 +554,7 @@ impl Engine {
             generation,
             renamed: broadcast::channel(16).0,
             lookers: AtomicUsize::new(0),
+            looked_at: Mutex::default(),
             wake: Notify::new(),
             asks: AtomicU64::new(0),
             listings: watch::channel(0).0,
@@ -713,6 +722,7 @@ impl Engine {
                     .collect(),
                 seat: session.seat,
                 facts: session.facts.clone(),
+                counted: session.counted,
                 activity: session.activity,
                 waiting: session
                     .panes
@@ -824,7 +834,7 @@ impl Engine {
     }
 
     /// When Ahjo last typed into the pane, or last finished a send into it.
-    pub fn input_at(&self, pane: PaneId) -> Option<std::time::Instant> {
+    pub fn input_at(&self, pane: PaneId) -> Option<Instant> {
         let state = self.shared.state.lock().unwrap();
         state.panes.get(&pane)?.input_at
     }
@@ -854,8 +864,10 @@ impl Engine {
     /// app connected): sessions this engine does not follow are listed
     /// again every second meanwhile. With nobody looking, the server is
     /// listed only when [`Engine::fresh`] asks or a follower hears of a
-    /// change from tmux.
+    /// change from tmux. The next count of each session's clients is told
+    /// even if it is as before ([`SessionInfo::counted`]).
     pub fn look(&self) -> Looking {
+        *self.shared.looked_at.lock().unwrap() = Some(Instant::now());
         self.shared.lookers.fetch_add(1, Ordering::SeqCst);
         self.shared.wake.notify_one();
         Looking(self.shared.clone())
@@ -1401,6 +1413,14 @@ impl Shared {
         }
     }
 
+    /// The clients of `session` were counted, as asked of tmux at `asked`.
+    /// Whether to tell of it whatever it found: someone began to look since
+    /// the count before.
+    fn counted(&self, session: &mut Session, asked: Instant) -> bool {
+        let before = session.counted.replace(asked);
+        before < *self.looked_at.lock().unwrap()
+    }
+
     fn bump(&self) {
         self.generation.send_modify(|generation| *generation += 1);
     }
@@ -1480,6 +1500,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             requests,
                             seat: None,
                             facts: None,
+                            counted: None,
                             activity: Activity::default(),
                             follow: follow.clone(),
                             following: !shared.lazy,
@@ -1642,8 +1663,9 @@ struct ListedPane {
     command: String,
 }
 
-#[derive(Default)]
 struct Discovery {
+    /// When the clients were asked for.
+    asked: Instant,
     panes: HashMap<String, Vec<ListedPane>>,
     facts: HashMap<String, Facts>,
     activity: HashMap<String, SystemTime>,
@@ -1658,6 +1680,7 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
     let pane_args = ["list-panes", "-a", "-F", &pane_format];
     let fact_args = ["list-sessions", "-F", &fact_format];
     let client_args = ["list-clients", "-F", "#{session_id}\t#{client_flags}"];
+    let asked = Instant::now();
     let (panes, facts, clients) = tokio::join!(
         backend.command(&pane_args),
         backend.command(&fact_args),
@@ -1666,7 +1689,12 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
     let (Ok(panes), Ok(facts), Ok(clients)) = (panes, facts, clients) else {
         return None;
     };
-    let mut found = Discovery::default();
+    let mut found = Discovery {
+        asked,
+        panes: HashMap::new(),
+        facts: HashMap::new(),
+        activity: HashMap::new(),
+    };
     for line in facts.lines() {
         if let Some((id, value)) = line.split_once('\t')
             && let Some(mut fact) = Facts::parse(value)
@@ -1775,6 +1803,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
         entry.facts = Some(facts);
         changed = true;
     }
+    changed |= shared.counted(entry, found.asked);
     if activity.is_some() && entry.activity.last_output != activity {
         entry.activity.last_output = activity;
         changed = true;
@@ -1933,7 +1962,8 @@ enum Pending {
     Continue(PaneId),
     Me,
     Clients,
-    Observers,
+    /// The session's clients, as asked for then.
+    Observers(Instant),
     Seat,
     Delivery(delivery::Step),
     /// The current window's last activity, to start from before any output.
@@ -2877,7 +2907,7 @@ fn request_facts(session: &str, out: &mut String, pending: &mut VecDeque<Pending
         out,
         pending,
         format!("list-clients -t '{session}' -F '#{{client_flags}}'"),
-        Pending::Observers,
+        Pending::Observers(Instant::now()),
     );
 }
 
@@ -3158,7 +3188,7 @@ fn on_reply(
                 shared.bump();
             }
         }
-        Pending::Observers => {
+        Pending::Observers(asked) => {
             if ok {
                 let count = lines
                     .iter()
@@ -3168,15 +3198,14 @@ fn on_reply(
                             && flags.any(|f| f.starts_with("pause-after")))
                     })
                     .count() as u32;
-                if let Some(facts) = state
-                    .sessions
-                    .get_mut(session)
-                    .and_then(|s| s.facts.as_mut())
-                    && facts.foreign_clients != count
+                if let Some(entry) = state.sessions.get_mut(session)
+                    && let Some(facts) = &mut entry.facts
                 {
-                    facts.foreign_clients = count;
-                    drop(state);
-                    shared.bump();
+                    let is_new = std::mem::replace(&mut facts.foreign_clients, count) != count;
+                    if shared.counted(entry, asked) || is_new {
+                        drop(state);
+                        shared.bump();
+                    }
                 }
             }
         }
@@ -3639,6 +3668,7 @@ mod tests {
             requests,
             seat: None,
             facts: None,
+            counted: None,
             activity: Activity::default(),
             follow: None,
             following: true,

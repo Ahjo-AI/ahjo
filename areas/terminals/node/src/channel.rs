@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_node_kit::{BoxFuture, Channel, Client};
 use ahjo_term::control::PaneId;
@@ -58,6 +58,9 @@ pub(crate) struct Terminal {
         mpsc::UnboundedReceiver<Unheard>,
     ),
     changes: watch::Receiver<u64>,
+    /// When the client connected: it is told only counts of a session's
+    /// clients made since ([`frames::sessions`]).
+    since: Instant,
     launcher_changes: watch::Receiver<Arc<Config>>,
     subscriptions: HashMap<PaneId, Subscription>,
     overview: Option<JoinHandle<()>>,
@@ -138,6 +141,7 @@ impl Terminal {
         launcher.look();
         let mut launcher_changes = launcher.watch();
         let changes = hub.watch();
+        let since = Instant::now();
         let looking = hub.look();
         hub.refresh_facts();
         let launcher_frame = frames::launcher(
@@ -148,12 +152,13 @@ impl Terminal {
         );
         Terminal {
             me: client.id,
-            first: VecDeque::from([sessions(&hub, client.id), launcher_frame]),
+            first: VecDeque::from([sessions(&hub, client.id, since), launcher_frame]),
             hub,
             outbox,
             outgoing,
             untaken: mpsc::unbounded_channel(),
             changes,
+            since,
             launcher_changes,
             subscriptions: HashMap::new(),
             overview: None,
@@ -275,7 +280,7 @@ impl Channel for Terminal {
                 }),
                 changed = self.changes.changed() => {
                     changed.ok()?;
-                    Some(sessions(&self.hub, self.me))
+                    Some(sessions(&self.hub, self.me, self.since))
                 }
                 changed = self.launcher_changes.changed() => {
                     changed.ok()?;
@@ -449,9 +454,10 @@ async fn thumbnails(hub: Arc<Hub>, outbox: mpsc::Sender<Vec<u8>>) {
 }
 
 /// The sessions frame, with each session's last agent event.
-fn sessions(hub: &Hub, me: u64) -> Vec<u8> {
+fn sessions(hub: &Hub, me: u64, since: Instant) -> Vec<u8> {
     let list = hub.sessions();
-    frames::sessions(&list, &hub.events(&list), me, |session| hub.place(session))
+    let events = hub.events(&list);
+    frames::sessions(&list, &events, me, since, |session| hub.place(session))
 }
 
 /// The frame of an update that is not a history, which has an id of its own.

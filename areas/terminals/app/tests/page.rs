@@ -1239,6 +1239,127 @@ fn size_of(running: &Running, name: &str) -> String {
     size.trim().to_string()
 }
 
+/// A client of tmux's own in a session, as over SSH, at a size of its own.
+struct Attached(std::process::Child);
+
+impl Attached {
+    fn to(running: &Running, session: &str, size: (u16, u16)) -> Self {
+        use std::io::Write;
+        let tmux = std::env::var_os("AHJO_TMUX").unwrap_or_else(|| "tmux".into());
+        let mut child = std::process::Command::new(tmux)
+            .arg("-S")
+            .arg(&running.socket)
+            .args(["-C", "attach-session", "-t", session])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a client");
+        let line = format!("refresh-client -C {},{}\n", size.0, size.1);
+        let to = child.stdin.as_mut().expect("its input");
+        to.write_all(line.as_bytes()).expect("it takes its size");
+        Self(child)
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A test's own tmux server, stopped where it is until this is dropped: it
+/// answers nothing meanwhile.
+struct Halted(String);
+
+impl Halted {
+    fn new(running: &Running) -> Self {
+        let halted = Self(tmux(running, &["display-message", "-p", "#{pid}"]));
+        halted.signal("-STOP");
+        halted
+    }
+
+    fn signal(&self, signal: &str) {
+        let sent = std::process::Command::new("kill")
+            .args([signal, &self.0])
+            .status();
+        assert!(sent.expect("kill runs").success(), "{signal} {}", self.0);
+    }
+}
+
+impl Drop for Halted {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+/// The node lists alpha with nobody attached; someone attaches to it while
+/// no app is connected, so no listing says so; an app opens with alpha in a
+/// window. The list it gets first is the old one, and tmux answers nothing
+/// newer until the window is drawn. Alpha keeps its size until the user
+/// clicks.
+#[gpui::test]
+fn an_app_that_starts_leaves_a_session_someone_just_attached_to(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-just-attached") else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let mut out = Vec::new();
+    let args = ["list", "--node", &running.url].map(String::from);
+    let listed = rt.block_on(ahjo_node_kit::cli::run("session", &args, &mut out));
+    assert_eq!(listed.expect("the command runs"), 0);
+    let _attached = Attached::to(&running, "alpha", (91, 23));
+    until_sized(&running, "alpha", "91x23");
+
+    let mut workspace = ahjo_terminals_app::store::workspace::Workspace::default();
+    let alpha = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    workspace.bind_in(0, 0, alpha, None);
+    let settings = ahjo_testkit::fresh_dir("just-attached-settings").join("app.json");
+    let kept = json!({ "sessions": { "workspace": workspace } });
+    std::fs::write(&settings, kept.to_string()).expect("the settings");
+
+    let halted = Halted::new(&running);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (url, path) = (running.url.clone(), settings.clone());
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[terminals, toy], Some(url), Some(path), window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    until(cx, "alpha's window drawn from the first list", |cx| {
+        page.read_with(cx, |p, _| p.slot_pane(0).is_some()) && cx.debug_bounds("window-0").is_some()
+    });
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    drop(halted);
+    all_asked_is_done(cx, &running, &page, "alpha");
+    assert_eq!(size_of(&running, "alpha"), "91x23", "the app opened");
+
+    click(cx, "window-0".into());
+    until(cx, "the size its window asks for", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        size_of(&running, "alpha") != "91x23"
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// Waits for `session` to have `size`, by tmux's own account.
+fn until_sized(running: &Running, session: &str, size: &str) {
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(15));
+    while size_of(running, session) != size {
+        assert!(Instant::now() < deadline, "{session} never had {size}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A window sizes its session only by the user's own act. A second app that
 /// opens on the same windows, a link that comes back and a command that
 /// shows Sessions leave the size to the app that has it, also when the user

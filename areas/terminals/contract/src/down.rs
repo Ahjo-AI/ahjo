@@ -82,6 +82,9 @@ pub struct Session {
     pub seat: Option<SizingPane>,
     #[serde(default)]
     pub windows: Option<u32>,
+    /// Clients attached other than nodes of Ahjo, such as an SSH session.
+    /// Left out until it is counted anew after this client connected: an
+    /// older count may lack one who attached since.
     #[serde(default)]
     pub foreign: Option<u32>,
     #[serde(default)]
