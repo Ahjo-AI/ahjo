@@ -550,7 +550,7 @@ pub fn status(status: &BrainStatus) -> String {
     let meaning = status.meaning_fault.clone();
     let tending = status.tending_fault.clone();
     let taking_out = status.taking_out_fault.clone();
-    let lines: Vec<String> = (unpushed.chain(lock))
+    let lines: Vec<String> = (unpushed.chain(lock).chain(status.maintenance_fault.clone()))
         .chain(kept)
         .chain(meaning)
         .chain(tending)

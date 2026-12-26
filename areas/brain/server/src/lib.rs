@@ -318,6 +318,7 @@ impl Area for Server {
                         unpushed: brain.unpushed().map(wire::unpushed),
                         kept: wire::kept(kept, stopped),
                         lock_fault: brain.stuck_lock(),
+                        maintenance_fault: brain.stuck_maintenance(),
                         meaning_fault: meaning_fault(brain),
                         tending_fault: gardener.fault(),
                         taking_out_fault: taking_out::fault(&data),

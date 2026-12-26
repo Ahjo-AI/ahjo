@@ -433,6 +433,12 @@ impl Brain {
         self.remote.stuck_lock()
     }
 
+    /// A maintenance lock of Git's that nobody holds any more and that keeps
+    /// Git from packing the history, and what to do; none when there is none.
+    pub fn stuck_maintenance(&self) -> Option<String> {
+        self.remote.stuck_maintenance()
+    }
+
     /// Its server stops: what waits for the remote ends, a pull too, and is
     /// not begun again. All else goes on until the brain is dropped.
     pub fn close(&self) {

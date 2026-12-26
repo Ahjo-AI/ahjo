@@ -1069,6 +1069,10 @@ pub struct BrainStatus {
     /// and what to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_fault: Option<String>,
+    /// A maintenance lock that Git left and that keeps it from packing the
+    /// brain's history: which file, and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_fault: Option<String>,
     /// Why questions are answered by their words alone, when something is
     /// wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]

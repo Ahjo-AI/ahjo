@@ -311,6 +311,17 @@ fn a_failed_push_is_told_where_it_can_be() {
     let brain = made.at(&[&server.url]);
     let pushes = |brain: &Brain| now(brain.refresh(None)).unwrap().1.pushes;
     assert_eq!(pushes(&brain), Pushes::Fine);
+    let lock = made.pages().join(".git/objects/maintenance.lock");
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(13 * 60 * 60);
+    let left = std::fs::File::create(&lock).unwrap();
+    left.set_modified(ago).unwrap();
+    drop(left);
+    let told = soon("the maintenance lock", || match pushes(&brain) {
+        Pushes::Unpacked(told) => Some(told),
+        _ => None,
+    });
+    assert!(told.contains("maintenance.lock"), "{told}");
+    std::fs::remove_file(&lock).unwrap();
     // A remote with no branch of it to push to.
     let nowhere = made.dir.join("nowhere");
     made.git(&["remote", "add", "origin", nowhere.to_str().unwrap()]);

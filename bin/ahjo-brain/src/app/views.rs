@@ -424,16 +424,17 @@ impl BrainApp {
             Pushes::Fine => None,
             Pushes::Failed(_) => Some(("Not pushed", true)),
             Pushes::Locked(_) => Some(("Pulls blocked", true)),
+            Pushes::Unpacked(_) => Some(("Git's upkeep blocked", true)),
             Pushes::Untold => Some(("Pushes not reported", false)),
         }
     }
 
-    /// Commits that are not pushed, a lock in the way of pulls, or that
-    /// nobody can tell, at the foot; why, and what to do, in its tip.
+    /// Commits that are not pushed, a lock in the way of pulls or of Git's
+    /// upkeep, or that nobody can tell, at the foot; why, and what to do, in its tip.
     pub(super) fn push_pill(&self, t: &Theme) -> Option<AnyElement> {
         let (words, is_failed) = self.push_words()?;
         let tip = match &self.news.pushes {
-            Pushes::Failed(text) | Pushes::Locked(text) => text.clone(),
+            Pushes::Failed(text) | Pushes::Locked(text) | Pushes::Unpacked(text) => text.clone(),
             _ => "This brain is read through Ahjo Swarm's node, which does not say \
                   whether its commits were pushed."
                 .to_string(),

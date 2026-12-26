@@ -201,6 +201,13 @@ impl Repo {
         line(git.arg(format!("{upstream}.lock"))).map(|lock| Some(lock.into()))
     }
 
+    /// Where Git puts the lock of its maintenance.
+    pub fn lock_on_maintenance(&self) -> Result<PathBuf, Error> {
+        let mut git = self.git();
+        git.args(["rev-parse", "--path-format=absolute", "--git-path"]);
+        line(git.arg("objects/maintenance.lock")).map(PathBuf::from)
+    }
+
     /// The same with another index.
     pub fn with_index(&self, index: &Path) -> Command {
         let mut git = self.git();
