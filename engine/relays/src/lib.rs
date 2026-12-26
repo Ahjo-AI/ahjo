@@ -137,9 +137,9 @@ pub use run_inputs::{
 pub use run_projection::project_run;
 pub use run_wait::{RunWait, WaitUntil};
 pub use seats::{
-    AgentSeat, Dispatch, DispatchId, DispatchResult, LocalSeats, SeatEvent, SeatExecutor,
-    SeatFuture, SeatId, SeatRecords, SeatSide, SeatWait, Submission, SubmissionAction, TurnWatch,
-    stage_pointer,
+    AgentSeat, Dispatch, DispatchId, DispatchResult, LocalSeats, SEAT_ASKS, SeatEvent,
+    SeatExecutor, SeatFuture, SeatId, SeatRecords, SeatSide, SeatWait, Submission,
+    SubmissionAction, TurnWatch, stage_pointer,
 };
 pub use store::Store;
 pub use stored_upgrade::NotUpgraded;

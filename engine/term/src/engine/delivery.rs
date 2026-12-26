@@ -58,6 +58,12 @@
 //! A program may also put a question up after it looked ready, as Codex
 //! draws its composer first and its update menu over it later. So a delivery
 //! that waited looks once more before its Enter, and withholds it.
+//!
+//! A send that presses Enter would answer a question that is open, in the
+//! user's name. So every one looks before its text goes in, and before its
+//! Enter as one that waited does; its waiter hears [`Asked`], with nothing
+//! typed. An answer meant for the question does not look
+//! ([`super::Engine::deliver_answer`]), and a person's keys never do.
 
 use std::collections::{HashSet, VecDeque};
 use std::pin::Pin;
@@ -87,6 +93,10 @@ pub(super) const READY_QUIET: Duration = Duration::from_millis(800);
 /// harness that is a shell function works in the shell itself at first, and
 /// counts as gone if that is quiet for longer.
 pub(super) const HARNESS_STARTS: Duration = Duration::from_secs(5);
+
+/// How long a send waits to see a pane whose screen is not read yet, as one
+/// nobody followed. Then it goes in unseen.
+pub(super) const SCREEN_WAIT: Duration = Duration::from_secs(5);
 
 /// How long someone typing for a harness that has gone must stop before what
 /// they type is for its shell: time to be told, and to stop.
@@ -169,6 +179,8 @@ pub(super) enum Heard {
     Pasted(Option<Withheld>),
     /// A tmux mode would intercept input before any text went in.
     Blocked(PaneInputBlocked),
+    /// The pane asks this, which the Enter would answer: nothing went in.
+    Asked(String),
     /// The pane never got ready for the paste: nothing went in.
     NotReady,
     /// The harness a brief was for has exited: nothing went in.
@@ -230,7 +242,7 @@ impl std::fmt::Display for NotSubmitted {
         if let Some(why) = &self.0 {
             write!(
                 f,
-                "tmux accepted the paste but Ahjo withheld Enter because {why}"
+                "the text is in the pane, unsent: Ahjo withheld Enter because {why}"
             )?;
         } else {
             f.write_str("the text may be in the pane and submission could not be confirmed")?;
@@ -332,6 +344,23 @@ impl std::fmt::Display for NotReady {
 
 impl std::error::Error for NotReady {}
 
+/// The error of a send whose Enter would answer what the pane asks (empty
+/// when the question is not on its screen). Nothing went in.
+#[derive(Debug)]
+pub struct Asked(String);
+
+impl std::fmt::Display for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nothing was sent: the pane asks something Enter would answer")?;
+        if !self.0.is_empty() {
+            write!(f, ": {:?}", self.0)?;
+        }
+        f.write_str(". It needs its own answer first")
+    }
+}
+
+impl std::error::Error for Asked {}
+
 /// The error of a brief whose harness exited before it went in: its shell
 /// is at its prompt again. Nothing was pasted.
 #[derive(Debug)]
@@ -346,16 +375,18 @@ impl std::fmt::Display for HarnessGone {
 impl std::error::Error for HarnessGone {}
 
 /// What a delivery waiting on its pane saw when it looked.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Readiness {
     /// Bracketed paste is on, and the screen asks nothing.
     Ready,
-    /// The screen asks the user something; a paste would answer it.
-    Asking,
+    /// The screen asks the user this; a paste would answer it.
+    Asking(String),
     /// It is the shell that reads, where a harness should.
     Shell,
-    /// Not seeded yet, or bracketed paste is off.
+    /// Bracketed paste is off.
     NotYet,
+    /// Its screen has not been read yet.
+    Unread,
     /// The pane is gone.
     Gone,
 }
@@ -368,6 +399,8 @@ pub(super) struct Delivery {
     pub enter: bool,
     /// Wait up to this long for the pane to get ready for a paste.
     pub ready: Option<Duration>,
+    /// Do not wait, but let nothing in where the screen asks something.
+    pub looks: bool,
     /// For a harness's text, the pane's first process: the shell it runs in.
     pub shell: Option<String>,
     pub pace: Pace,
@@ -437,6 +470,7 @@ impl Delivery {
                 text,
                 enter,
                 ready,
+                looks: false,
                 shell: None,
                 pace,
                 done,
@@ -523,6 +557,7 @@ impl Future for Delivering {
                     "no input was sent. Inspect the pane and let the user leave the mode or restore input",
                 ))
             }
+            Ok(Heard::Asked(question)) => Err(Asked(question).into()),
             Ok(Heard::NotReady) => Err(NotReady.into()),
             Ok(Heard::HarnessGone) => Err(HarnessGone.into()),
             Err(_) => bail!("the connection to the session has ended"),
@@ -570,6 +605,8 @@ struct Current {
     enter: bool,
     /// It waits, or waited, for its pane to get ready, from then on.
     waited: Option<Instant>,
+    /// See [`Delivery::looks`].
+    looks: bool,
     /// See [`Delivery::shell`].
     shell: Option<String>,
     /// A brief's harness has been seen reading.
@@ -590,6 +627,14 @@ struct Current {
 }
 
 impl Current {
+    /// How long its pane must have written nothing before the paste.
+    fn quiet(&self) -> Duration {
+        match self.looks {
+            true => Duration::ZERO,
+            false => self.pace.quiet(),
+        }
+    }
+
     fn heard(&mut self) -> Heard {
         if !self.failed {
             Heard::Delivered
@@ -933,7 +978,7 @@ impl Deliveries {
     }
 
     /// The pane whose Enter is due and is to be looked at first: that of a
-    /// delivery that waited for its pane to get ready.
+    /// delivery that waited for its pane to get ready, or looked at it.
     pub fn submitting(&self) -> Option<PaneId> {
         let current = self.current.as_ref()?;
         let looks = current.waited.is_some() && current.pace == Pace::Agent;
@@ -970,6 +1015,7 @@ impl Deliveries {
         let Some(current) = self.current.as_mut().filter(|c| c.pane == pane) else {
             return;
         };
+        let quiet = current.quiet();
         if let Phase::Readying {
             deadline,
             quiet_since,
@@ -977,7 +1023,16 @@ impl Deliveries {
         } = &mut current.phase
         {
             *quiet_since = now;
-            *check = (now + current.pace.quiet()).min(*deadline);
+            *check = (now + quiet).min(*deadline);
+        }
+    }
+
+    /// tmux answered at `now`, maybe with the screen that a send waits to see.
+    pub fn heard_reply(&mut self, now: Instant) {
+        if let Some(current) = self.current.as_mut().filter(|current| current.looks)
+            && let Phase::Readying { check, .. } = &mut current.phase
+        {
+            *check = now;
         }
     }
 
@@ -1003,15 +1058,23 @@ impl Deliveries {
         else {
             return;
         };
-        let quiet_for = current.pace.quiet();
+        let quiet_for = current.quiet();
         let quiet = now >= quiet_since + quiet_for;
-        current.harness_seen |= matches!(readiness, Readiness::Ready | Readiness::Asking);
+        current.harness_seen |= matches!(readiness, Readiness::Ready | Readiness::Asking(_));
         // A harness still to come may be slow to take the terminal.
         let shows_by = (!current.harness_seen)
             .then(|| current.waited.unwrap_or(now) + HARNESS_STARTS)
             .filter(|by| readiness == Readiness::Shell && *by > now);
+        let readiness = match readiness {
+            // It asks no more of its pane than that it asks nothing.
+            Readiness::NotYet if current.looks => Readiness::Ready,
+            // A screen that cannot be read holds nothing back.
+            Readiness::Unread if current.looks && now >= deadline => Readiness::Ready,
+            readiness => readiness,
+        };
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
+            Readiness::Asking(question) if current.looks => Heard::Asked(question),
             Readiness::Ready if quiet && starts(&current.turn) => {
                 current.begin(
                     session,
@@ -1024,7 +1087,7 @@ impl Deliveries {
             }
             // Its waiter gave up meanwhile, and hears nothing.
             Readiness::Ready if quiet => Heard::NotReady,
-            Readiness::Asking if quiet => Heard::NotReady,
+            Readiness::Asking(_) if quiet => Heard::NotReady,
             Readiness::Shell if quiet && shows_by.is_none() => Heard::HarnessGone,
             _ if now >= deadline => Heard::NotReady,
             _ => {
@@ -1207,13 +1270,17 @@ impl Deliveries {
                 text,
                 enter,
                 ready,
+                looks,
                 shell,
                 pace,
                 done,
                 turn,
             } = delivery;
             // One that waits for its pane can be withdrawn until then.
-            let waits = ready.filter(|_| !text.is_empty());
+            let waits = match looks {
+                true => Some(SCREEN_WAIT),
+                false => ready.filter(|_| !text.is_empty()),
+            };
             let is_withdrawn = match waits {
                 Some(_) => turn.load(Ordering::Acquire) == WITHDRAWN,
                 None => !starts(&turn),
@@ -1228,6 +1295,7 @@ impl Deliveries {
                 keys,
                 enter,
                 waited: None,
+                looks,
                 shell,
                 harness_seen: false,
                 pace,
@@ -1247,7 +1315,7 @@ impl Deliveries {
                 current.phase = Phase::Readying {
                     deadline: now + wait,
                     quiet_since: now,
-                    check: now + pace.quiet().min(wait),
+                    check: now + current.quiet().min(wait),
                 };
             } else if current.text.is_empty() && !enter {
                 let _ = current.done.send(Heard::Delivered);
@@ -1445,6 +1513,35 @@ mod tests {
             assert_eq!(out.contains("first"), !gives_up, "{out}");
             assert_eq!(next_heard.started(), gives_up, "the next in line: {out}");
             assert_eq!(first_heard.withdraw(), gives_up);
+        }
+    }
+
+    /// ahjo-s06v: a send looks at a screen as soon as it is read, and one
+    /// that cannot be read in time does not lose the send.
+    #[test]
+    fn a_send_that_looks_waits_for_the_screen_and_not_for_ever() {
+        for (seen, after, goes_in) in [
+            (Readiness::NotYet, Duration::ZERO, true),
+            (Readiness::Asking("Proceed?".into()), Duration::ZERO, false),
+            (Readiness::Unread, SCREEN_WAIT, true),
+        ] {
+            let mut deliveries = Deliveries::default();
+            let mut out = String::new();
+            let mut pending = VecDeque::new();
+            let (mut delivery, heard) = Delivery::new(4, "hello".into(), true, None);
+            delivery.looks = true;
+            deliveries.push("$1", delivery, &mut out, &mut pending);
+            let start = Instant::now();
+            deliveries.looked("$1", Readiness::Unread, start, &mut out, &mut pending);
+            assert!(out.is_empty(), "sent unseen: {out}");
+            let read = start + Duration::from_millis(5);
+            deliveries.heard_reply(read);
+            assert_eq!(deliveries.readying().unwrap().1, read, "looked again");
+            deliveries.looked("$1", seen, read + after, &mut out, &mut pending);
+            assert_eq!(out.contains("paste-buffer"), goes_in, "{out}");
+            if !goes_in {
+                assert!(futures_block(heard).unwrap_err().is::<Asked>());
+            }
         }
     }
 
@@ -1659,7 +1756,10 @@ mod tests {
     fn a_pane_that_never_gets_ready_gets_nothing() {
         for (readiness, at) in [
             (Readiness::NotYet, Duration::from_secs(4)),
-            (Readiness::Asking, READY_QUIET + Duration::from_millis(100)),
+            (
+                Readiness::Asking(String::new()),
+                READY_QUIET + Duration::from_millis(100),
+            ),
         ] {
             let mut deliveries = Deliveries::default();
             let mut out = String::new();
@@ -1670,7 +1770,7 @@ mod tests {
             let start = Instant::now();
             deliveries.push("$1", fresh, &mut out, &mut pending);
             deliveries.push("$1", next, &mut out, &mut pending);
-            deliveries.looked("$1", readiness, start + at, &mut out, &mut pending);
+            deliveries.looked("$1", readiness.clone(), start + at, &mut out, &mut pending);
             let error = futures_block(fresh_heard).unwrap_err();
             assert!(error.is::<NotReady>(), "{readiness:?}: {error}");
             assert!(

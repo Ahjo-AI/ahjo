@@ -680,7 +680,8 @@ impl Terminals {
             return;
         };
         let (_, k, launched, enter) = self.send.sending.remove(at);
-        match send::said(outcome, &k.name) {
+        let asks = self.fleet.session(&k).and_then(sessions::waiting);
+        match send::said(outcome, &k.name, asks) {
             None if launched => {
                 self.send.files.clear();
                 self.send_message.update(cx, |f, cx| f.set("", false, cx));

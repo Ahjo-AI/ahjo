@@ -104,6 +104,18 @@ pub struct WindowInfo {
     pub cwd: String,
 }
 
+/// What a delivery finds in its pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Meets {
+    /// A program that reads: with Enter, nothing goes in where it asks
+    /// something.
+    Open,
+    /// One that may still be starting: the text waits until it is ready.
+    Starting,
+    /// The question that the text answers, always with Enter.
+    Question,
+}
+
 pub struct Hub {
     servers: Vec<Server>,
     generation: watch::Sender<u64>,
@@ -873,18 +885,24 @@ impl Hub {
     /// Pastes `text` into the pane, then presses Enter if asked; text
     /// longer than the node's threshold goes as a file ([`LongSends`]).
     pub async fn deliver(&self, pane: PaneId, text: String, enter: bool) -> Result<Delivering> {
-        self.deliver_as(pane, text, enter, false, None).await
+        self.deliver_as(pane, text, enter, Meets::Open, None).await
     }
 
-    /// Pastes `text` as it is and presses Enter; refused where it is so long
+    /// As [`Hub::deliver`] with Enter, into the question the pane asks.
+    pub async fn answer_question(&self, pane: PaneId, text: String) -> Result<Delivering> {
+        self.deliver_as(pane, text, true, Meets::Question, None)
+            .await
+    }
+
+    /// As [`Hub::answer_question`], with `text` as it is; refused where it is so long
     /// that it would go as a file.
-    pub async fn deliver_whole(&self, pane: PaneId, text: String) -> Result<Delivering> {
+    pub async fn answer_whole(&self, pane: PaneId, text: String) -> Result<Delivering> {
         if let Some(above) = self.long_sends.as_ref().map(LongSends::above)
             && text.len() > above
         {
             bail!("this answer goes in as it is, and more than {above} bytes are not pasted");
         }
-        self.deliver_as(pane, text, true, false, Some(usize::MAX))
+        self.deliver_as(pane, text, true, Meets::Question, Some(usize::MAX))
             .await
     }
 
@@ -909,7 +927,7 @@ impl Hub {
         }
     }
 
-    /// Every delivery: with `ready`, once the pane is ready for a paste;
+    /// Every delivery, to what `meets` says it finds in the pane;
     /// text longer than `above` bytes (the node's threshold when `None`)
     /// goes as a file. The file is written before the paste is queued, so
     /// the paste keeps its place among the keys that follow it.
@@ -918,7 +936,7 @@ impl Hub {
         pane: PaneId,
         text: String,
         enter: bool,
-        ready: bool,
+        meets: Meets,
         above: Option<usize>,
     ) -> Result<Delivering> {
         let (server, own) = self.pane(pane).context("unknown pane")?;
@@ -927,13 +945,14 @@ impl Hub {
             true => self.new_turn(pane).await,
             false => None,
         };
-        let delivering = match ready {
-            true => {
+        let delivering = match meets {
+            Meets::Starting => {
                 (server.engine)
                     .deliver_when_ready(own, text, enter, ahjo_term::engine::READY_WAIT)
                     .await
             }
-            false => server.engine.deliver(own, text, enter).await,
+            Meets::Open => server.engine.deliver(own, text, enter).await,
+            Meets::Question => server.engine.deliver_answer(own, text).await,
         }?;
         Ok(match turn {
             Some(turn) => delivering.then(turn),

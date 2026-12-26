@@ -65,7 +65,9 @@ where
 }
 
 fn failed(error: anyhow::Error) -> Error {
-    let code = if error.is::<ahjo_term::engine::PaneInputBlocked>() {
+    let code = if error.is::<ahjo_term::engine::PaneInputBlocked>()
+        || error.is::<ahjo_term::engine::Asked>()
+    {
         PANE_INPUT_BLOCKED
     } else if error.is::<ahjo_term::engine::NotSubmitted>() {
         NOT_SUBMITTED

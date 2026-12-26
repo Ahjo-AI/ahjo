@@ -128,11 +128,18 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
         .await
         .unwrap();
     assert!(shown.to_string().contains("It takes words."), "{shown}");
+    // Text not meant as its answer is refused, and none of it goes in.
+    let send = json!({"session": "told", "text": "carry on"});
+    let refused = node.call("session_send", send).await.unwrap_err();
+    assert_eq!(refused.code, "pane_input_blocked", "{refused:?}");
+    assert!(refused.message.contains("Share details."), "{refused:?}");
+    assert!(!dir.join("codex.read").exists(), "something was typed");
     let reply = json!({"session": "told", "text": "the blue one"});
     node.call("session_reply", reply).await.unwrap();
     listed(&node, "the answer", |list| !asks_now(named(list, "told"))).await;
     let read = std::fs::read_to_string(dir.join("codex.read")).unwrap();
     assert!(read.contains("the blue one"), "{read:?}");
+    assert!(!read.contains("carry on"), "{read:?}");
 
     // Another program that shows the screen gets no words.
     let shows = format!("cat '{}'; exec cat", dir.join("codex.screen").display());
