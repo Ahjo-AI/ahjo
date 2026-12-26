@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,9 @@ static BD: OnceLock<String> = OnceLock::new();
 /// The session a running relay has a seat in, by id; none while the runs
 /// cannot be read.
 static SEAT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether the node has another run, which could not be read.
+static TORN: AtomicBool = AtomicBool::new(false);
 
 fn issue(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_issue::build_with(
@@ -52,16 +56,19 @@ impl Area for Runs {
                 if SEAT.lock().unwrap().is_none() {
                     return Err(Error::new("broken", "the runs are unreadable"));
                 }
-                Ok(
-                    serde_json::from_value::<RunsListed>(json!({ "node": node, "runs": [{
+                let torn = json!({ "run_id": "run_torn", "why": "its last line is cut off" });
+                let unread = TORN.load(SeqCst).then_some(torn);
+                let unread: Vec<Value> = unread.into_iter().collect();
+                Ok(serde_json::from_value::<RunsListed>(
+                    json!({ "node": node, "unread": unread, "runs": [{
                     "run_id": "r1", "number": 3, "status": "running", "final": false,
                     "relay_slug": "review", "relay_id": "", "relay_rev": 1, "input_card_id": "",
                     "issue": "", "event_count": 0, "resume_allowed": false, "started_by": "",
                     "started_at": "", "updated_at": "", "input_excerpt": "", "outputs": [],
                     "sessions": []
-                }] }))
-                    .unwrap(),
+                }] }),
                 )
+                .unwrap())
             }
         });
         let node = self.0.clone();
@@ -324,6 +331,15 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     assert_eq!(error.code, "not_read", "{}", error.message);
     assert!(error.message.contains("relay runs"), "{}", error.message);
     *SEAT.lock().unwrap() = seat;
+    // So does one run among others that could not be read (ahjo-cr70).
+    TORN.store(true, SeqCst);
+    let args = json!({ "ref": "es-1" });
+    let error = work.node.call("issue_end_work", args).await;
+    TORN.store(false, SeqCst);
+    let error = error.unwrap_err();
+    assert_eq!(error.code, "not_read", "{}", error.message);
+    let why = "the relay run run_torn could not be read: its last line is cut off";
+    assert!(error.message.contains(why), "{}", error.message);
     // So do sessions that could not be listed now (ahjo-uruy).
     let socket = work.tmux.socket_path().to_owned();
     let mode = |mode| {

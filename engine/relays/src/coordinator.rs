@@ -123,10 +123,11 @@ impl Drop for Inner {
 pub struct Coordinator {
     pub(crate) inner: Arc<Inner>,
 }
-/// The runs a node holds, from [`Coordinator::read_all`].
-pub struct RunsHeld {
+/// The runs a node holds, from [`Coordinator::read_all`], or in short from
+/// [`Coordinator::summaries`].
+pub struct RunsHeld<Run = RunProjection> {
     /// Those that read, the oldest first.
-    pub runs: Vec<RunProjection>,
+    pub runs: Vec<Run>,
     /// The id of each that does not, with why.
     pub unread: Vec<(String, crate::Error)>,
 }
@@ -358,7 +359,16 @@ impl Coordinator {
         relay: Option<&str>,
         needs_you: bool,
     ) -> Result<Vec<RunSummary>, crate::Error> {
-        (|| -> io::Result<Vec<RunSummary>> {
+        Ok(self.summaries(relay, needs_you)?.runs)
+    }
+    /// [`Coordinator::list`], with every run that cannot be read: whose it
+    /// is, and whether it needs the user, cannot be told.
+    pub fn summaries(
+        &self,
+        relay: Option<&str>,
+        needs_you: bool,
+    ) -> Result<RunsHeld<RunSummary>, crate::Error> {
+        (|| -> io::Result<RunsHeld<RunSummary>> {
             let filter = relay.map(|name| {
                 Store::new(&self.inner.root)
                     .resolve(name)
@@ -366,10 +376,10 @@ impl Coordinator {
                     .and_then(|slug| Store::new(&self.inner.root).read_relay(&slug).ok())
                     .map(|m| m.id)
             });
-            let views = self.read_all().map_err(crate::error::to_io)?.runs;
+            let RunsHeld { runs, unread } = self.read_all().map_err(crate::error::to_io)?;
             let mut counts = BTreeMap::new();
             let mut summaries = Vec::new();
-            for p in views {
+            for p in runs {
                 let number = counts.entry(p.relay_id.clone()).or_insert(0);
                 *number += 1;
                 if let Some(expected) = &filter
@@ -441,7 +451,10 @@ impl Coordinator {
                     sessions,
                 });
             }
-            Ok(summaries)
+            Ok(RunsHeld {
+                runs: summaries,
+                unread,
+            })
         })()
         .map_err(crate::error::io)
     }

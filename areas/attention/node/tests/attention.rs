@@ -325,3 +325,40 @@ async fn an_area_turned_off_or_missing_is_named_unavailable() {
     assert_eq!(sessions["command"], "session_list", "{shown}");
     node.stop().await;
 }
+
+/// Runs that could not be read are said to be missing, in one line however
+/// many there are (ahjo-cr70).
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_could_not_be_read_are_said() {
+    let relays = Listing {
+        build: &relays,
+        ..ahjo_relays::LISTING
+    };
+    // Relays starts only beside sessions and issues.
+    let sessions = ahjo_testkit::sessions::LISTING;
+    let areas = [
+        sessions,
+        ahjo_issue::LISTING,
+        relays,
+        ahjo_attention::LISTING,
+    ];
+    let node = Node::start(&areas, "").await.unwrap();
+    let folder = node.dir().join("relays/runs");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (n, told) in [
+        (1, "run run_1 is not told: incomplete ledger line"),
+        (
+            2,
+            "2 runs are not told, run_1 the first: incomplete ledger line",
+        ),
+    ] {
+        std::fs::write(folder.join(format!("run_{n}.ndjson")), "torn").unwrap();
+        let shown = node.call("attention_show", json!({})).await.unwrap();
+        let unavailable = shown["unavailable"].as_array().unwrap().iter();
+        let runs: Vec<&Value> = unavailable.filter(|part| part["part"] == "runs").collect();
+        assert_eq!(runs.len(), 1, "{shown}");
+        assert_eq!(runs[0]["code"], "unread", "{shown}");
+        assert_eq!(runs[0]["message"], told, "{shown}");
+    }
+    node.stop().await;
+}

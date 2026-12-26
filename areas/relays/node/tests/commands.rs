@@ -1777,6 +1777,55 @@ async fn relay_show_resolves_seat_settings_and_names_the_session() {
 
 /// Pages of the newest first, when asked for them; without a limit all, the
 /// oldest first, as before there were pages (ahjo-90yz).
+/// A run that cannot be read is named beside the others, whatever part of
+/// them was asked for; a chat gets the first few.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_cannot_be_read_are_named_in_the_list() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
+        .await
+        .unwrap();
+    let folder = node.dir().join("relays/runs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let started = json!({
+        "ts": "2026-12-01T00:00:00Z", "run_id": "run_a", "seq": 1, "type": "run_started",
+        "actor": "user", "relay_id": "rly_a", "data": {"relay_slug": "a"},
+    });
+    std::fs::write(folder.join("run_a.ndjson"), format!("{started}\n")).unwrap();
+    let list = async |args: Value| node.call("run_list", args).await.unwrap();
+    assert!(list(json!({})).await.get("unread").is_none());
+    for n in 0..7 {
+        std::fs::write(folder.join(format!("run_torn{n}.ndjson")), "torn").unwrap();
+    }
+    let every = [
+        json!({}),
+        json!({"relay": "another"}),
+        json!({"from": 4_000_000_000_000_u64}),
+        json!({"limit": 1}),
+        json!({"full": true}),
+    ];
+    for args in every {
+        let listed = list(args.clone()).await;
+        let unread = listed["unread"].as_array().unwrap();
+        assert_eq!(unread.len(), 7, "{args}: {listed}");
+        assert_eq!(unread[0]["run_id"], "run_torn0");
+        assert_eq!(unread[0]["why"], "incomplete ledger line");
+        let folder = node.dir().display().to_string();
+        assert!(!listed.to_string().contains(&folder), "{listed}");
+    }
+    let listed = list(json!({})).await;
+    assert_eq!(
+        (&listed["total"], listed["runs"].as_array().unwrap().len()),
+        (&json!(1), 1)
+    );
+    let short = list(json!({"full": false})).await;
+    assert_eq!(short["unread"].as_array().unwrap().len(), 5, "{short}");
+    let said = short["shortened"].as_str().unwrap();
+    assert!(
+        said.contains("2 more runs that could not be read: full"),
+        "{said}"
+    );
+    node.stop().await;
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn runs_are_listed_in_pages_when_asked() {
     let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")

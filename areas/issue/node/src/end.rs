@@ -190,6 +190,13 @@ async fn seats(commands: &Commands, node: &str) -> Result<Vec<(String, String)>,
         Err(error) if error.code == "area_off" => return Ok(Vec::new()),
         Err(error) => return Err(unread("the relay runs", error.message)),
     };
+    // It may be going, with a seat in any of the sessions.
+    if let Some(first) = listed.unread.into_iter().next() {
+        return Err(unread(
+            &format!("the relay run {}", first.run_id),
+            first.why,
+        ));
+    }
     let mut taken = Vec::new();
     for run in listed.runs.into_iter().filter(|run| !run.r#final) {
         let called = format!("{} {}", run.relay_slug, run.number);

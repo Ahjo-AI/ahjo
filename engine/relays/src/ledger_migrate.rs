@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 /// Migrates every ledger in `runs` with old fields, and
 /// returns, by run id, why each one it could not migrate was left as it
-/// was. The caller holds the coordinator lock, so nothing appends meanwhile.
+/// was, without where `runs` is, for a chat can read it. The caller holds the coordinator lock, so nothing appends meanwhile.
 pub(crate) fn migrate(runs: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut refused = BTreeMap::new();
     for entry in fs::read_dir(runs)? {
@@ -32,7 +32,8 @@ pub(crate) fn migrate(runs: &Path) -> io::Result<BTreeMap<String, String>> {
                 path.display()
             );
             eprintln!("ahjo: {reason}");
-            refused.insert(id.to_owned(), reason);
+            let folder = format!("{}/", runs.display());
+            refused.insert(id.to_owned(), reason.replace(&folder, ""));
         }
     }
     Ok(refused)
@@ -879,6 +880,20 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn a_refused_run_does_not_say_where_the_runs_are() {
+        let dir = std::env::temp_dir().join(format!("ahjo-cr70-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("run_a.ndjson"), "{\"type\":\"run_started\"}\n").unwrap();
+        fs::write(dir.join("run_a.snapshot.toml"), "= torn").unwrap();
+        let refused = migrate(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let why = &refused["run_a"];
+        assert!(why.contains("run_a.snapshot.toml: "), "{why}");
+        assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+    }
 
     /// A migrated ledger stays private, even when the ledger was readable
     /// by others and a crash left a readable temporary behind.
