@@ -57,7 +57,6 @@ impl Over {
 #[derive(Clone, Copy, PartialEq)]
 enum Want {
     Files,
-    Folder,
     /// A file to write, which need not exist yet.
     New,
 }
@@ -71,18 +70,30 @@ pub fn pick<T: 'static>(
     cx: &mut Context<T>,
     selected: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
 ) {
-    pick_paths(host, prompt, Want::Files, window, cx, selected)
-}
-
-/// [`pick`] for one folder.
-pub fn pick_folder<T: 'static>(
-    host: Host,
-    prompt: &'static str,
-    window: &mut Window,
-    cx: &mut Context<T>,
-    selected: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
-) {
-    pick_paths(host, prompt, Want::Folder, window, cx, selected)
+    let page = cx.weak_entity();
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(prompt.into()),
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let answer = picked.await;
+            let _ = cx.update(|window, cx| {
+                let callback: Picked = Box::new(move |paths, cx| {
+                    let _ = page.update(cx, |page, cx| selected(page, paths, cx));
+                });
+                match choice(answer) {
+                    Choice::Selected(paths) => callback(paths, cx),
+                    Choice::Cancelled => {}
+                    Choice::Fallback => {
+                        open(host.into(), prompt, Want::Files, None, callback, window, cx)
+                    }
+                }
+            });
+        })
+        .detach();
 }
 
 /// The native save dialog in `directory`, suggesting `name`; the path field,
@@ -138,39 +149,6 @@ pub fn field<T: 'static>(
         let _ = page.update(cx, |page, cx| selected(page, paths, cx));
     });
     open(host.into(), prompt, Want::Files, None, callback, window, cx);
-}
-
-fn pick_paths<T: 'static>(
-    host: Host,
-    prompt: &'static str,
-    want: Want,
-    window: &mut Window,
-    cx: &mut Context<T>,
-    selected: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
-) {
-    let page = cx.weak_entity();
-    let folders = want == Want::Folder;
-    let picked = cx.prompt_for_paths(PathPromptOptions {
-        files: !folders,
-        directories: folders,
-        multiple: !folders,
-        prompt: Some(prompt.into()),
-    });
-    window
-        .spawn(cx, async move |cx| {
-            let answer = picked.await;
-            let _ = cx.update(|window, cx| {
-                let callback: Picked = Box::new(move |paths, cx| {
-                    let _ = page.update(cx, |page, cx| selected(page, paths, cx));
-                });
-                match choice(answer) {
-                    Choice::Selected(paths) => callback(paths, cx),
-                    Choice::Cancelled => {}
-                    Choice::Fallback => open(host.into(), prompt, want, None, callback, window, cx),
-                }
-            });
-        })
-        .detach();
 }
 
 enum Choice {
@@ -275,7 +253,6 @@ impl Picker {
     fn submit(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.field.read(cx).text.trim());
         let wrong = match self.want {
-            Want::Folder => (!path.is_dir()).then_some("Enter a path to a folder on this device."),
             Want::Files => (!path.is_file()).then_some("Enter a path to a file on this device."),
             Want::New => {
                 (!path.is_absolute() || path.is_dir() || !path.parent().is_some_and(Path::is_dir))
@@ -379,9 +356,6 @@ impl Render for Picker {
                 .child(kit::note(
                     &t,
                     match self.want {
-                        Want::Folder => {
-                            "Enter a folder path, or drop a folder here. Tab completes."
-                        }
                         Want::Files => "Enter a file path, or drop files here. Tab completes.",
                         Want::New => "Enter the path to save to. Tab completes.",
                     },

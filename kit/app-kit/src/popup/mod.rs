@@ -646,7 +646,15 @@ pub fn beside(spot: Spot, viewport: Size<Pixels>) -> Anchored {
 /// gaps); `id` names the fields' scroll. The popup's frame and its close
 /// control are the shell's.
 pub fn form(id: impl Into<ElementId>, fields: impl IntoElement, actions: impl IntoElement) -> Div {
-    form_with_scroll(pane::scroll(id), fields, actions)
+    // A width the page gives it is its widest: in a narrower window it
+    // gives way to the room the frame has.
+    div()
+        .max_w_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(pane::scroll(id).child(fields))
+        .child(div().flex_none().child(actions))
 }
 
 /// What an act is told as the pointer comes onto it and leaves.
@@ -836,57 +844,6 @@ pub fn card(
                 run(window, cx);
             }
         })
-}
-
-/// A form that can reveal a named field on validation failure.
-#[derive(Default)]
-pub struct FormScroll {
-    handle: gpui::ScrollHandle,
-    fields: std::collections::BTreeMap<String, gpui::ScrollAnchor>,
-}
-
-impl FormScroll {
-    /// Marks the start of a field, including its label and validation message.
-    pub fn field(&mut self, name: &str, label: Div) -> gpui::Stateful<Div> {
-        let anchor = self
-            .fields
-            .entry(name.to_owned())
-            .or_insert_with(|| gpui::ScrollAnchor::for_handle(self.handle.clone()));
-        label
-            .id(gpui::SharedString::from(name.to_owned()))
-            .anchor_scroll(Some(anchor.clone()))
-    }
-
-    pub fn reveal(&self, name: &str, window: &mut Window, cx: &mut App) {
-        if let Some(anchor) = self.fields.get(name) {
-            anchor.scroll_to(window, cx);
-        }
-    }
-
-    pub fn form(
-        &self,
-        id: impl Into<ElementId>,
-        fields: impl IntoElement,
-        actions: impl IntoElement,
-    ) -> Div {
-        form_with_scroll(pane::scroll(id).track_scroll(&self.handle), fields, actions)
-    }
-}
-
-fn form_with_scroll(
-    scroll: pane::Scroll,
-    fields: impl IntoElement,
-    actions: impl IntoElement,
-) -> Div {
-    // A width the page gives it is its widest: in a narrower window it
-    // gives way to the room the frame has.
-    div()
-        .max_w_full()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .child(scroll.child(fields))
-        .child(div().flex_none().child(actions))
 }
 
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> bool>;

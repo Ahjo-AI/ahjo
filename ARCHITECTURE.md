@@ -365,7 +365,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Folding head actions | a head's actions that fold into its "…" menu when there is no room | `pane::folding`, `pane::Fold` |
 | Tabs | a bar of tabs with the shown tab marked | `kit::tab_bar`, `kit::tab`, `kit::tab_label` |
 | Dragged file | a file on a node, dragged from one page onto another | `drag::NodeFile` |
-| File picking | the desktop's file picker or save dialog, or a typed path where there is none | `widgets::path_picker::pick`, `pick_folder`, `save` (over a page's host or an app's own frame: `Over`) |
+| File picking | the desktop's file picker or save dialog, or a typed path where there is none | `widgets::path_picker::pick`, `save` (over a page's host or an app's own frame: `Over`) |
 | Document | a page's Markdown read as a page: only what shows is built, a selection crosses blocks and copies their Markdown, and every drawn letter knows its bytes in the text. The page gives the text, its look and what its links mean | `widgets::document::Document`, `Page`, `Look`, `document::read` |
 | Markdown | prose drawn in the theme | `widgets::markdown` |
 | Selectable text | prose that can be selected and copied | `widgets::select::Selectable`, `widgets::select::padded` (start a selection in card padding) |

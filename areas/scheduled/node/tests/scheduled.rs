@@ -64,7 +64,11 @@ async fn a_prompt_goes_into_a_session_whose_screen_cannot_be_read() {
     let sent = eventually_sent(&node).await;
     assert!(session_text(sessions.as_ref(), "alpha").is_none(), "read");
     assert_eq!(sent["last_status"], "success", "{sent}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "carry on\n");
+    // The program has the words before it has written them.
+    eventually("the words in the file", || {
+        (std::fs::read_to_string(&file).ok()? == "carry on\n").then_some(())
+    })
+    .await;
 }
 
 /// The node's only prompt, once a send of it has ended.
