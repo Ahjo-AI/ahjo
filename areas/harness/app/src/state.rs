@@ -555,7 +555,7 @@ impl HarnessState {
         answer.unwrap_or_else(|error| Synced::Refused {
             checkout: checkout.to_string(),
             code: error.code,
-            why: error.message,
+            why: ahjo_core::plain(&error.message),
         })
     }
 }

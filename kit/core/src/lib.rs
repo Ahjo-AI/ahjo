@@ -19,7 +19,7 @@ pub mod view;
 pub mod zone;
 
 pub use command::TypedCommand;
-pub use error::Error;
+pub use error::{Error, plain};
 pub use frame::Frame;
 pub use hello::{ClosedArea, Hello, PROTOCOL};
 pub use id::{NodeId, Ref};

@@ -65,7 +65,7 @@ pub(crate) fn upgrade(node_dir: &Path) -> Result<(), Error> {
         Error::new(
             "upgrade_failed",
             format!(
-                "moving {} to {}: {error}; settle that and start the node again, which carries on where this stopped",
+                "moving {} to {} stopped part way: {error}",
                 old.display(),
                 new.display()
             ),
@@ -115,7 +115,7 @@ fn notes_to_comments(relays: &Path) -> Result<(), Error> {
             Error::new(
                 "upgrade_failed",
                 format!(
-                    "moving {} to {}: {error}; settle that and start the node again, which carries on where this stopped",
+                    "moving {} to {} stopped part way: {error}",
                     old.display(),
                     new.display()
                 ),
@@ -365,7 +365,7 @@ fn repair_worktree(relays: &Path, name: &str) -> Result<(), Error> {
         format!(
             "the worktree {name} in the relays folder could not be repaired; the node's log says \
              why. Run `git worktree repair` in it, or remove its folder and run `git worktree \
-             prune` in its repository, then start the node again"
+             prune` in its repository"
         ),
     ))
 }

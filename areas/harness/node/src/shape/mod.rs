@@ -340,7 +340,7 @@ const CANNOT: &str = "this node cannot read it";
 
 /// Why a file that is there is shown without what is in it.
 fn cannot(why: &std::io::Error) -> String {
-    format!("{CANNOT}: {why}")
+    ahjo_core::plain(&format!("{CANNOT}: {why}"))
 }
 
 /// A skill whose `SKILL.md` is there and was not read, under its folder's
@@ -526,7 +526,7 @@ const UNREAD: &str = " does not read as ";
 
 /// The note that the file `path` could not be read as `what`.
 pub fn unread(path: &Path, what: &str) -> String {
-    format!("{}{UNREAD}{what}", path.display())
+    format!("{}{UNREAD}{}", path.display(), ahjo_core::plain(what))
 }
 
 /// The files a note names: the one [`unread`] is about, or every full path

@@ -24,7 +24,7 @@ const FOLDERS: [&str; 8] = [
 /// what is wrong with it. An error with words of its own names it already.
 pub(crate) fn said(node_dir: &Path, error: &Error) -> String {
     if error.code == "upgrade_failed" || !error.message.contains("(os error ") {
-        return error.message.clone();
+        return ahjo_core::plain(&error.message);
     }
     let mut files = Vec::new();
     for name in FOLDERS {
@@ -54,7 +54,7 @@ pub(crate) fn said(node_dir: &Path, error: &Error) -> String {
         None => format!(
             "something in `agents` or `relays` in the node's folder could not be read or \
              written ({})",
-            error.message
+            ahjo_core::plain(&error.message)
         ),
     }
 }
@@ -70,4 +70,34 @@ fn opened(file: &PathBuf) -> io::Result<()> {
         fs::File::open(file)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A file is named only when it fails as the start did; else the words
+    /// say it is not known which, without the system's number.
+    #[test]
+    fn what_failed_is_named_or_said_not_to_be_known() {
+        let node = std::env::temp_dir().join(format!("ahjo-unopened-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&node);
+        fs::create_dir_all(node.join("relays/runs")).unwrap();
+        let full = Error::new("io", "No space left on device (os error 28)");
+        let said_of = |error: &Error| said(&node, error);
+        assert_eq!(
+            said_of(&full),
+            "something in `agents` or `relays` in the node's folder could not be read or written \
+             (No space left on device)"
+        );
+        let gone = node.join("relays/runs/run_a.ndjson");
+        std::os::unix::fs::symlink(node.join("nowhere"), &gone).unwrap();
+        assert!(said_of(&full).starts_with("something in"));
+        let missing = crate::error::io(io::Error::from_raw_os_error(2));
+        assert_eq!(
+            said_of(&missing),
+            "`relays/runs/run_a.ndjson` in the node's folder could not be opened (entity not found)"
+        );
+        fs::remove_dir_all(&node).unwrap();
+    }
 }

@@ -124,7 +124,7 @@ pub async fn read(
             other => Err(format!("no quota source for {other}")),
         };
         let mut quota = quota.unwrap_or_else(|error| Quota {
-            error: Some(error),
+            error: Some(ahjo_core::plain(&error)),
             ..Quota::default()
         });
         quota.harness = harness.clone();

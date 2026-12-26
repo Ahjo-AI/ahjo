@@ -314,7 +314,7 @@ fn an_agent_in_both_places_stops_the_move_and_says_what_to_do() {
     let error = Store::upgrade_in(&node, "build-1").unwrap_err();
     assert_eq!(error.code, "upgrade_failed");
     assert!(error.message.contains("keep one of the two"), "{error}");
-    assert!(error.message.contains("start the node again"), "{error}");
+    assert!(error.message.contains("stopped part way"), "{error}");
     assert!(node.join("missions/missions/a.mission.toml").is_file());
     assert!(!node.join("relays").exists());
 
