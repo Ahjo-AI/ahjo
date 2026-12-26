@@ -1231,8 +1231,9 @@ fn a_session_that_asks_is_told_once_that_is_answered(cx: &mut gpui::TestAppConte
     assert!(node.sent().is_empty(), "{:?}", node.sent());
     show(&app, cx, "L2");
     app.update(cx, |a, _| a.draft_mut().unwrap().words = "Ash".into());
+    // Sent at once, with no undo to wait out: the app's clock stands still
+    // here, or what he hears would fade before it is looked for.
     app.update(cx, |a, cx| a.send(Verdict::Send, cx));
-    after_undo(cx);
     until(cx, "that he hears it waits", |cx| {
         app.read_with(cx, |a, cx| {
             let toast = a.frame.read(cx).toast.as_ref().map(|it| it.text.clone());
