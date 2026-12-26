@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Match, Regex};
 
+use crate::front::{Split, split};
+
 /// In a table the bar before the label is written `\|`.
 static WIKI: LazyLock<Regex> = LazyLock::new(|| {
     // In one line and with no `[` in it, as the Brain app shows a link: a
@@ -118,7 +120,10 @@ pub fn relinked(text: &str, moved: &Move, before: &str, after: &str) -> (String,
         let part = replaced(&WIKI, part, &mut count, wiki);
         replaced(&FILE, &part, &mut count, file)
     };
-    let text = (pieces(text).into_iter())
+    // Apart, as the index reads them: nothing left open in the front matter
+    // goes on into the body.
+    let Split { front, body, .. } = split(text);
+    let text = (pieces(front).into_iter().chain(pieces(body)))
         .map(|piece| match piece {
             Piece::Text(part) => write(part),
             Piece::Fence(code) | Piece::Inline(code) => code.to_owned(),
@@ -502,6 +507,33 @@ mod tests {
         );
         let code = "a `b` c\n```\nd\n```\ne\n~~~\nf";
         assert_eq!(without_code(code), "a \0 c\n\0\ne\n~~~\nf");
+    }
+
+    /// The index reads a page's body by itself, so a fence its front matter
+    /// leaves open hides no link of the body from a move either.
+    #[test]
+    fn a_fence_left_open_in_the_front_matter_hides_no_link_from_a_move() {
+        let moved = Move {
+            from: "rig/knots.md",
+            to: "rig/bends.md",
+        };
+        for (front, front_after) in [
+            ("summary: |\n  ```\n  a\n", None),
+            ("```\n", None),
+            ("up: \"[[knots]]\"\n~~~\n", Some("up: \"[[bends]]\"\n~~~\n")),
+        ] {
+            let page = |front: &str, slug: &str| {
+                format!(
+                    "---\n{front}---\nSee [[{slug}]] and [a]({slug}.md).\n\n\
+                     ```\n[[knots]]\n```\n~~~\n[[knots]]\n~~~\n[[{slug}]]\n"
+                )
+            };
+            let text = page(front, "knots");
+            let (after, count) = relinked(&text, &moved, "rig/rig.md", "rig/rig.md");
+            assert_eq!(after, page(front_after.unwrap_or(front), "bends"));
+            let in_body = targets(split(&text).body, "rig/rig.md").len();
+            assert_eq!(count, in_body + usize::from(front_after.is_some()));
+        }
     }
 
     #[test]
