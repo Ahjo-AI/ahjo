@@ -6,7 +6,7 @@
 //! pass finds what is not a plain letter; marks of emphasis are paired as
 //! CommonMark pairs them.
 
-use super::map::{Is, Piece, Reading, Span, Style};
+use crate::map::{Is, Piece, Reading, Span, Style};
 use std::collections::HashMap;
 use std::ops::Range;
 

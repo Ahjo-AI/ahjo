@@ -12,7 +12,7 @@
 //! Reading takes time in step with the text's length, however its marks
 //! are left open.
 
-use super::inline;
+use crate::inline;
 use std::ops::Range;
 
 /// How a page has its text read.
@@ -449,7 +449,7 @@ fn is_row(line: &str) -> bool {
 }
 
 /// Where a quoted line goes on after its `>`.
-pub(super) fn quote_mark(line: &str) -> Option<usize> {
+pub fn quote_mark(line: &str) -> Option<usize> {
     let (at, _) = indent(line);
     let rest = line[at..].strip_prefix('>')?;
     Some(at + 1 + usize::from(rest.starts_with(' ')))
@@ -527,7 +527,7 @@ fn marks_before_fence(line: &str) -> Vec<Marker> {
 
 /// Where on a line the fence of a block of code begins, past the marks of
 /// the lists it opens.
-pub(in crate::widgets) fn fence_at(line: &str) -> Option<usize> {
+pub fn fence_at(line: &str) -> Option<usize> {
     let at = marks_before_fence(line).last().map_or(0, |mark| mark.at);
     fence(&line[at..]).map(|_| at)
 }
@@ -606,6 +606,7 @@ pub fn read(text: &str, how: &Reading) -> Vec<Block> {
         text,
         how,
         blocks: vec![],
+        closed: vec![],
     };
     let mut from = 0;
     if let Some(end) = front(text, &lines) {
@@ -630,7 +631,7 @@ pub fn read(text: &str, how: &Reading) -> Vec<Block> {
 
 /// The text's blocks of code, each with its lines, counted from 0, and
 /// after the items its first line opens.
-pub(in crate::widgets) fn codes(text: &str) -> Vec<(Range<usize>, Vec<Block>)> {
+pub fn codes(text: &str) -> Vec<(Range<usize>, Vec<Block>)> {
     let mut codes = vec![];
     if !text.contains("```") && !text.contains("~~~") {
         return codes;
@@ -658,10 +659,29 @@ pub(in crate::widgets) fn codes(text: &str) -> Vec<(Range<usize>, Vec<Block>)> {
     codes
 }
 
+/// The bytes of the text's blocks of code that a fence of their own closes,
+/// each from its fence to the end of its last line. Front matter is read as
+/// any words: the text may be a page without it.
+pub fn closed_code(text: &str) -> Vec<Range<usize>> {
+    if !text.contains("```") && !text.contains("~~~") {
+        return vec![];
+    }
+    let mut reader = Reader {
+        text,
+        how: &Reading::default(),
+        blocks: vec![],
+        closed: vec![],
+    };
+    reader.blocks(&lines_of(text, &[]), 0, 0);
+    reader.closed
+}
+
 struct Reader<'a> {
     text: &'a str,
     how: &'a Reading<'a>,
     blocks: Vec<Block>,
+    /// The blocks of code read so far that are closed, by their bytes.
+    closed: Vec<Range<usize>>,
 }
 
 impl<'a> Reader<'a> {
@@ -804,7 +824,7 @@ impl<'a> Reader<'a> {
     /// after it. Code nobody closed ends with the `item` it is in; a line
     /// less far in is still its code when the next fence closes it in there.
     fn code(
-        &self,
+        &mut self,
         lines: &[Line],
         i: usize,
         at: usize,
@@ -853,6 +873,9 @@ impl<'a> Reader<'a> {
             true => Piece::empty(lines[i].end),
             false => inline::raw(self.text, &words),
         }];
+        if is_closed {
+            self.closed.push(block.bytes.start..block.bytes.end);
+        }
         last + usize::from(is_closed)
     }
 
