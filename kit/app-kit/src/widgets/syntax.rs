@@ -534,7 +534,7 @@ fn markdown_spans(line: &str, carry: Carry) -> (Vec<(Range<usize>, Token)>, Carr
         let found = if rest.starts_with('`') {
             close(1, "`").map(|n| (n, Token::String))
         } else if rest.starts_with("[[") {
-            close(2, "]]").map(|n| (n, Token::Link))
+            super::document::wiki_len(rest).map(|n| (n, Token::Link))
         } else if rest.starts_with('[') {
             // `[words](address)`: the words as a link, the address dim.
             close(1, "](").and_then(|mid| {
@@ -833,6 +833,11 @@ mod tests {
                 ("[[sky-map]]", Token::Link),
                 ("`code`", Token::String)
             ]
+        );
+        // One left open is text, and hides no link after it.
+        assert_eq!(
+            tokens(md, "a [[ open, [[sky-map]]"),
+            [("[[sky-map]]", Token::Link)]
         );
         assert_eq!(
             tokens(md, "12. a [site](http://x) **bold**"),
