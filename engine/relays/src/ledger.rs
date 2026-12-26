@@ -58,6 +58,24 @@ pub struct RunEvent {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub data: Map<String, Value>,
 }
+impl RunEvent {
+    /// Reads what the event recorded under `key`. The refusal names the
+    /// event's line and never the value: a chat may read it.
+    pub(crate) fn recorded<T: serde::de::DeserializeOwned>(&self, key: &str) -> io::Result<T> {
+        self.typed(self.data.get(key).cloned().unwrap_or_default())
+    }
+    /// [`Self::recorded`] for a value taken from the event's data.
+    pub(crate) fn typed<T: serde::de::DeserializeOwned>(&self, value: Value) -> io::Result<T> {
+        serde_json::from_value(value).map_err(|_| {
+            let fault = Fault {
+                // A ledger's events are numbered by their lines.
+                place: (self.seq as usize, 0),
+                kind: Kind::Field,
+            };
+            io::Error::other(fault.said(&self.run_id, "ndjson", false))
+        })
+    }
+}
 fn is_zero(n: &i64) -> bool {
     *n == 0
 }

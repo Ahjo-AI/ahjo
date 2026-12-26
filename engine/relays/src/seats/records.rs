@@ -524,7 +524,12 @@ impl SeatRecords {
     }
 }
 fn read(path: &Path) -> io::Result<Record> {
-    let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let refused = |error| {
+        let id = path.parent().and_then(Path::file_name).unwrap_or_default();
+        let name = format!("seats/{}/dispatch", id.to_string_lossy());
+        crate::error::json(&name, "json", &error)
+    };
+    let mut value: Value = serde_json::from_slice(&fs::read(path)?).map_err(refused)?;
     let mut migrated = value["dispatch"].get("runId").is_some()
         && crate::ledger_migrate::rename_json_keys(&mut value)?;
     if let Some(dispatch) = value.get_mut("dispatch").and_then(Value::as_object_mut) {
@@ -542,8 +547,7 @@ fn read(path: &Path) -> io::Result<Record> {
             }
         }
     }
-    let record = serde_json::from_value(value)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let record = serde_json::from_value(value).map_err(refused)?;
     if migrated {
         // All callers hold the dispatch lock, including record readers.
         write_record(path, &record)?;
@@ -639,6 +643,22 @@ mod tests {
         store.create(&again).unwrap();
         again.brief = "another".into();
         store.create(&again).unwrap_err();
+    }
+    /// A run says why its step failed, and a chat may read that.
+    #[test]
+    fn a_damaged_dispatch_is_named_and_not_quoted() {
+        let dir = scratch();
+        let store = SeatRecords::new(&dir);
+        store.create(&request()).unwrap();
+        let path = dir.join("seats/dsp_test/dispatch.json");
+        let mut damaged: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        damaged["dispatch"]["keep"] = "private".into();
+        fs::write(&path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+        assert_eq!(
+            store.dispatch("dsp_test").unwrap_err().message,
+            "seats/dsp_test/dispatch.json: a field is missing or has the wrong type. \
+             Repair it, or start a new run"
+        );
     }
     #[test]
     fn an_old_dispatch_keeps_its_identity_and_result_after_upgrade() {

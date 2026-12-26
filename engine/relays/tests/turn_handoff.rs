@@ -111,6 +111,17 @@ fn a_placed_turn_is_published_once_and_landing_deletes_its_remote_refs() {
     std::fs::write(path.join("port.txt"), "corrected\n").unwrap();
     let second = turns.publish(&turn(2)).unwrap();
     assert_eq!(turns.publish(&turn(2)).unwrap(), second);
+
+    // What it published last cannot be read: the step's failure, which a
+    // chat may read, names the file and quotes nothing from it.
+    let marker = path.with_extension("2.published");
+    let whole = std::fs::read(&marker).unwrap();
+    std::fs::write(&marker, "\"private\"").unwrap();
+    let said = turns.publish(&turn(2)).unwrap_err().message;
+    assert!(!said.contains("private"), "{said}");
+    assert!(said.starts_with("turns/run_handoff/step-"), "{said}");
+    assert!(said.contains(".2.published, line 1, column "), "{said}");
+    std::fs::write(&marker, whole).unwrap();
     assert_eq!(
         git(&remote, &["show", &format!("{}:port.txt", first.reference)]),
         "ported"

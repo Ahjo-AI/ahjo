@@ -135,9 +135,7 @@ pub(crate) fn validate_results(
         if evaluation.data.get("input_ref") != event.data.get("input_ref") {
             return Err("code result input differs from its evaluation".into());
         }
-        let input: crate::RoutedInput =
-            serde_json::from_value(event.data.get("input_ref").cloned().unwrap_or_default())
-                .map_err(|e| e.to_string())?;
+        let input: crate::RoutedInput = event.recorded("input_ref").map_err(|e| e.to_string())?;
         let result = crate::evaluate_code_check(
             gate,
             &input.text,

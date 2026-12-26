@@ -673,3 +673,38 @@ fn an_interrupted_character_conversion_with_a_schema_1_file_finishes() {
         "4\n"
     );
 }
+
+/// A chat reads these through the saved agents' commands and a relay's findings.
+#[test]
+fn a_broken_saved_agent_is_named_by_its_place_and_not_quoted() {
+    let scratch = Scratch::new();
+    let store = scratch.saved_agents();
+    store.list().unwrap();
+    let path = scratch.0.with_file_name("agents").join("writer.toml");
+    let good = SCHEMA_1
+        .replace("schema = 1", "schema = 3")
+        .replace("[[notes]]", "[[track_record]]");
+    for (from, to, place) in [
+        (
+            "\"Write.\"",
+            "\"private",
+            ", line 4, column 24: not valid TOML",
+        ),
+        (
+            "\"claude-code\"",
+            "\"private\"",
+            ", line 5, column 11: a field is missing or has the wrong type",
+        ),
+    ] {
+        let broken = good.replace(from, to);
+        assert_ne!(broken, good);
+        std::fs::write(&path, broken).unwrap();
+        let (_, unreadable) = store.list().unwrap();
+        assert_eq!(unreadable.len(), 1);
+        let edit = store.agent_edit("writer").unwrap_err().to_string();
+        for said in [&unreadable[0].reason, &edit] {
+            assert!(!said.contains("private"), "{said}");
+            assert!(said.contains(&format!("writer.toml{place}")), "{said}");
+        }
+    }
+}

@@ -17,6 +17,9 @@ use std::{
 /// The declaration's name, at the run folder's top.
 pub(crate) const FILE: &str = ".ahjo-relay-skip";
 
+/// The name of a run's [`Frozen`], in the run's folder of attempts.
+pub(crate) const KEPT: &str = "skip.json";
+
 /// How many entries [`size`] visits before it stops, so a huge archive
 /// costs a bounded walk once a run.
 pub(crate) const COUNTED: u64 = 200_000;
@@ -28,6 +31,20 @@ pub(crate) struct Frozen {
     pub paths: Vec<PathBuf>,
     pub bytes: u64,
     pub files: u64,
+}
+
+/// What the run whose attempts are in `attempts` kept of its folder's
+/// declaration, if it has yet.
+pub(crate) fn kept(attempts: &Path) -> io::Result<Option<Frozen>> {
+    let bytes = match fs::read(attempts.join(KEPT)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+        let run = attempts.file_name().unwrap_or_default().to_string_lossy();
+        crate::error::json(&format!("folder-attempts/{run}/skip"), "json", &error)
+    })
 }
 
 /// The paths `folder` declares, relative to it, in the order written. A
@@ -157,6 +174,18 @@ mod tests {
         }
         fs::remove_file(dir.join(FILE)).unwrap();
         assert!(declared(&dir).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_kept_declaration_is_named_and_not_quoted() {
+        let dir = folder("kept", "");
+        assert!(kept(&dir).unwrap().is_none());
+        let damaged = r#"{"paths":[],"bytes":"private","files":0}"#;
+        fs::write(dir.join(KEPT), damaged).unwrap();
+        let said = kept(&dir).unwrap_err().to_string();
+        assert!(!said.contains("private"), "{said}");
+        assert!(said.contains("/skip.json, line 1, column "), "{said}");
         fs::remove_dir_all(dir).unwrap();
     }
 

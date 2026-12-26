@@ -146,8 +146,7 @@ pub(crate) fn written(
 ) -> io::Result<(Vec<WrittenFile>, bool)> {
     let mut records: BTreeMap<(&str, i64), Record> = BTreeMap::new();
     for event in events.iter().filter(|e| e.kind == CHANGES) {
-        let record = serde_json::from_value(serde_json::Value::Object(event.data.clone()))
-            .map_err(io::Error::other)?;
+        let record = event.typed(serde_json::Value::Object(event.data.clone()))?;
         records.insert((&event.card_id, event.attempt), record);
     }
     let mut folder = Folder::default();

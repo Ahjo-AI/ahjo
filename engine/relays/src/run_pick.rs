@@ -356,9 +356,7 @@ fn details(
     events: &[RunEvent],
     started: &RunEvent,
 ) -> io::Result<Vec<Detail>> {
-    let candidates: Vec<Candidate> =
-        serde_json::from_value(started.data.get("candidates").cloned().unwrap_or_default())
-            .map_err(|e| invalid(&format!("pick {} candidates: {e}", started.seq)))?;
+    let candidates: Vec<Candidate> = started.recorded("candidates")?;
     let gathered = is_gathered(started);
     let mut details = Vec::new();
     for candidate in candidates {

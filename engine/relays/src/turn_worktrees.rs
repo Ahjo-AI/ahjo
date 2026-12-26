@@ -196,7 +196,11 @@ impl TurnWorktrees {
             let marker = self.published_path(turn);
             let path = self.path(turn);
             if let Ok(text) = fs::read_to_string(&marker) {
-                let published = serde_json::from_str(&text).map_err(io::Error::other)?;
+                let published = serde_json::from_str(&text).map_err(|error| {
+                    let stem = marker.file_stem().unwrap_or_default().to_string_lossy();
+                    let name = format!("turns/{}/{stem}", turn.run_id);
+                    crate::error::json(&name, "published", &error)
+                })?;
                 if path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with("turn-"))

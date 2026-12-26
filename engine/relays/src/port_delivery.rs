@@ -148,6 +148,14 @@ pub(crate) fn render_inputs(inputs: &[RoutedInput]) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn a_damaged_recorded_input_is_not_quoted() {
+        let said = crate::run_job::routed_input(&["private".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(!said.contains("private"), "{said}");
+        assert!(said.contains("recorded in the run's ledger"), "{said}");
+    }
+    #[test]
     fn send_back_keeps_unread_work_and_chains_annotations() {
         let old = RoutedInput {
             text: "new work".into(),

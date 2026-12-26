@@ -6,6 +6,7 @@ use ahjo_relay_model::{
     UnreadableSavedAgent,
 };
 
+use crate::fault::{Fault, Kind};
 use crate::{Error, links};
 
 #[derive(Clone, Debug)]
@@ -287,14 +288,38 @@ fn check_etag(etag: &str, raw: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// What keeps a saved agent's file from being read: its name, the place, a
+/// fixed reason and what to do. Never the parser's own words, which quote the
+/// line: a chat may read this, in a relay's findings too.
+fn refusal(id: &str, raw: &str, span: Option<std::ops::Range<usize>>) -> String {
+    if id == crate::agents_migration::SETUPS_UNREADABLE {
+        return "the older saved setups in roles/characters.json could not be read, so none \
+                became a saved agent. Its file in the agents folder says why"
+            .into();
+    }
+    let kind = match raw.parse::<toml_edit::DocumentMut>() {
+        Ok(_) => Kind::Field,
+        Err(_) => Kind::NotToml,
+    };
+    // A missing field has no place but the file's start.
+    let before = span
+        .filter(|span| span.start > 0 || kind == Kind::NotToml)
+        .and_then(|span| raw.get(..span.start));
+    let place = before.map_or((0, 0), |before| {
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        (before.matches('\n').count() + 1, line.chars().count() + 1)
+    });
+    let what = Fault { place, kind }.what(id, "toml");
+    format!("agent {id:?}: {what}. Repair it in the agents folder")
+}
+
 pub(crate) fn parse_agent(id: &str, raw: &str) -> Result<SavedAgent, Error> {
     let upgraded = crate::agents_migration::track_record_source(raw);
     let agent: SavedAgent =
         toml::from_str(upgraded.as_deref().unwrap_or(raw)).map_err(|error| {
-            Error::new(
-                "invalid_definition_source",
-                format!("agent {id:?}: {error}"),
-            )
+            // The upgrade moves lines, so a place in it is not the file's.
+            let span = error.span().filter(|_| upgraded.is_none());
+            Error::new("invalid_definition_source", refusal(id, raw, span))
         })?;
     if agent.schema != SAVED_AGENT_SCHEMA {
         return Err(Error::new(

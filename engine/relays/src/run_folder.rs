@@ -204,13 +204,13 @@ fn skipped(
     workspace: &Path,
     copying: bool,
 ) -> io::Result<crate::folder_skip::Frozen> {
-    if let Some(kept) = frozen(c, id)? {
+    if let Some(kept) = crate::folder_skip::kept(&run_dir(c, id))? {
         return Ok(kept);
     }
     if !copying {
         return Ok(crate::folder_skip::Frozen::default());
     }
-    let path = run_dir(c, id).join("skip.json");
+    let path = run_dir(c, id).join(crate::folder_skip::KEPT);
     let paths = crate::folder_skip::declared(workspace)
         .map_err(|error| io::Error::new(error.kind(), format!("folder_skip_invalid: {error}")))?;
     let (bytes, files) = crate::folder_skip::size(workspace, &paths);
@@ -228,17 +228,6 @@ fn skipped(
     fs::File::open(&next)?.sync_all()?;
     fs::rename(next, path)?;
     Ok(frozen)
-}
-
-/// What [`skipped`] kept of the run folder's declaration, if it has yet.
-fn frozen(c: &Coordinator, id: &str) -> io::Result<Option<crate::folder_skip::Frozen>> {
-    match fs::read(run_dir(c, id).join("skip.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 /// The declared paths inside a step's own copy at `work`, so that bringing
@@ -470,7 +459,9 @@ pub(crate) fn snapshot(
         }
     }
     if let Some(changes) = changes.filter(|changes| !kept && !changes.none) {
-        let skipped = frozen(c, id)?.unwrap_or_default().paths;
+        let skipped = crate::folder_skip::kept(&run_dir(c, id))?
+            .unwrap_or_default()
+            .paths;
         let record = crate::run_written::Record::of(&target, &changes, &skipped);
         let data = serde_json::to_value(record).map_err(io::Error::other)?;
         let changed = event(crate::run_written::CHANGES, node, attempt, data);
@@ -506,7 +497,9 @@ pub(crate) fn unfinished(
         return Ok(None);
     }
     let changes = crate::folder_snapshot::changes(&base, &work)?;
-    let skipped = frozen(c, id)?.unwrap_or_default().paths;
+    let skipped = crate::folder_skip::kept(&run_dir(c, id))?
+        .unwrap_or_default()
+        .paths;
     let record = crate::run_written::Record::of(&work, &changes, &skipped);
     Ok(Some((work, record)))
 }

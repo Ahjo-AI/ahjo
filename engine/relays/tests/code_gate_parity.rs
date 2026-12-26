@@ -112,6 +112,28 @@ fn a_tampered_code_result_cannot_accept_a_user_verdict() {
             .unwrap()
             .contains("user_verdict_recorded")
     );
+    // An input that cannot be read is refused by its line, without a word
+    // of it: a chat may read the refusal.
+    let mut line = 0;
+    let damaged: String = original
+        .lines()
+        .enumerate()
+        .map(|(i, text)| {
+            let mut event: Value = serde_json::from_str(text).unwrap();
+            if event["type"] == "gate_evaluating" || event["type"] == "gate_kind_result" {
+                event["data"]["input_ref"] = "private".into();
+                line = i + 1;
+            }
+            format!("{event}\n")
+        })
+        .collect();
+    std::fs::write(&path, damaged).unwrap();
+    let said = verdict().unwrap_err().to_string();
+    assert!(!said.contains("private"), "{said}");
+    assert!(
+        said.contains(&format!("{id}.ndjson, line {line}: ")),
+        "{said}"
+    );
     // The same verdict on the ledger as the run wrote it is taken: the
     // tampering, not the stop, refused it.
     std::fs::write(&path, original).unwrap();

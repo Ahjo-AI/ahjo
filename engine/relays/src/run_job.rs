@@ -481,7 +481,12 @@ pub(crate) fn routed_input(refs: &[serde_json::Value]) -> io::Result<(String, &'
         .cloned()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()
-        .map_err(io::Error::other)?;
+        // Never the parser's words, which quote the input: a chat may read them.
+        .map_err(|_| {
+            io::Error::other(
+                "an input recorded in the run's ledger: a field is missing or has the wrong type",
+            )
+        })?;
     let reason = if routed.iter().any(|input| input.reason.is_some()) {
         "continue"
     } else {

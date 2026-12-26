@@ -153,6 +153,9 @@ fn orchestrator_words(source: &str) -> Option<String> {
     Some(document.to_string())
 }
 
+/// The file that keeps why the old saved setups could not be read.
+pub(crate) const SETUPS_UNREADABLE: &str = "characters-unreadable";
+
 /// An older saved agent at the current schema, the rest kept as written; None
 /// when the source is current or not TOML. Schema 2 renamed `notes` to
 /// `track_record`; schema 3 names the user `user` in it. Frozen run bindings
@@ -246,7 +249,7 @@ fn from_roles(dir: &Path, root: &Path) -> Result<(), Error> {
         Err(error) if error.code == "not_found" => None,
         Err(error) => {
             unreadable.insert(
-                "characters-unreadable".into(),
+                SETUPS_UNREADABLE.into(),
                 format!("characters.json: {error}"),
             );
             None
@@ -258,14 +261,14 @@ fn from_roles(dir: &Path, root: &Path) -> Result<(), Error> {
             Ok(file) if [1, 2].contains(&file.schema) => setups = file.characters,
             Ok(file) => {
                 unreadable.insert(
-                    "characters-unreadable".into(),
+                    SETUPS_UNREADABLE.into(),
                     format!("characters.json schema {}", file.schema),
                 );
                 setups_source = None;
             }
             Err(error) => {
                 unreadable.insert(
-                    "characters-unreadable".into(),
+                    SETUPS_UNREADABLE.into(),
                     format!("characters.json: {error}"),
                 );
                 setups_source = None;

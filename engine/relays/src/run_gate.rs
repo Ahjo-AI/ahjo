@@ -66,11 +66,8 @@ pub(crate) fn advance(
             continue;
         }
         let (input, attempt, anchor) = if let Some(open) = replay.evaluating.get(&gate.id) {
-            let input =
-                serde_json::from_value(open.data.get("input_ref").cloned().unwrap_or_default())
-                    .map_err(io::Error::other)?;
             (
-                input,
+                open.recorded("input_ref")?,
                 events
                     .iter()
                     .filter(|e| {

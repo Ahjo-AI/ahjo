@@ -531,8 +531,7 @@ pub(crate) fn commit_turn(
         .map(str::to_owned);
     if published.is_none() {
         let commits: Vec<String> = if let Some(snapshot) = turn("workspace_snapshot") {
-            serde_json::from_value(snapshot.data.get("commits").cloned().unwrap_or_default())
-                .map_err(io::Error::other)?
+            snapshot.recorded("commits")?
         } else if turn("workspace_push").is_some() {
             let base = turn("workspace_started")
                 .and_then(|e| e.data.get("base"))

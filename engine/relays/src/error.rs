@@ -34,3 +34,14 @@ pub(crate) fn to_io(error: ahjo_core::Error) -> std::io::Error {
     };
     std::io::Error::new(kind, error.message)
 }
+
+/// Refuses a JSON file the relays keep beside the runs, `name` and `ending`
+/// being what a person finds it by, without the parser's own words: they quote the file,
+/// and a chat may read the refusal.
+pub(crate) fn json(name: &str, ending: &str, error: &serde_json::Error) -> std::io::Error {
+    let what = crate::fault::Fault::json(error.line(), error).what(name, ending);
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("{what}. Repair it, or start a new run"),
+    )
+}
