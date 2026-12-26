@@ -938,6 +938,25 @@ fn a_section_lent_for_the_other_pages_gives_way_on_its_own(cx: &mut TestAppConte
     assert!(drawn(cx, "side-b"), "Beta's is on every page");
     click(cx, "tab-toy-b");
     assert!(drawn(cx, "side-a") && drawn(cx, "side-b"), "both on Beta");
+
+    // Put away, its "›" opens it: pressed, or from the keyboard.
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.side_open)
+    };
+    let put_away = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| beta_host.set_side_open(false, cx));
+        cx.run_until_parked();
+        assert!(!is_open(cx) && drawn(cx, "side-open"));
+    };
+    put_away(cx);
+    click(cx, "side-open");
+    assert!(is_open(cx), "a click");
+    put_away(cx);
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert!(is_open(cx), "Enter on it");
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

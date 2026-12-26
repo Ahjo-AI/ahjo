@@ -560,12 +560,13 @@ pub async fn mouse(backend: &dyn Backend, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// Ends exactly the session with this id and what runs in it.
-pub async fn delete(backend: &dyn Backend, session: &str) -> Result<()> {
+/// Ends exactly the session with this id and what runs in it; with
+/// `created`, only if it was made then.
+pub async fn delete(backend: &dyn Backend, session: &str, created: Option<i64>) -> Result<()> {
     if !is_session_id(session) {
         bail!("{session:?} is not a session id");
     }
-    tokio::time::timeout(TMUX_TIMEOUT, backend.end_session(session))
+    tokio::time::timeout(TMUX_TIMEOUT, backend.end_session(session, created))
         .await
         .context("ending the session took too long")?
 }

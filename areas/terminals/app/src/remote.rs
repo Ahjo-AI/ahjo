@@ -190,6 +190,7 @@ pub enum Action {
     Delete {
         id: u32,
         session: String,
+        created: Option<i64>,
     },
     Rename {
         id: u32,
@@ -660,9 +661,14 @@ impl Remote {
         })
     }
 
-    pub fn delete(&mut self, session_id: &str) -> Option<u32> {
-        let session = session_id.to_string();
-        self.act(|id| Action::Delete { id, session })
+    /// Ends the session `s`, and none that has its id by then.
+    pub fn delete(&mut self, s: &Session) -> Option<u32> {
+        let (session, created) = (s.id.clone(), s.created);
+        self.act(|id| Action::Delete {
+            id,
+            session,
+            created,
+        })
     }
 
     pub fn rename(&mut self, session_id: &str, name: &str) -> Option<u32> {

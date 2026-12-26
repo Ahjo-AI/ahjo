@@ -732,6 +732,13 @@ async fn keys(ctx: Arc<Ctx>, args: SessionSendKeys) -> Result<SessionSent> {
 
 async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     let session = find(&ctx, &args.session)?;
+    // As listed, the caller's list before the node's: tmux may have started
+    // again since either, and is asked as it ends the session.
+    let listed = session.facts.as_ref().and_then(|facts| facts.created);
+    let created = args.created.or(listed);
+    if listed.is_some() && created != listed {
+        bail!("{}", ahjo_term::NOT_THAT_SESSION);
+    }
     let kept = match &args.dedicated_to {
         Some(issue) => stays(&ctx, &session.id, issue).await?,
         None => None,
@@ -739,7 +746,7 @@ async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     let killed = kept.is_none() && !args.check;
     if killed {
         let (server, id) = ctx.hub.session(&session.id)?;
-        crate::launch::delete(server.backend(), id).await?;
+        crate::launch::delete(server.backend(), id, created).await?;
     }
     Ok(SessionKilled {
         node: ctx.node.clone(),
