@@ -333,7 +333,9 @@ fn typed_by_two(seed: u64, steps: usize, cx: &mut TestAppContext) {
 /// word of somebody else's, but those the user took out or did not pick.
 #[gpui::test]
 fn no_word_is_lost_however_a_page_is_typed_in(cx: &mut TestAppContext) {
-    // More of them by hand: `ROUNDS=2000 cargo nextest run no_word_is_lost`.
+    // More of them by hand: `ROUNDS=300 cargo nextest run no_word_is_lost`. Each
+    // round's app watches its folder until the test ends, and a user may have
+    // 1024 such watches at once.
     let rounds = std::env::var("ROUNDS").map_or(2, |n| n.parse().unwrap());
     // Here words made again were lost, while a base was corrected afterwards.
     typed_by_two(0xcd02_ed7c_0cbe, 40, cx);
