@@ -163,7 +163,7 @@ mod tests {
         let runs = [
             run("run_a", "2026-01-01T00:00:00Z", "succeeded", true),
             run("run_b", "2026-01-02T00:00:00Z", "blocked", false),
-            run("run_c", "2026-01-03T00:00:00Z", "waiting_user", false),
+            run("run_c", "2026-01-03T00:00:00Z", "blocked", false),
         ];
         store.nodes.insert(
             "node".into(),

@@ -4,7 +4,6 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::RunInput;
 
@@ -183,30 +182,6 @@ pub struct Escalation {
     pub source: String,
     pub trigger: String,
     pub blocks: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub struct GateInput {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub from_card_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub from_port_id: String,
-    pub text: String,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub struct GateRequest {
-    pub gate_id: String,
-    pub requested_seq: u64,
-    /// The gate's criterion as the run froze it.
-    pub criterion: String,
-    pub input: GateInput,
-    /// A pick request's candidates and the judge's recommendation.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pick: Option<Value>,
 }
 
 /// A stop's reason as a person reads it: the codes a program matches on

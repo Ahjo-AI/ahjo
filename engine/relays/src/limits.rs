@@ -231,26 +231,6 @@ fn tokens_use(relay: &Relay, events: &[RunEvent], limit: &Limit) -> Option<Limit
     use_of(events, limit, TOKENS, limit.tokens, used)
 }
 
-/// All configured limits covering a step, measured by the same rules as admission.
-pub(crate) fn uses_for_step(
-    relay: &Relay,
-    events: &[RunEvent],
-    node: &str,
-    now: OffsetDateTime,
-) -> Vec<LimitUse> {
-    covering_cards(relay, node)
-        .into_iter()
-        .flat_map(|limit| {
-            [
-                rounds_use(relay, events, limit),
-                time_use(relay, events, limit, now),
-                tokens_use(relay, events, limit),
-            ]
-        })
-        .flatten()
-        .collect()
-}
-
 /// The limit that starting `node` now would pass: the step's own card first,
 /// then the relay's, attempts before time before tokens. `None` means it may
 /// start.

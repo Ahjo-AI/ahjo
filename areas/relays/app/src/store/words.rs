@@ -16,19 +16,9 @@ pub fn run_reference(run: &Run, device: &str) -> String {
 pub fn relay_reference(slug: &str, device: &str) -> String {
     format!("relay {slug} on {device}")
 }
-/// A gate reference includes the request sequence that makes the answer exact.
-pub fn gate_reference(run: &Run, gate: &ahjo_relays_contract::WaitingGate, device: &str) -> String {
-    let what = if gate.pick.is_some() { "pick" } else { "gate" };
-    format!(
-        "{what} {} of run {} (relay {}, requested-seq {}) on {device}",
-        gate.gate_id, run.run_id, run.relay_slug, gate.requested_seq
-    )
-}
-
 /// A run state in the navigator: a word, never a dot.
 pub fn state_word(status: &str) -> &str {
     match status {
-        "waiting_user" => "your answer",
         "canceled" => "stopped",
         other => other,
     }
@@ -36,15 +26,12 @@ pub fn state_word(status: &str) -> &str {
 
 /// A run state on the run bar's chip.
 pub fn state_chip(status: &str) -> String {
-    match status {
-        "waiting_user" => "WAITING FOR YOUR ANSWER".into(),
-        other => other.replace('_', " ").to_uppercase(),
-    }
+    status.replace('_', " ").to_uppercase()
 }
 
-/// The run needs the user: it waits at a user gate or is blocked.
+/// The run needs the user: it is blocked.
 pub fn needs_you(run: &Run) -> bool {
-    !run.r#final && (run.status == "waiting_user" || run.status == "blocked")
+    !run.r#final && run.status == "blocked"
 }
 
 /// A harness as people call it.
@@ -403,21 +390,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_run_and_its_gate_are_handed_over_by_what_answers_them() {
-        let run: Run = serde_json::from_value(serde_json::json!({"run_id":"r-7","status":"waiting_user","final":false,"resume_allowed":false,"epoch":1,"relay_slug":"daily","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":"","updated_at":"","waiting_gates":[],"events":[]})).unwrap();
-        let gate = ahjo_relays_contract::WaitingGate {
-            gate_id: "gate_review".into(),
-            requested_seq: 12,
-            requested_at: String::new(),
-            pick: None,
-        };
+    fn a_run_is_handed_over_by_what_addresses_it() {
+        let run: Run = serde_json::from_value(serde_json::json!({"run_id":"r-7","status":"blocked","final":false,"resume_allowed":false,"epoch":1,"relay_slug":"daily","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":"","updated_at":"","waiting_gates":[],"events":[]})).unwrap();
         assert_eq!(
             run_reference(&run, "rig"),
-            "run r-7 (relay daily, waiting_user) on rig"
-        );
-        assert_eq!(
-            gate_reference(&run, &gate, "rig"),
-            "gate gate_review of run r-7 (relay daily, requested-seq 12) on rig"
+            "run r-7 (relay daily, blocked) on rig"
         );
     }
     #[test]

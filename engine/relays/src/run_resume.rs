@@ -56,6 +56,12 @@ impl Coordinator {
         crate::code_binding::validate_run(self, id, &events)?;
         let projection = crate::project_run(&events, id).map_err(crate::error::to_io)?;
         if projection.status != "blocked" || !projection.resume_allowed {
+            // Left at a user gate by an older node: say so here too.
+            if projection.block_code == "invalid_gate_kind" {
+                let relay = self.frozen_relay(id).map_err(crate::error::to_io)?;
+                crate::authoring::refuse_resuming_user_gates(id, &relay)
+                    .map_err(io::Error::other)?;
+            }
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "run cannot resume",
@@ -100,14 +106,14 @@ impl Coordinator {
         )?)
         .map_err(|e| io::Error::other(e.to_string()))?;
         // As at a start: a whole run goes on only if nobody decides a gate
-        // but code or a judge. A restart carries on what was going, and a
-        // one-step run never reaches a gate.
+        // but code or a judge, after a restart too. A one-step run never
+        // reaches a gate.
         let single = events[0]
             .data
             .get("step_id")
             .and_then(|v| v.as_str())
             .is_some_and(|step| !step.is_empty());
-        if !single && request.actor != crate::run_recovery::RESTART && !self.run_made_by_old_node(id) {
+        if !single {
             crate::authoring::refuse_resuming_user_gates(id, &relay).map_err(io::Error::other)?;
         }
         let bindings: BindingsSnapshot = toml::from_str(&std::fs::read_to_string(

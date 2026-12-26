@@ -148,10 +148,6 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
             };
             match run.status.as_str() {
                 "running" => running.push(found(String::new())),
-                "waiting_user" => {
-                    attention.push(found("waiting for the user at a gate".into()));
-                    waiting.push(found("waiting for the user at a gate".into()));
-                }
                 "blocked" => {
                     let why = match run.block_code.as_str() {
                         "" => "blocked".to_owned(),

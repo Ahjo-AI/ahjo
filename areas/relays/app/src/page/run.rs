@@ -6,7 +6,7 @@ use super::start_form::{StartAsk, StartAt, StartEvent, StartForm, StartFrom};
 use ahjo_app_kit::ask::Ask;
 use ahjo_relays_contract::{
     Relay, RunAttempts, RunProjection,
-    run_commands::{RunAbort, RunApprove, RunPick, RunReject, RunShow},
+    run_commands::{RunAbort, RunShow},
 };
 use gpui::{AnyElement, FocusHandle, Focusable, Subscription};
 use std::collections::BTreeMap;
@@ -56,7 +56,6 @@ pub(super) struct RunUi {
     pub(super) expanded_inputs: std::collections::BTreeSet<usize>,
     /// The problem (by its event's seq) whose reason shows every path it names.
     pub(super) whole_reason: Option<u64>,
-    pub(super) reasons: BTreeMap<String, Entity<TextField>>,
     pub(super) error: Option<String>,
     pub(super) attempts: Option<RunAttempts>,
     /// The attempt each step's links on the board are for, where one was
@@ -70,17 +69,9 @@ pub(super) struct RunUi {
     pub(super) grid: super::attempts_grid::Grid,
     /// The picture open large from them.
     pub(super) large_focus: FocusHandle,
-    pub(super) attempt_reason: Entity<TextField>,
     pub(super) attempts_at: Option<usize>,
     pub(super) pending_attempt: Option<(String, bool, Option<i64>)>,
     pub(super) evidence: crate::store::evidence::Store,
-    pub(super) gates: BTreeMap<
-        String,
-        (
-            u64,
-            Result<Option<ahjo_relays_contract::GateDecision>, String>,
-        ),
-    >,
 }
 impl RunUi {
     pub fn new(host: Host, cx: &mut Context<RelaysPage>) -> Self {
@@ -109,7 +100,6 @@ impl RunUi {
             all_written: false,
             expanded_inputs: Default::default(),
             whole_reason: None,
-            reasons: BTreeMap::new(),
             error: None,
             attempts: None,
             board_attempts: BTreeMap::new(),
@@ -118,28 +108,15 @@ impl RunUi {
             attempts_focus: cx.focus_handle(),
             grid: Default::default(),
             large_focus: cx.focus_handle(),
-            attempt_reason: cx.new(|cx| TextField::new(cx, "Why this attempt?")),
             attempts_at: None,
             pending_attempt: None,
             evidence: Default::default(),
-            gates: BTreeMap::new(),
         }
     }
 }
 impl RelaysPage {
     pub(super) fn run_unsaved(&self, cx: &gpui::App) -> Option<String> {
-        if let Some(reason) = self.run.start.read(cx).unsaved(cx) {
-            return Some(reason);
-        }
-        if self
-            .run
-            .reasons
-            .values()
-            .any(|f| !f.read(cx).text.is_empty())
-        {
-            return Some("Gate reason".into());
-        }
-        None
+        self.run.start.read(cx).unsaved(cx)
     }
     /// The run shown is let go: its popups (the start form, Stop's
     /// confirmation, the attempts) close with it, since each holds the
@@ -204,8 +181,6 @@ impl RelaysPage {
         self.run.all_written = false;
         self.run.expanded_inputs.clear();
         self.run.whole_reason = None;
-        self.run.gates.clear();
-        self.run.reasons.clear();
         self.run.error = None;
         let asked = self.host.call(
             NodeId(node),
@@ -235,10 +210,12 @@ impl RelaysPage {
             });
         })
         .detach();
-        self.sync_gate(cx);
+        self.sync_run(cx);
         cx.notify();
     }
-    pub(super) fn sync_gate(&mut self, cx: &mut Context<Self>) {
+    /// Reads what the page shows of the run's record again where the run has
+    /// moved on since.
+    pub(super) fn sync_run(&mut self, cx: &mut Context<Self>) {
         let (Some((node, _)), Some(run_id), Some(run)) = (
             self.state.selected.clone(),
             self.run.selected.clone(),
@@ -246,27 +223,6 @@ impl RelaysPage {
         ) else {
             return;
         };
-        self.run
-            .reasons
-            .retain(|id, _| run.waiting_gates.iter().any(|g| g.gate_id == *id));
-        for gate in &run.waiting_gates {
-            if self
-                .run
-                .gates
-                .get(&gate.gate_id)
-                .is_none_or(|(seq, _)| *seq != gate.requested_seq)
-            {
-                self.run.reasons.insert(
-                    gate.gate_id.clone(),
-                    cx.new(|cx| TextField::new(cx, "Your reason").prose()),
-                );
-            }
-        }
-        self.run.gates.retain(|id, (seq, _)| {
-            run.waiting_gates
-                .iter()
-                .any(|g| g.gate_id == *id && g.requested_seq == *seq)
-        });
         if self
             .run
             .evidence
@@ -287,59 +243,6 @@ impl RelaysPage {
             self.attempts(cx);
         }
         self.follow_seats(true, cx);
-        let mut pending = Vec::new();
-        for gate in run.waiting_gates {
-            if !self.run.gates.contains_key(&gate.gate_id) {
-                self.run
-                    .gates
-                    .insert(gate.gate_id.clone(), (gate.requested_seq, Ok(None)));
-                pending.push((gate.gate_id, gate.requested_seq));
-            }
-        }
-        if pending.is_empty() {
-            return;
-        }
-        let asked = self.host.call(
-            NodeId(node.clone()),
-            RunShow {
-                run: run_id.clone(),
-                ..Default::default()
-            },
-            cx,
-        );
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let result = asked.await;
-            let _ = this.update(cx, |page, cx| {
-                if page.generation != generation || page.run.selected.as_deref() != Some(&run_id) {
-                    return;
-                }
-                for (id, seq) in pending {
-                    if page
-                        .run
-                        .gates
-                        .get(&id)
-                        .is_none_or(|(current, _)| *current != seq)
-                    {
-                        continue;
-                    }
-                    let request = match &result {
-                        Ok(answer) => answer
-                            .asks
-                            .iter()
-                            .find(|ask| ask.gate.as_deref() == Some(&id) && ask.seq == Some(seq))
-                            .and_then(|ask| ask.request.as_ref())
-                            .filter(|request| request.requested_seq == seq)
-                            .cloned()
-                            .ok_or_else(|| "Gate request changed. Try again.".to_owned()),
-                        Err(error) => Err(error.message.clone()),
-                    };
-                    page.run.gates.insert(id, (seq, request.map(Some)));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
     pub(super) fn prepare_run(&mut self, cx: &mut Context<Self>) {
         let Some(card) = self
@@ -595,68 +498,6 @@ impl RelaysPage {
         .detach();
         cx.notify();
     }
-    pub(super) fn verdict(&mut self, gate: &str, seq: u64, verdict: &str, cx: &mut Context<Self>) {
-        let reason = self.run.reasons.get(gate).map(|f| f.read(cx).text.clone());
-        if verdict == "pass" {
-            self.run_command(
-                |run| RunApprove {
-                    run,
-                    gate: gate.into(),
-                    seq,
-                    reason,
-                    actor: Some("user".into()),
-                    seat_id: None,
-                },
-                cx,
-            );
-        } else {
-            self.run_command(
-                |run| RunReject {
-                    run,
-                    gate: gate.into(),
-                    seq,
-                    reason,
-                    actor: Some("user".into()),
-                    seat_id: None,
-                },
-                cx,
-            );
-        }
-    }
-    /// Pick a candidate: an attempt, and its step where several steps feed
-    /// the gate.
-    pub(super) fn pick(
-        &mut self,
-        gate: &str,
-        seq: u64,
-        (step, attempt): (Option<String>, i64),
-        cx: &mut Context<Self>,
-    ) {
-        let reason = self.run.reasons.get(gate).map(|f| f.read(cx).text.clone());
-        self.pick_with_reason(gate, seq, (step, attempt), reason, cx);
-    }
-    pub(super) fn pick_with_reason(
-        &mut self,
-        gate: &str,
-        seq: u64,
-        (step, attempt): (Option<String>, i64),
-        reason: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.run_command(
-            |run| RunPick {
-                run,
-                gate: gate.into(),
-                seq,
-                attempt,
-                step,
-                reason,
-                actor: Some("user".into()),
-                seat_id: None,
-            },
-            cx,
-        );
-    }
     pub(super) fn read_evidence(
         &mut self,
         node: &str,
@@ -828,12 +669,6 @@ impl RelaysPage {
                     .unwrap_or(&point.card);
                 body = body.child(format!("The run stops working on {title}."));
             }
-        }
-        for gate in &run.waiting_gates {
-            let title = relay
-                .map(|relay| relay.card_name(&gate.gate_id))
-                .unwrap_or(&gate.gate_id);
-            body = body.child(format!("{title} stops waiting for you."));
         }
         body = body
             .child("The run ends as stopped and cannot be resumed. Its workspace and outputs stay.")

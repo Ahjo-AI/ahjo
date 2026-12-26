@@ -1,5 +1,6 @@
 #![cfg(unix)]
 use ahjo_node_kit::{Built, Config, Listing, Options, Running, Setup};
+use ahjo_relay_engine::{ExecutionSink, Executor, LabExecutor, StepExecution, StepResult};
 use ahjo_testkit::sessions;
 use serde_json::Value;
 use std::{
@@ -7,6 +8,35 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
+
+/// The lab, whose step titled "Ask" stops the run with a question.
+struct Asking;
+impl Executor for Asking {
+    fn execute_step(
+        &self,
+        execution: StepExecution,
+        sink: ExecutionSink,
+    ) -> Result<StepResult, ahjo_core::Error> {
+        let asks = (execution.step.title == "Ask").then(|| {
+            format!(
+                "<<<AHJO-ESCALATE run-id={} severity=stop reason=\"Which way?\">>>",
+                execution.run_id
+            )
+        });
+        let mut result = LabExecutor.execute_step(execution, sink)?;
+        if let Some(asks) = asks {
+            result.text = asks;
+        }
+        Ok(result)
+    }
+}
+
+/// The relay `base` as "review", with its step asking.
+fn asking(base: &str) -> String {
+    base.replace("msn_hello", "msn_review")
+        .replace("slug = \"hello\"", "slug = \"review\"")
+        .replace("title = \"Work\"", "title = \"Ask\"")
+}
 
 type Log = Arc<OnceLock<Arc<ahjo_node_kit::events::Log>>>;
 /// A node on `root`, and the event log its relays area writes to.
@@ -17,10 +47,7 @@ async fn start(root: &Path, config: &str) -> (Running, Log) {
             let log = log.clone();
             move |setup: &Setup| -> anyhow::Result<Built> {
                 assert!(log.set(setup.events.clone()).is_ok());
-                ahjo_relays::build_with_executor(
-                    setup,
-                    Some(Box::new(ahjo_relay_engine::LabExecutor)),
-                )
+                ahjo_relays::build_with_executor(setup, Some(Box::new(Asking)))
             }
         })),
         ..ahjo_relays::LISTING
@@ -72,13 +99,7 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
     let base =
         include_str!("../../../../engine/relays/tests/parity/runs/relays/solo-lab.relay.toml");
     std::fs::write(folder.join("hello.relay.toml"), base).unwrap();
-    let review = base.replace("msn_hello", "msn_review").replace("slug = \"hello\"", "slug = \"review\"")
-        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\ncriterion = \"Ready?\"\n\n[[end]]")
-        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"");
-    std::fs::write(folder.join("review.relay.toml"), review).unwrap();
-    // Only a node from before nobody could put the user on a gate starts a
-    // run that waits for them; this one stands in for it.
-    std::fs::write(root.join("relays/old-node-runs"), "").unwrap();
+    std::fs::write(folder.join("review.relay.toml"), asking(base)).unwrap();
     let (first, _) = start(&root, "").await;
     let old = cli(
         &first,
@@ -129,8 +150,8 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["run_id"], id);
     assert_eq!(messages[0]["relay_slug"], "review");
-    assert_eq!(messages[0]["gate_id"], "gate_review");
-    assert_eq!(messages[0]["ask"], "Ready?");
+    assert_eq!(messages[0]["kind"], "escalation");
+    assert_eq!(messages[0]["ask"], "Which way?");
     // Wait for the durable receipt, not merely the child writing its output.
     until(|| {
         root.join("relays/runs")
@@ -146,7 +167,7 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
             .listen()
             .0
             .iter()
-            .any(|event| event.text.starts_with("run waits for you:"))
+            .any(|event| event.text.contains("Ahjo run blocked:"))
     })
     .await;
     third.stop().await.unwrap();
@@ -155,7 +176,7 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
 }
 
 /// Relays mail no one by default: a node whose config names no
-/// `[relays] notify_command` logs a run that waits for the user and runs
+/// `[relays] notify_command` logs a run that asks and runs
 /// nothing for it (ahjo-jdvz; Perttu, 2026-12-17: email is his to add).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_without_a_notify_command_sends_nothing() {
@@ -164,11 +185,7 @@ async fn a_node_without_a_notify_command_sends_nothing() {
     std::fs::create_dir_all(&folder).unwrap();
     let base =
         include_str!("../../../../engine/relays/tests/parity/runs/relays/solo-lab.relay.toml");
-    let review = base.replace("msn_hello", "msn_review").replace("slug = \"hello\"", "slug = \"review\"")
-        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\ncriterion = \"Ready?\"\n\n[[end]]")
-        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"");
-    std::fs::write(folder.join("review.relay.toml"), review).unwrap();
-    std::fs::write(root.join("relays/old-node-runs"), "").unwrap();
+    std::fs::write(folder.join("review.relay.toml"), asking(base)).unwrap();
     let (node, log) = start(&root, "[relays]\n").await;
     let started = cli(
         &node,
@@ -187,7 +204,7 @@ async fn a_node_without_a_notify_command_sends_nothing() {
             .listen()
             .0
             .iter()
-            .any(|event| event.text.starts_with("run waits for you:"))
+            .any(|event| event.text.contains("Ahjo run blocked:"))
     })
     .await;
     node.stop().await.unwrap();

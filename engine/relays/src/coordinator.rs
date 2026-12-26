@@ -86,8 +86,8 @@ pub(crate) struct Control {
     /// What the worker could not record of how the run ended, and why, for
     /// an abort waiting on it to answer with.
     pub unrecorded: Mutex<Option<String>>,
-    /// The worker has nothing to do until it is woken (the run waits on a
-    /// gate, say): it reads no flag again before then. Tests wait for it
+    /// The worker has nothing to do until it is woken (a step works,
+    /// say): it reads no flag again before then. Tests wait for it
     /// before they act on a run that waits.
     #[cfg(test)]
     pub idle: AtomicBool,
@@ -471,9 +471,7 @@ impl Coordinator {
                 {
                     continue;
                 }
-                if needs_you
-                    && (p.r#final || !["blocked", "waiting_user"].contains(&p.status.as_str()))
-                {
+                if needs_you && (p.r#final || p.status != "blocked") {
                     continue;
                 }
                 let text = p
@@ -548,36 +546,16 @@ impl Coordinator {
     pub fn start_step(&self, request: RunStart) -> Result<String, AdmissionFailure> {
         self.start(request, true, false)
     }
-    /// Starts a relay as a node did before nobody could put the user on a
-    /// gate: a gate the user decides is not refused. Tests use it to make
-    /// the runs such a node left waiting, which this node still carries to
-    /// their end.
+    /// Starts a relay as an older node did, whose spent limits may wait for
+    /// the user. Tests use it to make the runs such a node left waiting.
     #[cfg(any(test, feature = "old-node-runs"))]
     pub fn start_relay_as_old_node(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        let id = self.start(request, false, true)?;
-        // Its run resumes as that node's did, too.
-        std::fs::write(self.old_node_run(&id), "")?;
-        Ok(id)
+        self.start(request, false, true)
     }
-    #[cfg(any(test, feature = "old-node-runs"))]
-    fn old_node_run(&self, id: &str) -> PathBuf {
-        self.inner.root.join("runs").join(format!("{id}.old-node"))
-    }
-    /// Whether an older node started this run: it resumes without refusing
-    /// a gate the user decides.
-    #[cfg(any(test, feature = "old-node-runs"))]
-    pub(crate) fn run_made_by_old_node(&self, id: &str) -> bool {
-        self.made_by_old_node() || self.old_node_run(id).exists()
-    }
-    #[cfg(not(any(test, feature = "old-node-runs")))]
-    pub(crate) fn run_made_by_old_node(&self, _id: &str) -> bool {
-        false
-    }
-    /// Whether a test made this state directory as a node did before
-    /// nobody could put the user on a gate (an `old-node-runs` file in it):
-    /// its runs start as that node's did. Tests that drive a run through a
-    /// node, where they cannot call [`Self::start_relay_as_old_node`], use
-    /// it.
+    /// Whether a test made this state directory as an older node's (an
+    /// `old-node-runs` file in it): its runs start as that node's did. Tests
+    /// that drive a run through a node, where they cannot call
+    /// [`Self::start_relay_as_old_node`], use it.
     #[cfg(any(test, feature = "old-node-runs"))]
     fn made_by_old_node(&self) -> bool {
         self.inner.root.join("old-node-runs").exists()
@@ -619,7 +597,7 @@ impl Coordinator {
         let relay = edit.relay;
         // A one-step run never reaches a gate, so only a whole run refuses
         // a gate the user decides.
-        if !single && !old_node && !self.made_by_old_node() {
+        if !single {
             crate::authoring::refuse_user_gates(&relay).map_err(AdmissionFailure::Refused)?;
         }
         // A limit applies to one step alone too.
