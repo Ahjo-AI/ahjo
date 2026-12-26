@@ -519,6 +519,9 @@ dependencies = [
 [[package]]
 name = "ahjo-document"
 version = "0.1.1"
+dependencies = [
+ "rustix",
+]
 
 [[package]]
 name = "ahjo-files"
