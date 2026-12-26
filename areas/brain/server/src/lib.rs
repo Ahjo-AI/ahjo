@@ -32,6 +32,7 @@
 
 mod agent;
 mod ask;
+mod blind;
 mod gardener;
 mod keyed;
 mod settings;
@@ -57,7 +58,7 @@ use ahjo_brain_contract::pages::{
     TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN, UNKNOWN_VERSION,
     UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
-use ahjo_brain_engine::{Brain, From, Message, Settle};
+use ahjo_brain_engine::{Brain, From, Message, Ready, Settle};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_node_kit::product::chat_names;
 use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup, mcp};
@@ -88,6 +89,7 @@ struct Server {
     /// The server's own folder.
     data: PathBuf,
     gardener: Arc<gardener::Gardener>,
+    blind: Arc<blind::Blind>,
     judged: Arc<signs::Judged>,
     /// What it does at its own time, which ends with the server.
     _tasks: tokio::task::JoinSet<()>,
@@ -126,6 +128,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         asker: Arc::new(asker),
         keyed: Arc::default(),
         summed: Arc::default(),
+        blind: Arc::new(blind::Blind::new(blind::answered())),
         brain,
         gardener,
         _tasks: tasks,
@@ -227,7 +230,7 @@ impl Area for Server {
                 })
             }),
             self.runs(Effect::Writes, write),
-            self.runs(Effect::Writes, edit),
+            self.runs(Effect::Writes, |brain, asked| edit(brain, asked, None)),
             self.runs(Effect::Writes, |brain, asked: PageDelete| {
                 let message = message(&asked.message, asked.local);
                 let done = brain.delete(&asked.page, message, asked.base.as_deref())?;
@@ -409,7 +412,8 @@ impl Server {
         C::Output: JsonSchema,
         F: Fn(&Brain, C) -> Result<C::Output, Error> + Send + Sync + 'static,
     {
-        runs(&self.brain, &self.folders, effect, run)
+        let blind = (!effect.reads()).then_some(&self.blind);
+        runs(&self.brain, &self.folders, blind, effect, run)
     }
 
     /// The command that `run` does with the gardener.
@@ -419,13 +423,20 @@ impl Server {
         C::Output: JsonSchema,
         F: Fn(&gardener::Gardener, C) -> Result<C::Output, Error> + Send + Sync + 'static,
     {
-        runs(&self.gardener, &self.folders, effect, run)
+        runs(&self.gardener, &self.folders, None, effect, run)
     }
 }
 
 /// The command that `run` does with `of`, off the server's own threads. One
-/// that began is done to its end, also when nobody waits for the answer.
-fn runs<T, C, F>(of: &Arc<T>, folders: &Arc<[String]>, effect: Effect, run: F) -> Command
+/// that began is done to its end, also when nobody waits for the answer. One
+/// by a chat that may not read waits for the others in `blind`.
+fn runs<T, C, F>(
+    of: &Arc<T>,
+    folders: &Arc<[String]>,
+    blind: Option<&Arc<blind::Blind>>,
+    effect: Effect,
+    run: F,
+) -> Command
 where
     T: Send + Sync + 'static,
     C: TypedCommand + JsonSchema + Send,
@@ -433,9 +444,17 @@ where
     F: Fn(&T, C) -> Result<C::Output, Error> + Send + Sync + 'static,
 {
     let (of, folders, run) = (of.clone(), folders.clone(), Arc::new(run));
+    let blind = blind.cloned();
     Command::for_request(effect, move |asked: C| {
         let (of, folders, run) = (of.clone(), folders.clone(), run.clone());
+        let blind = blind.clone();
         async move {
+            // Who may not read is known only here, where the call is run.
+            let blind = blind.filter(|_| !mcp::may_read());
+            let _alone = match &blind {
+                Some(blind) => Some(blind.alone.lock().await),
+                None => None,
+            };
             // The chat that a call is from goes with it.
             mcp::blocking(move || run(&of, asked))
                 .await
@@ -511,12 +530,16 @@ fn write(brain: &Brain, asked: PageWrite) -> Result<PageWritten, Error> {
     Ok(wire::written(brain, done))
 }
 
-fn edit(brain: &Brain, asked: PageEdit) -> Result<PageWritten, Error> {
+/// In the turn that is `ready`, if one was taken.
+fn edit(brain: &Brain, asked: PageEdit, ready: Option<Ready>) -> Result<PageWritten, Error> {
     let edits: Vec<_> = (asked.edits.into_iter())
         .map(|edit| (edit.old_text, edit.new_text))
         .collect();
     let message = message(&asked.message, asked.local);
-    let done = brain.edit(&asked.page, &edits, message)?;
+    let done = match ready {
+        Some(ready) => brain.edit_in(ready, &asked.page, &edits, message)?,
+        None => brain.edit(&asked.page, &edits, message)?,
+    };
     Ok(wire::written(brain, done))
 }
 
@@ -533,7 +556,6 @@ fn message(text: &str, is_local: bool) -> Message<'_> {
         text,
         is_local,
         is_trial: false,
-        is_blind: !mcp::may_read(),
     }
 }
 

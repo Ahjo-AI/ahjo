@@ -2,7 +2,7 @@
 //! every step. What people did is written down outside the program, and all
 //! of it must be somewhere that people find it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read as _, Seek, Write as _};
@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use super::{Repository, Turn, WATCH, patient, settle, when};
+use super::{Repository, Turn, WATCH, patient, settle, soon, when};
 use crate::commits::git::Repo;
 use crate::commits::queue::in_line;
 use crate::commits::{Settle, folder};
 use crate::writes::version;
-use crate::{Brain, From, Message, Written};
+use crate::{Brain, From, Written};
 
 const KNOTS: &str = "notes/knots.md";
 const GUIDE: &str = "notes/loops/guide.md";
@@ -914,90 +914,32 @@ fn of_two_writers_from_one_version_the_second_is_told_the_newer() {
     assert_eq!(wrote.iter().filter(|wrote| **wrote).count(), 1);
 }
 
-/// Where whoever asks may not read, what holds up a commit is waited for before
-/// a page is looked at, so that the wait does not tell that the page has the
-/// old text (ahjo-vvs8). One who may read hears at once that it has not.
+/// A turn is ready only once nothing of Git's holds up a commit, and others
+/// have their turns meanwhile (ahjo-vvs8).
 #[test]
-fn a_blind_edit_waits_for_git_before_it_looks_at_the_page() {
-    let points = |held: &str, old: &str, is_blind: bool| {
-        let desk = Desk::new("");
-        let brain = desk.home.brain();
-        let held = desk.home.top().join(".git").join(held);
-        fs::write(&held, desk.home.git(&["rev-parse", "HEAD"])).unwrap();
-        let points = Rc::new(RefCell::new(Vec::new()));
-        let came = points.clone();
-        WATCH.set(Some(Box::new(move |now| {
-            if now == "held up" {
-                fs::remove_file(&held).unwrap();
-            }
-            if ["held up", "planned to"].contains(&now) {
-                came.borrow_mut().push(now.to_owned());
-            }
-        })));
-        let message = Message {
-            is_blind,
-            ..Message::from("a write")
-        };
-        let done = brain.edit("alone", &[(old.into(), "# Other".into())], message);
-        WATCH.set(None);
-        (points.take(), done.map_err(|error| error.code))
-    };
+fn a_turn_is_ready_once_git_lets_go() {
     for held in [
         "MERGE_HEAD",
         "index.lock",
         "HEAD.lock",
         "refs/heads/main.lock",
     ] {
-        let (came, done) = points(held, "# Alone", true);
-        assert_eq!(came, ["held up", "planned to"], "{held}");
-        assert!(done.unwrap().committed.commit.is_some(), "{held}");
-        for (is_blind, order) in [
-            (true, &["held up", "planned to"][..]),
-            (false, &["planned to"]),
-        ] {
-            let (came, done) = points(held, "no such words", is_blind);
-            assert_eq!(came, order, "{held}, {is_blind}");
-            assert_eq!(done.unwrap_err(), "edit_unclear", "{held}, {is_blind}");
-        }
-    }
-}
-
-/// Whatever refuses a blind edit, the same is done first (ahjo-vvs8).
-#[test]
-fn a_blind_edit_is_checked_whether_its_old_text_is_there_or_not() {
-    let desk = Desk::new("");
-    let brain = desk.home.brain();
-    let points = |edits: &[(&str, &str)], is_blind: bool| {
-        let points = Rc::new(RefCell::new(Vec::new()));
-        let came = points.clone();
-        WATCH.set(Some(Box::new(move |now| {
-            came.borrow_mut().push(now.to_owned());
-        })));
-        let message = Message {
-            is_blind,
-            ..Message::from("a write")
-        };
-        let edits: Vec<_> = (edits.iter())
-            .map(|(old, new)| ((*old).to_owned(), (*new).to_owned()))
-            .collect();
-        let done = brain.edit("alone", &edits, message);
+        let desk = Desk::new("");
+        let brain = desk.home.brain();
+        let file = desk.home.top().join(".git").join(held);
+        fs::write(&file, desk.home.git(&["rev-parse", "HEAD"])).unwrap();
+        let pages = desk.home.pages();
+        let came = when_nth("held up", 1, move || {
+            drop(Turn::take(&pages, soon()).unwrap());
+            fs::remove_file(&file).unwrap();
+        });
+        let ready = brain.ready().unwrap();
         WATCH.set(None);
-        assert!(done.is_err() || done.unwrap().committed.commit.is_none());
-        points.take()
-    };
-    for (edits, sighted) in [
-        (&[("no such words", "x")][..], &["planned to"][..]),
-        (
-            &[("# Alone", "x y z"), ("no such words", "x")],
-            &["planned to"],
-        ),
-        (
-            &[("# Alone", "x y z"), ("x y z", "# Alone")],
-            &["planned to"],
-        ),
-        (&[("# Alone", "[[nowhere]]")], &["planned to", "checked"]),
-    ] {
-        assert_eq!(points(edits, true), ["planned to", "checked"], "{edits:?}");
-        assert_eq!(points(edits, false), sighted, "{edits:?}");
+        assert!(came.get(), "{held}");
+        assert!(Turn::take(&desk.home.pages(), soon()).is_err(), "{held}");
+        let edit = ("# Alone".to_owned(), "# Other".to_owned());
+        let done = brain.edit_in(ready, "alone", &[edit], "a write").unwrap();
+        assert!(done.committed.commit.is_some(), "{held}");
+        assert!(Turn::take(&desk.home.pages(), soon()).is_ok(), "{held}");
     }
 }

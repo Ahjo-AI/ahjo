@@ -82,7 +82,7 @@ pub use search::{Found, Partial, Results, Search};
 pub use signs::{Sign, SignKind, Signs};
 pub use sources::Unread;
 pub use tend::{Left, Moved, Tended, Way};
-pub use writes::{From, New, Version, Written, version};
+pub use writes::{From, New, Ready, Version, Written, version};
 
 /// A brain's folder, open for reading.
 pub struct Brain {
@@ -106,10 +106,6 @@ pub struct Message<'a> {
     pub is_local: bool,
     /// Everything is looked at and checked, and nothing is changed.
     pub is_trial: bool,
-    /// Whoever asks may not read the pages, so nothing may tell what they
-    /// say, nor how long the answer takes: what holds up a commit is waited
-    /// for before they are looked at.
-    pub is_blind: bool,
 }
 
 impl<'a> std::convert::From<&'a str> for Message<'a> {
@@ -118,7 +114,6 @@ impl<'a> std::convert::From<&'a str> for Message<'a> {
             text,
             is_local: false,
             is_trial: false,
-            is_blind: false,
         }
     }
 }

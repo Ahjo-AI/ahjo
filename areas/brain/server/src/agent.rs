@@ -12,8 +12,8 @@ use ahjo_brain_contract::pages::{
     QuestionAnswered, TextEdit, UnsupportedClaim, WRITE_STOPPED,
 };
 use ahjo_brain_engine::{
-    Brain, Document, NotReady, POLICY_FILE, Page, Results, Search as Asked, Shown, Sorts, Unread,
-    signed,
+    Brain, Document, NotReady, POLICY_FILE, Page, Ready, Results, Search as Asked, Shown, Sorts,
+    Unread, signed,
 };
 use ahjo_core::Error;
 use ahjo_node_kit::mcp::Renamed;
@@ -21,7 +21,7 @@ use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Server, wire};
+use crate::{Server, blind, wire};
 
 /// How many results a tool gives when not told, and at most.
 const RESULTS: usize = 12;
@@ -182,11 +182,11 @@ struct Map {
 /// a paragraph. Every edit is a Git commit, so it can be read back with brain_page_history and
 /// undone. Read the page with brain_show first so old_text matches exactly.
 #[derive(Deserialize, Serialize, JsonSchema)]
-struct EditPage {
+pub struct EditPage {
     /// The page to edit, as brain_show names it.
-    slug: String,
+    pub slug: String,
     /// Replacements, applied in order: from 1 to 20.
-    edits: Vec<TextEdit>,
+    pub edits: Vec<TextEdit>,
     /// One line saying what this edit changes and why.
     message: String,
 }
@@ -449,7 +449,7 @@ struct Topic {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-struct Receipt {
+pub struct Receipt {
     /// Absent when nothing changed and you may not read the brain.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     path: String,
@@ -539,25 +539,7 @@ pub fn tools(server: &Server) -> AgentTools {
             server.reads(read_source),
             server.reads(map),
             ask_context(server),
-            server.runs(writes, |brain, asked: EditPage| {
-                let name = asked.slug.clone();
-                let request = PageEdit {
-                    page: asked.slug,
-                    edits: asked.edits,
-                    message: signed(&asked.message, by().as_deref()),
-                    local: false,
-                };
-                let done = crate::edit(brain, request).and_then(|done| {
-                    // Edits that undo each other leave no commit to show for
-                    // what they tell of the page.
-                    let is_same = done.commit.is_none() && done.problems.is_empty();
-                    match is_same && !mcp::may_read() {
-                        true => Err(Error::new(EDIT_UNCLEAR, NOT_EDITED)),
-                        false => written(done, &name, "Updated"),
-                    }
-                });
-                done.map_err(|error| unplaced(brain, error, &name))
-            }),
+            blind::editing(&server.brain, &server.folders, &server.blind),
             server.runs(writes, |brain, asked: WritePage| {
                 // An empty base is of a page that never was.
                 let is_first = asked
@@ -641,6 +623,27 @@ pub fn tools(server: &Server) -> AgentTools {
     }
 }
 
+/// Edits a page, in the turn that is `ready` if one was taken.
+pub fn edit(brain: &Brain, asked: EditPage, ready: Option<Ready>) -> Result<Receipt, Error> {
+    let name = asked.slug.clone();
+    let request = PageEdit {
+        page: asked.slug,
+        edits: asked.edits,
+        message: signed(&asked.message, by().as_deref()),
+        local: false,
+    };
+    let done = crate::edit(brain, request, ready).and_then(|done| {
+        // Edits that undo each other leave no commit to show for what they
+        // tell of the page.
+        let is_same = done.commit.is_none() && done.problems.is_empty();
+        match is_same && !mcp::may_read() {
+            true => Err(Error::new(EDIT_UNCLEAR, NOT_EDITED)),
+            false => written(done, &name, "Updated"),
+        }
+    });
+    done.map_err(|error| unplaced(brain, error, &name))
+}
+
 /// The chat a call is by: the name of its token, or what Swarm says of a call
 /// it passes on. None is an agent of the user's own.
 fn by() -> Option<String> {
@@ -690,7 +693,7 @@ const NOT_OF_THE_TEXT: [&str; 7] = [
 /// `error`, which refused to edit the page `name`, without the paths of the
 /// pages that name may mean when the caller may not read them: a title is no
 /// way to learn a path.
-fn unplaced(brain: &Brain, mut error: Error, name: &str) -> Error {
+pub fn unplaced(brain: &Brain, mut error: Error, name: &str) -> Error {
     if mcp::may_read() {
         return error;
     }

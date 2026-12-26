@@ -288,7 +288,6 @@ fn a_process_that_dies() {
         let brain = brain.unwrap();
         let message = Message {
             is_trial: false,
-            is_blind: false,
             text: "a change",
             is_local: does == "push none",
         };

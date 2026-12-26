@@ -147,6 +147,8 @@ impl Home {
             command.env(name, at);
         }
         command.env("GIT_CONFIG_NOSYSTEM", "1");
+        // The server's own test holds what this is for.
+        command.env("BRAIN_ANSWERS_BLIND_IN", "20");
         // Git is found by it, and Windows opens no socket without the other.
         for name in ["PATH", "SystemRoot"] {
             if let Some(value) = std::env::var_os(name) {

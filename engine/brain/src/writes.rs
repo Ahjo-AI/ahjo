@@ -60,6 +60,9 @@ pub struct Written {
     pub committed: Committed,
 }
 
+/// A turn to change the brain, held until it is dropped or used.
+pub struct Ready(Turn);
+
 /// What a new page says of itself.
 #[derive(Debug, Default)]
 pub struct New {
@@ -110,6 +113,24 @@ pub fn version(text: &[u8]) -> String {
 
 pub(crate) fn bad(message: impl Into<String>) -> Error {
     Error::new("bad_request", message)
+}
+
+/// Refuses a commit's message that Git would refuse, before a page is looked
+/// at: later it would tell that the page had what an edit replaces.
+fn fit(message: &str) -> Result<(), Error> {
+    if message.trim().is_empty() {
+        return Err(bad("a commit needs a message"));
+    }
+    if message.contains('\0') {
+        return Err(bad("a commit's message cannot have a NUL character"));
+    }
+    let subject = message.trim().lines().next().unwrap_or_default();
+    match subject.len() > LONGEST_SUBJECT {
+        true => Err(bad(format!(
+            "the first line of a commit's message has at most {LONGEST_SUBJECT} bytes"
+        ))),
+        false => Ok(()),
+    }
 }
 
 /// Why `base` is not what the page at `path` is made from now.
@@ -190,6 +211,26 @@ impl Brain {
         message: impl Into<Message<'a>>,
     ) -> Result<Written, Error> {
         self.change(message.into(), |now| self.plan_edit(now, name, edits))
+    }
+
+    /// The turn to change the brain, once nothing of Git's holds up a commit.
+    /// What holds it up is so waited for before a page is looked at.
+    pub fn ready(&self) -> Result<Ready, Error> {
+        Turn::take_free(&self.folder.root, Instant::now() + WAIT).map(Ready)
+    }
+
+    /// [`Brain::edit`] in a turn that was taken before, and is given back
+    /// when this returns.
+    pub fn edit_in<'a>(
+        &self,
+        ready: Ready,
+        name: &str,
+        edits: &[(String, String)],
+        message: impl Into<Message<'a>>,
+    ) -> Result<Written, Error> {
+        let message = message.into();
+        fit(message.text)?;
+        self.change_in(ready.0, message, |now| self.plan_edit(now, name, edits))
     }
 
     pub(crate) fn plan_edit(
@@ -389,25 +430,17 @@ impl Brain {
         message: Message,
         plan: impl FnOnce(&Moment) -> Result<Plan, Error>,
     ) -> Result<Written, Error> {
-        if message.text.trim().is_empty() {
-            return Err(bad("a commit needs a message"));
-        }
-        // What Git would refuse is refused before the page is looked at:
-        // later it would tell that the page had what an edit replaces.
-        if message.text.contains('\0') {
-            return Err(bad("a commit's message cannot have a NUL character"));
-        }
-        let subject = message.text.trim().lines().next().unwrap_or_default();
-        if subject.len() > LONGEST_SUBJECT {
-            return Err(bad(format!(
-                "the first line of a commit's message has at most {LONGEST_SUBJECT} bytes"
-            )));
-        }
-        let (root, deadline) = (&self.folder.root, Instant::now() + WAIT);
-        let mut turn = match message.is_blind {
-            true => Turn::take_free(root, deadline)?,
-            false => Turn::take(root, deadline)?,
-        };
+        fit(message.text)?;
+        let turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
+        self.change_in(turn, message, plan)
+    }
+
+    fn change_in(
+        &self,
+        mut turn: Turn,
+        message: Message,
+        plan: impl FnOnce(&Moment) -> Result<Plan, Error>,
+    ) -> Result<Written, Error> {
         turn.is_local = message.is_local;
         let plan = plan(&*self.folder.now()?)?;
         turn.plan(&self.folder.root, &plan.writes, false)?;
@@ -437,17 +470,6 @@ impl Brain {
             path: plan.path.clone(),
             ..Written::default()
         };
-        let paths: Vec<String> = plan.writes.iter().map(|write| write.path.clone()).collect();
-        let check = || {
-            let now = self.folder.now()?;
-            let checked = (now.check_copies(&self.folder.root, &turn.copies(), &paths, true))
-                .ok_or_else(|| Error::new("git_busy", "the brain's rules are changing; try again"));
-            commits::at("checked");
-            checked
-        };
-        // Checked whether it needs that or not: that a refusal took no check
-        // would tell that the page does not have what an edit replaces.
-        let looked = message.is_blind.then(check).transpose()?;
         if is_done {
             turn.mark_settled()?;
             written.version = version();
@@ -456,7 +478,13 @@ impl Brain {
         if let Some(refused) = plan.refused {
             return Err(refused);
         }
-        let checked = looked.map_or_else(check, Ok)?;
+        let paths: Vec<String> = plan.writes.iter().map(|write| write.path.clone()).collect();
+        let root = &self.folder.root;
+        let now = self.folder.now()?;
+        let checked = now
+            .check_copies(root, &turn.copies(), &paths, true)
+            .ok_or_else(|| Error::new("git_busy", "the brain's rules are changing; try again"))?;
+        commits::at("checked");
         if !checked.problems.is_empty() {
             written.committed.checked = checked;
             return Ok(written);
@@ -599,7 +627,6 @@ impl Brain {
                 text: &message,
                 is_local,
                 is_trial: false,
-                is_blind: false,
             },
             Plan {
                 path: (writes.iter().rfind(|write| write.new.is_some()))

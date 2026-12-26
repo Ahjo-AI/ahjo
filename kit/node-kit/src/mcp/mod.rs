@@ -94,7 +94,7 @@ pub fn may_read() -> bool {
 }
 
 /// `work` for a caller that may read, or not ([`may_read`]).
-pub(crate) fn reading<F: std::future::Future>(
+pub fn reading<F: std::future::Future>(
     may: bool,
     work: F,
 ) -> impl std::future::Future<Output = F::Output> {
