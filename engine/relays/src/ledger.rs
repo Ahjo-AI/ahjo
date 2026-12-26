@@ -1,7 +1,7 @@
 //! Durable, validated run event ledgers.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -298,6 +298,24 @@ fn read_file(file: &mut File, run_id: &str) -> io::Result<Vec<RunEvent>> {
 pub(crate) fn unopened(run_id: &str, error: &io::Error) -> io::Error {
     let said = Fault::system(error).said(run_id, "ndjson", false);
     io::Error::new(error.kind(), said)
+}
+/// The client key of the start that made this run, from its first event
+/// alone, whatever became of the others; empty for a start without one.
+/// `None` when that event cannot be read.
+pub(crate) fn started_with(path: &Path) -> Option<String> {
+    let mut first = Vec::new();
+    let file = File::open(path).ok()?;
+    BufReader::new(file.take(RUN_EVENT_MAX_BYTES as u64 + 1))
+        .read_until(b'\n', &mut first)
+        .ok()?;
+    let first: Value = serde_json::from_slice(&first).ok()?;
+    let data = first.get("data")?.as_object()?;
+    // A ledger its node could not upgrade may still have the old name.
+    let key = data.get("request_id").or_else(|| data.get("requestId"));
+    match key {
+        None => Some(String::new()),
+        Some(key) => key.as_str().map(str::to_owned),
+    }
 }
 fn write_event(file: &mut File, event: &RunEvent) -> io::Result<()> {
     let mut line = serde_json::to_vec(event)?;

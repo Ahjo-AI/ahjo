@@ -2110,6 +2110,43 @@ fn a_start_repeated_with_its_request_id_answers_the_run_it_made() {
     assert_eq!(c.list(None, false).unwrap().len(), 2);
 }
 
+/// The run it made may not be readable by then (ahjo-vdko): its first event
+/// still tells whose it is, and without that nothing is started.
+#[test]
+fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
+    let dir = Scratch::new();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let keyed = |key: &str| RunStart {
+        request_id: key.into(),
+        ..request()
+    };
+    let first = c.start_relay(keyed("req-1")).unwrap();
+    wait_final(&c, &first);
+    let ledger = dir.0.join("runs").join(format!("{first}.ndjson"));
+    let whole = std::fs::read_to_string(&ledger).unwrap();
+    std::fs::write(&ledger, &whole[..whole.len() - 5]).unwrap();
+    assert!(c.run(&first).is_err());
+    assert_eq!(c.start_relay(keyed("req-1")).unwrap(), first);
+    // It is known not to be this one's.
+    let second = c.start_relay(keyed("req-2")).unwrap();
+    assert_ne!(second, first);
+    wait_final(&c, &second);
+
+    std::fs::write(&ledger, &whole[..20]).unwrap();
+    let ahjo_relay_engine::AdmissionFailure::Refused(error) =
+        c.start_relay(keyed("req-1")).unwrap_err()
+    else {
+        panic!("the start is refused");
+    };
+    assert_eq!(error.code, "run_unread");
+    let file = format!("{first}.ndjson, line 1, column 21: cut off");
+    assert!(error.message.contains(&file), "{}", error.message);
+    // Another run is surely the one, or no key was given.
+    assert_eq!(c.start_relay(keyed("req-2")).unwrap(), second);
+    let third = c.start_relay(request()).unwrap();
+    wait_final(&c, &third);
+}
+
 /// `run show` tells a chat why the relay a run froze cannot be read.
 #[test]
 fn a_broken_frozen_relay_is_named_and_not_quoted() {

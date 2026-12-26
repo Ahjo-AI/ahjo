@@ -304,19 +304,44 @@ impl Coordinator {
         })()
         .map_err(crate::error::io)
     }
-    /// The run a start with this client key made, if any.
+    /// The run a start with this client key made, if any. Of a run that
+    /// cannot be read its first event alone tells; when that cannot be read
+    /// either, the run may be the one, and a second must not be started.
     fn started_by_request(&self, key: &str) -> Result<Option<String>, AdmissionFailure> {
+        let mut unknown = None;
         for entry in std::fs::read_dir(self.inner.root.join("runs"))? {
             let name = entry?.file_name();
             let name = name.to_string_lossy();
-            if let Some(id) = name.strip_suffix(".ndjson")
-                && let Ok(p) = self.run(id).map_err(crate::error::to_io)
-                && p.request_id == key
-            {
+            let Some(id) = name.strip_suffix(".ndjson") else {
+                continue;
+            };
+            let made_with = match self.run(id) {
+                Ok(run) => run.request_id,
+                Err(error) if error.code == "not_found" => continue,
+                Err(error) => {
+                    let ledger = self.inner.root.join("runs").join(&*name);
+                    let Some(made_with) = crate::ledger::started_with(&ledger) else {
+                        unknown.get_or_insert(error);
+                        continue;
+                    };
+                    made_with
+                }
+            };
+            if made_with == key {
                 return Ok(Some(id.to_string()));
             }
         }
-        Ok(None)
+        match unknown {
+            None => Ok(None),
+            Some(error) => Err(AdmissionFailure::Refused(ahjo_core::Error::new(
+                "run_unread",
+                format!(
+                    "nothing was started: a run that cannot be read may be the one this \
+                     request_id made: {}",
+                    error.message
+                ),
+            ))),
+        }
     }
     pub fn events(&self, id: &str) -> Result<Vec<ahjo_relay_model::PublicEvent>, crate::Error> {
         (|| -> io::Result<Vec<ahjo_relay_model::PublicEvent>> {
