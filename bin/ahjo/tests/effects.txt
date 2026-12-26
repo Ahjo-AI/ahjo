@@ -144,9 +144,6 @@ relay_run writes
 run_list reads
 run_show reads
 run_wait reads
-run_approve writes
-run_reject writes
-run_pick writes
 run_resume writes
 run_abort destroys
 run_land writes

@@ -5,7 +5,6 @@ pub mod board_links;
 pub mod canvas;
 pub mod conversation;
 pub mod evidence;
-pub mod gate;
 pub mod gate_art;
 pub mod history;
 pub mod navigator;

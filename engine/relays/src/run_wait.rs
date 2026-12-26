@@ -41,20 +41,16 @@ impl Coordinator {
                     "since is past the run's last event",
                 ));
             }
-            let needs_you = run
-                .waiting_gates
-                .iter()
-                .any(|gate| gate.requested_seq > since)
-                || (run.status == "blocked"
-                    && run
-                        .events
-                        .iter()
-                        .rev()
-                        .find(|event| event.kind == "run_blocked")
-                        .is_some_and(|event| event.seq > since));
+            let needs_you = run.status == "blocked"
+                && run
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|event| event.kind == "run_blocked")
+                    .is_some_and(|event| event.seq > since);
             let outcome = if run.r#final {
                 Some("final")
-            } else if needs_you && (until != WaitUntil::Final || run.status == "blocked") {
+            } else if needs_you {
                 // A blocked run goes nowhere until someone acts, so even a
                 // wait for the end answers it.
                 Some("needs-you")

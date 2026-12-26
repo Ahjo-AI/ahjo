@@ -272,7 +272,7 @@ fn work_put_back_to_open_needs_a_look_and_work_never_started_does_not() {
 }
 
 #[test]
-fn a_run_moves_its_issue_waits_at_a_gate_and_is_flagged_when_blocked_with_its_lead_away() {
+fn a_run_moves_its_issue_and_is_flagged_when_blocked_with_its_lead_away() {
     let a = || led(bead("a", "in_progress"), "lead");
     let with = |worker: Worker, status| live(vec![worker], vec![run("a", status)]);
     let away = || session("lead", None, LONG_AGO);
@@ -281,8 +281,6 @@ fn a_run_moves_its_issue_waits_at_a_gate_and_is_flagged_when_blocked_with_its_le
     // It moves though the issue names a wait as well.
     let asked = labelled(a(), "ask-AH9");
     check(&[asked], &with(away(), "running"), "moving", named);
-    let gate = with(away(), "waiting_user");
-    check(&[a()], &gate, "waits", "on you: run verified-change 3");
     check(&[a()], &with(away(), "blocked"), "run blocked", named);
     let at_work = with(working("lead", None), "blocked");
     check(&[a()], &at_work, "moving", "lead");

@@ -225,7 +225,9 @@ pub fn project(events: &[RunEvent]) -> Projection {
             "card_started" | "seat_dispatch" | "gate_evaluating" => {
                 p.set(node, CardState::Running, seq)
             }
-            "user_input_requested" | "card_waiting" => p.set(node, CardState::Waiting, seq),
+            "card_waiting" => p.set(node, CardState::Waiting, seq),
+            // An older node asked the user here; nobody answers any more.
+            "user_input_requested" => p.set(node, CardState::Blocked, seq),
             "user_verdict_recorded" => {
                 if blocked {
                     answered_blocked.push(node.to_string());
@@ -269,32 +271,8 @@ pub fn project(events: &[RunEvent]) -> Projection {
     p
 }
 
-/// The gates waiting for a verdict, oldest first: a request waits until a
-/// verdict on its gate, a newer evaluation of it, or the run's end.
-pub fn open_user_gates(events: &[RunEvent]) -> Vec<String> {
-    let mut open: Vec<String> = vec![];
-    for e in sorted(events) {
-        let gate = if e.gate_id.is_empty() {
-            &e.card_id
-        } else {
-            &e.gate_id
-        };
-        match e.kind.as_str() {
-            "user_input_requested" => {
-                open.retain(|g| g != gate);
-                open.push(gate.clone());
-            }
-            "user_verdict_recorded" | "gate_evaluating" => open.retain(|g| g != gate),
-            "run_succeeded" | "run_picked" | "run_failed" | "run_canceled" => open.clear(),
-            _ => {}
-        }
-    }
-    open
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointKind {
-    Waiting,
     Running,
     Blocked,
     Failed,
@@ -314,8 +292,6 @@ pub struct Point {
     /// What the ledger recorded, when that says more than `reason` (an
     /// agent's whole answer): shown on asking.
     pub raw: String,
-    /// A running gate whose user verdict the run is about to route.
-    pub answered: bool,
     pub picking: bool,
 }
 
@@ -328,15 +304,13 @@ impl Point {
             attempt: 0,
             reason: String::new(),
             raw: String::new(),
-            answered: false,
             picking: false,
         }
     }
 }
 
-/// Every place a run is now, the one most needing the user first:
-/// each gate waiting for them, then each step and gate running. A blocked
-/// run names its block first; a failed or canceled run where it stopped.
+/// Every place a run is now: each step and gate running, a blocked run's
+/// block, or where a failed or canceled run stopped.
 pub fn points(run: &Run) -> Vec<Point> {
     let p = project(&run.events);
     let events = sorted(&run.events);
@@ -348,19 +322,6 @@ pub fn points(run: &Run) -> Vec<Point> {
             .map(|(id, _)| id.clone())
             .unwrap_or_default()
     };
-    let waiting_ids: Vec<String> = if run.waiting_gates.is_empty() {
-        open_user_gates(&run.events)
-    } else {
-        run.waiting_gates
-            .iter()
-            .map(|g| g.gate_id.clone())
-            .collect()
-    };
-    let waiting: Vec<Point> = waiting_ids
-        .iter()
-        .map(|id| Point::new(PointKind::Waiting, id, true))
-        .collect();
-    let mut answered = HashSet::new();
     let mut picking = HashSet::new();
     for e in &events {
         let gate = if e.gate_id.is_empty() {
@@ -369,14 +330,10 @@ pub fn points(run: &Run) -> Vec<Point> {
             e.gate_id.clone()
         };
         match e.kind.as_str() {
-            "user_verdict_recorded" => {
-                answered.insert(gate);
-            }
             "pick_started" if !e.gate_id.is_empty() => {
                 picking.insert(e.gate_id.clone());
             }
             "gate_verdict" | "gate_evaluating" => {
-                answered.remove(&gate);
                 picking.remove(&gate);
             }
             _ => {}
@@ -385,7 +342,7 @@ pub fn points(run: &Run) -> Vec<Point> {
     let mut running: Vec<(&String, u64)> = p
         .states
         .iter()
-        .filter(|(id, s)| **s == CardState::Running && !waiting_ids.contains(id))
+        .filter(|(_, s)| **s == CardState::Running)
         .map(|(id, _)| (id, p.changed_at.get(id).copied().unwrap_or(0)))
         .collect();
     running.sort_by_key(|(id, at)| (*at, (*id).clone()));
@@ -394,13 +351,12 @@ pub fn points(run: &Run) -> Vec<Point> {
         .map(|(id, _)| {
             let mut pt = Point::new(PointKind::Running, id, p.gates.contains(id));
             pt.attempt = p.attempts.get(id).copied().unwrap_or(0);
-            pt.answered = answered.contains(id);
-            pt.picking = !pt.answered && picking.contains(id);
+            pt.picking = picking.contains(id);
             pt
         })
         .collect();
     match run.status.as_str() {
-        "waiting_user" | "running" => waiting.into_iter().chain(running).collect(),
+        "running" => running,
         "blocked" => {
             let block = events.iter().rev().find(|e| e.kind == "run_blocked");
             let node = block
@@ -428,9 +384,7 @@ pub fn points(run: &Run) -> Vec<Point> {
             {
                 pt.raw = b.detail.trim().to_owned();
             }
-            std::iter::once(pt)
-                .chain(waiting.into_iter().filter(|w| w.card != node))
-                .collect()
+            vec![pt]
         }
         "failed" => {
             let node = latest(CardState::Failed);
@@ -441,16 +395,7 @@ pub fn points(run: &Run) -> Vec<Point> {
             )]
         }
         "canceled" => {
-            let before: Vec<RunEvent> = run
-                .events
-                .iter()
-                .filter(|e| e.kind != "run_canceled")
-                .cloned()
-                .collect();
-            let node = open_user_gates(&before)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| latest(CardState::Canceled));
+            let node = latest(CardState::Canceled);
             vec![Point::new(
                 PointKind::Canceled,
                 &node,
@@ -465,8 +410,6 @@ pub fn points(run: &Run) -> Vec<Point> {
 pub fn phrase(point: &Point, title: &str) -> String {
     let at = if title.is_empty() { &point.card } else { title };
     match point.kind {
-        PointKind::Waiting => format!("waiting for you at {at}"),
-        PointKind::Running if point.answered => format!("routing your answer at {at}"),
         PointKind::Running if point.picking => format!("picking the best attempt at {at}"),
         PointKind::Running if point.gate => format!("evaluating {at}"),
         PointKind::Running if point.attempt > 1 => {
@@ -600,28 +543,24 @@ mod tests {
         assert_eq!(said(&events, "a").as_deref(), Some("Attempt 1"));
     }
 
+    /// An older node could leave a run at two gates that wait for the user:
+    /// it is blocked at one, and nothing waits at the other (ahjo-athh).
     #[test]
-    fn a_waiting_gate_comes_before_running_steps() {
-        let mut run = test_run("waiting_user");
+    fn a_run_an_older_node_left_at_two_gates_waits_at_neither() {
+        let mut run = test_run("blocked");
         run.events = vec![
             ev(1, "run_started", ""),
-            ev(2, "card_started", "a"),
-            ev(3, "card_output", "a"),
-            ev(4, "card_started", "b"),
-            gate(5, "gate_evaluating", "g"),
-            gate(6, "user_input_requested", "g"),
+            gate(2, "user_input_requested", "g"),
+            gate(3, "user_input_requested", "h"),
+            gate(4, "run_blocked", "g"),
         ];
-        let pts = points(&run);
-        assert_eq!(pts[0].kind, PointKind::Waiting);
-        assert_eq!(pts[0].card, "g");
-        assert_eq!(pts[1].card, "b");
-        let p = project(&run.events);
-        assert_eq!(p.states["a"], CardState::Done);
-        assert_eq!(p.states["g"], CardState::Waiting);
+        let points = points(&run);
+        assert_eq!(points.len(), 1, "{points:?}");
         assert_eq!(
-            phrase(&pts[0], "User verdict"),
-            "waiting for you at User verdict"
+            (points[0].kind, &*points[0].card),
+            (PointKind::Blocked, "g")
         );
+        assert_eq!(project(&run.events).states["h"], CardState::Blocked);
     }
 
     #[test]
@@ -656,12 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_closes_the_request_and_a_cancel_stops_open_work() {
-        let events = vec![
-            gate(1, "user_input_requested", "g"),
-            gate(2, "user_verdict_recorded", "g"),
-        ];
-        assert!(open_user_gates(&events).is_empty());
+    fn a_cancel_stops_open_work() {
         let mut run = test_run("canceled");
         run.events = vec![
             ev(1, "card_started", "a"),

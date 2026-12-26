@@ -1,11 +1,7 @@
-//! Driver-facing gate state and consequences on the frozen graph.
+//! Driver-facing gate state on the frozen graph.
 
-use ahjo_relay_model::{
-    DecisionInput, DecisionLimit, DecisionRoute, DecisionTarget, DecisionTargetKind, GateDecision,
-    GateState, RunGate,
-};
+use ahjo_relay_model::{GateState, RunGate};
 use serde_json::Value;
-use time::OffsetDateTime;
 
 use crate::{Coordinator, Error};
 
@@ -13,22 +9,16 @@ impl Coordinator {
     /// Every gate on the frozen relay, including gates not reached yet.
     pub fn gates(&self, id: &str) -> Result<Vec<RunGate>, Error> {
         let events = self.ledger(id).map_err(crate::error::io)?.read()?;
-        let run = crate::project_run(&events, id)?;
         let relay = self.frozen_relay(id)?;
         Ok(relay
             .gates
             .iter()
             .map(|gate| {
-                let waiting = run.waiting_gates.iter().find(|g| g.gate_id == gate.id);
                 let answer = events.iter().rev().find(|e| {
                     e.gate_id == gate.id
                         && (e.kind == "user_verdict_recorded" || e.kind == "gate_verdict")
                 });
-                let state = if let Some(waiting) = waiting {
-                    GateState::Waiting {
-                        requested_seq: waiting.requested_seq,
-                    }
-                } else if let Some(answer) = answer {
+                let state = if let Some(answer) = answer {
                     let answer = answer
                         .data
                         .get("requested_seq")
@@ -77,121 +67,5 @@ impl Coordinator {
                 }
             })
             .collect())
-    }
-
-    /// A waiting gate's request and each possible route, from the frozen run.
-    pub fn gate_driver_request(&self, id: &str, gate: &str) -> Result<GateDecision, Error> {
-        let events = self.ledger(id).map_err(crate::error::io)?.read()?;
-        let relay = self.frozen_relay(id)?;
-        let definition = relay
-            .gate(gate)
-            .ok_or_else(|| Error::new("not_found", "gate not found"))?;
-        let request =
-            crate::gate_request::pending_request(id, gate, &events, &definition.criterion)
-                .map_err(|e| {
-                    if e.code == "not_found" || e.code == "not_pending" {
-                        Error::new("gate_not_waiting", "gate is not waiting")
-                    } else {
-                        e
-                    }
-                })?;
-        let raw = events
-            .iter()
-            .find(|e| e.seq == request.requested_seq)
-            .expect("pending request exists");
-        let input = raw.data.get("input_ref").cloned().unwrap_or_default();
-        let replay = crate::run_replay::Replay::read(&relay, &events);
-        let projection = crate::project_run(&events, id)?;
-        let now = OffsetDateTime::now_utc();
-        let routes: Vec<_> = ["pass", "fail"]
-            .into_iter()
-            .filter(|verdict| request.pick.is_none() || *verdict == "pass")
-            .map(|verdict| {
-                let mut targets = Vec::new();
-                for edge in crate::graph::outgoing_from_port(&relay, gate, verdict) {
-                    let node = crate::graph::endpoint_card(&edge.to);
-                    let detail = if let Some(step) = relay.step(node) {
-                        let limits = crate::limits::uses_for_step(&relay, &events, node, now)
-                            .into_iter().map(DecisionLimit::from).collect();
-                        let waits_for_inputs = step.inputs.iter().any(|port| {
-                            !replay.ports.get(node).is_some_and(|ports| ports.contains_key(&port.id))
-                                && !crate::graph::outgoing_from_port(&relay, gate, verdict).any(|edge| crate::graph::endpoint_card(&edge.to) == node && crate::graph::endpoint_port(&edge.to) == port.id)
-                        });
-                        let spent = if waits_for_inputs { None } else {
-                            crate::limits::spent_before(&relay, &events, node, now)
-                        };
-                        let picks_best = spent.as_ref().map(|spent| {
-                            crate::limits::card(&relay, &spent.limit_id)
-                                .is_some_and(|card| card.when_spent == ahjo_relay_model::WhenSpent::Best)
-                                && crate::run_pick::pick_for(&relay, &events, node, spent)
-                                    .is_some_and(|pick| crate::run_pick::judged_since_last_pick(&events, node, &pick.candidates))
-                        });
-                        Some(DecisionTargetKind::Step {
-                            title: step.title.clone(), limits, waits_for_inputs,
-                            picks_best, spent_limit: spent.map(DecisionLimit::from),
-                        })
-                    } else if let Some(end) = relay.end(node) {
-                        Some(DecisionTargetKind::End { title: end.title.clone(), outcome: end.outcome.as_str().to_owned() })
-                    } else {
-                        relay.gate(node).map(|next| DecisionTargetKind::Gate { title: next.title.clone() })
-                    };
-                    targets.push(DecisionTarget {
-                        card_id: node.into(), port_id: crate::graph::endpoint_port(&edge.to).into(), detail,
-                    });
-                }
-                // Only claim a final run when all destinations are ends and no
-                // other active work or pending gate remains.
-                let rejected = targets.iter().any(|target| {
-                    matches!(&target.detail, Some(DecisionTargetKind::End {outcome, ..}) if outcome == "rejected")
-                }) || replay.ended.iter().any(|delivery| delivery.outcome == ahjo_relay_model::EndOutcome::Rejected);
-                let starved = relay.steps.iter().any(|step| replay.ports.get(&step.id).is_some_and(|ports| ports.values().any(|(_, unread)| *unread) && step.inputs.iter().any(|port| !ports.contains_key(&port.id))));
-                let ready = relay.steps.iter().any(|step| replay.ports.get(&step.id).is_some_and(|ports| ports.values().any(|(_, unread)| *unread) && step.inputs.iter().all(|port| ports.contains_key(&port.id))));
-                let ends_run = !ready && (rejected || !starved) && !targets.is_empty()
-                    && targets.iter().all(|target| matches!(target.detail, Some(DecisionTargetKind::End {..})))
-                    && projection.waiting_gates.len() == 1
-                    && replay.open.is_empty()
-                    && replay.evaluating.is_empty()
-                    && replay.picking.iter().all(|pending| pending == gate)
-                    && replay.queue.values().all(|q| q.is_empty())
-                    && replay.unfinished.is_empty();
-                let picks_best = targets.iter().any(|target| {
-                    matches!(target.detail, Some(DecisionTargetKind::Step { picks_best: Some(true), .. }))
-                });
-                DecisionRoute { verdict: verdict.into(), targets, ends_run, picks_best }
-            })
-            .collect();
-        let inputs = vec![DecisionInput {
-            from_card_id: request.input.from_card_id,
-            from_port_id: request.input.from_port_id,
-            text: request.input.text,
-            truncated: request.input.truncated,
-            reference: input["ref"].clone(),
-            report_ref: input["report_ref"].clone(),
-            artifact_ref: input["artifact_ref"].clone(),
-        }];
-        Ok(GateDecision {
-            gate: gate.into(),
-            requested_seq: request.requested_seq,
-            criterion: request.criterion,
-            inputs,
-            ends_run: routes.iter().any(|route| route.ends_run),
-            picks_best: request.pick.is_some() || routes.iter().any(|route| route.picks_best),
-            routes,
-            pick: request.pick,
-        })
-    }
-}
-
-impl From<crate::limits::LimitUse> for DecisionLimit {
-    fn from(limit: crate::limits::LimitUse) -> Self {
-        Self {
-            kind: limit.kind,
-            limit_id: limit.limit_id,
-            card_id: limit.card_id,
-            used: limit.used,
-            max: limit.max,
-            left: (limit.max - limit.used).max(0),
-            granted: limit.granted,
-        }
     }
 }

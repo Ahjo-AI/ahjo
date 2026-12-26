@@ -109,30 +109,35 @@ mod tests {
     use super::*;
     use ahjo_relay_model::RunStart;
 
-    /// A run an older node started that waits on the user's gate, with its
-    /// worker idle until woken:
+    /// A step that works until its run is canceled.
+    struct Held;
+    impl crate::Executor for Held {
+        fn execute_step(
+            &self,
+            execution: crate::StepExecution,
+            _: crate::ExecutionSink,
+        ) -> Result<crate::StepResult, crate::Error> {
+            while !execution.canceled.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(crate::Error::new("canceled", "canceled"))
+        }
+    }
+
+    /// A run whose step works on, with its worker idle until woken:
     /// a worker still looping would see a stop begin and end the run by
     /// itself before the test's abort reached it.
-    fn waiting_on_a_gate(label: &str) -> (std::path::PathBuf, Coordinator, String) {
+    fn at_work(label: &str) -> (std::path::PathBuf, Coordinator, String) {
         let root = ahjo_testkit::fresh_dir(label).join("relays");
         std::fs::create_dir_all(root.join("relays")).unwrap();
-        let solo = include_str!("../tests/parity/runs/relays/solo-lab.relay.toml")
-            .replace("to = \"end_done:in\"", "to = \"gate_review:in\"");
         std::fs::write(
             root.join("relays/hello.relay.toml"),
-            format!(
-                "{solo}\n[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n"
-            ),
+            include_str!("../tests/parity/runs/relays/solo-lab.relay.toml"),
         )
         .unwrap();
-        let c = Coordinator::open(
-            &root,
-            crate::RunSettings::default(),
-            Box::new(crate::LabExecutor),
-        )
-        .unwrap();
+        let c = Coordinator::open(&root, crate::RunSettings::default(), Box::new(Held)).unwrap();
         let id = c
-            .start_relay_as_old_node(RunStart {
+            .start_relay(RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,
@@ -142,9 +147,12 @@ mod tests {
             .unwrap();
         let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
         let control = c.inner.controls.lock().unwrap().get(&id).cloned().unwrap();
-        while c.run(&id).unwrap().waiting_gates.is_empty() || !control.idle.load(Ordering::Acquire)
-        {
-            assert!(Instant::now() < deadline, "the run never reached its gate");
+        let started = || {
+            let run = c.run(&id).unwrap();
+            run.events.iter().any(|e| e.kind == "card_started")
+        };
+        while !started() || !control.idle.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "the run's step never started");
             std::thread::sleep(Duration::from_millis(5));
         }
         (root, c, id)
@@ -159,8 +167,8 @@ mod tests {
     }
 
     #[test]
-    fn an_abort_as_the_node_stops_a_run_waiting_on_a_gate_is_kept() {
-        let (root, c, id) = waiting_on_a_gate("shutdown-abort-gate");
+    fn an_abort_as_the_node_stops_a_run_at_work_is_kept() {
+        let (root, c, id) = at_work("shutdown-abort-work");
         stop_begins(&c, &id);
         let run = c.abort(&id, "user", "not needed").unwrap();
         assert_eq!(run.status, "blocked", "{run:?}");
@@ -230,7 +238,7 @@ mod tests {
 
     #[test]
     fn an_abort_the_stopping_node_cannot_record_says_so() {
-        let (root, c, id) = waiting_on_a_gate("shutdown-abort-unrecorded");
+        let (root, c, id) = at_work("shutdown-abort-unrecorded");
         stop_begins(&c, &id);
         unwritable(&root, &id);
         let error = c.abort(&id, "user", "not needed").unwrap_err();
@@ -250,7 +258,7 @@ mod tests {
     /// what it could not write comes back to whoever aborted.
     #[test]
     fn an_abort_whose_run_end_cannot_be_recorded_says_so() {
-        let (root, c, id) = waiting_on_a_gate("abort-unrecorded");
+        let (root, c, id) = at_work("abort-unrecorded");
         unwritable(&root, &id);
         let error = c.abort(&id, "user", "not needed").unwrap_err();
         assert!(

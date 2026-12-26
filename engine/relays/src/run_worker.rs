@@ -60,82 +60,69 @@ pub fn execute(
         let events = c
             .ledger(&id)
             .and_then(|ledger| ledger.read().map_err(crate::error::to_io));
-        let waiting = events
-            .as_ref()
-            .ok()
-            .and_then(|events| {
-                crate::project_run(events, &id).ok().map(|projection| {
-                    crate::run_recovery::only_waiting(&relay, events, &projection)
-                })
-            })
-            .unwrap_or(false);
-        // An abort the shutdown overtook is recorded even on a run that only
-        // waits on a gate, which would otherwise wait on after the restart.
         let aborted_by = control.actor.lock().unwrap().clone();
-        if !waiting || !aborted_by.is_empty() {
-            let open = events
-                .as_deref()
-                .map(crate::run_open_dispatch::unresolved)
-                .unwrap_or_default();
-            // The next node takes the run up again by itself (policy
-            // `restart`) only when this block names every seat left working.
-            // An abort the shutdown overtook stays the user's to finish.
-            // A command the shutdown stopped may have done half its work, so
-            // running it again is a person's call.
-            let command = events
-                .as_deref()
-                .ok()
-                .and_then(|events| crate::command_step::cut_short(&relay, events));
-            let (policy, reason) = if !aborted_by.is_empty() {
-                (
-                    "explicit",
-                    "Ahjo shut down while the run was being aborted; abort it again, or resume to go on".to_owned(),
-                )
-            } else if events.is_err() {
-                (
-                    "explicit",
-                    "Ahjo shut down while the run was going and could not read which seats were working; resume to continue".to_owned(),
-                )
-            } else if let Some(step) = &command {
-                (
-                    "explicit",
-                    format!(
-                        "Ahjo shut down while step {:?} ran its command, and stopped it; it may have done part of its work. Check what it did before you resume: that runs it again from the start",
-                        relay.card_name(step)
-                    ),
-                )
-            } else {
-                (
-                    "restart",
-                    "Ahjo shut down while the run was going; it goes on when Ahjo starts again, or resume to continue".to_owned(),
-                )
-            };
-            let mut data = json!({"code":"coordinator_shutdown","reason":reason,"resume_allowed":true,"resume_policy":policy,"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>()}).as_object().unwrap().clone();
-            if !aborted_by.is_empty() {
-                data.insert("aborted_by".into(), aborted_by.clone().into());
-            }
-            if let Some(step) = command {
-                data.insert("blocked_card_id".into(), step.into());
-            }
-            if let Err(e) = c.append(
-                &id,
-                RunEvent {
-                    kind: "run_blocked".into(),
-                    timestamp: now(),
-                    data,
-                    ..Default::default()
-                },
-            ) {
-                eprintln!("ahjo: cannot record shutdown of run {id}: {e}");
-                *control.unrecorded.lock().unwrap() = Some(format!(
-                    "Ahjo stopped the run as it shut down but could not record where it stopped{}: {e}",
-                    if aborted_by.is_empty() {
-                        ""
-                    } else {
-                        ", or that it is being aborted"
-                    }
-                ));
-            }
+        let open = events
+            .as_deref()
+            .map(crate::run_open_dispatch::unresolved)
+            .unwrap_or_default();
+        // The next node takes the run up again by itself (policy
+        // `restart`) only when this block names every seat left working.
+        // An abort the shutdown overtook stays the user's to finish.
+        // A command the shutdown stopped may have done half its work, so
+        // running it again is a person's call.
+        let command = events
+            .as_deref()
+            .ok()
+            .and_then(|events| crate::command_step::cut_short(&relay, events));
+        let (policy, reason) = if !aborted_by.is_empty() {
+            (
+                "explicit",
+                "Ahjo shut down while the run was being aborted; abort it again, or resume to go on".to_owned(),
+            )
+        } else if events.is_err() {
+            (
+                "explicit",
+                "Ahjo shut down while the run was going and could not read which seats were working; resume to continue".to_owned(),
+            )
+        } else if let Some(step) = &command {
+            (
+                "explicit",
+                format!(
+                    "Ahjo shut down while step {:?} ran its command, and stopped it; it may have done part of its work. Check what it did before you resume: that runs it again from the start",
+                    relay.card_name(step)
+                ),
+            )
+        } else {
+            (
+                "restart",
+                "Ahjo shut down while the run was going; it goes on when Ahjo starts again, or resume to continue".to_owned(),
+            )
+        };
+        let mut data = json!({"code":"coordinator_shutdown","reason":reason,"resume_allowed":true,"resume_policy":policy,"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>()}).as_object().unwrap().clone();
+        if !aborted_by.is_empty() {
+            data.insert("aborted_by".into(), aborted_by.clone().into());
+        }
+        if let Some(step) = command {
+            data.insert("blocked_card_id".into(), step.into());
+        }
+        if let Err(e) = c.append(
+            &id,
+            RunEvent {
+                kind: "run_blocked".into(),
+                timestamp: now(),
+                data,
+                ..Default::default()
+            },
+        ) {
+            eprintln!("ahjo: cannot record shutdown of run {id}: {e}");
+            *control.unrecorded.lock().unwrap() = Some(format!(
+                "Ahjo stopped the run as it shut down but could not record where it stopped{}: {e}",
+                if aborted_by.is_empty() {
+                    ""
+                } else {
+                    ", or that it is being aborted"
+                }
+            ));
         }
         c.let_go(&id, &control, done);
         return;

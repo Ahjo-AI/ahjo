@@ -70,7 +70,7 @@ It belongs to whoever wrote it.
 _Avoid_: entry
 
 **Reason**:
-The words you give when you approve, pick, stop or resume something.
+The words you give when you stop or resume something.
 _Avoid_: response
 
 ## Agents and sessions

@@ -12,7 +12,8 @@ usage() {
 usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm|desk|brain]... [--config <toml>]... [--clip <mp4>] [--out <dir>]
 
   <commit>  any commit /srv/ahjo knows (default origin/main, fetched first)
-  --page    a Swarm page to capture, as `ahjo view open` takes it: the page
+  --page    a Swarm page to capture, as `ahjo view open` takes it but opened
+            as by the user, so a session shows in a window: the page
             (sessions, files, harness, agents, issue, relays, scheduled,
             host, settings) and what to reveal on it, e.g.
             --page 'files --path README.md' (default 'sessions --session agent')
@@ -698,6 +699,18 @@ if wants brain; then
   say "brain: $(cat "$RUN/brain.start.txt")"
 fi
 
+# Opens what `ahjo view open` takes ($@) as the user's own press: an agent's
+# leaves the windows as they are and waits while a terminal is typed in.
+open_page() {
+  local args answer
+  args=$(jq -n --args '$ARGS.positional as $a | {page: $a[0]}
+    + ([range(1; $a | length; 2) | {($a[.] | ltrimstr("--") | gsub("-"; "_")): $a[. + 1]}] | add // {})' -- "$@")
+  answer=$(jq -n --argjson args "$args" '{jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: {name: "view_open", arguments: $args, _meta: {"ahjo/by-user": true}}}' |
+    curl -fsS -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      -d @- "$node/mcp") || return 1
+  jq -e '.result.isError == false' <<< "$answer" >/dev/null || { say "$answer"; return 1; }
+}
 if wants swarm; then
   for i in $(seq 1 100); do
     [ "$("$AHJO" view show --json --node $node 2>/dev/null | jq '.apps | length')" -gt 0 ] 2>/dev/null && break
@@ -710,7 +723,7 @@ if wants swarm; then
       [ "${words[$i]}" = --path ] && [ "${words[$((i + 1))]:0:1}" != / ] && words[$((i + 1))]=$S/files/${words[$((i + 1))]}
     done
     name=swarm-$(printf '%s' "$page" | tr -c 'A-Za-z0-9.' '-' | sed 's/--*/-/g; s/-$//')
-    "$AHJO" view open "${words[@]}" --node $node >/dev/null || die "view open $page refused"
+    open_page "${words[@]}" || die "view open $page refused"
     sleep 2
     step shot swarm "$RUNW\\$name.png"
     mv "$RUN/$name.png" "$out/"
@@ -730,7 +743,7 @@ for walked in "${walk[@]}"; do
       for i in "${!words[@]}"; do
         [ "${words[$i]}" = --path ] && [ "${words[$((i + 1))]:0:1}" != / ] && words[$((i + 1))]=$S/files/${words[$((i + 1))]}
       done
-      "$AHJO" view open "${words[@]}" --node $node >/dev/null || die "step '$walked' refused"
+      open_page "${words[@]}" || die "step '$walked' refused"
       sleep 1 ;;
     click|dblclick|rclick|select)
       step "$verb" "$app" $rest

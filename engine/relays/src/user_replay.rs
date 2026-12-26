@@ -1,4 +1,5 @@
-//! Validate user requests and their recorded decisions before routing.
+//! Validate the user requests of an older run, their recorded decisions and
+//! the routes those took. Nobody asks the user at a gate any more.
 use crate::RunEvent;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -99,101 +100,6 @@ pub(crate) fn validate(events: &[RunEvent]) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-pub(crate) fn route(
-    c: &crate::Coordinator,
-    id: &str,
-    control: &crate::coordinator::Control,
-    relay: &ahjo_relay_model::Relay,
-    events: &[RunEvent],
-) -> io::Result<bool> {
-    use crate::run_worker::event;
-    use serde_json::json;
-    for answer in events.iter().filter(|e| e.kind == "user_verdict_recorded") {
-        let seq = answer
-            .data
-            .get("requested_seq")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        if events.iter().any(|e| {
-            e.kind == "gate_verdict"
-                && e.gate_id == answer.gate_id
-                && e.data.get("requested_seq").and_then(|v| v.as_u64()) == Some(seq)
-        }) {
-            continue;
-        }
-        let Some(request) = events.iter().find(|e| {
-            e.seq == seq && e.kind == "user_input_requested" && e.gate_id == answer.gate_id
-        }) else {
-            continue;
-        };
-        if crate::run_pick::is_pick(request) {
-            crate::run_pick::route_user(c, id, control, relay, events, request, answer)?;
-            return Ok(true);
-        }
-        let verdict = answer
-            .data
-            .get("verdict")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let mut data = json!({"route_port":verdict,"verdict":verdict,"reason":answer.data.get("reason"),"evidence":request.data.get("evidence"),"requested_seq":seq,"input_ref":request.data.get("input_ref")});
-        for name in [
-            "kind_result_seqs",
-            "code_result_seq",
-            "code_verdict",
-            "code_reason",
-            "result_encoding",
-            "result_sha256",
-            "gate_binding_id",
-        ] {
-            if let Some(value) = request.data.get(name) {
-                data[name] = value.clone();
-            }
-        }
-        let mut per_kind = serde_json::Map::new();
-        if let Some(sequences) = request
-            .data
-            .get("kind_result_seqs")
-            .and_then(|v| v.as_object())
-        {
-            for (name, sequence) in sequences {
-                if let Some(result) = events
-                    .iter()
-                    .find(|event| Some(event.seq) == sequence.as_u64())
-                {
-                    per_kind.insert(
-                        name.clone(),
-                        result.data.get("verdict").cloned().unwrap_or_default(),
-                    );
-                }
-            }
-        }
-        per_kind.insert("user".into(), verdict.into());
-        data["per_kind"] = per_kind.into();
-        data["routed_wires"] = crate::graph::outgoing_from_port(relay, &answer.gate_id, verdict)
-            .map(|edge| edge.id.clone())
-            .collect::<Vec<_>>()
-            .into();
-        let mut e = event(
-            "gate_verdict",
-            &answer.gate_id,
-            events
-                .iter()
-                .filter(|e| {
-                    e.kind == "gate_evaluating"
-                        && e.gate_id == answer.gate_id
-                        && e.seq <= request.seq
-                })
-                .count() as i64,
-            data,
-        );
-        e.gate_id = answer.gate_id.clone();
-        e.actor = answer.actor.clone();
-        crate::run_workspace::record_verdict(c, id, control, events, e)?;
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 #[cfg(test)]

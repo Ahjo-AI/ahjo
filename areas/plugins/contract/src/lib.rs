@@ -29,7 +29,8 @@ pub struct Plugin {
     pub page: String,
 }
 
-/// Show a plugin's page in the open Swarm app's panel, beside the page it shows.
+/// Show a plugin's page in the open Swarm app's panel. In a hidden panel it
+/// waits, marked, until the user opens the panel.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginOpen {
@@ -37,11 +38,11 @@ pub struct PluginOpen {
     pub name: String,
 }
 
-/// The plugin shown, and the page the app shows beside it.
+/// The plugin, and the page the app shows beside the panel.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct PluginOpened {
     pub plugin: Plugin,
-    /// The page the app shows, with the plugin in its panel.
+    /// The page the app shows.
     pub page: Option<String>,
 }
 
