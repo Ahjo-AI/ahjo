@@ -489,7 +489,7 @@ fn without_a_state_folder_it_names_heavy() {
     assert_eq!(status.code(), Some(69));
     assert_eq!(
         machine.said(),
-        "ahjo host: Host does not give out room on this machine yet: use heavy run, or \
+        "ahjo host: Without --state it is not known whose room to ask for: use heavy run, or \
          run_gpu_job.sh for the graphics card\n"
     );
     assert!(!ran.exists());
@@ -777,7 +777,7 @@ fn a_change_outside_a_job_or_wrongly_written_changes_nothing() {
     }
     let (code, said) = tells(&["--hold=1"], None);
     assert_eq!(code, Some(69), "{said}");
-    assert!(said.contains("use heavy run"), "{said}");
+    assert!(said.contains("runs in no job"), "{said}");
     let (code, said) = tells(&["--hold=1"], Some(machine.dir.join("state")));
     assert_eq!(code, Some(69), "{said}");
     assert!(said.contains("This runs in no job"), "{said}");
@@ -1237,5 +1237,5 @@ fn its_help_needs_no_node() {
     }
     // A command's own help is the command's to give.
     let words = help(&["host", "run", "--help", "--", "sh"]);
-    assert!(words.contains("use heavy run") || words.contains("heavy run is the one to use"));
+    assert!(words.contains("Use heavy run"));
 }
