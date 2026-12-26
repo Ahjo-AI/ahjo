@@ -121,19 +121,11 @@ impl Dispatch {
             if kind == "final" && self.old_final.contains(id) {
                 continue;
             }
-            if (kind == "user_gate" || kind == "escalation") && self.logged.insert(key.clone()) {
+            if kind == "escalation" && self.logged.insert(key.clone()) {
                 self.log.record(
                     "relay",
                     false,
-                    format!(
-                        "run {}: {id}: {}",
-                        if kind == "user_gate" {
-                            "waits for you"
-                        } else {
-                            "blocked"
-                        },
-                        ask["text"].as_str().unwrap_or("")
-                    ),
+                    format!("run blocked: {id}: {}", ask["text"].as_str().unwrap_or("")),
                 );
             }
             if sent.contains(&seq)
@@ -226,21 +218,22 @@ mod tests {
         let mut start = event("run_started");
         start.data.insert("relay_slug".into(), "hello".into());
         ledger.create(start).unwrap();
-        let mut evaluating = event("gate_evaluating");
-        evaluating.gate_id = "review".into();
-        ledger.append(evaluating).unwrap();
-        let mut request = event("user_input_requested");
-        request.gate_id = "review".into();
-        request.card_id = "review".into();
-        request.data = serde_json::json!({"input_ref":{"text":"work","from_card_id":"draft"}})
-            .as_object()
-            .unwrap()
-            .clone();
-        ledger.append(request).unwrap();
+        let mut escalation = event("escalation_raised");
+        escalation.card_id = "review".into();
+        escalation.data =
+            serde_json::json!({"severity":"stop","reason":"Which way?","blocks":true})
+                .as_object()
+                .unwrap()
+                .clone();
+        ledger.append(escalation).unwrap();
         if final_run {
             ledger.append(event("run_canceled")).unwrap();
         }
-        std::fs::write(root.join("runs").join(format!("{id}.snapshot.toml")), "schema = 9\nid = 'msn_hello'\nslug = 'hello'\ntitle = 'Hello'\nrev = 1\n[[gate]]\nid = 'review'\ntitle = 'Review'\nkinds = ['user']\ncriterion = 'Approve this?'\n").unwrap();
+        std::fs::write(
+            root.join("runs").join(format!("{id}.snapshot.toml")),
+            "schema = 9\nid = 'msn_hello'\nslug = 'hello'\ntitle = 'Hello'\nrev = 1\n",
+        )
+        .unwrap();
     }
     fn dispatcher(
         root: &Path,
@@ -300,20 +293,19 @@ mod tests {
         let payload: Value = serde_json::from_str(messages.trim()).unwrap();
         assert_eq!(payload["run_id"], "run_live");
         assert_eq!(payload["relay_slug"], "hello");
-        assert_eq!(payload["gate_id"], "review");
-        assert_eq!(payload["ask"], "Approve this?");
-        assert_eq!(payload["kind"], "user_gate");
+        assert_eq!(payload["ask"], "Which way?");
+        assert_eq!(payload["kind"], "escalation");
         assert!(
             payload["body"]
                 .as_str()
                 .unwrap()
-                .contains("ahjo run approve run_live review --seq 3")
+                .contains("ahjo run resume run_live --reason")
         );
         assert!(
             log.listen()
                 .0
                 .iter()
-                .any(|event| event.text.starts_with("run waits for you:"))
+                .any(|event| event.text.starts_with("run blocked:"))
         );
         drop(d);
         let mut restarted = dispatcher(&root, &command, BTreeSet::from(["run_old".into()]), log);

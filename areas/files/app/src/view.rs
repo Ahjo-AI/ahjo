@@ -1452,10 +1452,10 @@ impl FilesPage {
                 pane::empty(t, why, Some(self.here_or_download(t, cx))).into_any_element()
             }
             Show::Text {
-                markdown: Some(blocks),
+                markdown: Some(rendering),
                 ..
             } if !o.editing && !o.source && !self.drafts.contains_key(&o.key()) => {
-                self.markdown_body(t, blocks, cx)
+                self.markdown_body(t, &rendering.blocks, cx)
             }
             Show::Text { .. }
                 if o.pretty.is_some()

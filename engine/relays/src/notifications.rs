@@ -1,6 +1,6 @@
 //! Needs-you messages projected from the durable run ledger.
 use crate::{Coordinator, Error, RunEvent};
-use ahjo_relay_model::{RunProjection, WaitingGate};
+use ahjo_relay_model::RunProjection;
 use serde_json::{Value, json};
 
 fn field<'a>(event: &'a RunEvent, name: &str) -> &'a str {
@@ -22,46 +22,6 @@ impl Coordinator {
             .find(|e| e.kind == "run_resumed")
             .map_or(0, |e| e.seq);
         if !run.r#final {
-            for gate in &run.waiting_gates {
-                if let Some(event) = events.iter().find(|e| e.seq == gate.requested_seq) {
-                    let definition = relay.gate(&gate.gate_id);
-                    let title = definition
-                        .map(|g| g.title.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&gate.gate_id);
-                    let criterion = definition.map(|g| g.criterion.as_str()).unwrap_or("");
-                    let input = event
-                        .data
-                        .get("input_ref")
-                        .and_then(|v| v.get("text"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let input = &input[..input.floor_char_boundary(input.len().min(64 * 1024))];
-                    let severity = if gate.pick.is_some() {
-                        "pick"
-                    } else {
-                        "verdict"
-                    };
-                    let commands = gate_commands(id, gate).join("\n");
-                    let subject = format!("Ahjo needs your answer: {title} ({})", relay.title);
-                    let body = format!(
-                        "{} is waiting at {title}.\n\nCriterion: {criterion}\n\nInput:\n{input}\n\n{commands}\n\nRun: {id}\nRelay: {}\n",
-                        relay.title, run.relay_slug
-                    );
-                    asks.push(message(
-                        &run,
-                        event,
-                        &relay.title,
-                        "user_gate",
-                        criterion,
-                        severity,
-                        true,
-                        title,
-                        subject,
-                        body,
-                    ));
-                }
-            }
             let escalations: Vec<_> = events
                 .iter()
                 .filter(|e| {
@@ -87,7 +47,6 @@ impl Coordinator {
                     reason,
                     field(event, "severity"),
                     true,
-                    "",
                     subject,
                     body,
                 ));
@@ -96,7 +55,6 @@ impl Coordinator {
                 && run.status == "blocked"
                 && escalations.is_empty()
                 && let Some(event) = events.iter().rev().find(|e| e.kind == "run_blocked")
-                && (field(event, "code") != "coordinator_shutdown" || run.waiting_gates.is_empty())
             {
                 let reason = field(event, "reason");
                 let subject = format!("Ahjo run blocked: {}", relay.title);
@@ -114,7 +72,6 @@ impl Coordinator {
                     reason,
                     "",
                     true,
-                    "",
                     subject,
                     body,
                 ));
@@ -140,7 +97,6 @@ impl Coordinator {
                 field(event, "reason"),
                 "",
                 false,
-                "",
                 subject,
                 body,
             ));
@@ -159,43 +115,10 @@ fn message(
     ask: &str,
     severity: &str,
     blocks: bool,
-    gate_title: &str,
     subject: String,
     body: String,
 ) -> Value {
-    json!({"run_id":run.run_id,"relay_slug":run.relay_slug,"relay_title":relay,"seq":event.seq,"kind":kind,"run_status":run.status,"card_id":event.card_id,"gate_id":event.gate_id,"gate_title":gate_title,"ask":ask,"severity":severity,"blocks":blocks,"text":subject,"subject":subject,"body":body})
-}
-
-/// The commands that answer a pending gate at its current sequence.
-pub fn gate_commands(run: &str, gate: &WaitingGate) -> Vec<String> {
-    let run = shell_word(run);
-    let gate_arg = shell_word(&gate.gate_id);
-    let seq = gate.requested_seq;
-    if let Some(pick) = &gate.pick {
-        pick["candidates"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|candidate| {
-                let step = match candidate["step_id"].as_str() {
-                    Some(step) => format!(" --step {}", shell_word(step)),
-                    None => String::new(),
-                };
-                candidate
-                    .as_i64()
-                    .or_else(|| candidate["attempt"].as_i64())
-                    .map(|attempt| {
-                        format!(
-                            "ahjo run pick {run} {gate_arg} --seq {seq}{step} --attempt {attempt}"
-                        )
-                    })
-            })
-            .collect()
-    } else {
-        ["approve", "reject"]
-            .map(|verb| format!("ahjo run {verb} {run} {gate_arg} --seq {seq}"))
-            .to_vec()
-    }
+    json!({"run_id":run.run_id,"relay_slug":run.relay_slug,"relay_title":relay,"seq":event.seq,"kind":kind,"run_status":run.status,"card_id":event.card_id,"gate_id":event.gate_id,"gate_title":"","ask":ask,"severity":severity,"blocks":blocks,"text":subject,"subject":subject,"body":body})
 }
 
 /// The supported ways to resume a blocked run.

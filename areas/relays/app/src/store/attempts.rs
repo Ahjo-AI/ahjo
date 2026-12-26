@@ -5,7 +5,6 @@
 
 use super::prices::Prices;
 use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, RunProjection, StepAttempt, StepAttempts};
-use std::collections::HashSet;
 use time::OffsetDateTime;
 
 /// Something read over HTTP for a window.
@@ -139,7 +138,6 @@ pub enum Outcome {
     Picked,
     Pass,
     Fail,
-    Waiting,
     Judging,
     Running,
     Stopped,
@@ -151,7 +149,6 @@ pub fn outcome_word(o: Outcome) -> &'static str {
         Outcome::Picked => "picked",
         Outcome::Pass => "✓ pass",
         Outcome::Fail => "✕ fail",
-        Outcome::Waiting => "waiting for you",
         Outcome::Judging => "judging",
         Outcome::Running => "running",
         Outcome::Stopped => "stopped",
@@ -162,8 +159,6 @@ pub fn outcome_word(o: Outcome) -> &'static str {
 /// Who still decides on a run's attempts.
 #[derive(Clone, Debug, Default)]
 pub struct Deciding {
-    /// The gates that wait for the user.
-    pub waiting: HashSet<String>,
     /// The run is blocked or over: no judge works on it.
     pub is_stopped: bool,
 }
@@ -171,18 +166,13 @@ pub struct Deciding {
 impl Deciding {
     pub fn of(run: &RunProjection) -> Self {
         Self {
-            waiting: (run.waiting_gates.iter())
-                .map(|gate| gate.gate_id.clone())
-                .collect(),
             is_stopped: run.r#final || run.status == "blocked",
         }
     }
 
-    /// What `gate` is at while its verdict is pending.
-    fn pending(&self, gate: &str) -> Outcome {
-        if self.waiting.contains(gate) {
-            Outcome::Waiting
-        } else if self.is_stopped {
+    /// What a gate is at while its verdict is pending.
+    fn pending(&self) -> Outcome {
+        if self.is_stopped {
             Outcome::Stopped
         } else {
             Outcome::Judging
@@ -197,14 +187,8 @@ pub fn outcome(a: &StepAttempt, deciding: &Deciding) -> Outcome {
     if a.status == "running" {
         return Outcome::Running;
     }
-    let pending = |v: &AttemptVerdict| v.pending.then(|| deciding.pending(&v.gate_id));
-    let mut pending: Vec<_> = a.verdicts.iter().filter_map(pending).collect();
-    if let Some(any) = pending.pop() {
-        return if pending.contains(&Outcome::Waiting) {
-            Outcome::Waiting
-        } else {
-            any
-        };
+    if a.verdicts.iter().any(|v| v.pending) {
+        return deciding.pending();
     }
     if a.verdicts.iter().any(|v| v.verdict == "fail") {
         return Outcome::Fail;
@@ -296,7 +280,7 @@ pub fn verdict_headline(v: &AttemptVerdict, deciding: &Deciding) -> String {
         &v.gate_title
     };
     if v.pending {
-        let word = outcome_word(deciding.pending(&v.gate_id));
+        let word = outcome_word(deciding.pending());
         return format!("{gate} · {word}");
     }
     if v.superseded {
@@ -461,11 +445,8 @@ mod tests {
         let mut asked = attempt(1, "done", "");
         asked.verdicts.push(verdict("gate", "", true));
         assert_eq!(outcome(&asked, &none), Outcome::Judging);
-        let waiting = Deciding {
-            waiting: HashSet::from(["gate".to_string()]),
-            is_stopped: false,
-        };
-        assert_eq!(outcome(&asked, &waiting), Outcome::Waiting);
+        let stopped = Deciding { is_stopped: true };
+        assert_eq!(outcome(&asked, &stopped), Outcome::Stopped);
         let mut picked = attempt(2, "done", "fail");
         picked.picked = Some(make_pick());
         assert_eq!(outcome(&picked, &none), Outcome::Picked);

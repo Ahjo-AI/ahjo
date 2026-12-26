@@ -26,7 +26,7 @@ fn session(i: usize, state: &str, harness: &str, report: Value) -> Value {
 fn run(i: usize, status: &str, updated: &str) -> Value {
     json!({
         "run_id": format!("run_{i:04}abcdef"), "number": i, "status": status,
-        "final": !matches!(status, "running" | "waiting_user" | "blocked"),
+        "final": !matches!(status, "running" | "blocked"),
         "relay_slug": "review-before-desk", "relay_id": "msn_x", "relay_rev": 3,
         "input_card_id": "inp", "issue": "ahjo-7rsp", "event_count": 9,
         "resume_allowed": false, "block_code": if status == "blocked" { "folder_changed" } else { "" },
@@ -83,7 +83,7 @@ fn busy() -> Read {
         .collect();
     let runs = vec![
         run(1, "running", "2026-12-03T11:50:00Z"),
-        run(2, "waiting_user", "2026-12-03T11:40:00Z"),
+        run(2, "blocked", "2026-12-03T11:40:00Z"),
         run(3, "blocked", "2026-12-03T10:00:00Z"),
         run(4, "failed", "2026-12-03T09:00:00Z"),
         run(5, "succeeded", "2026-12-03T08:00:00Z"),
@@ -115,7 +115,7 @@ fn a_busy_node_fits_in_eight_kilobytes_with_what_was_left_out_counted() {
     let text = serde_json::to_string(&shown).unwrap();
     assert!(text.len() < 8 * 1024, "{} bytes: {text}", text.len());
 
-    // 5 sessions ask, 5 reports are unseen, 2 runs wait, 1 failed today,
+    // 5 sessions ask, 5 reports are unseen, 2 runs are blocked, 1 failed today,
     // 1 prompt is held and 1 failed: 15, of which 10 are shown.
     assert_eq!(shown.attention.lines.len(), WHOLE.attention);
     assert_eq!(shown.attention.left_out, 15 - WHOLE.attention);
@@ -197,7 +197,7 @@ fn since_keeps_only_lines_changed_after_it_and_whole_counts() {
     let shown = shape(busy(), now(), Some(since), &WHOLE);
     let attention = refs(&shown.attention);
     // The held prompt has no time and stays, as do the sessions asking
-    // and reporting in the last quarter hour and the run waiting since
+    // and reporting in the last quarter hour and the run blocked since
     // 11:40 (the oldest, left out of ten); the block at 10:00, the failure
     // at 09:00 and the send that failed at 11:00 go.
     assert_eq!(attention[0], "tsk_0000");

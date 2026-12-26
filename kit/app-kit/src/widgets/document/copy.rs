@@ -6,7 +6,7 @@
 //! the selection goes on past it. Within one text the lines are its words
 //! alone, without the marks of the quote they stand in.
 
-use super::map::{Block, Is, Kind, Piece, Span, Stretch, Style, quote_mark};
+use ahjo_document::{Block, Is, Kind, Piece, Span, Stretch, Style, quote_mark};
 use std::ops::Range;
 
 /// The Markdown of the letters drawn for `chosen`, bytes of `text`.

@@ -11,11 +11,11 @@
 use super::copy::copied;
 use super::draw::{Set, Stand, guess, stand};
 use super::look::Look;
-use super::map::{self, Block, Kind, Piece, Reading, Style};
 use crate::menu::MenuRow;
 use crate::popup;
 use crate::text::text_select::word_at;
 use crate::widgets::select;
+use ahjo_document::{Block, Kind, Piece, Reading, Style};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyDownEvent,
@@ -326,7 +326,7 @@ impl Document {
             names: page.names.as_deref(),
             lays: page.lays.as_deref(),
         };
-        self.blocks = map::read(&self.text, &how);
+        self.blocks = ahjo_document::read(&self.text, &how);
         self.laid.clear();
         // A link pointed at is another now, or none.
         self.points_at(None, cx);

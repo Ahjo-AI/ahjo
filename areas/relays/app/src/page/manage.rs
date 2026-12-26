@@ -490,6 +490,7 @@ impl RelaysPage {
                             page.state.clear_layout();
                             page.comments = None;
                             page.editor = None;
+                            page.refused.clear();
                             page.history = undo::History::default();
                             page.reset_run(cx);
                         }

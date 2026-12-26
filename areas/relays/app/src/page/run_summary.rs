@@ -143,7 +143,7 @@ pub(super) fn run_title(number: usize, run: &Run) -> String {
 pub(super) fn state_colour(t: &Theme, run: &Run) -> Hsla {
     match run.status.as_str() {
         "failed" => t.error,
-        "blocked" | "waiting_user" => t.needs,
+        "blocked" => t.needs,
         "succeeded" => t.done,
         _ if !run.r#final => t.running,
         _ => t.text2,

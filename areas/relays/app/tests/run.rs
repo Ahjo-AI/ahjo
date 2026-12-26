@@ -28,18 +28,14 @@ struct Lab {
     sessions: OnceLock<Arc<FakeSessions>>,
     release: Mutex<Option<mpsc::Receiver<()>>>,
     watches: Mutex<Vec<Vec<u8>>>,
-    fail_gate_read: AtomicBool,
+    fail_run_read: AtomicBool,
     /// Whether reading a relay or its layout fails.
     fail_relay_read: AtomicBool,
     hold_start: AtomicBool,
     start_go: tokio::sync::Notify,
     starts_held: std::sync::atomic::AtomicUsize,
-    /// A gate's answers asked: held until `answer_go` while
-    /// `hold_answer`, refused while `fail_answer`.
-    answers: std::sync::atomic::AtomicUsize,
-    hold_answer: AtomicBool,
-    fail_answer: AtomicBool,
-    answer_go: tokio::sync::Notify,
+    /// Whether the step fails, once released.
+    fail_step: AtomicBool,
     /// Edits of a relay are held until `edit_go`, then refused.
     refuse_edits: AtomicBool,
     edits_held: std::sync::atomic::AtomicUsize,
@@ -51,15 +47,12 @@ impl Lab {
             sessions: OnceLock::new(),
             release: Mutex::new(Some(release)),
             watches: Mutex::default(),
-            fail_gate_read: AtomicBool::new(false),
+            fail_run_read: AtomicBool::new(false),
             fail_relay_read: AtomicBool::new(false),
             hold_start: AtomicBool::new(false),
             start_go: tokio::sync::Notify::new(),
             starts_held: Default::default(),
-            answers: Default::default(),
-            hold_answer: AtomicBool::new(false),
-            fail_answer: AtomicBool::new(false),
-            answer_go: tokio::sync::Notify::new(),
+            fail_step: AtomicBool::new(false),
             refuse_edits: AtomicBool::new(false),
             edits_held: Default::default(),
             edit_go: tokio::sync::Notify::new(),
@@ -117,26 +110,6 @@ impl ahjo_node_kit::Area for ObservedArea {
                         })
                     });
                 }
-                if command.name == "run_approve" || command.name == "run_reject" {
-                    let original = command.call.clone();
-                    let lab = self.1.clone();
-                    command.call = Arc::new(move |args| {
-                        let (lab, original) = (lab.clone(), original.clone());
-                        Box::pin(async move {
-                            lab.answers.fetch_add(1, Ordering::SeqCst);
-                            if lab.hold_answer.load(Ordering::SeqCst) {
-                                lab.answer_go.notified().await;
-                            }
-                            if lab.fail_answer.load(Ordering::SeqCst) {
-                                return Err(ahjo_core::Error::new(
-                                    "test_answer",
-                                    "test answer refused",
-                                ));
-                            }
-                            original(args).await
-                        })
-                    });
-                }
                 if command.name == "relay_show" || command.name == "layout_show" {
                     let original = command.call.clone();
                     let lab = self.1.clone();
@@ -154,11 +127,11 @@ impl ahjo_node_kit::Area for ObservedArea {
                     let original = command.call.clone();
                     let lab = self.1.clone();
                     command.call = Arc::new(move |args| {
-                        if lab.fail_gate_read.load(Ordering::SeqCst) {
+                        if lab.fail_run_read.load(Ordering::SeqCst) {
                             Box::pin(async {
                                 Err(ahjo_core::Error::new(
-                                    "test_gate_read",
-                                    "test gate read failure",
+                                    "test_run_read",
+                                    "test run read failure",
                                 ))
                             })
                         } else {
@@ -214,16 +187,16 @@ impl Executor for FakeSeatLab {
                 Ok::<_, anyhow::Error>(())
             })
             .map_err(|e| ahjo_core::Error::new("test", e.to_string()))?;
-        let receiver = self
-            .lab
-            .release
-            .lock()
-            .unwrap()
-            .take()
-            .expect("release receiver");
-        receiver
-            .recv_timeout(Duration::from_secs(20))
-            .expect("test releases step");
+        // Only the first attempt waits for the test.
+        let held = self.lab.release.lock().unwrap().take();
+        if let Some(receiver) = held {
+            receiver
+                .recv_timeout(Duration::from_secs(20))
+                .expect("test releases step");
+        }
+        if self.lab.fail_step.load(Ordering::SeqCst) {
+            return Err(ahjo_core::Error::new("test_step", "disk full"));
+        }
         LabExecutor.execute_step(execution, sink)
     }
 }
@@ -257,23 +230,22 @@ fn start(required_journey: bool, lab: &Arc<Lab>) -> Served<std::path::PathBuf> {
             .await
             .unwrap();
         assert!(lab.sessions.set(node.fake_sessions()).is_ok());
+        // The board's gate is the user's, as an older board's may be, and
+        // nobody can start a run on one: here a check decides it.
+        let gated = include_str!("fixtures/gated.relay.toml").replace(
+            "kinds = [\"user\"]",
+            "kinds = [\"code\"]\ncheck = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"lab-fake output\"",
+        );
         let dir = node.dir().join("relays/relays");
         std::fs::create_dir_all(&dir).unwrap();
-        // A node from before nobody could put the user on a gate started
-        // runs on such an older board; this one stands in for it.
-        std::fs::write(node.dir().join("relays/old-node-runs"), "").unwrap();
-        std::fs::write(
-            dir.join("gated.relay.toml"),
-            include_str!("fixtures/gated.relay.toml"),
-        )
-        .unwrap();
+        std::fs::write(dir.join("gated.relay.toml"), &gated).unwrap();
         std::fs::write(
             dir.join("admission-findings.relay.toml"),
             include_str!("fixtures/admission-findings.relay.toml"),
         )
         .unwrap();
         if required_journey {
-            let journey = include_str!("fixtures/gated.relay.toml")
+            let journey = gated
                 .replace("msn_gated", "msn_required_journey")
                 .replace("slug = \"gated\"", "slug = \"required-journey\"")
                 .replace("title = \"Gated\"", "title = \"Required journey\"")
@@ -299,7 +271,7 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.simulate_click(at, Modifiers::none());
 }
 #[gpui::test]
-fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
+fn starts_a_run_sees_active_step_resumes_a_block_and_shows_admission_findings(
     cx: &mut TestAppContext,
 ) {
     let (release, receiver) = mpsc::channel();
@@ -570,7 +542,7 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
     cx.run_until_parked();
     cx.deactivate_window();
     assert!(!cx.update(|window, _| window.is_window_active()));
-    lab.fail_gate_read.store(true, Ordering::SeqCst);
+    lab.fail_step.store(true, Ordering::SeqCst);
     release.send(()).unwrap();
     until(cx, "hidden relays count", |cx| {
         cx.debug_bounds("relays-count-1").is_some()
@@ -580,10 +552,9 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         !cx.shown_system_notifications().is_empty()
     });
     assert_eq!(cx.shown_system_notifications().len(), 1);
-    // An older node's user gate is the one thing that waits for a person.
     assert_eq!(
         cx.shown_system_notifications()[0].title.as_ref(),
-        "gated waits for you"
+        "gated is blocked"
     );
     let tag = cx.shown_system_notifications()[0].tag.clone();
     cx.simulate_system_notification_response(SystemNotificationResponse {
@@ -608,39 +579,15 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         .min_by(|a, b| a.partial_cmp(b).unwrap())
         .expect("the other boards fall in a later section");
     assert!(relay.origin.y < next, "the board before the next section");
-    until(cx, "user gate", |cx| cx.debug_bounds("run-gate").is_some());
+    lab.fail_step.store(false, Ordering::SeqCst);
     // Its file name stands in until the relay is read.
     until(cx, "the relay's title", |cx| {
         cx.debug_bounds("run-relay-Gated").is_some()
     });
-    assert!(cx.debug_bounds("gate-title-Review").is_some());
-    until(cx, "waiting sentence", |cx| {
-        cx.debug_bounds("run-sentence-waiting for you at Review")
-            .is_some()
+    until(cx, "the way on", |cx| {
+        cx.debug_bounds("run-redispatch").is_some()
     });
-    until(cx, "gate read failure", |cx| {
-        cx.debug_bounds("gate-retry").is_some()
-    });
-    click(cx, "gate-reason");
-    cx.simulate_input("Approved after review");
-    lab.fail_gate_read.store(false, Ordering::SeqCst);
-    click(cx, "gate-retry");
-    until(cx, "gate request", |cx| {
-        cx.debug_bounds("gate-request-loaded").is_some()
-    });
-    assert!(cx.debug_bounds("gate-source-Typed").is_some());
-    assert!(
-        cx.debug_bounds("gate-question-Review the result and decide whether to approve it.")
-            .is_some()
-    );
-    assert!(cx.debug_bounds("gate-input-quote").is_some());
-    cx.run_until_parked();
-    assert!(
-        !shell
-            .read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx))
-            .is_empty()
-    );
-    click(cx, "gate-pass");
+    click(cx, "run-redispatch");
     until(cx, "count cleared", |cx| {
         cx.debug_bounds("relays-count-1").is_none()
     });
@@ -652,15 +599,6 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
     // No repository, so nothing to land; a finished run can still be sent.
     assert!(cx.debug_bounds("run-land").is_none());
     assert!(cx.debug_bounds("run-send").is_some());
-    until(cx, "gate response under its step", |cx| {
-        cx.debug_bounds("run-verdict-Approved after review")
-            .is_some()
-    });
-    until(cx, "gate response saved", |cx| {
-        shell
-            .read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx))
-            .is_empty()
-    });
     click(cx, "run-again");
     until(cx, "start form for the same relay", |cx| {
         cx.debug_bounds("run-start").is_some()
@@ -1094,94 +1032,6 @@ fn a_choice_refused_after_a_click_elsewhere_keeps_its_card(cx: &mut TestAppConte
     );
 }
 
-/// A gate's answer in its details card: dim while it is out, a second
-/// press sends nothing, and what refused it is said in the card.
-#[gpui::test]
-fn a_gate_answer_in_its_card_waits_and_says_what_refused_it(cx: &mut TestAppContext) {
-    let (release, receiver) = mpsc::channel();
-    let lab = Lab::new(receiver);
-    let running = start(false, &lab);
-    cx.executor().allow_parking();
-    cx.update(|cx| {
-        ahjo_app_shell::prepare(cx);
-        cx.set_app_identity("io.ahjo.test", "Ahjo test");
-    });
-    let url = running.url.clone();
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        ahjo_app_shell::start(
-            &[ahjo_relays_app::build, other],
-            Some(url),
-            None,
-            window,
-            cx,
-        )
-    });
-    shell.update(cx, |s, cx| {
-        Host::new(s.hub())
-            .for_page("test", &[])
-            .ask(
-                Ask::Reveal {
-                    what: "relay".into(),
-                    id: "gated".into(),
-                    node: Some(NodeId(running.id.clone())),
-                    part: None,
-                    beside: false,
-                },
-                cx,
-            )
-            .unwrap();
-    });
-    until(cx, "relay", |cx| cx.debug_bounds("prepare-run").is_some());
-    click(cx, "prepare-run");
-    until(cx, "the start form", |cx| {
-        cx.debug_bounds("run-start").is_some()
-    });
-    click(cx, "run-input-brief");
-    cx.simulate_input("hello");
-    cx.run_until_parked();
-    click(cx, "run-start");
-    release.send(()).unwrap();
-    until(cx, "waiting at the gate", |cx| {
-        cx.debug_bounds("run-sentence-waiting for you at Review")
-            .is_some()
-    });
-    click(cx, "run-graph");
-    until(cx, "the run's board", |cx| {
-        cx.debug_bounds("relay-card-gate_review").is_some()
-    });
-    click(cx, "relay-card-gate_review");
-    until(cx, "the gate's answers on its card", |cx| {
-        cx.debug_bounds("run-details-gate-pass").is_some()
-    });
-    assert!(cx.debug_bounds("run-details-gate-pass-waiting").is_none());
-
-    lab.hold_answer.store(true, Ordering::SeqCst);
-    click(cx, "run-details-gate-pass");
-    until(cx, "the answer out, both dim", |cx| {
-        lab.answers.load(Ordering::SeqCst) == 1
-            && cx.debug_bounds("run-details-gate-pass-waiting").is_some()
-            && cx.debug_bounds("run-details-gate-fail-waiting").is_some()
-    });
-    click(cx, "run-details-gate-fail");
-    cx.run_until_parked();
-    assert_eq!(
-        lab.answers.load(Ordering::SeqCst),
-        1,
-        "a second press sends nothing while the first is out"
-    );
-
-    lab.fail_answer.store(true, Ordering::SeqCst);
-    lab.answer_go.notify_one();
-    until(cx, "the refusal in the card", |cx| {
-        cx.debug_bounds("run-details-error").is_some()
-            && cx.debug_bounds("run-details-gate-pass-waiting").is_none()
-    });
-    assert!(
-        cx.debug_bounds("run-details").is_some(),
-        "the card stays open"
-    );
-}
-
 /// Starts the app on Relays and Other, with Other shown, linked to `running`.
 fn panel_app<'a>(
     cx: &'a mut TestAppContext,
@@ -1463,7 +1313,7 @@ fn try_again_on_a_run_clears_every_read_that_failed(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| {
         Host::new(s.hub()).for_page("other", &[]).show(cx);
     });
-    lab.fail_gate_read.store(true, Ordering::SeqCst);
+    lab.fail_run_read.store(true, Ordering::SeqCst);
     lab.fail_relay_read.store(true, Ordering::SeqCst);
     cx.simulate_keystrokes("ctrl-shift-r");
     let card = format!("relays-panel-run-{run}");
@@ -1482,7 +1332,7 @@ fn try_again_on_a_run_clears_every_read_that_failed(cx: &mut TestAppContext) {
             && cx.debug_bounds("retry-run-definition").is_some()
             && cx.debug_bounds("retry-relay-definition").is_some()
     });
-    lab.fail_gate_read.store(false, Ordering::SeqCst);
+    lab.fail_run_read.store(false, Ordering::SeqCst);
     lab.fail_relay_read.store(false, Ordering::SeqCst);
     click(cx, "retry-run-definition");
     until(cx, "no error left", |cx| {

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ahjo-core = { path = "../../kit/core" }
+ahjo-document = { path = "../../kit/document" }
 imbl = "7"
 jiff = "0.2"
 # A release candidate, so pinned. It loads the library it is given.

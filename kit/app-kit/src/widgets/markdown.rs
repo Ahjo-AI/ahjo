@@ -979,7 +979,8 @@ mod tests {
 
     #[test]
     fn code_is_where_a_page_has_it() {
-        for &(text, links) in crate::widgets::document::tests::CODES {
+        let pages: &[(&str, usize)] = include!("../../../document/src/test_pages.rs");
+        for &(text, links) in pages {
             let mut words = String::new();
             for b in parse(text) {
                 match b {

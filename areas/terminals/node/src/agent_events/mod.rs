@@ -383,6 +383,7 @@ mod tests {
                     panes: vec![],
                     seat: None,
                     facts: None,
+                    counted: None,
                     activity: Default::default(),
                     waiting: vec![],
                     user: None,

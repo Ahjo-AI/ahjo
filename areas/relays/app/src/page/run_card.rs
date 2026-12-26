@@ -85,8 +85,7 @@ impl RelaysPage {
         let relay = self.run_relay()?.clone();
         let run = self.selected_run()?;
         let state = run_state::project(&run.events).states.get(&id).copied();
-        let asks_you = run.waiting_gates.iter().any(|w| w.gate_id == id);
-        let word = run_view::state_word(state, asks_you);
+        let word = run_view::state_word(state);
         let head = div()
             .flex()
             .items_center()
@@ -106,7 +105,7 @@ impl RelaysPage {
             .child(
                 div()
                     .flex_none()
-                    .text_color(run_view::state_colour(&t, state, word))
+                    .text_color(run_view::state_colour(&t, state))
                     .child(word),
             );
         let (body, acts) = if relay.steps.iter().any(|s| s.id == id) {
@@ -122,24 +121,8 @@ impl RelaysPage {
             .verb();
             (self.step_details(&t, &relay, &id, cx), vec![act])
         } else {
-            (self.run_facts(&t, &id, true, cx)?, self.gate_acts(&id, cx))
+            (self.run_facts(&t, &id)?, vec![])
         };
-        // What the user's answer met, while the card is open: the page
-        // behind says it too, hidden by the card.
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(TAB_GAP))
-            .children(self.run.error.clone().map(|error| {
-                div()
-                    .debug_selector(|| "run-details-error".into())
-                    .text_color(t.error)
-                    .child(ahjo_app_kit::widgets::select::label(
-                        "run-details-error",
-                        error,
-                    ))
-            }))
-            .child(body);
         Some(
             popup::card(
                 &t,
@@ -155,39 +138,6 @@ impl RelaysPage {
             .text_color(t.text)
             .into_any_element(),
         )
-    }
-
-    /// A gate's answers, as the card's acts: each with the first letter
-    /// of its words the other left free, dim while an answer is out.
-    fn gate_acts(&self, gate: &str, cx: &mut Context<Self>) -> Vec<CardAct> {
-        let Some((seq, answers)) = self.gate_answers(gate) else {
-            return vec![];
-        };
-        let mut taken = vec![];
-        let mut acts = vec![];
-        for (word, verdict) in answers {
-            let key = word
-                .chars()
-                .filter(|c| c.is_ascii_alphabetic())
-                .map(|c| c.to_ascii_lowercase())
-                .find(|c| !taken.contains(c));
-            let page = cx.entity().downgrade();
-            let id = gate.to_owned();
-            let mut act =
-                CardAct::new(format!("run-details-gate-{verdict}"), word, move |_, cx| {
-                    let _ = page.update(cx, |p, cx| p.verdict(&id, seq, verdict, cx));
-                })
-                .waiting(self.run.busy);
-            if let Some(k) = key {
-                taken.push(k);
-                act = act.key(k);
-            }
-            if verdict == "pass" {
-                act = act.verb();
-            }
-            acts.push(act);
-        }
-        acts
     }
 
     /// A step at a glance: who does it and how each stands, the attempt

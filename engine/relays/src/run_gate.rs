@@ -92,6 +92,15 @@ pub(crate) fn advance(
         } else {
             continue;
         };
+        // No run starts or resumes toward such a gate; none may pass it
+        // unasked either.
+        if gate.kinds.contains(&ahjo_relay_model::GateKind::User) {
+            let error = io::Error::other(format!(
+                "invalid_gate_kind: gate {:?} waits for the user, and nobody can put the user on a gate",
+                gate.id
+            ));
+            return Ok(GateAction::Failed(gate.id.clone(), error));
+        }
         let prior_code = events.iter().find(|e| {
             e.seq > anchor
                 && e.kind == "gate_kind_result"
@@ -302,12 +311,6 @@ pub(crate) fn settle_gate(
         input,
         result,
     } = settlement;
-    let kind = if result.verdict == "pass" && gate.kinds.contains(&ahjo_relay_model::GateKind::User)
-    {
-        "user_input_requested"
-    } else {
-        "gate_verdict"
-    };
     let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
     let anchor = events
         .iter()
@@ -366,43 +369,27 @@ pub(crate) fn settle_gate(
     if !sequences.is_empty() {
         data["kind_result_seqs"] = sequences.into();
     }
-    if kind == "user_input_requested" {
-        data["choices"] = json!(["pass", "fail"]);
-        data["card_id"] = gate.id.clone().into();
-        data["gate_id"] = gate.id.clone().into();
-        data["requested_by"] = gate.id.clone().into();
-        data["prompt"] = crate::run_workspace::reviewed_path(c, id, &events, input.origin.as_ref())
-            .map(|path| format!("Attempt workspace: {}", path.display()))
-            .unwrap_or_default()
-            .into();
-    } else {
-        let mut failed = false;
-        for gate_kind in ahjo_relay_model::GateKind::ALL {
-            if !gate.kinds.contains(gate_kind) {
-                continue;
-            }
-            let name = gate_kind.as_str();
-            if failed {
-                per_kind.insert(name.into(), "not_run".into());
-            } else if per_kind.get(name).and_then(|v| v.as_str()) == Some("fail") {
-                failed = true;
-            }
+    let mut failed = false;
+    for gate_kind in ahjo_relay_model::GateKind::ALL {
+        if !gate.kinds.contains(gate_kind) {
+            continue;
         }
-        data["per_kind"] = per_kind.into();
-        data["route_port"] = result.verdict.clone().into();
-        data["verdict"] = result.verdict.clone().into();
-        data["reason"] = result.reason.clone().into();
-        data["routed_wires"] = crate::graph::outgoing_from_port(relay, &gate.id, &result.verdict)
-            .map(|edge| edge.id.clone())
-            .collect::<Vec<_>>()
-            .into();
+        let name = gate_kind.as_str();
+        if failed {
+            per_kind.insert(name.into(), "not_run".into());
+        } else if per_kind.get(name).and_then(|v| v.as_str()) == Some("fail") {
+            failed = true;
+        }
     }
-    let mut e = event(
-        kind,
-        &gate.id,
-        if kind == "gate_verdict" { attempt } else { 0 },
-        data,
-    );
+    data["per_kind"] = per_kind.into();
+    data["route_port"] = result.verdict.clone().into();
+    data["verdict"] = result.verdict.clone().into();
+    data["reason"] = result.reason.clone().into();
+    data["routed_wires"] = crate::graph::outgoing_from_port(relay, &gate.id, &result.verdict)
+        .map(|edge| edge.id.clone())
+        .collect::<Vec<_>>()
+        .into();
+    let mut e = event("gate_verdict", &gate.id, attempt, data);
     e.gate_id = gate.id.clone();
     crate::run_workspace::record_verdict(c, id, control, &events, e)
 }
