@@ -159,7 +159,15 @@ impl RelaysPage {
         let words = crate::store::validation::plain_error(self.state.relay.as_ref(), words);
         let mut said = self.refused.iter_mut();
         match said.find(|r| r.words == words && r.relay.is_none()) {
-            Some(refusal) => refusal.times += 1,
+            Some(refusal) => {
+                refusal.times += 1;
+                // Two cards of one name are said in the same words: saving
+                // the one leaves the other undone.
+                refusal.change = match (refusal.change.take(), change) {
+                    (Some(first), Some(again)) if again.makes_up_for(&first) => Some(again),
+                    _ => None,
+                };
+            }
             None => self.refused.push(Refusal {
                 words,
                 times: 1,

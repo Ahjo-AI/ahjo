@@ -1024,6 +1024,46 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("relays-error").is_none());
 }
 
+/// Two cards of one name are refused in the same words: one of them moved
+/// again and saved leaves the other's move said (ahjo-zmo5, from its review).
+#[gpui::test]
+fn a_refusal_stays_said_while_another_card_of_the_name_is_not_saved(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let file = slow.file.get().unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    let same = text.replace("title = \"Done\"", "title = \"Work\"");
+    assert_ne!(same, text);
+    std::fs::write(file, same).unwrap();
+    slow.refuses_places.store(true, Ordering::SeqCst);
+    slow.holds_edits.store(true, Ordering::SeqCst);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
+    for card in ["relay-card-fmn_work", "relay-card-end_done"] {
+        let at = middle(cx, card);
+        drag(cx, at, (0., 60.));
+        until(cx, "the first move is being saved", |_| {
+            slow.waiting.load(Ordering::SeqCst) == 1
+        });
+    }
+    let port = middle(cx, "relay-port-end_done:in");
+    drag(cx, port, (0., -200.));
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "both refused, the wire being saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 3 && cx.debug_bounds("relays-error").is_some()
+    });
+    let said = first_words(cx);
+    assert!(said.contains("(2 times)"), "{said}");
+    // During that save, so that what was refused is not past for the change.
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 30.));
+    slow.refuses_places.store(false, Ordering::SeqCst);
+    slow.holds_edits.store(false, Ordering::SeqCst);
+    until(cx, "the one is saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 4 && all_saved(&shell, cx)
+    });
+    assert!(cx.debug_bounds("relays-error").is_some());
+}
+
 /// Has the move of Work refused while the wire taken off after it is still
 /// being saved.
 fn refuse_move_before_wire(slow: &Arc<Slow>, cx: &mut VisualTestContext) {
