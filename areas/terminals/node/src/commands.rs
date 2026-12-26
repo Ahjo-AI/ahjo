@@ -522,9 +522,13 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
     let of_answer = (args.cursor.as_deref()).filter(|cursor| cursor.starts_with(ANSWER));
     let mut answered = None;
     let (cut, next_cursor, text) = if let Some(cursor) = of_answer {
-        let answer = agent::kept_answer(&ctx, &session).await.map_err(|why| {
-            anyhow::anyhow!("{}: {why}; read its screen without cursor", session.name)
-        })?;
+        let (_, state) = agent::session_state(&ctx, &session).await;
+        let asks = state == SessionState::NeedsInput;
+        let answer = agent::kept_answer(&ctx, &session, asks)
+            .await
+            .map_err(|why| {
+                anyhow::anyhow!("{}: {why}; read its screen without cursor", session.name)
+            })?;
         let lines: Vec<_> = answer.text.trim_end().lines().collect();
         let cursor = Some(cursor).filter(|cursor| *cursor != ANSWER);
         let part = portion(&lines, &session, ANSWER, cursor, args.lines, 0)?;

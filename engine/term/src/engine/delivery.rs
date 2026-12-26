@@ -1254,6 +1254,20 @@ fn pid_command(pane: PaneId) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn what_follows_a_delivery_is_done_only_once_it_went_in() {
+        for delivered in [true, false] {
+            let done = Arc::new(AtomicU8::new(0));
+            let count = done.clone();
+            let delivering = Delivering::settled(delivered).then(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+            assert_eq!(done.load(Ordering::SeqCst), 0, "not before it is heard");
+            assert_eq!(delivering.await.is_ok(), delivered);
+            assert_eq!(done.load(Ordering::SeqCst), u8::from(delivered));
+        }
+    }
+
     #[test]
     fn guarded_submit_queues_branch_reply_before_later_commands() {
         let (delivery, result) = Delivery::new(4, "hello".into(), true, None);

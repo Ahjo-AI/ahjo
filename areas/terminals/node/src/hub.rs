@@ -549,7 +549,7 @@ impl Hub {
         self.events.observed(session, is_working);
     }
 
-    /// What to do once Enter has gone into `pane`, if an answer of its agent
+    /// What to do once a turn has been begun or gone on with in `pane`, if an answer of its agent
     /// is kept: that answer is over. In a session of several panes the
     /// agent's is the one that runs a harness.
     async fn new_turn(&self, pane: PaneId) -> Option<impl FnOnce() + Send + Sync + use<>> {
@@ -767,6 +767,17 @@ impl Hub {
         let turn = self.typed_turn(pane, &data).await;
         let (server, pane) = self.pane(pane).context("unknown pane")?;
         server.engine.send_input(pane, data).await?;
+        if let Some(turn) = turn {
+            turn();
+        }
+        Ok(())
+    }
+
+    /// Presses the keys that choose an option of the menu the pane's agent
+    /// shows: it goes on, so its last answer is over though no Enter went in.
+    pub async fn choose(&self, pane: PaneId, keys: Vec<u8>) -> Result<()> {
+        let turn = self.new_turn(pane).await;
+        self.send_input(pane, keys).await?;
         if let Some(turn) = turn {
             turn();
         }

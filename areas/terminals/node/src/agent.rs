@@ -367,7 +367,15 @@ fn shown_answer(
 /// The whole last answer of the session's agent, or why there is none. A chat
 /// gets none of a session in a private workspace, or of one that cannot be
 /// told not to be: asked at each call, as the list and the folder change.
-pub(crate) async fn kept_answer(ctx: &Ctx, info: &SessionInfo) -> Result<Answer, &'static str> {
+/// An agent that `asks` is within a turn, and what is kept is of one before.
+pub(crate) async fn kept_answer(
+    ctx: &Ctx,
+    info: &SessionInfo,
+    asks: bool,
+) -> Result<Answer, &'static str> {
+    if asks {
+        return Err("it has not finished its present turn");
+    }
     let answer = ctx.hub.answer(&info.id).ok_or(
         "no whole answer of it is kept (this node keeps one from the agent's own notice, until \
          its next turn or a restart of the node)",
@@ -877,10 +885,7 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     let keeps_screen = history.is_none_or(|(is_alternate, _)| is_alternate);
     let is_agent = session_harness(&info).is_some() && now.state != State::Working;
     let answer = match keeps_screen && is_agent {
-        true if now.state == State::Finished => Some(kept_answer(&ctx, &info).await),
-        true => Some(Err(
-            "no whole answer of it is kept: this node has heard of no turn it finished",
-        )),
+        true => Some(kept_answer(&ctx, &info, now.state == State::NeedsInput).await),
         false => None,
     };
     let mut detail = detail(&now, lines);
@@ -1084,7 +1089,7 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
                     info.name
                 ),
             };
-            ctx.hub.send_input(pane, keys).await?;
+            ctx.hub.choose(pane, keys).await?;
             true
         }
         _ => {
@@ -1122,7 +1127,8 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
             ReplyKind::Text
         },
         follow: Some(format!(
-            "session_show {} waits for the agent and shows its answer",
+            "session_show {} waits for the agent and shows its screen, and its whole last answer \
+             where this node has one to give",
             json!({ "session": info.name, "wait": MAX_WAIT })
         )),
     })

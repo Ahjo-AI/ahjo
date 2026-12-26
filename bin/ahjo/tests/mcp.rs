@@ -2869,12 +2869,18 @@ fn main() {
             return;
         }
         let said = said.trim();
-        if said == "ask" {
+        if said.starts_with("ask") {
             stty("-icanon");
             print!("\x1b[2J\x1b[HDo you want to proceed?\r\n› 1. Yes\r\n  2. No\r\n\r\nEsc to cancel");
             io::stdout().flush().unwrap();
             stdin.read_exact(&mut [0]).unwrap();
             stty("icanon");
+            if said == "ask, then finish" {
+                std::fs::write("chosen", "").unwrap();
+                while !std::path::Path::new("finished").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
         }
         if said == "work" {
             show("• Working (1s • esc to interrupt)");
@@ -2999,20 +3005,48 @@ fn main() {
         "{stale}"
     );
 
-    // What a change answered is recorded on disk, so a reply gives none.
-    tmux.run(&["send-keys", "-t", "open", "ask", "Enter"]);
-    ahjo_testkit::tmux::eventually_async("open asks", async || {
-        let shown = chat("session_show", json!({ "session": "open" })).await;
-        (shown["structuredContent"]["state"] == "needs-input").then_some(())
-    })
-    .await;
+    // At a question it is within a turn: what is kept is of the one before,
+    // and is over once an option is chosen, though that sends no Enter.
+    let asks = async |said: &str| {
+        tmux.run(&["send-keys", "-t", "open", said, "Enter"]);
+        ahjo_testkit::tmux::eventually_async("open asks", async || {
+            let shown = chat("session_show", json!({ "session": "open" })).await;
+            let shown = shown["structuredContent"].clone();
+            (shown["state"] == "needs-input").then_some(shown)
+        })
+        .await
+    };
     let reply = json!({ "session": "open", "text": "1" });
-    let replied = chat("session_reply", reply).await["structuredContent"].clone();
+    let asked = asks("ask").await;
+    assert!(asked.get("answer").is_none(), "{asked}");
+    let unfinished = "it has not finished its present turn";
+    let above = asked["above"].as_str().unwrap();
+    assert!(above.contains(unfinished), "{above}");
+    let refused = failed("open", "answer").await;
+    assert!(refused.contains(unfinished), "{refused}");
+    let replied = chat("session_reply", reply.clone()).await["structuredContent"].clone();
+    let follow = replied["follow"].as_str().unwrap();
+    assert!(follow.contains("session_show"), "{replied}");
+    let shown = show("open", "finished").await;
+    assert!(shown.get("answer").is_none(), "{shown}");
+    let gone = failed("open", "answer").await;
+    assert!(gone.contains("no whole answer of it is kept"), "{gone}");
+
+    // What a change answered is recorded on disk, so a reply gives no
+    // answer, though the agent finishes while it waits.
+    asks("ask, then finish").await;
+    let folder = dir.join("open");
+    let finishes = async {
+        ahjo_testkit::tmux::eventually_async("an option is chosen", async || {
+            folder.join("chosen").exists().then_some(())
+        })
+        .await;
+        finish(address, session, &short, false);
+        std::fs::write(folder.join("finished"), "").unwrap();
+    };
+    let (replied, ()) = tokio::join!(chat("session_reply", reply), finishes);
+    let replied = &replied["structuredContent"];
     assert_eq!(replied["state"], "finished", "{replied}");
-    assert!(
-        replied["follow"].as_str().unwrap().contains("session_show"),
-        "{replied}"
-    );
     assert_eq!(whole(&show("open", "finished").await).await, short);
     let record = files_named(node.home(), "connector-calls.jsonl").remove(0);
     let record = std::fs::read_to_string(record).unwrap();
