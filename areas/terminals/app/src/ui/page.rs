@@ -833,15 +833,22 @@ impl Terminals {
     /// The windows' sessions of which `these` is true are there without an
     /// act of the user's now: they keep their size until there is one.
     fn finds_sessions(&mut self, these: impl Fn(&Key) -> bool, cx: &Context<Self>) {
-        let tabs = self.settings.workspace.tabs.iter();
-        let held = (tabs.flat_map(|tab| &tab.windows)).flat_map(|window| &window.sessions);
+        let ws = &self.settings.workspace;
+        let in_view: Vec<&Key> = (ws.windows().iter())
+            .filter_map(|window| Some(&window.shown()?.key))
+            .collect();
+        let held = (ws.tabs.iter().flat_map(|tab| &tab.windows)).flat_map(|w| &w.sessions);
         let keys = held.map(|binding| &binding.key).filter(|key| these(key));
-        self.sizing.found(keys.cloned(), self.host.acts(cx));
+        let keys = keys.map(|key| (key.clone(), in_view.contains(&key)));
+        self.sizing.found(keys, self.host.acts(cx));
     }
 
     /// The user clicks or types in the session of pane `at`, in a window:
-    /// it takes the window's size.
+    /// it takes the window's size, back from another client that sized it
+    /// since too. Nothing else does: not the pointer passing, not the wheel,
+    /// and not typing in Peek.
     pub(super) fn uses_session(&mut self, at: &PaneAt, cx: &mut Context<Self>) {
+        self.fleet.retake(&at.node, at.pane);
         let session = self
             .fleet
             .get(&at.node)

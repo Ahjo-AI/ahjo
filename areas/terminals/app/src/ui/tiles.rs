@@ -1860,7 +1860,7 @@ impl Terminals {
     /// user's own act sizes it (`DESIGN.md`, Never disturb the work):
     /// [`Sizing`] tells what a window's paint alone does not. Their click or
     /// typing in a window also takes its grid back after another client
-    /// sized it (`retake` in `remote.rs` and `remotes.rs`).
+    /// sized it (`uses_session`).
     ///
     /// What an agent opens waits in a hidden panel
     /// ([`ahjo_app_kit::Host::offer_panel`]), and a session it opens that no
@@ -2403,10 +2403,8 @@ impl Terminals {
         if peek {
             window.focus(&self.peek_focus, cx);
         } else {
-            // A click is using the session here: it takes the window back
-            // from another client that sized it since. Peek sizes nothing.
+            // A click is using the session here. Peek sizes nothing.
             self.uses_session(&at, cx);
-            self.fleet.retake(&at.node, at.pane);
             self.flush(cx);
             window.focus(&self.term_focus, cx);
         }

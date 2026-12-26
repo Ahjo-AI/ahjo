@@ -65,6 +65,8 @@ pub enum May {
 struct Found {
     /// The user's acts when it was found.
     acts: u64,
+    /// Its window was in view then: no act since brings it there.
+    in_view: bool,
     seen: Option<Seen>,
     /// A moment went by, or goes by, for the app that sized it before.
     wait: Option<bool>,
@@ -75,13 +77,15 @@ struct Found {
 pub struct Sizing(HashMap<Key, Found>);
 
 impl Sizing {
-    /// Finds `keys` in the windows, the user having acted `acts` times.
-    pub fn found(&mut self, keys: impl IntoIterator<Item = Key>, acts: u64) {
-        let new = |key| {
+    /// Finds `keys` in the windows, each with whether its window is in view,
+    /// the user having acted `acts` times.
+    pub fn found(&mut self, keys: impl IntoIterator<Item = (Key, bool)>, acts: u64) {
+        let new = |(key, in_view)| {
             (
                 key,
                 Found {
                     acts,
+                    in_view,
                     ..Found::default()
                 },
             )
@@ -112,9 +116,11 @@ impl Sizing {
         let Some(found) = self.0.get_mut(key) else {
             return May::Size;
         };
+        let before = found.seen;
         match found.seen {
-            // Its window came into view by an act since it was found.
-            None if now.acts != found.acts => {
+            // Its window came into view by an act since it was found. One in
+            // view all along is only painted late, as its node lists it.
+            None if !found.in_view && now.acts != found.acts => {
                 self.0.remove(key);
                 return May::Size;
             }
@@ -131,7 +137,14 @@ impl Sizing {
             _ => found.seen = Some(now),
         }
         match sized {
-            Sized::ByNobody { .. } if claimed => May::Keep,
+            // Nobody else is there to disturb: it follows the app's window.
+            Sized::ByNobody { .. } if claimed => match before {
+                Some(seen) if seen.grid != now.grid && seen.room != now.room => {
+                    found.seen = Some(now);
+                    May::Settle
+                }
+                _ => May::Keep,
+            },
             Sized::ByNobody { ours: true } => May::Size,
             Sized::ByNobody { ours: false } => match found.wait {
                 Some(true) => May::Size,
@@ -172,7 +185,7 @@ mod tests {
     /// Sessions `a` and `b`, found when the user had acted 3 times.
     fn found() -> Sizing {
         let mut sizing = Sizing::default();
-        sizing.found([key("a"), key("b")], 3);
+        sizing.found([(key("a"), false), (key("b"), false)], 3);
         sizing
     }
 
@@ -206,7 +219,7 @@ mod tests {
     fn an_app_taking_its_own_size_as_it_starts_is_no_act() {
         let mut s = Sizing::default();
         let a = key("a");
-        s.found([a.clone()], 0);
+        s.found([(a.clone(), true)], 0);
         let at = |cols, room| Seen {
             grid: (cols, 40),
             acts: 0,
@@ -215,6 +228,24 @@ mod tests {
         assert_eq!(s.may(&a, at(80, (800., 600.)), OTHER, false), May::Keep);
         assert_eq!(s.may(&a, at(100, ROOM), OTHER, false), May::Keep);
         assert_eq!(s.may(&a, at(90, ROOM), OTHER, false), May::Keep);
+        // One it sizes, with nobody else there, follows it.
+        let mut s = Sizing::default();
+        s.found([(a.clone(), true)], 0);
+        let free = Sized::ByNobody { ours: true };
+        assert_eq!(s.may(&a, at(80, (800., 600.)), free, false), May::Size);
+        assert_eq!(s.may(&a, at(100, ROOM), free, true), May::Settle);
+        assert_eq!(s.may(&a, at(100, ROOM), free, true), May::Keep);
+    }
+
+    /// A node that starts again lists its sessions a moment after its link
+    /// opens: an act meanwhile is no act on the ones in view.
+    #[test]
+    fn an_act_before_the_first_list_is_not_on_what_was_in_view() {
+        let mut s = Sizing::default();
+        s.found([(key("a"), true), (key("hidden"), false)], 3);
+        assert_eq!(s.may(&key("a"), seen(100, 4), OTHER, false), May::Keep);
+        assert_eq!(s.may(&key("a"), seen(100, 5), OTHER, false), May::Keep);
+        assert_eq!(s.may(&key("hidden"), seen(100, 4), OTHER, false), May::Size);
     }
 
     #[test]

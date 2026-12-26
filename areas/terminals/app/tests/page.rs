@@ -1249,7 +1249,7 @@ fn a_session_changes_size_by_the_users_act_alone(cx: &mut TestAppContext) {
     let mut theirs: Value = serde_json::from_str(&text).expect("they read");
     let workspace = page.read_with(cx, |p, _| {
         let mut ws = p.settings.workspace.clone();
-        ws.bind_in(0, 1, beta, None);
+        ws.bind_in(0, 1, beta.clone(), None);
         ws.set_windows(0, 2);
         ws.focus = 0;
         ws
@@ -1365,11 +1365,81 @@ fn a_session_changes_size_by_the_users_act_alone(cx: &mut TestAppContext) {
     });
     told(cx, &page, &small);
     may_claim(cx, &page);
+
+    // The pointer over it and the wheel, both of which its program hears,
+    // and typing in Peek take nothing.
+    let hears = "printf '\\033[?1003h'; cat";
+    tmux(&running, &["send-keys", "-t", "alpha", hears, "Enter"]);
+    until(cx, "a program that hears the pointer", |cx| {
+        page.read_with(cx, |p, _| {
+            let at = p.slot_pane(0).expect("alpha");
+            let screen = p.fleet.screen(&at.node, at.pane).expect("its screen");
+            let mode = screen.lock().mode();
+            mode.intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
+        })
+    });
+    let over = cx.debug_bounds("window-0").expect("its window").center();
+    cx.simulate_mouse_move(over, None, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+        ..Default::default()
+    });
+    all_asked_is_done(cx, &running, &page, "gamma");
+    assert_eq!(
+        size_of(&running, "alpha"),
+        small,
+        "the pointer and the wheel"
+    );
+    let alpha = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    cx.update(|window, cx| page.update(cx, |p, cx| p.open_peek(alpha, window, cx)));
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, cx| p.peek_has_keys(cx)));
+    cx.simulate_input("y");
+    all_asked_is_done(cx, &running, &page, "gamma");
+    assert_eq!(size_of(&running, "alpha"), small, "typing in Peek");
+    click(cx, "peek-close".into());
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
     cx.simulate_input("x");
     until(cx, "the first app's size by typing", |cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         size_of(&running, "alpha") == shown
     });
+
+    // The first app's user has beta beside alpha and sizes it. The second
+    // app's link comes back, and its user acts before the sessions are
+    // painted there: that is no act on beta.
+    page.update(cx, |p, cx| {
+        p.settings.workspace.bind_in(0, 1, beta.clone(), None);
+        p.settings.workspace.set_windows(0, 2);
+        p.sync(cx);
+        cx.notify();
+    });
+    until(cx, "beta beside alpha", |cx| {
+        page.read_with(cx, |p, _| p.slot_pane(1).is_some())
+    });
+    cx.run_until_parked();
+    click(cx, "window-1".into());
+    let theirs = sized_by(cx, &page, 1);
+    other.update(|window, cx| {
+        second.update(cx, |p, cx| {
+            p.link_changed(&node, Some(LinkState::Connecting), window, cx);
+            p.link_changed(&node, Some(LinkState::Open), window, cx);
+            p.sync(cx);
+        });
+        let hub = second_shell.read(cx).hub().clone();
+        hub.update(cx, |h, _| h.act_in_panel(None));
+    });
+    tmux(&running, &["new-session", "-d", "-s", "delta"]);
+    until(other, "the sessions listed again there", |cx| {
+        second.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "delta"))
+    });
+    all_asked_is_done(other, &running, &second, "gamma");
+    assert_eq!(size_of(&running, "beta"), theirs, "an act before the list");
     drop(second_shell);
     let _ = std::fs::remove_dir_all(folder);
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));

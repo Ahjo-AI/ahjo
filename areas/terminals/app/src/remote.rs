@@ -304,7 +304,9 @@ impl Remote {
         // One that went before it listed anything sized nothing yet.
         if self.known {
             self.known = false;
-            self.sized_before = Some(self.claimed.keys().copied().collect());
+            // Where another client took the seat since, that one sized it.
+            let sized = self.claimed.keys().copied();
+            self.sized_before = Some(sized.filter(|pane| self.has_seat(*pane)).collect());
         }
         self.claimed.clear();
         unanswered
@@ -527,11 +529,10 @@ impl Remote {
             .find(|s| s.panes.iter().any(|p| p.id == pane))
     }
 
-    /// Types into a pane. A pane this app sizes that shows another grid
-    /// than the one claimed has been sized by a client used since: typing
-    /// here takes it back.
+    /// Sends a pane's program what was typed, or what the pointer did. That
+    /// sizes nothing: a click or typing in a window also calls
+    /// [`Self::retake`].
     pub fn input(&mut self, pane: u32, bytes: &[u8]) {
-        self.retake(pane);
         self.send(Up::Input(pane, bytes.to_vec()));
     }
 
@@ -583,10 +584,13 @@ impl Remote {
     /// Whether this app holds the pane's seat: it claimed it, or the node
     /// says so (a list sent before our claim arrived may have said not).
     pub fn holds(&self, pane: u32) -> bool {
-        self.claimed.contains_key(&pane)
-            || self
-                .session_of_pane(pane)
-                .is_some_and(|s| s.seat == Some(SizingPane::Mine))
+        self.claimed.contains_key(&pane) || self.has_seat(pane)
+    }
+
+    /// The node's last list says this app sizes the pane.
+    fn has_seat(&self, pane: u32) -> bool {
+        self.session_of_pane(pane)
+            .is_some_and(|s| s.seat == Some(SizingPane::Mine))
     }
 
     pub fn release(&mut self, pane: u32) {
@@ -928,10 +932,11 @@ mod tests {
     }
 
     /// A pane is sized by whoever was used last: the same grid is claimed
-    /// once, typing takes the pane back once another client has resized
-    /// it, and not again while that claim is on its way.
+    /// once, using it takes the pane back once another client has resized
+    /// it, and not again while that claim is on its way. Input alone, as
+    /// from the wheel or from Peek, takes nothing.
     #[test]
-    fn typing_takes_back_a_pane_another_client_sized() {
+    fn using_a_pane_takes_it_back_from_another_client() {
         let mut client = Remote::new("node", Screens::default());
         client.opened();
         let screen = Arc::new(Mutex::new(Screen::new(100, 30)));
@@ -941,18 +946,52 @@ mod tests {
         client.claim(7, 100, 30);
         assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
 
-        // Typing while the pane shows our grid claims nothing.
-        client.input(7, b"a");
+        // Using it while the pane shows our grid claims nothing.
+        client.retake(7);
         assert!(claims(&mut client).is_empty());
 
         // Another client was used and the pane took its size.
         *screen.lock() = Screen::new(120, 40);
-        client.input(7, b"b");
+        client.retake(7);
         assert!(claims(&mut client).is_empty(), "the claim just went");
         client.claimed.get_mut(&7).unwrap().at -= RETAKE_EVERY;
-        client.input(7, b"c");
+        client.input(7, b"a");
+        assert!(claims(&mut client).is_empty(), "input alone");
+        client.retake(7);
         assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
-        client.input(7, b"d");
+        client.retake(7);
         assert!(claims(&mut client).is_empty(), "once a second at most");
+    }
+
+    /// Two apps claimed the pane, the second one last. Their node starts
+    /// again, and only that one is said to have sized it before.
+    #[test]
+    fn of_two_apps_that_lose_the_link_the_last_to_size_it_did() {
+        let list = |seat, foreign| {
+            Down::Sessions(vec![Session {
+                id: "$1".into(),
+                name: "agent".into(),
+                panes: vec![ahjo_terminals_contract::Pane {
+                    id: 7,
+                    ..Default::default()
+                }],
+                seat,
+                foreign,
+                ..Default::default()
+            }])
+        };
+        let sized_before = |seat| {
+            let mut app = Remote::new("node", Screens::default());
+            app.opened();
+            app.frame(list(None, Some(0)));
+            app.claim(7, 100, 30);
+            app.frame(list(Some(seat), Some(0)));
+            app.closed();
+            app.opened();
+            app.frame(list(None, Some(0)));
+            app.sized_before(7)
+        };
+        assert!(!sized_before(SizingPane::Other));
+        assert!(sized_before(SizingPane::Mine));
     }
 }
