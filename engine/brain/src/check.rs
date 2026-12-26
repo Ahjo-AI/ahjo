@@ -1,6 +1,7 @@
 //! What is wrong in a brain. A problem is for whoever wrote the page to fix;
 //! a warning never refuses a page.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -557,39 +558,59 @@ impl Check<'_> {
     /// neither quote nor link a source.
     fn unquoted(&self, path: &str, body: &str, volatile: &Regex) -> Vec<String> {
         let quoted = Regex::new(r#"(?:^|\n)\s*>|"[^"]{15,400}"|“[^”]{15,400}”"#).unwrap();
-        let list = Regex::new(r"^\s*(?:>|[-*]\s|\d+\.\s)").unwrap();
-        let gap = Regex::new(r"\n\s*\n").unwrap();
-        let paragraphs: Vec<&str> = gap.split(body).collect();
-        // Looked up only when a page cites such a file at all.
-        let mut committed: Option<String> = None;
-        let mut found: Vec<String> = Vec::new();
-        for (at, paragraph) in paragraphs.iter().enumerate() {
-            for reference in volatile.find_iter(paragraph) {
-                let reference = reference.as_str();
-                let before = committed.get_or_insert_with(|| committed_text(self.root, path));
-                // A pattern may match between two letters, which is no file.
-                if reference.is_empty()
-                    || found.iter().any(|known| known == reference)
-                    || (volatile.find_iter(before)).any(|known| known.as_str() == reference)
-                {
-                    continue;
-                }
-                // The quote may follow: as a block quote, or per list item.
-                let near = match paragraphs.get(at + 1).filter(|next| list.is_match(next)) {
-                    Some(next) => format!("{paragraph}\n\n{next}"),
-                    None => (*paragraph).to_owned(),
-                };
-                let is_backed = quoted.is_match(&without_code(&near))
-                    || (links(&near, path).iter()).any(|link| {
-                        (self.pages.named(link)).is_ok_and(|slug| self.is_source(&slug))
-                    });
-                if !is_backed {
-                    found.push(reference.to_owned());
-                }
+        let committed = || committed_text(self.root, path);
+        unbacked(body, volatile, committed, |near| {
+            quoted.is_match(&without_code(near))
+                || (links(near, path).iter())
+                    .any(|link| (self.pages.named(link)).is_ok_and(|slug| self.is_source(&slug)))
+        })
+    }
+}
+
+/// What `volatile` finds in `body` and not in the `committed` text, each once,
+/// in paragraphs that are not backed. `is_backed` reads a whole paragraph, so
+/// it is asked once for each, however many references that has.
+fn unbacked(
+    body: &str,
+    volatile: &Regex,
+    committed: impl FnOnce() -> String,
+    mut is_backed: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    let list = Regex::new(r"^\s*(?:>|[-*]\s|\d+\.\s)").unwrap();
+    let gap = Regex::new(r"\n\s*\n").unwrap();
+    let paragraphs: Vec<&str> = gap.split(body).collect();
+    // A pattern may match between two letters, which is no file.
+    let references = |text| (volatile.find_iter(text)).filter(|found| !found.is_empty());
+    // Looked up only when a page cites such a file at all.
+    if !(paragraphs.iter()).any(|paragraph| references(paragraph).next().is_some()) {
+        return Vec::new();
+    }
+    let committed = committed();
+    let mut known: HashSet<&str> = references(&committed).map(|it| it.as_str()).collect();
+    let mut found: Vec<String> = Vec::new();
+    for (at, paragraph) in paragraphs.iter().enumerate() {
+        let mut new = (references(paragraph).map(|it| it.as_str()))
+            .filter(|reference| !known.contains(reference))
+            .peekable();
+        if new.peek().is_none() {
+            continue;
+        }
+        // The quote may follow: as a block quote, or per list item.
+        let near = match paragraphs.get(at + 1).filter(|next| list.is_match(next)) {
+            Some(next) => Cow::Owned(format!("{paragraph}\n\n{next}")),
+            None => Cow::Borrowed(*paragraph),
+        };
+        if is_backed(&near) {
+            continue;
+        }
+        let new: Vec<&str> = new.collect();
+        for reference in new {
+            if known.insert(reference) {
+                found.push(reference.to_owned());
             }
         }
-        found
     }
+    found
 }
 
 /// [`ambiguous`] for whoever may not read the brain ([`Finding::unread`]).
@@ -609,13 +630,14 @@ fn ambiguous(slugs: &[String]) -> String {
 /// cannot be looked at, each with which it is.
 fn missing(body: &str, folders: &[String]) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
+    let mut known = HashSet::new();
     for (_, target) in host_links(&without_code(body), folders) {
         let why = match gone(&target) {
             Ok(None) => continue,
             Ok(Some(file)) => format!("{file}, which does not exist"),
             Err(why) => why,
         };
-        if !missing.contains(&why) {
+        if known.insert(why.clone()) {
             missing.push(why);
         }
     }
@@ -743,6 +765,33 @@ mod tests {
 
     /// A linked folder and a `..` after it lead to where the link's words
     /// say, not on from the folder it stands for (ahjo-nfg8).
+    #[test]
+    fn a_paragraph_is_read_once_however_many_files_it_cites() {
+        let volatile = Regex::new(r"~/\.codex/sessions/\S+").unwrap();
+        let mut long = String::new();
+        let mut cited = 0;
+        while long.len() < 512 * 1024 {
+            long.push_str(&format!("~/.codex/sessions/{cited} "));
+            cited += 1;
+        }
+        let body = format!("None here.\n\n{long}\n\nAgain ~/.codex/sessions/1 alone.\n");
+        let known = || "~/.codex/sessions/0".to_owned();
+        let mut read = Vec::new();
+        let found = unbacked(&body, &volatile, known, |near| {
+            read.push(near.len());
+            false
+        });
+        assert_eq!(found.len(), cited - 1, "each but the one that was there");
+        assert_eq!(read, [long.len()]);
+
+        // One that a paragraph backs is still told of where another does not.
+        let body = "Said in ~/.codex/sessions/2.\n\n> so\n\nBare ~/.codex/sessions/2.\n";
+        let found = unbacked(body, &volatile, known, |near| near.contains("> so"));
+        assert_eq!(found, ["~/.codex/sessions/2."]);
+        let none = || panic!("no file is cited");
+        assert!(unbacked("Words.\n", &volatile, none, |_| false).is_empty());
+    }
+
     #[test]
     fn a_link_is_looked_up_where_its_words_lead() {
         let home = tempfile::tempdir().unwrap();

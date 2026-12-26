@@ -643,6 +643,25 @@ fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
     }
 }
 
+#[test]
+fn a_chat_that_may_not_read_writes_pages_up_to_a_size() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let long = |length: usize| format!("{NOTE}{}\n", "x".repeat(length - NOTE.len() - 1));
+    let written = |chat: &Chat, slug: &str, length: usize| {
+        let mut page = new_page(slug);
+        page["content"] = long(length).into();
+        chat.calls("brain_write_page", page)
+    };
+    let writer = Chat::new(&home, "pine", "write");
+    let reader = Chat::new(&home, "oak", "read,write");
+    let (code, message) = written(&writer, "elm", 256 * 1024 + 1).unwrap_err();
+    assert_eq!(code, "bad_request", "{message}");
+    holds(&message, &["at most 262144 bytes", "this has 262145"]);
+    written(&writer, "elm", 256 * 1024).unwrap();
+    written(&reader, "fir", 256 * 1024 + 1).unwrap();
+}
+
 /// One that may only write cannot test what a page says: an edit that is not
 /// made is answered the same whether its old text is there or not (ahjo-ndl6).
 #[test]

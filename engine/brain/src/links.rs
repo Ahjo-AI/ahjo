@@ -2,6 +2,7 @@
 //! and relative links to `.md` files. Code shows syntax, it does not link.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::{Captures, Match, Regex};
@@ -26,13 +27,11 @@ fn is_elsewhere(target: &str) -> bool {
 
 /// The slugs `body`, the page at `path`, links to as written, each once.
 pub fn links(body: &str, path: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for (slug, _) in targets(body, path) {
-        if !found.contains(&slug) {
-            found.push(slug);
-        }
-    }
-    found
+    let mut known = HashSet::new();
+    (targets(body, path).into_iter())
+        .map(|(slug, _)| slug)
+        .filter(|slug| known.insert(slug.clone()))
+        .collect()
 }
 
 /// The slug each link in `body`, the page at `path`, is to, and its target as
@@ -68,6 +67,8 @@ pub fn broken_over_lines(body: &str) -> Vec<usize> {
     static OPEN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[\[([^\]\[|#\x00]+)[^\]\[]*\]\]").unwrap());
     let text = blanked(body);
+    // The line of the last one, and the byte that it begins at.
+    let (mut line, mut at) = (0, 0);
     (OPEN.captures_iter(&text))
         .filter(|link| !link[1].trim().is_empty())
         .map(|link| link.get_match())
@@ -76,7 +77,11 @@ pub fn broken_over_lines(body: &str) -> Vec<usize> {
             let mut lines = link.as_str().lines();
             link.as_str().contains('\n') && lines.all(|line| !line.trim().is_empty())
         })
-        .map(|link| text[..link.start()].matches('\n').count())
+        .map(|link| {
+            line += text[at..link.start()].matches('\n').count();
+            at = link.start();
+            line
+        })
         .collect()
 }
 
