@@ -265,7 +265,7 @@ broken refuses every request and is never taken for an empty machine;
 are alive and the record, and keeps the broken one.
 
 **Host is in charge where its state folder has `settings.toml`.** heavy and
-gpu-lock are to look for that one file. `ahjo host create --settings` puts it
+gpu-lock look for that one file. `ahjo host create --settings` puts it
 there after the ledger, and `ahjo host close` takes it away after the ledger,
 and only while nothing runs, waits or is reserved. So nobody gives out room
 that Host gives out too, whatever moment either is stopped at.

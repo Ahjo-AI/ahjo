@@ -69,7 +69,7 @@ it again.
 | `ctrl_c_while_the_grant_is_written_gives_the_slot_back` | Carried. S `a_signal_before_the_gate_opens_prevents_the_start`, `killed_at_any_step_a_starter_leaves_no_job_or_a_job_with_its_grant` |
 | `the_next_line_says_how_many_were_lost` | Changed. None is lost: lines wait in the ledger. A `a_record_that_cannot_be_written_loses_no_line_and_holds_nobody_up` |
 | `a_line_cut_short_by_a_full_disk_does_not_swallow_the_next` | Carried. A `a_record_that_cannot_be_written_loses_no_line_and_holds_nobody_up` |
-| `writers_at_once_tear_no_line` | Carried among Host's own, which write under the lock: A `twenty_asking_at_once_never_pass_the_limits` reads every line back. Open for Host beside heavy in one record: until the cutover (ahjo-dfmr) each has its own |
+| `writers_at_once_tear_no_line` | Carried among Host's own, which write under the lock: A `twenty_asking_at_once_never_pass_the_limits` reads every line back. Host and heavy never write at once: only one of them gives out the room |
 | `only_this_machines_own_queues_are_recorded` | Dropped. The record's path is given by the caller, and a test gives its own |
 | `every_reason_a_tool_gives_has_a_kind` | Dropped. The reasons are one type, which the compiler checks |
 
