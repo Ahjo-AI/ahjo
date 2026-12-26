@@ -241,10 +241,18 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 version: "1.2.3".into(),
                 protocol: PROTOCOL,
                 off: vec![],
-                closed: vec![ClosedArea {
-                    area: "relays".into(),
-                    why: "w".into(),
-                }],
+                closed: vec![
+                    ClosedArea {
+                        area: "relays".into(),
+                        passes: false,
+                        why: "w".into(),
+                    },
+                    ClosedArea {
+                        area: "harness".into(),
+                        passes: true,
+                        why: "w".into(),
+                    },
+                ],
             }
             .encode(),
         ),

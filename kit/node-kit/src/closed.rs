@@ -2,7 +2,9 @@
 //! out, and named with why wherever it is asked for, while the rest of the
 //! node starts. Only what an area fails with as [`Unopened`] closes it. Any
 //! other failure, such as a bad setting or data another node holds, ends the
-//! start: the node would not be the one the user set up.
+//! start: the node would not be the one the user set up. An area is closed at
+//! once, or after a few more tries when its failure is one that passes
+//! ([`Unopened::passing`]).
 
 use std::path::Path;
 
@@ -14,7 +16,10 @@ use crate::Listing;
 /// not open. An area that provides others an interface does not fail with it:
 /// they would find the interface missing, and the start would end.
 #[derive(Debug)]
-pub struct Unopened(String);
+pub struct Unopened {
+    why: String,
+    passes: bool,
+}
 
 impl Unopened {
     /// `what` names what the node now lacks (`relays and runs`), and `why`
@@ -22,13 +27,23 @@ impl Unopened {
     /// both, so neither quotes a stored file. The node's own folder is taken
     /// out of them.
     pub fn new(what: &str, why: impl std::fmt::Display) -> Self {
-        Self(format!("The node's {what} could not be read: {why}"))
+        Self {
+            why: format!("The node's {what} could not be read: {why}"),
+            passes: false,
+        }
+    }
+
+    /// Whether the failure is of a kind that passes by itself, such as too
+    /// many open files: the start then builds the area again, from its first
+    /// step, before it closes it.
+    pub fn passing(self, passes: bool) -> Self {
+        Self { passes, ..self }
     }
 }
 
 impl std::fmt::Display for Unopened {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.why)
     }
 }
 
@@ -46,11 +61,12 @@ impl Closed {
     /// The area `listed` as closed by `error`, if that is what `error` does
     /// on the node whose folder is `dir`.
     pub fn by(error: &anyhow::Error, listed: &Listing, dir: &Path) -> Option<Self> {
-        let Unopened(why) = error.downcast_ref()?;
+        let Unopened { why, passes } = error.downcast_ref()?;
         Some(Self {
             area: listed.name,
             said: ClosedArea {
                 area: listed.name.into(),
+                passes: *passes,
                 why: without_folder(why, dir),
             },
             commands: listed.commands,

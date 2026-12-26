@@ -369,6 +369,78 @@ async fn an_area_that_cannot_open_its_stored_data_is_closed_and_says_why() {
     node.stop().await.unwrap();
 }
 
+/// Builds the lights, whose command is `command`, but fails its first
+/// `failures` tries as `passes` says, in the first step or in the finish.
+fn failing(
+    command: &'static str,
+    failures: u32,
+    passes: bool,
+    in_finish: bool,
+) -> (Build, &'static AtomicU32) {
+    let tries: &'static AtomicU32 = Box::leak(Box::default());
+    let build = move |_: &Setup| {
+        let open = move || {
+            if tries.fetch_add(1, Ordering::Relaxed) < failures {
+                return Err(Unopened::new(command, "it failed").passing(passes).into());
+            }
+            Ok(Arc::new(Lights { command }) as Arc<dyn Area>)
+        };
+        match in_finish {
+            true => Built::then(move |_| open()),
+            false => open().map(Built::Now),
+        }
+    };
+    (Box::leak(Box::new(build)), tries)
+}
+
+/// An area whose stored data fails to open with an error that passes is
+/// tried again and opens, whichever step failed. One that keeps failing so is
+/// closed after three more tries, and one whose error stays is not tried
+/// again; only the first is said to be helped by a restart (ahjo-e5q1).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_whose_failure_passes_is_tried_again() {
+    let (built_late, _) = failing("early_dim", 1, true, false);
+    let (finished_late, _) = failing("late_dim", 1, true, true);
+    let (busy, busy_tries) = failing("busy_dim", u32::MAX, true, true);
+    let (torn, torn_tries) = failing("torn_dim", u32::MAX, false, false);
+    let areas = [
+        listed("early", &[0x70..=0x70], &["early_dim"], built_late),
+        listed("late", &[0x71..=0x71], &["late_dim"], finished_late),
+        listed("busy", &[0x72..=0x72], &["busy_dim"], busy),
+        listed("torn", &[0x73..=0x73], &["torn_dim"], torn),
+    ];
+    // Each would serve the lights' one route.
+    let node = start(&areas[1..], "").await.unwrap();
+    let (status, body) = post(&node, "/api/call/late_dim", json!({ "level": 3 }), "").await;
+    assert_eq!(status, 200, "{body}");
+    let why = |name: &str| format!("The node's {name}_dim could not be read: it failed");
+    let (_, body) = post(&node, "/api/call/area_list", json!({}), "").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["areas"],
+        json!([
+            { "name": "late", "state": "ready" },
+            { "name": "busy", "state": "closed", "why": why("busy") },
+            { "name": "torn", "state": "closed", "why": why("torn") },
+        ])
+    );
+    for (name, tries, tried, then) in [
+        ("busy", busy_tries, 4, "Restarting the node may help."),
+        ("torn", torn_tries, 1, "Repair it and restart the node."),
+    ] {
+        assert_eq!(tries.load(Ordering::Relaxed), tried, "{name}");
+        let (_, body) = post(&node, &format!("/api/call/{name}_dim"), json!({}), "").await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let said = format!("{}. {then}", why(name));
+        assert_eq!(body["error"]["message"], said, "{name}");
+    }
+    node.stop().await.unwrap();
+
+    let node = start(&areas[..1], "").await.unwrap();
+    let (status, body) = post(&node, "/api/call/early_dim", json!({ "level": 3 }), "").await;
+    assert_eq!(status, 200, "{body}");
+    node.stop().await.unwrap();
+}
+
 /// Only stored data that does not open closes an area: a bad setting, or any
 /// other failure, still ends the start.
 #[tokio::test(flavor = "multi_thread")]

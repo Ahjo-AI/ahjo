@@ -260,7 +260,7 @@ pub async fn start_with_config_commit(
         provided: Provided::default(),
         commands: Commands::default(),
     };
-    let (built, off, closed) = build(&setup, areas)?;
+    let (built, off, closed) = build(&setup, areas).await?;
     let own = Arc::new(Own {
         config: setup.config.clone(),
         areas: names.clone(),
@@ -393,26 +393,31 @@ impl Running {
     }
 }
 
+/// How long the start waits before each further try of the areas that failed
+/// with an error that passes: one wait for all of them.
+const TRIED_AGAIN_AFTER: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(750),
+];
+
 /// Builds the areas the config leaves on, and names those it turns off and
 /// those that closed ([`crate::closed`]). Each area is built and fills what
 /// it provides, then those that read what others provide finish: the list's
-/// order does not matter.
-pub(crate) fn build(
+/// order does not matter. Areas that failed with an error that passes are
+/// then tried again together, both steps anew; they provide nothing, so the
+/// others are whole without them.
+pub(crate) async fn build(
     setup: &Setup,
     areas: &[Listing],
 ) -> Result<(BuiltAreas, Vec<&'static str>, Vec<Closed>)> {
+    let closes = |listed: &Listing, error: anyhow::Error| {
+        Closed::by(&error, listed, &setup.dir)
+            .ok_or_else(|| error.context(format!("starting {}", listed.name)))
+    };
     let mut started = Vec::new();
     let mut off = Vec::new();
-    let mut closed = Vec::new();
-    let mut close = |listed: &Listing, error: anyhow::Error| {
-        let Some(area) = Closed::by(&error, listed, &setup.dir) else {
-            return Err(error.context(format!("starting {}", listed.name)));
-        };
-        eprintln!("ahjo: the area {} is closed. {}", area.area, area.said);
-        (setup.events).record(area.area, true, area.said.to_string());
-        closed.push(area);
-        Ok(())
-    };
+    let mut failed = Vec::new();
     for &listed in areas {
         if !setup.config.enabled(listed.name)? {
             off.push(listed.name);
@@ -420,22 +425,59 @@ pub(crate) fn build(
         }
         match (listed.build)(setup) {
             Ok(area) => started.push((listed, area)),
-            Err(error) => close(&listed, error)?,
+            Err(error) => failed.push((listed, closes(&listed, error)?)),
         }
     }
     setup.provided.seal();
     let mut built = Vec::new();
     for (listed, area) in started {
-        let area = match area {
-            Built::Now(area) => Ok(area),
-            Built::Then(finish) => finish(&setup.provided),
-        };
-        match area {
+        match finish(setup, area) {
             Ok(area) => built.push((listed, area)),
-            Err(error) => close(&listed, error)?,
+            Err(error) => failed.push((listed, closes(&listed, error)?)),
         }
     }
+    for wait in TRIED_AGAIN_AFTER {
+        let (again, stay): (Vec<_>, Vec<_>) =
+            (failed.into_iter()).partition(|(_, closed)| closed.said.passes);
+        failed = stay;
+        if again.is_empty() {
+            break;
+        }
+        for (_, closed) in &again {
+            eprintln!(
+                "ahjo: the area {} is tried again in {} ms. {}.",
+                closed.area,
+                wait.as_millis(),
+                closed.said.why
+            );
+        }
+        tokio::time::sleep(wait).await;
+        for (listed, _) in again {
+            match (listed.build)(setup).and_then(|area| finish(setup, area)) {
+                Ok(area) => {
+                    eprintln!("ahjo: the area {} opened when tried again.", listed.name);
+                    built.push((listed, area));
+                }
+                Err(error) => failed.push((listed, closes(&listed, error)?)),
+            }
+        }
+    }
+    // One that opened late stands where the list has it.
+    built.sort_by_key(|(listed, _)| areas.iter().position(|area| area.name == listed.name));
+    let closed: Vec<Closed> = failed.into_iter().map(|(_, closed)| closed).collect();
+    for area in &closed {
+        eprintln!("ahjo: the area {} is closed. {}", area.area, area.said);
+        (setup.events).record(area.area, true, area.said.to_string());
+    }
     Ok((built, off, closed))
+}
+
+/// The second step of building an area, for one that has it.
+fn finish(setup: &Setup, area: Built) -> anyhow::Result<Arc<dyn Area>> {
+    match area {
+        Built::Now(area) => Ok(area),
+        Built::Then(finish) => finish(&setup.provided),
+    }
 }
 
 /// Lets areas run one another's commands through the same calls, once every

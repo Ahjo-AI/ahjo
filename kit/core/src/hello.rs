@@ -39,6 +39,10 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ClosedArea {
     pub area: String,
+    /// The failure is of a kind that passes, such as too many open files or a
+    /// full disk: the next start may open the area with nothing repaired.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passes: bool,
     /// What could not be read, and why: `The node's relays could not be
     /// read: ...`, without a period.
     pub why: String,
@@ -47,7 +51,11 @@ pub struct ClosedArea {
 /// What a page and a refused command say of it.
 impl std::fmt::Display for ClosedArea {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}. Repair it and restart the node.", self.why)
+        let then = match self.passes {
+            true => "Restarting the node may help",
+            false => "Repair it and restart the node",
+        };
+        write!(f, "{}. {then}.", self.why)
     }
 }
 
@@ -105,6 +113,7 @@ mod tests {
         let closed = Hello {
             closed: vec![ClosedArea {
                 area: "relays".into(),
+                passes: true,
                 why: "torn".into(),
             }],
             ..h

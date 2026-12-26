@@ -168,11 +168,12 @@ pub fn build(setup: &Setup) -> Result<Built> {
         home.path = path.iter().map(|p| setup.config.path(p)).collect();
     }
     // Bringing the agents up to date reads the relays beside them.
-    let unopened = |error| {
+    let unopened = |error: ahjo_relay_engine::Error| {
         Unopened::new(
             "harnesses",
             ahjo_relay_engine::Store::unopened_in(&setup.dir, &error),
         )
+        .passing(ahjo_relay_engine::Store::passes(&error))
     };
     ahjo_relay_engine::Store::upgrade_agents_in(&setup.dir).map_err(unopened)?;
     let root = ahjo_relay_engine::Store::root_in(&setup.dir);

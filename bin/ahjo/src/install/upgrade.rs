@@ -1522,6 +1522,7 @@ mod tests {
     fn closed(area: &str) -> Vec<ClosedArea> {
         vec![ClosedArea {
             area: area.into(),
+            passes: false,
             why: "torn".into(),
         }]
     }

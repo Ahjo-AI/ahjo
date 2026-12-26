@@ -67,6 +67,12 @@ impl Store {
         crate::unopened::said(node_dir, error)
     }
 
+    /// Whether that error is of a kind that passes by itself, such as too
+    /// many open files, so that opening again may work.
+    pub fn passes(error: &Error) -> bool {
+        crate::unopened::passes(error)
+    }
+
     /// Puts back the old copy of every stored file the running build's
     /// starts upgraded, for the build before it, which `ahjo upgrade`
     /// returns to when the new one fails. Answers the files put back; a

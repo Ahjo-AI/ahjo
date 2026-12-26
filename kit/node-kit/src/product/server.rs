@@ -103,7 +103,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         provided: Provided::default(),
         commands: Commands::default(),
     };
-    let (built, off, closed) = serve::build(&setup, areas)?;
+    let (built, off, closed) = serve::build(&setup, areas).await?;
     let offered = || built.iter().filter_map(|(_, area)| area.agent_tools());
     let reading = offered().map(|mut area| {
         // An agent that answers a question from these is not to ask another.

@@ -191,6 +191,47 @@ async fn an_area_that_cannot_open_its_stored_data_is_closed_and_the_node_starts(
     }
 }
 
+/// Harness and Relays, whose stored agents fail to read once with the
+/// system's own read error, open when tried again (ahjo-e5q1).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn areas_that_fail_to_read_once_open_when_tried_again() {
+    use ahjo_node_kit::{Built, Listing, Setup, Unopened};
+    const MARKER: &str = "agents/.migrated";
+    // Built after both have failed, so their next try finds it mended. It has
+    // nothing to serve, so it closes.
+    fn mend(setup: &Setup) -> anyhow::Result<Built> {
+        std::fs::remove_file(setup.dir.join(MARKER))?;
+        Err(Unopened::new("mender", "it is done").into())
+    }
+    let areas = [
+        sessions::LISTING,
+        ahjo_issue::LISTING,
+        ahjo_harness::LISTING,
+        ahjo_relays::LISTING,
+        Listing {
+            name: "mender",
+            kinds: &[],
+            commands: &[],
+            build: &mend,
+        },
+    ];
+    let dir = fresh_dir("ahjo-read-once");
+    std::fs::create_dir_all(dir.join("agents")).unwrap();
+    // Reading a process's memory from its start is a read error (EIO).
+    std::os::unix::fs::symlink("/proc/self/mem", dir.join(MARKER)).unwrap();
+    let node = Node::start_in(dir, &areas, "").await.unwrap();
+    let listed = node.call("area_list", json!({})).await.unwrap();
+    for area in listed["areas"].as_array().unwrap() {
+        let closed = area["name"] == "mender";
+        assert_eq!(area["state"] == "closed", closed, "{listed}");
+    }
+    for command in ["agent_list", "run_list"] {
+        node.call(command, json!({})).await.unwrap();
+    }
+    node.stop().await;
+}
+
 /// A second node on the same relays must not run them too: it does not start.
 #[tokio::test(flavor = "multi_thread")]
 async fn relays_another_node_holds_still_refuse_the_start() {

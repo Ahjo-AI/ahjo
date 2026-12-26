@@ -74,7 +74,7 @@ impl Relays {
 
 /// The error that closes this area alone; the relays read the saved agents.
 fn unopened(dir: &std::path::Path, error: ahjo_relay_engine::Error) -> Unopened {
-    Unopened::new("relays and runs", Store::unopened_in(dir, &error))
+    Unopened::new("relays and runs", Store::unopened_in(dir, &error)).passing(Store::passes(&error))
 }
 
 pub fn build(setup: &Setup) -> Result<Built> {
@@ -99,13 +99,10 @@ pub fn build_with_executor(
         .notify_command
         .filter(|path| !path.as_os_str().is_empty())
         .map(|path| setup.config.path(&path));
-    // A file that did not upgrade is said where the host's health is read
-    // (host show --full lists the node's events).
-    for stuck in Store::upgrade_in(&setup.dir, ahjo_node_kit::VERSION)
-        .map_err(|error| unopened(&setup.dir, error))?
-    {
+    let stuck = Store::upgrade_in(&setup.dir, ahjo_node_kit::VERSION)
+        .map_err(|error| unopened(&setup.dir, error))?;
+    for stuck in &stuck {
         eprintln!("ahjo: {stuck}");
-        setup.events.record("relays", true, stuck.to_string());
     }
     let root = Store::root_in(&setup.dir);
     let dir = setup.dir.clone();
@@ -155,8 +152,11 @@ pub fn build_with_executor(
                 _ => unopened(&dir, error).into(),
             }
         })?;
-        // As a stored file that did not upgrade is said.
-        for reason in coordinator.set_aside() {
+        // What did not upgrade or was set aside is said where the host's
+        // health is read (host show --full lists the node's events), once the
+        // relays are open: a start may build this area more than once.
+        let stuck = stuck.iter().map(|stuck| stuck.to_string());
+        for reason in stuck.chain(coordinator.set_aside()) {
             events.record("relays", true, reason);
         }
         let notify_task = Some(Arc::new(tokio::sync::Mutex::new(Some(notify::start(
