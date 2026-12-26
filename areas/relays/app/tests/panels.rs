@@ -595,10 +595,11 @@ fn a_narrow_head_puts_what_has_no_room_into_its_menu(cx: &mut TestAppContext) {
     let edge = cx.update(|window, _| window.viewport_size().width);
     let more = bounds(cx, "relay-more").unwrap();
     assert!(more.right() <= edge, "{more:?} past {edge:?}");
-    // Whatever stays in the head ends before the menu does.
-    let step = bounds(cx, "new-step").unwrap();
-    assert!(!in_head(cx, "new-step") || step.right() <= more.left());
-    let step_folded = !in_head(cx, "new-step");
+    // Whatever stays in the head ends before the menu does; what has no
+    // room is not drawn at all.
+    let step = bounds(cx, "new-step");
+    assert!(step.is_none_or(|step| step.right() <= more.left()));
+    let step_folded = step.is_none();
     click(cx, "relay-more");
     until(cx, "Activity among the menu's rows", |cx| {
         has(cx, "menu-label-Activity") || has(cx, "menu-label-Hide activity")

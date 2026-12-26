@@ -22,7 +22,28 @@ pub struct ControlClient {
     pub reader: Reader,
     pub writer: Writer,
     /// When present, finishes when the backend has let the client go.
-    pub watcher: Option<JoinHandle<()>>,
+    pub watcher: Option<Watcher>,
+}
+
+/// The task that holds a client's connection to its backend. Dropped, it
+/// closes the connection: a follower can end by an error or be aborted, and
+/// never reach [`ControlClient::close`]. tmux 3.6 keeps a client whose
+/// control channel closed with a line for it still unwritten until its
+/// connection closes too. With no other client on the session, its programs
+/// then stop at their next long output, and the server does not exit
+/// (ahjo-ri66).
+pub struct Watcher(JoinHandle<()>);
+
+impl Watcher {
+    pub fn new(task: JoinHandle<()>) -> Watcher {
+        Watcher(task)
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl ControlClient {
@@ -38,10 +59,8 @@ impl ControlClient {
         } = self;
         let _ = writer.shutdown().await;
         drop(writer);
-        if let Some(mut watcher) = watcher
-            && tokio::time::timeout(GOODBYE, &mut watcher).await.is_err()
-        {
-            watcher.abort();
+        if let Some(mut watcher) = watcher {
+            let _ = tokio::time::timeout(GOODBYE, &mut watcher.0).await;
         }
         drop(reader);
         Ok(())

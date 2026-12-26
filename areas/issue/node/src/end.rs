@@ -124,6 +124,7 @@ pub async fn end(
 fn ending(session: &str, issue: &str, check: bool) -> SessionDelete {
     SessionDelete {
         session: session.to_owned(),
+        created: None,
         dedicated_to: Some(issue.to_owned()),
         check,
     }
