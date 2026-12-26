@@ -68,6 +68,9 @@ pub struct SessionSend {
     pub pane: Option<u32>,
     /// Press Enter after the paste. Defaults to true.
     pub enter: Option<bool>,
+    /// Send only while a coding agent runs in the pane, not to the shell it leaves when it quits: refused with no_agent, and nothing is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_only: Option<bool>,
     /// The issue (a Bead) the text is about, named last in the line Ahjo puts first in what an agent sends an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,

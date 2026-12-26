@@ -110,6 +110,8 @@ pub enum Meets {
     /// A program that reads: with Enter, nothing goes in where it asks
     /// something.
     Open,
+    /// As [`Meets::Open`], an agent: nothing goes into the shell it leaves.
+    Agent,
     /// One that may still be starting: the text waits until it is ready.
     Starting,
     /// The question that the text answers, always with Enter.
@@ -952,6 +954,7 @@ impl Hub {
                     .await
             }
             Meets::Open => server.engine.deliver(own, text, enter).await,
+            Meets::Agent => server.engine.deliver_to_agent(own, text, enter).await,
             Meets::Question => server.engine.deliver_answer(own, text).await,
         }?;
         Ok(match turn {

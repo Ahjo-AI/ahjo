@@ -439,6 +439,68 @@ async fn sends_text_into_a_session() {
     node.stop().await;
 }
 
+/// ahjo-zj1r: an agent quits between a list that names it and the send that
+/// is for it. The shell it leaves runs nothing, unless the text is for a shell.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_for_an_agent_alone_is_refused_once_it_has_quit() {
+    let Some(node) = Node::start("send-agent-only").await else {
+        return;
+    };
+    let agent = node.tmux.dir().join("claude");
+    compile_program(
+        &agent,
+        r#"
+fn main() {
+    println!("reading");
+    for line in std::io::stdin().lines() {
+        match line.unwrap().trim() {
+            "quit" => return,
+            line => println!("took {line}"),
+        }
+    }
+}
+"#,
+    );
+    node.tmux
+        .run(&["send-keys", "-t", "alpha", agent.to_str().unwrap(), "Enter"]);
+    eventually("the agent", || {
+        capture(&node.tmux, "alpha")
+            .contains("reading")
+            .then_some(())
+    })
+    .await;
+    let send = async |text: &str, agent_only: bool| {
+        let send = json!({ "session": "alpha", "text": text, "agent_only": agent_only });
+        node.node.call("session_send", send).await
+    };
+    send("a note", true).await.unwrap();
+    eventually("the note", || {
+        capture(&node.tmux, "alpha")
+            .contains("took a note")
+            .then_some(())
+    })
+    .await;
+
+    node.tmux
+        .run(&["send-keys", "-t", "alpha", "quit", "Enter"]);
+    eventually("the shell", || {
+        (node.tmux.display("alpha", "#{pane_current_command}") != "claude").then_some(())
+    })
+    .await;
+    let ran = node.tmux.dir().join("ran");
+    let line = format!("touch '{}'", ran.display());
+    let error = send(&line, true).await.unwrap_err();
+    assert_eq!(error.code, "no_agent", "{error}");
+    assert!(!capture(&node.tmux, "alpha").contains("touch"));
+    assert!(!ran.exists());
+    send(&line, false).await.unwrap();
+    eventually("the shell runs what is for it", || {
+        ran.exists().then_some(())
+    })
+    .await;
+    node.stop().await;
+}
+
 /// Text longer than the node's threshold reaches the pane as one line naming
 /// a file in the node's `sends` folder, which holds the text whole; text at
 /// the threshold is pasted itself.

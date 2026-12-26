@@ -2940,7 +2940,7 @@ impl DeskApp {
                         app.withdraw_offer(|offered| *offered == at, cx);
                         // The ask may have gone to another session meanwhile.
                         match live.asker(&ask.session, ask.tmux.as_ref()) {
-                            Some(to) => app.tell_to(d, &ask, Some(to.clone()), cx),
+                            Some(to) => app.tell_to(d, &ask, Some(to.clone()), None, cx),
                             None => {
                                 app.taken.insert(at);
                                 let words = format!(
@@ -3003,7 +3003,7 @@ impl DeskApp {
         let Ok(Some((at, ask))) = answered else {
             return Ok(());
         };
-        let (live, projects, agents) = desk::off(Self::where_to(node)).await?;
+        let (live, projects, agents) = desk::off(Self::where_to(node, None)).await?;
         let _ = this.update(cx, |app, cx| {
             let may = app.may_offer(&key, &at, cx);
             let asker = live.asker(&ask.session, ask.tmux.as_ref());
@@ -3115,8 +3115,14 @@ impl DeskApp {
 
     /// Where an answer can go whose session is gone: what runs on `node`, its
     /// projects and its agents.
-    async fn where_to(node: String) -> Result<Whereto, Error> {
-        let live = desk::live(node.clone()).await?;
+    /// Where an answer can go. Not to `quit`, a session that the node just
+    /// said runs no agent: its list may say so a moment later.
+    async fn where_to(node: String, quit: Option<&str>) -> Result<Whereto, Error> {
+        let mut live = desk::live(node.clone()).await?;
+        for it in &mut live.sessions {
+            let has_quit = quit.is_some_and(|quit| it.id == quit || it.name == quit);
+            it.runs_agent &= !has_quit;
+        }
         let projects = desk::projects(node.clone()).await?;
         Ok((live, projects, desk::harnesses(node).await?))
     }
@@ -3127,7 +3133,7 @@ impl DeskApp {
     /// gone, the failure offers where the answer can go instead.
     pub fn tell(&mut self, d: usize, ask: &Ask, cx: &mut Context<Self>) {
         if self.config.tell_session && !ask.session.trim().is_empty() {
-            self.tell_to(d, ask, None, cx);
+            self.tell_to(d, ask, None, None, cx);
         }
     }
 
@@ -3135,8 +3141,15 @@ impl DeskApp {
     /// of its name. The note waits while the session asks him something itself,
     /// since its Enter would answer that, while the node does not answer, and a
     /// while for a tmux server that cannot be listed. A session whose agent has
-    /// quit is as one that is gone.
-    fn tell_to(&mut self, d: usize, ask: &Ask, to: Option<desk::Running>, cx: &mut Context<Self>) {
+    /// quit is as one that is gone. `quit`: see [`Self::where_to`].
+    fn tell_to(
+        &mut self,
+        d: usize,
+        ask: &Ask,
+        to: Option<desk::Running>,
+        quit: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let note = desk::note(&self.config, ask);
         let mut ask = ask.clone();
         self.note_begins();
@@ -3147,8 +3160,8 @@ impl DeskApp {
                     return;
                 };
                 let waits_for_list = tries.partial + 1 < tokens::TELL_TRIES;
-                let to = to.as_ref();
-                let tried = Self::try_tell(node, note.clone(), &mut ask, to, waits_for_list).await;
+                let (to, quit, note) = (to.as_ref(), quit.as_deref(), note.clone());
+                let tried = Self::try_tell(node, note, &mut ask, to, quit, waits_for_list).await;
                 let until = match &tried {
                     Tried::Waits(until) => {
                         tries = Tries::default();
@@ -3226,8 +3239,19 @@ impl DeskApp {
         note: String,
         ask: &mut Ask,
         to: Option<&desk::Running>,
+        quit: Option<&str>,
         waits_for_list: bool,
     ) -> Tried {
+        let quit = quit.map(str::to_owned);
+        let whereto = |quit: Option<String>| {
+            let node = node.clone();
+            async move {
+                match desk::off(async move { Self::where_to(node, quit.as_deref()).await }).await {
+                    Ok(found) => Tried::Gone(found),
+                    Err(e) => Tried::Away(e),
+                }
+            }
+        };
         let live = match desk::off(desk::live(node.clone())).await {
             Ok(live) => live,
             Err(e) => return Tried::Away(e),
@@ -3258,10 +3282,7 @@ impl DeskApp {
             }
         };
         let Some(session) = session else {
-            return match desk::off(Self::where_to(node)).await {
-                Ok(found) => Tried::Gone(found),
-                Err(e) => Tried::Away(e),
-            };
+            return whereto(quit).await;
         };
         let sent = desk::tell(node.clone(), session.clone(), note);
         let error = match desk::off(sent).await {
@@ -3269,6 +3290,8 @@ impl DeskApp {
             Err(e) if e.code == desk::TAKES_NOTHING => {
                 return Tried::Waits("it takes words again");
             }
+            // Its agent quit since the list was read.
+            Err(e) if e.code == desk::NO_AGENT => return whereto(Some(session)).await,
             Err(e) if desk::is_unsent(&e) => return Tried::Away(e),
             Err(e) => e,
         };
@@ -3279,7 +3302,7 @@ impl DeskApp {
             if (live.sessions.iter()).any(|it| it.runs_agent && is_it(it)) {
                 return Ok(None);
             }
-            Self::where_to(node).await.map(Some)
+            Self::where_to(node, None).await.map(Some)
         });
         match looked.await {
             Ok(Some(found)) => Tried::Gone(found),
@@ -3596,7 +3619,13 @@ impl DeskApp {
                         cx,
                     ),
                     // Where it can go now is offered anew.
-                    Err(e) if e.code == desk::NO_AGENT => app.tell_to(key.0, &asked, None, cx),
+                    Err(e) if e.code == desk::NO_AGENT => {
+                        let quit = match again {
+                            Handing::Owner(owner) => Some(owner),
+                            Handing::Start(..) => None,
+                        };
+                        app.tell_to(key.0, &asked, None, quit, cx);
+                    }
                     Err(e) => app.hand_failed(key.clone(), again, &e, cx),
                 }
                 app.tell_all_elsewhere(cx);

@@ -1024,6 +1024,33 @@ impl Engine {
         self.queue((delivery, delivering)).await
     }
 
+    /// As [`Engine::deliver`], for the agent that runs in the pane: nothing
+    /// goes in once its shell has the terminal back, and it resolves to
+    /// [`HarnessGone`]; where the agent quits once the text is in, Enter is
+    /// not pressed ([`NotSubmitted`]). Off Linux the shell cannot be told.
+    pub async fn deliver_to_agent(
+        &self,
+        pane: PaneId,
+        text: String,
+        enter: bool,
+    ) -> Result<Delivering> {
+        let (mut delivery, delivering) = Delivery::new(pane, text, enter, None);
+        delivery.looks = true;
+        delivery.shell = Some(self.first_process(pane).await?);
+        self.queue((delivery, delivering)).await
+    }
+
+    /// The pid of the pane's first process, as tmux tells it now.
+    async fn first_process(&self, pane: PaneId) -> Result<String> {
+        let target = format!("%{pane}");
+        let pid = self
+            .shared
+            .backend
+            .command(&["display-message", "-p", "-t", &target, "#{pane_pid}"])
+            .await?;
+        Ok(pid.trim().to_owned())
+    }
+
     /// As [`Engine::deliver`], the answer to what the pane asks, and its
     /// Enter: only for a caller that has read the question.
     pub async fn deliver_answer(&self, pane: PaneId, text: String) -> Result<Delivering> {
@@ -1103,13 +1130,7 @@ impl Engine {
         enter: bool,
         wait: Duration,
     ) -> Result<Delivering> {
-        let target = format!("%{pane}");
-        let shell = self
-            .shared
-            .backend
-            .command(&["display-message", "-p", "-t", &target, "#{pane_pid}"])
-            .await?;
-        let shell = shell.trim().to_owned();
+        let shell = self.first_process(pane).await?;
         self.queue(Delivery::for_harness(pane, text, enter, wait, shell))
             .await
     }

@@ -237,6 +237,7 @@ impl RelaysPage {
                 text,
                 pane: None,
                 enter: None,
+                agent_only: None,
                 issue: None,
             },
             cx,

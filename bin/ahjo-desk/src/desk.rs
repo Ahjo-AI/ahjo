@@ -727,14 +727,28 @@ async fn call(
 pub const TAKES_NOTHING: &str = "pane_input_blocked";
 
 /// Types `note` into session `session` through the node at `node` and
-/// presses Enter (the node's `session_send`).
+/// presses Enter (the node's `session_send`), only while an agent runs there:
+/// it is refused with [`NO_AGENT`] otherwise.
 pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
-    let arguments = serde_json::json!({"session": session, "text": note, "enter": true});
-    call(&node, "session_send", arguments, Duration::from_secs(10)).await?;
-    Ok(())
+    let mut arguments = serde_json::json!({
+        "session": session, "text": note, "enter": true, "agent_only": true,
+    });
+    let within = Duration::from_secs(10);
+    let sent = match call(&node, "session_send", arguments.clone(), within).await {
+        // A node older than the argument refuses it and sends nothing. The
+        // list read just before has to do there.
+        Err(e) if e.code == "invalid_argument" && e.message.contains("agent_only") => {
+            arguments
+                .as_object_mut()
+                .map(|all| all.remove("agent_only"));
+            call(&node, "session_send", arguments, within).await
+        }
+        sent => sent,
+    };
+    sent.map(|_| ())
 }
 
-/// A session that was to be sent to runs no agent any more.
+/// The node's code for a session that runs no agent now. Nothing was typed.
 pub const NO_AGENT: &str = "no_agent";
 
 /// Whether `e` says that the node was away, and that nothing reached it.

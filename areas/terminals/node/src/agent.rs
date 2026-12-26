@@ -102,6 +102,11 @@ pub(crate) async fn runs_agent(ctx: &Ctx, pane: PaneId) -> Result<bool> {
     Ok(kind_of(&ctx.hub.foreground(pane).await?).is_some())
 }
 
+/// Whether `pane` runs an agent now, as `session list` tells them.
+pub(crate) async fn lists_agent(ctx: &Ctx, pane: PaneId) -> Result<bool> {
+    Ok(ahjo_node_kit::from::harness(&ctx.hub.foreground(pane).await?).is_some())
+}
+
 /// What is sent for `text` from an agent's call: with the line naming the
 /// sender first ([`ahjo_node_kit::from::stamped`]) when it is words for an
 /// agent (`to_agent`, and no keys for its harness), refused when longer

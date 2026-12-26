@@ -1408,7 +1408,7 @@ fn a_server_that_stalls_after_a_long_question_is_waited_for(cx: &mut gpui::TestA
         state.is_partial = true;
     }
     next_try(&node, cx);
-    assert!(standing(&app, cx).is_none(), "{:?}", standing(&app, cx));
+    assert!(standing(&app, cx).is_none());
     node.state.lock().unwrap().is_partial = false;
     told(&node, cx, 1);
     let _ = std::fs::remove_dir_all(dir);
@@ -1503,6 +1503,61 @@ fn a_session_offered_that_has_quit_since_is_sent_nothing(cx: &mut gpui::TestAppC
             .is_some_and(|said| said.action.is_some() && said.text.contains("no session works on"))
     });
     assert!(node.sent().is_empty(), "{:?}", node.sent());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The agent quits after the node's list was read: the node refuses the note,
+/// and he is offered another session than that one, whatever the list says
+/// still (ahjo-zj1r).
+#[gpui::test]
+fn an_agent_that_quits_as_its_note_is_sent_is_offered_for(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-quits");
+    let server = Server::start(&dir, DESKS);
+    for (title, session) in [
+        ("Which wood?", "lamp-maker"),
+        ("Which shade?", "shade-maker"),
+    ] {
+        let ask = Draft {
+            session: Some(session.into()),
+            ..titled(title)
+        };
+        server.post("lamps", None, ask);
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["lamp-maker", "shade-maker"], &projects);
+    {
+        let mut state = node.state.lock().unwrap();
+        state.shells = vec!["lamp-maker".into(), "shade-maker".into()];
+        state.hides_shells = true;
+    }
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    let words = offered(&app, cx);
+    let quit = "L1 sent, but lamp-maker runs no agent now";
+    assert!(words.starts_with(quit), "{words}");
+    assert!(words.contains("shade-maker works on"), "{words}");
+    click(cx, "status-action");
+    until(cx, "an offer without it", |cx| {
+        standing(&app, cx)
+            .is_some_and(|said| said.action.is_some() && said.text.contains("no session works on"))
+    });
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A node older than `agent_only` refuses it; its agent is told all the same
+/// (ahjo-zj1r).
+#[gpui::test]
+fn a_node_that_does_not_know_agent_only_still_takes_the_note(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-old-node");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    node.state.lock().unwrap().is_old = true;
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    told(&node, cx, 1);
+    assert!(standing(&app, cx).is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -1415,6 +1415,53 @@ async fn a_shell_without_bracketed_paste_counts_as_the_harness_gone() {
     engine.stop().await;
 }
 
+/// ahjo-zj1r: a text for the agent in a pane looks at the pane itself just
+/// before the paste and before its Enter: the shell gets neither.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_for_the_agent_there_never_goes_to_its_shell() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let pane = launched_shell(&server, &engine, "PS1='$ '\n").await;
+    let screen = || server.run(&["capture-pane", "-p", "-t", "fresh"]);
+    let runs = |program: &str| {
+        let is_it = server.display("fresh", "#{pane_current_command}") == program;
+        is_it.then_some(())
+    };
+    eventually("the shell", || screen().contains("$ ").then_some(())).await;
+    let ran = server.dir().join("ran");
+    let line = format!("touch '{}'", ran.display());
+    for enter in [true, false] {
+        let sent = engine.deliver_to_agent(pane, line.clone(), enter).await;
+        let error = sent.unwrap().await.unwrap_err();
+        assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+        assert!(!screen().contains("touch"), "{}", screen());
+    }
+
+    let file = scratch_file(&server, "agent-only");
+    let agent = format!("cat > '{}'", file.display());
+    server.run(&["send-keys", "-t", "fresh", &agent, "Enter"]);
+    eventually("the agent", || runs("cat")).await;
+    let sent = engine.deliver_to_agent(pane, "a note".into(), true).await;
+    sent.unwrap().await.unwrap();
+    eventually("the note", || {
+        (std::fs::read_to_string(&file).ok()? == "a note\n").then_some(())
+    })
+    .await;
+
+    // It quits with the text in it, before the Enter.
+    let sent = engine.deliver_to_agent(pane, line, true).await.unwrap();
+    eventually("the paste", || screen().contains("touch").then_some(())).await;
+    server.run(&["send-keys", "-t", "fresh", "C-c"]);
+    let error = sent.await.unwrap_err();
+    assert!(error.is::<NotSubmitted>(), "{error:#}");
+    assert!(!ran.exists());
+    let _ = std::fs::remove_file(&file);
+    engine.stop().await;
+}
+
 /// A harness the user has signed in, and how to get past its first screen.
 struct Harness {
     name: &'static str,

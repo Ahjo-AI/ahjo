@@ -506,6 +506,10 @@ pub struct NodeState {
     pub hides_asking: bool,
     /// Sessions whose agent has quit: what is sent to one its shell runs.
     pub shells: Vec<String>,
+    /// Its list has not seen yet that they have quit.
+    pub hides_shells: bool,
+    /// It is older than `agent_only`, and refuses a send that has it.
+    pub is_old: bool,
     /// It has not read yet what its sessions run, as just after its start.
     pub is_unread: bool,
     /// It takes a send and its answer is lost.
@@ -634,6 +638,13 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             if !s.live.contains(&session) {
                 return failed("session_failed", format!("no session named {session}"));
             }
+            if s.is_old && args.get("agent_only").is_some() {
+                let words = "unknown arguments: agent_only; accepted fields: session, text, pane, enter, issue";
+                return failed("invalid_argument", words.into());
+            }
+            if args["agent_only"] == true && s.shells.contains(&session) {
+                return failed("no_agent", "no agent runs in the pane now".into());
+            }
             if s.asking.contains(&session) {
                 return failed("pane_input_blocked", "the pane asks something".into());
             }
@@ -654,7 +665,7 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         "session_list" => {
             let listed = |(i, name): (usize, &String)| {
                 let is_seen = s.asking.contains(name) && !s.hides_asking;
-                let is_shell = s.is_unread || s.shells.contains(name);
+                let is_shell = s.is_unread || (s.shells.contains(name) && !s.hides_shells);
                 let mut session = json!({"id": format!("${i}"), "name": name, "created": 7,
                     "harness": if is_shell { "none" } else { "claude-code" },
                     "state": if is_seen { "needs-input" } else { "idle" }});
