@@ -159,10 +159,14 @@ impl Coordinator {
             let killed =
                 command.is_some() && crate::command_step::stop_left_running(&relay, &events);
             // An older node's run toward a gate the user decides never goes
-            // on, so its block says that, not to resume it.
-            let refused = (!finalizing && recovery_error.is_none() && command.is_none())
-                .then(|| crate::authoring::refuse_resuming_user_gates(id, &relay).err())
-                .flatten();
+            // on, so its block says that, not to resume it. A one-step run
+            // never reaches a gate, as at a start and a resume.
+            let refused = (!finalizing
+                && recovery_error.is_none()
+                && command.is_none()
+                && start.step_id.is_empty())
+            .then(|| crate::authoring::refuse_resuming_user_gates(id, &relay).err())
+            .flatten();
             let restarted = recovery_error.is_none() && command.is_none() && refused.is_none();
             let code = if let Some(error) = &recovery_error {
                 publication_error_code(error)

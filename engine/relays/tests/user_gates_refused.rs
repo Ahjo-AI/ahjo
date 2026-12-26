@@ -188,6 +188,61 @@ fn a_whole_run_on_an_older_board_with_a_user_gate_does_not_start_but_one_step_do
     assert_eq!(c.run(&step).unwrap().status, "succeeded");
 }
 
+/// A run of one step on such a board, cut short, goes on after a restart: it
+/// never reaches the gate (ahjo-athh, from its review).
+#[test]
+fn one_step_on_an_older_board_goes_on_after_a_restart() {
+    let dir = Scratch::new();
+    std::fs::write(dir.0.join("relays/hello.relay.toml"), older_board()).unwrap();
+    let open = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)) {
+                Ok(c) => return c,
+                Err(error) => assert!(std::time::Instant::now() < deadline, "{error}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let ends = |c: &Coordinator, id: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !c.run(id).unwrap().r#final {
+            assert!(std::time::Instant::now() < deadline, "{:?}", c.run(id));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let c = open();
+    let id = c
+        .start_step(RunStart {
+            relay: "hello".into(),
+            step_id: "fmn_work".into(),
+            expected_rev: 1,
+            inputs: BTreeMap::from([("brief".into(), "hello".into())]),
+            ..Default::default()
+        })
+        .unwrap();
+    ends(&c, &id);
+    c.shutdown(std::time::Instant::now() + std::time::Duration::from_secs(10))
+        .unwrap();
+    drop(c);
+    // As a crash right after the start leaves it: nothing of the step yet.
+    std::fs::remove_dir_all(dir.0.join("artifacts").join(&id)).unwrap();
+    let ledger = dir.0.join("runs").join(format!("{id}.ndjson"));
+    let written = std::fs::read_to_string(&ledger).unwrap();
+    let first = written.lines().next().unwrap();
+    std::fs::write(&ledger, format!("{first}\n")).unwrap();
+
+    let c = open();
+    ends(&c, &id);
+    let run = c.run(&id).unwrap();
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    let blocks: Vec<_> = (run.events.iter())
+        .filter(|e| e.kind == "run_blocked")
+        .map(|e| e.code.as_str())
+        .collect();
+    assert_eq!(blocks, ["coordinator_interrupted"]);
+}
+
 /// A run an older node left waiting for the user at a gate. A restart takes
 /// up what was going, but not toward such a gate: the run stays blocked,
 /// says why, and is aborted.
