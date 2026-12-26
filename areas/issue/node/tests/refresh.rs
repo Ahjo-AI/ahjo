@@ -99,5 +99,5 @@ async fn cli_list_and_page_refresh_read_the_changed_store() {
     next_status(&mut ws, "in_progress").await;
     drop(ws);
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }

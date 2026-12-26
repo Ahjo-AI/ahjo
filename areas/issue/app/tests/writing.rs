@@ -110,7 +110,7 @@ fn start_with(name: &str, areas: &'static [Listing]) -> Option<Served<Fixture>> 
             socket: tmux.socket_path(),
         };
         Started::new(node, fixture).then(move || {
-            std::fs::remove_dir_all(dir).unwrap();
+            ahjo_testkit::remove_dir(dir);
             drop(tmux);
         })
     }))
