@@ -39,6 +39,9 @@ pub fn copied(text: &str, blocks: &[Block], chosen: &Range<usize>) -> Option<Str
         _ if drawn.start == 0 => {
             from = b.bytes.start;
             lead.clear();
+            if from > line_start(text, from) {
+                lead = fence(text, b).0;
+            }
         }
         _ if b.quotes > 0 => {
             let line = &text[line_start(text, from)..];
@@ -70,13 +73,16 @@ fn quote_marks(line: &str, b: &Block) -> usize {
     (0..b.quotes).fold(0, |at, _| at + quote_mark(&line[at..]).unwrap_or(0))
 }
 
-/// The line that opens the code `b`: what stands before its fence, and the
-/// fence.
-fn fence<'a>(text: &'a str, b: &Block) -> (&'a str, &'a str) {
-    let line = text[b.bytes.start..].lines().next().unwrap_or_default();
-    let marks = quote_marks(line, b);
+/// The line that opens the code `b`: what stands before its fence, the marks
+/// of the items it opens as space, and the fence.
+fn fence<'a>(text: &'a str, b: &Block) -> (String, &'a str) {
+    let start = line_start(text, b.bytes.start);
+    let line = text[start..].lines().next().unwrap_or_default();
+    let marks = quote_marks(line, b).max(b.bytes.start - start);
     let fence = line[marks..].trim_start();
-    line.split_at(line.len() - fence.len())
+    let before = line[..line.len() - fence.len()].chars();
+    let kept = |c: char| if matches!(c, '>' | '\t') { c } else { ' ' };
+    (before.map(kept).collect(), fence)
 }
 
 /// The text's `bytes` in `p`, each line break without what stands before
