@@ -8,8 +8,8 @@
 //! `AHJO_AGENT_SEATS=claude,codex cargo test -p ahjo-terminals agent_seats_submit`.
 //! Linux and macOS only, as tmux is.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ahjo_term::backend::tmux::Socket;
@@ -916,7 +916,7 @@ async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
 }
 
 /// A tmux server whose followers are held back or lost.
-struct Interrupted {
+pub(super) struct Interrupted {
     socket: Socket,
     /// No follower attaches until it has a permit.
     opens: Arc<Semaphore>,
@@ -933,10 +933,14 @@ struct Interrupted {
     is_slow: Arc<AtomicBool>,
     begun: Arc<Notify>,
     replies: Arc<Semaphore>,
+    /// Runs once tmux has made the next session, before that is told.
+    pub(super) once_made: Arc<Mutex<Option<OnceMade>>>,
 }
 
+type OnceMade = Box<dyn FnOnce() + Send>;
+
 impl Interrupted {
-    fn new(server: &Server) -> Interrupted {
+    pub(super) fn new(server: &Server) -> Interrupted {
         Interrupted {
             socket: server.socket(),
             opens: Arc::new(Semaphore::new(1)),
@@ -947,6 +951,7 @@ impl Interrupted {
             is_slow: Arc::default(),
             begun: Arc::default(),
             replies: Arc::new(Semaphore::new(0)),
+            once_made: Arc::default(),
         }
     }
 }
@@ -971,6 +976,15 @@ impl Backend for Interrupted {
         if args[0] == "list-sessions" && self.is_silent.load(Ordering::SeqCst) {
             self.unheard.fetch_add(1, Ordering::SeqCst);
             return Box::pin(async { anyhow::bail!("no answer") });
+        }
+        if args[0] == "new-session" {
+            return Box::pin(async move {
+                let made = self.socket.command(args).await;
+                if let Some(then) = self.once_made.lock().unwrap().take() {
+                    then();
+                }
+                made
+            });
         }
         if args[0] == "list-sessions" && self.is_slow.load(Ordering::SeqCst) {
             return Box::pin(async move {

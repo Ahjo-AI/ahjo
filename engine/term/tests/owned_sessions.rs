@@ -634,3 +634,36 @@ async fn a_program_writes_on_after_its_only_client_was_dropped() {
     })
     .await;
 }
+
+/// Who owns a seat waits for a server that stalls, past the limit others
+/// have: to it "did not answer" would be an end, while the seat works on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seats_owner_waits_for_a_server_that_does_not_answer() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let owned = engine.create_session(spec("owned")).await.unwrap();
+    let hangs = server.hang();
+    let asked = async {
+        tokio::join!(
+            engine.verify_session(&owned),
+            engine.find_session("owned"),
+            async {
+                // Once it is known to be silent, too.
+                engine.fresh().await;
+                engine.find_seat("owned").await
+            }
+        )
+    };
+    let goes_on = async {
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        assert!(engine.unlisted().is_some_and(|it| it.is_silent));
+        drop(hangs);
+    };
+    let ((verified, found, seat), ()) = tokio::join!(asked, goes_on);
+    verified.unwrap();
+    assert_eq!(found.unwrap(), Some(owned.clone()));
+    assert_eq!(seat.unwrap(), Some(owned));
+    engine.stop().await;
+}
