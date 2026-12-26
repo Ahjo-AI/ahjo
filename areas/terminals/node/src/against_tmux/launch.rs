@@ -119,6 +119,12 @@ async fn launches_in_the_folder_at_the_size_and_deletes_exactly_one() {
     viewer.detach();
     server.run(&["kill-session", "-t", "fitted"]);
 
+    // A launch that failed on a session that ended meanwhile says why it
+    // failed, and not that the session is left.
+    let why = anyhow::anyhow!("sizing the new session");
+    let said = crate::launch::undo(&engine, "$987654", why).await;
+    assert_eq!(format!("{said:#}"), "sizing the new session");
+
     // A taken name is refused with tmux's reason.
     let again = crate::launch::launch(&engine, &config, &launch, NO_HOOKS, None).await;
     assert!(format!("{:#}", again.unwrap_err()).contains("duplicate"));

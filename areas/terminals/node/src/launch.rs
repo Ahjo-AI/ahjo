@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::agent_events::hooks::{self, Hooks};
 use ahjo_term::backend::Backend;
-use ahjo_term::engine::{DEDICATED_MARK, Engine, ISSUE_MARK, Unanswered, dedicated_to};
+use ahjo_term::engine::{DEDICATED_MARK, Engine, ISSUE_MARK, Unanswered, dedicated_to, no_session};
 pub use ahjo_terminals_contract::Launch;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -640,7 +640,7 @@ fn is_session_id(id: &str) -> bool {
 /// Ends the session a launch made and could not finish, and gives back why.
 /// A server that does not answer ends it when it does; the launch does not
 /// wait for that, and says so.
-async fn undo(engine: &Engine, id: &str, why: anyhow::Error) -> anyhow::Error {
+pub(crate) async fn undo(engine: &Engine, id: &str, why: anyhow::Error) -> anyhow::Error {
     let (backend, session) = (engine.unhurried().clone(), id.to_owned());
     let mut ending = tokio::spawn(async move {
         let ended = backend.command(&["kill-session", "-t", &session]).await;
@@ -651,6 +651,8 @@ async fn undo(engine: &Engine, id: &str, why: anyhow::Error) -> anyhow::Error {
     });
     match tokio::time::timeout(TMUX_TIMEOUT, &mut ending).await {
         Ok(Ok(Ok(()))) => why,
+        // It ended by itself, so nothing of it is left.
+        Ok(Ok(Err(error))) if no_session(&error) => why,
         Ok(Ok(Err(error))) => why.context(format!("session {id} is left: {error:#}")),
         Ok(Err(error)) => why.context(format!("session {id} is left: {error}")),
         Err(_) => why.context(format!(

@@ -1922,7 +1922,7 @@ fn no_server(error: &anyhow::Error) -> bool {
 /// Whether the backend found the server but not the session. tmux and the
 /// holder both say "can't find session: NAME"; a connection error names the
 /// socket path, which may hold those words, so only the start is read.
-fn no_session(error: &anyhow::Error) -> bool {
+pub fn no_session(error: &anyhow::Error) -> bool {
     error.to_string().trim().starts_with("can't find session: ")
 }
 
