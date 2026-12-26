@@ -202,6 +202,7 @@ impl Brain {
             text: &format!("Archive {path}, which no longer holds"),
             is_local: false,
             is_trial,
+            is_blind: false,
         };
         self.change(message, |now| {
             let (page, old, text) = self.read_now(now, path)?;
@@ -241,6 +242,7 @@ impl Brain {
             text: &format!("Archive the parts of {path} that no longer hold"),
             is_local: false,
             is_trial,
+            is_blind: false,
         };
         let mut count = 0;
         let written = self.change(message, |now| {
@@ -356,6 +358,7 @@ impl Brain {
                         text: &format!("File {path} among the sources"),
                         is_local: false,
                         is_trial: way.is_trial,
+                        is_blind: false,
                     };
                     self.move_page(path, &to, message, Some(&base))
                 });

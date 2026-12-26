@@ -419,6 +419,7 @@ impl Brain {
             text: text.trim_end(),
             is_local: false,
             is_trial: way.is_trial,
+            is_blind: false,
         };
         let plan = Plan {
             path: String::new(),

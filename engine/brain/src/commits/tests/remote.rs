@@ -58,6 +58,7 @@ impl Pair {
         self.home.write("page", words);
         let message = Message {
             is_trial: false,
+            is_blind: false,
             text: "a change",
             is_local,
         };

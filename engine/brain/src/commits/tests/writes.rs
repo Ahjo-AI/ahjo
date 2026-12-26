@@ -2,7 +2,7 @@
 //! every step. What people did is written down outside the program, and all
 //! of it must be somewhere that people find it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read as _, Seek, Write as _};
@@ -15,7 +15,7 @@ use crate::commits::git::Repo;
 use crate::commits::queue::in_line;
 use crate::commits::{Settle, folder};
 use crate::writes::version;
-use crate::{Brain, From, Written};
+use crate::{Brain, From, Message, Written};
 
 const KNOTS: &str = "notes/knots.md";
 const GUIDE: &str = "notes/loops/guide.md";
@@ -912,4 +912,92 @@ fn of_two_writers_from_one_version_the_second_is_told_the_newer() {
         each.into_iter().map(|each| each.join().unwrap()).collect()
     });
     assert_eq!(wrote.iter().filter(|wrote| **wrote).count(), 1);
+}
+
+/// Where whoever asks may not read, what holds up a commit is waited for before
+/// a page is looked at, so that the wait does not tell that the page has the
+/// old text (ahjo-vvs8). One who may read hears at once that it has not.
+#[test]
+fn a_blind_edit_waits_for_git_before_it_looks_at_the_page() {
+    let points = |held: &str, old: &str, is_blind: bool| {
+        let desk = Desk::new("");
+        let brain = desk.home.brain();
+        let held = desk.home.top().join(".git").join(held);
+        fs::write(&held, desk.home.git(&["rev-parse", "HEAD"])).unwrap();
+        let points = Rc::new(RefCell::new(Vec::new()));
+        let came = points.clone();
+        WATCH.set(Some(Box::new(move |now| {
+            if now == "held up" {
+                fs::remove_file(&held).unwrap();
+            }
+            if ["held up", "planned to"].contains(&now) {
+                came.borrow_mut().push(now.to_owned());
+            }
+        })));
+        let message = Message {
+            is_blind,
+            ..Message::from("a write")
+        };
+        let done = brain.edit("alone", &[(old.into(), "# Other".into())], message);
+        WATCH.set(None);
+        (points.take(), done.map_err(|error| error.code))
+    };
+    for held in [
+        "MERGE_HEAD",
+        "index.lock",
+        "HEAD.lock",
+        "refs/heads/main.lock",
+    ] {
+        let (came, done) = points(held, "# Alone", true);
+        assert_eq!(came, ["held up", "planned to"], "{held}");
+        assert!(done.unwrap().committed.commit.is_some(), "{held}");
+        for (is_blind, order) in [
+            (true, &["held up", "planned to"][..]),
+            (false, &["planned to"]),
+        ] {
+            let (came, done) = points(held, "no such words", is_blind);
+            assert_eq!(came, order, "{held}, {is_blind}");
+            assert_eq!(done.unwrap_err(), "edit_unclear", "{held}, {is_blind}");
+        }
+    }
+}
+
+/// Whatever refuses a blind edit, the same is done first (ahjo-vvs8).
+#[test]
+fn a_blind_edit_is_checked_whether_its_old_text_is_there_or_not() {
+    let desk = Desk::new("");
+    let brain = desk.home.brain();
+    let points = |edits: &[(&str, &str)], is_blind: bool| {
+        let points = Rc::new(RefCell::new(Vec::new()));
+        let came = points.clone();
+        WATCH.set(Some(Box::new(move |now| {
+            came.borrow_mut().push(now.to_owned());
+        })));
+        let message = Message {
+            is_blind,
+            ..Message::from("a write")
+        };
+        let edits: Vec<_> = (edits.iter())
+            .map(|(old, new)| ((*old).to_owned(), (*new).to_owned()))
+            .collect();
+        let done = brain.edit("alone", &edits, message);
+        WATCH.set(None);
+        assert!(done.is_err() || done.unwrap().committed.commit.is_none());
+        points.take()
+    };
+    for (edits, sighted) in [
+        (&[("no such words", "x")][..], &["planned to"][..]),
+        (
+            &[("# Alone", "x y z"), ("no such words", "x")],
+            &["planned to"],
+        ),
+        (
+            &[("# Alone", "x y z"), ("x y z", "# Alone")],
+            &["planned to"],
+        ),
+        (&[("# Alone", "[[nowhere]]")], &["planned to", "checked"]),
+    ] {
+        assert_eq!(points(edits, true), ["planned to", "checked"], "{edits:?}");
+        assert_eq!(points(edits, false), sighted, "{edits:?}");
+    }
 }

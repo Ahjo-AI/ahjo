@@ -697,6 +697,34 @@ fn a_chat_that_may_not_read_hears_the_same_of_every_edit_not_made() {
     assert_eq!(std::fs::read_to_string(&page).unwrap(), text);
 }
 
+/// An edit by one that may only write waits for a merge before it looks for the
+/// old text, and so finds what the merge brought (ahjo-vvs8).
+#[test]
+fn an_edit_by_a_chat_that_may_not_read_waits_for_a_merge_first() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let writer = Chat::new(&home, "pine", "write");
+    let reader = Chat::new(&home, "oak", "read,write");
+    let edit = |old: &str| {
+        json!({"slug": "Building boats", "message": "Mend",
+            "edits": [{"old_text": old, "new_text": "Elm is dear"}]})
+    };
+    let page = "knowledge/boats/boats.md";
+    let text = std::fs::read_to_string(home.pages().join(page)).unwrap();
+    home.write(".git/MERGE_HEAD", &home.git(&["rev-parse", "HEAD"]));
+    let done = std::thread::scope(|all| {
+        let waits = all.spawn(|| writer.calls("brain_edit_page", edit("Elm is cheap")));
+        // One who may read is answered meanwhile; by then the other has come.
+        let (code, _) = (reader.calls("brain_edit_page", edit("no such words"))).unwrap_err();
+        assert_eq!(code, "edit_unclear");
+        home.write(page, &format!("{text}\nElm is cheap.\n"));
+        home.git(&["add", page]);
+        home.git(&["commit", "-q", "-m", "merged"]);
+        waits.join().unwrap()
+    });
+    assert!(done.is_ok(), "{done:?}");
+}
+
 #[test]
 fn a_connector_is_made_only_with_a_good_name_and_something_to_do() {
     let home = with_door(in_git(GOOD));

@@ -196,9 +196,22 @@ impl Repo {
         if upstream.is_empty() {
             return Ok(None);
         }
+        self.lock_on(&upstream).map(Some)
+    }
+
+    /// Where Git puts its locks to move HEAD: HEAD's own, and its branch's.
+    pub fn locks_on_head(&self) -> Result<Vec<PathBuf>, Error> {
+        let mut locks = vec![self.lock_on("HEAD")?];
+        if let Ok(own) = line(self.git().args(["symbolic-ref", "--quiet", "HEAD"])) {
+            locks.push(self.lock_on(&own)?);
+        }
+        Ok(locks)
+    }
+
+    fn lock_on(&self, name: &str) -> Result<PathBuf, Error> {
         let mut git = self.git();
         git.args(["rev-parse", "--path-format=absolute", "--git-path"]);
-        line(git.arg(format!("{upstream}.lock"))).map(|lock| Some(lock.into()))
+        line(git.arg(format!("{name}.lock"))).map(PathBuf::from)
     }
 
     /// The same with another index.

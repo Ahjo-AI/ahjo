@@ -533,6 +533,7 @@ fn message(text: &str, is_local: bool) -> Message<'_> {
         text,
         is_local,
         is_trial: false,
+        is_blind: !mcp::may_read(),
     }
 }
 

@@ -513,6 +513,39 @@ impl Turn {
         Ok(turn)
     }
 
+    /// The same once nothing of Git's holds up a commit. Others have their
+    /// turns while it waits.
+    pub fn take_free(pages: &Path, deadline: Instant) -> Result<Turn, Error> {
+        let mut settled = None;
+        loop {
+            let mut turn = Turn::take(pages, deadline)?;
+            settled = turn.settled.take().or(settled);
+            let Some(why) = turn.held_up()? else {
+                turn.settled = settled;
+                return Ok(turn);
+            };
+            if Instant::now() >= deadline {
+                return Err(busy(&why));
+            }
+            drop(turn);
+            at("held up");
+            thread::sleep(LOOK);
+        }
+    }
+
+    /// What a commit would wait for now.
+    fn held_up(&self) -> Result<Option<String>, Error> {
+        if let Some(why) = self.under_way()? {
+            return Ok(Some(why));
+        }
+        if fs::symlink_metadata(self.index_lock()).is_ok() {
+            return Ok(Some(self.held_by_another()));
+        }
+        let locks = self.repo.locks_on_head()?;
+        let held = (locks.iter()).find(|lock| fs::symlink_metadata(lock).is_ok());
+        Ok(held.map(|lock| format!("another Git command holds {}", lock.display())))
+    }
+
     fn clear_scratch(&self) {
         let found = fs::read_dir(&self.dir).into_iter().flatten().flatten();
         for entry in found {
@@ -666,11 +699,7 @@ impl Turn {
                 }
             }
             if Instant::now() >= self.deadline {
-                let why = busy.unwrap_or_default();
-                return Err(Error::new(
-                    "git_busy",
-                    format!("nothing was committed: {why}"),
-                ));
+                return Err(self::busy(&busy.unwrap_or_default()));
             }
             thread::sleep(LOOK);
         }
@@ -1287,6 +1316,10 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.clear_scratch();
     }
+}
+
+fn busy(why: &str) -> Error {
+    Error::new("git_busy", format!("nothing was committed: {why}"))
 }
 
 fn unfinished(message: String) -> Error {

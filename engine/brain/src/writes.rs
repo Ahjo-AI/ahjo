@@ -403,7 +403,11 @@ impl Brain {
                 "the first line of a commit's message has at most {LONGEST_SUBJECT} bytes"
             )));
         }
-        let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
+        let (root, deadline) = (&self.folder.root, Instant::now() + WAIT);
+        let mut turn = match message.is_blind {
+            true => Turn::take_free(root, deadline)?,
+            false => Turn::take(root, deadline)?,
+        };
         turn.is_local = message.is_local;
         let plan = plan(&*self.folder.now()?)?;
         turn.plan(&self.folder.root, &plan.writes, false)?;
@@ -433,6 +437,17 @@ impl Brain {
             path: plan.path.clone(),
             ..Written::default()
         };
+        let paths: Vec<String> = plan.writes.iter().map(|write| write.path.clone()).collect();
+        let check = || {
+            let now = self.folder.now()?;
+            let checked = (now.check_copies(&self.folder.root, &turn.copies(), &paths, true))
+                .ok_or_else(|| Error::new("git_busy", "the brain's rules are changing; try again"));
+            commits::at("checked");
+            checked
+        };
+        // Checked whether it needs that or not: that a refusal took no check
+        // would tell that the page does not have what an edit replaces.
+        let looked = message.is_blind.then(check).transpose()?;
         if is_done {
             turn.mark_settled()?;
             written.version = version();
@@ -441,13 +456,7 @@ impl Brain {
         if let Some(refused) = plan.refused {
             return Err(refused);
         }
-        let paths: Vec<String> = plan.writes.iter().map(|write| write.path.clone()).collect();
-        let root = &self.folder.root;
-        let now = self.folder.now()?;
-        let checked = now
-            .check_copies(root, &turn.copies(), &paths, true)
-            .ok_or_else(|| Error::new("git_busy", "the brain's rules are changing; try again"))?;
-        commits::at("checked");
+        let checked = looked.map_or_else(check, Ok)?;
         if !checked.problems.is_empty() {
             written.committed.checked = checked;
             return Ok(written);
@@ -590,6 +599,7 @@ impl Brain {
                 text: &message,
                 is_local,
                 is_trial: false,
+                is_blind: false,
             },
             Plan {
                 path: (writes.iter().rfind(|write| write.new.is_some()))
