@@ -106,15 +106,8 @@ pub(crate) fn advance(
         });
         let result = if gate.kinds.contains(&ahjo_relay_model::GateKind::Code) {
             let checked = (|| -> Result<(crate::JudgeVerdict, serde_json::Value), String> {
-                let source = std::fs::read_to_string(
-                    c.inner
-                        .root
-                        .join("runs")
-                        .join(format!("{id}.bindings.toml")),
-                )
-                .map_err(|e| e.to_string())?;
-                let bindings: crate::BindingsSnapshot =
-                    toml::from_str(&source).map_err(|e| e.to_string())?;
+                let bindings = crate::fault::frozen_bindings(&c.inner.root.join("runs"), id)
+                    .map_err(|e| e.to_string())?;
                 let binding = bindings
                     .gate_binding(id, relay, gate)
                     .map_err(|error| error.message)?;

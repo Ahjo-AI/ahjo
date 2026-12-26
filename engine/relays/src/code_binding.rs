@@ -265,12 +265,8 @@ pub(crate) fn validate_run(
     if !has_code && (!has_aggregate || !snapshot.exists()) {
         return Ok(());
     }
-    let relay = ahjo_relay_model::Relay::parse(&std::fs::read_to_string(snapshot)?)
-        .map_err(std::io::Error::other)?;
-    let bindings: crate::BindingsSnapshot = toml::from_str(&std::fs::read_to_string(
-        root.join(format!("{run}.bindings.toml")),
-    )?)
-    .map_err(std::io::Error::other)?;
+    let relay = crate::fault::frozen_relay(&root, run)?;
+    let bindings = crate::fault::frozen_bindings(&root, run)?;
     validate_results(run, &relay, &bindings, events).map_err(std::io::Error::other)
 }
 

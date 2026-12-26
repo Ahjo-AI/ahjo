@@ -831,3 +831,56 @@ fn a_start_repeated_after_its_run_was_torn_sends_no_work_again() {
     assert_eq!(ledgers, 1);
     assert_eq!(node.agent.dispatched.load(Ordering::SeqCst), 1);
 }
+
+/// A chat may read why a resume was refused, so the reason names the file and
+/// the place, never what is written there, as a parser does (ahjo-ku4s).
+#[test]
+fn a_resume_refused_over_a_broken_file_quotes_nothing_from_it() {
+    let node = Node::new();
+    let c = node.start();
+    let id = node.start_run(&c);
+    node.stop(c, &id);
+    node.agent.gone.store(true, Ordering::Release);
+    let c = node.start();
+    assert_eq!(node.settle(&c, &id).block_code, "seat_gone");
+    node.wait_until_told(&c, &id);
+    let runs = node.root.0.join("runs");
+    let before = node.ledger_text(&id);
+    for (end, text, why) in [
+        (
+            "snapshot.toml",
+            "slug = \"private",
+            ", line 1, column 16: not valid TOML",
+        ),
+        (
+            "bindings.toml",
+            "schema = \"private",
+            ", line 1, column 18: not valid TOML",
+        ),
+        // Valid TOML, of a type that is not the field's.
+        (
+            "bindings.toml",
+            "schema = 1\nrun_id = [\"private\"]\n",
+            ": not what Ahjo can read there",
+        ),
+    ] {
+        let file = runs.join(format!("{id}.{end}"));
+        let whole = std::fs::read(&file).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let said = c
+            .resume(&id, ResumeRequest::default())
+            .unwrap_err()
+            .to_string();
+        assert!(!said.contains("private"), "{said}");
+        assert!(!said.contains(runs.to_str().unwrap()), "{said}");
+        assert!(said.contains(&format!("{id}.{end}{why}")), "{said}");
+        std::fs::write(&file, whole).unwrap();
+    }
+    assert_eq!(node.ledger_text(&id), before);
+    // Put right, the run goes on.
+    c.resume(&id, ResumeRequest::default()).unwrap();
+    node.settle(&c, &id);
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}

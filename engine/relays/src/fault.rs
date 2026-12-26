@@ -146,3 +146,30 @@ pub(crate) fn text(path: &Path) -> io::Result<String> {
     is_file(path)?;
     std::fs::read_to_string(path)
 }
+
+/// Reads the TOML file a run froze at its start, `ending` being its name
+/// after the run's id, for a caller that may pass the reason on to a chat.
+pub(crate) fn frozen<T>(
+    runs: &Path,
+    run: &str,
+    ending: &str,
+    parse: impl FnOnce(&str) -> Result<T, crate::Error>,
+) -> io::Result<T> {
+    let path = runs.join(format!("{run}.{ending}"));
+    let refused = |kind, fault: Fault| io::Error::new(kind, fault.said(run, ending, false));
+    let text =
+        text(&path).map_err(|error| refused(error.kind(), Fault::unreadable(&path, &error)))?;
+    parse(&text).map_err(|error| refused(ErrorKind::InvalidData, Fault::toml(&text, &error.code)))
+}
+
+/// [`frozen`] for the relay a run froze.
+pub(crate) fn frozen_relay(runs: &Path, run: &str) -> io::Result<ahjo_relay_model::Relay> {
+    frozen(runs, run, "snapshot.toml", ahjo_relay_model::Relay::parse)
+}
+
+/// [`frozen`] for what a run's seats and code gates were bound to.
+pub(crate) fn frozen_bindings(runs: &Path, run: &str) -> io::Result<crate::BindingsSnapshot> {
+    frozen(runs, run, "bindings.toml", |text| {
+        toml::from_str(text).map_err(|error| crate::Error::new("invalid_data", error.to_string()))
+    })
+}

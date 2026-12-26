@@ -338,17 +338,7 @@ impl Coordinator {
             if !ledger.path().try_exists()? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "run not found"));
             }
-            let path = self
-                .inner
-                .root
-                .join("runs")
-                .join(format!("{id}.snapshot.toml"));
-            let text = crate::fault::text(&path)?;
-            ahjo_relay_model::Relay::parse(&text).map_err(|error| {
-                let fault = crate::fault::Fault::toml(&text, &error.code);
-                let said = fault.said(id, "snapshot.toml", false);
-                io::Error::new(io::ErrorKind::InvalidData, said)
-            })
+            crate::fault::frozen_relay(&self.inner.root.join("runs"), id)
         })()
         .map_err(crate::error::io)
     }
