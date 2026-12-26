@@ -2110,6 +2110,21 @@ fn a_start_repeated_with_its_request_id_answers_the_run_it_made() {
     assert_eq!(c.list(None, false).unwrap().len(), 2);
 }
 
+/// `run show` tells a chat why the relay a run froze cannot be read.
+#[test]
+fn a_broken_frozen_relay_is_named_and_not_quoted() {
+    let dir = Scratch::new();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let id = c.start_relay(request()).unwrap();
+    wait_final(&c, &id);
+    let file = dir.0.join("runs").join(format!("{id}.snapshot.toml"));
+    std::fs::write(file, "schema = 9\nkey sk-secret here\n").unwrap();
+    let error = c.frozen_relay(&id).unwrap_err();
+    let told = format!("{id}.snapshot.toml, line 2, column 5: not valid TOML. Repair it");
+    assert!(error.message.starts_with(&told), "{}", error.message);
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+}
+
 /// The reopened coordinator resumed the run itself, as #123 decided.
 fn resumed_after_restart(root: &std::path::Path, id: &str) -> bool {
     ahjo_relay_engine::Ledger::new(root.join("runs").join(format!("{id}.ndjson")), id)

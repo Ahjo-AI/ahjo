@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::fault::{Fault, Kind};
+
 const RUN_EVENT_MAX_BYTES: usize = 1 << 20;
 
 /// The run ledger's format, written on its first event; a ledger without a
@@ -111,7 +114,10 @@ impl Ledger {
 
     pub fn read(&self) -> Result<Vec<RunEvent>, crate::Error> {
         (|| -> io::Result<Vec<RunEvent>> {
-            let mut file = OpenOptions::new().read(true).open(&self.path)?;
+            let mut file = OpenOptions::new()
+                .read(true)
+                .open(&self.path)
+                .map_err(|error| unopened(&self.run_id, &error))?;
             file.lock_shared()?;
             read_file(&mut file, &self.run_id)
         })()
@@ -225,19 +231,20 @@ pub(crate) fn readable(schema: u64) -> Result<(), crate::Error> {
 
 pub fn validate(events: &[RunEvent], run_id: &str) -> Result<(), crate::Error> {
     readable(events.first().map_or(0, |first| first.schema))?;
-    (|| -> io::Result<()> {
-        if events
-            .first()
-            .is_none_or(|event| event.kind != "run_started")
-        {
-            return Err(invalid("first event must be run_started"));
-        }
-        for (i, event) in events.iter().enumerate() {
-            validate_event(event, run_id, i as u64 + 1)?;
-        }
-        Ok(())
-    })()
-    .map_err(crate::error::io)
+    in_order(events, run_id).map_err(|(_, error)| crate::error::io(error))
+}
+/// The line of the first event that does not belong there, with why.
+fn in_order(events: &[RunEvent], run_id: &str) -> Result<(), (usize, io::Error)> {
+    if events
+        .first()
+        .is_none_or(|event| event.kind != "run_started")
+    {
+        return Err((1, invalid("first event must be run_started")));
+    }
+    for (i, event) in events.iter().enumerate() {
+        validate_event(event, run_id, i as u64 + 1).map_err(|error| (i + 1, error))?;
+    }
+    Ok(())
 }
 fn validate_event(event: &RunEvent, run_id: &str, seq: u64) -> io::Result<()> {
     if event.run_id != run_id
@@ -261,18 +268,36 @@ fn read_file(file: &mut File, run_id: &str) -> io::Result<Vec<RunEvent>> {
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    if !bytes.ends_with(b"\n") {
-        return Err(invalid("incomplete ledger line"));
+    let refused = |fault: Fault| invalid(&fault.said(run_id, "ndjson", false));
+    let at = |line, column, kind| {
+        let place = (line, column);
+        refused(Fault { place, kind })
+    };
+    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    // What follows the last line's end: nothing, unless that line was cut.
+    let rest = lines.pop().unwrap_or_default();
+    if !rest.is_empty() || lines.is_empty() {
+        return Err(at(lines.len() + 1, rest.len() + 1, Kind::CutOff));
     }
-    let mut events = Vec::new();
-    for line in bytes[..bytes.len() - 1].split(|byte| *byte == b'\n') {
+    let mut events: Vec<RunEvent> = Vec::new();
+    for (i, line) in lines.into_iter().enumerate() {
         if line.len() > RUN_EVENT_MAX_BYTES {
-            return Err(invalid("run event exceeds byte limit"));
+            return Err(at(i + 1, 0, Kind::TooLong));
         }
-        events.push(serde_json::from_slice(line).map_err(|err| invalid(&err.to_string()))?);
+        let event = serde_json::from_slice(line);
+        events.push(event.map_err(|error| refused(Fault::json(i + 1, &error)))?);
     }
-    validate(&events, run_id).map_err(crate::error::to_io)?;
+    if readable(events[0].schema).is_err() {
+        return Err(at(1, 0, Kind::Newer));
+    }
+    in_order(&events, run_id).map_err(|(line, _)| at(line, 0, Kind::Event))?;
     Ok(events)
+}
+/// The error of a ledger that could not be opened; it keeps its kind, by
+/// which a run that is gone is told from one that is there.
+pub(crate) fn unopened(run_id: &str, error: &io::Error) -> io::Error {
+    let said = Fault::system(error).said(run_id, "ndjson", false);
+    io::Error::new(error.kind(), said)
 }
 fn write_event(file: &mut File, event: &RunEvent) -> io::Result<()> {
     let mut line = serde_json::to_vec(event)?;

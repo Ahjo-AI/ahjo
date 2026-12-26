@@ -495,17 +495,9 @@ fn page(node: String, held: RunsHeld<RunSummary>, args: &RunList) -> Result<Runs
     };
     let named = held.unread.len() - more_unread;
     let unread = held.unread.into_iter().take(named);
-    let unread = unread.map(|(run_id, error)| {
-        // A file's error can point into it over several lines.
-        let why = error.message.split_whitespace().collect::<Vec<_>>();
-        let why = why.join(" ");
-        UnreadRun {
-            run_id,
-            why: match is_summary {
-                true => mcp::cut(&why, CHAT_VALUE),
-                false => why,
-            },
-        }
+    let unread = unread.map(|(run_id, error)| UnreadRun {
+        run_id,
+        why: error.message,
     });
     let unread = unread.collect();
     let limit = match args.limit {

@@ -8,13 +8,15 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::document_migrate::{self, DocumentKind};
+use crate::fault::{Fault, Kind};
 use crate::ledger::LEDGER_SCHEMA;
 
 use serde_json::{Map, Value};
 
 /// Migrates every ledger in `runs` with old fields, and
 /// returns, by run id, why each one it could not migrate was left as it
-/// was, without where `runs` is, for a chat can read it. The caller holds the coordinator lock, so nothing appends meanwhile.
+/// was. A chat can read that, so only the node's log has the parser's own
+/// words. The caller holds the coordinator lock, so nothing appends meanwhile.
 pub(crate) fn migrate(runs: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut refused = BTreeMap::new();
     for entry in fs::read_dir(runs)? {
@@ -26,76 +28,101 @@ pub(crate) fn migrate(runs: &Path) -> io::Result<BTreeMap<String, String>> {
         else {
             continue;
         };
-        if let Err(error) = migrate_run(runs, id, &path) {
-            let reason = format!(
-                "run records for {} could not be migrated: {error}",
+        if let Err((ending, Refused { fault, detail })) = migrate_run(runs, id, &path) {
+            eprintln!(
+                "ahjo: run records for {} could not be migrated: {id}.{ending}: {detail}",
                 path.display()
             );
-            eprintln!("ahjo: {reason}");
-            let folder = format!("{}/", runs.display());
-            refused.insert(id.to_owned(), reason.replace(&folder, ""));
+            refused.insert(id.to_owned(), fault.said(id, ending, true));
         }
     }
     Ok(refused)
 }
 
-fn migrate_run(runs: &Path, id: &str, ledger: &Path) -> io::Result<()> {
+/// Why a file was not upgraded: `detail` may quote it.
+#[derive(Debug)]
+struct Refused {
+    fault: Fault,
+    detail: String,
+}
+
+impl From<io::Error> for Refused {
+    fn from(error: io::Error) -> Self {
+        Self {
+            fault: Fault::system(&error),
+            detail: error.to_string(),
+        }
+    }
+}
+
+/// Upgrades the run's files, or answers which of them, by its name after the
+/// run's id, was refused.
+fn migrate_run(runs: &Path, id: &str, ledger: &Path) -> Result<(), (&'static str, Refused)> {
+    const SNAPSHOT: &str = "snapshot.toml";
+    const BINDINGS: &str = "bindings.toml";
+    const LEDGER: &str = "ndjson";
     // Validate every file that needs an upgrade before replacing any of them.
     // Publish the ledger last. Startup retries the idempotent conversions if
     // the process stops between replacements.
-    let snapshot = runs.join(format!("{id}.snapshot.toml"));
-    let bindings = runs.join(format!("{id}.bindings.toml"));
-    let frozen = match fs::read_to_string(&bindings) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let upgraded_bindings = frozen
-        .as_deref()
-        .map(upgrade_bindings)
-        .transpose()
-        .map_err(|error| invalid(&format!("{}: {error}", bindings.display())))?
-        .flatten();
+    let snapshot = runs.join(format!("{id}.{SNAPSHOT}"));
+    let bindings = runs.join(format!("{id}.{BINDINGS}"));
+    let frozen = read_if_there(&bindings).map_err(|error| (BINDINGS, error.into()))?;
+    let upgraded_bindings =
+        upgrade_toml(frozen.as_deref(), upgrade_bindings).map_err(|error| (BINDINGS, error))?;
+    let relay = read_if_there(&snapshot).map_err(|error| (SNAPSHOT, error.into()))?;
     let frozen = upgraded_bindings
         .as_deref()
         .or(frozen.as_deref())
         .and_then(|text| toml::from_str::<crate::BindingsSnapshot>(text).ok());
-    let changes = [
-        upgrade_toml(snapshot, |text| {
-            document_migrate::upgrade_text(text, DocumentKind::Relay, |node, seat, agent| {
-                frozen
-                    .as_ref()?
-                    .bindings
-                    .iter()
-                    .find(|binding| {
-                        binding.step_id == node && binding.seat_id == seat && binding.agent == agent
-                    })?
-                    .agent_definition()
-                    .ok()
-                    .flatten()
-            })
-        })?,
-        upgraded_bindings.map(|text| (bindings, text)),
-        upgrade_ledger(&fs::read_to_string(ledger)?)?.map(|text| (ledger.to_path_buf(), text)),
-    ];
-    for (path, contents) in changes.into_iter().flatten() {
-        replace_private(&path, &contents)?;
+    let upgraded_relay = upgrade_toml(relay.as_deref(), |text| {
+        document_migrate::upgrade_text(text, DocumentKind::Relay, |node, seat, agent| {
+            frozen
+                .as_ref()?
+                .bindings
+                .iter()
+                .find(|binding| {
+                    binding.step_id == node && binding.seat_id == seat && binding.agent == agent
+                })?
+                .agent_definition()
+                .ok()
+                .flatten()
+        })
+    })
+    .map_err(|error| (SNAPSHOT, error))?;
+    let upgraded_ledger = fs::read_to_string(ledger)
+        .map_err(Refused::from)
+        .and_then(|text| upgrade_ledger(&text))
+        .map_err(|error| (LEDGER, error))?;
+    for (path, ending, contents) in [
+        (snapshot.as_path(), SNAPSHOT, upgraded_relay),
+        (bindings.as_path(), BINDINGS, upgraded_bindings),
+        (ledger, LEDGER, upgraded_ledger),
+    ] {
+        if let Some(contents) = contents {
+            replace_private(path, &contents).map_err(|error| (ending, error.into()))?;
+        }
     }
     Ok(())
 }
 
+fn read_if_there(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
 fn upgrade_toml(
-    path: PathBuf,
+    text: Option<&str>,
     upgrade: impl FnOnce(&str) -> Result<Option<String>, crate::Error>,
-) -> io::Result<Option<(PathBuf, String)>> {
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+) -> Result<Option<String>, Refused> {
+    let Some(text) = text else {
+        return Ok(None);
     };
-    let upgraded =
-        upgrade(&text).map_err(|error| invalid(&format!("{}: {error}", path.display())))?;
-    Ok(upgraded.map(|text| (path, text)))
+    upgrade(text).map_err(|error| Refused {
+        fault: Fault::toml(text, &error.code),
+        detail: error.to_string(),
+    })
 }
 
 fn upgrade_bindings(text: &str) -> Result<Option<String>, crate::Error> {
@@ -191,59 +218,79 @@ fn upgrade_bindings(text: &str) -> Result<Option<String>, crate::Error> {
 /// Upgrade a ledger written before `LEDGER_SCHEMA`, and say that it is now
 /// that schema. A ledger at the schema is left as it is; a newer one, which a
 /// later build wrote, is refused rather than rewritten.
-fn upgrade_ledger(text: &str) -> io::Result<Option<String>> {
-    let schema = text
-        .lines()
-        .next()
-        .map(serde_json::from_str::<Map<String, Value>>)
-        .transpose()
-        .map_err(|e| invalid(&e.to_string()))?
+fn upgrade_ledger(text: &str) -> Result<Option<String>, Refused> {
+    let parsed = |i: usize, line: &str| {
+        serde_json::from_str::<Map<String, Value>>(line).map_err(|error| Refused {
+            fault: Fault::json(i + 1, &error),
+            detail: format!("line {}: {error}", i + 1),
+        })
+    };
+    let refused = |i: usize, kind: Kind, detail: String| Refused {
+        fault: Fault {
+            place: (i + 1, 0),
+            kind,
+        },
+        detail: format!("line {}: {detail}", i + 1),
+    };
+    let first = text.lines().next().map(|line| parsed(0, line));
+    let schema = first
+        .transpose()?
         .and_then(|first| first.get("schema").and_then(Value::as_u64))
         .unwrap_or(1);
-    crate::ledger::readable(schema).map_err(crate::error::to_io)?;
+    crate::ledger::readable(schema).map_err(|error| refused(0, Kind::Newer, error.message))?;
     if schema == LEDGER_SCHEMA {
         return Ok(None);
     }
     let mut out = String::with_capacity(text.len());
     for (i, line) in text.lines().enumerate() {
-        let mut event: Map<String, Value> =
-            serde_json::from_str(line).map_err(|e| invalid(&e.to_string()))?;
+        let mut event = parsed(i, line)?;
         if i == 0 {
             // Said even when nothing else changes, so the ledger is not
             // walked again on every open.
             event.insert("schema".into(), Value::from(LEDGER_SCHEMA));
         }
-        let legacy_wire = event.contains_key("runId");
-        rename(&mut event)?;
-        let started = event.get("type").and_then(Value::as_str) == Some("run_started");
-        if let Some(Value::Object(data)) = event.get_mut("data") {
-            if started {
-                rename(data)?;
-            }
-            migrate_session(data);
-            if let Some(Value::Array(dispatches)) = data.get_mut("openDispatches") {
-                for dispatch in dispatches.iter_mut().filter_map(Value::as_object_mut) {
-                    migrate_session(dispatch);
-                }
-            }
-        }
-        let mut event = Value::Object(event);
-        if legacy_wire {
-            rename_json_keys(&mut event)?;
-        }
-        rename_step_event(&mut event)?;
-        rename_seat_event(&mut event, "type")?;
-        rename_card_event(&mut event, "type")?;
-        rename_relay_words(&mut event, "type")?;
-        rename_codes(&mut event);
-        rename_fields(&mut event)?;
-        rename_user_words(&mut event);
-        rename_changed_flag(&mut event);
-        rename_wire_words(&mut event)?;
-        out.push_str(&serde_json::to_string(&event)?);
+        let event = upgrade_event(event);
+        out.push_str(&event.map_err(|error| {
+            let kind = match error.kind() {
+                NO_ISSUE => Kind::Issue,
+                _ => Kind::Upgrade,
+            };
+            refused(i, kind, error.to_string())
+        })?);
         out.push('\n');
     }
     Ok(Some(out))
+}
+
+fn upgrade_event(mut event: Map<String, Value>) -> io::Result<String> {
+    let legacy_wire = event.contains_key("runId");
+    rename(&mut event)?;
+    let started = event.get("type").and_then(Value::as_str) == Some("run_started");
+    if let Some(Value::Object(data)) = event.get_mut("data") {
+        if started {
+            rename(data)?;
+        }
+        migrate_session(data);
+        if let Some(Value::Array(dispatches)) = data.get_mut("openDispatches") {
+            for dispatch in dispatches.iter_mut().filter_map(Value::as_object_mut) {
+                migrate_session(dispatch);
+            }
+        }
+    }
+    let mut event = Value::Object(event);
+    if legacy_wire {
+        rename_json_keys(&mut event)?;
+    }
+    rename_step_event(&mut event)?;
+    rename_seat_event(&mut event, "type")?;
+    rename_card_event(&mut event, "type")?;
+    rename_relay_words(&mut event, "type")?;
+    rename_codes(&mut event);
+    rename_fields(&mut event)?;
+    rename_user_words(&mut event);
+    rename_changed_flag(&mut event);
+    rename_wire_words(&mut event)?;
+    Ok(serde_json::to_string(&event)?)
 }
 
 /// Rewrite the recorded graph identities while keeping user-authored text,
@@ -826,6 +873,9 @@ pub(crate) fn replace_private(path: &Path, out: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The kind of the error of an event whose issue names none.
+const NO_ISSUE: io::ErrorKind = io::ErrorKind::InvalidInput;
+
 /// Canonicalize a tracked issue without touching arbitrary event data.
 fn rename(object: &mut Map<String, Value>) -> io::Result<bool> {
     let old = object.remove("work");
@@ -843,7 +893,7 @@ fn rename(object: &mut Map<String, Value>) -> io::Result<bool> {
         String::new()
     } else {
         ahjo_issue_ref::parse_resolved(issue)
-            .map_err(|e| invalid(&e.to_string()))?
+            .map_err(|e| io::Error::new(NO_ISSUE, e.to_string()))?
             .to_string()
     };
     let changed = canonical != issue || renamed;
@@ -881,18 +931,51 @@ mod tests {
 
     use super::*;
 
+    /// A chat can read why, so it says where the file is broken and never
+    /// what stands there, nor where the runs are (ahjo-cr70).
     #[test]
-    fn a_refused_run_does_not_say_where_the_runs_are() {
+    fn a_refused_run_names_its_file_and_not_what_is_in_it() {
         let dir = std::env::temp_dir().join(format!("ahjo-cr70-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("run_a.ndjson"), "{\"type\":\"run_started\"}\n").unwrap();
-        fs::write(dir.join("run_a.snapshot.toml"), "= torn").unwrap();
-        let refused = migrate(&dir).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        let why = &refused["run_a"];
-        assert!(why.contains("run_a.snapshot.toml: "), "{why}");
-        assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+        let started = "{\"type\":\"run_started\"}\n";
+        let broken = "schema = 9\ntitle = \"a\"\nkey sk-secret here\n";
+        for (ending, ledger, place) in [
+            (
+                "snapshot.toml",
+                started.to_owned(),
+                "line 3, column 5: not valid TOML",
+            ),
+            (
+                "bindings.toml",
+                started.to_owned(),
+                "line 3, column 5: not valid TOML",
+            ),
+            (
+                "ndjson",
+                format!("{started}{{\"actor\": sk-secret}}\n{started}"),
+                "line 2, column 11: not valid JSON",
+            ),
+            (
+                "ndjson",
+                format!("{started}\"sk-secret\"\n"),
+                "line 2, column 11: a field is missing or has the wrong type",
+            ),
+        ] {
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("run_a.ndjson"), ledger).unwrap();
+            if ending != "ndjson" {
+                fs::write(dir.join(format!("run_a.{ending}")), broken).unwrap();
+            }
+            let refused = migrate(&dir).unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(
+                refused["run_a"],
+                format!(
+                    "run_a.{ending}, {place}. Repair it, or move the run's files (run_a.*) out \
+                     of the relays' runs folder, then restart the node"
+                )
+            );
+        }
     }
 
     /// A migrated ledger stays private, even when the ledger was readable
@@ -1197,8 +1280,8 @@ mod tests {
         );
         let refused = upgrade_ledger(&newer).unwrap_err();
         assert!(
-            refused.to_string().contains("newer than this build"),
-            "{refused}"
+            refused.detail.contains("newer than this build"),
+            "{refused:?}"
         );
 
         // A folder conflict's reason from 2026-12-01 names today's flag;

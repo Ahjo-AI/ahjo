@@ -265,7 +265,8 @@ impl Coordinator {
     pub fn run(&self, id: &str) -> Result<RunProjection, crate::Error> {
         let is_run = match self.ledger(id) {
             // A file that cannot be looked at may still be there.
-            Ok(ledger) => ledger.path().try_exists().map_err(crate::error::io)?,
+            Ok(ledger) => (ledger.path().try_exists())
+                .map_err(|error| crate::error::io(crate::ledger::unopened(id, &error)))?,
             // An id no run could have is no run either.
             Err(error) => error.kind() != io::ErrorKind::InvalidInput,
         };
@@ -294,8 +295,12 @@ impl Coordinator {
                 .root
                 .join("runs")
                 .join(format!("{id}.snapshot.toml"));
-            ahjo_relay_model::Relay::parse(&std::fs::read_to_string(path)?)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+            let text = std::fs::read_to_string(path)?;
+            ahjo_relay_model::Relay::parse(&text).map_err(|error| {
+                let fault = crate::fault::Fault::toml(&text, &error.code);
+                let said = fault.said(id, "snapshot.toml", false);
+                io::Error::new(io::ErrorKind::InvalidData, said)
+            })
         })()
         .map_err(crate::error::io)
     }
