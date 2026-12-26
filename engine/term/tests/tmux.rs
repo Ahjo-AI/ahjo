@@ -2261,6 +2261,8 @@ struct Counting {
 struct Hold {
     armed: std::sync::atomic::AtomicBool,
     held: tokio::sync::Notify,
+    /// Every read of the sessions' panes fails.
+    is_unread: std::sync::atomic::AtomicBool,
     release: tokio::sync::Notify,
 }
 
@@ -2284,6 +2286,10 @@ impl ahjo_term::backend::Backend for Counting {
         self.commands
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
+            let is_unread = &self.hold.is_unread;
+            if args[0] == "list-panes" && is_unread.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("lost server");
+            }
             let reply = self.inner.command(args).await;
             let armed = &self.hold.armed;
             if args[0] == "list-sessions" && armed.swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -2346,6 +2352,49 @@ async fn nobody_looking_runs_nothing() {
     })
     .await;
     drop(looking);
+    engine.stop().await;
+}
+
+/// ahjo-loi2: a session whose panes could not be read keeps nobody waiting
+/// for the others. It is listed without any until a listing can read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_panes_could_not_be_read_keeps_nobody_waiting() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    engine.ready().await;
+    let panes = || -> Vec<(String, usize)> {
+        let sessions = engine.sessions().into_iter();
+        sessions.map(|s| (s.name, s.panes.len())).collect()
+    };
+    let is_unread = |is| {
+        let unread = &hold.is_unread;
+        unread.store(is, std::sync::atomic::Ordering::SeqCst);
+    };
+
+    is_unread(true);
+    server.new_session("beta", 100, 30);
+    let listed = async {
+        engine.fresh().await;
+        engine.ready().await;
+    };
+    (tokio::time::timeout(Duration::from_secs(20), listed).await).expect("nothing to wait for");
+    assert_eq!(panes(), [("alpha".into(), 1), ("beta".into(), 0)]);
+    let unlisted = engine.unlisted().expect("it is said");
+    assert!(unlisted.why.contains("panes could not be read"));
+
+    is_unread(false);
+    engine.fresh().await;
+    engine.ready().await;
+    assert_eq!(panes(), [("alpha".into(), 1), ("beta".into(), 1)]);
+    assert!(engine.unlisted().is_none());
     engine.stop().await;
 }
 

@@ -825,6 +825,7 @@ async fn above(
 ) -> Option<String> {
     let screen = look.screen.as_deref()?.lines().count();
     let (server, own) = ctx.hub.pane(pane)?;
+    server.answers().ok()?;
     let target = format!("%{own}");
     let format = "#{alternate_on} #{history_size}";
     let asked = ["display-message", "-p", "-t", &target, format];

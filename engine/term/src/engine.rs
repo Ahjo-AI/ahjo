@@ -58,6 +58,10 @@ pub const READY_WAIT: Duration = Duration::from_secs(30);
 /// spike's one timer; watching the socket directory with inotify replaces it.
 const NO_SERVER_RETRY: Duration = Duration::from_secs(1);
 
+/// A server that takes longer than this to say what it holds is silent
+/// ([`Unlisted::is_silent`]): a stopped tmux takes a question and never answers.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(4);
+
 /// Scrollback lines kept per pane in memory. Zero for now: at vt100's cell
 /// size, 50 panes of 200 columns with 1000 lines each would be hundreds of
 /// megabytes. Scrollback search is a later design question (issue #3).
@@ -198,6 +202,8 @@ struct State {
     /// Why the last listing failed, if it did: the sessions and their names
     /// are then those of an earlier one, or none.
     unlisted: Option<String>,
+    /// It failed because the server did not answer in [`ANSWERS_WITHIN`].
+    is_silent: bool,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
     /// Sessions launched to run a harness that no listing has held yet
@@ -210,6 +216,9 @@ struct State {
 #[derive(Clone, Debug)]
 pub struct Unlisted {
     pub why: String,
+    /// It did not answer at all, so nothing else asked of it is answered
+    /// either.
+    pub is_silent: bool,
     /// When the sessions told instead were listed; `None` when none ever were.
     pub listed_at: Option<SystemTime>,
 }
@@ -234,6 +243,9 @@ struct Session {
     /// ([`Engine::runs_harness`]).
     harness: bool,
     start: Start,
+    /// A listing that reads panes has ended since this was made, so a session
+    /// without any gets none before the next one.
+    was_read: bool,
 }
 
 impl Session {
@@ -798,7 +810,7 @@ impl Engine {
     }
 
     /// Returns once the server's sessions have been listed and each listed
-    /// session's panes are known (or it has ended): what [`Engine::sessions`]
+    /// session's panes are known, or could not be read: what [`Engine::sessions`]
     /// says right after [`Engine::start`] is not yet what the server holds.
     pub async fn ready(&self) {
         let mut changed = self.shared.generation.subscribe();
@@ -838,8 +850,14 @@ impl Engine {
         let why = state.unlisted.clone()?;
         Some(Unlisted {
             why,
+            is_silent: state.is_silent,
             listed_at: state.listed_at,
         })
+    }
+
+    /// Has the server listed again, without waiting for it.
+    pub fn relist(&self) {
+        self.shared.wake.notify_one();
     }
 
     /// A receiver that changes whenever sessions or panes come or go.
@@ -1218,12 +1236,14 @@ impl Pane {
 }
 
 impl State {
-    /// See [`Engine::ready`]. A session whose follower ended gets no panes
-    /// before it is listed anew, so it is not waited for.
+    /// See [`Engine::ready`]. A session whose follower ended, or whose panes
+    /// a listing could not read, gets none before it is listed anew, so it is
+    /// not waited for.
     fn ready(&self) -> bool {
         self.listed
             && self.sessions.values().all(|session| {
                 session.requests.is_closed()
+                    || session.was_read
                     || !session.panes.is_empty()
                         && session.panes.iter().all(|id| self.panes.contains_key(id))
             })
@@ -1246,21 +1266,30 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
             let state = shared.state.lock().unwrap();
             state.launched.keys().cloned().collect()
         };
-        let unlisted = match list_sessions(shared.backend.as_ref()).await {
-            Ok(found) => {
+        let mut is_silent = false;
+        let read = tokio::time::timeout(ANSWERS_WITHIN, async {
+            let found = list_sessions(shared.backend.as_ref()).await?;
+            // Three server-wide reads, independent of the number of
+            // sessions, keep list-only clients cheap on a large fleet.
+            let discovers = shared.lazy && !found.is_empty();
+            let discovered = if discovers {
+                discover_all(shared.backend.as_ref()).await
+            } else {
+                None
+            };
+            anyhow::Ok((found, discovers, discovered))
+        });
+        let read = read.await.unwrap_or_else(|_| {
+            is_silent = true;
+            Err(anyhow!(no_answer()))
+        });
+        let unlisted = match read {
+            Ok((found, discovers, discovered)) => {
                 for id in marked {
                     if !found.iter().any(|(listed, _)| *listed == id) {
                         shared.state.lock().unwrap().launched.remove(&id);
                     }
                 }
-                // Three server-wide reads, independent of the number of
-                // sessions, keep list-only clients cheap on a large fleet.
-                let discovers = shared.lazy && !found.is_empty();
-                let discovered = if discovers {
-                    discover_all(shared.backend.as_ref()).await
-                } else {
-                    None
-                };
                 // A session that is still followed says itself when it ends.
                 let gone: Vec<String> = {
                     let state = shared.state.lock().unwrap();
@@ -1307,6 +1336,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             read: None,
                             harness: launched.is_some(),
                             start: launched.unwrap_or_default(),
+                            was_read: false,
                         },
                     );
                     drop(state);
@@ -1324,11 +1354,12 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     tasks.insert(id, task);
                 }
                 if let Some(discovered) = &discovered {
-                    read_unfollowed(&shared, discovered).await;
+                    is_silent = !read_unfollowed(&shared, discovered).await;
                 }
                 // Without it, a session renamed since keeps its old name here.
-                (discovers && discovered.is_none())
-                    .then(|| "the sessions' panes could not be read".to_owned())
+                let is_unread = discovers && discovered.is_none();
+                (is_silent.then(no_answer))
+                    .or(is_unread.then(|| "the sessions' panes could not be read".to_owned()))
             }
             Err(error) => {
                 eprintln!("ahjo: listing sessions: {error:#}");
@@ -1336,18 +1367,29 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
             }
         };
         let failed = unlisted.is_some();
-        let first = {
+        let tells = {
             let mut state = shared.state.lock().unwrap();
             if unlisted.is_none() {
                 state.listed_at = Some(SystemTime::now());
             }
             state.unlisted = unlisted;
-            !std::mem::replace(&mut state.listed, true)
+            state.is_silent = is_silent;
+            let mut tells = !std::mem::replace(&mut state.listed, true);
+            // Followers read the panes of an engine that is not lazy.
+            for session in state.sessions.values_mut().filter(|_| shared.lazy) {
+                tells |= !std::mem::replace(&mut session.was_read, true);
+            }
+            tells
         };
-        if first {
+        if tells {
             shared.bump();
         }
-        shared.listings.send_replace(asked);
+        // One that is silent still had not answered who asked meanwhile.
+        let answered = match is_silent {
+            true => shared.asks.load(Ordering::SeqCst),
+            false => asked,
+        };
+        shared.listings.send_replace(answered);
 
         // Wait for something to change. A follower hears of sessions from
         // tmux. With none, for sessions nobody follows, or after a listing
@@ -1413,6 +1455,13 @@ async fn follow_when_needed(
         needed.notified().await;
     }
     follow(shared, session, requests, supervisor).await;
+}
+
+fn no_answer() -> String {
+    format!(
+        "its server did not answer within {} s",
+        ANSWERS_WITHIN.as_secs()
+    )
 }
 
 struct ListedPane {
@@ -1598,8 +1647,9 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
 /// opening it. A session is read when the listing says it wrote since its
 /// last read and has gone quiet, as a prompt does, so a quiet session costs
 /// nothing and a busy one a capture every [`BUSY_READ`]. `capture-pane`
-/// only reads: the session gets no client, size or activity from it.
-async fn read_unfollowed(shared: &Shared, found: &Discovery) {
+/// only reads: the session gets no client, size or activity from it. False
+/// once the server does not answer ([`ANSWERS_WITHIN`]).
+async fn read_unfollowed(shared: &Shared, found: &Discovery) -> bool {
     let now = tokio::time::Instant::now();
     let due: Vec<(String, Vec<PaneId>)> = {
         let mut state = shared.state.lock().unwrap();
@@ -1630,12 +1680,12 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
         let mut changed = false;
         for id in panes {
             let target = format!("%{id}");
-            let Ok(text) = shared
-                .backend
-                .command(&["capture-pane", "-p", "-t", &target])
-                .await
-            else {
-                continue;
+            let args = ["capture-pane", "-p", "-t", &target];
+            let asked = shared.backend.command(&args);
+            let text = match tokio::time::timeout(ANSWERS_WITHIN, asked).await {
+                Ok(Ok(text)) => text,
+                Ok(Err(_)) => continue,
+                Err(_) => return false,
             };
             let waiting = crate::waiting::waiting(text.lines());
             let mut state = shared.state.lock().unwrap();
@@ -1655,6 +1705,7 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
             shared.bump();
         }
     }
+    true
 }
 
 fn forget_session(shared: &Shared, id: &str) {

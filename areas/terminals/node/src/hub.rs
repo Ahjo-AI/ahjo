@@ -13,7 +13,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Event, Events, Kind};
@@ -36,6 +36,10 @@ const PANE_MASK: u32 = (1 << PANE_BITS) - 1;
 /// How long a launched or renamed session may take to show in the list.
 const LISTED_WITHIN: Duration = Duration::from_secs(5);
 
+/// How long a command waits for a server that did not answer the last time:
+/// enough for one that answers again, and little for the others' sake.
+const SILENT_WAIT: Duration = Duration::from_millis(250);
+
 /// The most servers one hub follows.
 pub const MAX_SERVERS: usize = 1 << (32 - PANE_BITS);
 
@@ -52,6 +56,36 @@ impl Server {
     /// The backend its engine follows, for one-shot commands.
     pub fn backend(&self) -> &dyn Backend {
         self.engine.backend().as_ref()
+    }
+
+    /// What is told of it when its last listing failed.
+    fn unlisted(&self) -> Option<UnlistedServer> {
+        let failed = self.engine.unlisted()?;
+        let listed = failed.listed_at;
+        let listed = listed.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        Some(UnlistedServer {
+            user: self.user.clone(),
+            why: failed.why,
+            last_listed: listed.map(|since| since.as_secs()),
+        })
+    }
+
+    /// Whether it did not answer its last listing. What is asked of it then
+    /// is not answered either, or much later.
+    pub fn is_silent(&self) -> bool {
+        self.engine.unlisted().is_some_and(|it| it.is_silent)
+    }
+
+    /// Refuses, saying so, when it [`Server::is_silent`], and has it asked
+    /// again, so the next command knows if it answers.
+    pub fn answers(&self) -> Result<()> {
+        match self.unlisted().filter(|_| self.is_silent()) {
+            Some(unlisted) => {
+                self.engine.relist();
+                bail!("{unlisted}")
+            }
+            None => Ok(()),
+        }
     }
 }
 
@@ -269,13 +303,16 @@ impl Hub {
         Some((server, pane & PANE_MASK))
     }
 
-    /// The server and tmux's own id for a hub session id.
+    /// The server and tmux's own id for a hub session id. Refused when that
+    /// server does not answer ([`Server::answers`]).
     pub fn session<'a>(&self, session: &'a str) -> Result<(&Server, &'a str)> {
-        match session.split_once('@') {
-            Some((id, user)) if !user.is_empty() => Ok((self.server(user)?, id)),
+        let (server, id) = match session.split_once('@') {
+            Some((id, user)) if !user.is_empty() => (self.server(user)?, id),
             Some(_) => bail!("{session:?} is not a session id"),
-            None => Ok((&self.servers[0], session)),
-        }
+            None => (&self.servers[0], session),
+        };
+        server.answers()?;
+        Ok((server, id))
     }
 
     /// Windows and their active panes for one session, read when its picker opens.
@@ -400,6 +437,14 @@ impl Hub {
             return Ok(pane.id);
         }
         let (server, id) = self.session(session)?;
+        if info.panes.is_empty() {
+            let why = server.unlisted().map(|why| format!(": {why}"));
+            bail!(
+                "{} has no panes known yet{}",
+                info.name,
+                why.unwrap_or_default()
+            );
+        }
         let panes = server
             .backend()
             .command(&[
@@ -446,17 +491,32 @@ impl Hub {
 
     /// Returns once every server's sessions are listed afresh with their
     /// panes ([`Engine::fresh`], [`Engine::ready`]), so a command sees the
-    /// sessions there are now, though nobody looks at the list meanwhile.
+    /// sessions there are now, though nobody looks at the list meanwhile. One
+    /// that did not answer before holds nobody up again: [`Hub::unlisted`]
+    /// has it, and [`Hub::session`] refuses its sessions.
     pub async fn ready(&self) -> Result<()> {
-        let all = async {
-            for server in &self.servers {
-                server.engine.fresh().await;
-                server.engine.ready().await;
+        let mut asked = JoinSet::new();
+        for server in &self.servers {
+            let (engine, was_silent) = (server.engine.clone(), server.is_silent());
+            asked.spawn(async move {
+                let listed = async {
+                    engine.fresh().await;
+                    engine.ready().await;
+                };
+                let wait = if was_silent {
+                    SILENT_WAIT
+                } else {
+                    LISTED_WITHIN
+                };
+                tokio::time::timeout(wait, listed).await.is_ok() || was_silent
+            });
+        }
+        while let Some(listed) = asked.join_next().await {
+            if !listed? {
+                bail!("the sessions were not listed in time");
             }
-        };
-        tokio::time::timeout(LISTED_WITHIN, all)
-            .await
-            .context("the sessions were not listed in time")
+        }
+        Ok(())
     }
 
     /// Refuses when a server's last listing failed: its sessions here are
@@ -471,18 +531,7 @@ impl Hub {
     /// The servers whose last listing failed: what is said of their sessions
     /// is from an earlier one.
     pub fn unlisted(&self) -> Vec<UnlistedServer> {
-        (self.servers.iter())
-            .filter_map(|server| {
-                let failed = server.engine.unlisted()?;
-                let listed = failed.listed_at;
-                let listed = listed.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-                Some(UnlistedServer {
-                    user: server.user.clone(),
-                    why: failed.why,
-                    last_listed: listed.map(|since| since.as_secs()),
-                })
-            })
-            .collect()
+        self.servers.iter().filter_map(Server::unlisted).collect()
     }
 
     /// Every server's sessions, with hub ids.
@@ -554,6 +603,7 @@ impl Hub {
     ) -> Result<(String, Option<String>)> {
         let mut changes = self.watch();
         let server = self.server(&launch.user)?;
+        server.answers()?;
         let hooks = self.hooks.as_ref().map_err(String::as_str);
         if let Ok(hooks) = hooks
             && launch.install_completion_hooks
@@ -651,7 +701,11 @@ impl Hub {
     pub async fn mouse(&self, on: bool) -> Mouse {
         let mut failures = Vec::new();
         for server in &self.servers {
-            if let Err(error) = launch::mouse(server.backend(), on).await {
+            let set = async {
+                server.answers()?;
+                launch::mouse(server.backend(), on).await
+            };
+            if let Err(error) = set.await {
                 let whose = match &server.user {
                     Some(user) => format!("{user}'s server"),
                     None => "the service user's server".to_string(),

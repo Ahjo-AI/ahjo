@@ -504,6 +504,8 @@ pub(crate) async fn visible(ctx: &Ctx, pane: PaneId) -> Result<String> {
             if let Some(text) = ctx.hub.text(pane) {
                 break Ok(text);
             }
+            let (server, _) = ctx.hub.pane(pane).context("the pane went")?;
+            server.answers()?;
             changed.changed().await.context("session stream closed")?;
         }
     })
@@ -674,6 +676,10 @@ async fn search(ctx: Arc<Ctx>, args: SessionSearch) -> Result<SessionsSearched> 
         .flat_map(|s| s.panes.iter().map(|pane| pane.id))
         .filter_map(|id| {
             let (server, pane) = ctx.hub.pane(id)?;
+            // Its panes would take the others' turns; `unlisted` names it.
+            if server.is_silent() {
+                return None;
+            }
             Some(Target {
                 backend: server.engine.backend().clone(),
                 pane,
@@ -904,6 +910,7 @@ pub(crate) async fn target(
     pane: Option<PaneId>,
 ) -> Result<(SessionInfo, PaneId)> {
     let session = find(ctx, wanted)?;
+    ctx.hub.session(&session.id)?;
     let pane = match pane {
         None => ctx.hub.active_pane(&session.id).await?,
         Some(pane) if session.panes.iter().any(|entry| entry.id == pane) => pane,
