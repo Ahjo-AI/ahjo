@@ -12,13 +12,14 @@
 //! that carry no numbers (`>`, `❯`), right over a footer that says how to
 //! choose (`↑/↓ Navigate · enter Confirm`, `Enter to confirm · Esc to
 //! cancel`); their composers carry the same marks, so there the menu's
-//! shape and its footer decide. Harness completion hooks (CHROTE
-//! 2's `needs-input` event) can become a second source later.
+//! shape and its footer decide. Codex's questions and forms carry a heading
+//! of their own (`Question 1/2 (2 unanswered)`), and some take words rather
+//! than an option, so there the heading and the footer decide.
 
 mod choices;
 pub mod harness;
 
-pub use choices::{Choice, Choices, choices};
+pub use choices::{Choice, Choices, Takes, choices};
 
 /// The rows at the bottom of the screen that may hold the marked option.
 /// Below it come the other options, the footer, and maybe a status line.
@@ -37,22 +38,10 @@ const MAX_QUESTION: usize = 200;
 /// as when a narrow pane cuts it.
 pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let drawn: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    // The rows with text, each with whether a blank row came before it.
-    let mut blank = false;
-    let mut heads = vec![];
-    let rows: Vec<&str> = drawn
-        .iter()
-        .copied()
-        .map(unframe)
-        .filter(|row| {
-            let empty = row.is_empty();
-            if !empty {
-                heads.push(blank);
-            }
-            blank = empty;
-            !empty
-        })
-        .collect();
+    let (rows, heads) = with_text(drawn.iter().copied());
+    if let Some(form) = codex_form(&rows) {
+        return Some(form_asks(&form, &rows, &heads));
+    }
     let bottom = rows.len().saturating_sub(MARK_WITHIN);
     let numbered = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i]));
     let menu = unnumbered_menu(&drawn)
@@ -93,6 +82,86 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
     }
     let heading = (above..first).rev().find(|&i| heads[i]);
     Some(heading.map_or(asked, |i| clip(rows[i].to_owned())))
+}
+
+/// One of Codex's questions (`Question 1/2 (2 unanswered)`) or a connector's
+/// form it shows (`Field 1/5 (2 required unanswered)`), by its rows.
+struct Form {
+    heading: usize,
+    footer: usize,
+}
+
+/// How many rows of text at the bottom of the screen may hold a form's
+/// footer, which a narrow pane wraps.
+const FORM_FOOTER: usize = 4;
+
+/// The row of a form's footer, which says how to submit, at the bottom of
+/// `rows` (those with text, unframed) with no composer below it.
+fn form_footer(rows: &[&str]) -> Option<usize> {
+    let footer = rows.iter().rposition(|row| row.contains(" to submit"))?;
+    let last = footer + FORM_FOOTER >= rows.len()
+        && !(rows[footer..].iter()).any(|row| row.starts_with(['›', '❯']));
+    last.then_some(footer)
+}
+
+/// The form at the bottom of `rows`, or `None`: its heading, and under it
+/// its footer.
+fn codex_form(rows: &[&str]) -> Option<Form> {
+    let footer = form_footer(rows)?;
+    let heading = rows[..footer].iter().rposition(|row| form_heading(row))?;
+    Some(Form { heading, footer })
+}
+
+/// What `form` asks: the first paragraph under its heading.
+fn form_asks(form: &Form, rows: &[&str], heads: &[bool]) -> String {
+    // A connector's form names its server before it asks.
+    let first = form.heading + 1;
+    let first = first + usize::from(rows[first].starts_with("Server: "));
+    let mut asks = String::new();
+    for at in first..form.footer {
+        let answer = rows[at].starts_with('›') || option_text(rows[at]).is_some();
+        if answer || (at > first && heads[at]) {
+            break;
+        }
+        if !asks.is_empty() {
+            asks.push(' ');
+        }
+        asks.push_str(rows[at]);
+    }
+    clip(asks)
+}
+
+/// `Question 1/2 (2 unanswered)`, `Field 1/1`, `Question 1/1 · page 2/3`, or
+/// in a pane too small for the whole question `page 2/10 · Q1/1`, with the
+/// time left in place of the `Q1/1` where it answers itself.
+fn form_heading(row: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let of = |n: &str| (n.split_once('/')).is_some_and(|(at, of)| number(at) && number(of));
+    if let Some((page, which)) = (row.strip_prefix("page ")).and_then(|row| row.split_once(" · "))
+    {
+        return of(page)
+            && (which.strip_prefix('Q').is_some_and(of) || which.starts_with("auto-resolves in "));
+    }
+    let Some(rest) = (row.strip_prefix("Question ")).or_else(|| row.strip_prefix("Field ")) else {
+        return false;
+    };
+    let (count, more) = rest.split_once(' ').unwrap_or((rest, "("));
+    (more.starts_with('(') || more.starts_with("· ")) && of(count)
+}
+
+/// The rows with text, unframed, and for each whether a blank row came
+/// before it.
+fn with_text<'a>(drawn: impl Iterator<Item = &'a str>) -> (Vec<&'a str>, Vec<bool>) {
+    let mut blank = false;
+    let (mut rows, mut heads) = (vec![], vec![]);
+    for row in drawn.map(unframe) {
+        if !row.is_empty() {
+            rows.push(row);
+            heads.push(blank);
+        }
+        blank = row.is_empty();
+    }
+    (rows, heads)
 }
 
 /// A menu whose options carry no numbers, in rows as drawn.
@@ -278,13 +347,16 @@ mod tests {
         chosen.keys.ends_with(b"\r").then_some(chosen.keys)
     }
 
-    fn fixture(name: &str) -> Option<String> {
+    fn text(name: &str) -> String {
         let path = format!(
             "{}/tests/fixtures/waiting/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        waiting(text.lines())
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn fixture(name: &str) -> Option<String> {
+        waiting(text(name).lines())
     }
 
     #[test]
@@ -436,6 +508,39 @@ mod tests {
             fixture("codex-update-wide.txt").as_deref(),
             Some("Update available · 0.170.0 → 0.171.0")
         );
+    }
+
+    /// Codex 0.179.0's own snapshots of its questions and forms
+    /// (github.com/openai/codex, `codex-rs/tui`), as it draws them.
+    #[test]
+    fn codexs_questions_and_forms_ask() {
+        for (name, asks) in [
+            ("codex-question.txt", "Choose an option."),
+            ("codex-question-countdown.txt", "Choose an option."),
+            ("codex-question-footer.txt", "Choose an option."),
+            ("codex-question-notes.txt", "Choose an option."),
+            ("codex-question-words.txt", "Share details."),
+            ("codex-question-wrapped.txt", "Review the release"),
+            ("codex-form.txt", "Complete your order"),
+            (
+                "codex-form-options.txt",
+                "Review https://github.com/openai/ codex/pull/12345?diff=split before choosing.",
+            ),
+        ] {
+            assert_eq!(fixture(name).as_deref(), Some(asks), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_codex_question_quoted_above_the_composer_does_not_ask() {
+        let quoted = text("codex-question-words.txt");
+        let composer = ["", "› Ask Codex to do anything", "", "  ? for shortcuts"];
+        assert_eq!(waiting(quoted.lines().chain(composer)), None);
+        let output = ["• It asked that.", "• Then it went on."];
+        assert_eq!(waiting(quoted.lines().chain(output).chain(output)), None);
+        // Its words alone, with no footer.
+        let heading = ["Question 1/1 (1 unanswered)", "Share details."];
+        assert_eq!(waiting(heading), None);
     }
 
     #[test]

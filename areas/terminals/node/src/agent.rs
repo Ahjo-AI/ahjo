@@ -18,7 +18,7 @@ use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{Activity, HarnessGone, NotReady, NotSubmitted, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
-use ahjo_term::waiting::{Choices, choices};
+use ahjo_term::waiting::{Choices, Takes, choices};
 use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{
     MAX_SEND,
@@ -117,6 +117,21 @@ pub(crate) fn said(text: String, issue: Option<&str>, to_agent: bool) -> Result<
     Ok(text)
 }
 
+/// `text` without the line that the connector it came by put first, and the
+/// blank line after it ([`ahjo_node_kit::mcp::ToolSet::mark`]). A line like it
+/// that the chat wrote stands below that one, and stays.
+fn unmarked(text: &str) -> &str {
+    let Some(set) = ahjo_node_kit::mcp::connector_set() else {
+        return text;
+    };
+    match ahjo_node_kit::from::split(text) {
+        Some((line, rest)) if line.contains(&format!(" · Ahjo connector {set} · call ")) => {
+            rest.strip_prefix('\n').unwrap_or(rest)
+        }
+        _ => text,
+    }
+}
+
 /// Where the agent in `session`'s `pane` is now. `kind` is its harness when
 /// known, else read from what the pane runs; a harness Ahjo cannot read
 /// counts as working while it writes.
@@ -159,7 +174,7 @@ fn agent_state(state: SessionState, report: Option<&Event>) -> State {
     }
 }
 
-fn session_harness(info: &SessionInfo) -> Option<Harness> {
+pub(crate) fn session_harness(info: &SessionInfo) -> Option<Harness> {
     info.facts
         .as_ref()
         .and_then(|facts| kind_of(&facts.command))
@@ -304,6 +319,10 @@ fn offered(menu: Option<&Choices>, session: &str) -> String {
     said.join(" ")
 }
 
+/// Said of a question someone is writing an answer to.
+const DRAFT: &str = "Someone has begun to write an answer in it, which a reply would be added to: \
+                     leave it to them.";
+
 /// What a waiting agent asks, its options, and the call that answers it, as
 /// an answer says them after a sentence of its own; `None` when it asks
 /// nothing. Which option is the user's to choose: nothing here chooses.
@@ -315,6 +334,17 @@ fn asks(look: &Look, session: &str) -> Option<String> {
         false => format!("It asks: {question:?}."),
     };
     let menu = menu(look);
+    let words = match menu.as_ref().map(|menu| menu.takes) {
+        Some(Takes::Words | Takes::Value) => Some(format!(
+            "It takes words. Answer it with session_reply {}.",
+            json!({ "session": session, "text": "<the answer>" })
+        )),
+        Some(Takes::Draft) => Some(DRAFT.to_owned()),
+        Some(Takes::Choice) | None => None,
+    };
+    if let Some(words) = words {
+        return Some(format!("{question} {words}"));
+    }
     let offered = offered(menu.as_ref(), session);
     let answer = match menu.is_some_and(|menu| !menu.told.is_empty()) {
         true => format!(
@@ -1049,7 +1079,8 @@ fn cursor_of(sessions: &[SessionWaited]) -> String {
 }
 
 /// `session reply`: the text typed into the agent and submitted, or, while
-/// its screen asks with a menu, the option's key pressed.
+/// its screen asks with a menu, the option's key pressed. A question that
+/// takes words gets the text, and a connector's form the text alone.
 pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> {
     let text = args.text;
     if text.trim().is_empty() {
@@ -1060,12 +1091,40 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     }
     let (info, pane) = target(&ctx, &args.session, None).await?;
     let _follow = ctx.hub.subscribe(pane);
+    // A node just started knows that it asks before it has the screen.
+    visible(&ctx, pane).await?;
     let before = look(&ctx, &info.id, pane, None);
+    let menu = menu(&before);
+    let takes = menu.as_ref().map(|menu| menu.takes);
     let pressed = match (&before.state, &before.question) {
         (State::Gone, _) => bail!("{} has ended", info.name),
+        (State::NeedsInput, Some(question)) if takes == Some(Takes::Draft) => {
+            bail!("{} asks {question:?}. {DRAFT}", info.name)
+        }
+        // Its screen may be shown by another program, or left there by an
+        // agent that was killed: a shell would run the words.
+        (State::NeedsInput, Some(question))
+            if matches!(takes, Some(Takes::Words | Takes::Value)) =>
+        {
+            if !runs_agent(&ctx, pane).await? {
+                bail!(
+                    "{} shows {question:?}, but no agent runs there to take an answer",
+                    info.name
+                );
+            }
+            if takes == Some(Takes::Value) {
+                // The value is the connector's: no sender, and no file in
+                // its place.
+                let value = unmarked(&text).to_owned();
+                ctx.hub.deliver_whole(pane, value).await?.await?;
+            } else {
+                let text = said(text, args.issue.as_deref(), true)?;
+                ctx.hub.deliver(pane, text, true).await?.await?;
+            }
+            false
+        }
         (State::NeedsInput, Some(question)) => {
             let key = text.trim();
-            let menu = menu(&before);
             let number = key.parse::<usize>().ok();
             let keys = match (&menu, number) {
                 (Some(menu), Some(n)) => {
@@ -1080,6 +1139,19 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
                     })?;
                     chosen.keys.clone()
                 }
+                (None, _) => bail!(
+                    "{} asks {question:?}, but its options could not be read: look with \
+                     session_show, then reply again",
+                    info.name
+                ),
+                // It may be a draft that looks like options, and would take
+                // the letter.
+                (Some(menu), None) if menu.told.is_empty() => bail!(
+                    "{} asks {question:?}, and the screen does not show for sure what a key \
+                     does there. {}",
+                    info.name,
+                    offered(Some(menu), &info.name)
+                ),
                 _ if key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()) => {
                     key.as_bytes().to_vec()
                 }

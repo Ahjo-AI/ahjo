@@ -340,6 +340,12 @@ async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
     put(&alone, "---\nname: alone\ndescription: d\n---\n");
     std::fs::create_dir_all(skills.join("alone")).unwrap();
     std::os::unix::fs::symlink(&alone, skills.join("alone/SKILL.md")).unwrap();
+    let bundled = w.home.join(".codex/skills/.system");
+    put(
+        &bundled.join("good/SKILL.md"),
+        "---\nname: good\ndescription: d\n---\n",
+    );
+    put(&bundled.join("odd/SKILL.md"), "---\nname: odd\n---\n");
     put(
         &w.project.join(".codex/hooks.json"),
         &json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "theirs"}]}]}})
@@ -368,6 +374,13 @@ async fn codex_skills_and_a_projects_hooks_are_those_codex_lists() {
     ] {
         assert_eq!(load(folder), stands, "{folder}");
     }
+    let why = |name: &str| {
+        let found = v["skills"].as_array().unwrap().iter();
+        let mut found = found.filter(|s| s["name"] == name);
+        found.next().unwrap()["why"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(why("good"), "comes with Codex");
+    assert!(why("odd").contains("no description"), "{}", why("odd"));
     let hooks = v["hooks"].as_array().unwrap();
     assert!(hooks.iter().any(|h| h["run"] == "theirs"), "{hooks:#?}");
     assert_eq!(v["instructions"][0]["why"], "blank");

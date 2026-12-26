@@ -19,6 +19,9 @@ comes from:
   - `codex-network.txt` is the `network_exec_prompt` snapshot.
   - `codex-narrow.txt` is the 40x7 clipped exec approval, where the question is cut off.
   - `codex-exec.txt` is an exec approval put together from the strings in `approval_overlay.rs`.
+- **Codex 0.179.0's own snapshot tests**, `codex-rs/tui/src/bottom_pane` at `rust-v0.179.0`, trailing blanks cut (ahjo-p22c). None was met in a live Codex:
+  - `codex-question*.txt`: the `request_user_input` snapshots `options`, `freeform` (`-words`), `wrapped_url` (`-wrapped`), `footer_wrap`, `options_notes_visible` (`-notes`), `auto_resolution_countdown`, `hidden_options_footer`, `long_option_text` and `unanswered_confirmation`.
+  - `codex-form*.txt`: the `mcp_server_elicitation` snapshots `numeric_form_validation`, `mcp_form_wrapped_url` (`-options`), `approval_form_with_session_persist` (`-allow`) and `text_configured_key_chords` (`-words`).
 - **Reconstructed:** `claude-permission.txt` is a Claude Code permission prompt, laid out like the captured trust prompt. Replace it with a capture at the milestone's end-to-end check.- **Captured from Antigravity CLI 1.5.21** with `capture-pane -p -e` at 120 columns, 2026-12-01, so its colours stay: the account's address and the scratch folder replaced.
   - `antigravity-idle.txt`: the composer between its rules after two turns, `? for shortcuts` in the footer.
   - `antigravity-fresh.txt`: a new conversation, the composer holding its grey `Auto mode: …` placeholder.

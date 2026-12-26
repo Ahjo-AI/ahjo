@@ -581,6 +581,11 @@ impl Hub {
         self.events.of(sessions)
     }
 
+    /// How launches install completion hooks, if they can here.
+    pub fn hooks(&self) -> Option<&Hooks> {
+        self.hooks.as_ref().ok()
+    }
+
     /// Why launches asked to notify get no completion hooks here, if they
     /// don't: every launcher says so.
     pub fn notify_off(&self) -> Option<&str> {
@@ -806,6 +811,18 @@ impl Hub {
     /// longer than the node's threshold goes as a file ([`LongSends`]).
     pub async fn deliver(&self, pane: PaneId, text: String, enter: bool) -> Result<Delivering> {
         self.deliver_as(pane, text, enter, false, None).await
+    }
+
+    /// Pastes `text` as it is and presses Enter; refused where it is so long
+    /// that it would go as a file.
+    pub async fn deliver_whole(&self, pane: PaneId, text: String) -> Result<Delivering> {
+        if let Some(above) = self.long_sends.as_ref().map(LongSends::above)
+            && text.len() > above
+        {
+            bail!("this answer goes in as it is, and more than {above} bytes are not pasted");
+        }
+        self.deliver_as(pane, text, true, false, Some(usize::MAX))
+            .await
     }
 
     /// A brief and its Enter for the harness just launched in the pane, once

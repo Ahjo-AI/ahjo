@@ -2737,6 +2737,63 @@ async fn a_chats_launch_at_a_start_up_question_says_how_to_go_on() {
     }
 }
 
+/// Draws the form beside it, and after each line it reads and keeps asks for
+/// another name, so that a reply sees its answer taken.
+const ASKS_FOR_A_VALUE: &str = r#"
+use std::io::{BufRead, Write};
+fn main() {
+    let me = std::env::args().next().unwrap();
+    let screen = std::fs::read_to_string(format!("{me}.screen")).unwrap();
+    let mut lines = std::io::stdin().lock().lines();
+    for n in 1.. {
+        let screen = screen.replace("Enter a name", &format!("Enter name {n}"));
+        print!("\x1b[2J\x1b[H{}", screen.replace('\n', "\r\n"));
+        std::io::stdout().flush().unwrap();
+        let Some(Ok(line)) = lines.next() else { return };
+        let mut read = std::fs::OpenOptions::new()
+            .create(true).append(true).open(format!("{me}.read")).unwrap();
+        writeln!(read, "{line}").unwrap();
+    }
+}
+"#;
+
+/// The value a chat gives a field of a connector's form goes in without the
+/// line that says a chat sent it; a line of that kind the chat wrote is its
+/// value (ahjo-p22c).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chats_value_for_a_form_goes_in_alone() {
+    let Some((tmux, node)) = fresh_node_with("ahjo-form-value", DOOR) else {
+        return;
+    };
+    let codex = tmux.dir().join("codex");
+    ahjo_testkit::tmux::compile_program(&codex, ASKS_FOR_A_VALUE);
+    let form = include_str!("../../../engine/term/tests/fixtures/waiting/codex-form-words.txt");
+    std::fs::write(codex.with_extension("screen"), form).unwrap();
+    tmux.run(&["new-session", "-d", "-s", "form", codex.to_str().unwrap()]);
+    let door = node.door();
+    ahjo_testkit::tmux::eventually_async("the form is seen", async || {
+        let shown = json!({ "session": "form" });
+        let shown = call(door, "/mcp/assistant", "session_show", shown).await;
+        (shown["structuredContent"]["state"] == "needs-input").then_some(())
+    })
+    .await;
+    let mut expected = String::new();
+    for value in ["Ada", "-5", "[from Ada]"] {
+        let reply = json!({ "session": "form", "text": value });
+        let change = json!({ "command": "session_reply", "arguments": reply });
+        for (tool, arguments) in [("session_reply", reply), ("command_change", change)] {
+            let answer = call(door, "/mcp/assistant", tool, arguments).await;
+            assert_eq!(answer["isError"], false, "{tool}: {answer}");
+            expected += &format!("{value}\n");
+            ahjo_testkit::tmux::eventually("the value alone", || {
+                let read = std::fs::read_to_string(codex.with_extension("read"));
+                (read.ok()? == expected).then_some(())
+            })
+            .await;
+        }
+    }
+}
+
 /// A chat gets an agent's whole answer, longer than its screen and than one
 /// tool result, by reads alone: `session_show` names the call, and each part
 /// says how to get the one before it (ahjo-8zt8.10).

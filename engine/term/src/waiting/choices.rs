@@ -3,7 +3,8 @@
 //! [`choices`], so a number never chooses another option than the one told.
 
 use super::{
-    MARK_WITHIN, clip, is_below_numbered, marked_option, option_text, unframe, unnumbered_menu,
+    MARK_WITHIN, QUESTION_WITHIN, clip, codex_form, form_footer, is_below_numbered, marked_option,
+    option_text, unframe, unnumbered_menu, with_text,
 };
 
 /// One option of a menu.
@@ -18,9 +19,25 @@ pub struct Choice {
     pub keys: Vec<u8>,
 }
 
+/// What answers the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// One of its options.
+    Choice,
+    /// Words to the agent, typed into its empty answer and submitted.
+    Words,
+    /// The value of a field in a connector's form, typed and submitted as
+    /// it is: the connector gets it, not the agent.
+    Value,
+    /// Nothing from here: someone is writing in it, and what is typed or
+    /// submitted would go with what they wrote.
+    Draft,
+}
+
 /// What a menu offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choices {
+    pub takes: Takes,
     /// Its options that a number chooses for sure; none when the screen does
     /// not say where one option ends and the next begins.
     pub told: Vec<Choice>,
@@ -31,16 +48,29 @@ pub struct Choices {
 impl Choices {
     fn unsure() -> Choices {
         Choices {
+            takes: Takes::Choice,
             told: Vec::new(),
             left_out: Some("The screen does not show for sure where each option begins."),
         }
     }
+
+    /// A form that offers no option.
+    fn none(takes: Takes) -> Choices {
+        Choices {
+            takes,
+            told: Vec::new(),
+            left_out: None,
+        }
+    }
 }
 
-/// The options of the menu at the bottom of `rows`; `None` when it shows no
-/// menu.
+/// The options of the menu at the bottom of `rows`, or what else answers it;
+/// `None` when it shows no menu.
 pub fn choices<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<Choices> {
     let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
+    if let Some(form) = codex(&rows) {
+        return Some(form);
+    }
     match unnumbered_menu(&rows).filter(|menu| is_below_numbered(&rows, menu)) {
         Some(menu) => {
             let options = &rows[menu.first..menu.first + menu.count];
@@ -49,6 +79,69 @@ pub fn choices<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<Choices> {
         }
         None => numbered(&rows),
     }
+}
+
+/// What answers Codex's question or form at the bottom of `rows`; `None`
+/// when it shows none. Codex 0.179.0 takes a digit as the choice only while
+/// the options have the keys: with the notes open, or in an answer of words,
+/// it is written there. An answer that starts `1. ` looks like an option, so
+/// the footer decides, and where it does not say, no number is given.
+fn codex(rows: &[&str]) -> Option<Choices> {
+    let (text, heads) = with_text(rows.iter().copied());
+    let last = heads.iter().rposition(|head| *head).unwrap_or(0);
+    let footer = text.get(last..)?.join(" ");
+    // Asked before answers are submitted with some left out.
+    if footer.contains("enter to confirm or esc to go back") {
+        let near = &text[text.len().saturating_sub(MARK_WITHIN + QUESTION_WITHIN)..];
+        let unanswered = near.join(" ").contains("unanswered question");
+        return Some(Choices {
+            left_out: Some(match unanswered {
+                true => "A number only moves the mark here.",
+                false => "The screen does not show for sure what a number does here.",
+            }),
+            ..Choices::none(Takes::Choice)
+        });
+    }
+    form_footer(&text)?;
+    if footer.contains(" to clear notes") {
+        return Some(Choices::none(Takes::Draft));
+    }
+    let Some(form) = codex_form(&text) else {
+        // Its heading is out of sight.
+        return Some(Choices::unsure());
+    };
+    let field = text[form.heading].starts_with("Field ");
+    let body = &text[form.heading + 1..form.footer];
+    let mut marks = body.iter().filter(|row| row.starts_with('›'));
+    let marked = match (marks.next(), marks.next()) {
+        (Some(marked), None) => marked,
+        (None, _) => return Some(Choices::unsure()),
+        _ => return Some(Choices::none(Takes::Draft)),
+    };
+    let empty = ["› Type your answer", "› Type your answer (optional)"];
+    if empty.contains(marked) {
+        return Some(Choices::none(match field {
+            true => Takes::Value,
+            false => Takes::Words,
+        }));
+    }
+    if !marked_option(marked) {
+        return Some(Choices::none(Takes::Draft));
+    }
+    // A form of one field that can be declined has the same footer over
+    // options and words; a request to allow something cannot be declined.
+    let options = match field {
+        true => {
+            footer.contains(" to navigate fields")
+                || (footer.contains(" to cancel") && !footer.contains(" to decline"))
+        }
+        false => footer.contains(" to add notes"),
+    };
+    Some(match (options, field) {
+        (true, _) => numbered(rows).unwrap_or_else(Choices::unsure),
+        (false, true) => Choices::unsure(),
+        (false, false) => Choices::none(Takes::Draft),
+    })
 }
 
 /// The options of a menu without numbers, drawn in `rows` with the row
@@ -76,6 +169,7 @@ fn unnumbered(rows: &[&str], marked: usize, above: Option<&str>) -> Option<Choic
         }
     });
     Some(Choices {
+        takes: Takes::Choice,
         told: told.collect(),
         left_out: None,
     })
@@ -159,6 +253,7 @@ fn numbered(rows: &[&str]) -> Option<Choices> {
         })
     });
     Some(Choices {
+        takes: Takes::Choice,
         // The menu takes the first digit it gets.
         told: told.filter(|choice| choice.number < 10).collect(),
         left_out: match (top > 1, last > 9) {
@@ -205,6 +300,7 @@ fn words(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::waiting;
     use super::*;
 
     fn told(name: &str) -> Choices {
@@ -244,6 +340,147 @@ mod tests {
         let rest = [(2, "Skip"), (3, "Skip until next version")];
         assert_eq!(texts(&update)[1..], rest);
         assert_eq!(choices(["$ ls", "a  b"]), None);
+    }
+
+    #[test]
+    fn codexs_questions_tell_their_options() {
+        let three = [
+            (1, "Option 1 First choice."),
+            (2, "Option 2 Second choice."),
+        ];
+        for name in [
+            "codex-question.txt",
+            "codex-question-countdown.txt",
+            "codex-question-footer.txt",
+        ] {
+            let menu = told(name);
+            assert_eq!(texts(&menu)[..2], three, "{name}");
+            assert_eq!(keys(&menu)[..3], [b"1", b"2", b"3"], "{name}");
+            assert_eq!((menu.takes, menu.left_out), (Takes::Choice, None), "{name}");
+        }
+        assert_eq!(told("codex-question.txt").told.len(), 4);
+        let allow = told("codex-form-allow.txt");
+        assert_eq!(allow.told.len(), 4);
+        assert!(allow.told[0].text.starts_with("Allow "), "{allow:?}");
+        assert_eq!(keys(&allow), [b"1", b"2", b"3", b"4"]);
+        let long = told("codex-question-long.txt");
+        let numbers: Vec<usize> = long.told.iter().map(|choice| choice.number).collect();
+        assert_eq!(numbers, [1, 2]);
+        let hidden = told("codex-question-hidden.txt");
+        assert_eq!(hidden.told[0].number, 2);
+        assert!(hidden.left_out.unwrap().contains("out of sight"));
+    }
+
+    /// A draft that is a numbered list is drawn as options are; only the
+    /// footer can tell them apart, and for one field it does not.
+    #[test]
+    fn a_forms_options_are_numbered_only_where_its_footer_tells_them_from_words() {
+        assert_eq!(told("codex-form-options.txt"), Choices::unsure());
+        let form = |footer: &'static str| {
+            let heading = "  Field 1/2 (2 required unanswered)";
+            let options = ["  Pick", "  › 1. Build", "    2. Delete", ""];
+            choices([&[heading][..], &options, &[footer]].concat()).unwrap()
+        };
+        let several =
+            "  enter to submit answer | ←/→ to navigate fields | f6 to decline | esc to cancel";
+        assert_eq!(texts(&form(several)), [(1, "Build"), (2, "Delete")]);
+        let words =
+            "  enter to submit answer | ⌃p / ⌃n change field | f6 to decline | esc to cancel";
+        assert_eq!(form(words), Choices::unsure());
+        // Its end is cut off.
+        assert_eq!(form("  enter to submit answer …"), Choices::unsure());
+    }
+
+    #[test]
+    fn a_question_is_known_by_its_heading_with_a_page_or_a_countdown() {
+        let footer = "  pgup/pgdn to page | tab to add notes | enter to submit answer";
+        for heading in [
+            "  page 2/10 · Q1/1",
+            "  page 2/10 · auto-resolves in 0m 59s",
+            "  Question 1/1 · page 2/3 (pgup/pgdn)",
+            "  Question 1/1 · auto-resolves in 0m 59s",
+            "  Question 1/1 (1 unanswered) · page 2/3",
+        ] {
+            let rows = [
+                heading,
+                "  the rest?",
+                "  › 1. Build",
+                "    2. Not",
+                "",
+                footer,
+            ];
+            assert_eq!(texts(&choices(rows).unwrap()), [(1, "Build"), (2, "Not")]);
+            assert_eq!(waiting(rows).as_deref(), Some("the rest?"));
+        }
+        let rows = [
+            "  page 2/10 of it",
+            "  › 1. Build",
+            "    2. Not",
+            "",
+            footer,
+        ];
+        assert_eq!(choices(rows), Some(Choices::unsure()));
+    }
+
+    #[test]
+    fn an_empty_answer_of_words_takes_words() {
+        for name in ["codex-question-words.txt", "codex-question-wrapped.txt"] {
+            assert_eq!(told(name), Choices::none(Takes::Words), "{name}");
+        }
+        assert_eq!(told("codex-form-words.txt"), Choices::none(Takes::Value));
+    }
+
+    /// A digit would be written into it, and Enter would submit it.
+    #[test]
+    fn what_someone_is_writing_is_left_to_them() {
+        let draft = Choices::none(Takes::Draft);
+        assert_eq!(told("codex-question-notes.txt"), draft);
+        assert_eq!(told("codex-form.txt"), draft);
+        let question = |answer: &[&'static str], footer: &'static str| {
+            let mut rows = vec!["  Question 1/1 (1 unanswered)", "  Share details.", ""];
+            rows.extend(answer);
+            rows.extend(["", footer]);
+            choices(rows)
+        };
+        let words = "  enter to submit answer | esc to interrupt";
+        let list = ["  › 1. Build it", "    2. Delete it"];
+        assert_eq!(question(&list, words), Some(draft.clone()));
+        assert_eq!(question(&["  › Build it"], words), Some(draft.clone()));
+        // Notes that start with a number, under the marked option.
+        let notes = ["  › 1. Build", "    2. Delete", "", "  › 2. as said"];
+        let footer = "  tab or esc to clear notes | enter to submit answer";
+        assert_eq!(question(&notes, footer), Some(draft.clone()));
+        // Its heading is out of sight.
+        assert_eq!(choices(notes.into_iter().chain(["", footer])), Some(draft));
+    }
+
+    #[test]
+    fn a_codex_question_in_doubt_gives_no_number() {
+        let menu = told("codex-question-unanswered.txt");
+        assert!(menu.told.is_empty());
+        assert!(menu.left_out.unwrap().contains("only moves the mark"));
+        let footer = "  Press enter to confirm or esc to go back";
+        let other = choices(["  Select a model", "  › 1. One", "    2. Two", "", footer]);
+        let other = other.unwrap();
+        assert!(other.told.is_empty());
+        assert!(other.left_out.unwrap().contains("what a number does"));
+        let footer = "  tab to add notes | enter to submit answer | esc to interrupt";
+        // The heading is out of sight.
+        let rows = ["  › 1. Build", "    2. Delete", "", footer];
+        assert_eq!(choices(rows), Some(Choices::unsure()));
+        // Nothing is marked.
+        let heading = "  Question 1/1 (1 unanswered)";
+        let footer = "  enter to submit answer | esc to interrupt";
+        let rows = [
+            heading,
+            "  Which?",
+            "",
+            "    1. Build",
+            "    2. Delete",
+            "",
+            footer,
+        ];
+        assert_eq!(choices(rows), Some(Choices::unsure()));
     }
 
     /// A row of an option that goes on stands where an option would, so with

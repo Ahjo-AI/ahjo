@@ -837,6 +837,14 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Ahjo: a tab stop that only the keyboard gives the focus to: a press
+    /// on it leaves the focus to what is around it, as on an element that
+    /// is not focusable.
+    fn keyboard_stop(mut self) -> Self {
+        self.interactivity().keyboard_stop = true;
+        self.tab_index(0)
+    }
+
     /// Designate this div as a "tab group". Tab groups have their own location in the tab-index order,
     /// but for children of the tab group, the tab index is reset to 0. This can be useful for swapping
     /// the order of tab stops within the group, without having to renumber all the tab stops in the whole
@@ -2249,6 +2257,8 @@ pub struct Interactivity {
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
+    /// Ahjo: a press does not focus it.
+    pub(crate) keyboard_stop: bool,
 
     pub(crate) a11y_action_listeners:
         Vec<(accesskit::Action, crate::window::a11y::A11yActionListener)>,
@@ -2834,7 +2844,10 @@ impl Interactivity {
         // If this element can be focused, register a mouse down listener
         // that will automatically transfer focus when hitting the element.
         // This behavior can be suppressed by using `cx.prevent_default()`.
-        if let Some(focus_handle) = self.tracked_focus_handle.clone() {
+        // Ahjo: a keyboard stop leaves a press to what is around it.
+        if let Some(focus_handle) = self.tracked_focus_handle.clone()
+            && !self.keyboard_stop
+        {
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble

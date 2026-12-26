@@ -256,11 +256,10 @@ fn guarded_input(pane: PaneId, pid: Option<&str>, command: &str) -> String {
 
 /// `text` with nothing in it that a program would take as the end of the
 /// paste, or in a bracketed paste as a key; a program that did not ask for
-/// one still gets each line break as Enter. A carriage return ends a line, as
-/// a line feed does. Other
-/// control characters but tab are shown as `cat -v` shows them (`^[`), not
-/// left out, so that a reader sees what was there; tmux 3.8 does the same
-/// with most of them, 3.6 with none.
+/// one still gets each line break as Enter. A carriage return ends a line,
+/// as a line feed does. Other control characters but tab are shown as
+/// `cat -v` shows them (`^[`), not left out, so that a reader sees what was
+/// there; tmux 3.8 does the same with most of them, 3.6 with none.
 fn shown(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.replace("\r\n", "\n").chars() {
@@ -1447,6 +1446,28 @@ mod tests {
         assert!(futures_block(heard).unwrap_err().is::<NotReady>());
         assert!(!out.contains("paste-buffer"), "never pasted: {out}");
         assert!(out.contains("send-keys -t %4 -H 03"), "it goes on: {out}");
+    }
+
+    /// A paste that comes in pieces after an Escape: the first piece waits to
+    /// hear what reads the pane, and the others wait behind it.
+    #[test]
+    fn a_paste_in_pieces_after_escape_keeps_its_order() {
+        let mut deliveries = Deliveries::new(true, Start::default());
+        let mut out = String::new();
+        let mut pending = VecDeque::new();
+        for piece in ["\x1b", "\x1b[200~a", "b", "x"] {
+            let piece = keys(4, piece.into(), None);
+            deliveries.input("$1", piece, Instant::now(), &mut out, &mut pending);
+        }
+        let escape = control::send_keys_hex(4, b"\x1b");
+        assert_eq!(out, format!("{escape}\n{}\n", pid_command(4)));
+        out.clear();
+        // No such process, so no shell reads.
+        let pid = ["none".to_string()];
+        deliveries.replied("$1", Step::Escaped, true, &pid, &mut out, &mut pending);
+        deliveries.replied("$1", Step::Submit, true, &[], &mut out, &mut pending);
+        let sent = [&b"\x1b[200~a"[..], b"b", b"x"].map(|piece| control::send_keys_hex(4, piece));
+        assert_eq!(out, sent.join("\n") + "\n");
     }
 
     /// Review: keys typed while a paste settled reached the pane before its

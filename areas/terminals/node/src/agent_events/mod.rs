@@ -1,7 +1,8 @@
 //! Agent events, as CHROTE has them: a harness's own hooks report that its
 //! agent finished a turn or needs the user, and the node keeps the last
 //! report per session until someone looks at it (docs/protocol.md, Agent
-//! events). Nothing here guesses from the screen; that is `waiting`.
+//! events). Codex's hook tells only of finished turns, so its questions are
+//! reported from the screen ([`asking`]); nothing else here reads one.
 //!
 //! A launch asked to notify installs the hooks ([`hooks`]); each runs
 //! `ahjo hook`, which posts to [`routes`] with the session's hub id and
@@ -13,6 +14,7 @@
 //! (ahjo-xc4x): in memory too, until the next turn or the session's end, and
 //! the oldest go first when all together pass [`MAX_ANSWERS`].
 
+pub mod asking;
 pub mod hooks;
 
 use std::collections::HashMap;
@@ -212,7 +214,11 @@ pub fn summary(payload: &[u8]) -> String {
         "last-assistant-message",
         "last_assistant_message",
     ];
-    let text = text_of(payload, &keys).unwrap_or_default();
+    one_line(&text_of(payload, &keys).unwrap_or_default())
+}
+
+/// `text` as plain one-line text, cut to [`SUMMARY_CHARS`].
+fn one_line(text: &str) -> String {
     let mut out = String::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {

@@ -2265,21 +2265,11 @@ fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
     };
     let not = |key: &str, what: &str| Some(format!("{key} in {file} is not {what}"));
     if let Some(url) = v["url"].as_str().filter(|_| kind != "stdio") {
-        let scheme = url.trim().split_once(':');
-        let host = scheme
-            .filter(|(scheme, _)| ["http", "https"].contains(&&*scheme.to_ascii_lowercase()))
-            .map(|(_, rest)| rest.trim_start_matches('/'))
-            .and_then(|rest| rest.split(['/', '?', '#']).next());
-        let port = |host: &str| match host.rsplit_once(':') {
-            Some((_, port)) if port.bytes().all(|b| b.is_ascii_digit()) => {
-                port.is_empty() || port.parse::<u16>().is_ok()
-            }
-            _ => true,
-        };
-        let good = |host: &str| !host.is_empty() && !host.contains(' ') && port(host);
-        if !host.is_some_and(good) {
+        // As Pi's own `URL`: `${NAME}` is not filled in before it is read.
+        let address = url::Url::parse(url).ok();
+        let Some(address) = address.filter(|a| ["http", "https"].contains(&a.scheme())) else {
             return not("url", "an http or https address");
-        }
+        };
         if !words("headers") {
             return not("headers", "a table of texts");
         }
@@ -2289,6 +2279,15 @@ fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
         let provider = |auth: &Value| auth["provider"].as_str().is_some_and(|p| !p.is_empty());
         if v.get("auth").is_some_and(|auth| !provider(auth)) {
             return Some(format!("auth in {file} names no provider"));
+        }
+        let here = ["localhost", "127.0.0.1", "[::1]"];
+        if v.get("auth").is_some()
+            && address.scheme() != "https"
+            && !address.host_str().is_some_and(|host| here.contains(&host))
+        {
+            return Some(format!(
+                "auth in {file} needs an https address, or one on this machine"
+            ));
         }
         return None;
     }
@@ -2311,12 +2310,14 @@ fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
 }
 
 /// The server Pi already has whose tools would go by the same name: `-` and
-/// `_` are one there.
-fn clash(name: &str, taken: &[Server]) -> Option<String> {
+/// `_` are one there. `taken` holds what Pi took before this one: on, or
+/// switched off by an override (`overridden`), which keeps its name.
+fn clash(name: &str, taken: &[Server], overridden: &[(String, bool, bool)]) -> Option<String> {
     let known = |name: &str| name.replace('-', "_");
+    let has = |s: &Server| s.on || overridden.iter().any(|(changed, ..)| *changed == s.name);
     let first = taken
         .iter()
-        .find(|s| s.on && s.name != name && known(&s.name) == known(name))?;
+        .find(|s| has(s) && s.name != name && known(&s.name) == known(name))?;
     Some(format!(
         "its name is the same to Pi as {}, in {}",
         first.name, first.file
@@ -2362,7 +2363,7 @@ fn servers(
     // and `exposure` no longer decide.
     let mut overridden: Vec<(String, bool, bool)> = vec![];
     for (name, v) in &entries(&user) {
-        let why = refused(name, v, &user_file).or_else(|| clash(name, &out));
+        let why = refused(name, v, &user_file).or_else(|| clash(name, &out, &overridden));
         out.push(make(name, v, &user_file, Origin::User, why));
     }
     // A project entry with a command, url or type replaces the user's
@@ -2441,7 +2442,7 @@ fn servers(
             continue;
         }
         let why = refused(name, v, &project_mcp)
-            .or_else(|| clash(name, &out))
+            .or_else(|| clash(name, &out, &overridden))
             .or_else(|| {
                 (v["url"].is_string() && v.get("auth").is_some_and(|auth| !auth.is_null())).then(
                     || {
