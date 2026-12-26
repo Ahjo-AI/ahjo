@@ -1,6 +1,6 @@
 //! Public, sanitized views of a validated run ledger.
 use crate::{Coordinator, RunEvent, run_replay::Replay, validate_ledger};
-use ahjo_relay_model::{PublicEvent, PublicInputRef, RunProjection, RunSendBack, WaitingGate};
+use ahjo_relay_model::{PublicEvent, PublicInputRef, RunProjection, RunSendBack};
 use std::io;
 
 fn string(event: &RunEvent, name: &str) -> String {
@@ -142,33 +142,6 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                         result.ended_by.clone_from(&event.actor);
                     }
                 }
-                "gate_evaluating" => {
-                    result
-                        .waiting_gates
-                        .retain(|gate| gate.gate_id != event.gate_id);
-                }
-                "user_input_requested" => {
-                    result
-                        .waiting_gates
-                        .retain(|gate| gate.gate_id != event.gate_id);
-                    result.waiting_gates.push(WaitingGate {
-                        gate_id: event.gate_id.clone(),
-                        requested_seq: event.seq,
-                        requested_at: event.timestamp.clone(),
-                        pick: event.data.get("pick").cloned(),
-                    });
-                }
-                "user_verdict_recorded" => {
-                    let requested = event
-                        .data
-                        .get("requested_seq")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    result.waiting_gates.retain(|gate| {
-                        gate.gate_id != event.gate_id
-                            || (requested != 0 && gate.requested_seq != requested)
-                    });
-                }
                 _ => {}
             }
             result.events.push(PublicEvent {
@@ -237,13 +210,6 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                     })
                     .collect(),
             });
-        }
-        // One an older node left at a user gate waits for nobody: no command
-        // answers it.
-        if result.r#final || result.block_code == "invalid_gate_kind" {
-            result.waiting_gates.clear();
-        } else if result.status != "blocked" && !result.waiting_gates.is_empty() {
-            result.status = "waiting_user".into();
         }
         Ok(result)
     })()

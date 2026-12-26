@@ -243,6 +243,78 @@ fn one_step_on_an_older_board_goes_on_after_a_restart() {
     assert_eq!(blocks, ["coordinator_interrupted"]);
 }
 
+/// An older node shut down, or was aborting the run, with a gate waiting for
+/// the user: its block allowed a resume that is refused. The next start says
+/// so instead, once (ahjo-athh, from its second review).
+#[test]
+fn a_run_shut_down_at_a_user_gate_advises_no_resume() {
+    for policy in ["restart", "explicit"] {
+        let dir = Scratch::new();
+        std::fs::write(
+            dir.0.join("relays/hello.relay.toml"),
+            run_support::gated_relay(
+                "kinds = [\"code\"]\ncheck = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"hello\"",
+            ),
+        )
+        .unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let open =
+            || Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+        let c = open();
+        let id = c
+            .start_relay(RunStart {
+                relay: "hello".into(),
+                input_card_id: "inp_hello".into(),
+                expected_rev: 1,
+                inputs: BTreeMap::from([("brief".into(), "hello".into())]),
+                ..Default::default()
+            })
+            .unwrap();
+        let deadline = soon();
+        while !c.run(&id).unwrap().r#final {
+            assert!(std::time::Instant::now() < deadline, "{:?}", c.run(&id));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        c.shutdown(soon()).unwrap();
+        drop(c);
+        run_support::left_at_a_user_gate(&dir.0, &id);
+        let ledger = dir.0.join("runs").join(format!("{id}.ndjson"));
+        let block = serde_json::json!({"code": "coordinator_shutdown", "reason": "Ahjo shut down",
+            "resume_allowed": true, "resume_policy": policy, "open_dispatches": []});
+        ahjo_relay_engine::Ledger::new(&ledger, &id)
+            .append(ahjo_relay_engine::RunEvent {
+                kind: "run_blocked".into(),
+                timestamp: "2026-12-01T00:00:00Z".into(),
+                data: block.as_object().unwrap().clone(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let c = open();
+        let run = c.run(&id).unwrap();
+        assert_eq!(run.status, "blocked");
+        assert_eq!(run.block_code, "invalid_gate_kind");
+        assert!(!run.resume_allowed);
+        let block = run
+            .events
+            .iter()
+            .rfind(|e| e.kind == "run_blocked")
+            .unwrap();
+        assert_eq!(block.gate_id, "gate_review");
+        let told = c.notifications(&id).unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        let told = told[0].to_string();
+        assert!(told.contains("ahjo run abort"), "{told}");
+        assert!(!told.contains("ahjo run resume"), "{told}");
+        c.shutdown(soon()).unwrap();
+        drop(c);
+        let before = std::fs::read_to_string(&ledger).unwrap();
+        let c = open();
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), before);
+        assert_eq!(c.abort(&id, "user", "").unwrap().status, "canceled");
+    }
+}
+
 /// A run an older node left waiting for the user at a gate. A restart takes
 /// up what was going, but not toward such a gate: the run stays blocked,
 /// says why, and is aborted.

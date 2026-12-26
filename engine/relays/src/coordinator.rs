@@ -471,9 +471,7 @@ impl Coordinator {
                 {
                     continue;
                 }
-                if needs_you
-                    && (p.r#final || !["blocked", "waiting_user"].contains(&p.status.as_str()))
-                {
+                if needs_you && (p.r#final || p.status != "blocked") {
                     continue;
                 }
                 let text = p

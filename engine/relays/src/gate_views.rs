@@ -9,22 +9,16 @@ impl Coordinator {
     /// Every gate on the frozen relay, including gates not reached yet.
     pub fn gates(&self, id: &str) -> Result<Vec<RunGate>, Error> {
         let events = self.ledger(id).map_err(crate::error::io)?.read()?;
-        let run = crate::project_run(&events, id)?;
         let relay = self.frozen_relay(id)?;
         Ok(relay
             .gates
             .iter()
             .map(|gate| {
-                let waiting = run.waiting_gates.iter().find(|g| g.gate_id == gate.id);
                 let answer = events.iter().rev().find(|e| {
                     e.gate_id == gate.id
                         && (e.kind == "user_verdict_recorded" || e.kind == "gate_verdict")
                 });
-                let state = if let Some(waiting) = waiting {
-                    GateState::Waiting {
-                        requested_seq: waiting.requested_seq,
-                    }
-                } else if let Some(answer) = answer {
+                let state = if let Some(answer) = answer {
                     let answer = answer
                         .data
                         .get("requested_seq")
