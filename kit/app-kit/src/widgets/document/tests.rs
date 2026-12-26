@@ -794,45 +794,49 @@ fn a_copy_of_quoted_code_is_code_again() {
 /// link is lost for a mark left out. After a list's mark it is closed at the
 /// margin, or a line in it stands less far in than its fence: code here, text
 /// there.
+/// Pages with code in lists and quotes, and how many links to `knots` each
+/// has outside its code. A link to `x` is always code.
+pub(in crate::widgets) const CODES: &[(&str, usize)] = &[
+    ("- ```\n  [[x]]\n  ```\n\n[[knots]]\n", 1),
+    ("- ```\n  [[x]]\n  ```\n[[knots]]\n```\n[[x]]\n```\n", 1),
+    ("- a\n  ```\n  [[x]]\n  ```\n  [[knots]]\n", 1),
+    ("1. - ~~~\n     [[x]]\n     ~~~\n\n[[knots]]\n", 1),
+    ("> 1. ~~~\n>    [[x]]\n>    ~~~\n>\n> [[knots]]\n", 1),
+    ("- ```\n  [[x]]\n```\n[[knots]]\n", 1),
+    // Never closed in its quote or item.
+    ("> ```\n> a\n\n[[knots]]\n\n```\nb\n```\n", 1),
+    ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
+    ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
+    ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
+    // Its lines may stand less far in than its item, as a script's do.
+    (
+        "1. Run:\n   ```sh\n   cat <<EOF\n[[x]]\nEOF\n   ```\n2. Then [[knots]]\n",
+        1,
+    ),
+    ("- ```\n[[x]]\n  ```\n- [[knots]]\n", 1),
+    ("> 1. ```\n> [[x]]\n>   ```\n> 2. [[knots]]\n", 1),
+    // The next fence is another block's.
+    ("- ```\n  a\n- [[knots]]\n- ```\n  [[x]]\n  ```\n", 1),
+    (
+        "- ```\n  a\n\n[[knots]]\n> ```\n> [[x]]\n> ```\n- b\n  ```\n  [[x]]\n  ```\n",
+        1,
+    ),
+    // Closed at the margin.
+    ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
+    // None of these closes a block.
+    ("```md\n  ```sh\n[[x]]\n```\n[[knots]]\n", 1),
+    ("```md\n- ```\n[[x]]\n```\n[[knots]]\n", 1),
+    ("````md\n```\n[[x]]\n```\n````\n[[knots]]\n", 1),
+    ("```md\n~~~\n[[x]]\n```\n[[knots]]\n", 1),
+    ("```x``` [[knots]]\n[[knots]]\n```\n[[x]]\n```\n", 2),
+    (">```\n>[[x]]\n>  ```\n\n[[knots]]\n", 1),
+    // After a task's box a fence is the task's words.
+    ("- [ ] ``` [[knots]]\n", 1),
+];
+
 #[test]
 fn a_block_of_code_ends_with_its_own_fence_or_with_what_it_is_in() {
-    for (text, links) in [
-        ("- ```\n  [[x]]\n  ```\n\n[[knots]]\n", 1),
-        ("- ```\n  [[x]]\n  ```\n[[knots]]\n```\n[[x]]\n```\n", 1),
-        ("- a\n  ```\n  [[x]]\n  ```\n  [[knots]]\n", 1),
-        ("1. - ~~~\n     [[x]]\n     ~~~\n\n[[knots]]\n", 1),
-        ("> 1. ~~~\n>    [[x]]\n>    ~~~\n>\n> [[knots]]\n", 1),
-        ("- ```\n  [[x]]\n```\n[[knots]]\n", 1),
-        // Never closed in its quote or item.
-        ("> ```\n> a\n\n[[knots]]\n\n```\nb\n```\n", 1),
-        ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
-        ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
-        ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
-        // Its lines may stand less far in than its item, as a script's do.
-        (
-            "1. Run:\n   ```sh\n   cat <<EOF\n[[x]]\nEOF\n   ```\n2. Then [[knots]]\n",
-            1,
-        ),
-        ("- ```\n[[x]]\n  ```\n- [[knots]]\n", 1),
-        ("> 1. ```\n> [[x]]\n>   ```\n> 2. [[knots]]\n", 1),
-        // The next fence is another block's.
-        ("- ```\n  a\n- [[knots]]\n- ```\n  [[x]]\n  ```\n", 1),
-        (
-            "- ```\n  a\n\n[[knots]]\n> ```\n> [[x]]\n> ```\n- b\n  ```\n  [[x]]\n  ```\n",
-            1,
-        ),
-        // Closed at the margin.
-        ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
-        // None of these closes a block.
-        ("```md\n  ```sh\n[[x]]\n```\n[[knots]]\n", 1),
-        ("```md\n- ```\n[[x]]\n```\n[[knots]]\n", 1),
-        ("````md\n```\n[[x]]\n```\n````\n[[knots]]\n", 1),
-        ("```md\n~~~\n[[x]]\n```\n[[knots]]\n", 1),
-        ("```x``` [[knots]]\n[[knots]]\n```\n[[x]]\n```\n", 2),
-        (">```\n>[[x]]\n>  ```\n\n[[knots]]\n", 1),
-        // After a task's box a fence is the task's words.
-        ("- [ ] ``` [[knots]]\n", 1),
-    ] {
+    for &(text, links) in CODES {
         let blocks = wiki(text);
         sound(text, &blocks);
         let spans = blocks.iter().flat_map(|b| &b.pieces).flat_map(|p| &p.spans);

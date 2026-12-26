@@ -615,7 +615,7 @@ impl Code {
         self.rows_again();
         self.carries = match self.lang {
             Some(lang) if !lang.is_json() && self.text.len() <= syntax::MAX_BYTES => {
-                syntax::carries(lang, self.text.split('\n'))
+                syntax::carries(lang, &self.text)
             }
             _ => vec![],
         };

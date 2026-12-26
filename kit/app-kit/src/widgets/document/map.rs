@@ -525,6 +525,13 @@ fn marks_before_fence(line: &str) -> Vec<Marker> {
     marks
 }
 
+/// Where on a line the fence of a block of code begins, past the marks of
+/// the lists it opens.
+pub(in crate::widgets) fn fence_at(line: &str) -> Option<usize> {
+    let at = marks_before_fence(line).last().map_or(0, |mark| mark.at);
+    fence(&line[at..]).map(|_| at)
+}
+
 /// How far in a line is after `more` of it, by its space and its marks, from
 /// `wide` before that.
 fn column(wide: usize, more: &str) -> usize {
@@ -619,6 +626,36 @@ pub fn read(text: &str, how: &Reading) -> Vec<Block> {
     }
     reader.blocks(&lines[from..], 0, 0);
     reader.blocks
+}
+
+/// The text's blocks of code, each with its lines, counted from 0, and
+/// after the items its first line opens.
+pub(in crate::widgets) fn codes(text: &str) -> Vec<(Range<usize>, Vec<Block>)> {
+    let mut codes = vec![];
+    if !text.contains("```") && !text.contains("~~~") {
+        return codes;
+    }
+    let breaks = |bytes: Range<usize>| text[bytes].matches('\n').count();
+    let (mut line, mut at) = (0, 0);
+    let mut opened: Vec<Block> = vec![];
+    for block in read(text, &Reading::default()) {
+        // An item with words ends before a line break, so nothing touches it.
+        if (opened.last()).is_some_and(|item| item.bytes.end != block.bytes.start) {
+            opened.clear();
+        }
+        match block.kind {
+            Kind::Item(_) => opened.push(block),
+            Kind::Code(_) => {
+                let first = line + breaks(at..block.bytes.start);
+                line = first + breaks(block.bytes.clone());
+                at = block.bytes.end;
+                opened.push(block);
+                codes.push((first..line + 1, std::mem::take(&mut opened)));
+            }
+            _ => {}
+        }
+    }
+    codes
 }
 
 struct Reader<'a> {
