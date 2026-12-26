@@ -181,12 +181,6 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         started_at: "2026-12-03T10:00:00Z".into(),
         updated_at: "2026-12-03T10:01:00Z".into(),
         ended_by: "u".into(),
-        waiting_gates: vec![relays::WaitingGate {
-            gate_id: "gate_1".into(),
-            requested_seq: 2,
-            requested_at: "2026-12-03T10:00:30Z".into(),
-            pick: Some(json!({ "candidates": ["a", "b"] })),
-        }],
         events: vec![relays::PublicEvent {
             seq: 1,
             kind: "seat_created".into(),

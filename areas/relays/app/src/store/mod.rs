@@ -445,7 +445,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let run: RunProjection = serde_json::from_value(json!({"run_id":"r", "status":"running", "final":false, "resume_allowed":false,"epoch":1,"relay_slug":"same","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":"","updated_at":"","waiting_gates":[],"events":[]})).unwrap();
+        let run: RunProjection = serde_json::from_value(json!({"run_id":"r", "status":"running", "final":false, "resume_allowed":false,"epoch":1,"relay_slug":"same","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":"","updated_at":"","events":[]})).unwrap();
         s.nodes
             .get_mut("remote")
             .unwrap()
@@ -475,7 +475,7 @@ mod tests {
           "epoch":1, "relay_slug":"hello", "relay_id":"m", "relay_rev":1,
           "input_card_id":"i", "issue":"", "cwd":"", "repository":"", "base":"",
           "request_id":"", "context_paths":[], "inputs":[], "outputs":[], "event_count":9,
-          "started_by":"", "started_at":"", "updated_at":"", "ended_by":"", "waiting_gates":[], "events":[]});
+          "started_by":"", "started_at":"", "updated_at":"", "ended_by":"", "events":[]});
         let frame = store
             .read_frame(
                 "node",

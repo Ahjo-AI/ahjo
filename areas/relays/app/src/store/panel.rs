@@ -313,7 +313,7 @@ mod tests {
             "input_card_id": "i", "issue": "", "cwd": "", "repository": "", "base": "",
             "context_paths": [], "inputs": [], "outputs": [], "event_count": 1,
             "started_by": "", "started_at": started, "updated_at": started,
-            "waiting_gates": [], "events": []
+            "events": []
         }))
         .unwrap()
     }

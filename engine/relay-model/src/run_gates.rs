@@ -18,9 +18,6 @@ pub struct RunGate {
     rename_all_fields = "snake_case"
 )]
 pub enum GateState {
-    Waiting {
-        requested_seq: u64,
-    },
     Answered {
         verdict: String,
         by: String,

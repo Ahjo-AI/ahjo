@@ -97,7 +97,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn lifecycle_keeps_each_seat_identity_and_reports_cleanup() {
-        let run: RunProjection = serde_json::from_value(json!({"run_id":"run_1","status":"working","final":false,"resume_allowed":false,"epoch":1,"relay_slug":"m","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":3,"started_by":"","started_at":"","updated_at":"","waiting_gates":[],"events":[{"seq":1,"type":"seat_created","card_id":"work","seat_id":"a","seat_node":"n1","session_id":"$1","session_name":"same"},{"seq":2,"type":"seat_created","card_id":"work","seat_id":"b","seat_node":"n2","session_id":"$2","session_name":"same"},{"seq":3,"type":"seat_cleanup","card_id":"work","seat_id":"a","session_name":"same","outcome":"ended"}]})).unwrap();
+        let run: RunProjection = serde_json::from_value(json!({"run_id":"run_1","status":"working","final":false,"resume_allowed":false,"epoch":1,"relay_slug":"m","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":3,"started_by":"","started_at":"","updated_at":"","events":[{"seq":1,"type":"seat_created","card_id":"work","seat_id":"a","seat_node":"n1","session_id":"$1","session_name":"same"},{"seq":2,"type":"seat_created","card_id":"work","seat_id":"b","seat_node":"n2","session_id":"$2","session_name":"same"},{"seq":3,"type":"seat_cleanup","card_id":"work","seat_id":"a","session_name":"same","outcome":"ended"}]})).unwrap();
         let seats = seats(&run);
         assert_eq!(seats.len(), 2);
         assert_eq!(
@@ -111,7 +111,7 @@ mod tests {
     }
     #[test]
     fn a_seat_left_running_by_a_coordinator_shutdown_can_still_be_opened() {
-        let run: RunProjection = serde_json::from_value(json!({"run_id":"run_1","status":"blocked","final":false,"resume_allowed":true,"epoch":1,"relay_slug":"m","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":2,"started_by":"","started_at":"","updated_at":"","waiting_gates":[],"events":[{"seq":1,"type":"seat_created","card_id":"work","seat_id":"a","seat_node":"n1","session_id":"$1","session_name":"seat"},{"seq":2,"type":"seat_cleanup","card_id":"work","seat_id":"a","session_name":"seat","outcome":"left_shutdown"}]})).unwrap();
+        let run: RunProjection = serde_json::from_value(json!({"run_id":"run_1","status":"blocked","final":false,"resume_allowed":true,"epoch":1,"relay_slug":"m","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":2,"started_by":"","started_at":"","updated_at":"","events":[{"seq":1,"type":"seat_created","card_id":"work","seat_id":"a","seat_node":"n1","session_id":"$1","session_name":"seat"},{"seq":2,"type":"seat_cleanup","card_id":"work","seat_id":"a","session_name":"seat","outcome":"left_shutdown"}]})).unwrap();
         assert_eq!(seats(&run)[0].state, State::Live);
     }
 }

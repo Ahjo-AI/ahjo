@@ -155,7 +155,7 @@ mod tests {
     use crate::store::Feed;
     use serde_json::json;
     fn run(id: &str, when: &str, status: &str, final_: bool) -> RunProjection {
-        serde_json::from_value(json!({"run_id":id,"status":status,"final":final_,"resume_allowed":false,"epoch":1,"relay_slug":"demo","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":when,"updated_at":when,"waiting_gates":[],"events":[]})).unwrap()
+        serde_json::from_value(json!({"run_id":id,"status":status,"final":final_,"resume_allowed":false,"epoch":1,"relay_slug":"demo","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":when,"updated_at":when,"events":[]})).unwrap()
     }
     #[test]
     fn groups_keep_run_numbers_in_time_order_but_put_attention_first() {

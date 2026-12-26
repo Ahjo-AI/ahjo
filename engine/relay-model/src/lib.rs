@@ -65,7 +65,7 @@ pub use run_evidence::{RunArtifact, RunBrief, RunEvidence, RunProblem, WrittenFi
 pub use run_gates::{GateState, RunGate};
 pub use run_projection::{
     DeskAsk, Escalation, PublicEvent, PublicInputRef, PublicOrigin, RunProjection, RunSendBack,
-    WaitingGate, plain_reason,
+    plain_reason,
 };
 pub use run_timeline::{
     MarkKind, NamedPaths, RunTimeline, SpanEnd, SpanKind, TimelineMark, TimelineSpan, TurnWait,

@@ -91,7 +91,6 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
             started_at: first.timestamp.clone(),
             updated_at: first.timestamp.clone(),
             ended_by: String::new(),
-            waiting_gates: Vec::new(),
             events: Vec::new(),
         };
         for event in events {
