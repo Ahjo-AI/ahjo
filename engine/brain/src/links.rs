@@ -193,6 +193,8 @@ pub const CODE: char = '\0';
 struct Fence<'a> {
     /// What the line has before it: indentation, marks of a quote or a list.
     before: &'a str,
+    /// How far in, in its quote, a line of what it is in stands.
+    wide: usize,
     mark: char,
     len: usize,
 }
@@ -211,29 +213,69 @@ fn fence(line: &str) -> Option<Fence<'_>> {
     let mark = marks.chars().next()?;
     (!(mark == '`' && info.contains('`'))).then_some(Fence {
         before,
+        wide: wide_in(before),
         mark,
         len: marks.len(),
     })
 }
 
-/// `line` from where a block of code that opens after `before` stands, if it
-/// is in the same quote and as far in: else what the block is in has ended.
-fn within<'a>(line: &'a str, before: &str) -> Option<&'a str> {
-    let (mut line, mut before) = (line, before);
-    while let Some((_, inner)) = before.split_once('>') {
-        let quoted = line.trim_start_matches([' ', '\t']).strip_prefix('>')?;
-        line = quoted.strip_prefix(' ').unwrap_or(quoted);
-        before = inner.strip_prefix(' ').unwrap_or(inner);
+/// How far in the lines of an item stand whose code opens after `before`:
+/// two past its mark, as the Brain app has it, or as far as the fence does.
+fn wide_in(before: &str) -> usize {
+    let inner = before.rsplit_once('>').map_or(before, |(_, inner)| {
+        inner.strip_prefix(' ').unwrap_or(inner)
+    });
+    let marks = inner.trim_end();
+    if marks.is_empty() {
+        return wide(inner);
     }
-    let wide = |space: &str| {
-        (space.chars()).fold(0, |wide, letter| match letter {
-            '\t' => wide + 4 - wide % 4,
-            _ => wide + 1,
-        })
-    };
-    let rest = line.trim_start_matches([' ', '\t']);
-    let is_in = wide(&line[..line.len() - rest.len()]) >= wide(before);
-    (is_in || line.trim().is_empty()).then_some(rest)
+    let last = marks.rfind([' ', '\t']).map_or(0, |at| at + 1);
+    wide(&marks[..last]) + 2
+}
+
+/// How wide the start of a line is.
+fn wide(start: &str) -> usize {
+    (start.chars()).fold(0, |wide, letter| match letter {
+        '\t' => wide + 4 - wide % 4,
+        _ => wide + 1,
+    })
+}
+
+/// `line` past the marks of the quotes that `before` has, if it is in them.
+fn quoted<'a>(mut line: &'a str, before: &str) -> Option<&'a str> {
+    for _ in before.matches('>') {
+        let inner = line.trim_start_matches([' ', '\t']).strip_prefix('>')?;
+        line = inner.strip_prefix(' ').unwrap_or(inner);
+    }
+    Some(line)
+}
+
+/// The line that closes the block `open` opens, or where the search for it
+/// ended. What the block is in ends at a line less far in, unless the next
+/// fence like it closes it in there. Until then one less far in may, too.
+fn closing<'a>(
+    lines: impl Iterator<Item = (usize, &'a str)>,
+    open: &Fence,
+) -> Result<usize, usize> {
+    let (mut is_left, mut end) = (false, 0);
+    for (at, line) in lines {
+        end = at;
+        let Some(line) = quoted(line, open.before) else {
+            return Err(at);
+        };
+        let marks = line.trim();
+        let space = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        let is_in = marks.is_empty() || wide(space) >= open.wide;
+        let is_closing = marks.len() >= open.len && marks.chars().all(|mark| mark == open.mark);
+        if is_closing && (is_in || !is_left) {
+            return Ok(at);
+        }
+        is_left |= !is_in;
+        if is_left && fence(line).is_some_and(|f| f.mark == open.mark && f.len >= open.len) {
+            return Err(at);
+        }
+    }
+    Err(end + 1)
 }
 
 /// `body` in its parts, which together are it. A fence that never closes,
@@ -269,37 +311,19 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
         never.retain(|(_, end)| at < *end);
         let open = fence(line(at)).filter(|open| {
             !(never.iter()).any(|(other, _)| {
-                (open.before, open.mark) == (other.before, other.mark) && open.len >= other.len
+                (open.before, open.mark, open.len) == (other.before, other.mark, other.len)
             })
         });
         if let Some(open) = open {
-            let mut next = at + 1;
-            let close = loop {
-                if next == count {
-                    break None;
-                }
-                let inside = within(line(next), open.before);
-                // Of an indented block the closing fence may stand less far in.
-                let marks = match open.before.trim().is_empty() {
-                    true => line(next).trim(),
-                    false => inside.unwrap_or("").trim_end(),
-                };
-                if marks.len() >= open.len && marks.chars().all(|mark| mark == open.mark) {
-                    break Some(next);
-                }
-                if inside.is_none() {
-                    break None;
-                }
-                next += 1;
-            };
+            let close = closing((at + 1..count).map(|next| (next, line(next))), &open);
             match close {
-                Some(close) => {
+                Ok(close) => {
                     words(&body[from..starts[at]], &mut pieces);
                     pieces.push(Piece::Fence(&body[starts[at]..starts[close + 1]]));
                     at = close;
                     from = starts[close + 1];
                 }
-                None => never.push((open, next)),
+                Err(end) => never.push((open, end)),
             }
         }
         at += 1;
@@ -466,21 +490,41 @@ mod tests {
     #[test]
     fn a_block_of_code_ends_with_its_own_fence_or_with_what_it_is_in() {
         for (body, found) in [
-            // Never closed in its quote or item, so text there.
+            ("- ```\n  [[x]]\n  ```\n\n[[knots]]\n", 1),
+            ("- ```\n  [[x]]\n  ```\n[[knots]]\n```\n[[x]]\n```\n", 1),
+            ("- a\n  ```\n  [[x]]\n  ```\n  [[knots]]\n", 1),
+            ("1. - ~~~\n     [[x]]\n     ~~~\n\n[[knots]]\n", 1),
+            ("> 1. ~~~\n>    [[x]]\n>    ~~~\n>\n> [[knots]]\n", 1),
+            ("- ```\n  [[x]]\n```\n[[knots]]\n", 1),
+            // Never closed in its quote or item.
             ("> ```\n> a\n\n[[knots]]\n\n```\nb\n```\n", 1),
             ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
             ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
+            ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
+            // Its lines may stand less far in than its item, as a script's do.
+            (
+                "1. Run:\n   ```sh\n   cat <<EOF\n[[x]]\nEOF\n   ```\n2. Then [[knots]]\n",
+                1,
+            ),
+            ("- ```\n[[x]]\n  ```\n- [[knots]]\n", 1),
+            ("> 1. ```\n> [[x]]\n>   ```\n> 2. [[knots]]\n", 1),
+            // The next fence is another block's.
+            ("- ```\n  a\n- [[knots]]\n- ```\n  [[x]]\n  ```\n", 1),
+            (
+                "- ```\n  a\n\n[[knots]]\n> ```\n> [[x]]\n> ```\n- b\n  ```\n  [[x]]\n  ```\n",
+                1,
+            ),
             // Closed at the margin.
             ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
-            // One like it later in the page still opens a block.
-            ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
             // None of these closes a block.
             ("```md\n  ```sh\n[[x]]\n```\n[[knots]]\n", 1),
             ("```md\n- ```\n[[x]]\n```\n[[knots]]\n", 1),
             ("````md\n```\n[[x]]\n```\n````\n[[knots]]\n", 1),
             ("```md\n~~~\n[[x]]\n```\n[[knots]]\n", 1),
             ("```x``` [[knots]]\n[[knots]]\n```\n[[x]]\n```\n", 2),
-            (">```\n>[[x]]\n>  ```\n[[knots]]\n", 1),
+            (">```\n>[[x]]\n>  ```\n\n[[knots]]\n", 1),
+            // After a task's box a fence is the task's words.
+            ("- [ ] ``` [[knots]]\n", 1),
         ] {
             let links = targets(body, "rig/rig.md");
             assert_eq!(

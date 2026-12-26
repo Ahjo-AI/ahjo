@@ -578,6 +578,7 @@ fn whatever_the_marks_every_letter_has_its_bytes() {
         "- ",
         "- [ ] ",
         "1. ",
+        "- ```\n",
         "---",
         "===",
     ];
@@ -670,6 +671,7 @@ fn a_long_paragraph_is_read_in_step_with_its_length() {
         "[a](b) ![",
         "*a_ ",
         ">",
+        "- ```\na\n- ~~~\nb\n",
     ] {
         let grew = grows(|long| bit.repeat(long / bit.len()), &how);
         assert!(grew < STEPS, "{bit:?} took {grew} times as long");
@@ -687,6 +689,9 @@ fn a_long_paragraph_is_read_in_step_with_its_length() {
         let grew = grows(nested, &how);
         assert!(grew < STEPS, "{open:?} nested took {grew} times as long");
     }
+    // Code in as many items as its line has marks.
+    let grew = grows(|long| "- ".repeat(long / 2) + "```", &how);
+    assert!(grew < STEPS, "a line of marks took {grew} times as long");
 }
 
 #[test]
@@ -771,4 +776,97 @@ fn a_copy_of_quoted_code_is_code_again() {
     ] {
         assert_eq!(copy_of(text, from, to), copy, "{from} to {to}");
     }
+
+    // Without the item's mark, which the words chosen are after.
+    let text = "> - ```sh\n>   aa\n>   bb\n>   ```\n>\n> end";
+    for (from, copy) in [
+        ("aa", ">   ```sh\n>   aa\n>   bb\n>   ```\n>\n> end"),
+        ("bb", ">   ```sh\n>   bb\n>   ```\n>\n> end"),
+    ] {
+        assert_eq!(copy_of(text, from, "end"), copy, "{from} to end");
+    }
+}
+
+/// The brain counts links outside code (`engine/brain/src/links.rs`, whose
+/// test has most of these pages), and shows here what it counts. They differ
+/// where a fence is not closed as it should be. Nobody closed it: its words
+/// are code here, to the end of what they are in, and text there, so that no
+/// link is lost for a mark left out. After a list's mark it is closed at the
+/// margin, or a line in it stands less far in than its fence: code here, text
+/// there.
+/// Pages with code in lists and quotes, and how many links to `knots` each
+/// has outside its code. A link to `x` is always code.
+pub(in crate::widgets) const CODES: &[(&str, usize)] = &[
+    ("- ```\n  [[x]]\n  ```\n\n[[knots]]\n", 1),
+    ("- ```\n  [[x]]\n  ```\n[[knots]]\n```\n[[x]]\n```\n", 1),
+    ("- a\n  ```\n  [[x]]\n  ```\n  [[knots]]\n", 1),
+    ("1. - ~~~\n     [[x]]\n     ~~~\n\n[[knots]]\n", 1),
+    ("> 1. ~~~\n>    [[x]]\n>    ~~~\n>\n> [[knots]]\n", 1),
+    ("- ```\n  [[x]]\n```\n[[knots]]\n", 1),
+    // Never closed in its quote or item.
+    ("> ```\n> a\n\n[[knots]]\n\n```\nb\n```\n", 1),
+    ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
+    ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
+    ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
+    // Its lines may stand less far in than its item, as a script's do.
+    (
+        "1. Run:\n   ```sh\n   cat <<EOF\n[[x]]\nEOF\n   ```\n2. Then [[knots]]\n",
+        1,
+    ),
+    ("- ```\n[[x]]\n  ```\n- [[knots]]\n", 1),
+    ("> 1. ```\n> [[x]]\n>   ```\n> 2. [[knots]]\n", 1),
+    // The next fence is another block's.
+    ("- ```\n  a\n- [[knots]]\n- ```\n  [[x]]\n  ```\n", 1),
+    (
+        "- ```\n  a\n\n[[knots]]\n> ```\n> [[x]]\n> ```\n- b\n  ```\n  [[x]]\n  ```\n",
+        1,
+    ),
+    // Closed at the margin.
+    ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
+    // None of these closes a block.
+    ("```md\n  ```sh\n[[x]]\n```\n[[knots]]\n", 1),
+    ("```md\n- ```\n[[x]]\n```\n[[knots]]\n", 1),
+    ("````md\n```\n[[x]]\n```\n````\n[[knots]]\n", 1),
+    ("```md\n~~~\n[[x]]\n```\n[[knots]]\n", 1),
+    ("```x``` [[knots]]\n[[knots]]\n```\n[[x]]\n```\n", 2),
+    (">```\n>[[x]]\n>  ```\n\n[[knots]]\n", 1),
+    // After a task's box a fence is the task's words.
+    ("- [ ] ``` [[knots]]\n", 1),
+];
+
+#[test]
+fn a_block_of_code_ends_with_its_own_fence_or_with_what_it_is_in() {
+    for &(text, links) in CODES {
+        let blocks = wiki(text);
+        sound(text, &blocks);
+        let spans = blocks.iter().flat_map(|b| &b.pieces).flat_map(|p| &p.spans);
+        let found: Vec<_> = spans
+            .filter_map(|s| match &s.style {
+                Style::Link(to) => Some(to.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, vec!["knots"; links], "{text:?}");
+    }
+}
+
+#[test]
+fn code_after_a_lists_mark_is_in_its_item() {
+    let text = "> 2. - ```sh\n>        a\n>      b\n>\n>      ```\n>\n> after";
+    let blocks = plain(text);
+    let kinds: Vec<_> = (blocks.iter())
+        .map(|b| match &b.kind {
+            Kind::Item(item) => (b.depth, item.number.as_deref().unwrap_or("-")),
+            Kind::Code(lang) => (b.depth, lang.as_deref().unwrap_or("")),
+            _ => (b.depth, "words"),
+        })
+        .collect();
+    assert_eq!(kinds, [(0, "2."), (1, "-"), (2, "sh"), (0, "words")]);
+    assert_eq!(blocks[2].pieces[0].text, "  a\nb\n");
+    sound(text, &blocks);
+
+    // The space after code nobody closed is not the code's.
+    let text = "- ```\n  a\n\n\nafter";
+    let blocks = plain(text);
+    assert_eq!(&text[blocks[1].bytes.clone()], "```\n  a");
 }
