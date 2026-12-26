@@ -12,6 +12,7 @@ pub const LIMIT: usize = 50;
 
 pub use ahjo_brain_contract::{Found as Hit, Link, Listed, Page, PageRef};
 
+use ahjo_app_kit::widgets::document::wiki_len;
 use ahjo_brain_contract::commands::{BrainChangesResult, BrainPage, BrainSearchResults};
 use ahjo_brain_contract::pages::PartialIndex;
 use ahjo_core::Error;
@@ -352,9 +353,10 @@ pub fn snippet_parts(snippet: &str) -> Vec<(String, bool)> {
         }
         if chars[i].0 == '['
             && chars.get(i + 1).is_some_and(|c| c.0 == '[')
-            && let Some(end) = (i + 2..chars.len().saturating_sub(1))
-                .find(|&j| chars[j].0 == ']' && chars[j + 1].0 == ']')
+            && let rest = chars[i..].iter().map(|c| c.0).collect::<String>()
+            && let Some(len) = wiki_len(&rest)
         {
+            let end = i + rest[..len].chars().count() - 2;
             let start = (i + 2..end)
                 .find(|&j| chars[j].0 == '|')
                 .map_or(i + 2, |j| j + 1);
@@ -667,6 +669,7 @@ mod tests {
         );
         let plain = |s: &str| -> String { snippet_parts(s).into_iter().map(|(t, _)| t).collect() };
         assert_eq!(plain("and [[resource …"), "and resource …");
+        assert_eq!(plain("a [[ é, [[oak|the öak]] tree"), "a  é, the öak tree");
         assert_eq!(
             plain("pacing ## Current understanding, C# and #1"),
             "pacing Current understanding, C# and #1"

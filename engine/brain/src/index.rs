@@ -35,7 +35,7 @@ const FILE: &str = "words.sqlite";
 /// What `PRAGMA user_version` says of a file this code made. Raise it with
 /// any change to what is in the index, [`Page`] and how one is read included:
 /// the old one is then made again.
-const FORMAT: i64 = 8;
+const FORMAT: i64 = 9;
 /// How soon a page that did not read is tried again, and an index that failed.
 const AGAIN: Duration = Duration::from_secs(1);
 const AFTER_FAILURE: Duration = Duration::from_secs(10);
@@ -1361,7 +1361,7 @@ mod tests {
         let page = Page::read("notes/keel.md", text, &policy);
         assert_eq!(
             (FORMAT, front(&page).as_str()),
-            (8, KEPT),
+            (9, KEPT),
             "raise FORMAT, then set both here"
         );
     }

@@ -2115,6 +2115,75 @@ fn a_start_repeated_with_its_request_id_answers_the_run_it_made() {
     assert_eq!(c.list(None, false).unwrap().len(), 2);
 }
 
+/// The run it made may not be readable by then (ahjo-vdko): its first event
+/// still tells whose it is, and without that nothing is started.
+#[test]
+fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
+    let dir = Scratch::new();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let keyed = |key: &str| RunStart {
+        request_id: key.into(),
+        ..request()
+    };
+    let first = c.start_relay(keyed("req-1")).unwrap();
+    wait_final(&c, &first);
+    let ledger = dir.0.join("runs").join(format!("{first}.ndjson"));
+    let whole = std::fs::read_to_string(&ledger).unwrap();
+    std::fs::write(&ledger, &whole[..whole.len() - 5]).unwrap();
+    assert!(c.run(&first).is_err());
+    assert_eq!(c.start_relay(keyed("req-1")).unwrap(), first);
+    // It is known not to be this one's.
+    let second = c.start_relay(keyed("req-2")).unwrap();
+    assert_ne!(second, first);
+    wait_final(&c, &second);
+
+    let (_, rest) = whole.split_at(20);
+    std::fs::write(&ledger, format!("sk-secret{rest}")).unwrap();
+    let ahjo_relay_engine::AdmissionFailure::Refused(error) =
+        c.start_relay(keyed("req-1")).unwrap_err()
+    else {
+        panic!("the start is refused");
+    };
+    assert_eq!(error.code, "run_unread");
+    let file = format!("nothing was started: {first}.ndjson, line 1, column 1: not valid JSON");
+    assert!(error.message.starts_with(&file), "{}", error.message);
+    let todo = format!("Move the run's files ({first}.*) out of the relays' runs folder");
+    assert!(error.message.contains(&todo), "{}", error.message);
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    // Another run is surely the one, or no key was given.
+    assert_eq!(c.start_relay(keyed("req-2")).unwrap(), second);
+    let third = c.start_relay(request()).unwrap();
+    wait_final(&c, &third);
+
+    // A node that died as it wrote the first event had sent out no work.
+    for (key, left) in [("req-3", &whole[..20]), ("req-4", "")] {
+        std::fs::write(&ledger, left).unwrap();
+        let started = c.start_relay(keyed(key)).unwrap();
+        wait_final(&c, &started);
+    }
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// `run show` tells a chat why the relay a run froze cannot be read.
+#[test]
+fn a_broken_frozen_relay_is_named_and_not_quoted() {
+    let dir = Scratch::new();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let id = c.start_relay(request()).unwrap();
+    wait_final(&c, &id);
+    let file = dir.0.join("runs").join(format!("{id}.snapshot.toml"));
+    std::fs::write(file, "schema = 9\nkey sk-secret here\n").unwrap();
+    let error = c.frozen_relay(&id).unwrap_err();
+    let told = format!("{id}.snapshot.toml, line 2, column 5: not valid TOML. Repair it");
+    assert!(error.message.starts_with(&told), "{}", error.message);
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
 /// The reopened coordinator resumed the run itself, as #123 decided.
 fn resumed_after_restart(root: &std::path::Path, id: &str) -> bool {
     ahjo_relay_engine::Ledger::new(root.join("runs").join(format!("{id}.ndjson")), id)

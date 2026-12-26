@@ -400,8 +400,14 @@ async fn forward_updates(
             let update = tokio::select! {
                 update = stream.updates.recv() => update,
                 () = asked.more.notified() => {
-                    // Refused only when the pane is gone, which the updates say.
-                    let _ = hub.history(pane).await;
+                    // Refused when the pane is gone, which the updates say
+                    // too, or when its server does not answer.
+                    if hub.history(pane).await.is_err() {
+                        for id in asked.waiting() {
+                            outbox.send(contract::history(id, pane, None)).await?;
+                            asked.answered(id);
+                        }
+                    }
                     continue;
                 }
             };
@@ -462,6 +468,8 @@ mod tests {
     use crate::hub::Server;
     use ahjo_term::backend::tmux::Socket;
     use ahjo_term::engine::Engine;
+    #[cfg(unix)]
+    use ahjo_testkit::tmux::Server as Tmux;
 
     /// The app shows the last list it was sent, so a change that comes as
     /// the client does must not be followed by the list from before it.
@@ -482,5 +490,88 @@ mod tests {
             assert!(terminal.first.is_empty() && terminal.outgoing.is_empty());
         }
         hub.stop().await;
+    }
+
+    /// A client of two servers, `other` with a session of two panes whose
+    /// agent's last answer is kept, and a pane of each server.
+    #[cfg(unix)]
+    async fn client_of(own: &Tmux, other: &Tmux) -> (Terminal, String, [PaneId; 2]) {
+        own.new_session("mine", 80, 24);
+        other.new_session("theirs", 80, 24);
+        other.run(&["split-window", "-t", "theirs"]);
+        let server = |user: Option<&str>, tmux: &Tmux| Server {
+            user: user.map(str::to_owned),
+            engine: Arc::new(Engine::start_lazy(tmux.socket())),
+        };
+        let hub = Hub::new(vec![server(None, own), server(Some("guest"), other)]).unwrap();
+        hub.ready().await.unwrap();
+        let sessions = hub.sessions();
+        let session = |name: &str| sessions.iter().find(|s| s.name == name).unwrap();
+        let (mine, theirs) = (session("mine"), session("theirs"));
+        let finished = crate::agent_events::Kind::Finished;
+        let answer = Some("the old answer".to_owned());
+        hub.record_event(&theirs.id, finished, String::new(), answer)
+            .unwrap();
+        let launcher = Launcher::load(own.dir().join("launch.conf")).unwrap();
+        let terminal = Terminal::new(Client { id: 1 }, Arc::new(hub), Arc::new(launcher));
+        let panes = [mine.panes[0].id, theirs.panes[0].id];
+        (terminal, theirs.id.clone(), panes)
+    }
+
+    /// Types `keys` in turn as the client does; each waits for those before.
+    #[cfg(unix)]
+    async fn type_all(terminal: &mut Terminal, pane: PaneId, keys: &[&[u8]]) {
+        let typed = async {
+            for keys in keys {
+                let frame = contract::encode_up(&Up::Input(pane, keys.to_vec()));
+                terminal.receive(frame).await;
+            }
+        };
+        (tokio::time::timeout(std::time::Duration::from_secs(20), typed).await)
+            .expect("the typing goes on");
+    }
+
+    #[cfg(unix)]
+    async fn is_typed(tmux: &Tmux, text: &str) {
+        ahjo_testkit::tmux::eventually("the text typed", || {
+            let screen = tmux.run(&["capture-pane", "-p", "-t", "mine"]);
+            screen.contains(text).then_some(())
+        })
+        .await;
+    }
+
+    /// Which pane of a session is the agent's only its server says. One that
+    /// does not holds up no typing elsewhere, and the kept answer is over.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enter_on_a_server_that_does_not_answer_holds_up_no_other_terminal() {
+        let (Some(own), Some(other)) = (Tmux::start(), Tmux::start()) else {
+            return;
+        };
+        let (mut terminal, session, [mine, theirs]) = client_of(&own, &other).await;
+        assert!(terminal.hub.answer(&session).is_some());
+        let hangs = other.hang();
+        type_all(&mut terminal, theirs, &[b"\r"]).await;
+        assert!(terminal.hub.answer(&session).is_none(), "it may be old");
+        type_all(&mut terminal, mine, &[b"echo it-goes-on\r"]).await;
+        is_typed(&own, "it-goes-on").await;
+        drop(hangs);
+        terminal.hub.stop().await;
+    }
+
+    /// Its session takes a few keys, and then none until it answers.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn much_typed_on_a_server_that_does_not_answer_holds_up_no_other_terminal() {
+        let (Some(own), Some(other)) = (Tmux::start(), Tmux::start()) else {
+            return;
+        };
+        let (mut terminal, _, [mine, theirs]) = client_of(&own, &other).await;
+        let hangs = other.hang();
+        type_all(&mut terminal, theirs, &[b"x".as_slice(); 200]).await;
+        type_all(&mut terminal, mine, &[b"echo it-goes-on\r"]).await;
+        is_typed(&own, "it-goes-on").await;
+        drop(hangs);
+        terminal.hub.stop().await;
     }
 }

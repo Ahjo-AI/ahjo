@@ -4,6 +4,7 @@
 //! which decides what it opens (a relative file, a work item, the web).
 //! Files and Work both draw bodies with it.
 
+use super::document::{self, Kind};
 use super::select::Selectable;
 use crate::theme::{FAMILY, Theme, alpha, size, ty};
 use gpui::{
@@ -11,6 +12,7 @@ use gpui::{
     SharedString, StyledText, Window, div, prelude::*, px,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -193,6 +195,10 @@ fn blocks(text: &str, between: &str) -> Vec<(Block, Range<usize>)> {
             para.clear();
         }
     };
+    // Where code is, a page's reader says; by the line each begins on.
+    let mut codes: HashMap<_, _> = (document::codes(text.trim_end()).into_iter())
+        .map(|(at, blocks)| (at.start, (at, blocks)))
+        .collect();
     let mut i = 0;
     if let Some((fields, end)) = front_matter(&lines) {
         out.push((Block::FrontMatter(fields), 0..end));
@@ -202,20 +208,30 @@ fn blocks(text: &str, between: &str) -> Vec<(Block, Range<usize>)> {
         let line = lines[i];
         let t = line.trim();
         let from = i;
-        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+        if let Some((at, blocks)) = codes.remove(&i) {
             flush(&mut para, para_at, &mut out);
-            let word = t[fence.len()..].split_whitespace().next().unwrap_or("");
-            let lang = (!word.is_empty()).then(|| word.to_string());
-            let mut code = vec![];
-            i += 1;
-            while i < lines.len() && !lines[i].trim().starts_with(fence) {
-                code.push(lines[i]);
-                i += 1;
+            let mut items = vec![];
+            for b in blocks {
+                match b.kind {
+                    // An item the code's first line opens has no words.
+                    Kind::Item(item) => items.push(Item {
+                        depth: b.depth,
+                        number: (item.number)
+                            .and_then(|n| n.trim_end_matches(['.', ')']).parse().ok()),
+                        checked: None,
+                        text: String::new(),
+                    }),
+                    Kind::Code(lang) => {
+                        if !items.is_empty() {
+                            out.push((Block::List(std::mem::take(&mut items)), from..from + 1));
+                        }
+                        let code = b.pieces.into_iter().map(|p| p.text).collect();
+                        out.push((Block::Code(code, lang), at.clone()));
+                    }
+                    _ => {}
+                }
             }
-            out.push((
-                Block::Code(code.join("\n"), lang),
-                from..(i + 1).min(lines.len()),
-            ));
+            i = at.end - 1;
         } else if t.is_empty() {
             flush(&mut para, para_at, &mut out);
         } else if para.is_empty()
@@ -233,7 +249,10 @@ fn blocks(text: &str, between: &str) -> Vec<(Block, Range<usize>)> {
         } else if let Some(q) = t.strip_prefix('>') {
             flush(&mut para, para_at, &mut out);
             let mut quote = vec![q.trim()];
-            while i + 1 < lines.len() && lines[i + 1].trim().starts_with('>') {
+            while i + 1 < lines.len()
+                && !codes.contains_key(&(i + 1))
+                && lines[i + 1].trim().starts_with('>')
+            {
                 i += 1;
                 quote.push(lines[i].trim()[1..].trim());
             }
@@ -241,7 +260,7 @@ fn blocks(text: &str, between: &str) -> Vec<(Block, Range<usize>)> {
         } else if let Some(item) = list_item(line) {
             flush(&mut para, para_at, &mut out);
             let mut items = vec![item];
-            while i + 1 < lines.len() {
+            while i + 1 < lines.len() && !codes.contains_key(&(i + 1)) {
                 let next = lines[i + 1];
                 if let Some(it) = list_item(next) {
                     items.push(it);
@@ -955,6 +974,47 @@ mod tests {
         assert_eq!(
             block_marks(&ranges, &marks),
             vec![Some(Mark::Gone), Some(Mark::New), None, Some(Mark::Gone)]
+        );
+    }
+
+    #[test]
+    fn code_is_where_a_page_has_it() {
+        for &(text, links) in crate::widgets::document::tests::CODES {
+            let mut words = String::new();
+            for b in parse(text) {
+                match b {
+                    Block::Heading(_, t) | Block::Paragraph(t) | Block::Quote(t) => words += &t,
+                    Block::List(items) => words.extend(items.into_iter().map(|i| i.text)),
+                    _ => {}
+                }
+            }
+            assert_eq!(words.matches("[[knots]]").count(), links, "{text:?}");
+            assert!(!words.contains("[[x]]"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn code_in_a_list_stands_under_its_item() {
+        let item = |depth, number, text: &str| Item {
+            depth,
+            number,
+            checked: None,
+            text: text.into(),
+        };
+        let code = |text: &str, lang: Option<&str>| Block::Code(text.into(), lang.map(Into::into));
+        let text = "- a\n  ```\n    b\n  ```\n2. - ```sh\n     c\n     ```\n- d";
+        assert_eq!(
+            parse_lines(text),
+            [
+                (Block::List(vec![item(0, None, "a")]), 0..1),
+                (code("  b", None), 1..4),
+                (
+                    Block::List(vec![item(0, Some(2), ""), item(1, None, "")]),
+                    4..5
+                ),
+                (code("c", Some("sh")), 4..7),
+                (Block::List(vec![item(0, None, "d")]), 7..8),
+            ]
         );
     }
 

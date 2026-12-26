@@ -18,7 +18,7 @@ use ahjo_term::engine::{Engine, NotReady, NotSubmitted, PaneInputBlocked};
 use ahjo_testkit::fresh_dir;
 use ahjo_testkit::tmux::{Server, eventually, write_script};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 /// The pane of the only session, once seeded.
 async fn seeded_pane(engine: &Engine) -> u32 {
@@ -928,6 +928,11 @@ struct Interrupted {
     /// follower attach.
     is_silent: Arc<AtomicBool>,
     unheard: Arc<AtomicUsize>,
+    /// Each listing says in `begun` that tmux has answered it, and is told
+    /// that answer once `replies` has a permit for it.
+    is_slow: Arc<AtomicBool>,
+    begun: Arc<Notify>,
+    replies: Arc<Semaphore>,
 }
 
 impl Interrupted {
@@ -939,6 +944,9 @@ impl Interrupted {
             lets_go: Arc::new(Semaphore::new(0)),
             is_silent: Arc::default(),
             unheard: Arc::default(),
+            is_slow: Arc::default(),
+            begun: Arc::default(),
+            replies: Arc::new(Semaphore::new(0)),
         }
     }
 }
@@ -963,6 +971,14 @@ impl Backend for Interrupted {
         if args[0] == "list-sessions" && self.is_silent.load(Ordering::SeqCst) {
             self.unheard.fetch_add(1, Ordering::SeqCst);
             return Box::pin(async { anyhow::bail!("no answer") });
+        }
+        if args[0] == "list-sessions" && self.is_slow.load(Ordering::SeqCst) {
+            return Box::pin(async move {
+                let reply = self.socket.command(args).await;
+                self.begun.notify_one();
+                self.replies.acquire().await?.forget();
+                reply
+            });
         }
         self.socket.command(args)
     }
@@ -1496,4 +1512,105 @@ async fn a_session_that_could_not_be_followed_keeps_nobody_waiting() {
     is_silent.store(false, Ordering::SeqCst);
     seeded_pane(&engine).await;
     engine.stop().await;
+}
+
+/// ahjo-5cua: a server may answer each listing in time and still not whoever
+/// asks while one is under way, who waits for two. That fails no command for
+/// the other servers, and it is asked again though nobody looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_slow_twice_fails_no_command_for_the_others() {
+    let (Some(own), Some(other)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    own.new_session("mine", 80, 24);
+    other.new_session("theirs", 80, 24);
+    let slow = Interrupted::new(&other);
+    let (is_slow, begun, replies) = (
+        slow.is_slow.clone(),
+        slow.begun.clone(),
+        slow.replies.clone(),
+    );
+    let server = |user: Option<&str>, engine| crate::hub::Server {
+        user: user.map(str::to_owned),
+        engine: Arc::new(engine),
+    };
+    let hub = crate::hub::Hub::new(vec![
+        server(None, Engine::start_lazy(own.socket())),
+        server(Some("guest"), Engine::start_lazy(slow)),
+    ])
+    .unwrap();
+    hub.ready().await.unwrap();
+    let sessions = hub.sessions();
+    let id = |name: &str| sessions.iter().find(|s| s.name == name).unwrap().id.clone();
+    let (mine, theirs) = (id("mine"), id("theirs"));
+
+    is_slow.store(true, Ordering::SeqCst);
+    let second = async {
+        begun.notified().await;
+        let asked = hub.ready();
+        let answers = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            // The sessions, and then what is known of each.
+            replies.add_permits(2);
+        };
+        tokio::join!(asked, answers).0
+    };
+    let (first, second) = tokio::join!(hub.ready(), second);
+    first.unwrap();
+    second.unwrap();
+    hub.session(&mine).unwrap();
+    let refused = hub.session(&theirs).map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("did not answer within"), "{refused}");
+
+    is_slow.store(false, Ordering::SeqCst);
+    replies.add_permits(2);
+    eventually("the server listed again, unasked", || {
+        hub.unlisted().is_empty().then_some(())
+    })
+    .await;
+    hub.ready().await.unwrap();
+    hub.session(&theirs).unwrap();
+}
+
+/// ahjo-5cua: the listing that finds a server answering again may have begun
+/// before the command did, and says nothing of a session made in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_answers_again_is_listed_since_the_command_began() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("before", 80, 24);
+    let slow = Interrupted::new(&server);
+    let (is_slow, begun, replies) = (
+        slow.is_slow.clone(),
+        slow.begun.clone(),
+        slow.replies.clone(),
+    );
+    let engine = Arc::new(Engine::start_lazy(slow));
+    let hub = crate::hub::Hub::new(vec![crate::hub::Server { user: None, engine }]).unwrap();
+    hub.ready().await.unwrap();
+    is_slow.store(true, Ordering::SeqCst);
+    hub.ready().await.unwrap();
+    begun.notified().await;
+    assert!(!hub.unlisted().is_empty(), "it is silent");
+
+    // It is asked again, says what it holds, and then one more is made.
+    begun.notified().await;
+    server.new_session("since", 80, 24);
+    let answers = async {
+        replies.add_permits(2);
+        eventually("the server answering again", || {
+            hub.unlisted().is_empty().then_some(())
+        })
+        .await;
+        // Past what a command gives a silent server.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        is_slow.store(false, Ordering::SeqCst);
+        replies.add_permits(2);
+    };
+    let known = async {
+        hub.ready().await.unwrap();
+        hub.sessions().len()
+    };
+    assert_eq!(tokio::join!(known, answers).0, 2);
 }

@@ -269,8 +269,8 @@ async fn pi_asks_for_trust_and_reads_every_ancestor() {
     assert_eq!(find(&v, "skills", "name", "quiet")["load"], "off");
     assert_eq!(find(&v, "skills", "name", "nodesc")["load"], "off");
     let shy = find(&v, "skills", "name", "shy");
-    assert_eq!(shy["load"], "start");
-    assert!(shy["why"].as_str().unwrap().contains("only when asked"));
+    assert_eq!(shy["load"], "later");
+    assert_eq!(shy["why"], "only when asked for by name");
 
     // Extensions are the hooks, by the events their text names.
     let guard = find(&v, "hooks", "event", "tool_call");
@@ -550,6 +550,66 @@ async fn a_server_that_pi_refuses_takes_no_place() {
         "auth-plain".into(),
         json!({"url": "http://example.invalid/mcp", "auth": {"provider": "p"}}),
     );
+    // What it took and refused of `oauth`.
+    let oauth = |oauth: Value| json!({"url": "https://example.invalid/mcp", "oauth": oauth});
+    let signs_in = [
+        json!({}),
+        json!({"clientId": "x", "clientRegistration": "dcr", "callbackPort": 8080.0}),
+        json!({"callbackUrl": "http://localhost:9/x", "callbackPort": 9}),
+        json!({"callbackUrl": "http://localhost:80/x#", "callbackPort": 9}),
+        json!({"clientRegistration": "cimd", "callbackUrl": "http://127.0.0.1:5/callback"}),
+        json!({"authServerMetadataUrl": "http://localhost/x"}),
+    ];
+    let not = [
+        ("clientId", json!({"clientId": 7})),
+        ("clientId", json!({"clientId": null})),
+        ("clientSecret", json!({"clientSecret": 1})),
+        ("scope", json!({"scope": ["a"]})),
+        ("callbackPort", json!({"callbackPort": 0})),
+        ("callbackPort", json!({"callbackPort": "8080"})),
+        ("callbackPort", json!({"callbackPort": 80.5})),
+        ("callbackPort", json!({"callbackPort": 65536})),
+        ("callbackUrl", json!({"callbackUrl": "https://localhost/x"})),
+        (
+            "callbackUrl",
+            json!({"callbackUrl": "http://localhost/x?a"}),
+        ),
+        (
+            "callbackUrl",
+            json!({"callbackUrl": "http://localhost:9/x", "callbackPort": 8}),
+        ),
+        ("clientName", json!({"clientName": " "})),
+        ("clientRegistration", json!({"clientRegistration": "x"})),
+        (
+            "clientRegistration",
+            json!({"clientRegistration": "cimd", "clientId": "x"}),
+        ),
+        (
+            "clientRegistration",
+            json!({"clientRegistration": "cimd", "callbackUrl": "http://[::1]/callback"}),
+        ),
+        (
+            "authServerMetadataUrl",
+            json!({"authServerMetadataUrl": "http://example.invalid/x"}),
+        ),
+    ];
+    for (n, taken) in signs_in.iter().enumerate() {
+        mine.insert(format!("oauth{n}"), oauth(taken.clone()));
+    }
+    for (n, (_, refused)) in not.iter().enumerate() {
+        mine.insert(format!("bad-oauth{n}"), oauth(refused.clone()));
+    }
+    // Refused ones with a token in the address.
+    let telling = [
+        "https://example.invalid:${PORT}/t0ken/mcp?key=t0ken",
+        "https://me:t0ken@example%zz.invalid/mcp",
+        "ftp://example.invalid/mcp?key=t0ken",
+        "not an address t0ken",
+        "example.invalid/mcp?key=t0ken",
+    ];
+    for (n, url) in telling.iter().enumerate() {
+        mine.insert(format!("telling{n}"), json!({"url": url}));
+    }
     mine.insert("off-1".into(), json!({"command": "x", "enabled": false}));
     mine.insert("off_1".into(), json!({"command": "y"}));
     mine.insert("quiet-1".into(), json!({"command": "x"}));
@@ -587,6 +647,19 @@ async fn a_server_that_pi_refuses_takes_no_place() {
         assert!(on(name, "user"), "{name}: {servers:#?}");
     }
     assert!(!on("auth-plain", "user"));
+    for (n, taken) in signs_in.iter().enumerate() {
+        assert!(on(&format!("oauth{n}"), "user"), "{taken}");
+    }
+    for (n, (key, refused)) in not.iter().enumerate() {
+        let name = format!("bad-oauth{n}");
+        assert!(!on(&name, "user"), "{refused}");
+        let why = find(&v, "servers", "name", &name)["why"].to_string();
+        assert!(why.contains(&format!("oauth.{key} in ")), "{why}");
+    }
+    for (n, url) in telling.iter().enumerate() {
+        assert!(!on(&format!("telling{n}"), "user"), "{url}");
+    }
+    assert!(!v.to_string().contains("t0ken"), "{servers:#?}");
     // A server that is switched off keeps its name.
     for (name, origin, first) in [
         ("off_1", "user", "off-1"),

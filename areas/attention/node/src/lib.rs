@@ -109,6 +109,20 @@ async fn show(
             message: format!("{server}: those told are of that listing"),
         }));
     }
+    if let (command, Ok(listed)) = &runs
+        && let Some(first) = listed.unread.first()
+    {
+        let which = match listed.unread.len() {
+            1 => format!("run {} is not told", first.run_id),
+            n => format!("{n} runs are not told, {} the first", first.run_id),
+        };
+        unavailable.push(Unavailable {
+            part: "runs".to_owned(),
+            command: (*command).to_owned(),
+            code: "unread".to_owned(),
+            message: format!("{which}: {}", first.why),
+        });
+    }
     if let (command, Ok(listed)) = &issues {
         unavailable.extend((listed.earlier.iter()).map(|project| Unavailable {
             part: "issues".to_owned(),

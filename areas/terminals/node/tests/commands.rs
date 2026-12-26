@@ -1153,6 +1153,119 @@ async fn cli_launches_on_the_offered_users_scratch_server() {
     node.stop().await;
 }
 
+/// ahjo-5cua: one server that does not answer holds up no command for the
+/// others, and a command for one of its sessions says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_does_not_answer_holds_up_no_command_for_the_others() {
+    let (Some(own), Some(other)) = (
+        Server::start_in("silent-own"),
+        Server::start_in("silent-other"),
+    ) else {
+        return;
+    };
+    own.new_session("mine", 80, 24);
+    other.new_session("theirs", 80, 24);
+    // Which of its panes is active only its server says.
+    other.run(&["new-session", "-d", "-s", "split", "sleep 600"]);
+    let asks =
+        "printf 'Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\n\\nEsc to cancel\\n'; sleep 600";
+    other.run(&["split-window", "-t", "split", asks]);
+    let config = format!(
+        "[terminals]\nsocket = {:?}\nusers = {{ guest = {:?} }}\n",
+        own.socket_path(),
+        other.socket_path()
+    );
+    let node = TestNode::start(&[ahjo_terminals::LISTING], &config)
+        .await
+        .unwrap();
+    // Longer than any of them takes, and far less than waiting for each.
+    let call = async |command: &str, args: Value| {
+        let answer = node.call(command, args);
+        (tokio::time::timeout(Duration::from_secs(20), answer).await)
+            .unwrap_or_else(|_| panic!("{command} was held up"))
+    };
+    let named = |answer: &Value| {
+        let unlisted = answer["unlisted"].as_array().cloned().unwrap_or_default();
+        let users = unlisted.iter().map(|server| server["user"].to_string());
+        (
+            answer["sessions"].as_array().unwrap().len(),
+            users.collect::<Vec<_>>(),
+        )
+    };
+    let before = call("session_list", json!({})).await.unwrap();
+    assert_eq!(named(&before), (3, vec![]), "{before}");
+
+    // One of its two panes asks, which its screen says once it is quiet.
+    let split = |answer: &Value| {
+        let sessions = answer["sessions"].as_array().unwrap().iter();
+        let mut split = sessions.filter(|session| session["name"] == "split");
+        split.next().unwrap()["state"].clone()
+    };
+    eventually_async("the question seen", async || {
+        let listed = call("session_list", json!({})).await.unwrap();
+        (split(&listed) == "needs-input").then_some(())
+    })
+    .await;
+    let asking = call("session_wait", json!({})).await.unwrap();
+    assert_eq!(split(&asking), "needs-input", "{asking}");
+
+    let stopped = other.hang();
+    // The first to ask finds out.
+    let listed = call("session_list", json!({})).await.unwrap();
+    assert_eq!(split(&listed), "needs-input", "{listed}");
+    assert_eq!(named(&listed), (3, vec!["\"guest\"".into()]), "{listed}");
+    let why = listed["unlisted"][0]["why"].as_str().unwrap();
+    assert!(why.contains("did not answer within"), "{why}");
+
+    // Then nobody waits for it in full again: each of these used to.
+    let begun = std::time::Instant::now();
+    let shown = call("session_show", json!({ "session": "mine" })).await;
+    assert!(shown.unwrap().get("say").is_none());
+    let send = json!({ "session": "mine", "text": "echo it-works", "enter": true });
+    call("session_send", send).await.unwrap();
+    let waited = call("session_wait", json!({})).await.unwrap();
+    assert_eq!(named(&waited), (3, vec!["\"guest\"".into()]), "{waited}");
+    // Its silence is no change to what it asks.
+    assert_eq!(split(&waited), "needs-input", "{waited}");
+    let searched = call("session_search", json!({ "query": "x" })).await;
+    assert_eq!(searched.unwrap()["unlisted"][0]["user"], "guest");
+    for (command, args) in [
+        ("session_read", json!({ "session": "theirs" })),
+        ("session_send", json!({ "session": "theirs", "text": "x" })),
+        ("session_reply", json!({ "session": "theirs", "text": "x" })),
+        ("session_list_windows", json!({ "session": "theirs" })),
+        ("session_delete", json!({ "session": "theirs" })),
+        (
+            "session_edit",
+            json!({ "session": "theirs", "name": "new" }),
+        ),
+        ("session_show", json!({ "session": "split" })),
+    ] {
+        let refused = call(command, args).await.unwrap_err().to_string();
+        for part in ["the sessions of guest", "did not answer within", " s ago"] {
+            assert!(refused.contains(part), "{command}: {refused}");
+        }
+    }
+    let shown = call("session_show", json!({ "session": "theirs" })).await;
+    let shown = shown.unwrap()["say"].to_string();
+    assert!(shown.contains("did not answer within"), "{shown}");
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(20), "{took:?}");
+
+    drop(stopped);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while call("session_read", json!({ "session": "theirs" }))
+        .await
+        .is_err()
+    {
+        assert!(std::time::Instant::now() < deadline, "never answered again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = call("session_list", json!({})).await.unwrap();
+    assert_eq!(named(&after), (3, vec![]), "{after}");
+    node.stop().await;
+}
+
 /// A server that refuses is named with the time its sessions were last listed,
 /// and the others' are told as they are now (ahjo-uruy).
 #[tokio::test(flavor = "multi_thread")]

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentSeat, DeskAsk, PublicEvent, Relay, ResumeMode, RunAttempts, RunEvidence, RunGate,
-    RunInput, RunOutput, RunSendBack, RunSummary, RunTimeline, SeatConversation,
+    RunInput, RunOutput, RunSendBack, RunSummary, RunTimeline, SeatConversation, UnreadRun,
 };
 
 /// List runs, optionally for one relay, and optionally only those that
@@ -163,7 +163,11 @@ pub struct RunDelete {
 pub struct RunsListed {
     pub node: String,
     pub runs: Vec<RunSummary>,
-    /// How many there are on every page together.
+    /// The runs that could not be read, on every page and whatever relay or
+    /// window was asked for: any may be going, with sessions of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<UnreadRun>,
+    /// How many runs there are on every page together, without the unread.
     #[serde(default)]
     pub total: usize,
     /// There are more: pass this as cursor for the next ones.

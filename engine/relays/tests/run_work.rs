@@ -411,7 +411,10 @@ fn an_old_ledger_whose_issue_names_nothing_fails_alone() {
     assert_eq!(c.list(None, false).unwrap().len(), 1);
     for ((old_id, text), issue) in old.iter().zip(issues) {
         let refused = c.run(old_id).unwrap_err().to_string();
-        assert!(refused.contains(&format!("{issue:?}")), "{refused}");
+        let told = format!("{old_id}.ndjson, line 1: its issue is not the full name of one.");
+        assert!(refused.contains(&told), "{refused}");
+        // A chat can read this, so it does not quote the file (ahjo-cr70).
+        assert!(!refused.contains(issue), "{refused}");
         assert!(c.resume(old_id, Default::default()).is_err());
         let kept = std::fs::read_to_string(runs.join(format!("{old_id}.ndjson"))).unwrap();
         assert_eq!(&kept, text, "left as it was");

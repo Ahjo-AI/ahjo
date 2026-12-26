@@ -136,8 +136,7 @@ pub fn notify_label(command: &str) -> Option<&'static str> {
     let program = command.trim().rsplit(['/', '\\']).next()?;
     let program = program.split('.').next()?;
     match program {
-        "claude" => Some("Notify when it finishes or needs you"),
-        "codex" => Some("Notify when it finishes (not when it asks)"),
+        "claude" | "codex" => Some("Notify when it finishes or needs you"),
         _ => None,
     }
 }
@@ -577,7 +576,11 @@ mod tests {
     #[test]
     fn notify_is_offered_for_the_harnesses_the_node_hooks() {
         assert!(notify_label("/usr/local/bin/claude").is_some());
-        assert!(notify_label(r"C:\tools\codex.exe").is_some());
+        assert_eq!(
+            notify_label(r"C:\tools\codex.exe"),
+            notify_label("claude"),
+            "the node reports a question of either"
+        );
         assert_eq!(notify_label("aider"), None);
         assert_eq!(notify_label(""), None);
     }

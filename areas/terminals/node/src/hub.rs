@@ -13,10 +13,11 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::agent_events::hooks::Hooks;
-use crate::agent_events::{Event, Events, Kind};
+use crate::agent_events::{Answer, Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
 use crate::place::{Found, Place, Places};
@@ -33,8 +34,17 @@ use ahjo_terminals_contract::commands::UnlistedServer;
 const PANE_BITS: u32 = 24;
 const PANE_MASK: u32 = (1 << PANE_BITS) - 1;
 
-/// How long a launched or renamed session may take to show in the list.
+/// How long a server may take to be listed for a command, and a launched or
+/// renamed session to show in the list.
 const LISTED_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long a command waits for a server that did not answer the last time:
+/// enough for one that answers again, and little for the others' sake.
+const SILENT_WAIT: Duration = Duration::from_millis(250);
+
+/// How long what a client typed waits to know which program its pane runs:
+/// all else that client types waits behind it.
+const PROGRAM_WAIT: Duration = Duration::from_millis(500);
 
 /// The most servers one hub follows.
 pub const MAX_SERVERS: usize = 1 << (32 - PANE_BITS);
@@ -53,6 +63,36 @@ impl Server {
     pub fn backend(&self) -> &dyn Backend {
         self.engine.backend().as_ref()
     }
+
+    /// What is told of it when its last listing failed.
+    fn unlisted(&self) -> Option<UnlistedServer> {
+        let failed = self.engine.unlisted()?;
+        let listed = failed.listed_at;
+        let listed = listed.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        Some(UnlistedServer {
+            user: self.user.clone(),
+            why: failed.why,
+            last_listed: listed.map(|since| since.as_secs()),
+        })
+    }
+
+    /// Whether it did not answer its last listing. What is asked of it then
+    /// is not answered either, or much later.
+    pub fn is_silent(&self) -> bool {
+        self.engine.unlisted().is_some_and(|it| it.is_silent)
+    }
+
+    /// Refuses, saying so, when it [`Server::is_silent`], and has it asked
+    /// again, so the next command knows if it answers.
+    pub fn answers(&self) -> Result<()> {
+        match self.unlisted().filter(|_| self.is_silent()) {
+            Some(unlisted) => {
+                self.engine.relist();
+                bail!("{unlisted}")
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 /// A tmux window and the pane it currently shows, with that pane's folder.
@@ -68,7 +108,7 @@ pub struct Hub {
     servers: Vec<Server>,
     generation: watch::Sender<u64>,
     forwarders: Vec<JoinHandle<()>>,
-    events: Events,
+    events: Arc<Events>,
     /// How launches install completion hooks, or why they can't.
     hooks: Result<Hooks, String>,
     /// The folder `~` names for the node's own user.
@@ -121,7 +161,7 @@ impl Hub {
             servers,
             generation,
             forwarders,
-            events: Events::default(),
+            events: Arc::default(),
             hooks: Err("this node was started without completion hooks".into()),
             home: None,
             long_sends: None,
@@ -269,13 +309,16 @@ impl Hub {
         Some((server, pane & PANE_MASK))
     }
 
-    /// The server and tmux's own id for a hub session id.
+    /// The server and tmux's own id for a hub session id. Refused when that
+    /// server does not answer ([`Server::answers`]).
     pub fn session<'a>(&self, session: &'a str) -> Result<(&Server, &'a str)> {
-        match session.split_once('@') {
-            Some((id, user)) if !user.is_empty() => Ok((self.server(user)?, id)),
+        let (server, id) = match session.split_once('@') {
+            Some((id, user)) if !user.is_empty() => (self.server(user)?, id),
             Some(_) => bail!("{session:?} is not a session id"),
-            None => Ok((&self.servers[0], session)),
-        }
+            None => (&self.servers[0], session),
+        };
+        server.answers()?;
+        Ok((server, id))
     }
 
     /// Windows and their active panes for one session, read when its picker opens.
@@ -400,6 +443,14 @@ impl Hub {
             return Ok(pane.id);
         }
         let (server, id) = self.session(session)?;
+        if info.panes.is_empty() {
+            let why = server.unlisted().map(|why| format!(": {why}"));
+            bail!(
+                "{} has no panes known yet{}",
+                info.name,
+                why.unwrap_or_default()
+            );
+        }
         let panes = server
             .backend()
             .command(&[
@@ -446,17 +497,31 @@ impl Hub {
 
     /// Returns once every server's sessions are listed afresh with their
     /// panes ([`Engine::fresh`], [`Engine::ready`]), so a command sees the
-    /// sessions there are now, though nobody looks at the list meanwhile.
+    /// sessions there are now, though nobody looks at the list meanwhile. One
+    /// that does not answer in time holds nobody up again: [`Hub::unlisted`]
+    /// has it, and [`Hub::session`] refuses its sessions.
     pub async fn ready(&self) -> Result<()> {
-        let all = async {
-            for server in &self.servers {
-                server.engine.fresh().await;
-                server.engine.ready().await;
+        let mut asked = JoinSet::new();
+        for server in &self.servers {
+            let (engine, was_silent) = (server.engine.clone(), server.is_silent());
+            let by = Instant::now() + LISTED_WITHIN;
+            asked.spawn(async move {
+                let is_silent = || engine.unlisted().is_some_and(|it| it.is_silent);
+                let is_fresh = was_silent && timeout(SILENT_WAIT, engine.fresh()).await.is_ok();
+                // The listing that found it answering again may have begun
+                // before the command did.
+                if !is_fresh && !is_silent() {
+                    engine.fresh_within(by - Instant::now()).await;
+                }
+                is_silent() || (timeout_at(by, engine.ready()).await).is_ok()
+            });
+        }
+        while let Some(listed) = asked.join_next().await {
+            if !listed? {
+                bail!("the sessions were not listed in time");
             }
-        };
-        tokio::time::timeout(LISTED_WITHIN, all)
-            .await
-            .context("the sessions were not listed in time")
+        }
+        Ok(())
     }
 
     /// Refuses when a server's last listing failed: its sessions here are
@@ -471,18 +536,7 @@ impl Hub {
     /// The servers whose last listing failed: what is said of their sessions
     /// is from an earlier one.
     pub fn unlisted(&self) -> Vec<UnlistedServer> {
-        (self.servers.iter())
-            .filter_map(|server| {
-                let failed = server.engine.unlisted()?;
-                let listed = failed.listed_at;
-                let listed = listed.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-                Some(UnlistedServer {
-                    user: server.user.clone(),
-                    why: failed.why,
-                    last_listed: listed.map(|since| since.as_secs()),
-                })
-            })
-            .collect()
+        self.servers.iter().filter_map(Server::unlisted).collect()
     }
 
     /// Every server's sessions, with hub ids.
@@ -513,11 +567,17 @@ impl Hub {
 
     /// Keeps a hook's report as the session's last event and tells every
     /// client. Refused for a session the hub doesn't list.
-    pub fn record_event(&self, session: &str, kind: Kind, summary: String) -> Result<()> {
+    pub fn record_event(
+        &self,
+        session: &str,
+        kind: Kind,
+        summary: String,
+        answer: Option<String>,
+    ) -> Result<()> {
         if !self.sessions().iter().any(|s| s.id == session) {
             bail!("no session {session:?}");
         }
-        self.events.record(session, kind, summary);
+        self.events.record(session, kind, summary, answer);
         self.generation.send_modify(|n| *n += 1);
         Ok(())
     }
@@ -533,9 +593,59 @@ impl Hub {
         marked
     }
 
+    /// The whole last answer of the session's agent, while it is kept.
+    pub fn answer(&self, session: &str) -> Option<Answer> {
+        self.events.answer(session)
+    }
+
+    /// The session's agent was seen at work, or at rest.
+    pub fn observed(&self, session: &str, is_working: bool) {
+        self.events.observed(session, is_working);
+    }
+
+    /// What to do once a turn has been begun or gone on with in `pane`, if an answer of its agent
+    /// is kept: that answer is over. In a session of several panes the
+    /// agent's is the one that runs a harness. When its server does not say
+    /// which that is, the answer is over: better none than an old one told as
+    /// the last.
+    async fn new_turn(&self, pane: PaneId) -> Option<impl FnOnce() + Send + Sync + use<>> {
+        let sessions = self.sessions();
+        let session = (sessions.into_iter()).find(|s| s.panes.iter().any(|p| p.id == pane))?;
+        let at = self.events.answer(&session.id)?.at;
+        if session.panes.len() > 1 {
+            let (server, _) = self.pane(pane)?;
+            let program = match server.is_silent() {
+                true => None,
+                false => timeout(PROGRAM_WAIT, self.foreground(pane)).await.ok(),
+            };
+            if let Some(Ok(program)) = program {
+                crate::agent::kind_of(&program)?;
+            }
+        }
+        let events = self.events.clone();
+        Some(move || events.new_turn(&session.id, at))
+    }
+
+    /// As [`Hub::new_turn`], for `data` as typed.
+    async fn typed_turn(
+        &self,
+        pane: PaneId,
+        data: &[u8],
+    ) -> Option<impl FnOnce() + Send + Sync + use<>> {
+        if !data.contains(&b'\r') {
+            return None;
+        }
+        self.new_turn(pane).await
+    }
+
     /// The last event of each listed session that has one.
     pub fn events(&self, sessions: &[SessionInfo]) -> HashMap<String, Event> {
         self.events.of(sessions)
+    }
+
+    /// How launches install completion hooks, if they can here.
+    pub fn hooks(&self) -> Option<&Hooks> {
+        self.hooks.as_ref().ok()
     }
 
     /// Why launches asked to notify get no completion hooks here, if they
@@ -554,6 +664,7 @@ impl Hub {
     ) -> Result<(String, Option<String>)> {
         let mut changes = self.watch();
         let server = self.server(&launch.user)?;
+        server.answers()?;
         let hooks = self.hooks.as_ref().map_err(String::as_str);
         if let Ok(hooks) = hooks
             && launch.install_completion_hooks
@@ -575,7 +686,7 @@ impl Hub {
                 }
             }
         };
-        tokio::time::timeout(LISTED_WITHIN, listed)
+        timeout(LISTED_WITHIN, listed)
             .await
             .context("the new session did not show up")?;
         Ok((session, warning))
@@ -609,14 +720,14 @@ impl Hub {
             }) {
                 // A busy session can miss the ask, so it is asked again.
                 server.engine.refresh_facts();
-                let changed = tokio::time::timeout(Duration::from_millis(250), changes.changed());
+                let changed = timeout(Duration::from_millis(250), changes.changed());
                 if let Ok(changed) = changed.await {
                     changed.context("the node is stopping")?;
                 }
             }
             anyhow::Ok(dedicated)
         };
-        tokio::time::timeout(LISTED_WITHIN, listed)
+        timeout(LISTED_WITHIN, listed)
             .await
             .context("the session's issue did not show up")?
     }
@@ -639,7 +750,7 @@ impl Hub {
                 }
             }
         };
-        tokio::time::timeout(LISTED_WITHIN, listed)
+        timeout(LISTED_WITHIN, listed)
             .await
             .context("the new name did not show up")?;
         Ok(())
@@ -651,7 +762,11 @@ impl Hub {
     pub async fn mouse(&self, on: bool) -> Mouse {
         let mut failures = Vec::new();
         for server in &self.servers {
-            if let Err(error) = launch::mouse(server.backend(), on).await {
+            let set = async {
+                server.answers()?;
+                launch::mouse(server.backend(), on).await
+            };
+            if let Err(error) = set.await {
                 let whose = match &server.user {
                     Some(user) => format!("{user}'s server"),
                     None => "the service user's server".to_string(),
@@ -721,8 +836,24 @@ impl Hub {
     }
 
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
+        let turn = self.typed_turn(pane, &data).await;
         let (server, pane) = self.pane(pane).context("unknown pane")?;
-        server.engine.send_input(pane, data).await
+        server.engine.send_input(pane, data).await?;
+        if let Some(turn) = turn {
+            turn();
+        }
+        Ok(())
+    }
+
+    /// Presses the keys that choose an option of the menu the pane's agent
+    /// shows: it goes on, so its last answer is over though no Enter went in.
+    pub async fn choose(&self, pane: PaneId, keys: Vec<u8>) -> Result<()> {
+        let turn = self.new_turn(pane).await;
+        self.send_input(pane, keys).await?;
+        if let Some(turn) = turn {
+            turn();
+        }
+        Ok(())
     }
 
     /// What a client typed into the pane, told to `untaken` with the pane's
@@ -733,15 +864,32 @@ impl Hub {
         data: Vec<u8>,
         untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
     ) -> Result<()> {
+        let turn = self.typed_turn(pane, &data).await;
         let by = Typist { pane, untaken };
         let (server, pane) = self.pane(pane).context("unknown pane")?;
-        server.engine.type_input(pane, data, by).await
+        server.engine.type_input(pane, data, by).await?;
+        if let Some(turn) = turn {
+            turn();
+        }
+        Ok(())
     }
 
     /// Pastes `text` into the pane, then presses Enter if asked; text
     /// longer than the node's threshold goes as a file ([`LongSends`]).
     pub async fn deliver(&self, pane: PaneId, text: String, enter: bool) -> Result<Delivering> {
         self.deliver_as(pane, text, enter, false, None).await
+    }
+
+    /// Pastes `text` as it is and presses Enter; refused where it is so long
+    /// that it would go as a file.
+    pub async fn deliver_whole(&self, pane: PaneId, text: String) -> Result<Delivering> {
+        if let Some(above) = self.long_sends.as_ref().map(LongSends::above)
+            && text.len() > above
+        {
+            bail!("this answer goes in as it is, and more than {above} bytes are not pasted");
+        }
+        self.deliver_as(pane, text, true, false, Some(usize::MAX))
+            .await
     }
 
     /// A brief and its Enter for the harness just launched in the pane, once
@@ -777,16 +925,24 @@ impl Hub {
         ready: bool,
         above: Option<usize>,
     ) -> Result<Delivering> {
-        let (server, pane) = self.pane(pane).context("unknown pane")?;
+        let (server, own) = self.pane(pane).context("unknown pane")?;
         let text = self.pasted(server, text, above).await?;
-        match ready {
+        let turn = match enter {
+            true => self.new_turn(pane).await,
+            false => None,
+        };
+        let delivering = match ready {
             true => {
                 (server.engine)
-                    .deliver_when_ready(pane, text, enter, ahjo_term::engine::READY_WAIT)
+                    .deliver_when_ready(own, text, enter, ahjo_term::engine::READY_WAIT)
                     .await
             }
-            false => server.engine.deliver(pane, text, enter).await,
-        }
+            false => server.engine.deliver(own, text, enter).await,
+        }?;
+        Ok(match turn {
+            Some(turn) => delivering.then(turn),
+            None => delivering,
+        })
     }
 
     pub async fn claim(&self, pane: PaneId, holder: u64, cols: u16, rows: u16) -> Result<()> {

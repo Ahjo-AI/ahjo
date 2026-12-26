@@ -137,6 +137,10 @@ pub fn build_with_executor(
         let store = Store::new(&root);
         store.saved_agents().upgrade()?;
         let coordinator = Coordinator::open(&root, settings, executor)?;
+        // As a stored file that did not upgrade is said.
+        for reason in coordinator.set_aside() {
+            events.record("relays", true, reason);
+        }
         let notify_task = Some(Arc::new(tokio::sync::Mutex::new(Some(notify::start(
             coordinator.clone(),
             root.clone(),

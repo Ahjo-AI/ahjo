@@ -58,6 +58,14 @@ pub const READY_WAIT: Duration = Duration::from_secs(30);
 /// spike's one timer; watching the socket directory with inotify replaces it.
 const NO_SERVER_RETRY: Duration = Duration::from_secs(1);
 
+/// A server that takes longer than this to say what it holds is silent
+/// ([`Unlisted::is_silent`]): a stopped tmux takes a question and never answers.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(4);
+
+/// How long who asks for a listing waits for the screens it reads too. One
+/// that shows more slowly is read on, until someone asks again.
+const SCREENS_WITHIN: Duration = Duration::from_secs(1);
+
 /// Scrollback lines kept per pane in memory. Zero for now: at vt100's cell
 /// size, 50 panes of 200 columns with 1000 lines each would be hundreds of
 /// megabytes. Scrollback search is a later design question (issue #3).
@@ -198,6 +206,8 @@ struct State {
     /// Why the last listing failed, if it did: the sessions and their names
     /// are then those of an earlier one, or none.
     unlisted: Option<String>,
+    /// It failed because the server did not answer in time.
+    is_silent: bool,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
     /// Sessions launched to run a harness that no listing has held yet
@@ -210,6 +220,9 @@ struct State {
 #[derive(Clone, Debug)]
 pub struct Unlisted {
     pub why: String,
+    /// It did not answer at all, so nothing else asked of it is answered
+    /// either.
+    pub is_silent: bool,
     /// When the sessions told instead were listed; `None` when none ever were.
     pub listed_at: Option<SystemTime>,
 }
@@ -230,10 +243,15 @@ struct Session {
     /// a waiting prompt at, whether that read came after the output's
     /// second had passed, and when it was made.
     read: Option<(Option<SystemTime>, bool, tokio::time::Instant)>,
+    /// When such a read of it last began, whether or not it ended.
+    tried: Option<tokio::time::Instant>,
     /// It was launched to run a harness, not as a shell
     /// ([`Engine::runs_harness`]).
     harness: bool,
     start: Start,
+    /// A listing that reads panes has ended since this was made, so a session
+    /// without any gets none before the next one.
+    was_read: bool,
 }
 
 impl Session {
@@ -769,7 +787,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::History(pane)).await
+        self.shared.tell(&requests, Request::History(pane)).await
     }
 
     /// Reads the visible cells and cursor together from the held screen.
@@ -798,7 +816,7 @@ impl Engine {
     }
 
     /// Returns once the server's sessions have been listed and each listed
-    /// session's panes are known (or it has ended): what [`Engine::sessions`]
+    /// session's panes are known, or could not be read: what [`Engine::sessions`]
     /// says right after [`Engine::start`] is not yet what the server holds.
     pub async fn ready(&self) {
         let mut changed = self.shared.generation.subscribe();
@@ -838,8 +856,37 @@ impl Engine {
         let why = state.unlisted.clone()?;
         Some(Unlisted {
             why,
+            is_silent: state.is_silent,
             listed_at: state.listed_at,
         })
+    }
+
+    /// Returns as [`Engine::fresh`] does, or once `wait` is over: the server
+    /// is then silent ([`Unlisted::is_silent`]) until it has been listed,
+    /// even if it would answer each question of a listing in time.
+    pub async fn fresh_within(&self, wait: Duration) {
+        if tokio::time::timeout(wait, self.fresh()).await.is_ok() {
+            return;
+        }
+        let told = {
+            let mut state = self.shared.state.lock().unwrap();
+            let told = !state.is_silent;
+            if told {
+                state.unlisted = Some(no_answer(wait));
+                state.is_silent = true;
+            }
+            told
+        };
+        if told {
+            self.shared.bump();
+        }
+        // The listing under way may have ended just before.
+        self.relist();
+    }
+
+    /// Has the server listed again, without waiting for it.
+    pub fn relist(&self) {
+        self.shared.wake.notify_one();
     }
 
     /// A receiver that changes whenever sessions or panes come or go.
@@ -883,7 +930,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::Input(input)).await
+        self.shared.tell(&requests, Request::Input(input)).await
     }
 
     /// Reads a reason tmux will intercept or ignore input, without sending any.
@@ -1026,7 +1073,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::Send(delivery)).await?;
+        self.shared.tell(&requests, Request::Send(delivery)).await?;
         Ok(delivering)
     }
 
@@ -1066,7 +1113,9 @@ impl Engine {
             requests
         };
         let (cols, rows) = (cols.clamp(1, MAX_GRID), rows.clamp(1, MAX_GRID));
-        tell(&requests, Request::Claim { cols, rows }).await
+        self.shared
+            .tell(&requests, Request::Claim { cols, rows })
+            .await
     }
 
     /// Gives the pane's session's sizing seat back, if `holder` has it: our
@@ -1090,7 +1139,7 @@ impl Engine {
             self.shared.bump();
             requests
         };
-        tell(&requests, Request::Release).await
+        self.shared.tell(&requests, Request::Release).await
     }
 
     /// Reads every session's badge facts again, for a browser that has just
@@ -1123,7 +1172,7 @@ impl Engine {
         }
         self.shared.bump();
         for requests in held {
-            let _ = tell(&requests, Request::Release).await;
+            let _ = self.shared.tell(&requests, Request::Release).await;
         }
     }
 
@@ -1156,13 +1205,6 @@ impl Drop for Engine {
             supervisor.abort();
         }
     }
-}
-
-async fn tell(requests: &mpsc::Sender<Request>, request: Request) -> Result<()> {
-    requests
-        .send(request)
-        .await
-        .map_err(|_| anyhow!("the connection to the session has ended"))
 }
 
 impl Pane {
@@ -1218,12 +1260,14 @@ impl Pane {
 }
 
 impl State {
-    /// See [`Engine::ready`]. A session whose follower ended gets no panes
-    /// before it is listed anew, so it is not waited for.
+    /// See [`Engine::ready`]. A session whose follower ended, or whose panes
+    /// a listing could not read, gets none before it is listed anew, so it is
+    /// not waited for.
     fn ready(&self) -> bool {
         self.listed
             && self.sessions.values().all(|session| {
                 session.requests.is_closed()
+                    || session.was_read
                     || !session.panes.is_empty()
                         && session.panes.iter().all(|id| self.panes.contains_key(id))
             })
@@ -1231,6 +1275,30 @@ impl State {
 }
 
 impl Shared {
+    /// Queues a request for a session's follower. One whose server does not
+    /// answer takes none, so once its queue is full this is refused, soon,
+    /// rather than hold up whoever asks and all they do elsewhere.
+    async fn tell(&self, requests: &mpsc::Sender<Request>, request: Request) -> Result<()> {
+        let mut changed = self.generation.subscribe();
+        let silent = async {
+            while !self.state.lock().unwrap().is_silent {
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            free = requests.reserve() => {
+                free.map_err(|_| anyhow!("the connection to the session has ended"))?
+                    .send(request);
+                Ok(())
+            }
+            () = silent => bail!("its server does not answer"),
+            () = tokio::time::sleep(ANSWERS_WITHIN) => bail!(no_answer(ANSWERS_WITHIN)),
+        }
+    }
+
     fn bump(&self) {
         self.generation.send_modify(|generation| *generation += 1);
     }
@@ -1246,21 +1314,30 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
             let state = shared.state.lock().unwrap();
             state.launched.keys().cloned().collect()
         };
-        let unlisted = match list_sessions(shared.backend.as_ref()).await {
-            Ok(found) => {
+        let mut is_silent = false;
+        let read = tokio::time::timeout(ANSWERS_WITHIN, async {
+            let found = list_sessions(shared.backend.as_ref()).await?;
+            // Three server-wide reads, independent of the number of
+            // sessions, keep list-only clients cheap on a large fleet.
+            let discovers = shared.lazy && !found.is_empty();
+            let discovered = if discovers {
+                discover_all(shared.backend.as_ref()).await
+            } else {
+                None
+            };
+            anyhow::Ok((found, discovers, discovered))
+        });
+        let read = read.await.unwrap_or_else(|_| {
+            is_silent = true;
+            Err(anyhow!(no_answer(ANSWERS_WITHIN)))
+        });
+        let (unlisted, discovered) = match read {
+            Ok((found, discovers, discovered)) => {
                 for id in marked {
                     if !found.iter().any(|(listed, _)| *listed == id) {
                         shared.state.lock().unwrap().launched.remove(&id);
                     }
                 }
-                // Three server-wide reads, independent of the number of
-                // sessions, keep list-only clients cheap on a large fleet.
-                let discovers = shared.lazy && !found.is_empty();
-                let discovered = if discovers {
-                    discover_all(shared.backend.as_ref()).await
-                } else {
-                    None
-                };
                 // A session that is still followed says itself when it ends.
                 let gone: Vec<String> = {
                     let state = shared.state.lock().unwrap();
@@ -1305,8 +1382,10 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             follow: follow.clone(),
                             following: !shared.lazy,
                             read: None,
+                            tried: None,
                             harness: launched.is_some(),
                             start: launched.unwrap_or_default(),
+                            was_read: false,
                         },
                     );
                     drop(state);
@@ -1323,42 +1402,77 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     ));
                     tasks.insert(id, task);
                 }
-                if let Some(discovered) = &discovered {
-                    read_unfollowed(&shared, discovered).await;
-                }
                 // Without it, a session renamed since keeps its old name here.
-                (discovers && discovered.is_none())
-                    .then(|| "the sessions' panes could not be read".to_owned())
+                let is_unread = discovers && discovered.is_none();
+                let unlisted =
+                    is_unread.then(|| "the sessions' panes could not be read".to_owned());
+                (unlisted, discovered)
             }
             Err(error) => {
-                eprintln!("ahjo: listing sessions: {error:#}");
-                Some(format!("{error:#}"))
+                let why = format!("{error:#}");
+                // Once, not at each listing of a server that stays so.
+                if shared.state.lock().unwrap().unlisted.as_ref() != Some(&why) {
+                    eprintln!("ahjo: listing sessions: {why}");
+                }
+                (Some(why), None)
             }
         };
         let failed = unlisted.is_some();
-        let first = {
+        let tells = {
             let mut state = shared.state.lock().unwrap();
             if unlisted.is_none() {
                 state.listed_at = Some(SystemTime::now());
             }
+            let mut tells = state.unlisted != unlisted;
             state.unlisted = unlisted;
-            !std::mem::replace(&mut state.listed, true)
+            state.is_silent = is_silent;
+            tells |= !std::mem::replace(&mut state.listed, true);
+            // Followers read the panes of an engine that is not lazy.
+            for session in state.sessions.values_mut().filter(|_| shared.lazy) {
+                tells |= !std::mem::replace(&mut session.was_read, true);
+            }
+            tells
         };
-        if first {
+        if tells {
             shared.bump();
         }
-        shared.listings.send_replace(asked);
+        // The server has answered, whatever becomes of its screens.
+        let mut reading = std::pin::pin!(async {
+            if let Some(discovered) = &discovered {
+                read_unfollowed(&shared, discovered).await;
+            }
+        });
+        let is_read = tokio::select! {
+            _ = &mut stopped => break,
+            read = tokio::time::timeout(SCREENS_WITHIN, &mut reading) => read.is_ok(),
+        };
+        // One that is silent still had not answered who asked meanwhile.
+        let answered = match is_silent {
+            true => shared.asks.load(Ordering::SeqCst),
+            false => asked,
+        };
+        shared.listings.send_replace(answered);
+        if !is_read {
+            tokio::select! {
+                _ = &mut stopped => break,
+                () = &mut reading => {}
+                // What was not read yet is due in the listing asked for.
+                () = shared.wake.notified() => shared.wake.notify_one(),
+            }
+        }
 
         // Wait for something to change. A follower hears of sessions from
         // tmux. With none, for sessions nobody follows, or after a listing
         // that failed, look again after a moment, but only while someone
-        // looks at the list.
+        // looks at the list. A silent server is asked until it answers,
+        // whoever looks: until then commands for it are refused.
         let looked_at = shared.lookers.load(Ordering::SeqCst) > 0;
+        let again = is_silent || looked_at && (tasks.is_empty() || shared.lazy || failed);
         let msg = tokio::select! {
             _ = &mut stopped => break,
             msg = rx.recv() => msg,
             () = shared.wake.notified() => None,
-            _ = tokio::time::sleep(NO_SERVER_RETRY), if looked_at && (tasks.is_empty() || shared.lazy || failed) => None,
+            _ = tokio::time::sleep(NO_SERVER_RETRY), if again => None,
         };
         let mut msgs: Vec<SupervisorMsg> = msg.into_iter().collect();
         while let Ok(msg) = rx.try_recv() {
@@ -1413,6 +1527,10 @@ async fn follow_when_needed(
         needed.notified().await;
     }
     follow(shared, session, requests, supervisor).await;
+}
+
+fn no_answer(within: Duration) -> String {
+    format!("its server did not answer within {} s", within.as_secs())
 }
 
 struct ListedPane {
@@ -1598,14 +1716,16 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
 /// opening it. A session is read when the listing says it wrote since its
 /// last read and has gone quiet, as a prompt does, so a quiet session costs
 /// nothing and a busy one a capture every [`BUSY_READ`]. `capture-pane`
-/// only reads: the session gets no client, size or activity from it.
+/// only reads: the session gets no client, size or activity from it. Ends
+/// at a screen the server does not show in [`ANSWERS_WITHIN`]. A session not
+/// read to its end, then or when this is dropped, is still due.
 async fn read_unfollowed(shared: &Shared, found: &Discovery) {
     let now = tokio::time::Instant::now();
-    let due: Vec<(String, Vec<PaneId>)> = {
-        let mut state = shared.state.lock().unwrap();
+    let mut due: Vec<_> = {
+        let state = shared.state.lock().unwrap();
         state
             .sessions
-            .iter_mut()
+            .iter()
             .filter(|(_, session)| !session.following)
             .filter_map(|(id, session)| {
                 let wrote = found.activity.get(id).copied();
@@ -1619,23 +1739,26 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
                     Some((at, settled, _)) if at == wrote => !settled && quiet,
                     Some((_, _, when)) => quiet || now.duration_since(when) >= BUSY_READ,
                 };
-                due.then(|| {
-                    session.read = Some((wrote, quiet, now));
-                    (id.clone(), session.panes.clone())
-                })
+                let read = (wrote, quiet, now);
+                due.then(|| (session.tried, id.clone(), session.panes.clone(), read))
             })
             .collect()
     };
-    for (session, panes) in due {
+    // One that never ends holds up the others in one listing only.
+    due.sort_by_key(|(tried, ..)| *tried);
+    for (_, session, panes, read) in due {
+        if let Some(session) = shared.state.lock().unwrap().sessions.get_mut(&session) {
+            session.tried = Some(tokio::time::Instant::now());
+        }
         let mut changed = false;
         for id in panes {
             let target = format!("%{id}");
-            let Ok(text) = shared
-                .backend
-                .command(&["capture-pane", "-p", "-t", &target])
-                .await
-            else {
-                continue;
+            let args = ["capture-pane", "-p", "-t", &target];
+            let asked = shared.backend.command(&args);
+            let text = match tokio::time::timeout(ANSWERS_WITHIN, asked).await {
+                Ok(Ok(text)) => text,
+                Ok(Err(_)) => continue,
+                Err(_) => return,
             };
             let waiting = crate::waiting::waiting(text.lines());
             let mut state = shared.state.lock().unwrap();
@@ -1650,6 +1773,9 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
                 pane.waiting = waiting;
                 changed = true;
             }
+        }
+        if let Some(session) = shared.state.lock().unwrap().sessions.get_mut(&session) {
+            session.read = Some(read);
         }
         if changed {
             shared.bump();

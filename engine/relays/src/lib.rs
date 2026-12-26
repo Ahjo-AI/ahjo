@@ -34,6 +34,7 @@ mod document_migrate;
 mod error;
 mod examples;
 mod executor;
+mod fault;
 mod folder_skip;
 mod folder_snapshot;
 mod gate_replay;

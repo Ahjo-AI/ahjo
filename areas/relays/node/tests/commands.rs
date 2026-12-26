@@ -1690,6 +1690,76 @@ async fn relay_show_resolves_seat_settings_and_names_the_session() {
     node.stop().await;
 }
 
+/// A run that cannot be read is named beside the others, whatever part of
+/// them was asked for; a chat gets the first few.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_cannot_be_read_are_named_in_the_list() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
+        .await
+        .unwrap();
+    let folder = node.dir().join("relays/runs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let started = json!({
+        "ts": "2026-12-01T00:00:00Z", "run_id": "run_a", "seq": 1, "type": "run_started",
+        "actor": "user", "relay_id": "rly_a", "data": {"relay_slug": "a"},
+    });
+    std::fs::write(folder.join("run_a.ndjson"), format!("{started}\n")).unwrap();
+    let list = async |args: Value| node.call("run_list", args).await.unwrap();
+    assert!(list(json!({})).await.get("unread").is_none());
+    for n in 0..7 {
+        std::fs::write(folder.join(format!("run_torn{n}.ndjson")), "torn").unwrap();
+    }
+    let every = [
+        json!({}),
+        json!({"relay": "another"}),
+        json!({"from": 4_000_000_000_000_u64}),
+        json!({"limit": 1}),
+        json!({"full": true}),
+    ];
+    for args in every {
+        let listed = list(args.clone()).await;
+        let unread = listed["unread"].as_array().unwrap();
+        assert_eq!(unread.len(), 7, "{args}: {listed}");
+        assert_eq!(unread[0]["run_id"], "run_torn0");
+        assert_eq!(
+            unread[0]["why"],
+            "run_torn0.ndjson, line 1, column 5: cut off before its end. Repair it, or move the \
+             run's files (run_torn0.*) out of the relays' runs folder"
+        );
+        let folder = node.dir().display().to_string();
+        assert!(!listed.to_string().contains(&folder), "{listed}");
+    }
+    let listed = list(json!({})).await;
+    assert_eq!(
+        (&listed["total"], listed["runs"].as_array().unwrap().len()),
+        (&json!(1), 1)
+    );
+    let short = list(json!({"full": false})).await;
+    assert_eq!(short["unread"].as_array().unwrap().len(), 5, "{short}");
+    let said = short["shortened"].as_str().unwrap();
+    assert!(
+        said.contains("2 more runs that could not be read: full"),
+        "{said}"
+    );
+    // Why never quotes the file, which holds what the agents were told.
+    let typed = started.to_string().replace("\"user\"", "[\"sk-secret\"]");
+    let typed = typed
+        .replace("run_a", "run_0")
+        .replace("\"seq\":1", "\"seq\":\"sk-secret\"");
+    std::fs::write(folder.join("run_0.ndjson"), format!("{typed}\n")).unwrap();
+    for args in [json!({}), json!({"full": false})] {
+        let listed = list(args).await;
+        let why = listed["unread"][0]["why"].as_str().unwrap();
+        assert!(why.starts_with("run_0.ndjson, line 1, column "), "{why}");
+        assert!(
+            why.contains(": a field is missing or has the wrong type. Repair it"),
+            "{why}"
+        );
+        assert!(!listed.to_string().contains("sk-secret"), "{listed}");
+    }
+    node.stop().await;
+}
+
 /// Pages of the newest first, when asked for them; without a limit all, the
 /// oldest first, as before there were pages (ahjo-90yz).
 #[tokio::test(flavor = "multi_thread")]

@@ -59,7 +59,10 @@ impl Sessions for Provided {
 
     /// CHROTE's pane for an unattended send.
     fn active_pane<'a>(&'a self, session: &'a str) -> Reply<'a, PaneId> {
-        Box::pin(self.hub.active_pane(session))
+        Box::pin(async move {
+            self.hub.session(session)?;
+            self.hub.active_pane(session).await
+        })
     }
 
     fn local_pane(&self, pane: PaneId) -> PaneId {

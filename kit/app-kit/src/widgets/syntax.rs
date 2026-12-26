@@ -42,6 +42,8 @@ pub enum Carry {
     Block(usize),
     /// A string opened by this quote, still open.
     Quote(char),
+    /// Markdown's fenced code, in this many quotes.
+    Code(usize),
 }
 
 /// A language as far as colouring goes.
@@ -449,9 +451,10 @@ static JSONC: Lang = Lang {
 /// and quote marks, code, links, emphasis marks and front matter's keys.
 /// Not chosen by a file's name (the Files app shows Markdown plain); an
 /// editor of prose asks for it. A static, so `spans` knows it by address.
+/// Where its code ends takes the whole text, so only [`carries`] tells.
 pub static MARKDOWN: Lang = Lang {
     line: NONE,
-    blocks: &[("```", "```", Token::String), ("~~~", "~~~", Token::String)],
+    blocks: &[],
     quotes: "",
     spanning: "",
     keywords: NONE,
@@ -459,29 +462,36 @@ pub static MARKDOWN: Lang = Lang {
 };
 
 /// A Markdown line's coloured stretches (see `MARKDOWN`).
-fn markdown_spans(line: &str, carry: Carry) -> (Vec<(Range<usize>, Token)>, Carry) {
+fn markdown_spans(line: &str, carry: Carry) -> Vec<(Range<usize>, Token)> {
     let whole = |token| (!line.is_empty()).then_some((0..line.len(), token));
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
-    // Inside a fence until its own mark closes it.
-    if let Carry::Block(b) = carry {
-        let next = if trimmed.starts_with(MARKDOWN.blocks[b].0) {
-            Carry::Nothing
-        } else {
-            carry
-        };
-        return (whole(Token::String).into_iter().collect(), next);
+    let mut out = vec![];
+    let mut at = indent;
+    // The marks of the quotes it stands in; any more in code are the code's.
+    let mut quotes = match carry {
+        Carry::Code(quotes) => quotes,
+        _ => usize::MAX,
+    };
+    while quotes > 0 && line[at..].starts_with('>') {
+        let end = at + 1 + usize::from(line[at + 1..].starts_with(' '));
+        out.push((at..end, Token::Comment));
+        at = end;
+        quotes -= 1;
     }
-    if let Some(b) = MARKDOWN
-        .blocks
-        .iter()
-        .position(|(o, ..)| trimmed.starts_with(o))
-    {
-        return (whole(Token::String).into_iter().collect(), Carry::Block(b));
+    let fence = match carry {
+        Carry::Code(_) => Some(0),
+        _ => super::document::fence_at(&line[at..]),
+    };
+    if let Some(marks) = fence {
+        let code = at + marks;
+        let stretches = [(at..code, Token::Number), (code..line.len(), Token::String)];
+        out.extend(stretches.into_iter().filter(|(r, _)| !r.is_empty()));
+        return out;
     }
     let hashes = trimmed.chars().take_while(|c| *c == '#').count();
     if (1..=6).contains(&hashes) && trimmed[hashes..].chars().next().is_none_or(|c| c == ' ') {
-        return (whole(Token::Keyword).into_iter().collect(), Carry::Nothing);
+        return whole(Token::Keyword).into_iter().collect();
     }
     let bare = trimmed.trim_end();
     if bare.len() >= 3
@@ -489,15 +499,7 @@ fn markdown_spans(line: &str, carry: Carry) -> (Vec<(Range<usize>, Token)>, Carr
             .iter()
             .any(|m| bare.replace(' ', "").chars().all(|c| c.to_string() == *m))
     {
-        return (whole(Token::Comment).into_iter().collect(), Carry::Nothing);
-    }
-    let mut out = vec![];
-    let mut at = indent;
-    // A quote's marks, then a list's.
-    while line[at..].starts_with('>') {
-        let end = at + 1 + usize::from(line[at + 1..].starts_with(' '));
-        out.push((at..end, Token::Comment));
-        at = end;
+        return whole(Token::Comment).into_iter().collect();
     }
     let rest = &line[at..];
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -534,7 +536,7 @@ fn markdown_spans(line: &str, carry: Carry) -> (Vec<(Range<usize>, Token)>, Carr
         let found = if rest.starts_with('`') {
             close(1, "`").map(|n| (n, Token::String))
         } else if rest.starts_with("[[") {
-            close(2, "]]").map(|n| (n, Token::Link))
+            super::document::wiki_len(rest).map(|n| (n, Token::Link))
         } else if rest.starts_with('[') {
             // `[words](address)`: the words as a link, the address dim.
             close(1, "](").and_then(|mid| {
@@ -559,7 +561,7 @@ fn markdown_spans(line: &str, carry: Carry) -> (Vec<(Range<usize>, Token)>, Carr
             None => at += rest.chars().next().map_or(1, char::len_utf8),
         }
     }
-    (out, Carry::Nothing)
+    out
 }
 
 /// The language a file's name says, if it is one coloured.
@@ -619,13 +621,13 @@ fn string_end(line: &str, from: usize, quote: char) -> Option<usize> {
 /// the next line starts inside. Stretches not listed are plain.
 pub fn spans(lang: &Lang, line: &str, carry: Carry) -> (Vec<(Range<usize>, Token)>, Carry) {
     if std::ptr::eq(lang, &MARKDOWN) {
-        return markdown_spans(line, carry);
+        return (markdown_spans(line, carry), Carry::Nothing);
     }
     let mut out = vec![];
     let mut at = 0;
     // Finish what the line starts inside.
     match carry {
-        Carry::Nothing => {}
+        Carry::Nothing | Carry::Code(_) => {}
         Carry::Block(b) => {
             let (_, close, token) = lang.blocks[b];
             match line.find(close) {
@@ -730,10 +732,18 @@ pub fn spans(lang: &Lang, line: &str, carry: Carry) -> (Vec<(Range<usize>, Token
     (out, Carry::Nothing)
 }
 
-/// What each line of `lines` starts inside.
-pub fn carries<'a>(lang: &Lang, lines: impl Iterator<Item = &'a str>) -> Vec<Carry> {
+/// What each line of `text` starts inside.
+pub fn carries(lang: &Lang, text: &str) -> Vec<Carry> {
+    if std::ptr::eq(lang, &MARKDOWN) {
+        let mut carries = vec![Carry::Nothing; text.split('\n').count()];
+        for (lines, blocks) in super::document::codes(text) {
+            let quotes = blocks.last().map_or(0, |code| code.quotes);
+            carries[lines.start + 1..lines.end].fill(Carry::Code(quotes));
+        }
+        return carries;
+    }
     let mut carry = Carry::Nothing;
-    lines
+    text.split('\n')
         .map(|line| {
             let at = carry;
             carry = spans(lang, line, carry).1;
@@ -818,6 +828,28 @@ mod tests {
             .collect()
     }
 
+    /// A page's coloured stretches, as its editor has them.
+    fn page(text: &str) -> Vec<(&str, Token)> {
+        let lines = text.split('\n').zip(carries(&MARKDOWN, text));
+        lines
+            .flat_map(|(line, carry)| {
+                let found = spans(&MARKDOWN, line, carry).0;
+                found.into_iter().map(|(r, t)| (&line[r], t))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markdowns_code_is_coloured_where_a_page_has_it() {
+        for &(text, links) in crate::widgets::document::tests::CODES {
+            let found: Vec<_> = (page(text).into_iter())
+                .filter(|(_, t)| *t == Token::Link)
+                .map(|(words, _)| words)
+                .collect();
+            assert_eq!(found, vec!["[[knots]]"; links], "{text:?}");
+        }
+    }
+
     #[test]
     fn markdown_is_coloured_by_its_marks() {
         let md = &MARKDOWN;
@@ -833,6 +865,11 @@ mod tests {
                 ("[[sky-map]]", Token::Link),
                 ("`code`", Token::String)
             ]
+        );
+        // One left open is text, and hides no link after it.
+        assert_eq!(
+            tokens(md, "a [[ open, [[sky-map]]"),
+            [("[[sky-map]]", Token::Link)]
         );
         assert_eq!(
             tokens(md, "12. a [site](http://x) **bold**"),
@@ -856,17 +893,28 @@ mod tests {
         assert_eq!(tokens(md, "---"), [("---", Token::Comment)]);
         // A fence holds its lines until it closes; its words are not marks.
         let text = "```rust\n# not a heading\n```\n# Heading";
-        let found: Vec<_> = highlight(md, text)
-            .into_iter()
-            .map(|(r, t)| (&text[r], t))
-            .collect();
         assert_eq!(
-            found,
+            page(text),
             [
                 ("```rust", Token::String),
                 ("# not a heading", Token::String),
                 ("```", Token::String),
                 ("# Heading", Token::Keyword)
+            ]
+        );
+        // Code in a quote or an item leaves their marks as they are.
+        assert_eq!(
+            page("> 1. - ```sh\n>      > a\n>      ```\n> - b"),
+            [
+                ("> ", Token::Comment),
+                ("1. - ", Token::Number),
+                ("```sh", Token::String),
+                ("> ", Token::Comment),
+                ("     > a", Token::String),
+                ("> ", Token::Comment),
+                ("     ```", Token::String),
+                ("> ", Token::Comment),
+                ("- ", Token::Number)
             ]
         );
         // Other languages are unchanged by it.
@@ -937,7 +985,7 @@ mod tests {
     fn block_comments_and_triple_quotes_carry_across_lines() {
         let text = "a /* one\ntwo\nthree */ b\nc";
         assert_eq!(
-            carries(&RUST, text.lines()),
+            carries(&RUST, text),
             vec![
                 Carry::Nothing,
                 Carry::Block(0),
@@ -949,7 +997,7 @@ mod tests {
         assert_eq!(s, vec![(0..8, Token::Comment), (9..11, Token::Keyword)]);
         let doc = "def f():\n    \"\"\"Doc\n    more\"\"\"\n    return 1";
         assert_eq!(
-            carries(&PYTHON, doc.lines()),
+            carries(&PYTHON, doc),
             vec![
                 Carry::Nothing,
                 Carry::Nothing,
