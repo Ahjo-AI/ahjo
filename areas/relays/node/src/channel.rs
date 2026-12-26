@@ -1,8 +1,12 @@
 //! Subscription to node-local relay changes; no timer is needed.
 use super::Relays;
 use ahjo_node_kit::{BoxFuture, Channel};
-use ahjo_relays_contract::{RelaySnapshot, WATCH, WATCH_RUNS, runs_snapshot, snapshot};
-use std::collections::HashMap;
+use ahjo_relay_engine::RunsHeld;
+use ahjo_relays_contract::{
+    RelaySnapshot, RelaysRead, RunProjection, RunsRead, UnreadRun, WATCH, WATCH_RUNS,
+    runs_snapshot, snapshot,
+};
+use std::collections::{BTreeMap, HashMap};
 use tokio::sync::broadcast;
 pub struct Connection {
     relays: Relays,
@@ -11,6 +15,11 @@ pub struct Connection {
     runs: Option<broadcast::Receiver<ahjo_relays_contract::RunProjection>>,
     runs_initial: bool,
     run_versions: HashMap<String, usize>,
+    /// The runs that could not be read yet, with why. Each change of any run
+    /// tries them again.
+    unread: BTreeMap<String, String>,
+    /// The runs could not be listed: the next change lists them again.
+    unlisted: bool,
 }
 
 impl Connection {
@@ -22,6 +31,8 @@ impl Connection {
             runs: None,
             runs_initial: false,
             run_versions: HashMap::new(),
+            unread: BTreeMap::new(),
+            unlisted: false,
         }
     }
     pub fn receive(&mut self, frame: &[u8]) -> anyhow::Result<()> {
@@ -30,6 +41,8 @@ impl Connection {
                 self.runs = None;
                 self.runs_initial = false;
                 self.run_versions.clear();
+                self.unread.clear();
+                self.unlisted = false;
             }
             [WATCH_RUNS, _] => {
                 if self.runs.is_none() {
@@ -74,43 +87,75 @@ impl Connection {
             tokio::select! {
                 _ = relays => break,
                 projection = runs => {
-                    if let Some(projection) = projection {
+                    if let Some(projection) = projection && !self.unlisted {
                         let version = self.run_versions.entry(projection.run_id.clone()).or_default();
                         if projection.event_count <= *version {
                             continue;
                         }
                         *version = projection.event_count;
-                        return runs_snapshot(&[projection]);
+                        return self.run_changed(projection);
                     }
                     return self.runs_snapshot();
                 },
             }
         }
         self.initial = false;
-        snapshot(&RelaySnapshot {
-            relays: self.relays.store.list_boards().unwrap_or_default(),
+        snapshot(&match self.relays.store.list_boards() {
+            Ok(relays) => RelaysRead::All(RelaySnapshot { relays }),
+            Err(error) => RelaysRead::Failed {
+                error: error.message,
+            },
         })
     }
+    /// A changed run, and any that can be read by now.
+    fn run_changed(&mut self, changed: RunProjection) -> Vec<u8> {
+        self.unread.remove(&changed.run_id);
+        let mut runs = vec![changed];
+        for id in std::mem::take(&mut self.unread).into_keys() {
+            match self.relays.coordinator.run(&id) {
+                Ok(run) => runs.push(run),
+                Err(error) if error.code == "not_found" => {}
+                Err(error) => {
+                    self.unread.insert(id, error.message);
+                }
+            }
+        }
+        self.told(runs)
+    }
     fn runs_snapshot(&mut self) -> Vec<u8> {
-        let data: Vec<_> = self
-            .relays
-            .coordinator
-            .list(None, false)
-            .ok()
-            .map(|runs| {
-                runs.into_iter()
-                    .filter_map(|run| self.relays.coordinator.run(&run.run_id).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for projection in &data {
+        let read = self.relays.coordinator.read_all();
+        self.unlisted = read.is_err();
+        match read {
+            Ok(RunsHeld { runs, unread }) => {
+                self.unread = (unread.into_iter())
+                    .map(|(id, error)| (id, error.message))
+                    .collect();
+                self.told(runs)
+            }
+            Err(error) => runs_snapshot(&RunsRead::Failed {
+                error: error.message,
+            }),
+        }
+    }
+    /// The frame of these runs, with those that still cannot be read.
+    fn told(&mut self, runs: Vec<RunProjection>) -> Vec<u8> {
+        for projection in &runs {
             let version = self
                 .run_versions
                 .entry(projection.run_id.clone())
                 .or_default();
             *version = (*version).max(projection.event_count);
         }
-        runs_snapshot(&data)
+        if self.unread.is_empty() {
+            return runs_snapshot(&RunsRead::All(runs));
+        }
+        let unread = (self.unread.iter())
+            .map(|(id, why)| UnreadRun {
+                run_id: id.clone(),
+                why: why.clone(),
+            })
+            .collect();
+        runs_snapshot(&RunsRead::Part { runs, unread })
     }
 }
 
@@ -260,6 +305,157 @@ mod tests {
         let update: serde_json::Value = serde_json::from_slice(&frame[1..]).unwrap();
         assert_eq!(update[0]["event_count"], 3);
         assert_eq!(update[0]["status"], "succeeded");
+        drop(channel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    /// A node over a folder of its own, a run that reads and what to change.
+    fn lab(name: &str) -> (std::path::PathBuf, Relays) {
+        let root = ahjo_testkit::fresh_dir(name);
+        let coordinator =
+            Coordinator::open(&root, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+        let relays = Relays {
+            store: Store::new(&root),
+            coordinator,
+            notify_task: None,
+            _outside: None,
+            changes: broadcast::channel(32).0,
+            resolver: std::sync::Arc::new(NoResolver),
+            node: "test".into(),
+            roots: Default::default(),
+        };
+        (root, relays)
+    }
+    fn write_run(root: &std::path::Path, id: &str) -> RunProjection {
+        use ahjo_relay_engine::{Ledger, RunEvent, project_run};
+        let ledger = Ledger::new(root.join(format!("runs/{id}.ndjson")), id);
+        let started = RunEvent {
+            kind: "run_started".into(),
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            actor: "test".into(),
+            relay_id: "relay".into(),
+            ..Default::default()
+        };
+        ledger.create(started).unwrap();
+        project_run(&ledger.read().unwrap(), id).unwrap()
+    }
+    async fn told_runs(channel: &mut Connection) -> RunsRead {
+        let second = std::time::Duration::from_secs(1);
+        let frame = tokio::time::timeout(second, Connection::next(channel))
+            .await
+            .unwrap();
+        assert_eq!(frame[0], RUNS_SNAPSHOT);
+        RunsRead::decode(&frame[1..]).unwrap()
+    }
+    #[tokio::test]
+    async fn runs_that_cannot_be_listed_are_told_until_they_can() {
+        let (root, relays) = lab("relays-runs-unlisted");
+        let run = write_run(&root, "run_test");
+        // A file where the folder belongs cannot be listed, for any user.
+        std::fs::rename(root.join("runs"), root.join("aside")).unwrap();
+        std::fs::write(root.join("runs"), "").unwrap();
+        let (tx, rx) = broadcast::channel(2);
+        let mut channel = Connection::new(relays);
+        channel.runs = Some(rx);
+        channel.runs_initial = true;
+        let RunsRead::Failed { error } = told_runs(&mut channel).await else {
+            panic!("the failure is told");
+        };
+        assert!(error.starts_with("runs: "), "{error}");
+        // `run list` tells a chat the same, without where the folder is.
+        let listed = channel.relays.coordinator.list(None, false).unwrap_err();
+        assert_eq!(listed.message, error);
+        assert!(!error.contains(root.to_str().unwrap()), "{error}");
+        // The next change lists them again, all of them.
+        std::fs::remove_file(root.join("runs")).unwrap();
+        std::fs::rename(root.join("aside"), root.join("runs")).unwrap();
+        write_run(&root, "run_other");
+        tx.send(run).unwrap();
+        let RunsRead::All(runs) = told_runs(&mut channel).await else {
+            panic!("all are read");
+        };
+        assert_eq!(runs.len(), 2);
+        drop(channel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_run_that_cannot_be_read_is_told_with_the_others_until_it_can() {
+        let (root, relays) = lab("relays-run-unread");
+        let run = write_run(&root, "run_test");
+        write_run(&root, "run_torn");
+        let torn = root.join("runs/run_torn.ndjson");
+        let whole = std::fs::read(&torn).unwrap();
+        std::fs::write(&torn, "not a run\n").unwrap();
+        let (tx, rx) = broadcast::channel(2);
+        let mut channel = Connection::new(relays);
+        channel.runs = Some(rx);
+        channel.runs_initial = true;
+        let mut change = run.clone();
+        for _ in 0..2 {
+            // At first, and with a change while it still cannot be read.
+            let RunsRead::Part { runs, unread } = told_runs(&mut channel).await else {
+                panic!("the unread run is told");
+            };
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].run_id, "run_test");
+            assert_eq!(unread.len(), 1);
+            assert_eq!(unread[0].run_id, "run_torn");
+            assert!(!unread[0].why.is_empty());
+            change.event_count += 1;
+            tx.send(change.clone()).unwrap();
+        }
+        // The change already sent finds it readable.
+        std::fs::write(&torn, whole).unwrap();
+        let RunsRead::All(runs) = told_runs(&mut channel).await else {
+            panic!("all are read");
+        };
+        let ids: Vec<_> = runs.iter().map(|r| r.run_id.as_str()).collect();
+        assert_eq!(ids, ["run_test", "run_torn"]);
+        drop(channel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_run_whose_file_cannot_be_looked_at_is_unread_not_gone() {
+        let (root, relays) = lab("relays-run-unseen");
+        // A link to itself cannot be followed, for any user.
+        let file = root.join("runs/run_loop.ndjson");
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let frozen = relays.coordinator.frozen_relay("run_loop").unwrap_err();
+        assert_ne!(frozen.code, "not_found");
+        let mut channel = Connection::new(relays);
+        channel.receive(&[WATCH_RUNS, 1]).unwrap();
+        let RunsRead::Part { runs, unread } = told_runs(&mut channel).await else {
+            panic!("the run is named");
+        };
+        assert!(runs.is_empty());
+        assert_eq!(unread[0].run_id, "run_loop");
+        drop(channel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn no_folder_of_runs_is_no_runs() {
+        let (root, relays) = lab("relays-runs-no-folder");
+        std::fs::remove_dir_all(root.join("runs")).unwrap();
+        let mut channel = Connection::new(relays);
+        channel.receive(&[WATCH_RUNS, 1]).unwrap();
+        let RunsRead::All(runs) = told_runs(&mut channel).await else {
+            panic!("nothing failed");
+        };
+        assert!(runs.is_empty());
+        drop(channel);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn relays_that_cannot_be_listed_are_told() {
+        let (root, relays) = lab("relays-unlisted");
+        let _ = std::fs::remove_dir_all(root.join("relays"));
+        std::fs::write(root.join("relays"), "").unwrap();
+        let mut channel = Connection::new(relays);
+        channel.receive(&[WATCH, 1]).unwrap();
+        let frame = channel.next().await;
+        assert!(matches!(
+            RelaysRead::decode(&frame[1..]).unwrap(),
+            RelaysRead::Failed { .. }
+        ));
         drop(channel);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -506,8 +506,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         // relays.
         (
             "relays snapshot",
-            ahjo_relays_contract::snapshot(&ahjo_relays_contract::RelaySnapshot {
-                relays: vec![ahjo_relays_contract::RelayListing {
+            relays::snapshot(&relays::RelaysRead::All(relays::RelaySnapshot {
+                relays: vec![relays::RelayListing {
                     slug: "hello".into(),
                     id: "relay_1".into(),
                     title: "Hello".into(),
@@ -516,9 +516,34 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                     steps: 3,
                     broken: Some("its file moved".into()),
                 }],
+            })),
+        ),
+        (
+            "relays snapshot, not listed",
+            relays::snapshot(&relays::RelaysRead::Failed {
+                error: "relays: permission denied".into(),
             }),
         ),
-        ("runs snapshot", ahjo_relays_contract::runs_snapshot(&[run])),
+        (
+            "runs snapshot",
+            relays::runs_snapshot(&relays::RunsRead::All(vec![run])),
+        ),
+        (
+            "runs snapshot, one unread",
+            relays::runs_snapshot(&relays::RunsRead::Part {
+                runs: vec![],
+                unread: vec![relays::UnreadRun {
+                    run_id: "run_2".into(),
+                    why: "its last line is cut off".into(),
+                }],
+            }),
+        ),
+        (
+            "runs snapshot, not listed",
+            relays::runs_snapshot(&relays::RunsRead::Failed {
+                error: "runs: permission denied".into(),
+            }),
+        ),
         ("relays watch", channel(ahjo_relays_contract::WATCH, true)),
         (
             "runs watch",

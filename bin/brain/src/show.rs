@@ -549,10 +549,12 @@ pub fn status(status: &BrainStatus) -> String {
     let lock = status.lock_fault.clone();
     let meaning = status.meaning_fault.clone();
     let tending = status.tending_fault.clone();
+    let taking_out = status.taking_out_fault.clone();
     let lines: Vec<String> = (unpushed.chain(lock))
         .chain(kept)
         .chain(meaning)
         .chain(tending)
+        .chain(taking_out)
         .collect();
     match lines.is_empty() {
         true => "nothing needs you".to_owned(),

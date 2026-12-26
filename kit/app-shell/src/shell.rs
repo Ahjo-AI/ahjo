@@ -669,7 +669,7 @@ impl Shell {
     }
 
     /// Where the keyboard goes on the shown page.
-    fn page_focus(&self, cx: &App) -> FocusHandle {
+    pub(crate) fn page_focus(&self, cx: &App) -> FocusHandle {
         self.shown
             .and_then(|i| self.pages[i].focus(cx))
             .unwrap_or_else(|| self.focus.clone())

@@ -33,7 +33,7 @@ fn read(
 }
 
 /// Whether whoever runs this keeps its commits off the remote for now.
-fn is_local() -> bool {
+pub fn is_local() -> bool {
     std::env::var("BRAIN_NO_SYNC").is_ok_and(|set| set == "1")
 }
 

@@ -108,7 +108,7 @@ pub use code_binding::CodeGateBinding;
 pub use code_check::{CodeGateEvaluator, GateEvaluator, evaluate_code_check};
 pub use contract_outputs::{OutputPayload, parse_outputs};
 pub use contract_verdict::{JudgeVerdict, parse_verdict};
-pub use coordinator::{AdmissionFailure, Coordinator, OnBlock, RunSettings};
+pub use coordinator::{AdmissionFailure, Coordinator, OnBlock, RunSettings, RunsHeld};
 pub use executor::{
     ExecutionEvent, ExecutionSink, Executor, JudgeCorrection, LabExecutor, LeftSeat, OpenDispatch,
     StepExecution, StepResult, UnavailableExecutor, seat_session_name,

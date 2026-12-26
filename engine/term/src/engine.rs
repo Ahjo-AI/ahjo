@@ -200,9 +200,9 @@ struct State {
     unlisted: Option<String>,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
-    /// Sessions launched to run a harness that no listing has held yet, or
-    /// none since what followed them ended ([`Engine::runs_harness`]). One
-    /// that the next listing lacks has gone, and its id may come again.
+    /// Sessions launched to run a harness that no listing has held yet
+    /// ([`Engine::runs_harness`]). One that the next listing lacks has gone,
+    /// and its id may come again.
     launched: HashMap<String, Start>,
 }
 
@@ -1162,7 +1162,7 @@ async fn tell(requests: &mpsc::Sender<Request>, request: Request) -> Result<()> 
     requests
         .send(request)
         .await
-        .map_err(|_| anyhow!("session is gone"))
+        .map_err(|_| anyhow!("the connection to the session has ended"))
 }
 
 impl Pane {
@@ -1218,12 +1218,14 @@ impl Pane {
 }
 
 impl State {
-    /// See [`Engine::ready`].
+    /// See [`Engine::ready`]. A session whose follower ended gets no panes
+    /// before it is listed anew, so it is not waited for.
     fn ready(&self) -> bool {
         self.listed
             && self.sessions.values().all(|session| {
-                !session.panes.is_empty()
-                    && session.panes.iter().all(|id| self.panes.contains_key(id))
+                session.requests.is_closed()
+                    || !session.panes.is_empty()
+                        && session.panes.iter().all(|id| self.panes.contains_key(id))
             })
     }
 }
@@ -1259,19 +1261,20 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                 } else {
                     None
                 };
-                if shared.lazy {
-                    let live: Vec<_> = found.iter().map(|(id, _)| id.clone()).collect();
-                    let gone: Vec<_> = tasks
-                        .keys()
-                        .filter(|id| !live.contains(id))
+                // A session that is still followed says itself when it ends.
+                let gone: Vec<String> = {
+                    let state = shared.state.lock().unwrap();
+                    (state.sessions.keys())
+                        .filter(|id| shared.lazy || !tasks.contains_key(*id))
+                        .filter(|id| !found.iter().any(|(listed, _)| listed == *id))
                         .cloned()
-                        .collect();
-                    for id in gone {
-                        if let Some(task) = tasks.remove(&id) {
-                            task.abort();
-                        }
-                        forget_session(&shared, &id);
+                        .collect()
+                };
+                for id in gone {
+                    if let Some(task) = tasks.remove(&id) {
+                        task.abort();
                     }
+                    forget_session(&shared, &id);
                 }
                 for (id, name) in found {
                     if tasks.contains_key(&id) {
@@ -1283,7 +1286,12 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     let (requests, requests_rx) = mpsc::channel(64);
                     let follow = shared.lazy.then(|| Arc::new(Notify::new()));
                     let mut state = shared.state.lock().unwrap();
-                    let launched = state.launched.remove(&id);
+                    // One whose follower ended lives on, and is followed anew.
+                    let before = state.sessions.remove(&id);
+                    state.panes.retain(|_, pane| pane.owner != id);
+                    let before = before.filter(|session| session.harness);
+                    let launched = (state.launched.remove(&id))
+                        .or_else(|| before.map(|session| session.start));
                     state.sessions.insert(
                         id.clone(),
                         Session {
@@ -1327,6 +1335,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                 Some(format!("{error:#}"))
             }
         };
+        let failed = unlisted.is_some();
         let first = {
             let mut state = shared.state.lock().unwrap();
             if unlisted.is_none() {
@@ -1341,14 +1350,15 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         shared.listings.send_replace(asked);
 
         // Wait for something to change. A follower hears of sessions from
-        // tmux. With none, or for sessions nobody follows, look again after
-        // a moment, but only while someone looks at the list.
+        // tmux. With none, for sessions nobody follows, or after a listing
+        // that failed, look again after a moment, but only while someone
+        // looks at the list.
         let looked_at = shared.lookers.load(Ordering::SeqCst) > 0;
         let msg = tokio::select! {
             _ = &mut stopped => break,
             msg = rx.recv() => msg,
             () = shared.wake.notified() => None,
-            _ = tokio::time::sleep(NO_SERVER_RETRY), if looked_at && (tasks.is_empty() || shared.lazy) => None,
+            _ = tokio::time::sleep(NO_SERVER_RETRY), if looked_at && (tasks.is_empty() || shared.lazy || failed) => None,
         };
         let mut msgs: Vec<SupervisorMsg> = msg.into_iter().collect();
         while let Ok(msg) = rx.try_recv() {
@@ -1356,15 +1366,10 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         }
         for msg in msgs {
             if let SupervisorMsg::Ended(id) = msg {
+                // The session may live on: the next listing that succeeds
+                // says, and until then it is told of as it was (ahjo-72ri).
                 tasks.remove(&id);
-                // The session may live on, and is then listed anew.
-                let mut state = shared.state.lock().unwrap();
-                let harness = state.sessions.get(&id).filter(|session| session.harness);
-                if let Some(start) = harness.map(|session| session.start.clone()) {
-                    state.launched.insert(id.clone(), start);
-                }
-                drop(state);
-                forget_session(&shared, &id);
+                shared.bump();
             }
         }
     }
@@ -2039,6 +2044,8 @@ async fn follow(
     if let Err(error) = follow_inner(&shared, &session, &mut requests, &supervisor).await {
         eprintln!("ahjo: following {session}: {error:#}");
     }
+    // Closed before the end is told, for whoever looks then.
+    drop(requests);
     let _ = supervisor.send(SupervisorMsg::Ended(session));
 }
 

@@ -73,9 +73,9 @@ pub(super) struct RelaysPanel {
     input_whole: bool,
     /// Frozen relays asked for and not yet answered.
     asking: std::collections::HashSet<(String, String)>,
-    /// The runs on the trail this panel has seen on their node: only such a
-    /// run, gone from it, has left; a run just started may not be heard yet.
-    seen: std::collections::HashSet<(String, String)>,
+    /// The runs started here that their node has not told of yet. Any other
+    /// run that is not among a node's runs, once those are read, is gone.
+    unheard: std::collections::HashSet<(String, String)>,
     /// A resume asked and not yet answered, by run.
     resuming: Option<String>,
     /// The panel's own start form: a start here never touches the page's.
@@ -111,6 +111,7 @@ impl RelaysPanel {
                     // The form is done with, as on the page; the new run opens
                     // here, to follow it.
                     form.update(cx, |form, cx| form.close(cx));
+                    panel.unheard.insert((node.clone(), run.clone()));
                     panel.open(
                         View::Run {
                             node: node.clone(),
@@ -131,7 +132,7 @@ impl RelaysPanel {
             lit: Highlight::new(),
             frozen: Default::default(),
             input_whole: false,
-            seen: Default::default(),
+            unheard: Default::default(),
             asking: Default::default(),
             resuming: None,
             start,
@@ -356,7 +357,12 @@ impl RelaysPanel {
             )
             .lit(lit)
             .keeps(&self.find.read(cx).focus_handle(cx));
-        let mut list = div().flex().flex_col().pb(px(size::ROW_INSET));
+        let errors: Vec<String> = (self.page.upgrade())
+            .map(|page| page.read(cx).state.frame_errors().cloned().collect())
+            .unwrap_or_default();
+        let is_unread = !errors.is_empty();
+        let mut list =
+            (div().flex().flex_col().pb(px(size::ROW_INSET))).children(unread_words(t, errors));
         if !live.is_empty() {
             list = list.child(pane::label(t, "Now"));
             for c in &live {
@@ -395,7 +401,7 @@ impl RelaysPanel {
                     ),
             );
         }
-        if order.is_empty() {
+        if order.is_empty() && (finding || !is_unread) {
             let why = if finding {
                 "Nothing matches."
             } else {
@@ -418,13 +424,13 @@ impl RelaysPanel {
         };
         let now = time::OffsetDateTime::now_utc();
         let today = now.date();
-        let cards: Vec<(time::Date, Card)> = {
+        let (errors, cards): (Vec<String>, Vec<(time::Date, Card)>) = {
             let store = &page.read(cx).state;
             let Some(feed) = store.nodes.get(node) else {
                 return pane::empty(t, "This node is out of reach.", None).into_any_element();
             };
             let numbers = model::numbers(feed);
-            model::runs_of(feed, slug)
+            let cards = model::runs_of(feed, slug)
                 .into_iter()
                 .map(|run| {
                     let day = words::parse_time(&run.started_at)
@@ -435,8 +441,10 @@ impl RelaysPanel {
                         card(t, node, run, &numbers, None, self.names(node, run), now),
                     )
                 })
-                .collect()
+                .collect();
+            (feed.errors().cloned().collect(), cards)
         };
+        let is_unread = !errors.is_empty();
         // The newest run's relay names the steps on every card here.
         if let Some((
             _,
@@ -491,6 +499,7 @@ impl RelaysPanel {
                     .child(error.clone()),
             );
         }
+        body = body.children(unread_words(t, errors));
         let mut group: Option<&str> = None;
         for (day, c) in &cards {
             let name = match (today - *day).whole_days() {
@@ -504,7 +513,7 @@ impl RelaysPanel {
             }
             body = body.child(run_card(t, &rows, c));
         }
-        if cards.is_empty() {
+        if cards.is_empty() && !is_unread {
             body = body.child(pane::empty(t, "No runs yet.", None));
         }
         rows.scroll().size_full().child(body).into_any_element()
@@ -560,14 +569,13 @@ impl RelaysPanel {
             return div().into_any_element();
         };
         let now = time::OffsetDateTime::now_utc();
-        let Some(run) = page
-            .read(cx)
-            .state
-            .nodes
-            .get(node)
-            .and_then(|feed| feed.runs.get(id))
-            .cloned()
-        else {
+        let feed = page.read(cx).state.nodes.get(node);
+        let unread = feed.and_then(|feed| feed.run_unread(id));
+        let Some(run) = feed.and_then(|feed| feed.runs.get(id)).cloned() else {
+            if let Some(why) = unread {
+                return unread_words(t, vec![why])
+                    .map_or_else(|| div().into_any_element(), |d| d.into_any_element());
+            }
             return pane::empty(t, "Reading the run…", None).into_any_element();
         };
         self.read_frozen(node.to_owned(), id.to_owned(), cx);
@@ -599,6 +607,10 @@ impl RelaysPanel {
             .gap(px(size::HEAD_GAP))
             .px(px(size::ROW_PAD))
             .py(px(size::ROW_INSET));
+        if let Some(why) = unread {
+            // What follows is the run as it was last read.
+            body = body.child(unread_line(t, 0, why));
+        }
         // Where it stands, how long, and the way deeper.
         let mut acts = div().flex().items_center().gap(px(size::HEAD_GAP));
         if run.status == "failed" || run.status == "canceled" {
@@ -1093,12 +1105,46 @@ impl RelaysPanel {
     }
 }
 
+/// What a node could not read, where the panel shows it.
+fn unread_words(t: &Theme, errors: Vec<String>) -> Option<Div> {
+    if errors.is_empty() {
+        return None;
+    }
+    let lines = errors.into_iter().enumerate();
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(size::HEAD_GAP))
+            .px(px(size::ROW_PAD))
+            .py(px(size::ROW_INSET))
+            .children(lines.map(|(i, why)| unread_line(t, i, why))),
+    )
+}
+
+fn unread_line(t: &Theme, i: usize, why: String) -> Div {
+    div()
+        .debug_selector(|| "relays-panel-unread".into())
+        .text_color(t.error)
+        .child(ahjo_app_kit::widgets::select::label(
+            ("relays-panel-unread-why", i),
+            why,
+        ))
+}
+
 impl Render for RelaysPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         // A run or relay gone from its node leaves the trail.
         if let Some(page) = self.page.upgrade() {
             let store = &page.read(cx).state;
+            let is_here = |node: &str, run: &str| {
+                let feed = store.nodes.get(node);
+                feed.is_some_and(|feed| feed.has_run(run))
+            };
+            let trail = &self.trail;
+            self.unheard
+                .retain(|(node, run)| trail.holds_run(node, run) && !is_here(node, run));
             self.trail.keep(|v| match v {
                 View::List => true,
                 View::Relay { node, slug } => store
@@ -1107,23 +1153,12 @@ impl Render for RelaysPanel {
                     .and_then(|f| f.relays.as_ref())
                     .is_none_or(|r| r.iter().any(|l| &l.slug == slug)),
                 View::Run { node, run } => {
-                    let here = store
-                        .nodes
-                        .get(node)
-                        .is_none_or(|f| f.runs.contains_key(run));
-                    here || !self.seen.contains(&(node.clone(), run.clone()))
+                    let is_read = store.nodes.get(node).is_some_and(|f| f.runs_read);
+                    !is_read
+                        || is_here(node, run)
+                        || self.unheard.contains(&(node.clone(), run.clone()))
                 }
             });
-            if let View::Run { node, run } = self.trail.now()
-                && store
-                    .nodes
-                    .get(node)
-                    .is_some_and(|f| f.runs.contains_key(run))
-            {
-                self.seen.insert((node.clone(), run.clone()));
-            }
-            let trail = &self.trail;
-            self.seen.retain(|(node, run)| trail.holds_run(node, run));
         }
         let content = match self.trail.now().clone() {
             View::List => self.render_list(&t, cx),

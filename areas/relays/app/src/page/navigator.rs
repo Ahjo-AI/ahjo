@@ -365,25 +365,20 @@ impl RelaysPage {
             columns,
         ));
         if active.is_empty() {
-            body = body.child(pane::empty(
-                t,
-                if self.state.nodes.is_empty()
-                    || self
-                        .state
-                        .nodes
-                        .values()
-                        .any(|f| !f.runs_read || f.relays.is_none())
-                {
-                    "Reading runs…"
-                } else if filtered {
-                    "No matching runs"
-                } else if groups.is_empty() {
-                    "No relays yet. Choose New to make a board."
-                } else {
-                    "No runs yet. Open a relay to start one."
-                },
-                None,
-            ));
+            let nodes = &self.state.nodes;
+            let words = if nodes.is_empty() || nodes.values().any(|f| f.is_reading()) {
+                Some("Reading runs…")
+            } else if filtered {
+                Some("No matching runs")
+            } else if self.state.frame_errors().next().is_some() {
+                // What could not be read is said above; there may be some.
+                None
+            } else if groups.is_empty() {
+                Some("No relays yet. Choose New to make a board.")
+            } else {
+                Some("No runs yet. Open a relay to start one.")
+            };
+            body = body.children(words.map(|words| pane::empty(t, words, None)));
         }
         pane::detail_wide(
             t,
