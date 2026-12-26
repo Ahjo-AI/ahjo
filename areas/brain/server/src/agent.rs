@@ -675,7 +675,8 @@ const NOT_EDITED: &str = "the edit was not made: an old text is not in the page 
                           cannot commit it now";
 
 /// The refusals of an edit that come before its old text is looked for, or
-/// after a write that left a trace. Any other could tell that it was found.
+/// from a write that a disk or Git broke off, which no caller can bring about.
+/// Any other could tell that the text was found.
 const NOT_OF_THE_TEXT: [&str; 7] = [
     "bad_request",
     "unknown_page",
