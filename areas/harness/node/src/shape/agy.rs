@@ -99,8 +99,6 @@ const MANIFESTS: &[&str] = &[
     ".antigravity-plugin/plugin.json",
     ".gemini-plugin/plugin.json",
 ];
-/// Why a skill that has to be asked for is off; it keeps its name all the
-/// same.
 /// The bytes of a rule that are used, and those of all of them together.
 const CUT: usize = 24_000;
 const BUDGET: usize = 60_000;

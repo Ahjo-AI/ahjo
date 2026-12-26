@@ -220,10 +220,23 @@ pub fn edits(named: &str) -> bool {
 
 /// `text` with every path in it that is under the home folder as `~/…`.
 pub fn at_home(text: &str, home: &str) -> String {
-    match home {
-        "" | "/" => text.to_owned(),
-        home => text.replace(&format!("{home}/"), "~/"),
+    if matches!(home, "" | "/") {
+        return text.to_owned();
     }
+    let under = format!("{home}/");
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(&under) {
+        let (before, found) = rest.split_at(at);
+        out.push_str(before);
+        // A path begins here, and does not go on (`/mnt/home/u/x`).
+        let begins = |c: char| c.is_whitespace() || "([{<\"'`=:,;".contains(c);
+        let whole = out.chars().next_back().is_none_or(begins);
+        // The slash stays: another path may not begin at it.
+        out.push_str(if whole { "~" } else { home });
+        rest = &found[home.len()..];
+    }
+    out + rest
 }
 
 /// A path as the user reads it: under the project as `./…`, under
@@ -409,7 +422,12 @@ mod tests {
         let shown = "url in ~/.pi/agent/mcp.json is not an address";
         assert_eq!(at_home(why, "/home/u"), shown);
         assert_eq!(at_home(why, ""), why);
-        assert_eq!(at_home("in /home/ulla/x", "/home/u"), "in /home/ulla/x");
+        for whole in ["in /home/ulla/x", "in /mnt/home/u/x", "/home/u/home/u"] {
+            let shown = whole.replace("/home/u/home", "~/home");
+            assert_eq!(at_home(whole, "/home/u"), shown);
+        }
+        let two = "/home/u/a, shadowed by (/home/u/b)";
+        assert_eq!(at_home(two, "/home/u"), "~/a, shadowed by (~/b)");
     }
 
     #[test]

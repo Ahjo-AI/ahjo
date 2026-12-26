@@ -428,6 +428,10 @@ async fn a_claude_skill_asked_for_by_name_loads_later() {
         let text = format!("---\nname: {name}\ndescription: d\n{more}---\n");
         put(&skills.join(name).join("SKILL.md"), &text);
     }
+    put(
+        &skills.join("late/SKILL.md"),
+        "---\nname: late\ndescription: d\ndisable-model-invocation: True # mine\n---\n",
+    );
     let settings = json!({"skillOverrides": {
         "mine": "user-invocable-only",
         "handoff": "user-invocable-only"
@@ -444,7 +448,9 @@ async fn a_claude_skill_asked_for_by_name_loads_later() {
         })
         .collect();
     let by_name = "only when asked for by name";
-    assert!(stands.contains(&("shy", "later", by_name)), "{stands:?}");
+    for name in ["shy", "late"] {
+        assert!(stands.contains(&(name, "later", by_name)), "{stands:?}");
+    }
     for name in ["mine", "handoff"] {
         let is = |s: &&(&str, &str, &str)| s.0 == name && s.1 == "later";
         let found = stands.iter().find(is);
@@ -456,6 +462,23 @@ async fn a_claude_skill_asked_for_by_name_loads_later() {
     // One that another takes the place of stays off.
     let shadowed = |s: &&(&str, &str, &str)| s.1 == "off" && s.2.starts_with("shadowed");
     assert_eq!(stands.iter().filter(shadowed).count(), 1, "{stands:?}");
+    // A search gives it by its whole name alone, and it is read by that name.
+    for (query, found) in [
+        ("d", json!([])),
+        (
+            "mine",
+            json!([{"name": "mine", "description": "d",
+                    "when": "only when the user asks for it by name"}]),
+        ),
+    ] {
+        let ask = json!({"dir": w.project, "query": query});
+        let v = node.call("skill_search", ask).await.unwrap();
+        let mut all = v["skills"].as_array().unwrap().clone();
+        all.retain(|s| ["mine", "shy", "late"].contains(&s["name"].as_str().unwrap()));
+        assert_eq!(json!(all), found, "{query}");
+    }
+    let ask = json!({"dir": w.project, "name": "mine"});
+    assert_eq!(node.call("skill_read", ask).await.unwrap()["name"], "mine");
     ended(node, &w).await;
 }
 

@@ -495,6 +495,25 @@ async fn served_skills(
         .collect())
 }
 
+/// Whether `query` holds the whole of a skill's name, as one word or with its
+/// parts apart ("wrap up" for `wrap-up`). A longer name around it is another's.
+fn holds_name(query: &str, name: &str) -> bool {
+    let parts = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let name = parts(name);
+    let words: Vec<_> = query.split_whitespace().map(parts).collect();
+    let from = |at: usize| (at + 1..=words.len()).any(|to| words[at..to].concat() == name);
+    !name.is_empty() && (0..words.len()).any(from)
+}
+
+/// The skills that `query` finds, the best first. One that waits to be asked
+/// for by name comes only by its whole name, and says so: a chat that looks
+/// for a word would follow what the user kept for themselves.
 fn search_skills(skills: Vec<SeenSkill>, query: Option<&str>) -> SkillsFound {
     let words: Vec<String> = query
         .unwrap_or_default()
@@ -512,11 +531,17 @@ fn search_skills(skills: Vec<SeenSkill>, query: Option<&str>) -> SkillsFound {
                         + usize::from(about.contains(w.as_str()))
                 })
                 .sum::<usize>();
-            (words.is_empty() || score > 0).then_some((
+            let waits = super::waits(&s);
+            let found = match waits {
+                true => holds_name(query.unwrap_or_default(), &s.name),
+                false => words.is_empty() || score > 0,
+            };
+            found.then_some((
                 score,
                 FoundSkill {
                     name: s.name,
                     description: s.description,
+                    when: waits.then(|| "only when the user asks for it by name".to_owned()),
                 },
             ))
         })
@@ -591,6 +616,46 @@ fn read_skill(roots: &Roots, skill: SeenSkill) -> Result<SkillRead, Error> {
 mod tests {
     use super::*;
     use ahjo_harness_contract::shape::{Fact, Hook, Server, Setting};
+
+    #[test]
+    fn a_skill_that_waits_for_its_name_is_found_by_the_whole_of_it() {
+        let skill = |name: &str, (load, why): (Load, Option<String>)| SeenSkill {
+            name: name.into(),
+            description: "For the site.".into(),
+            load,
+            why,
+            ..SeenSkill::default()
+        };
+        let by_paths = (Load::Later, Some("its paths name when".to_owned()));
+        let (asked, setting) = (super::super::when(true), super::super::when(true).1);
+        let setting = setting.map(|why| format!("{why}, by skillOverrides in x"));
+        let found = |query: Option<&str>| {
+            let skills = vec![
+                skill("wrap-up", asked.clone()),
+                skill("deploy", (Load::Later, setting.clone())),
+                skill("styles", by_paths.clone()),
+                skill("open", super::super::when(false)),
+            ];
+            let found = search_skills(skills, query).skills.into_iter();
+            let mut found: Vec<_> = found.map(|s| (s.name, s.when)).collect();
+            found.sort();
+            found
+        };
+        let free = |name: &str| (name.to_owned(), None);
+        let waits = |name: &str| {
+            let when = "only when the user asks for it by name";
+            (name.to_owned(), Some(when.to_owned()))
+        };
+        assert_eq!(found(None), [free("open"), free("styles")]);
+        assert_eq!(found(Some("site")), [free("open"), free("styles")]);
+        for query in ["wrap-up", "please Wrap up.", "/wrap-up now", "a wrap_up"] {
+            assert_eq!(found(Some(query)), [waits("wrap-up")], "{query}");
+        }
+        assert_eq!(found(Some("deploy")), [waits("deploy")]);
+        for query in ["wrap", "up wrap", "wrap all up", "deploying", "pre-deploy"] {
+            assert_eq!(found(Some(query)), [], "{query}");
+        }
+    }
 
     /// A withheld file is named nowhere, also where nothing but a reason or a
     /// link names it.

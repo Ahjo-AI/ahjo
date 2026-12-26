@@ -1164,20 +1164,18 @@ impl HarnessPage {
             for s in &shape.servers {
                 let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
                     .map(|why| kit::note(t, sh::at_home(&why, &shape.home_dir), None));
+                // One that is off is dimmed, but not the reason why.
+                let dimmed = |d: Div| d.when(!s.on, |d| d.opacity(tokens::DIMMED));
                 let origin = pane::meta(t, s.origin.word(), None);
                 let on = s.on && sh::certain(s.basis);
                 let dot = kit::state_dot(if on { t.running } else { t.dim });
                 let run = fit.cell(s.run.clone()).text_color(t.text2);
-                let row = div()
-                    .flex()
-                    .py(px(tokens::P4))
-                    .when(!s.on, |d| d.opacity(tokens::DIMMED));
+                let row = div().flex().flex_col().py(px(tokens::P4));
                 servers = servers.child(match fit {
                     // Why it is off goes below it, whole: in line with it the
                     // end was cut off, which says what is wrong.
                     Fit::Wide => row
-                        .flex_col()
-                        .child(
+                        .child(dimmed(
                             div()
                                 .flex()
                                 .items_center()
@@ -1186,20 +1184,19 @@ impl HarnessPage {
                                 .child(div().flex_none().child(s.name.clone()))
                                 .child(run)
                                 .child(origin),
-                        )
+                        ))
                         .children(why),
                     Fit::Narrow => row
-                        .flex_col()
-                        .child(
+                        .child(dimmed(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(size::HEAD_GAP))
                                 .child(dot)
                                 .child(div().min_w_0().child(s.name.clone())),
-                        )
-                        .child(run)
-                        .child(why.unwrap_or(origin)),
+                        ))
+                        .child(dimmed(run))
+                        .child(why.unwrap_or_else(|| dimmed(origin))),
                 });
             }
             out = out.child(servers);
@@ -1564,11 +1561,13 @@ impl HarnessPage {
                     t.text2
                 })
                 .child(match (why, s.load) {
-                    // It can still be used, so what it is for counts too.
-                    (Some(why), Load::Later) => div()
-                        .child(s.description.clone())
-                        .child(kit::note(t, why, None)),
-                    (why, _) => div().child(why.unwrap_or_else(|| s.description.clone())),
+                    (Some(why), Load::Off) => div().child(why),
+                    // It can be used, so what it is for counts too.
+                    (why, _) => div()
+                        .when(!s.description.is_empty(), |d| {
+                            d.child(s.description.clone())
+                        })
+                        .children(why.map(|why| kit::note(t, why, None))),
                 });
             let origin = pane::meta(t, s.origin.word(), None);
             let row = match fit {
