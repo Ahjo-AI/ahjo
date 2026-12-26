@@ -26,7 +26,7 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::frames;
-use crate::hub::{Hub, HubSent};
+use crate::hub::{Hub, HubSent, Meets};
 use crate::launch::Config;
 use crate::launcher::Launcher;
 
@@ -212,7 +212,11 @@ impl Terminal {
                 // Queued here, in order with input; tmux's answer is
                 // awaited in a task so it holds up nothing else.
                 let above = above.map(|bytes| bytes as usize);
-                let queued = hub.deliver_as(pane, text, enter, ready, above).await;
+                let meets = match ready {
+                    true => Meets::Starting,
+                    false => Meets::Open,
+                };
+                let queued = hub.deliver_as(pane, text, enter, meets, above).await;
                 let outbox = outbox.clone();
                 tokio::spawn(async move {
                     let delivered = match queued {

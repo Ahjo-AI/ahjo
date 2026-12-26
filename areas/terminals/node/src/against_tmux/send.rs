@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_term::backend::tmux::Socket;
 use ahjo_term::backend::{Attaching, Backend, Reply, Stream};
-use ahjo_term::engine::{Engine, NotReady, NotSubmitted, PaneInputBlocked};
+use ahjo_term::engine::{Asked, Engine, NotReady, NotSubmitted, PaneInputBlocked};
 use ahjo_testkit::fresh_dir;
 use ahjo_testkit::tmux::{Server, eventually, write_script};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -187,6 +187,139 @@ async fn a_mode_entered_after_the_paste_leaves_the_text_without_enter() {
         read_back(&server, &engine, pane, &file).await,
         "keep this draft"
     );
+    engine.stop().await;
+}
+
+/// A recorded screen of a harness, drawn after `first` by a program that
+/// writes what it reads, `cat -v`, to `file`.
+fn asking_session(server: &Server, fixture: &str, first: &str, file: &std::path::Path) {
+    let screen = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../engine/term/tests/fixtures/waiting")
+        .join(fixture);
+    let program = format!(
+        "{first} cat '{}'; stty raw -echo; exec cat -v > '{}'",
+        screen.display(),
+        file.display()
+    );
+    // Taller than the recordings, so that none scrolls off.
+    let size = ["-x", "120", "-y", "50"];
+    let new = ["new-session", "-d", "-s", "agent"];
+    server.run(&[&new[..], &size, &[&program]].concat());
+    server.run(&["set-option", "-w", "-t", "agent", "remain-on-exit", "on"]);
+}
+
+/// The only session's pane, whose screen the engine may not have read.
+async fn unread_pane(engine: &Engine) -> u32 {
+    engine.fresh().await;
+    eventually("the pane listed", || {
+        Some(engine.sessions().first()?.panes.first()?.id)
+    })
+    .await
+}
+
+/// ahjo-s06v: a send's Enter chose the marked option, in the user's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_with_enter_never_answers_what_a_harness_asks() {
+    for (fixture, question) in [
+        ("claude-permission.txt", "Do you want to"),
+        ("claude-ask.txt", "?"),
+        ("claude-trust-unnumbered.txt", "?"),
+        ("codex-exec.txt", "?"),
+        ("codex-update.txt", "Update available"),
+        ("codex-question-words.txt", "Share details."),
+        ("codex-form.txt", "Complete your order"),
+        ("antigravity-trust.txt", "Do you trust"),
+        ("freehand-trust.txt", "Do you trust"),
+    ] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let file = scratch_file(&server, "asks");
+        asking_session(&server, fixture, "", &file);
+        eventually("the program to read", || {
+            (server.display("agent", "#{pane_current_command}") == "cat" && file.exists())
+                .then_some(())
+        })
+        .await;
+        let engine = Engine::start(server.socket());
+        let pane = unread_pane(&engine).await;
+        for text in ["carry on", ""] {
+            let sent = engine.deliver(pane, text.into(), true).await.unwrap();
+            let error = sent.await.expect_err(fixture);
+            assert!(error.is::<Asked>(), "{fixture}: {error:#}");
+            assert!(error.to_string().contains(question), "{fixture}: {error:#}");
+        }
+        // The answer meant for it goes in, and so do the user's keys.
+        let answer = engine.deliver_answer(pane, "blue".into()).await.unwrap();
+        answer.await.expect(fixture);
+        engine.send_input(pane, b"x\r".to_vec()).await.unwrap();
+        let read = eventually("the keys", || {
+            let read = std::fs::read_to_string(&file).ok()?;
+            read.contains('x').then_some(read)
+        })
+        .await;
+        assert!(read.starts_with("blue^Mx"), "{fixture}: {read:?}");
+        let _ = std::fs::remove_file(&file);
+        engine.stop().await;
+    }
+}
+
+/// The same for a question that is drawn once the text is in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_after_the_paste_gets_no_enter() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = scratch_file(&server, "asks-late");
+    let first = "stty raw -echo; echo ready; head -c 5 > /dev/null; stty sane;";
+    asking_session(&server, "claude-permission.txt", first, &file);
+    eventually("the program to read", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "agent"]);
+        screen.contains("ready").then_some(())
+    })
+    .await;
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let sent = engine.deliver(pane, "hello".into(), true).await.unwrap();
+    let error = sent.await.unwrap_err();
+    assert!(error.is::<NotSubmitted>(), "{error:#}");
+    assert!(error.to_string().contains("Do you want to"), "{error:#}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    let _ = std::fs::remove_file(&file);
+    engine.stop().await;
+}
+
+/// A question that a harness which has gone left above its shell's prompt is
+/// nobody's: the shell takes its line.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_left_above_a_shells_prompt_holds_nothing_back() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let screen = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../engine/term/tests/fixtures/waiting/claude-permission.txt");
+    let bash = format!(
+        "cat '{}'; PS1='$ ' exec bash --noprofile --norc -i",
+        screen.display()
+    );
+    let new = ["new-session", "-d", "-s", "agent", "-x", "120", "-y", "40"];
+    server.run(&[&new[..], &[&bash]].concat());
+    eventually("the prompt", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "agent"]);
+        screen.contains("Esc to cancel$").then_some(())
+    })
+    .await;
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let line = "echo sent-$((6*7))".to_owned();
+    let sent = engine.deliver(pane, line, true).await.unwrap();
+    sent.await.expect("the shell's own line");
+    eventually("the line to run", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "agent"]);
+        screen.contains("sent-42").then_some(())
+    })
+    .await;
     engine.stop().await;
 }
 

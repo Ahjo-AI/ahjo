@@ -121,6 +121,38 @@ fn a_gone_session_s_answer_starts_a_fresh_session_in_its_project(cx: &mut gpui::
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A start that fails keeps its button on what says so: the same can be tried
+/// again, and his answer is not lost (ahjo-q8ns).
+#[gpui::test]
+fn a_start_that_fails_can_be_tried_again(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![gone_ask(
+        "AH93",
+        "ctx-rhn",
+        "brain-retrieval-quality",
+        "2026-12-10T09:00:00+00:00",
+    )]);
+    let node = FakeNode::start(&["ahjo-lead"], PROJECTS);
+    node.state.lock().unwrap().fails_launches = 1;
+    let dir = scratch("handover-again");
+    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    answer(cx, &desk);
+    let (_, act) = offered(&app, cx);
+    click(cx, "status-action");
+    until(cx, "the failure", |cx| {
+        app.read_with(cx, |a, cx| {
+            let said = a.frame.read(cx).status_shown();
+            said.is_some_and(|said| said.text.contains("AH93 went nowhere: tmux"))
+        })
+    });
+    assert_eq!(offered(&app, cx).1, act, "the same button");
+    click(cx, "status-action");
+    until(cx, "the ask tied to the fresh session", |_| {
+        desk.posts().iter().any(|(p, _)| p.ends_with("/session"))
+    });
+    assert_eq!(node.launched().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// One session per project: where a live session already works on the
 /// project's asks, the answer goes there instead of to a new one.
 #[gpui::test]
