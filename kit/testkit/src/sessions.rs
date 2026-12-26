@@ -120,6 +120,7 @@ impl FakeSessions {
             }],
             seat: None,
             facts: None,
+            counted: None,
             activity: Activity::default(),
             waiting: vec![],
             user: user.map(str::to_owned),
