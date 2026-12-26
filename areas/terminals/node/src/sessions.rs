@@ -143,8 +143,11 @@ impl Sessions for Provided {
         Box::pin(async move {
             let (server, local) = self.hub.pane(pane).context("unknown pane")?;
             let target = format!("%{local}");
+            // A relay binds its agent's transcript by it, and would go on
+            // without: it waits instead.
             let pid = server
-                .backend()
+                .engine
+                .unhurried()
                 .command(&["display-message", "-p", "-t", &target, "#{pane_pid}"])
                 .await?;
             pid.trim()

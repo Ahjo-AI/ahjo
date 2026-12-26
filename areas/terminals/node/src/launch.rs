@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::agent_events::hooks::{self, Hooks};
 use ahjo_term::backend::Backend;
-use ahjo_term::engine::{DEDICATED_MARK, Engine, ISSUE_MARK, dedicated_to};
+use ahjo_term::engine::{DEDICATED_MARK, Engine, ISSUE_MARK, Unanswered, dedicated_to};
 pub use ahjo_terminals_contract::Launch;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -395,8 +395,8 @@ pub async fn launch(
             dedicate(backend, &id, Some(issue)).await
         };
         if let Err(error) = marked.await {
-            let _ = run(backend, &["kill-session", "-t", &id]).await;
-            return Err(error.context("marking the new session with its issue"));
+            let error = error.context("marking the new session with its issue");
+            return Err(undo(engine, &id, error).await);
         }
     }
 
@@ -407,8 +407,7 @@ pub async fn launch(
         Err(error) => Err(error.into()),
     };
     if let Err(error) = sizing {
-        let _ = run(backend, &["kill-session", "-t", &id]).await;
-        return Err(error.context("sizing the new session"));
+        return Err(undo(engine, &id, error.context("sizing the new session")).await);
     }
     // Listed now, though nobody may be looking at the list.
     engine.fresh().await;
@@ -568,7 +567,7 @@ pub async fn delete(backend: &dyn Backend, session: &str, created: Option<i64>) 
     }
     tokio::time::timeout(TMUX_TIMEOUT, backend.end_session(session, created))
         .await
-        .context("ending the session took too long")?
+        .context("ending the session took too long; it may still end once its server answers")?
 }
 
 /// Renames exactly the session with this id. tmux refuses a name another
@@ -638,11 +637,49 @@ fn is_session_id(id: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Runs a command on the backend, returning its reply.
+/// Ends the session a launch made and could not finish, and gives back why.
+/// A server that does not answer ends it when it does; the launch does not
+/// wait for that, and says so.
+async fn undo(engine: &Engine, id: &str, why: anyhow::Error) -> anyhow::Error {
+    let (backend, session) = (engine.unhurried().clone(), id.to_owned());
+    let mut ending = tokio::spawn(async move {
+        let ended = backend.command(&["kill-session", "-t", &session]).await;
+        if let Err(error) = &ended {
+            eprintln!("ahjo: ending {session}, whose launch failed: {error:#}");
+        }
+        ended.map(|_| ())
+    });
+    match tokio::time::timeout(TMUX_TIMEOUT, &mut ending).await {
+        Ok(Ok(Ok(()))) => why,
+        Ok(Ok(Err(error))) => why.context(format!("session {id} is left: {error:#}")),
+        Ok(Err(error)) => why.context(format!("session {id} is left: {error}")),
+        Err(_) => why.context(format!(
+            "session {id} is there until its server answers, and is then ended"
+        )),
+    }
+}
+
+/// Runs a command on the backend, returning its reply. One given up on may
+/// still be done: tmux does what it has read, though nobody waits for it.
 async fn run(backend: &dyn Backend, args: &[&str]) -> Result<String> {
     (backend.command_within(args, TMUX_TIMEOUT))
         .await
-        .with_context(|| format!("command {}", args[0]))
+        .map_err(|error| {
+            let unanswered = error.downcast_ref::<Unanswered>();
+            let what = match unanswered.is_some_and(|it| it.was_asked) && !is_read(args[0]) {
+                true => format!(
+                    "command {} may still be done once the server answers",
+                    args[0]
+                ),
+                false => format!("command {}", args[0]),
+            };
+            error.context(what)
+        })
+}
+
+/// Whether the command only asks, so that nothing is done late.
+fn is_read(command: &str) -> bool {
+    ["display-message", "show-environment"].contains(&command)
 }
 
 #[cfg(test)]
