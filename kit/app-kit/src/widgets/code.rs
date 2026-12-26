@@ -25,6 +25,9 @@ use gpui::{
 use std::ops::Range;
 use std::time::Instant;
 
+/// In its key context while it is edited, not only read.
+pub const EDITING: &str = "Editing";
+
 /// A tab shows as this many spaces.
 const TAB_SHOWN: usize = 4;
 /// Tab inserts this (CHROTE Editor.tsx).
@@ -1880,7 +1883,11 @@ impl Render for Code {
         div()
             .id("code")
             .debug_selector(|| "code".into())
-            .key_context("Code")
+            .key_context(if self.editable {
+                "Code Editing"
+            } else {
+                "Code"
+            })
             .track_focus(&self.focus)
             .size_full()
             .bg(t.bg)

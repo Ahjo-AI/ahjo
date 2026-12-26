@@ -65,6 +65,9 @@ pub struct KeptTab {
     /// Its own page shows the same, so it stands beside the others alone.
     #[serde(skip_serializing_if = "is_false")]
     pub off_its_page: bool,
+    /// A command opened it in the hidden panel, and the user has not seen it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub waits: bool,
 }
 
 fn is_first(at: &usize) -> bool {
@@ -95,7 +98,9 @@ impl KeptPanels {
                     .filter_map(|part| {
                         let (names, tabs): (Vec<&str>, Vec<KeptTab>) = (part.tabs())
                             .filter_map(|(content, preview)| {
-                                Some((content.name(), KeptTab::of(content, preview, cx)?))
+                                let mut tab = KeptTab::of(content, preview, cx)?;
+                                tab.waits = panel.parts().waits(content.name());
+                                Some((content.name(), tab))
                             })
                             .unzip();
                         // The one shown may not come back: the last of the
@@ -168,6 +173,12 @@ impl KeptPanels {
             (panel.name.clone(), last, parts)
         });
         panels.put_back(all.collect(), self.last, self.is_open);
+        for (at, panel) in self.all.iter().enumerate() {
+            let tabs = panel.parts.iter().flat_map(|part| &part.tabs);
+            for tab in tabs.filter(|tab| tab.waits) {
+                panels.put_back_news(at, &format!("{}/{}", tab.page, tab.name));
+            }
+        }
         panels
     }
 }
@@ -188,6 +199,7 @@ impl KeptTab {
             label: content.label(cx).to_string(),
             preview,
             off_its_page: content.on == SideOn::OtherPages,
+            waits: false,
         })
     }
 

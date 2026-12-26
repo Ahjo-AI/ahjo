@@ -2304,6 +2304,9 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
     let mut two = tab("toy-a", "two", Some("toy-node"));
     two["preview"] = true.into();
     two["place"] = "half way down".into();
+    // A command opened it in the hidden panel, and the user has not seen it.
+    let mut refused = tab("toy-a", "refused", None);
+    refused["waits"] = true.into();
     let kept = serde_json::json!({
         "last": 0,
         "is_open": true,
@@ -2315,7 +2318,7 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
             { "name": "Review", "parts": [
                 { "share": 1.0, "shown": 1, "tabs": [
                     tab("no-such-page", "four", None),
-                    tab("toy-a", "refused", None),
+                    refused,
                 ] },
             ] },
         ],
@@ -2351,6 +2354,7 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(now, kept, "kept as they came, shown or not");
+    assert!(drawn(cx, "panel-news-1") && !drawn(cx, "panel-news-0"));
 
     click(cx, "panel-tab-toy-a/two");
     cx.run_until_parked();
@@ -2365,6 +2369,7 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
     // so does what no page here knows.
     click(cx, "panel-name-1");
     cx.run_until_parked();
+    assert!(!drawn(cx, "panel-news-1"), "it is seen");
     let gone = "empty-This app can no longer open it.";
     assert!(drawn(cx, gone));
     click(cx, "panel-tab-no-such-page/four");

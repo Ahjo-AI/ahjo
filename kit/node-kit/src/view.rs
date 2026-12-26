@@ -295,9 +295,12 @@ pub(crate) fn commands(views: &Arc<Views>, node: NodeId) -> Vec<Command> {
                         "view send needs the text to send",
                     ));
                 }
-                views
-                    .open(json!({ "do": "send", "reference": args.text }))
-                    .await
+                let mut command = json!({ "do": "send", "reference": args.text });
+                // The app opens its panel for the user alone.
+                if crate::from::by_user() {
+                    command["by_user"] = json!(true);
+                }
+                views.open(command).await
             }
         }),
         Command::for_request(Effect::Reads, move |args: SettingList| {
@@ -349,6 +352,10 @@ fn open_command(args: ViewOpen, node: &NodeId) -> Result<Value, Error> {
     }
     if !shown.is_empty() {
         command["node"] = json!(node);
+    }
+    // Only what the user opens may change what they see and its size.
+    if crate::from::by_user() {
+        command["by_user"] = json!(true);
     }
     Ok(command)
 }

@@ -84,12 +84,19 @@ impl Terminals {
                 continue;
             }
             let active = shown && ws.active == i;
-            let marked = self.tab_marked(i);
+            let offered = self.offered_in(i, cx);
+            let marked = self.tab_marked(i) || !offered.is_empty();
             bar = bar.child(
                 kit::tab(&t, ("terminal-tab", i), active, cx)
                     .debug_selector(|| format!("tab-sessions-{i}"))
                     .child(kit::tab_label(&tab_label(tb, i)))
                     .when(marked, |d| d.child(kit::waiting_dot(&t)))
+                    .when(!offered.is_empty(), |d| {
+                        let name = format!("offered-sessions-{i}");
+                        let words = offered.join(", ");
+                        d.child(div().debug_selector(move || name))
+                            .tooltip(kit::tip(format!("A command asks to show {words}.")))
+                    })
                     .on_click(
                         cx.listener(move |s, _, window, cx| s.run(Action::Tab(i), window, cx)),
                     )

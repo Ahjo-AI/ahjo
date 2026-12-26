@@ -282,6 +282,7 @@ impl Terminals {
                     let in_focused = self.in_focused(&key);
                     let corner = match self.row_marks(s) {
                         (Some(_), _) => Some(ask_mark(&t, &key)),
+                        _ if self.is_offered(s, cx) => Some(offered_dot(&t, &key)),
                         (None, Some(e)) => Some(event_dot(&t, &key, &e)),
                         (None, None) => None,
                     };
@@ -458,6 +459,7 @@ impl Terminals {
                 .as_ref()
                 .map_or(self.rail_shown.first() == Some(&key), |k| *k == key);
         let (asks, mark) = self.row_marks(s);
+        let is_offered = self.is_offered(s, cx);
         let activity = if live {
             sessions::activity(s, super::page::now_ms())
         } else {
@@ -519,6 +521,7 @@ impl Terminals {
                     .justify_center()
                     .map(|d| match (&asks, &mark) {
                         (Some(_), _) => d.child(ask_mark(t, &key)),
+                        _ if is_offered => d.child(offered_dot(t, &key)),
                         (None, Some(e)) => d.child(event_dot(t, &key, e)),
                         (None, None) => d,
                     }),
@@ -785,21 +788,25 @@ impl Terminals {
                     })),
             )
             // Escape is the program's here, unlike every other layer, so
-            // the way out says its key where it is seen. The shell draws
-            // the close control at the page's top right.
+            // the way out says its key where it is seen.
             .child(
                 div()
                     .flex_none()
                     .text_size(px(size::SMALL))
                     .text_color(t.dim)
                     .child("Shift+Esc"),
+            )
+            .child(
+                kit::close(&t, "peek-close", None)
+                    .on_click(cx.listener(|s, _, _, cx| s.close(super::surface::PEEK, cx))),
             );
         let live = match (&session, pane) {
             (Some(s), Some(pane)) if away.is_none() => self.source(PEEK_SLOT, pane, s),
             _ => None,
         };
+        let has_keys = self.peek.as_ref().is_some_and(|p| p.has_keys);
         let body: AnyElement = match (live, &session) {
-            (Some(src), _) => self.term_body(PEEK_SLOT, src, true, &t, cx),
+            (Some(src), _) => self.term_body(PEEK_SLOT, src, has_keys, &t, cx),
             (None, None) => kit::note(&t, format!("{} is not running.", key.name), None)
                 .p(px(16.))
                 .into_any_element(),
@@ -823,6 +830,9 @@ impl Terminals {
                 .inset_0()
                 .occlude()
                 .track_focus(&self.peek_focus)
+                .when(self.slot_pane(super::page::PEEK_SLOT).is_some(), |d| {
+                    d.key_context(ahjo_app_kit::widgets::TYPED_INTO)
+                })
                 .capture_any_mouse_down(cx.listener(|s, _, _, _| s.acted = true))
                 .capture_key_down(cx.listener(|s, _, _, _| s.acted = true))
                 .on_key_down(cx.listener(Self::term_key))
@@ -840,7 +850,12 @@ impl Terminals {
                         .flex_col()
                         .bg(t.surface)
                         .border_1()
-                        .border_color(t.accent)
+                        .border_color(if has_keys { t.accent } else { t.divider })
+                        // A press anywhere in it takes the keyboard, which
+                        // one that a command opened left where it was.
+                        .capture_any_mouse_down(
+                            cx.listener(|s, _, window, cx| s.give_peek_keys(window, cx)),
+                        )
                         // Its terminal hears the pointer as a window's does;
                         // no press reaches the scrim, which would close it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -992,6 +1007,18 @@ fn event_dot(t: &Theme, key: &Key, e: &AgentEvent) -> AnyElement {
         .flex_none()
         .child(kit::state_dot(colour))
         .tooltip(move |_, cx| cx.new(|_| kit::Tip(why.into())).into())
+        .into_any_element()
+}
+
+/// A session a command asked to show while the user typed.
+fn offered_dot(t: &Theme, key: &Key) -> AnyElement {
+    let name = format!("offered-{}", key.text());
+    div()
+        .id(gpui::SharedString::from(name.clone()))
+        .debug_selector(move || name)
+        .flex_none()
+        .child(kit::waiting_dot(t))
+        .tooltip(kit::tip("A command asks to show it"))
         .into_any_element()
 }
 
