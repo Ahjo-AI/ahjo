@@ -49,6 +49,19 @@ pub struct Session {
 
 tokio::task_local! {
     static SENDER: Option<Session>;
+    static BY_USER: bool;
+}
+
+/// Whether the current command's call says that the user pressed it in
+/// another app ([`ahjo_core::view::BY_USER`]); a call that says nothing is
+/// an agent's.
+pub fn by_user() -> bool {
+    BY_USER.try_with(|by_user| *by_user).unwrap_or(false)
+}
+
+/// `work` run as a call that says so, or not.
+pub(crate) async fn scope_by_user<F: std::future::Future>(by_user: bool, work: F) -> F::Output {
+    BY_USER.scope(by_user, work).await
 }
 
 /// The agent session the current command's call came from; none outside a
@@ -67,8 +80,8 @@ pub(crate) async fn scope<F: std::future::Future>(sender: Option<Session>, work:
 pub(crate) fn carry<F: std::future::Future>(
     work: F,
 ) -> impl std::future::Future<Output = F::Output> {
-    let sender = sender();
-    async move { SENDER.scope(sender, work).await }
+    let (sender, by_user) = (sender(), by_user());
+    async move { BY_USER.scope(by_user, SENDER.scope(sender, work)).await }
 }
 
 impl Session {

@@ -70,13 +70,21 @@ pub fn reference(file: &str) -> String {
     format!("brain page {file}")
 }
 
+/// The call that hands `text` to Swarm's Send, saying that the user pressed
+/// it: for an agent's Swarm opens no panel.
+fn call(text: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "view_send", "arguments": { "text": text },
+            "_meta": { ahjo_app_kit::view::BY_USER: true },
+        },
+    })
+}
+
 /// Hands `text` to Swarm's Send.
 pub async fn send(node: &str, text: &str) -> Result<(), Error> {
-    let call = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "view_send", "arguments": { "text": text } },
-    })
-    .to_string();
+    let call = call(text).to_string();
     let body = Some(("application/json", call.as_bytes()));
     let (status, answer) = http::send(node, "POST", "/mcp", &[], body, WAIT)
         .await
@@ -131,6 +139,14 @@ fn read_answer(body: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_says_that_the_user_pressed_it() {
+        assert_eq!(
+            call("a")["params"]["_meta"],
+            json!({ "ahjo/by-user": true })
+        );
+    }
 
     #[test]
     fn the_nodes_answer_says_whether_swarm_took_it() {
