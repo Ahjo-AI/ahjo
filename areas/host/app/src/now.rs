@@ -6,7 +6,7 @@
 //! there, so nothing on the page moves when something goes wrong.
 
 use crate::host_store::{self as store, Figure, NodeHost, State, Trouble, percent};
-use crate::load_store::{gb, gb_fine};
+use crate::load_store::{GB, gb, gb_fine};
 use crate::page::HostPage;
 use ahjo_app_kit::{
     clock::hhmm,
@@ -46,6 +46,33 @@ struct Read {
     share: Option<f32>,
     figure: String,
     under: String,
+    /// What is used, in two parts of the whole with the words for each,
+    /// where the node tells them apart.
+    parts: Option<([f32; 2], [String; 2])>,
+}
+
+/// Windows' memory in use as its two parts, Windows itself and what it holds
+/// for Linux. None when the node does not tell them apart.
+fn windows_parts(r: &Reading) -> Option<([f32; 2], [String; 2])> {
+    let Usage { used, total } = r.windows_memory?;
+    let held = r.windows_held_for_linux?;
+    let itself = used.checked_sub(held).filter(|_| total > 0)?;
+    let share = |bytes: u64| bytes as f32 / total as f32;
+    // In whole gigabytes the two shown make the sum shown.
+    let whole = |bytes: u64| (bytes as f64 / GB).round() as u64;
+    let [first, second] = if itself.min(held) as f64 >= 10. * GB {
+        let of_linux = whole(held);
+        [whole(used) - of_linux, of_linux].map(|n| format!("{n} GB"))
+    } else {
+        [itself, held].map(gb_fine)
+    };
+    Some((
+        [share(itself), share(held)],
+        [
+            format!("Windows itself {first}"),
+            format!("held for Linux {second}"),
+        ],
+    ))
 }
 
 impl Dial {
@@ -86,6 +113,7 @@ impl Dial {
             } else {
                 "not read".into()
             },
+            parts: None,
         };
         let memory = |u: Option<Usage>| {
             share(
@@ -103,6 +131,7 @@ impl Dial {
                     Some(_) => of_threads,
                     None => "not read".into(),
                 },
+                parts: None,
             },
             Dial::Graphics => {
                 let card = r.gpus.first();
@@ -113,7 +142,10 @@ impl Dial {
                 )
             }
             Dial::Memory => memory(r.memory),
-            Dial::Windows => memory(r.windows_memory),
+            Dial::Windows => Read {
+                parts: windows_parts(r),
+                ..memory(r.windows_memory)
+            },
         }
     }
 
@@ -200,9 +232,25 @@ impl HostPage {
         // What is not now is not drawn as if it were.
         let stands = !self.hosts.figures_unread(node) && !old;
         let mut row = div().flex().flex_1().gap(px(size::POPUP_GAP));
-        for d in dials(s, r, windows) {
+        let shown = dials(s, r, windows);
+        let place = 1. / shown.len() as f32;
+        let mut key = None;
+        for d in shown {
             let read = d.read(s, r);
             let failing = stands && d.failing(&troubles);
+            let (parts, words) = read.parts.unzip();
+            if let Some(words) = words {
+                // Under its dial, the row's last, and out to the left where
+                // that place is too narrow for the words.
+                key = Some(
+                    div().flex().justify_end().child(
+                        dial::split_key(t, words, failing)
+                            .debug_selector(|| "now-windows-parts".into())
+                            .min_w(gpui::relative(place))
+                            .when(!stands, |x| x.opacity(crate::tokens::FADED)),
+                    ),
+                );
+            }
             let selector = format!(
                 "now-{}-{}{}",
                 d.key(),
@@ -232,8 +280,11 @@ impl HostPage {
                     .cursor_pointer()
                     .hover(|x| x.bg(t.raised))
                     .child(
-                        dial::dial(t, read.share, read.figure, failing)
-                            .when(!stands, |x| x.opacity(crate::tokens::FADED)),
+                        match parts {
+                            Some(parts) => dial::split(t, parts, read.figure, failing),
+                            None => dial::dial(t, read.share, read.figure, failing),
+                        }
+                        .when(!stands, |x| x.opacity(crate::tokens::FADED)),
                     )
                     .child(
                         div()
@@ -288,6 +339,7 @@ impl HostPage {
             crate::load::card(t, "Now")
                 .debug_selector(|| "now".into())
                 .child(row)
+                .children(key)
                 .child(foot),
         )
     }
@@ -462,6 +514,36 @@ mod tests {
         let s = state(Some(12.));
         let read = Dial::Load.read(&s, s.latest.as_ref().unwrap());
         assert_eq!((read.share, read.figure.as_str()), (Some(0.5), "12.0"));
+    }
+
+    #[test]
+    fn windows_memory_is_told_in_parts_that_make_its_sum() {
+        let mut s = state(None);
+        let gib = |g: f64| (g * GB) as u64;
+        let r = s.latest.as_mut().unwrap();
+        r.windows_memory = Some(Usage {
+            used: gib(52.),
+            total: gib(62.),
+        });
+        // From a node that does not tell them apart: today's dial.
+        assert_eq!(
+            Dial::Windows.read(&s, s.latest.as_ref().unwrap()).parts,
+            None
+        );
+        let read = |s: &mut State, held: f64| {
+            s.latest.as_mut().unwrap().windows_held_for_linux = Some(gib(held));
+            Dial::Windows.read(s, s.latest.as_ref().unwrap())
+        };
+        // 22.5 and 29.5, which alone would read as 23 and 30.
+        let told = read(&mut s, 29.5);
+        let (parts, words) = told.parts.unwrap();
+        assert_eq!(words, ["Windows itself 22 GB", "held for Linux 30 GB"]);
+        assert!((parts[0] + parts[1] - told.share.unwrap()).abs() < 1e-5);
+        assert_eq!(told.under, "52 GB of 62 GB");
+        let (_, words) = read(&mut s, 46.5).parts.unwrap();
+        assert_eq!(words, ["Windows itself 5.5 GB", "held for Linux 46 GB"]);
+        // More than is used is no part of it.
+        assert_eq!(read(&mut s, 53.).parts, None);
     }
 
     #[test]

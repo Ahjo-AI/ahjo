@@ -3,7 +3,8 @@
 //! attempt the loop settled on, the one the window opens on, and which two
 //! stand side by side.
 
-use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, StepAttempt, StepAttempts};
+use super::prices::Prices;
+use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, RunProjection, StepAttempt, StepAttempts};
 use std::collections::HashSet;
 use time::OffsetDateTime;
 
@@ -158,20 +159,51 @@ pub fn outcome_word(o: Outcome) -> &'static str {
     }
 }
 
-/// `waiting` names the gates that wait for the user.
-pub fn outcome(a: &StepAttempt, waiting: &HashSet<String>) -> Outcome {
+/// Who still decides on a run's attempts.
+#[derive(Clone, Debug, Default)]
+pub struct Deciding {
+    /// The gates that wait for the user.
+    pub waiting: HashSet<String>,
+    /// The run is blocked or over: no judge works on it.
+    pub is_stopped: bool,
+}
+
+impl Deciding {
+    pub fn of(run: &RunProjection) -> Self {
+        Self {
+            waiting: (run.waiting_gates.iter())
+                .map(|gate| gate.gate_id.clone())
+                .collect(),
+            is_stopped: run.r#final || run.status == "blocked",
+        }
+    }
+
+    /// What `gate` is at while its verdict is pending.
+    fn pending(&self, gate: &str) -> Outcome {
+        if self.waiting.contains(gate) {
+            Outcome::Waiting
+        } else if self.is_stopped {
+            Outcome::Stopped
+        } else {
+            Outcome::Judging
+        }
+    }
+}
+
+pub fn outcome(a: &StepAttempt, deciding: &Deciding) -> Outcome {
     if a.picked.is_some() {
         return Outcome::Picked;
     }
     if a.status == "running" {
         return Outcome::Running;
     }
-    let pending: Vec<_> = a.verdicts.iter().filter(|v| v.pending).collect();
-    if !pending.is_empty() {
-        return if pending.iter().any(|v| waiting.contains(&v.gate_id)) {
+    let pending = |v: &AttemptVerdict| v.pending.then(|| deciding.pending(&v.gate_id));
+    let mut pending: Vec<_> = a.verdicts.iter().filter_map(pending).collect();
+    if let Some(any) = pending.pop() {
+        return if pending.contains(&Outcome::Waiting) {
             Outcome::Waiting
         } else {
-            Outcome::Judging
+            any
         };
     }
     if a.verdicts.iter().any(|v| v.verdict == "fail") {
@@ -193,7 +225,7 @@ pub fn settled(attempts: &[StepAttempt]) -> Option<i64> {
     if let Some(p) = attempts.iter().find(|a| a.picked.is_some()) {
         return Some(p.attempt);
     }
-    let none = HashSet::new();
+    let none = Deciding::default();
     (attempts.iter().rev())
         .find(|a| outcome(a, &none) == Outcome::Pass)
         .map(|a| a.attempt)
@@ -257,18 +289,14 @@ fn step_past(numbers: &[i64], current: i64, delta: i64, other: Option<i64>) -> i
 }
 
 /// A verdict as one line: "Review · ✕ fail · you".
-pub fn verdict_headline(v: &AttemptVerdict, waiting: &HashSet<String>) -> String {
+pub fn verdict_headline(v: &AttemptVerdict, deciding: &Deciding) -> String {
     let gate = if v.gate_title.is_empty() {
         &v.gate_id
     } else {
         &v.gate_title
     };
     if v.pending {
-        let word = if waiting.contains(&v.gate_id) {
-            "waiting for you"
-        } else {
-            "judging"
-        };
+        let word = outcome_word(deciding.pending(&v.gate_id));
         return format!("{gate} · {word}");
     }
     if v.superseded {
@@ -323,8 +351,14 @@ pub fn timing(a: &StepAttempt, now: OffsetDateTime) -> String {
 
 /// Who worked one seat of an attempt, then what it spent once a turn
 /// finished: `Builder · Claude claude-opus-5-5 · high`
-/// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`.
-pub fn seat_lines(seat: &AttemptSeat) -> (String, Option<String>) {
+/// and `1.2k in · 5.0k cache write · 240k cache read · 3.1k out · 4m 12s`,
+/// then the turns that leaves out, and what it cost or the model that has
+/// no price in the settings. A turn still at work is no turn left out.
+pub fn seat_lines(
+    seat: &AttemptSeat,
+    prices: &Prices,
+    attempt: &StepAttempt,
+) -> (String, Option<String>) {
     use super::words::{agent_name, harness_name, span};
     let mut who = vec![agent_name(&seat.agent)];
     let harness = harness_name(&seat.harness);
@@ -336,18 +370,27 @@ pub fn seat_lines(seat: &AttemptSeat) -> (String, Option<String>) {
     if !seat.effort.is_empty() {
         who.push(seat.effort.clone());
     }
-    let spent = seat.tokens.map(|t| {
-        let mut parts = vec![
+    let mut parts = vec![];
+    if let Some(t) = seat.tokens {
+        parts = vec![
             format!("{} in", count(t.input)),
             format!("{} cache write", count(t.cache_write)),
             format!("{} cache read", count(t.cache_read)),
             format!("{} out", count(t.output)),
         ];
-        if seat.wall_ms > 0 {
-            parts.push(span((seat.wall_ms / 1000) as i64));
-        }
-        parts.join(" · ")
-    });
+    }
+    match (seat.tokens, seat.uncounted_turns) {
+        (_, 0) => {}
+        _ if attempt.status == "running" => {}
+        (None, _) => parts.push("tokens not known".into()),
+        (Some(_), 1) => parts.push("1 turn\u{2019}s tokens not known".into()),
+        (Some(_), n) => parts.push(format!("{n} turns\u{2019} tokens not known")),
+    }
+    if seat.wall_ms > 0 && !parts.is_empty() {
+        parts.push(span((seat.wall_ms / 1000) as i64));
+    }
+    parts.extend(prices.seat(seat, attempt).price_words());
+    let spent = (!parts.is_empty()).then(|| parts.join(" · "));
     (who.join(" · "), spent)
 }
 
@@ -392,15 +435,36 @@ mod tests {
     }
 
     #[test]
+    fn a_seats_turn_is_not_said_to_be_unknown_while_it_works() {
+        let said = |status: &str, seat: serde_json::Value| {
+            let seat = serde_json::from_value(seat).unwrap();
+            seat_lines(&seat, &Prices::default(), &attempt(1, status, "")).1
+        };
+        let first = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1});
+        assert_eq!(said("running", first.clone()), None);
+        assert_eq!(said("stopped", first).as_deref(), Some("tokens not known"));
+        let later = serde_json::json!({"seat_id":"s","harness":"claude","uncounted_turns":1,
+            "tokens":{"input":1,"cache_write":2,"cache_read":3,"output":4}});
+        let counted = "1 in · 2 cache write · 3 cache read · 4 out";
+        assert_eq!(said("running", later.clone()).as_deref(), Some(counted));
+        assert_eq!(
+            said("stopped", later),
+            Some(format!("{counted} · 1 turn\u{2019}s tokens not known"))
+        );
+    }
+    #[test]
     fn an_attempt_reads_as_its_gates_judged_it() {
-        let none = HashSet::new();
+        let none = Deciding::default();
         assert_eq!(outcome(&attempt(1, "done", "fail"), &none), Outcome::Fail);
         assert_eq!(outcome(&attempt(1, "done", ""), &none), Outcome::Done);
         assert_eq!(outcome(&attempt(1, "running", ""), &none), Outcome::Running);
         let mut asked = attempt(1, "done", "");
         asked.verdicts.push(verdict("gate", "", true));
         assert_eq!(outcome(&asked, &none), Outcome::Judging);
-        let waiting = HashSet::from(["gate".to_string()]);
+        let waiting = Deciding {
+            waiting: HashSet::from(["gate".to_string()]),
+            is_stopped: false,
+        };
         assert_eq!(outcome(&asked, &waiting), Outcome::Waiting);
         let mut picked = attempt(2, "done", "fail");
         picked.picked = Some(make_pick());

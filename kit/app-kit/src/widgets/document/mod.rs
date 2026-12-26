@@ -7,10 +7,12 @@ mod inline;
 mod look;
 mod map;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod view;
 
 pub use copy::copied;
+pub use inline::wiki_len;
 pub use look::Look;
 pub use map::{Block, Is, Item, Kind, Lays, Names, Piece, Reading, Span, Stretch, Style, read};
+pub(super) use map::{codes, fence_at};
 pub use view::{Document, DocumentEvent, Page};

@@ -10,6 +10,7 @@ mod call_log;
 mod calls;
 mod http;
 mod light;
+mod new_clients;
 mod notice;
 mod once;
 pub(crate) use once::{CONFLICT as IDEMPOTENCY_CONFLICT, Once};
@@ -17,6 +18,7 @@ mod rpc;
 mod sets;
 mod stdio;
 mod summary;
+mod test_proof;
 mod upstream;
 
 use ahjo_core::{Error, NodeId};
@@ -31,7 +33,16 @@ use crate::{AgentTools, Command, Effect};
 pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use http::{called, status};
-pub use notice::CALLS;
+/// What the connectors' door keeps in the node's dir that no chat may read or
+/// change through a command: the record of their calls, the clients seen (a
+/// chat that wrote a name there would keep it untold), those the user is not
+/// told of yet, and the secret a test proves itself with.
+pub const KEPT_FROM_CHATS: &[&str] = &[
+    notice::CALLS,
+    notice::CLIENTS,
+    new_clients::UNTOLD,
+    test_proof::PROOF,
+];
 pub(crate) use notice::{Door, call_id};
 pub use sets::{
     Arrival, CHATS, Client, Forward, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name,
@@ -57,6 +68,7 @@ tokio::task_local! {
     static CONNECTOR_FILES: Option<std::sync::Arc<crate::config::ConnectorFiles>>;
     static CONNECTOR_SET: Option<String>;
     static CHAT: Option<String>;
+    static NO_READ: bool;
 }
 
 /// Whether the call the current command runs for came through the
@@ -71,6 +83,22 @@ tokio::task_local! {
 /// withheld from it.
 pub fn through_connectors() -> bool {
     CONNECTOR.try_with(|c| *c).unwrap_or(false)
+}
+
+/// Whether the caller of the current command may also read: a product's chat
+/// that the user let only write or ask may not, so an answer to it tells
+/// nothing of what others wrote. True for any other caller. It fails open
+/// outside a call, as [`through_connectors`] does.
+pub fn may_read() -> bool {
+    !NO_READ.try_with(|no| *no).unwrap_or(false)
+}
+
+/// `work` for a caller that may read, or not ([`may_read`]).
+pub(crate) fn reading<F: std::future::Future>(
+    may: bool,
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    NO_READ.scope(!may, work)
 }
 
 /// The file policy for the current config-defined connector, if any.
@@ -106,6 +134,7 @@ pub fn transport() -> Option<Transport> {
 pub fn carry<F: std::future::Future>(work: F) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
     let connector = through_connectors();
+    let work = reading(may_read(), work);
     let work = CONNECTOR_SET.scope(
         connector_set(),
         CONNECTOR.scope(
@@ -134,7 +163,9 @@ pub async fn blocking<R: Send + 'static>(
     let files = connector_files();
     let set = connector_set();
     let chat = chat();
+    let no_read = !may_read();
     tokio::task::spawn_blocking(move || {
+        let work = || NO_READ.sync_scope(no_read, work);
         CONNECTOR_SET.sync_scope(set, || {
             CONNECTOR.sync_scope(connector, || {
                 CONNECTOR_FILES.sync_scope(files, || {
@@ -167,6 +198,8 @@ pub(crate) struct Group {
     pub commands: Vec<Command>,
     /// The MCP server whose tools a set may forward in its place.
     pub upstream: Option<std::sync::Arc<Upstream>>,
+    /// What a set that serves it says of it ([`crate::Area::hint`]).
+    pub hint: Option<&'static str>,
 }
 
 /// A tool set as served: its tools, found among the groups, and its own.
@@ -290,6 +323,11 @@ impl Mcp {
                     once: once.clone(),
                     forward: forward.clone(),
                 };
+                let mut instructions = (set.instructions)(told);
+                for hint in (groups.iter().filter(|g| !set.leaves(g.name))).filter_map(|g| g.hint) {
+                    instructions.push(' ');
+                    instructions.push_str(hint);
+                }
                 // A command of an area turned off is not there to serve.
                 let served = |names: &[&str]| {
                     let command = |name| reached.iter().find(|c| c.name == name).cloned();
@@ -300,7 +338,7 @@ impl Mcp {
                 Set {
                     name: set.name.into(),
                     files: None,
-                    instructions: (set.instructions)(told),
+                    instructions,
                     tools: served(set.tools),
                     unlisted: served(set.unlisted),
                     leaves: groups
@@ -525,7 +563,7 @@ impl Mcp {
 
     /// Answers one message of a chat that has the one tool set it serves.
     pub(crate) async fn answers_chat(&self, parts: &Parts, body: &[u8]) -> Response {
-        http::answer(self, &Reach::Set(0), true, parts, body).await
+        http::answer(self, &Reach::Set(0), (true, false), parts, body).await
     }
 
     /// The tool set `reach` is, if it is one.
@@ -587,6 +625,12 @@ impl Mcp {
             };
             mark(&arrival, args);
         }
+    }
+
+    /// Whether a message through the connectors' door is a test's, run on
+    /// this machine. Takes its proof out of `headers`.
+    fn take_test_proof(&self, headers: &mut axum::http::HeaderMap) -> bool {
+        (self.door.as_ref()).is_some_and(|door| door.take_test_proof(headers))
     }
 
     /// A message came through the connectors' door to the set `reach`.

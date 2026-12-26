@@ -48,7 +48,7 @@ it again.
 | `larger_runtime_cap_still_counts_other_user_reservations` | Dropped. One user asks |
 | `inactive_slice_uses_loaded_runtime_property_and_finite_fallback` | Dropped. The pool's size is a setting |
 | `crash_while_creating_reservation_does_not_block_future_work` | Carried. A `killed_at_any_step_a_job_leaves_a_whole_ledger_and_loses_no_line` |
-| `heavy_leaves_the_callers_stdin_to_the_caller_and_the_job` | Carried for the job: S `a_job_has_its_callers_input_output_and_folder_and_not_the_gates_socket`. For the programs Host asks: B `the_programs_host_asks_leave_the_callers_input_to_the_job` |
+| `heavy_leaves_the_callers_stdin_to_the_caller_and_the_job` | Carried for the job: S `a_job_has_its_callers_input_output_and_folder_and_nothing_open_of_its_starters`. For the programs Host asks: B `the_programs_host_asks_leave_the_callers_input_to_the_job` |
 | `a_job_that_fits_passes_one_waiting_for_memory_and_status_says_so` | Carried for the order: A `small_jobs_pass_a_large_one_that_starts_once_it_fits`. For the words: B `a_job_that_waits_says_why_and_one_that_takes_the_whole_pool_says_so` |
 | `an_old_waiter_goes_to_the_front_and_is_no_longer_passed` | Carried. A `a_request_that_waited_long_starts_before_later_ones_of_its_class`, D `room_is_kept_for_an_old_request_until_its_process_is_gone` |
 | `a_job_that_cannot_start_on_an_empty_pool_is_told_and_never_holds_the_front` | Changed. It is refused in time. A `a_request_agents_leave_no_room_for_holds_nobody_up_and_is_refused_in_time` |

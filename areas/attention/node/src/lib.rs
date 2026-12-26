@@ -106,7 +106,31 @@ async fn show(
             part: "sessions".to_owned(),
             command: (*command).to_owned(),
             code: "unlisted".to_owned(),
-            message: format!("{server}: those told are of an earlier listing"),
+            message: format!("{server}: those told are of that listing"),
+        }));
+    }
+    if let (command, Ok(listed)) = &runs
+        && let Some(first) = listed.unread.first()
+    {
+        let which = match listed.unread.len() {
+            1 => format!("run {} is not told", first.run_id),
+            n => format!("{n} runs are not told, {} the first", first.run_id),
+        };
+        unavailable.push(Unavailable {
+            part: "runs".to_owned(),
+            command: (*command).to_owned(),
+            code: "unread".to_owned(),
+            message: format!("{which}: {}", first.why),
+        });
+    }
+    if let (command, Ok(listed)) = &issues {
+        unavailable.extend((listed.earlier.iter()).map(|project| Unavailable {
+            part: "issues".to_owned(),
+            command: (*command).to_owned(),
+            code: "earlier".to_owned(),
+            message: format!(
+                "{project} is still being read: told as last read, and may have changed"
+            ),
         }));
     }
     let read = Read {
@@ -179,6 +203,11 @@ async fn every_open_issue(commands: &Commands) -> (&'static str, Result<IssuesLi
 /// items to the same project by name: a project can appear or vanish
 /// between pages when a store is added, removed or fails to read.
 fn join(every: &mut IssuesListed, page: IssuesListed) {
+    for project in page.earlier {
+        if !every.earlier.contains(&project) {
+            every.earlier.push(project);
+        }
+    }
     for more in page.projects {
         match every
             .projects
@@ -235,6 +264,7 @@ mod tests {
                     ..Listed::default()
                 })
                 .collect(),
+            earlier: Vec::new(),
             none: None,
             next_cursor: None,
         }
@@ -256,11 +286,16 @@ mod tests {
     #[test]
     fn pages_join_by_project_name_not_position() {
         let mut every = page(&[("/srv/a", &["a-1"]), ("/srv/b", &["b-1"])]);
+        every.earlier = vec!["/srv/a".into()];
         // /srv/a vanished and /srv/c appeared ahead of /srv/b.
         join(
             &mut every,
-            page(&[("/srv/c", &["c-1"]), ("/srv/b", &["b-2"])]),
+            IssuesListed {
+                earlier: vec!["/srv/a".into(), "/srv/b".into()],
+                ..page(&[("/srv/c", &["c-1"]), ("/srv/b", &["b-2"])])
+            },
         );
+        assert_eq!(every.earlier, ["/srv/a", "/srv/b"]);
         let own = |project: &str, items: &[&str]| {
             let items = items.iter().map(|i| (*i).to_owned()).collect();
             (project.to_owned(), items)

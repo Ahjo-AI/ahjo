@@ -220,6 +220,11 @@ impl Terminals {
                 }
                 match answer {
                     Ok(listed) => {
+                        // One not read may be going, with seats on any node.
+                        for run in listed.unread {
+                            let what = format!("relay run {} on {node}: {}", run.run_id, run.why);
+                            p.tidy_unread(&what, None);
+                        }
                         for run in listed.runs.into_iter().filter(|r| !r.r#final) {
                             p.tidy_list.reads += 1;
                             p.read_seats(opening, node.clone(), run.run_id, run.relay_slug, cx);

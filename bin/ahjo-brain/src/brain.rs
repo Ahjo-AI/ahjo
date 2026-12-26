@@ -24,7 +24,7 @@ use ahjo_app_kit::release::Greeting;
 use ahjo_brain_contract::NOT_FOUND;
 use ahjo_brain_contract::pages::{
     DaySpan, DaysListed, FiledListed, PORT, PageMark, PagesSynced, PartialIndex, SpanShown,
-    SyncedPage, UNKNOWN_PAGE,
+    SpanSummed, SyncedPage, UNKNOWN_PAGE,
 };
 use futures_util::stream::{FuturesOrdered, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -67,14 +67,17 @@ pub struct News {
     pub partial: Option<PartialIndex>,
 }
 
-/// Whether the brain's commits are pushed.
+/// Whether the brain and its remote keep up with each other.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Pushes {
-    /// They are, or there is nowhere to push them.
+    /// They do, or there is no remote.
     #[default]
     Fine,
-    /// Some are not: all of it in a line, and what to do.
+    /// Some commits are not pushed: all of it in a line, and what to do.
     Failed(String),
+    /// Every commit is, but a lock that Git left stands in the way of pulls:
+    /// which, and what to do.
+    Locked(String),
     /// A node cannot tell.
     Untold,
 }
@@ -360,6 +363,12 @@ impl Brain {
         self.home().await?.span(span, page).await
     }
 
+    /// What the changes in `span` add up to, as the user's own coding agent
+    /// writes it. The agent works for as long as this call is kept.
+    pub async fn sum_up(&self, span: DaySpan) -> Result<SpanSummed, Error> {
+        self.home().await?.sum_up(span).await
+    }
+
     /// What became of the pages that were in the inbox, the last first.
     pub async fn filed(&self) -> Result<FiledListed, Error> {
         self.home().await?.filed().await
@@ -497,6 +506,13 @@ impl Home {
     async fn span(&self, span: DaySpan, page: Option<String>) -> Result<SpanShown, Error> {
         match &self.brain {
             Some(said) => ahjo::At(&self.url, said).span(span, page).await,
+            None => Err(before::no_spans(&self.url)),
+        }
+    }
+
+    async fn sum_up(&self, span: DaySpan) -> Result<SpanSummed, Error> {
+        match &self.brain {
+            Some(said) => ahjo::At(&self.url, said).sum_up(span).await,
             None => Err(before::no_spans(&self.url)),
         }
     }

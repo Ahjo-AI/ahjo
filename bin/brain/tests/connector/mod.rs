@@ -501,6 +501,202 @@ fn a_chat_hears_only_of_its_own_page() {
     assert!(!said.contains(PRIVATE), "{said}");
 }
 
+/// One that may only write learns neither which files are on this machine nor
+/// where others' pages are, whatever it writes. One that reads is told, though
+/// of no file outside the folders whose links are checked.
+#[test]
+fn a_chat_that_may_not_read_hears_of_no_file_and_no_other_page() {
+    let home = with_door(in_git(GOOD));
+    let shared = home.dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("here.md"), "").unwrap();
+    let shared = shared.display().to_string();
+    let policy = super::corpus::POLICY.replace("\"/srv\", \"/home\"", &format!("'{shared}'"));
+    home.write("brain.toml", &policy);
+    let twin = NOTE.replace("---\n#", "aliases: [\"the twins\"]\n---\n#");
+    home.write("knowledge/crew/castor.md", &twin);
+    home.write("knowledge/boats/pollux.md", &twin);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "twins"]);
+    let _serving = home.serve();
+    let writer = Chat::new(&home, "pine", "write");
+    let reader = Chat::new(&home, "oak", "read,write");
+    let log = json!({"title": "The log", "text": "Day one.", "subject": "Boats"});
+    let stored = reader.calls("brain_ingest_source", log.clone()).unwrap();
+
+    let page = |path: &str, text: String| json!({"path": path, "content": text, "new": true, "message": "Add"});
+    let field = |line: &str| NOTE.replace("---\n#", &format!("{line}\n---\n#"));
+    let edit = |name: &str, from: &str, to: &str| {
+        let edits = json!([{"old_text": from, "new_text": to}]);
+        json!({"slug": name, "message": "Mend", "edits": edits})
+    };
+    let links = format!("[a]({shared}/here.md) [b]({shared}/lost.md) [c]({shared}/../lost.md)");
+    let expired = "\n<!-- expires: 2020-01-01 -->\nOak is cheap";
+    let undone = json!({"slug": "Building boats", "message": "Mend", "edits": [
+        {"old_text": "Oak is cheap", "new_text": "x y z"},
+        {"old_text": "x y z", "new_text": "Oak is cheap"},
+    ]});
+    // The change, what is still said of it to the writer, and what only the
+    // one who reads is told.
+    for (tool, asked, both, only) in [
+        (
+            "brain_write_page",
+            page("knowledge/crew/links.md", format!("{NOTE}\n{links}\n")),
+            "Created",
+            "shared/lost.md, which does not exist",
+        ),
+        (
+            "brain_write_page",
+            page(
+                "knowledge/crew/lark.md",
+                field("entity: person\naliases: [\"Ada Lark\"]"),
+            ),
+            "Created",
+            "as does knowledge/crew/ada.md",
+        ),
+        (
+            "brain_write_page",
+            page("knowledge/crew/hull.md", NOTE.into()),
+            "duplicate slug hull",
+            "knowledge/boats/hull.md",
+        ),
+        (
+            "brain_write_page",
+            page("knowledge/crew/link.md", format!("{NOTE}\n[[the twins]]\n")),
+            "broken link [[the twins]]",
+            "castor",
+        ),
+        (
+            "brain_write_page",
+            page(
+                "knowledge/crew/about.md",
+                field("about: [\"[[the twins]]\"]"),
+            ),
+            "about [[the twins]] is an alias of 2 pages",
+            "castor",
+        ),
+        (
+            "brain_edit_page",
+            edit("the twins", "# A note", "# Mended"),
+            "is 2 pages",
+            "knowledge/crew/castor.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "no such words", "x"),
+            "the edit was not made",
+            "is in knowledge/boats/boats.md 0 times",
+        ),
+        (
+            "brain_edit_page",
+            undone,
+            "the edit was not made",
+            "No change: knowledge/boats/boats.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "Oak is cheap", expired),
+            "it now: Building boats",
+            "knowledge/boats/boats.md",
+        ),
+        (
+            "brain_edit_page",
+            edit("Building boats", "Oak is cheap", "[[nowhere]] is cheap"),
+            "the edit was not made",
+            "broken link [[nowhere]] in knowledge/boats/boats.md",
+        ),
+        (
+            "brain_ingest_source",
+            log,
+            "No change",
+            stored["path"].as_str().unwrap(),
+        ),
+    ] {
+        let told = |chat: &Chat, asked: &Value| match chat.calls(tool, asked.clone()) {
+            Ok(said) => said.to_string(),
+            Err((_, said)) => said,
+        };
+        let said = told(&writer, &asked);
+        holds(&said, &[both]);
+        for word in [
+            only,
+            "castor",
+            "pollux",
+            "lost.md",
+            "here.md",
+            "knowledge/boats",
+        ] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+        let mut asked = asked;
+        if said.contains("Created") {
+            // The same page from another chat, over the first.
+            asked["new"] = false.into();
+            asked["replace"] = true.into();
+            asked["content"] = format!("{}\nMore.\n", asked["content"].as_str().unwrap()).into();
+        }
+        let said = told(&reader, &asked);
+        holds(&said, &[only]);
+        for word in ["here.md", "../"] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+    }
+}
+
+/// One that may only write cannot test what a page says: an edit that is not
+/// made is answered the same whether its old text is there or not (ahjo-ndl6).
+#[test]
+fn a_chat_that_may_not_read_hears_the_same_of_every_edit_not_made() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let writer = Chat::new(&home, "pine", "write");
+    let reader = Chat::new(&home, "oak", "read,write");
+    let sent = |chat: &Chat, message: &str, edits: &[(&str, &str)]| {
+        let edits: Vec<Value> = (edits.iter())
+            .map(|(old, new)| json!({"old_text": old, "new_text": new}))
+            .collect();
+        let asked = json!({"slug": "Building boats", "message": message, "edits": edits});
+        let params = json!({"name": "brain_edit_page", "arguments": asked});
+        chat.asks("tools/call", params).1["result"].to_string()
+    };
+    let answer = |chat: &Chat, edits: &[(&str, &str)]| sent(chat, "Mend", edits);
+    let is_there = "Oak is cheap";
+    let absent = answer(&writer, &[("no such words", "[[nowhere]]")]);
+    holds(&absent, &["the edit was not made"]);
+    for (edits, why) in [
+        (&[(is_there, "[[nowhere]]")][..], "broken link [[nowhere]]"),
+        (&[("kind: topic", "kind: nonsense")], "nonsense"),
+        (&[("a", "b")], "exactly once"),
+        (&[(is_there, "x y z"), ("x y z", is_there)], "No change"),
+        (&[(is_there, "x y z"), ("no such words", "x")], "edit 2"),
+    ] {
+        assert_eq!(answer(&writer, edits), absent, "{edits:?}");
+        holds(&answer(&reader, edits), &[why]);
+    }
+
+    // A message Git would refuse, once there is something to commit.
+    let long = "long ".repeat(30_000);
+    for (message, why) in [("Mend\n\nx\0", "NUL"), (&long, "first line")] {
+        let [found, not] = [is_there, "no such words"].map(|old| {
+            let edits = [(old, "Oak is dear")];
+            sent(&writer, message, &edits)
+        });
+        holds(&found, &["bad_request", why]);
+        assert_eq!(found, not, "{why}");
+    }
+
+    // Nor does what stops only the commit tell: Git cannot sign it.
+    let page = home.pages().join("knowledge/boats/boats.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    home.git(&["config", "commit.gpgSign", "true"]);
+    home.git(&["config", "gpg.program", "no-such-program"]);
+    let edits = [(is_there, "Oak is dear")];
+    holds(&answer(&reader, &edits), &["git_failed"]);
+    assert_eq!(answer(&writer, &edits), absent);
+    assert_eq!(answer(&writer, &[("no such words", "x")]), absent);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), text);
+}
+
 #[test]
 fn a_connector_is_made_only_with_a_good_name_and_something_to_do() {
     let home = with_door(in_git(GOOD));

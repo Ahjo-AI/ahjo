@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use ahjo_node_kit::{BoxFuture, Channel, Client};
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::PaneUpdate;
+use ahjo_term::engine::{PaneUpdate, Untaken};
 use ahjo_term::search::Target;
 use ahjo_terminals_contract::{self as contract, Up};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -40,6 +40,9 @@ const OVERVIEW_EVERY: Duration = Duration::from_millis(500);
 /// pane is sent each look; above it, those waiting longest go first.
 const OVERVIEW_BATCH: usize = 20;
 
+/// The pane that did not get what the client typed, and why.
+type Unheard = (PaneId, Untaken);
+
 pub(crate) struct Terminal {
     me: u64,
     hub: Arc<Hub>,
@@ -49,6 +52,11 @@ pub(crate) struct Terminal {
     first: VecDeque<Vec<u8>>,
     outbox: mpsc::Sender<Vec<u8>>,
     outgoing: mpsc::Receiver<Vec<u8>>,
+    /// The panes that did not get what the client typed, and why.
+    untaken: (
+        mpsc::UnboundedSender<Unheard>,
+        mpsc::UnboundedReceiver<Unheard>,
+    ),
     changes: watch::Receiver<u64>,
     launcher_changes: watch::Receiver<Arc<Config>>,
     subscriptions: HashMap<PaneId, Subscription>,
@@ -144,6 +152,7 @@ impl Terminal {
             hub,
             outbox,
             outgoing,
+            untaken: mpsc::unbounded_channel(),
             changes,
             launcher_changes,
             subscriptions: HashMap::new(),
@@ -172,7 +181,7 @@ impl Terminal {
                 }
             }
             Up::Input(pane, data) => {
-                if let Err(error) = hub.send_input(pane, data).await {
+                if let Err(error) = hub.type_input(pane, data, self.untaken.0.clone()).await {
                     eprintln!("ahjo: input to %{pane}: {error:#}");
                 }
             }
@@ -256,6 +265,14 @@ impl Channel for Terminal {
             }
             tokio::select! {
                 frame = self.outgoing.recv() => frame,
+                untaken = self.untaken.1.recv() => untaken.map(|(pane, why)| {
+                    let why = match why {
+                        Untaken::HarnessGone => contract::Untaken::AgentQuit,
+                        Untaken::GivenUp => contract::Untaken::GivenUp,
+                        Untaken::NoAnswer => contract::Untaken::NoAnswer,
+                    };
+                    contract::input_untaken(pane, why)
+                }),
                 changed = self.changes.changed() => {
                     changed.ok()?;
                     Some(sessions(&self.hub, self.me))
@@ -384,8 +401,14 @@ async fn forward_updates(
             let update = tokio::select! {
                 update = stream.updates.recv() => update,
                 () = asked.more.notified() => {
-                    // Refused only when the pane is gone, which the updates say.
-                    let _ = hub.history(pane).await;
+                    // Refused when the pane is gone, which the updates say
+                    // too, or when its server does not answer.
+                    if hub.history(pane).await.is_err() {
+                        for id in asked.waiting() {
+                            outbox.send(contract::history(id, pane, None)).await?;
+                            asked.answered(id);
+                        }
+                    }
                     continue;
                 }
             };
@@ -446,6 +469,8 @@ mod tests {
     use crate::hub::Server;
     use ahjo_term::backend::tmux::Socket;
     use ahjo_term::engine::Engine;
+    #[cfg(unix)]
+    use ahjo_testkit::tmux::Server as Tmux;
 
     /// The app shows the last list it was sent, so a change that comes as
     /// the client does must not be followed by the list from before it.
@@ -466,5 +491,126 @@ mod tests {
             assert!(terminal.first.is_empty() && terminal.outgoing.is_empty());
         }
         hub.stop().await;
+    }
+
+    /// A client of two servers, `other` with a session of two panes whose
+    /// agent's last answer is kept, and a pane of each server.
+    #[cfg(unix)]
+    async fn client_of(own: &Tmux, other: &Tmux) -> (Terminal, String, [PaneId; 2]) {
+        own.new_session("mine", 80, 24);
+        other.new_session("theirs", 80, 24);
+        other.run(&["split-window", "-t", "theirs"]);
+        let server = |user: Option<&str>, tmux: &Tmux| Server {
+            user: user.map(str::to_owned),
+            engine: Arc::new(Engine::start_lazy(tmux.socket())),
+        };
+        let hub = Hub::new(vec![server(None, own), server(Some("guest"), other)]).unwrap();
+        hub.ready().await.unwrap();
+        let sessions = hub.sessions();
+        let session = |name: &str| sessions.iter().find(|s| s.name == name).unwrap();
+        let (mine, theirs) = (session("mine"), session("theirs"));
+        let finished = crate::agent_events::Kind::Finished;
+        let answer = Some("the old answer".to_owned());
+        hub.record_event(&theirs.id, finished, String::new(), answer)
+            .unwrap();
+        let launcher = Launcher::load(own.dir().join("launch.conf")).unwrap();
+        let terminal = Terminal::new(Client { id: 1 }, Arc::new(hub), Arc::new(launcher));
+        let panes = [mine.panes[0].id, theirs.panes[0].id];
+        (terminal, theirs.id.clone(), panes)
+    }
+
+    /// Types `keys` in turn as the client does; each waits for those before.
+    #[cfg(unix)]
+    async fn type_all(terminal: &mut Terminal, pane: PaneId, keys: &[&[u8]]) {
+        let typed = async {
+            for keys in keys {
+                let frame = contract::encode_up(&Up::Input(pane, keys.to_vec()));
+                terminal.receive(frame).await;
+            }
+        };
+        (tokio::time::timeout(std::time::Duration::from_secs(20), typed).await)
+            .expect("the typing goes on");
+    }
+
+    #[cfg(unix)]
+    async fn is_typed(tmux: &Tmux, text: &str) {
+        ahjo_testkit::tmux::eventually("the text typed", || {
+            let screen = tmux.run(&["capture-pane", "-p", "-t", "mine"]);
+            screen.contains(text).then_some(())
+        })
+        .await;
+    }
+
+    /// Which pane of a session is the agent's only its server says. One that
+    /// does not holds up no typing elsewhere, and the kept answer is over.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enter_on_a_server_that_does_not_answer_holds_up_no_other_terminal() {
+        let (Some(own), Some(other)) = (Tmux::start(), Tmux::start()) else {
+            return;
+        };
+        let (mut terminal, session, [mine, theirs]) = client_of(&own, &other).await;
+        assert!(terminal.hub.answer(&session).is_some());
+        let hangs = other.hang();
+        type_all(&mut terminal, theirs, &[b"\r"]).await;
+        assert!(terminal.hub.answer(&session).is_none(), "it may be old");
+        type_all(&mut terminal, mine, &[b"echo it-goes-on\r"]).await;
+        is_typed(&own, "it-goes-on").await;
+        drop(hangs);
+        terminal.hub.stop().await;
+    }
+
+    /// Its session takes a few keys, and then none until it answers.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn much_typed_on_a_server_that_does_not_answer_holds_up_no_other_terminal() {
+        let (Some(own), Some(other)) = (Tmux::start(), Tmux::start()) else {
+            return;
+        };
+        let (mut terminal, _, [mine, theirs]) = client_of(&own, &other).await;
+        let hangs = other.hang();
+        type_all(&mut terminal, theirs, &[b"x".as_slice(); 200]).await;
+        type_all(&mut terminal, mine, &[b"echo it-goes-on\r"]).await;
+        is_typed(&own, "it-goes-on").await;
+        drop(hangs);
+        terminal.hub.stop().await;
+    }
+
+    /// Taking a terminal's size, as opening it or a resize of the app does,
+    /// and a text for its agent, each ask its server something first.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claim_or_a_send_on_a_server_that_does_not_answer_holds_up_no_other_terminal() {
+        for is_claim in [true, false] {
+            let (Some(own), Some(other)) = (Tmux::start(), Tmux::start()) else {
+                return;
+            };
+            let (mut terminal, _, [mine, theirs]) = client_of(&own, &other).await;
+            let (server, _) = terminal.hub.pane(theirs).unwrap();
+            server.engine.runs_harness("$0");
+            let asks = match is_claim {
+                true => Up::Claim(theirs, 100, 30),
+                false => Up::Send {
+                    pane: theirs,
+                    id: 1,
+                    enter: true,
+                    ready: true,
+                    above: None,
+                    text: "a brief".to_owned(),
+                },
+            };
+            let hangs = other.hang();
+            let frame = contract::encode_up(&asks);
+            // Before the server is known to be silent, and after.
+            for _ in 0..2 {
+                let received = terminal.receive(frame.clone());
+                (tokio::time::timeout(std::time::Duration::from_secs(20), received).await)
+                    .expect("the loop goes on");
+            }
+            type_all(&mut terminal, mine, &[b"echo it-goes-on\r"]).await;
+            is_typed(&own, "it-goes-on").await;
+            drop(hangs);
+            terminal.hub.stop().await;
+        }
     }
 }

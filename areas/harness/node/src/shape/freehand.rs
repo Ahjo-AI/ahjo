@@ -382,6 +382,7 @@ fn skills_in(folder: &Path, origin: Origin, notes: &mut Vec<String>) -> Vec<Seen
             let words: Vec<&str> = own("description")
                 .map(|text| text.split_whitespace().collect())
                 .unwrap_or_default();
+            let (load, why) = super::when(kept);
             Some(SeenSkill {
                 name: own("name")
                     .cloned()
@@ -390,8 +391,8 @@ fn skills_in(folder: &Path, origin: Origin, notes: &mut Vec<String>) -> Vec<Seen
                 path: shown(&file),
                 target: target(&entry.path()).map(|path| shown(&path)),
                 origin,
-                load: if kept { Load::Off } else { Load::Start },
-                why: kept.then(|| "only when asked for by name".into()),
+                load,
+                why,
                 basis: Some(Basis::Observed),
                 modes: vec![],
             })

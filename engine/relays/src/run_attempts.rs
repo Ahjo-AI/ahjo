@@ -10,8 +10,8 @@
 use crate::RunEvent;
 use ahjo_relay_model::{
     AttemptCommand, AttemptInput, AttemptOutput, AttemptPick, AttemptSeat, AttemptTokens,
-    AttemptVerdict, EvidenceItem, EvidenceText, Relay, RunAttempts, StepAttempt, StepAttempts,
-    StepPort,
+    AttemptVerdict, EvidenceItem, EvidenceText, ModelTokens, Relay, RunAttempts, StepAttempt,
+    StepAttempts, StepPort,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +30,46 @@ pub const STOPPED: &str = "stopped";
 fn text(event: &RunEvent, name: &str) -> String {
     str_of(event.data.get(name))
 }
+/// Adds what a turn spent, by model, to `seat`, whose turns ran on
+/// `earlier` until now. The split is kept only once a second model spent
+/// some of the seat's tokens.
+fn spend(seat: &mut AttemptSeat, earlier: String, turn: Vec<(String, AttemptTokens)>) {
+    let before = seat.tokens;
+    let total = seat.tokens.get_or_insert_with(AttemptTokens::default);
+    for (_, tokens) in &turn {
+        total.add(*tokens);
+    }
+    if seat.by_model.is_empty() {
+        let is_split = turn.len() > 1;
+        match before {
+            Some(tokens) if is_split || turn.iter().any(|(model, _)| *model != earlier) => {
+                seat.by_model.push(ModelTokens {
+                    model: earlier,
+                    tokens,
+                });
+            }
+            _ if is_split => {}
+            _ => return,
+        }
+    }
+    for (model, tokens) in turn {
+        match seat.by_model.iter_mut().find(|m| m.model == model) {
+            Some(known) => known.tokens.add(tokens),
+            None => seat.by_model.push(ModelTokens { model, tokens }),
+        }
+    }
+}
+
+fn tokens_of(usage: &Value) -> AttemptTokens {
+    let part = |key: &str| usage.get(key).and_then(Value::as_i64).unwrap_or(0);
+    AttemptTokens {
+        input: part("input"),
+        cache_write: part("cache_write"),
+        cache_read: part("cache_read"),
+        output: part("output"),
+    }
+}
+
 fn str_of(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or("").to_owned()
 }
@@ -71,6 +111,9 @@ struct Walk<'a> {
     seat_times: HashMap<SeatAt, (String, String)>,
     /// Dispatches whose result is counted, so a replayed result counts once.
     finished: HashSet<String>,
+    /// The dispatches of each seat of each attempt whose tokens are not
+    /// known.
+    uncounted: HashMap<SeatAt, HashSet<String>>,
     /// The run's inputs as `run_started` recorded them: name, kind, value.
     run_inputs: Vec<ahjo_relay_model::RunInput>,
     /// Each seat's first dispatch in each attempt, with the brief path the
@@ -326,6 +369,11 @@ impl Walk<'_> {
             event.attempt.max(1),
             event.seat_id.clone(),
         );
+        let dispatch = text(event, "dispatch_id");
+        if !self.finished.contains(&dispatch) {
+            let turns = self.uncounted.entry(key.clone()).or_default();
+            turns.insert(dispatch);
+        }
         self.briefs
             .entry(key.clone())
             .or_insert_with(|| (text(event, "dispatch_id"), text(event, "brief_path")));
@@ -338,12 +386,19 @@ impl Walk<'_> {
     /// the harness's conversation, and the tokens the turn spent.
     fn seat_finished(&mut self, event: &RunEvent) {
         let dispatch = text(event, "dispatch_id");
-        if event.seat_id.is_empty() || !self.finished.insert(dispatch) {
+        if event.seat_id.is_empty() || !self.finished.insert(dispatch.clone()) {
             return;
         }
+        let key = (
+            event.card_id.clone(),
+            event.attempt.max(1),
+            event.seat_id.clone(),
+        );
         let Some(seat) = self.seat(event) else {
             return;
         };
+        // The model its turns ran on until this one.
+        let earlier = seat.model.clone();
         for (field, key) in [
             (&mut seat.model, "model"),
             (&mut seat.effort, "effort"),
@@ -354,23 +409,32 @@ impl Walk<'_> {
                 *field = value;
             }
         }
-        if let Some(usage) = event.data.get("usage") {
-            let part = |key: &str| usage.get(key).and_then(Value::as_i64).unwrap_or(0);
-            let tokens = seat.tokens.get_or_insert_with(AttemptTokens::default);
-            tokens.input += part("input");
-            tokens.cache_write += part("cache_write");
-            tokens.cache_read += part("cache_read");
-            tokens.output += part("output");
+        // No turn spends nothing: all zeros is a transcript in which the
+        // turn was not found.
+        let spent = (event.data.get("usage").map(tokens_of))
+            .filter(|spent| *spent != AttemptTokens::default());
+        if let Some(spent) = spent {
+            let model = text(event, "model");
+            let split = event.data.get("usage_by_model").and_then(Value::as_object);
+            let turn: Vec<(String, AttemptTokens)> = match split {
+                Some(split) => split
+                    .iter()
+                    .map(|(model, usage)| (model.clone(), tokens_of(usage)))
+                    .collect(),
+                None => vec![(model, spent)],
+            };
+            spend(seat, earlier, turn);
+        }
+        let turns = self.uncounted.entry(key.clone()).or_default();
+        if spent.is_some() {
+            turns.remove(&dispatch);
+        } else {
+            turns.insert(dispatch);
         }
         let mut finished = text(event, "finished_at");
         if finished.is_empty() {
             finished.clone_from(&event.timestamp);
         }
-        let key = (
-            event.card_id.clone(),
-            event.attempt.max(1),
-            event.seat_id.clone(),
-        );
         let times = self
             .seat_times
             .entry(key)
@@ -621,6 +685,7 @@ pub fn project_attempts(
             picking: HashMap::new(),
             seat_times: HashMap::new(),
             finished: HashSet::new(),
+            uncounted: HashMap::new(),
             run_inputs: Vec::new(),
             briefs: HashMap::new(),
         };
@@ -678,6 +743,9 @@ pub fn project_attempts(
                     let key = (step.step_id.clone(), attempt.attempt, seat.seat_id.clone());
                     if let Some((from, to)) = walk.seat_times.get(&key) {
                         seat.wall_ms = wall_ms(from, to);
+                    }
+                    if let Some(turns) = walk.uncounted.get(&key) {
+                        seat.uncounted_turns = turns.len() as u64;
                     }
                     if let Some((dispatch, path)) = walk.briefs.get(&key)
                         && let Some((path, text)) = brief(dispatch, path)
@@ -776,5 +844,93 @@ impl crate::Coordinator {
                 .map_err(crate::error::to_io)
         })()
         .map_err(crate::error::io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_seats_tokens_are_split_by_model_once_a_second_one_spends() {
+        let out = |output| AttemptTokens {
+            output,
+            ..Default::default()
+        };
+        let split = |seat: &AttemptSeat| -> Vec<(String, i64)> {
+            let models = seat.by_model.iter();
+            models.map(|m| (m.model.clone(), m.tokens.output)).collect()
+        };
+        let mut seat = AttemptSeat::default();
+        // The first turn names what "default" ran on: no second model.
+        spend(&mut seat, "default".into(), vec![("a".into(), out(1))]);
+        spend(&mut seat, "a".into(), vec![("a".into(), out(2))]);
+        assert_eq!((seat.tokens, split(&seat)), (Some(out(3)), vec![]));
+        spend(&mut seat, "a".into(), vec![("b".into(), out(4))]);
+        spend(
+            &mut seat,
+            "b".into(),
+            vec![("a".into(), out(5)), ("b".into(), out(6))],
+        );
+        assert_eq!(seat.tokens, Some(out(18)));
+        assert_eq!(split(&seat), [("a".into(), 8), ("b".into(), 10)]);
+    }
+
+    #[test]
+    fn a_seat_says_how_many_of_its_turns_tokens_are_not_known() {
+        let relay = Relay {
+            steps: vec![ahjo_relay_model::Step {
+                id: "work".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Each seat's turns, and how each one's result tells its tokens:
+        // `None` never came to a result.
+        let seat = |turns: &[Option<Value>]| {
+            let mut events = vec![("run_started", json!({})), ("card_started", json!({}))];
+            for (n, result) in turns.iter().enumerate() {
+                let id = format!("dsp_{n}");
+                events.push(("seat_dispatch", json!({"dispatch_id": id})));
+                if let Some(result) = result {
+                    let mut data = result.clone();
+                    data["dispatch_id"] = json!(id);
+                    events.push(("seat_result", data.clone()));
+                    // Replayed after a restart, a turn is still one turn.
+                    events.push(("seat_dispatch", json!({"dispatch_id": id})));
+                    events.push(("seat_result", data));
+                }
+            }
+            let events: Vec<_> = (events.into_iter().enumerate())
+                .map(|(at, (kind, data))| RunEvent {
+                    timestamp: "2026-12-25T10:00:00Z".into(),
+                    run_id: "run_a".into(),
+                    seq: at as u64 + 1,
+                    schema: if at == 0 { crate::LEDGER_SCHEMA } else { 0 },
+                    kind: kind.into(),
+                    actor: "agent:ahjo".into(),
+                    card_id: if at == 0 { "" } else { "work" }.into(),
+                    seat_id: if at < 2 { "" } else { "seat" }.into(),
+                    attempt: 1,
+                    data: data.as_object().unwrap().clone(),
+                    ..Default::default()
+                })
+                .collect();
+            let told = project_attempts("run_a", &relay, &events, None, &|_, _| None).unwrap();
+            let seat = &told.steps[0].attempts[0].seats[0];
+            (seat.tokens.map(|t| t.output), seat.uncounted_turns)
+        };
+        let spent = |output: i64| {
+            let usage = json!({"input": 0, "cache_write": 0, "cache_read": 0, "output": output});
+            Some(json!({"model": "opus", "usage": usage}))
+        };
+        let unread = Some(json!({"model": "opus", "usage_error": "no transcript"}));
+        assert_eq!(seat(&[spent(3), spent(4)]), (Some(7), 0));
+        assert_eq!(seat(&[None]), (None, 1), "lost in its first turn");
+        assert_eq!(seat(&[spent(3), None]), (Some(3), 1), "lost in a later one");
+        assert_eq!(seat(&[spent(3), unread]), (Some(3), 1));
+        assert_eq!(seat(&[spent(0)]), (None, 1), "all zeros");
+        assert_eq!(seat(&[spent(3), spent(0)]), (Some(3), 1));
     }
 }

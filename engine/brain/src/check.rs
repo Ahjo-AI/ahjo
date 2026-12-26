@@ -3,15 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
+use crate::commits::is_gone;
 use crate::expiry::today;
 use crate::front::split;
-use crate::links::{decoded, links, without_code};
+use crate::links::{CODE, broken_over_lines, decoded, links, without_code};
 use crate::page::{self, Page};
 use crate::pages::{self, Edge, Files, Pages};
 use crate::policy::{self, Policy, is_inside, retired_words, top};
@@ -24,6 +25,21 @@ pub struct Finding {
     pub paths: Vec<String>,
     /// All of it in a line, the page's path included.
     pub text: String,
+    /// The same for whoever wrote a page of `paths` and may read no other: it
+    /// names no other page and tells of no file of this machine. None where
+    /// nothing is left to say.
+    pub unread: Option<String>,
+}
+
+impl Finding {
+    /// One whose text tells nothing but what is wrong with its own pages.
+    pub fn plain(paths: Vec<String>, text: String) -> Finding {
+        Finding {
+            unread: Some(text.clone()),
+            paths,
+            text,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,13 +66,24 @@ struct Found {
 
 impl Found {
     fn at(&mut self, path: &str, text: impl std::fmt::Display) {
-        self.add(vec![path.to_owned()], Vec::new(), format!("{path}: {text}"));
+        let text = format!("{path}: {text}");
+        self.add(Finding::plain(vec![path.to_owned()], text), Vec::new());
+    }
+
+    /// One that tells of more than the page at `path` ([`Finding::unread`]).
+    fn beyond(&mut self, path: &str, text: impl std::fmt::Display) {
+        let finding = Finding {
+            paths: vec![path.to_owned()],
+            text: format!("{path}: {text}"),
+            unread: None,
+        };
+        self.add(finding, Vec::new());
     }
 
     /// `names` are the links it is about: deleting such a page counts as
     /// changing this.
-    fn add(&mut self, paths: Vec<String>, names: Vec<String>, text: String) {
-        self.all.push((Finding { paths, text }, names));
+    fn add(&mut self, finding: Finding, names: Vec<String>) {
+        self.all.push((finding, names));
     }
 }
 
@@ -84,10 +111,7 @@ impl Check<'_> {
             .map(|(finding, _)| finding)
             .collect();
         let mut warnings = self.warnings(&pages, scope.as_ref());
-        let first = |text| Finding {
-            paths: vec![policy::FILE.to_owned()],
-            text,
-        };
+        let first = |text| Finding::plain(vec![policy::FILE.to_owned()], text);
         if let Err(error) = retired_words(self.root, &self.policy.glossaries) {
             // Only search knows its words, so it stops nobody's commit.
             match scope.is_none() {
@@ -122,8 +146,12 @@ impl Check<'_> {
                 continue;
             }
             paths.sort();
-            let text = format!("duplicate slug {slug}: {}", paths.join(", "));
-            found.add(paths, Vec::new(), text);
+            let finding = Finding {
+                text: format!("duplicate slug {slug}: {}", paths.join(", ")),
+                unread: Some(format!("duplicate slug {slug}: another page has it")),
+                paths,
+            };
+            found.add(finding, Vec::new());
         }
         let facets: HashSet<String> = self.facets().into_iter().collect();
         for page in pages {
@@ -270,7 +298,7 @@ impl Check<'_> {
                 match self.pages.at(&entry).or_else(archived) {
                     None => {
                         let text = format!("{name}/{folder}/ has no {kind} page {folder}.md");
-                        found.add(paths, Vec::new(), text);
+                        found.add(Finding::plain(paths, text), Vec::new());
                     }
                     Some(page) if page.kind != *kind && page.fault.is_none() => found.at(
                         &page.path,
@@ -292,11 +320,17 @@ impl Check<'_> {
                 let Err(slugs) = self.pages.named(link) else {
                     continue;
                 };
-                let mut text = format!("broken link [[{link}]] in {}", page.path);
-                if !slugs.is_empty() {
-                    text.push_str(&format!(": {}", ambiguous(&slugs)));
-                }
-                found.add(vec![page.path.clone()], vec![link.clone()], text);
+                let text = format!("broken link [[{link}]] in {}", page.path);
+                let paths = vec![page.path.clone()];
+                let finding = match slugs.is_empty() {
+                    true => Finding::plain(paths, text),
+                    false => Finding {
+                        paths,
+                        unread: Some(format!("{text}: {}", ambiguous_unread(&slugs))),
+                        text: format!("{text}: {}", ambiguous(&slugs)),
+                    },
+                };
+                found.add(finding, vec![link.clone()]);
             }
         }
     }
@@ -306,22 +340,31 @@ impl Check<'_> {
         for edge in pages.iter().flat_map(|page| self.pages.edges_of(page)) {
             let (holder, name) = (&edge.from, edge.relation.name());
             let field = format!("{}: {name} [[{}]]", holder.path, edge.target);
-            let mut wrong = |text: String| {
+            let mut add = |text: String, unread: String| {
                 let names = std::iter::once(&edge.target).chain(&edge.to);
-                let names = names.cloned().collect();
-                found.add(vec![holder.path.clone()], names, format!("{field}{text}"));
+                let finding = Finding {
+                    paths: vec![holder.path.clone()],
+                    text: format!("{field}{text}"),
+                    unread: Some(format!("{field}{unread}")),
+                };
+                found.add(finding, names.cloned().collect());
             };
             let target = (edge.to.clone()).unwrap_or_else(|| edge.target.to_lowercase());
             if !seen.insert((holder.path.clone(), edge.relation, target)) {
+                let mut wrong = |text: String| add(text.clone(), text);
                 wrong(format!(" is named twice in {name}"));
             }
             let Some(target) = edge.to.as_ref().and_then(|to| self.pages.slug(to)) else {
                 match edge.candidates.as_slice() {
-                    [] => wrong(" names no page".into()),
-                    slugs => wrong(format!(" is {}", ambiguous(slugs))),
+                    [] => add(" names no page".into(), " names no page".into()),
+                    slugs => add(
+                        format!(" is {}", ambiguous(slugs)),
+                        format!(" is {}", ambiguous_unread(slugs)),
+                    ),
                 }
                 continue;
             };
+            let mut wrong = |text: String| add(text.clone(), text);
             if target.slug == holder.slug {
                 wrong(" names the page itself".into());
             } else if target.fault.is_none()
@@ -454,7 +497,7 @@ impl Check<'_> {
             if !others.is_empty() {
                 let others = others.join(", ");
                 let text = format!("declares a {entity} named \"{name}\", as does {others}");
-                found.at(&page.path, text);
+                found.beyond(&page.path, text);
             }
         }
     }
@@ -467,17 +510,15 @@ impl Check<'_> {
         })
     }
 
-    /// Links to files of this machine that are not there, and, for pages
-    /// being changed, new references to files that get deleted. A Record
-    /// keeps the paths it was written with.
+    /// Links broken over lines, links to files of this machine that are not
+    /// there, and, for pages being changed, new references to files that get
+    /// deleted. A Record keeps the paths it was written with, and is read only
+    /// when it is being changed.
     fn citations(&self, page: &Page, is_change: bool, found: &mut Found) {
         let policy = self.policy;
         let is_kept = (policy.collection(&page.collection)).is_some_and(|known| known.records);
         let volatile = policy.is_volatile.as_ref().filter(|_| is_change);
-        if is_kept
-            || policy.is_inbox(&page.path)
-            || volatile.is_none() && policy.host_links.is_empty()
-        {
+        if policy.is_inbox(&page.path) || is_kept && !is_change {
             return;
         }
         // One that is gone by now is the next check's to tell of.
@@ -486,6 +527,16 @@ impl Check<'_> {
         };
         let text = String::from_utf8_lossy(&bytes);
         let body = split(&text).body;
+        for line in broken_over_lines(body) {
+            let line = line + 1;
+            found.at(
+                &page.path,
+                format!("body line {line} has a link broken over lines; write it on one line"),
+            );
+        }
+        if is_kept {
+            return;
+        }
         if let Some(volatile) = volatile {
             for reference in self.unquoted(&page.path, body, volatile) {
                 found.at(
@@ -497,8 +548,8 @@ impl Check<'_> {
                 );
             }
         }
-        for file in missing(body, &policy.host_links) {
-            found.at(&page.path, format!("links {file}, which does not exist"));
+        for why in missing(body, &policy.host_links) {
+            found.beyond(&page.path, format!("links {why}"));
         }
     }
 
@@ -541,6 +592,11 @@ impl Check<'_> {
     }
 }
 
+/// [`ambiguous`] for whoever may not read the brain ([`Finding::unread`]).
+fn ambiguous_unread(slugs: &[String]) -> String {
+    format!("an alias of {} pages; name one by slug", slugs.len())
+}
+
 fn ambiguous(slugs: &[String]) -> String {
     format!(
         "an alias of {} pages ({}); name one by slug",
@@ -549,33 +605,79 @@ fn ambiguous(slugs: &[String]) -> String {
     )
 }
 
-/// The files under `folders` that `body` links to and that are not there.
+/// The files under `folders` that `body` links to and that are not there or
+/// cannot be looked at, each with which it is.
 fn missing(body: &str, folders: &[String]) -> Vec<String> {
-    let mut gone: Vec<String> = Vec::new();
-    if folders.is_empty() {
-        return gone;
-    }
-    let folders: Vec<String> = folders.iter().map(|folder| regex::escape(folder)).collect();
-    let folders = folders.join("|");
-    let link = format!(r"\]\((?:<((?:{folders})/[^>\n]*)>|((?:{folders})/[^)\s]*))\)");
-    let link = Regex::new(&link).expect("escaped folders make a pattern");
-    let line = Regex::new(r":\d+(?:[-:]\d+)?$").unwrap();
-    for found in link.captures_iter(&without_code(body)) {
-        let Some(target) = found.get(1).or(found.get(2)) else {
-            continue;
+    let mut missing: Vec<String> = Vec::new();
+    for (_, target) in host_links(&without_code(body), folders) {
+        let why = match gone(&target) {
+            Ok(None) => continue,
+            Ok(Some(file)) => format!("{file}, which does not exist"),
+            Err(why) => why,
         };
-        let target = target.as_str().split('#').next().unwrap_or_default();
-        let target = decoded(target);
-        // `file:12` names a line of the file.
-        let file = match Path::new(target.as_ref()).exists() {
-            true => continue,
-            false => line.replace(&target, "").into_owned(),
-        };
-        if !gone.contains(&file) && !Path::new(&file).exists() {
-            gone.push(file);
+        if !missing.contains(&why) {
+            missing.push(why);
         }
     }
-    gone
+    missing
+}
+
+/// What `text`, without its code, links to under `folders`, as it is written
+/// but for its part, each after the byte its link is at.
+pub(crate) fn host_links(text: &str, folders: &[String]) -> Vec<(usize, String)> {
+    // Most texts have none, and the pattern takes longer to make than to use.
+    if !folders.iter().any(|folder| text.contains(folder.as_str())) {
+        return Vec::new();
+    }
+    // A link that `..` leads out of them asks after a file nobody named here.
+    let is_within = |target: &str| {
+        let file = without_dots(Path::new(target));
+        folders.iter().any(|folder| file.starts_with(folder))
+    };
+    let escaped: Vec<String> = folders.iter().map(|folder| regex::escape(folder)).collect();
+    let escaped = escaped.join("|");
+    let link = format!(r"\]\((?:<((?:{escaped})/[^>\n]*)>|((?:{escaped})/[^)\s]*))\)");
+    let link = Regex::new(&link).expect("escaped folders make a pattern");
+    let found = link.captures_iter(text);
+    let targets = found.filter_map(|found| found.get(1).or(found.get(2)));
+    let targets = targets.filter(|target| !target.as_str().contains(CODE));
+    (targets.filter_map(|target| Some((target.start(), target.as_str().split('#').next()?))))
+        .map(|(at, target)| (at, decoded(target).into_owned()))
+        .filter(|(_, target)| is_within(target))
+        .collect()
+}
+
+/// The file that `target` names, when it is not there; or that it could not
+/// be looked at, and why.
+pub(crate) fn gone(target: &str) -> Result<Option<String>, String> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+(?:[-:]\d+)?$").unwrap());
+    // `file:12` names a line of the file.
+    let file = LINE.replace(target, "").into_owned();
+    for path in [target, &file] {
+        // The path [`host_links`] let through: the system would follow a
+        // linked folder before a `..` after it, and look elsewhere.
+        match std::fs::metadata(without_dots(Path::new(path))) {
+            Ok(_) => return Ok(None),
+            Err(error) if is_gone(&error) => {}
+            Err(error) => return Err(format!("{file}, which could not be looked at: {error}")),
+        }
+    }
+    Ok(Some(file))
+}
+
+/// `path` as its own words read, with no `..` left in it.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    plain
 }
 
 /// The page at `path` as last committed; empty where it never was.
@@ -632,5 +734,29 @@ impl Scope {
     fn holds(&self, paths: &[String], names: &[String]) -> bool {
         paths.iter().any(|path| self.paths.contains(path))
             || (names.iter()).any(|name| self.names.contains(&name.to_lowercase()))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A linked folder and a `..` after it lead to where the link's words
+    /// say, not on from the folder it stands for (ahjo-nfg8).
+    #[test]
+    fn a_link_is_looked_up_where_its_words_lead() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |name: &str| home.path().join(name);
+        for folder in ["shared", "own/deep"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        for file in ["shared/here.md", "own/secret.md"] {
+            std::fs::write(at(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink(at("own/deep"), at("shared/out")).unwrap();
+        let shared = at("shared").display().to_string();
+        let text = format!("[a]({shared}/out/../here.md) [b]({shared}/out/../secret.md)");
+        let told = format!("{shared}/out/../secret.md, which does not exist");
+        assert_eq!(missing(&text, &[shared]), [told]);
     }
 }

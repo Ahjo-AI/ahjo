@@ -2117,7 +2117,8 @@ fn mark_note(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut Value) {
 
 /// The connectors' door serves the tool sets alone. Each call through it,
 /// reads too, is recorded in the node's dir; the notify command is run only
-/// for a client the door has not seen before, even after a restart, and not
+/// for clients the door has not seen before, once for those that come
+/// together, also when the node restarts before it has told them, and not
 /// for a change, nor for one that could not be recorded. A call through the node's own door is
 /// neither recorded nor told.
 #[tokio::test(flavor = "multi_thread")]
@@ -2198,7 +2199,13 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
         let (status, _) = post_at(door, path, call("clock_reset")).await;
         assert_eq!(status, 404, "{path}");
     }
-    assert!(told(0).await.is_empty(), "a refused path is no client");
+    let untold = || {
+        std::fs::read_to_string(dir.join("connector-clients-untold"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    assert_eq!(untold(), 0, "a refused path is no client");
 
     let (status, body) = post_at(door, "/mcp/door", call("clock_read")).await;
     assert_eq!(status, 200, "{body}");
@@ -2211,23 +2218,15 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     let (_, body) = rpc(&node, "/mcp/door", call("clock_wind")).await;
     assert!(body.contains("\"isError\":false"), "{body}");
     // The first client is new; its routine reset is only recorded.
-    assert_eq!(
-        told(1).await,
-        ["Ahjo: a new client is using the door connector"]
-    );
+    assert_eq!(untold(), 1);
     let (_, body) = post_at(door, "/mcp/door", call("clock_wind")).await;
     assert!(body.contains("\"isError\":false"), "{body}");
     let (_, body) = post_as(door, "/mcp/door", Some("curl/8.5.0"), call("clock_read")).await;
     assert!(body.contains("\"isError\":false"), "{body}");
     // Another version of the same client is not new.
     post_as(door, "/mcp/door", Some("curl/8.6.0"), call("clock_read")).await;
-    assert_eq!(
-        told(2).await,
-        [
-            "Ahjo: a new client is using the door connector",
-            "Ahjo: a new client is using the door connector",
-        ]
-    );
+    assert_eq!(untold(), 2);
+    assert!(told(0).await.is_empty(), "they wait for others to come");
     // Every call through the door is recorded, reads too, each saying
     // whether it changes something.
     let calls: Vec<Value> = std::fs::read_to_string(dir.join("connector-calls.jsonl"))
@@ -2269,12 +2268,17 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     assert!(body.contains("\"run_with\":\"clock_reset\""), "{body}");
     node.stop().await.unwrap();
 
-    // The clients seen are kept: after a restart, the same ones are not new.
+    // The clients seen are kept: after a restart, the same ones are not new,
+    // and those it had not told yet are told, in one notice.
     let node = start().await.unwrap();
+    let both = ["Ahjo: 2 new clients are using the connectors"];
+    assert_eq!(told(1).await, both);
+    assert_eq!(untold(), 0);
     let door = node.connectors.expect("the door is open");
     post_at(door, "/mcp/door", call("clock_read")).await;
     post_as(door, "/mcp/door", Some("curl/8.5.0"), call("clock_read")).await;
-    assert_eq!(told(2).await.len(), 2);
+    assert_eq!(untold(), 0);
+    assert_eq!(told(1).await, both);
 
     // A change that cannot be recorded is run, and is no mail either.
     let calls_file = dir.join("connector-calls.jsonl");
@@ -2283,7 +2287,8 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     std::fs::create_dir(&calls_file).unwrap();
     let (_, body) = post_at(door, "/mcp/door", call("clock_wind")).await;
     assert!(body.contains("\"isError\":false"), "{body}");
-    assert_eq!(told(3).await.len(), 2);
+    assert_eq!(untold(), 0);
+    assert_eq!(told(1).await, both);
     std::fs::remove_dir(&calls_file).unwrap();
     std::fs::rename(&aside, &calls_file).unwrap();
 
@@ -2339,6 +2344,75 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     assert_eq!(last["answer_bytes"], refused.len(), "{last}");
     node.stop().await.unwrap();
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// A test that shows the secret in the node's folder is recorded as a test,
+/// is not told, and makes no client known. The same call without it, with
+/// a wrong one or with the test's name alone is told, though it comes from
+/// this machine too, and so is one that Cloudflare brought. What was shown is
+/// in no answer and in no file the door keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_call_with_this_machines_secret_is_a_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let config =
+        "[node]\nconnectors = { listen = \"127.0.0.1:0\", notify_command = \"/bin/true\" }\n";
+    let node = start_in(dir.to_owned(), &[CLOCK_LISTED], &[DOOR], config)
+        .await
+        .unwrap();
+    let door = node.connectors.expect("the door is open");
+    // Made while the node runs, as the first test run makes it.
+    let secret = "0a1b2c3d".repeat(8);
+    let proof = dir.join("connector-test-proof");
+    std::fs::write(&proof, format!("{secret}\n")).unwrap();
+    std::fs::set_permissions(&proof, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let ask = |method: &str| {
+        json!({ "jsonrpc": "2.0", "id": 1, "method": method,
+                "params": { "name": "clock_read", "arguments": {} } })
+    };
+    let shown = format!("check/1\r\nX-Ahjo-Test: {secret}");
+    for method in ["tools/list", "tools/call", "tools/call"] {
+        let (status, body) = post_as(door, "/mcp/door", Some(&shown), ask(method)).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains(&secret), "{body}");
+    }
+    assert_eq!(read("connector-clients"), "", "a test makes no name known");
+    assert_eq!(read("connector-clients-untold"), "");
+
+    let wrong = "0".repeat(64);
+    for (at, agent) in [
+        "check/1".to_owned(),
+        format!("wrong/1\r\nX-Ahjo-Test: {wrong}"),
+        "empty/1\r\nX-Ahjo-Test: ".to_owned(),
+        format!("tunnel/1\r\nCf-Connecting-IP: 203.0.113.7\r\nX-Ahjo-Test: {secret}"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (status, _) = post_as(door, "/mcp/door", Some(agent), ask("tools/call")).await;
+        assert_eq!(status, 200);
+        assert_eq!(read("connector-clients-untold").lines().count(), at + 1);
+        assert_eq!(read("connector-clients").lines().count(), at + 1);
+    }
+
+    let calls = read("connector-calls.jsonl");
+    let tests: Vec<bool> = calls
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["test"] == true)
+        .collect();
+    assert_eq!(tests, [true, true, false, false, false, false]);
+    for kept in [
+        "connector-calls.jsonl",
+        "connector-clients",
+        "connector-clients-untold",
+    ] {
+        let kept = read(kept);
+        assert!(!kept.contains(&secret) && !kept.contains(&wrong), "{kept}");
+    }
+    node.stop().await.unwrap();
 }
 
 /// A call through the connectors' door whose chat leaves before the answer

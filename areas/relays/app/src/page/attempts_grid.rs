@@ -176,7 +176,12 @@ thread_local! {
 /// A gate's verdict as its gate: a small portcullis, down on a fail, up on
 /// a pass, half way while it is decided; a ring while the attempt works.
 fn glyph(o: Outcome, t: &Theme) -> AnyElement {
-    let c = hex(tone(o, t));
+    glyph_in(o, tone(o, t), GLYPH)
+}
+
+/// [`glyph`] in this colour, at this size.
+pub(super) fn glyph_in(o: Outcome, colour: Hsla, size: f32) -> AnyElement {
+    let c = hex(colour);
     let key = format!("{o:?}{c}");
     let image = GLYPHS.with(|g| {
         g.borrow_mut()
@@ -225,7 +230,7 @@ fn glyph(o: Outcome, t: &Theme) -> AnyElement {
             })
             .clone()
     });
-    img(image).size(px(GLYPH)).flex_none().into_any_element()
+    img(image).size(px(size)).flex_none().into_any_element()
 }
 
 /// Where a picture read is kept: made small for the columns, or whole.
@@ -305,9 +310,9 @@ impl RelaysPage {
         }
     }
 
-    pub(super) fn waiting(&self) -> HashSet<String> {
+    pub(super) fn deciding(&self) -> words::Deciding {
         self.selected_run()
-            .map(|r| r.waiting_gates.iter().map(|g| g.gate_id.clone()).collect())
+            .map(words::Deciding::of)
             .unwrap_or_default()
     }
 
@@ -315,7 +320,7 @@ impl RelaysPage {
         let Some(window) = &self.run.attempt_window else {
             return vec![];
         };
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let looked = &self.run.grid.looked;
         window
             .attempts()
@@ -324,7 +329,7 @@ impl RelaysPage {
                 let (items, reading) = grid::items(a, |p| looked.get(p));
                 Lane {
                     attempt: a.clone(),
-                    outcome: words::outcome(a, &waiting),
+                    outcome: words::outcome(a, &deciding),
                     items,
                     reading,
                 }
@@ -805,12 +810,12 @@ impl RelaysPage {
 
     /// A verdict in full: the gate's reason and each line of its evidence.
     fn open_verdict(&mut self, attempt: &StepAttempt, cx: &mut Context<Self>) {
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let mut text = String::new();
         for v in &attempt.verdicts {
             text += &format!(
                 "{}\n\n{}\n",
-                words::verdict_headline(v, &waiting),
+                words::verdict_headline(v, &deciding),
                 v.reason.text
             );
             for e in &v.evidence {
@@ -930,7 +935,7 @@ impl RelaysPage {
             .rev()
             .find(|a| {
                 matches!(
-                    words::outcome(a, &self.waiting()),
+                    words::outcome(a, &self.deciding()),
                     Outcome::Pass | Outcome::Picked
                 )
             })
@@ -1135,10 +1140,11 @@ impl RelaysPage {
         let page = cx.entity().downgrade();
         let room_cell = self.run.grid.room.clone();
         let measured = gpui::canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 if room_cell.get() != Some(bounds) {
                     room_cell.set(Some(bounds));
-                    window.refresh();
+                    // A refresh while the frame is drawn does nothing.
+                    window.defer(cx, |window, _| window.refresh());
                 }
             },
             |_, _, _, _| {},
@@ -1352,6 +1358,7 @@ impl RelaysPage {
         if !a.verdicts.is_empty() || a.stop_reason.is_some() {
             let label = match (wide, evidence) {
                 (true, 0) => "Full verdict".to_string(),
+                (true, 1) => "Full verdict · 1 line of evidence".to_string(),
                 (true, e) => format!("Full verdict · {e} lines of evidence"),
                 (false, _) => "Verdict".to_string(),
             };
@@ -1721,7 +1728,7 @@ impl RelaysPage {
         };
         let lane = &lanes[at];
         let n = lane.attempt.attempt;
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let image = match self.run.grid.full.get(&item.path) {
             Some(Image::Ready(i)) => Some(i.clone()),
             _ => match self.run.grid.thumbs.get(&item.path) {
@@ -1866,7 +1873,7 @@ impl RelaysPage {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(words::verdict_headline(v, &waiting)),
+                                .child(words::verdict_headline(v, &deciding)),
                         ),
                 )
                 .child(

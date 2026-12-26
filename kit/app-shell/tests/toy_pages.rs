@@ -7,6 +7,7 @@
 //! whose area every node turned off, has no tab; a fourth never has one.
 
 use ahjo_app_kit::chords::Chord;
+use ahjo_app_kit::declared::{Cell, Column};
 use ahjo_app_kit::frame::Layer;
 use ahjo_app_kit::host::Request;
 use ahjo_app_kit::link::client::LinkState;
@@ -107,6 +108,27 @@ impl Page for Alpha {
         Setting::toggle("loud", "Loud", false),
         Setting::number("size", "Size", 1., (1., 3., 1.)),
         Setting::text("folder", "Folder", "").note("Folder for downloads."),
+        Setting::table(
+            "rates",
+            "Rates",
+            &[
+                Column {
+                    key: "name",
+                    label: "Name",
+                    cell: Cell::Text,
+                },
+                Column {
+                    key: "from",
+                    label: "From",
+                    cell: Cell::Date,
+                },
+                Column {
+                    key: "rate",
+                    label: "Rate",
+                    cell: Cell::Number,
+                },
+            ],
+        ),
     ];
 
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -742,6 +764,81 @@ fn two_toy_pages_plug_in_through_their_host(cx: &mut TestAppContext) {
         a.read_with(cx, |a, _| a.settings.clone()),
         Some(serde_json::json!({"loud": true, "size": 2.0}))
     );
+    // A table's row starts today, is kept as its cells are typed, and a
+    // cell its column does not take leaves what was kept and says so.
+    let rates = |cx: &mut VisualTestContext| {
+        a.read_with(cx, |a, _| a.settings.clone()).unwrap()["rates"].clone()
+    };
+    click(cx, "setting-toy-a-rates-add");
+    cx.run_until_parked();
+    let from = rates(cx)[0]["from"].as_str().unwrap().to_owned();
+    assert_eq!(from.len(), "2026-12-25".len(), "{from}");
+    cx.simulate_input("opus");
+    cx.simulate_keystrokes("tab tab");
+    cx.run_until_parked();
+    cx.simulate_input("2.5");
+    cx.run_until_parked();
+    let kept = serde_json::json!([{"name": "opus", "from": from, "rate": 2.5}]);
+    assert_eq!(rates(cx), kept);
+    assert!(cx.debug_bounds("setting-table-refused").is_none());
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(rates(cx), kept);
+    assert!(cx.debug_bounds("setting-table-refused").is_some());
+    // Another row added and taken away leaves the refused words and why.
+    click(cx, "setting-toy-a-rates-add");
+    cx.run_until_parked();
+    assert_eq!(rates(cx).as_array().unwrap().len(), 2);
+    assert!(cx.debug_bounds("setting-table-refused").is_some());
+    click(cx, "setting-toy-a-rates-1-remove");
+    cx.run_until_parked();
+    assert_eq!(rates(cx), kept);
+    assert!(cx.debug_bounds("setting-table-refused").is_some());
+    click(cx, "setting-toy-a-rates-0-name");
+    cx.simulate_keystrokes("tab tab end backspace");
+    cx.run_until_parked();
+    assert_eq!(rates(cx), kept);
+    assert!(cx.debug_bounds("setting-table-refused").is_none());
+    // A press is taken as the key is let go.
+    let let_go = |cx: &mut VisualTestContext| {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    };
+    // Tab goes on to the row's Remove, then Add, then out of the table;
+    // Shift+Tab leaves it at the first cell.
+    cx.simulate_keystrokes("tab tab enter");
+    let_go(cx);
+    assert_eq!(
+        rates(cx).as_array().unwrap().len(),
+        2,
+        "Add, by the keyboard"
+    );
+    cx.simulate_keystrokes("tab tab tab enter");
+    let_go(cx);
+    assert_eq!(rates(cx), kept, "the new row's Remove");
+    for way in ["tab tab tab tab tab", "shift-tab"] {
+        click(cx, "setting-toy-a-rates-0-name");
+        cx.simulate_keystrokes(way);
+        cx.simulate_input("z");
+        cx.run_until_parked();
+        assert_eq!(rates(cx), kept, "{way} left the table");
+        assert!(cx.debug_bounds("setting-table-refused").is_none(), "{way}");
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+    }
+    // In a narrow window a row takes more lines and hides none of its cells.
+    let wide = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.run_until_parked();
+    let name = cx.debug_bounds("setting-toy-a-rates-0-name").unwrap();
+    assert!(name.size.width >= px(160.), "{name:?}");
+    let remove = cx.debug_bounds("setting-toy-a-rates-0-remove").unwrap();
+    assert!(remove.right() <= px(1000.), "{remove:?}");
+    cx.simulate_resize(wide);
+    cx.run_until_parked();
+    click(cx, "setting-toy-a-rates-0-remove");
+    assert_eq!(rates(cx), serde_json::json!([]));
     click(cx, "settings-group-app");
     click(cx, "setting-app-keys");
     assert!(!shell.read_with(cx, |s, cx| s.hub().read(cx).settings.keys));
@@ -841,6 +938,39 @@ fn a_section_lent_for_the_other_pages_gives_way_on_its_own(cx: &mut TestAppConte
     assert!(drawn(cx, "side-b"), "Beta's is on every page");
     click(cx, "tab-toy-b");
     assert!(drawn(cx, "side-a") && drawn(cx, "side-b"), "both on Beta");
+
+    // Put away, its "›" opens it: pressed, or from the keyboard.
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.side_open)
+    };
+    let put_away = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| beta_host.set_side_open(false, cx));
+        cx.run_until_parked();
+        assert!(!is_open(cx) && drawn(cx, "side-open"));
+    };
+    put_away(cx);
+    click(cx, "side-open");
+    assert!(is_open(cx), "a click");
+    put_away(cx);
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert!(is_open(cx), "Enter on it");
+    // The button is gone with the edge: the page shown has the keyboard.
+    click(cx, "tab-toy-a");
+    let on_page =
+        |cx: &mut VisualTestContext| cx.update(|w, cx| alpha().read(cx).focus.is_focused(w));
+    put_away(cx);
+    cx.update(|window, cx| window.blur(cx));
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert!(is_open(cx) && on_page(cx), "after Enter");
+    put_away(cx);
+    click(cx, "side-open");
+    assert!(is_open(cx) && on_page(cx), "after a click");
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

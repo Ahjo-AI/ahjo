@@ -34,8 +34,19 @@ pub(super) fn serve_with(home: &Home, script: &str, ask: &str) -> Serving {
     serve(home)
 }
 
+/// Puts a coding agent `name` that `does` this on the brain's machine. It
+/// leaves its flags in the file `name`.
+pub(super) fn installs(home: &Home, name: &str, does: &str) {
+    let bin = home.dir.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let at = home.dir.path().display();
+    let script = format!("#!/bin/sh\ncat > /dev/null\necho \"$*\" > '{at}/{name}'\n{does}\n");
+    std::fs::write(bin.join(name), script).unwrap();
+    std::fs::set_permissions(bin.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 /// Serves it with a PATH that has no real coding agent on it.
-fn serve(home: &Home) -> Serving {
+pub(super) fn serve(home: &Home) -> Serving {
     let mut command = home.command(&["serve"]);
     command.env("PATH", "/usr/bin:/bin");
     home.serve_by(command)
@@ -155,13 +166,16 @@ fn a_brain_that_does_not_hold_it_says_so_and_a_failure_is_told_apart() {
     assert_eq!(code, 1);
     holds(
         &err,
-        &["your own coding agent", "is not on the brain's machine"],
+        &[
+            "this needs a coding agent on the brain's computer",
+            "Its settings name claude ([brain.ask]), which is not installed there",
+        ],
     );
 }
 
 /// An agent that never answers, and the file it writes the process id of a
 /// program it started to.
-fn never_answers(home: &Home) -> (Serving, PathBuf) {
+pub(super) fn never_answers(home: &Home) -> (Serving, PathBuf) {
     let at = home.dir.path().join("child");
     let script = format!(
         "stays &\necho $! > '{0}.new'; mv '{0}.new' '{0}'\nwait",
@@ -172,7 +186,7 @@ fn never_answers(home: &Home) -> (Serving, PathBuf) {
 
 /// Waits until the agent began, runs `then`, and waits until what the agent
 /// started has ended.
-fn ends_after(at: &Path, then: impl FnOnce()) {
+pub(super) fn ends_after(at: &Path, then: impl FnOnce()) {
     let started = Instant::now();
     while !at.exists() {
         assert!(started.elapsed() < PATIENCE, "the agent never began");
@@ -322,4 +336,103 @@ fn an_answer_says_when_its_words_were_written_and_whose_they_are() {
             "\"The glass fogs at dawn.\"\n    whose words is not known, nor when; on the page since 2031-02-05\n",
         ],
     );
+}
+
+/// Claude Code's own last event with its limit used up.
+pub(super) const CLAUDE_USED_UP: &str = r#"echo '{"type":"result","is_error":true,"api_error_status":429,"api_error":"usage_limit_reached","result":"You hit your limit, resets 11pm"}'; exit 1"#;
+const CODEX_USED_UP: &str = r#"echo '{"type":"turn.failed","error":{"message":"You have hit your usage limit. Try again at 4:45 PM."}}'; exit 1"#;
+
+/// Both agents on the brain's machine, neither named in its file: Codex
+/// answers while the limit of Claude Code is used up, and only then
+/// (ahjo-pfj4).
+#[test]
+fn the_other_agent_answers_while_the_limit_of_the_first_is_used_up() {
+    let home = Home::new();
+    corpus::write(&home.pages(), GOOD);
+    let agent = |name: &str, does: &str| installs(&home, name, does);
+    let file = home.file();
+    let config = std::fs::read_to_string(&file).unwrap();
+    let set = |more: &str| std::fs::write(&file, format!("{config}[brain.ask]\n{more}")).unwrap();
+    let ask = || home.run(&["ask", "What does heartwood cost?"]);
+    let was_asked = |name: &str| std::fs::remove_file(home.dir.path().join(name)).is_ok();
+    let logged = || std::fs::read_to_string(home.dir.path().join("server-said")).unwrap();
+
+    let answer = json!({"claims": [claim("Oak is cheap.", "boats", "Oak is cheap for now.")],
+        "missing": ""});
+    let used = json!({"type": "item.completed",
+        "item": {"type": "mcp_tool_call", "server": "brain", "tool": "brain_show"}});
+    let codex = format!("echo '{used}'\necho '{answer}' > answer.json");
+    agent("claude", CLAUDE_USED_UP);
+    agent("codex", &codex);
+    set("model = \"opus\"\neffort = \"max\"\n");
+    let serving = serve(&home);
+    let (out, err, code) = ask();
+    assert_eq!((err.as_str(), code), ("", 0), "{out}");
+    holds(&out, &["Oak is cheap."]);
+    holds(&told(&home, "claude"), &["--model opus", "--effort max"]);
+    let flags = told(&home, "codex");
+    assert!(!flags.contains("opus") && !flags.contains("max"), "{flags}");
+    assert!(was_asked("claude") && was_asked("codex"));
+
+    // Neither can.
+    for (does, why) in [
+        (CODEX_USED_UP, "the limit of codex is used up"),
+        ("echo signed out >&2; exit 3", "signed out"),
+    ] {
+        agent("codex", does);
+        let (_, err, code) = ask();
+        assert_eq!(code, 1);
+        let first = "the limit of claude is used up: You hit your limit, resets 11pm";
+        holds(
+            &err,
+            &[first, why, "brain search needs no agent", "brain_search"],
+        );
+        assert!(was_asked("codex"));
+    }
+    // Another failure is told as it is, by the one that failed.
+    agent("claude", "echo about heartwood >&2; exit 4");
+    let (_, err, code) = ask();
+    assert_eq!(code, 1);
+    holds(&err, &["claude gave no answer", "about heartwood"]);
+    assert!(!was_asked("codex"));
+    let log = logged();
+    for said in [
+        "the limit of claude is used up",
+        "the limit of codex is used up",
+        "codex gave no answer (exit status: 3)",
+        "claude gave no answer (exit status: 4)",
+    ] {
+        assert!(log.contains(said), "{said}: {log}");
+    }
+    assert!(!log.contains("heartwood"), "{log}");
+    drop(serving);
+
+    // The file names one, so the other is not asked.
+    agent("claude", CLAUDE_USED_UP);
+    agent("codex", &codex);
+    set("agent = \"claude\"\n");
+    let serving = serve(&home);
+    let (_, err, code) = ask();
+    assert_eq!(code, 1);
+    holds(
+        &err,
+        &[
+            "the limit of claude is used up",
+            "brain search needs no agent",
+        ],
+    );
+    assert!(!was_asked("codex"));
+    drop(serving);
+
+    // Both answer within the one time limit: Codex has what Claude left.
+    agent("claude", &format!("sleep 2; {CLAUDE_USED_UP}"));
+    agent("codex", "sleep 60");
+    set("seconds = 10\n");
+    let _serving = serve(&home);
+    let (_, err, code) = ask();
+    assert_eq!(code, 1);
+    holds(&err, &["the limit of claude is used up"]);
+    let (_, had) = (err.split_once("codex did not answer within ")).expect(&err);
+    let had: u64 = had.split_once(" s").unwrap().0.parse().unwrap();
+    assert!(had <= 8, "{err}");
 }

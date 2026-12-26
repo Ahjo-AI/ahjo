@@ -7,8 +7,9 @@
 //! sources = "~/sources"      # files kept beside it; else the server's own
 //! model = "~/brain-model"    # what it searches by meaning with; else $XDG_DATA_HOME/ahjo/brain-model
 //!
-//! [brain.ask]                # who answers questions, all of it optional
-//! agent = "claude"           # or "codex"; else the one that is installed
+//! [brain.ask]                # who answers questions and sums up days, all of it optional
+//! agent = "claude"           # or "codex"; else the one that is installed, and with
+//!                            # both, Codex while Claude Code's limit is used up
 //! model = "sonnet"
 //! effort = "medium"
 //! seconds = 240
@@ -19,6 +20,14 @@
 //! model = "opus"
 //! effort = "high"
 //! minutes = 30               # for one instruction
+//!
+//! [brain.backup]
+//! take_out = "~/bin/take-out" # takes files out of the backup of the sources for good, for
+//!                            # `brain take-out`: run as `take-out --sources FOLDER HASH...`, it
+//!                            # prints a line `gone HASH` for each that the backup does not hold
+//!                            # any more, and ends well once that is all of them. One without its
+//!                            # line leaves the work unfinished; the user is shown whatever else
+//!                            # it prints. Without this setting no backup is touched
 //! ```
 
 mod agent;
@@ -26,6 +35,9 @@ mod ask;
 mod gardener;
 mod keyed;
 mod settings;
+mod signs;
+mod sum_up;
+pub mod taking_out;
 mod tender;
 mod wire;
 
@@ -36,13 +48,14 @@ use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
     AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, ChangeList, ChangesListed, DayList,
     EDIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList, EntityShow, FiledList, FiledListed,
-    GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES, NO_AGENT, PAGE_CHANGED,
-    PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit, PageHistory, PageMade,
-    PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync, PageVersionShow, PageVersionShown,
-    PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted, PagesPulled,
-    QuestionAnswered, QuestionAsk, RelationList, RelationsListed, STAGED_OTHERWISE, Settling,
-    SourceAdd, SpanShow, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE,
-    UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    GIT_BUSY, JUDGED_UNREADABLE, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES,
+    NO_AGENT, PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit,
+    PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync,
+    PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
+    PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
+    STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow, SpanSummed, StatusShow,
+    TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN, UNKNOWN_VERSION,
+    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
@@ -68,11 +81,14 @@ struct Server {
     asker: Arc<ask::Asker>,
     /// The questions asked with a key.
     keyed: Arc<keyed::Keyed<QuestionAnswered>>,
+    /// The spans to sum up that were asked with a key.
+    summed: Arc<keyed::Keyed<SpanSummed>>,
     /// This machine's folders that a refusal may name, the longest first.
     folders: Arc<[String]>,
     /// The server's own folder.
     data: PathBuf,
     gardener: Arc<gardener::Gardener>,
+    judged: Arc<signs::Judged>,
     /// What it does at its own time, which ends with the server.
     _tasks: tokio::task::JoinSet<()>,
 }
@@ -94,13 +110,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         .filter_map(|folder| folder.canonicalize().ok())
         .collect();
     let folders = folders(own.into_iter().chain(&real));
-    let brain = Arc::new(Brain::open(&ahjo_brain_engine::Places {
-        pages: places.pages,
-        sources: places.sources,
-        index: places.index,
-        model: Some(places.model),
-        policy: String::new(),
-    })?);
+    let brain = Arc::new(Brain::open(&places.of_engine())?);
     let gardener = Arc::new(gardener::Gardener::open(
         brain.clone(),
         tender::Tender::new(tending, tools),
@@ -110,10 +120,12 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(gardener.clone().keep_tending());
     Built::now(Server {
+        judged: Arc::new(signs::Judged::new(setup.dir.join("signs.json"))),
         folders,
         data: setup.dir.clone(),
         asker: Arc::new(asker),
         keyed: Arc::default(),
+        summed: Arc::default(),
         brain,
         gardener,
         _tasks: tasks,
@@ -131,6 +143,7 @@ impl Area for Server {
         (unpushed.into_iter())
             .chain(meaning_fault(&self.brain))
             .chain(self.gardener.fault())
+            .chain(taking_out::fault(&self.data))
             .collect()
     }
 
@@ -268,6 +281,7 @@ impl Area for Server {
                     Ok(wire::span(span, page.is_some(), &chat_names(&data)?))
                 }
             }),
+            sum_up::command(self),
             self.reads(|brain, asked: ChangeList| {
                 let limit = asked.limit.unwrap_or(30);
                 if !(1..=200).contains(&limit) {
@@ -287,16 +301,28 @@ impl Area for Server {
                 let (kept, stopped) = brain.kept()?;
                 Ok(wire::kept(kept, stopped))
             }),
-            self.tends(Effect::Reads, |gardener, _: StatusShow| {
-                let brain = &gardener.brain;
-                let (kept, stopped) = brain.kept()?;
-                Ok(BrainStatus {
-                    unpushed: brain.unpushed().map(wire::unpushed),
-                    kept: wire::kept(kept, stopped),
-                    lock_fault: brain.stuck_lock(),
-                    meaning_fault: meaning_fault(brain),
-                    tending_fault: gardener.fault(),
-                })
+            self.reads({
+                let judged = self.judged.clone();
+                move |brain, _: SignList| judged.left(brain)
+            }),
+            self.runs(Effect::Writes, {
+                let judged = self.judged.clone();
+                move |brain, asked: SignJudge| judged.judge(brain, &asked)
+            }),
+            self.tends(Effect::Reads, {
+                let data = self.data.clone();
+                move |gardener, _: StatusShow| {
+                    let brain = &gardener.brain;
+                    let (kept, stopped) = brain.kept()?;
+                    Ok(BrainStatus {
+                        unpushed: brain.unpushed().map(wire::unpushed),
+                        kept: wire::kept(kept, stopped),
+                        lock_fault: brain.stuck_lock(),
+                        meaning_fault: meaning_fault(brain),
+                        tending_fault: gardener.fault(),
+                        taking_out_fault: taking_out::fault(&data),
+                    })
+                }
             }),
             self.tends(Effect::Reads, |gardener, _: TendingShow| {
                 Ok(gardener.shown())
@@ -537,10 +563,12 @@ pub fn repair(places: &Places) -> Result<Option<String>, Error> {
 
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
-        UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE => StatusCode::NOT_FOUND,
+        UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE | UNKNOWN_SIGN => {
+            StatusCode::NOT_FOUND
+        }
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
         | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
-        | "merge_conflict" | "tending" | NO_AGENT => StatusCode::CONFLICT,
+        | "merge_conflict" | "tending" | NO_AGENT | JUDGED_UNREADABLE => StatusCode::CONFLICT,
         "no_inbox" => StatusCode::CONFLICT,
         "no_source" => StatusCode::NOT_FOUND,
         CHECK_REFUSED => StatusCode::UNPROCESSABLE_ENTITY,

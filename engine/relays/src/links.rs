@@ -132,15 +132,18 @@ fn broken_link(path: &Path, err: &std::io::Error) -> Error {
 /// The names in a directory that end with `suffix`, without it, sorted. A
 /// missing directory holds none.
 pub fn list_names(dir: &Path, suffix: &str) -> Result<Vec<String>, Error> {
+    names_in(dir, suffix).map_err(|err| Error::new("io", format!("{}: {err}", dir.display())))
+}
+
+/// [`list_names`], with an error that does not say which directory it was.
+pub(crate) fn names_in(dir: &Path, suffix: &str) -> std::io::Result<Vec<String>> {
     let entries = match std::fs::read_dir(dir) {
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(Error::new("io", format!("{}: {err}", dir.display()))),
-        Ok(entries) => entries,
+        entries => entries?,
     };
     let mut names = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|err| Error::new("io", format!("{}: {err}", dir.display())))?;
-        if let Some(name) = entry
+        if let Some(name) = entry?
             .file_name()
             .to_str()
             .and_then(|n| n.strip_suffix(suffix))

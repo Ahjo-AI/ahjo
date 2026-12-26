@@ -204,8 +204,14 @@ impl LocalSeats {
         data["effort"] = json!(effort);
         data["native_session_id"] = json!(turn.session_id);
         data["finished_at"] = json!(crate::run_storage::now());
-        match adapter.tokens_since(&pointer) {
-            Ok(usage) => data["usage"] = json!({"input":usage.input,"cache_write":usage.cache_write,"cache_read":usage.cache_read,"output":usage.output}),
+        let parts = |usage: crate::harness::TokenUsage| json!({"input":usage.input,"cache_write":usage.cache_write,"cache_read":usage.cache_read,"output":usage.output});
+        match adapter.tokens_since(&pointer).and_then(|usage| Ok((usage, adapter.tokens_by_model(&pointer)?))) {
+            Ok((usage, by_model)) => {
+                data["usage"] = parts(usage);
+                if !by_model.is_empty() {
+                    data["usage_by_model"] = by_model.into_iter().map(|(model, usage)| (model, parts(usage))).collect::<serde_json::Map<_, _>>().into();
+                }
+            }
             Err(error) => data["usage_error"] = json!(error.message),
         }
         let event = records

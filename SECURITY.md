@@ -75,6 +75,15 @@ never lead to it.
 - **Write changes any page.** A chat that was misled by something it read can
   spoil pages. Each write is one Git commit under the chat's name, so it can
   be seen and undone. No chat is offered a way to delete or move a page.
+- **An original goes for good only by the user's own command** (AH257).
+  `brain take-out` runs on the brain's machine, asks in a terminal for the
+  original's name, and deletes the files itself. The server has no request that
+  starts it, so no chat, app, timer or tool set can. The terminal is a guard
+  against accidents, not against an agent on this machine, which can do what
+  the user can. The backup's copy goes by the program that the brain's file
+  names (`[brain.backup] take_out`), and `brain status` names one that is
+  unfinished. The command says each time what it cannot reach: the page in
+  Git's history, words of it on other pages, and what a model has read.
 - **Revoking works at once.** A call that had begun is finished; none begins
   after.
 - **Each call is recorded without its content**: which chat, which tool, when,
@@ -202,17 +211,17 @@ says who wrote and allows nothing.
   through a private connector, where only the command, the connector and the
   client are logged.
 - **An agent that a Desk or Brain server asks has nothing of the user's.**
-  Desk's check of an ask, and Ahjo Brain's answer to a question, are one
-  answer each from the user's own Claude Code or Codex, and what it reads may
-  be written by somebody else. It gets no files, shell, settings,
-  instructions or connectors. For a question it gets one set of tools, which
-  reads the brain's pages and cannot write or ask again; Desk's check gets
-  none. Codex works in a folder that has the
+  Desk's check of an ask, and Ahjo Brain's answer to a question or summary of
+  some days, are one answer each from the user's own Claude Code or Codex, and
+  what it reads may be written by somebody else. It gets no files, shell,
+  settings, instructions or connectors. For a question it gets one set of tools, which
+  reads the brain's pages and cannot write or ask again; Desk's check and
+  the summary get none. Codex works in a folder that has the
   user's login and nothing else of theirs, and which is its home folder too.
   It still offers its model a few tools of its own, which there find nothing
   to read and nowhere to write. Claude Code tells its model the address of the
-  account; it is taken out of the answer unless the question had it, or a page
-  that the agent read without searching for it. An answer is not used when its
+  account; it is taken out of the answer unless what it was given had it, or a
+  page that the agent read without searching for it. An answer is not used when its
   log shows any other tool, or a step that Ahjo does not know
   (`kit/node-kit/src/agent.rs`). Claude Code and Codex turn their own tools
   off when Ahjo asks, so a new version of either may bring a tool that Ahjo
@@ -237,7 +246,12 @@ tests are in `kit/node-kit/tests/areas.rs`.
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, raises a notice: this is
   what tells the user of a stolen connector credential used from another
-  client.
+  client. A test run on this machine is recorded but not told: it proves
+  itself with a secret file in the Ahjo settings folder of the user's account
+  on this machine (`~/.config/ahjo`). No chat is given that file when it asks
+  for it. An agent or a terminal that a chat has started could still read it,
+  but that chat is already in. An address on this machine proves nothing,
+  because every chat's calls arrive from one.
 - **Nothing else is told.** What a chat did is only recorded, whatever it
   was, starting an agent included. A call that could not be recorded is
   said in the node's log.
@@ -259,9 +273,9 @@ tests are in `kit/node-kit/tests/areas.rs`.
 
 - **Ahjo holds no tracker token.** The node reads GitHub through `gh`, which
   holds the token (`areas/issue/node/src/issues/github.rs`).
-- **The repository is public.** `deploy/` holds unit files, profiles and
-  examples without secrets. The secrets, the real hostnames and the user's
-  own tunnel config stay outside the repository.
+- **The repository is public.** `deploy/` holds examples without
+  secrets. The secrets, the real hostnames and the user's own tunnel config
+  stay outside the repository.
 - **A leaked release key is retired, never handed over.** `ahjo upgrade
   --release` trusts only the Minisign key compiled into the build that runs
   it. A key changes through a release signed with the old key whose build

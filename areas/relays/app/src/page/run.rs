@@ -46,6 +46,11 @@ pub(super) struct RunUi {
     /// The run shows as its graph, each card in its step's state, instead
     /// of the steps table.
     pub(super) graph: bool,
+    /// The run's head as last drawn, for what goes into its menu.
+    pub(super) head_fold: ahjo_app_kit::widgets::pane::Fold<super::run_view::RunAct>,
+    /// How wide the timeline's track was last drawn, for how many times
+    /// it has room to write.
+    pub(super) track_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// Every file the run left in its folder shows, not the first few.
     pub(super) all_written: bool,
     pub(super) expanded_inputs: std::collections::BTreeSet<usize>,
@@ -99,6 +104,8 @@ impl RunUi {
             stop_reason: cx.new(|cx| TextField::new(cx, "Why (optional)")),
             ticking: false,
             graph: false,
+            head_fold: Default::default(),
+            track_width: Default::default(),
             all_written: false,
             expanded_inputs: Default::default(),
             whole_reason: None,
@@ -273,7 +280,8 @@ impl RelaysPage {
         // finished run moves no more, so it is read once.
         let read = match self.run.attempts_at {
             Some(at) => at < run.event_count,
-            None => self.run.graph,
+            // A finished run's cost is told from them too.
+            None => self.run.graph || (run.r#final && !self.prices.is_empty()),
         };
         if read {
             self.attempts(cx);

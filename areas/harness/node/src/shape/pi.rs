@@ -2013,7 +2013,7 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
             s.load = Load::Off;
             s.why = Some("Pi cannot read its front matter as YAML, so it does not load it (a line of text with a colon in it, for one, has to be in quotes)".into());
         } else if front.get("disable-model-invocation").map(String::as_str) == Some("true") {
-            s.why = Some("left out of the prompt; only when asked for by name".into());
+            (s.load, s.why) = super::when(true);
         }
         out.push(s);
     }
@@ -2232,9 +2232,70 @@ fn misfit(v: &Value) -> Option<String> {
     Some(format!("its {wrong} is not one Pi takes"))
 }
 
+/// Whether Pi takes this address for one on this machine.
+fn is_here(address: &url::Url) -> bool {
+    let here = ["localhost", "127.0.0.1", "[::1]"];
+    address.host_str().is_some_and(|host| here.contains(&host))
+}
+
+/// The key in a server's `oauth` that Pi refuses it for (pi-mcp's
+/// `validateOAuth`; core/mcp-servers.js for where `cimd` may lead back to).
+fn oauth_misfit(oauth: &Value) -> Option<&'static str> {
+    let said = |key: &str| oauth.get(key);
+    let address = |v: &Value| url::Url::parse(v.as_str()?).ok();
+    for key in ["clientId", "clientSecret", "scope"] {
+        if said(key).is_some_and(|v| !v.is_string()) {
+            return Some(key);
+        }
+    }
+    let port = said("callbackPort").map(|v| v.as_f64().unwrap_or(0.0));
+    if port.is_some_and(|port| port.fract() != 0.0 || !(1.0..=65535.0).contains(&port)) {
+        return Some("callbackPort");
+    }
+    let back = said("callbackUrl").map(address);
+    if let Some(back) = &back {
+        let fits = |to: &url::Url| {
+            to.scheme() == "http"
+                && is_here(to)
+                && to.query().unwrap_or_default().is_empty()
+                && to.fragment().unwrap_or_default().is_empty()
+                && (to
+                    .port()
+                    .is_none_or(|own| port.is_none_or(|port| port == f64::from(own))))
+        };
+        if !back.as_ref().is_some_and(fits) {
+            return Some("callbackUrl");
+        }
+    }
+    let named = |v: &Value| v.as_str().is_some_and(|name| !name.trim().is_empty());
+    if said("clientName").is_some_and(|v| !named(v)) {
+        return Some("clientName");
+    }
+    let registers = said("clientRegistration").map(|v| v.as_str().unwrap_or_default());
+    let documented = || {
+        said("clientId").is_none()
+            && said("clientName").is_none()
+            && back
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_none_or(|to| to.host_str() != Some("[::1]") && to.path() == "/callback")
+    };
+    match registers {
+        None | Some("auto" | "dcr") => {}
+        Some("cimd") if documented() => {}
+        Some(_) => return Some("clientRegistration"),
+    }
+    let safe = |to: url::Url| to.scheme() == "https" || to.scheme() == "http" && is_here(&to);
+    let wrong = |v: &Value| !address(v).is_some_and(safe);
+    said("authServerMetadataUrl")
+        .is_some_and(wrong)
+        .then_some("authServerMetadataUrl")
+}
+
 /// Why Pi leaves out the server `name` of `file`, which a file of the user's
 /// and one of the project's have to pass alike (extensions/mcp/config.js,
-/// pi-mcp's `validateMcpServerConfig`).
+/// pi-mcp's `validateMcpServerConfig`, and for `auth` and the exposures Pi's
+/// own in core/mcp-servers.js).
 fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
     let file = shown(file);
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
@@ -2265,30 +2326,30 @@ fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
     };
     let not = |key: &str, what: &str| Some(format!("{key} in {file} is not {what}"));
     if let Some(url) = v["url"].as_str().filter(|_| kind != "stdio") {
-        let scheme = url.trim().split_once(':');
-        let host = scheme
-            .filter(|(scheme, _)| ["http", "https"].contains(&&*scheme.to_ascii_lowercase()))
-            .map(|(_, rest)| rest.trim_start_matches('/'))
-            .and_then(|rest| rest.split(['/', '?', '#']).next());
-        let port = |host: &str| match host.rsplit_once(':') {
-            Some((_, port)) if port.bytes().all(|b| b.is_ascii_digit()) => {
-                port.is_empty() || port.parse::<u16>().is_ok()
-            }
-            _ => true,
-        };
-        let good = |host: &str| !host.is_empty() && !host.contains(' ') && port(host);
-        if !host.is_some_and(good) {
+        // As Pi's own `URL`: `${NAME}` is not filled in before it is read.
+        let address = url::Url::parse(url).ok();
+        let Some(address) = address.filter(|a| ["http", "https"].contains(&a.scheme())) else {
             return not("url", "an http or https address");
-        }
+        };
         if !words("headers") {
             return not("headers", "a table of texts");
         }
-        if v.get("oauth").is_some_and(|oauth| !oauth.is_object()) {
-            return not("oauth", "a table");
+        if let Some(oauth) = v.get("oauth") {
+            if !oauth.is_object() {
+                return not("oauth", "a table");
+            }
+            if let Some(key) = oauth_misfit(oauth) {
+                return Some(format!("oauth.{key} in {file} is not one Pi takes"));
+            }
         }
         let provider = |auth: &Value| auth["provider"].as_str().is_some_and(|p| !p.is_empty());
         if v.get("auth").is_some_and(|auth| !provider(auth)) {
             return Some(format!("auth in {file} names no provider"));
+        }
+        if v.get("auth").is_some() && address.scheme() != "https" && !is_here(&address) {
+            return Some(format!(
+                "auth in {file} needs an https address, or one on this machine"
+            ));
         }
         return None;
     }
@@ -2311,12 +2372,14 @@ fn refused(name: &str, v: &Value, file: &Path) -> Option<String> {
 }
 
 /// The server Pi already has whose tools would go by the same name: `-` and
-/// `_` are one there.
-fn clash(name: &str, taken: &[Server]) -> Option<String> {
+/// `_` are one there. `taken` holds what Pi took before this one: on, or
+/// switched off by an override (`overridden`), which keeps its name.
+fn clash(name: &str, taken: &[Server], overridden: &[(String, bool, bool)]) -> Option<String> {
     let known = |name: &str| name.replace('-', "_");
+    let has = |s: &Server| s.on || overridden.iter().any(|(changed, ..)| *changed == s.name);
     let first = taken
         .iter()
-        .find(|s| s.on && s.name != name && known(&s.name) == known(name))?;
+        .find(|s| has(s) && s.name != name && known(&s.name) == known(name))?;
     Some(format!(
         "its name is the same to Pi as {}, in {}",
         first.name, first.file
@@ -2362,7 +2425,7 @@ fn servers(
     // and `exposure` no longer decide.
     let mut overridden: Vec<(String, bool, bool)> = vec![];
     for (name, v) in &entries(&user) {
-        let why = refused(name, v, &user_file).or_else(|| clash(name, &out));
+        let why = refused(name, v, &user_file).or_else(|| clash(name, &out, &overridden));
         out.push(make(name, v, &user_file, Origin::User, why));
     }
     // A project entry with a command, url or type replaces the user's
@@ -2441,7 +2504,7 @@ fn servers(
             continue;
         }
         let why = refused(name, v, &project_mcp)
-            .or_else(|| clash(name, &out))
+            .or_else(|| clash(name, &out, &overridden))
             .or_else(|| {
                 (v["url"].is_string() && v.get("auth").is_some_and(|auth| !auth.is_null())).then(
                     || {

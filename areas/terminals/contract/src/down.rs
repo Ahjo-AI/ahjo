@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CLAIM_REFUSED, DELIVERED, HISTORY, LAUNCHER, MATCH, OUTPUT, Outcome, PANE_GONE, PaneId, SCREEN,
-    SEARCHED, SESSIONS, THUMBNAIL,
+    CLAIM_REFUSED, DELIVERED, HISTORY, INPUT_UNTAKEN, LAUNCHER, MATCH, OUTPUT, Outcome, PANE_GONE,
+    PaneId, SCREEN, SEARCHED, SESSIONS, THUMBNAIL, Untaken,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -212,6 +212,11 @@ pub enum Down {
     ClaimRefused {
         pane: PaneId,
         reason: String,
+    },
+    /// What the client typed into the pane went nowhere.
+    InputUntaken {
+        pane: PaneId,
+        why: Untaken,
     },
 }
 
@@ -495,6 +500,15 @@ pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {
             pane: u32_at(b, 0)?,
             reason: text(b, 4),
         },
+        INPUT_UNTAKEN => Down::InputUntaken {
+            pane: u32_at(b, 0)?,
+            why: match b.get(4)? {
+                0 => Untaken::AgentQuit,
+                1 => Untaken::GivenUp,
+                2 => Untaken::NoAnswer,
+                _ => return None,
+            },
+        },
         _ => return None,
     })
 }
@@ -528,6 +542,14 @@ mod tests {
             }),
             "an outcome it does not know is unknown"
         );
+    }
+
+    #[test]
+    fn decodes_each_reason_keys_went_nowhere() {
+        for why in [Untaken::AgentQuit, Untaken::GivenUp, Untaken::NoAnswer] {
+            let told = decode(&crate::input_untaken(7, why));
+            assert!(matches!(told, Some(Down::InputUntaken { pane: 7, why: w }) if w == why));
+        }
     }
 
     #[test]

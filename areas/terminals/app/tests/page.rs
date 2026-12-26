@@ -32,7 +32,41 @@ use gpui::{
 
 const AREAS: &[Listing] = &[ahjo_terminals::LISTING];
 const AREAS_WITH_FILES: &[Listing] = &[ahjo_terminals::LISTING, ahjo_files::LISTING];
+/// With no scheduled prompts, and relays with one run that is not read.
+const AREAS_WITH_A_TORN_RUN: &[Listing] = &[
+    ahjo_terminals::LISTING,
+    Listing {
+        name: "relays",
+        kinds: &[],
+        commands: &["run_list", "scheduled_list"],
+        build: &|setup| ahjo_node_kit::Built::now(TornRun(setup.node.id.to_string())),
+    },
+];
 const AREAS_WITH_HARNESS: &[Listing] = &[ahjo_terminals::LISTING, ahjo_harness::LISTING];
+
+struct TornRun(String);
+
+impl ahjo_node_kit::Area for TornRun {
+    fn commands(&self) -> Vec<ahjo_node_kit::Command> {
+        use ahjo_node_kit::{Command, Effect::Reads};
+        use ahjo_relays_contract::run_commands::{RunList, RunsListed};
+        use ahjo_scheduled_contract::commands::{ScheduledList, ScheduledListed};
+        let runs = serde_json::json!({ "node": self.0, "runs": [], "unread": [
+            { "run_id": "run_torn", "why": "its last line is cut off" },
+        ] });
+        let prompts = serde_json::json!({ "node": self.0, "scheduled_prompts": [] });
+        vec![
+            Command::for_request(Reads, move |_: RunList| {
+                let runs = runs.clone();
+                async move { Ok(serde_json::from_value::<RunsListed>(runs).unwrap()) }
+            }),
+            Command::for_request(Reads, move |_: ScheduledList| {
+                let prompts = prompts.clone();
+                async move { Ok(serde_json::from_value::<ScheduledListed>(prompts).unwrap()) }
+            }),
+        ]
+    }
+}
 
 thread_local! {
     static PAGE: RefCell<Option<Entity<Terminals>>> = const { RefCell::new(None) };
@@ -174,16 +208,17 @@ fn start_config(
     files: bool,
     bash: bool,
 ) -> Option<Running> {
-    start_with_quota(label, harness, restart, files, bash, None)
+    let areas = if files { AREAS_WITH_FILES } else { AREAS };
+    start_areas(label, harness, restart, areas, bash, None)
 }
 
-/// [`start_config`] on a node that reads the quota of Claude and agy with
-/// the programs in `quota`, a home of its own.
-fn start_with_quota(
+/// [`start_config`] on a node with `areas`, which reads the quota of Claude
+/// and agy with the programs in `quota`, a home of its own, when it has one.
+fn start_areas(
     label: &str,
     harness: bool,
     restart: bool,
-    files: bool,
+    areas: &'static [Listing],
     bash: bool,
     quota: Option<std::path::PathBuf>,
 ) -> Option<Running> {
@@ -224,8 +259,7 @@ fn start_with_quota(
                 tmux.socket_path(),
                 launch
             );
-            let areas = if files { AREAS_WITH_FILES } else { AREAS };
-            let config = if files {
+            let config = if areas.iter().any(|area| area.name == ahjo_files::LISTING.name) {
                 format!("{config}\n[files]\nroots = [{:?}]\n", dir.display().to_string())
             } else {
                 config
@@ -4501,7 +4535,9 @@ fn keys_typed_for_an_agent_that_quits_are_not_run(cx: &mut TestAppContext) {
             status.is_some_and(|s| s.failure && s.text.contains("did not get what you typed"))
         })
     });
-    // The shell itself still takes what is typed now, after all of it.
+    // The shell itself still takes what is typed once the typing for the
+    // agent has paused (the node's TYPING_PAUSE, 2 s).
+    std::thread::sleep(Duration::from_millis(2500));
     cx.simulate_input("touch after");
     cx.simulate_keystrokes("enter");
     until(cx, "the shell runs what is typed to it", |_| {
@@ -7477,6 +7513,35 @@ fn a_pick_kills_the_sessions_picked(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A relay run that could not be read may have a seat in any session, so
+/// the list keeps them all and says which run (ahjo-cr70).
+#[gpui::test]
+fn tidy_keeps_every_session_while_a_run_could_not_be_read(cx: &mut TestAppContext) {
+    let areas = AREAS_WITH_A_TORN_RUN;
+    let Some(running) = start_areas("terminals-tidy-torn", false, false, areas, false, None) else {
+        return;
+    };
+    let (_, cx, settings) = open_with_alpha(&running, "tidy-torn", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    both_known(&page, &running.node, cx);
+    cx.update(|window, cx| page.update(cx, |p, cx| p.open_tidy(window, cx)));
+    until(cx, "who sends to the sessions", |cx| {
+        page.read_with(cx, |p, _| p.tidy_list.reads == 0)
+    });
+    page.read_with(cx, |p, _| {
+        let run = format!(
+            "relay run run_torn on {}: its last line is cut off",
+            running.node
+        );
+        assert_eq!(p.tidy_list.failed, [run]);
+        assert_eq!(
+            p.tidy_list.senders.unread,
+            std::slice::from_ref(&running.node)
+        );
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// Tidy kills the sessions it asked about, and leaves one alone that took
 /// the name of one of them, saying so (ahjo-qkxz).
 #[gpui::test]
@@ -7997,11 +8062,11 @@ fn a_slow_provider_holds_up_no_other_at_first_contact(cx: &mut TestAppContext) {
             go.display()
         ),
     );
-    let Some(running) = start_with_quota(
+    let Some(running) = start_areas(
         "terminals-quota",
         false,
         false,
-        false,
+        AREAS,
         false,
         Some(home.clone()),
     ) else {

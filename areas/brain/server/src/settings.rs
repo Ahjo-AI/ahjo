@@ -18,6 +18,43 @@ struct Section {
     model: Option<PathBuf>,
     ask: Ask,
     gardener: Tending,
+    backup: Backup,
+}
+
+/// What the brain knows of its backup, which is another program's.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backup {
+    take_out: Option<PathBuf>,
+}
+
+impl Backup {
+    /// Where the user names that program.
+    pub fn setting(config: &Config) -> String {
+        format!(
+            "take_out under [brain.backup] in {}",
+            config.file().display()
+        )
+    }
+
+    /// The program that takes a file out of the backup, if one is named.
+    pub fn read(config: &Config) -> Result<Option<PathBuf>, Error> {
+        let set = config.section::<Section>(crate::SECTION)?.backup;
+        let Some(program) = set.take_out.map(|named| config.path(&named)) else {
+            return Ok(None);
+        };
+        match program.is_file() {
+            true => Ok(Some(program)),
+            false => {
+                let program = program.display();
+                let message = format!(
+                    "{} names {program}, which is no file",
+                    Backup::setting(config)
+                );
+                Err(Error::new("bad_config", message))
+            }
+        }
+    }
 }
 
 /// When the brain is tended, and by whom where that takes judgement.
@@ -62,7 +99,9 @@ impl Tending {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ask {
-    /// The one that is installed when left out, Claude Code before Codex.
+    /// The one that is installed when left out, Claude Code before Codex. With
+    /// both, Codex also answers while Claude Code's limit is used up, with its
+    /// own model and effort.
     pub agent: Option<Kind>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -119,6 +158,16 @@ impl Places {
             },
             is_named: section.pages.is_some(),
         })
+    }
+
+    pub(crate) fn of_engine(self) -> ahjo_brain_engine::Places {
+        ahjo_brain_engine::Places {
+            pages: self.pages,
+            sources: self.sources,
+            index: self.index,
+            model: Some(self.model),
+            policy: String::new(),
+        }
     }
 
     /// Makes the folder of a brain that has none yet, with the Git

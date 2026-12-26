@@ -3,6 +3,7 @@
 //! text or keys, launch or copy, rename, kill, mark a report seen, and turn
 //! tmux's mouse mode on or off.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -503,6 +504,8 @@ pub(crate) async fn visible(ctx: &Ctx, pane: PaneId) -> Result<String> {
             if let Some(text) = ctx.hub.text(pane) {
                 break Ok(text);
             }
+            let (server, _) = ctx.hub.pane(pane).context("the pane went")?;
+            server.answers()?;
             changed.changed().await.context("session stream closed")?;
         }
     })
@@ -518,30 +521,180 @@ async fn read(ctx: Arc<Ctx>, args: SessionRead) -> Result<SessionReadout> {
     let (session, pane) = target(&ctx, &args.session, args.pane).await?;
     let (server, own) = ctx.hub.pane(pane).context("the pane went")?;
     let input_blocked = server.engine.input_blocked(own).await?;
-    let (cut, text) = if all || args.lines.is_some() {
+    let of_answer = (args.cursor.as_deref()).filter(|cursor| cursor.starts_with(ANSWER));
+    let mut answered = None;
+    let (cut, next_cursor, text) = if let Some(cursor) = of_answer {
+        let (_, state) = agent::session_state(&ctx, &session).await;
+        let asks = state == SessionState::NeedsInput;
+        let answer = agent::kept_answer(&ctx, &session, asks)
+            .await
+            .map_err(|why| {
+                anyhow::anyhow!("{}: {why}; read its screen without cursor", session.name)
+            })?;
+        let lines: Vec<_> = answer.text.trim_end().lines().collect();
+        let cursor = Some(cursor).filter(|cursor| *cursor != ANSWER);
+        let part = portion(&lines, &session, ANSWER, cursor, args.lines, 0)?;
+        answered = Some((answer.at, agent::maybe_old(answer.at, &session.activity)));
+        part
+    } else if all || args.lines.is_some() || args.cursor.is_some() {
         let capture = search::capture(server.backend(), own).await?;
         let plain = strip_escapes(&capture);
         let lines: Vec<_> = plain.trim_end().lines().collect();
-        let keep = args.lines.unwrap_or(lines.len());
-        let left_out = lines.len().saturating_sub(keep);
-        let cut = (left_out > 0).then(|| {
-            format!(
-                "the newest {keep} of {} lines; --lines <n> or --all for more",
-                lines.len()
-            )
-        });
-        (cut, lines[left_out..].join("\n"))
+        let of = pane.to_string();
+        portion(&lines, &session, &of, args.cursor.as_deref(), args.lines, 0)?
     } else {
-        (None, visible(&ctx, pane).await?.trim_end().into())
+        (None, None, visible(&ctx, pane).await?.trim_end().into())
     };
     Ok(SessionReadout {
         node: ctx.node.clone(),
         session: session.id,
         pane,
         cut,
+        next_cursor,
         input_blocked,
+        answered_at: answered.as_ref().map(|(at, _)| *at),
+        maybe_old: answered.and_then(|(_, old)| old),
         text,
     })
+}
+
+/// The cursor of an agent's whole last answer, and what begins those of its
+/// parts.
+pub(crate) const ANSWER: &str = "answer";
+
+/// The part of `lines` that ends at `cursor`, or at their end: what it leaves
+/// out, the cursor of the lines above it, and its text. `of` says what the
+/// lines are: a pane, or [`ANSWER`]; `taken` is what else is in a chat's
+/// answer beside them, in bytes.
+pub(crate) fn portion(
+    lines: &[&str],
+    session: &SessionInfo,
+    of: &str,
+    cursor: Option<&str>,
+    count: Option<usize>,
+    taken: usize,
+) -> Result<(Option<String>, Option<String>, String)> {
+    let total = lines.len();
+    let whole = Place {
+        line: total,
+        byte: 0,
+    };
+    let end = match cursor {
+        None => whole,
+        Some(cursor) => Place::read(cursor, &session.id, of, lines).with_context(|| {
+            format!(
+                "cursor {cursor:?} fits nothing {} shows now: it is of another session or \
+                 pane, or the lines have changed; start again {}",
+                session.name,
+                match of {
+                    ANSWER => "with cursor \"answer\"",
+                    _ => "without cursor",
+                }
+            )
+        })?,
+    };
+    let is_chat = ahjo_node_kit::mcp::summary(None);
+    let most = match is_chat {
+        true => CHAT_PART.saturating_sub(taken).max(CHAT_PART / 10),
+        false => usize::MAX,
+    };
+    let (start, text) = part(lines, end, count.unwrap_or(usize::MAX), most);
+    let next = (start > Place::default()).then(|| start.cursor(&session.id, of, lines));
+    let last = end.line + usize::from(end.byte > 0);
+    let cut = (next.is_some() || end < whole).then(|| match (&next, cursor) {
+        (_, None) if !is_chat => format!(
+            "the newest {} of {total} lines; --lines <n> or --all for more",
+            last - start.line
+        ),
+        (None, _) => format!("lines 1 to {last} of {total}: the first there are"),
+        (Some(next), _) => format!(
+            "lines {} to {last} of {total}{}; for what is above, the same call with cursor {next}",
+            start.line + 1,
+            match start.byte {
+                0 => "",
+                _ => ", the first of them from within: it begins in the part above",
+            }
+        ),
+    });
+    Ok((cut, next, text))
+}
+
+/// The most bytes of lines that a chat gets in one answer of `session read`:
+/// its client cuts a long answer, and the whole scrollback was 70 KB
+/// (ahjo-8zt8.10).
+const CHAT_PART: usize = 10_000;
+
+/// A place in a pane's lines, between two parts of them: so many whole lines
+/// are above it, and so many bytes of the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    line: usize,
+    byte: usize,
+}
+
+impl Place {
+    /// The cursor of this place: what the lines are of, the place, and a hash of the
+    /// session and every line above, by which [`Place::read`] knows
+    /// whether they still stand there.
+    fn cursor(self, session: &str, of: &str, lines: &[&str]) -> String {
+        let above = &lines[..self.line];
+        let within = lines.get(self.line).map_or("", |line| &line[..self.byte]);
+        let mut hasher = DefaultHasher::new();
+        (session, above, within).hash(&mut hasher);
+        let hash = hasher.finish() as u32;
+        format!("{of}.{}.{}.{hash:08x}", self.line, self.byte)
+    }
+
+    /// The place of `cursor`, if it is one of these lines as they are now.
+    fn read(cursor: &str, session: &str, of: &str, lines: &[&str]) -> Option<Place> {
+        let mut fields = cursor.trim().split('.').skip(1);
+        let mut number = || fields.next()?.parse().ok();
+        let (line, byte) = (number()?, number()?);
+        let place = Place { line, byte };
+        let is_in = match lines.get(line) {
+            Some(line) => line.is_char_boundary(byte),
+            None => line == lines.len() && byte == 0,
+        };
+        (is_in && place.cursor(session, of, lines) == cursor.trim()).then_some(place)
+    }
+}
+
+/// The part of `lines` that ends at `end`: at most `count` lines that take at
+/// most `most` bytes in an answer, and where it starts. A line too long for a
+/// part of its own is split.
+fn part(lines: &[&str], end: Place, count: usize, most: usize) -> (Place, String) {
+    let mut start = end;
+    let mut taken = 0;
+    let mut pieces = Vec::new();
+    while pieces.len() < count && start > Place::default() {
+        let (line, piece) = match start.byte {
+            0 => (start.line - 1, lines[start.line - 1]),
+            byte => (start.line, &lines[start.line][..byte]),
+        };
+        // A string's quotes stand for the two bytes of its line break.
+        let size = ahjo_node_kit::mcp::size(&piece);
+        if size <= most - taken {
+            taken += size;
+            pieces.push(piece);
+            start = Place { line, byte: 0 };
+            continue;
+        }
+        if pieces.is_empty() {
+            let mut left = most.saturating_sub(2);
+            let fits = piece.char_indices().rev().take_while(|(_, c)| {
+                let size = ahjo_node_kit::mcp::size(c) - 2;
+                let fits = size <= left;
+                left = left.saturating_sub(size);
+                fits
+            });
+            let byte = fits.last().map_or(0, |(at, _)| at);
+            pieces.push(&piece[byte..]);
+            start = Place { line, byte };
+        }
+        break;
+    }
+    pieces.reverse();
+    (start, pieces.join("\n"))
 }
 
 async fn send_text(ctx: Arc<Ctx>, args: SessionSend) -> Result<SessionSent> {
@@ -570,6 +723,10 @@ async fn search(ctx: Arc<Ctx>, args: SessionSearch) -> Result<SessionsSearched> 
         .flat_map(|s| s.panes.iter().map(|pane| pane.id))
         .filter_map(|id| {
             let (server, pane) = ctx.hub.pane(id)?;
+            // Its panes would take the others' turns; `unlisted` names it.
+            if server.is_silent() {
+                return None;
+            }
             Some(Target {
                 backend: server.engine.backend().clone(),
                 pane,
@@ -628,6 +785,13 @@ async fn keys(ctx: Arc<Ctx>, args: SessionSendKeys) -> Result<SessionSent> {
 
 async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     let session = find(&ctx, &args.session)?;
+    // As listed, the caller's list before the node's: tmux may have started
+    // again since either, and is asked as it ends the session.
+    let listed = session.facts.as_ref().and_then(|facts| facts.created);
+    let created = args.created.or(listed);
+    if listed.is_some() && created != listed {
+        bail!("{}", ahjo_term::NOT_THAT_SESSION);
+    }
     let kept = match &args.dedicated_to {
         Some(issue) => stays(&ctx, &session.id, issue).await?,
         None => None,
@@ -635,7 +799,7 @@ async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     let killed = kept.is_none() && !args.check;
     if killed {
         let (server, id) = ctx.hub.session(&session.id)?;
-        crate::launch::delete(server.backend(), id).await?;
+        crate::launch::delete(server.backend(), id, created).await?;
     }
     Ok(SessionKilled {
         node: ctx.node.clone(),
@@ -793,6 +957,7 @@ pub(crate) async fn target(
     pane: Option<PaneId>,
 ) -> Result<(SessionInfo, PaneId)> {
     let session = find(ctx, wanted)?;
+    ctx.hub.session(&session.id)?;
     let pane = match pane {
         None => ctx.hub.active_pane(&session.id).await?,
         Some(pane) if session.panes.iter().any(|entry| entry.id == pane) => pane,
@@ -803,22 +968,33 @@ pub(crate) async fn target(
 
 /// The session `wanted` names, by id or else by unique name.
 pub(crate) fn find(ctx: &Ctx, wanted: &str) -> Result<SessionInfo> {
+    let none = || format!("no session named {wanted}; ahjo session list shows them");
+    known(ctx, wanted)?.with_context(none)
+}
+
+/// The session `wanted` names; none when there is none. Refused when that is
+/// not known, as several have the name or a server could not be listed.
+pub(crate) fn known(ctx: &Ctx, wanted: &str) -> Result<Option<SessionInfo>> {
     let sessions = ctx.hub.sessions();
     if let Some(session) = sessions.iter().find(|s| s.id == wanted) {
-        return Ok(session.clone());
+        return Ok(Some(session.clone()));
     }
     let mut named = sessions.iter().filter(|s| s.name == wanted);
     match (named.next(), named.next()) {
-        (Some(session), None) => Ok(session.clone()),
+        (Some(session), None) => Ok(Some(session.clone())),
         (Some(_), Some(_)) => {
             bail!("several sessions are named {wanted}; give its id, as ahjo session list shows it")
         }
         (None, _) => {
             let unlisted = ctx.hub.unlisted();
-            let unlisted = unlisted.iter().map(|server| format!("; {server}"));
+            if unlisted.is_empty() {
+                return Ok(None);
+            }
+            let unlisted: Vec<String> = unlisted.iter().map(ToString::to_string).collect();
             bail!(
-                "no session named {wanted}; ahjo session list shows them{}",
-                unlisted.collect::<String>()
+                "it is not known whether there is a session {wanted}: none that could be listed \
+                 has the name, and {}",
+                unlisted.join("; ")
             )
         }
     }
@@ -836,6 +1012,65 @@ mod tests {
         assert_eq!(key_bytes("Up"), b"\x1b[A");
         assert_eq!(key_bytes("y"), b"y");
         assert_eq!(key_bytes("C-cat"), b"C-cat");
+    }
+
+    /// The parts of `lines`, last first, and the places they start at.
+    fn parts(lines: &[&str], most: usize) -> Vec<(Place, String)> {
+        let mut end = Place {
+            line: lines.len(),
+            byte: 0,
+        };
+        let mut parts = Vec::new();
+        while end > Place::default() {
+            let (start, text) = part(lines, end, usize::MAX, most);
+            assert!(start < end, "{start:?} is not above {end:?}");
+            let cursor = start.cursor("$1", "7", lines);
+            assert_eq!(Place::read(&cursor, "$1", "7", lines), Some(start));
+            parts.push((start, text));
+            end = start;
+        }
+        parts
+    }
+
+    #[test]
+    fn a_line_too_long_for_a_part_is_split_and_nothing_is_lost() {
+        let long = "sää \"quoted\" \\ ".repeat(500);
+        let lines = ["first", &long, "", "last"];
+        let mut whole = String::new();
+        let parts = parts(&lines, 1000);
+        assert!(parts.len() > 7, "{}", parts.len());
+        for (start, text) in parts.iter().rev() {
+            assert!(ahjo_node_kit::mcp::size(text) <= 1000);
+            // Each part but the topmost goes on where the one above ended.
+            if *start > Place::default() && start.byte == 0 {
+                whole.push('\n');
+            }
+            whole.push_str(text);
+        }
+        assert_eq!(whole, lines.join("\n"));
+    }
+
+    #[test]
+    fn a_cursor_fits_only_the_lines_it_came_from() {
+        let lines: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let place = Place { line: 20, byte: 3 };
+        let cursor = place.cursor("$1", "7", &lines);
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines), Some(place));
+        assert_eq!(Place::read(&cursor, "$2", "7", &lines), None);
+        assert_eq!(Place::read(&cursor, "$1", "8", &lines), None);
+        // The oldest lines went, or new ones stand there.
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines[4..]), None);
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines[..10]), None);
+        // One far above was drawn anew, those right above were not.
+        let mut redrawn = lines.clone();
+        redrawn[2] = "another";
+        assert_eq!(Place::read(&cursor, "$1", "7", &redrawn), None);
+        // Lines written below change nothing above it.
+        assert_eq!(Place::read(&cursor, "$1", "7", &lines[..30]), Some(place));
+        for bad in ["", "20", "7.20", "7.20.3", "7.99.0.00000000", "x.y.z.w"] {
+            assert_eq!(Place::read(bad, "$1", "7", &lines), None, "{bad}");
+        }
     }
 
     /// The Desk names what a fresh session starts by this list: the

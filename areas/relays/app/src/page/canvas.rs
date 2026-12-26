@@ -1,5 +1,6 @@
 //! Relay canvas interaction, adapted from the original Relays page.
 use super::*;
+use crate::store::attempts::Outcome;
 use crate::store::gate_art;
 use crate::store::run_state::CardState;
 use ahjo_app_kit::menu::MenuRow;
@@ -10,8 +11,8 @@ use ahjo_relays_contract::{
     WhenSpent,
 };
 use gpui::{
-    AnyElement, Bounds, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, ScrollEvent,
-    SharedString, Stateful, canvas, point,
+    AnyElement, App, Bounds, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point,
+    ScrollEvent, SharedString, Stateful, canvas, point,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -936,8 +937,8 @@ impl RelaysPage {
             }
             _ => t.divider,
         };
-        // Only a step is drawn as a card; a gate is its gatehouse and
-        // words, the start is its play control and an end is its mark.
+        // A step is drawn as a card whole; a gate is its gatehouse and the
+        // card of its words, the start is its play control and an end is its mark.
         let boxed = card.kind == board::Kind::Step;
         let marked = self.reveal_card.as_deref() == Some(&id)
             || self.flow_focus.as_deref() == Some(&id)
@@ -1083,14 +1084,10 @@ impl RelaysPage {
                     .right(px(CARD_PAD * z))
                     .bottom(px(HEAD_PAD * z / 2.)),
             )
-        } else if running && let Some(count) = attempts.filter(|n| *n > 0) {
+        } else if running && let Some(count) = attempts.filter(|n| *n > 1) {
+            // Its attempts are not read yet: how many, where their numbers
+            // will stand. An only attempt goes without saying.
             let step = card.id.clone();
-            let offset = relay
-                .steps
-                .iter()
-                .find(|f| f.id == step)
-                .map(|_| board::STEP_H - size::CONTROL)
-                .unwrap_or(0.);
             rendered.child(
                 div()
                     .id(SharedString::from(format!("card-attempts-{step}")))
@@ -1099,18 +1096,15 @@ impl RelaysPage {
                         move || format!("card-attempts-{step}")
                     })
                     .absolute()
-                    .right(px(PAD * z))
-                    .top(px(offset * z))
+                    .right(px(CARD_PAD * z))
+                    .bottom(px(HEAD_PAD * z / 2.))
                     .px(px(GAP * z))
                     .rounded(px(size::RADIUS * z))
                     .bg(t.raised)
                     .text_color(t.text2)
                     .text_size(px(CARD_SMALL * z))
                     .cursor_pointer()
-                    .child(format!(
-                        "{count} attempt{}",
-                        if count == 1 { "" } else { "s" }
-                    ))
+                    .child(format!("{count} attempts"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |page, _, _, cx| {
                         cx.stop_propagation();
@@ -2285,26 +2279,37 @@ fn gate_title(
         )
 }
 
-/// A gate's condition, whole at `width` up to `CRITERION_MOST` lines; one
-/// past all reason is cut, and whole on hover.
-fn gate_criterion(
-    t: &ahjo_app_kit::theme::Theme,
-    g: &ahjo_relays_contract::Gate,
-    width: f32,
+/// A gate's condition in its card, up to `CRITERION_MOST` lines at zoom `z`:
+/// the rest on hover.
+#[derive(IntoElement)]
+struct Criterion {
+    gate: String,
+    words: String,
+    colour: Hsla,
     z: f32,
-) -> Stateful<Div> {
-    let cut = board::wrapped_lines(&g.criterion, width) > board::CRITERION_MOST;
-    let whole = g.criterion.clone();
-    div()
-        .id(SharedString::from(format!("canvas-criterion-{}", g.id)))
-        .min_w_0()
-        .line_clamp(board::CRITERION_MOST)
-        .text_ellipsis()
-        .text_size(px(board::CRITERION_SIZE * z))
-        .line_height(px(board::CRITERION_LINE * z))
-        .text_color(t.text2)
-        .when(cut, |d| d.tooltip(kit::tip(whole)))
-        .child(g.criterion.clone())
+}
+
+impl RenderOnce for Criterion {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            gate,
+            words,
+            colour,
+            z,
+        } = self;
+        let line = board::criterion_line(z, window.scale_factor());
+        let cut = board::wrapped_lines(&words, gate_art::MEASURE_W) > board::CRITERION_MOST;
+        div()
+            .id(SharedString::from(format!("canvas-criterion-{gate}")))
+            .min_w_0()
+            .line_clamp(board::CRITERION_MOST)
+            .text_ellipsis()
+            .text_size(px(board::CRITERION_SIZE * z))
+            .line_height(px(line))
+            .text_color(colour)
+            .when(cut, |d| d.tooltip(kit::tip(words.clone())))
+            .child(words)
+    }
 }
 
 thread_local! {
@@ -2320,9 +2325,10 @@ fn rgb(c: Hsla) -> u32 {
     (b(c.r) << 16) | (b(c.g) << 8) | b(c.b)
 }
 
-/// A gate drawn as a gate: its picture, the question beside it, who
-/// answers under the way on and the loop's tries beside the fail's drop,
-/// shut, deciding, open or barred as the run has it.
+/// A gate drawn as a gate: its picture and, joined to it, the card with the
+/// question and who answers; its ports clear of both, and the loop's tries
+/// beside the fail's drop. It is shut, deciding, open or barred as the run
+/// has it.
 fn gate_face(
     t: &ahjo_app_kit::theme::Theme,
     relay: &Relay,
@@ -2332,7 +2338,22 @@ fn gate_face(
     (who, tries): (Div, Option<(String, Hsla)>),
 ) -> Div {
     let f = board::gate_frame(&g.criterion);
-    let moment = match run.flatten() {
+    let state = run.flatten();
+    let edge = match state {
+        Some(CardState::Done) => t.done,
+        Some(CardState::Failed | CardState::Blocked) => t.error,
+        Some(CardState::Running) => t.running,
+        Some(CardState::Waiting) => t.needs,
+        _ => t.divider,
+    };
+    // The gate's icon, as the attempts have it: shut until it has passed.
+    let icon = match state {
+        Some(CardState::Done) => Outcome::Pass,
+        Some(CardState::Running | CardState::Waiting) => Outcome::Judging,
+        _ => Outcome::Fail,
+    };
+    let icon_colour = if state.is_some() { edge } else { t.text2 };
+    let moment = match state {
         Some(CardState::Done) => gate_art::Moment::Passed,
         Some(CardState::Failed) => gate_art::Moment::Failed,
         Some(CardState::Running | CardState::Waiting) => gate_art::Moment::Deciding,
@@ -2370,11 +2391,57 @@ fn gate_face(
             })
             .clone()
     });
-    let (w, o) = (f.words, f.who);
+    let (w, o, c) = (f.words, f.who, f.card);
+    let arrives = relay.wires.iter().any(|c| c.to == format!("{}:in", g.id));
+    let taken = |is_taken: bool, colour: Hsla| if is_taken { colour } else { t.dim };
+    let ports = [
+        ("in", (0., f.line_y), arrives, t.wire),
+        (
+            "pass",
+            (f.w, f.line_y),
+            wiring.pass,
+            taken(moment != gate_art::Moment::Failed, t.pass),
+        ),
+        (
+            "fail",
+            (f.fail_x, f.h),
+            wiring.fail,
+            taken(moment != gate_art::Moment::Passed, t.fail),
+        ),
+    ]
+    .map(|(port, (x, y), is_wired, colour)| {
+        let selector = format!("gate-port-{}:{port}", g.id);
+        div()
+            .debug_selector(move || selector.clone())
+            .absolute()
+            .left(px((x - board::PORT / 2.) * z))
+            .top(px((y - board::PORT / 2.) * z))
+            .size(px(board::PORT * z))
+            .rounded_full()
+            .border_2()
+            .border_color(colour)
+            .bg(if is_wired { colour } else { t.surface })
+    });
+    let selector = format!("gate-content-{}", g.id);
     div()
         .size_full()
         .relative()
         .child(gpui::img(image).absolute().top_0().left_0().size_full())
+        .children(ports)
+        .child(
+            div()
+                .debug_selector(move || selector.clone())
+                .absolute()
+                .left(px(c.x * z))
+                .top(px(c.y * z))
+                .w(px(c.w * z))
+                .h(px(c.h * z))
+                .border_1()
+                .border_color(edge)
+                .bg(t.surface)
+                .shadow_sm()
+                .rounded(px(size::RADIUS * z)),
+        )
         .child(
             div()
                 .absolute()
@@ -2385,11 +2452,21 @@ fn gate_face(
                 .flex()
                 .flex_col()
                 .child(
-                    gate_title(t, relay, g, z)
+                    div()
                         .h(px(gate_art::TITLE_H * z))
-                        .flex_none(),
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(TAB_GAP * z))
+                        .child(attempts_grid::glyph_in(icon, icon_colour, CARD_TEXT * z))
+                        .child(gate_title(t, relay, g, z)),
                 )
-                .child(gate_criterion(t, g, gate_art::MEASURE_W, z)),
+                .child(Criterion {
+                    gate: g.id.clone(),
+                    words: g.criterion.clone(),
+                    colour: t.text2,
+                    z,
+                }),
         )
         .child(
             who.absolute()

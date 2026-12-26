@@ -5,6 +5,7 @@
 
 mod connector;
 mod show;
+mod take_out;
 mod used;
 mod write;
 
@@ -13,7 +14,7 @@ use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
     DaySpan, Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow,
-    QuestionAsk, RelationList, SpanShow, UNKNOWN_PAGE,
+    QuestionAsk, RelationList, SpanShow, SpanSumUp, UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places, repair};
 use ahjo_core::Error;
@@ -57,6 +58,11 @@ usage:
                                           move or rename a page with the links to it, and commit that
   brain delete PAGE -m MESSAGE --base VERSION
                                           delete a page that nothing links to, and commit that
+  brain take-out PAGE|FINGERPRINT         take an original out for good, for the user alone and only in
+                                          a terminal: its page, its file, the text made from it, what
+                                          the search index and the backup hold of it. Says
+                                          first what goes and which pages link to it, and asks for its
+                                          name; one that was cut off is finished by the next
   brain new KIND SUBJECT TITLE [--summary S] [--facets A,B] [--aliases A,B] [--origin O] [--expires DAY|90d]
                                           make a page to write in, where this brain has such pages;
                                           commit it once it is written
@@ -70,6 +76,11 @@ usage:
                                           both included: the last 30 when not said, in this machine's
                                           time zone or in ZONE; with a page, its commits and who made
                                           them, and with --json its text at the two ends
+  brain sum-up [--from DAY] [--to DAY] [--zone ZONE]
+                                          what the changes of those days add up to: what they made
+                                          untrue and what is new, each with the words of its page.
+                                          Your own Claude Code or Codex, where the server is, reads
+                                          the words that changed, and writes nothing into the brain
   brain kept                              the files that writes replaced, which are kept: an editor
                                           with a page open can still save into its old file. Lists
                                           such edits, and writes that wait to be settled
@@ -78,8 +89,14 @@ usage:
   brain settle WRITE --finish|--undo|--keep
                                           end a write that met somebody's edit: do it, have the
                                           files as last committed, or leave them as they are
-  brain status                            what needs you: commits that could not be pushed, writes that
-                                          wait to be settled, and edits that are kept
+  brain status                            what needs you: commits that could not be pushed, a lock Git left
+                                          that stops pulls, writes that wait to be settled, and edits
+                                          that are kept
+  brain signs                             signs that a page may be wrong, each with its line, why and
+                                          since when: links to what is gone, and to a desk ask that
+                                          was answered again after the line was written
+  brain signs --holds SIGN [--by NAME]    say that the page still holds all the same: the sign is listed
+                                          no more until its paragraph changes, or what it points at
   brain tend                              what the gardener does each day, and how that last ended
   brain tend now [JOB] [--dry-run]        have it work now; --dry-run: say what it would do
   brain pull                              merge what the remote has and this brain lacks, then push;
@@ -98,8 +115,9 @@ usage:
                                           starts it, as in claude mcp add brain -- brain mcp
   brain --version                         this build's version
 
-PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve and
-mcp takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
+PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve,
+mcp and take-out takes --json for the whole answer. What a brain asks of its pages is in its own
+brain.toml.
 
 A program named as this brain's settings file but ending in .used, beside it, is handed a line of
 JSON for each search, show, ask, new page and commit. Without one, no record is kept of them;
@@ -121,6 +139,7 @@ const READS: &[&str] = &[
     "ask",
     "history",
     "days",
+    "sum-up",
     "status",
 ];
 
@@ -201,7 +220,8 @@ const COMMON: &[&str] = &["--json"];
 async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
     let is_read_only = std::env::var("BRAIN_READ_ONLY").is_ok_and(|set| set == "1");
     let is_map_write = command == "map" && words.iter().any(|word| word == "--write");
-    let is_list = ["kept", "tend"].contains(&command) && words.iter().all(|word| word == "--json")
+    let is_list = ["kept", "signs", "tend"].contains(&command)
+        && words.iter().all(|word| word == "--json")
         || command == "connector" && connector::is_list(words);
     if is_read_only && (is_map_write || !(is_list || READS.contains(&command))) {
         let write = if is_map_write { " --write" } else { "" };
@@ -243,12 +263,15 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "write" => write::page(words).await,
         "edit" => write::edit(words).await,
         "delete" => write::delete(words).await,
+        "take-out" => take_out::run(words).await,
         "move" => write::move_page(words).await,
         "new" => write::new(words).await,
         "add-source" => write::add_source(words).await,
         "history" => write::history(words).await,
         "days" => days(words).await,
+        "sum-up" => sum_up(words).await,
         "kept" => write::kept(words).await,
+        "signs" => write::signs(words).await,
         "settle" => write::settle(words).await,
         "status" => write::status(words).await,
         "tend" => write::tend(words).await,
@@ -489,9 +512,11 @@ async fn ask(args: Args) -> Result<ExitCode, Failed> {
 /// How many days `brain days` tells of when not told which.
 const DAYS: i64 = 30;
 
-async fn days(words: &[String]) -> Result<ExitCode, Failed> {
-    let flags = &["--from=", "--to=", "--zone="];
-    let args = Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?;
+/// What says which days.
+const SPAN: &[&str] = &["--from=", "--to=", "--zone="];
+
+/// The days that `args` ask about.
+fn span(args: &Args) -> Result<DaySpan, Failed> {
     let own = |flag| args.value(flag).map(str::to_owned);
     let zone = match own("--zone") {
         Some(zone) => zone,
@@ -509,12 +534,31 @@ async fn days(words: &[String]) -> Result<ExitCode, Failed> {
                 .map_or_else(|_| jiff::Zoned::now().date(), |now| now.date()),
         )),
     };
+    Ok(DaySpan {
+        from,
+        to: own("--to"),
+        zone,
+    })
+}
+
+async fn sum_up(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = Args::read(words, &[SPAN, COMMON], 0..=0, "")?;
+    let request = SpanSumUp {
+        span: span(&args)?,
+        key: None,
+    };
+    let summed = meant(None)?.call(&request).await?;
+    print(&args, &summed, show::summed(&summed))?;
+    Ok(match summed.changed.is_empty() && summed.new.is_empty() {
+        true => ExitCode::from(NOT_SO),
+        false => ExitCode::SUCCESS,
+    })
+}
+
+async fn days(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = Args::read(words, &[SPAN, COMMON], 0..=usize::MAX, "")?;
     let request = SpanShow {
-        span: DaySpan {
-            from,
-            to: own("--to"),
-            zone,
-        },
+        span: span(&args)?,
         page: Some(args.named().join(" ")).filter(|page| !page.is_empty()),
     };
     let shown = match meant(None)?.call(&request).await {

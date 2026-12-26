@@ -52,11 +52,12 @@ pub(super) fn raw(text: &str, lines: &[Range<usize>]) -> Piece {
 }
 
 /// The length of the `[[target]]` or `[[target|words]]` that `rest` begins
-/// with.
-pub(super) fn wiki_len(rest: &str) -> Option<usize> {
+/// with. It is in one line, holds no bracket, and has code only in its words.
+pub fn wiki_len(rest: &str) -> Option<usize> {
     let inner = rest.strip_prefix("[[")?;
     let end = inner.find(['[', ']', '\n'])?;
-    let named = !inner[..end].split('|').next()?.trim().is_empty();
+    let target = inner[..end].split('|').next()?;
+    let named = !target.trim().is_empty() && !target.contains('`');
     (named && inner[end..].starts_with("]]")).then_some(end + 4)
 }
 

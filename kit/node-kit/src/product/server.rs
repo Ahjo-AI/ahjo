@@ -132,6 +132,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
             instance.product.uses,
         ),
         upstream: None,
+        hint: None,
     });
     let mcp = Mcp::new(
         mcp::Server::Product {

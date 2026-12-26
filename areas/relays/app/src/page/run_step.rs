@@ -20,7 +20,7 @@ use ahjo_terminals_contract::{
     drawn::{Drawn, DrawnAt, SeatsDrawn, SessionsDrawn},
 };
 use gpui::{ScrollHandle, SharedString};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// How high a seat's screen stands in the panel; its newest lines show.
@@ -189,6 +189,7 @@ impl RelaysPage {
                 pane: None,
                 lines: None,
                 all: None,
+                cursor: None,
             },
             cx,
         );
@@ -491,23 +492,15 @@ impl RelaysPage {
             );
         }
         log = log.child(head);
-        let waiting: HashSet<String> = self
-            .selected_run()
-            .map(|run| {
-                run.waiting_gates
-                    .iter()
-                    .map(|gate| gate.gate_id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let deciding = self.deciding();
         let now = time::OffsetDateTime::now_utc();
         let Some(shown) = self.shown_attempt(id, step) else {
             return log;
         };
         if step.attempts.len() > 1 {
-            log = log.child(self.attempt_choice(t, id, step, shown.attempt, &waiting, cx));
+            log = log.child(self.attempt_choice(t, id, step, shown.attempt, &deciding, cx));
         }
-        log.child(self.attempt_entry(t, id, shown, &waiting, now, cx))
+        log.child(self.attempt_entry(t, id, shown, &deciding, now, cx))
     }
 
     /// One attempt: how it ended and when, each gate's verdict and why,
@@ -517,11 +510,11 @@ impl RelaysPage {
         t: &Theme,
         step: &str,
         attempt: &StepAttempt,
-        waiting: &HashSet<String>,
+        deciding: &attempts::Deciding,
         now: time::OffsetDateTime,
         cx: &mut Context<Self>,
     ) -> Div {
-        let outcome = attempts::outcome(attempt, waiting);
+        let outcome = attempts::outcome(attempt, deciding);
         let colour = match outcome {
             attempts::Outcome::Running | attempts::Outcome::Judging => t.running,
             attempts::Outcome::Waiting => t.needs,
@@ -573,11 +566,16 @@ impl RelaysPage {
                     .child(small(attempts::timing(attempt, now), t.dim)),
             );
         for seat in &attempt.seats {
-            let (who, spent) = attempts::seat_lines(seat);
+            let (who, spent) = attempts::seat_lines(seat, &self.prices, attempt);
             entry = entry.child(small(who, t.text2));
             if let Some(spent) = spent {
                 entry = entry.child(small(spent, t.dim));
             }
+        }
+        if attempt.seats.len() > 1
+            && let Some(cost) = self.prices.attempt(attempt).words()
+        {
+            entry = entry.child(small(format!("Together: {cost}"), t.dim));
         }
         if let Some(reason) = &attempt.stop_reason {
             entry = entry.child(small(reason.text.clone(), t.text2));
@@ -590,7 +588,7 @@ impl RelaysPage {
             });
             entry = entry.child(small(format!("Picked as the best by {by}"), t.pass));
         }
-        entry.child(self.attempt_columns(t, step, attempt, waiting, cx))
+        entry.child(self.attempt_columns(t, step, attempt, deciding, cx))
     }
 }
 

@@ -5,11 +5,11 @@ use std::sync::Arc;
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
     Brain, Changed, Changes, Commit, Days, Direction, Entity, Filed, Finding, Kept, Link, Mark,
-    New, NotReady, Page, Partial, Recent, Results, Search, Shown, Span, Spanned, Step, Stopped,
-    Then, Unpushed, Version, Whose, Worked, Written, signer,
+    New, NotReady, Page, Partial, Recent, Results, Search, Shown, Sign, SignKind, Span, Spanned,
+    Step, Stopped, Then, Unpushed, Version, Whose, Worked, Written, signer,
 };
 use ahjo_core::Error;
-use ahjo_node_kit::mcp::is_chat_name;
+use ahjo_node_kit::mcp::{self, is_chat_name};
 
 pub fn line(page: &Page) -> wire::PageLine {
     wire::PageLine {
@@ -379,8 +379,35 @@ pub fn entity(entity: Entity) -> wire::EntityShown {
     }
 }
 
+pub fn sign(sign: Sign) -> wire::Sign {
+    wire::Sign {
+        id: sign.id,
+        kind: match sign.kind {
+            SignKind::Gone => wire::SignKind::Gone,
+            SignKind::NewerRound => wire::SignKind::NewerRound,
+        },
+        page: line(&sign.page),
+        line: sign.line,
+        text: sign.text,
+        target: sign.target,
+        why: sign.why,
+        since: sign.since,
+    }
+}
+
+/// What the caller hears of them: less, when it may not read the brain.
 pub fn findings(found: Vec<Finding>) -> Vec<wire::Finding> {
+    let may_read = mcp::may_read();
     (found.into_iter())
-        .map(|Finding { paths, text }| wire::Finding { paths, text })
+        .filter_map(|finding| {
+            let text = match may_read {
+                true => finding.text,
+                false => finding.unread?,
+            };
+            Some(wire::Finding {
+                paths: finding.paths,
+                text,
+            })
+        })
         .collect()
 }

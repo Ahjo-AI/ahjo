@@ -39,7 +39,7 @@ impl SessionList {
     }
 }
 
-/// Read a pane's screen and input blocker. Use --lines or --all for scrollback.
+/// Read a pane's screen and input blocker, or with lines or all the scrollback too: an agent's whole answer, in parts for a chat.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRead {
@@ -51,6 +51,9 @@ pub struct SessionRead {
     pub lines: Option<usize>,
     /// Return the whole scrollback and screen.
     pub all: Option<bool>,
+    /// The next_cursor of the part before, or "answer" for the agent's whole last answer: goes on with the lines above it. Lines may come twice if the session writes meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// Paste text and normally press Enter. The receipt confirms transport only.
@@ -160,6 +163,9 @@ pub struct SessionEdit {
 pub struct SessionDelete {
     /// A session id or name.
     pub session: String,
+    /// End it only if it was made then, as session_list says, and not another that got its id when tmux started again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     /// End it only while it is dedicated to this issue, its agent is not working and it runs nothing but an agent or a shell. Otherwise it stays, and the answer says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_to: Option<String>,
@@ -212,7 +218,7 @@ pub struct SessionShow {
     pub session: String,
     /// Wait up to this many seconds while the agent works. Defaults to zero and is capped at 90.
     pub wait: Option<u64>,
-    /// How many of the screen's bottom lines to return. Defaults to 40.
+    /// How many of the screen's bottom lines to return. Defaults to 40. session_read has the lines above.
     pub lines: Option<NonZeroUsize>,
 }
 
@@ -280,7 +286,13 @@ impl std::fmt::Display for UnlistedServer {
             Some(user) => write!(f, "the sessions of {user} could not be listed")?,
             None => write!(f, "the node's own sessions could not be listed")?,
         }
-        write!(f, " ({})", self.why)
+        write!(f, " ({}), ", self.why)?;
+        let Some(last) = self.last_listed else {
+            return write!(f, "and never were");
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let ago = now.map_or(0, |now| now.as_secs().saturating_sub(last));
+        write!(f, "and last were {ago} s ago")
     }
 }
 
@@ -395,11 +407,21 @@ pub struct SessionReadout {
     pub node: NodeId,
     pub session: String,
     pub pane: u32,
+    /// Which lines these are, and what gives the others.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut: Option<String>,
+    /// Where the lines above these are; absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     /// An active tmux pane mode or input-disabled, sampled when read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_blocked: Option<String>,
+    /// Of an agent's answer: when it was given, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<u64>,
+    /// Why a later turn may have made that answer old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe_old: Option<String>,
     pub text: String,
 }
 
@@ -633,6 +655,11 @@ pub struct SessionShown {
     pub state: AgentState,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub detail: Option<AgentDetail>,
+    /// How much more there is above `screen`, and what reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<String>,
+    /// What to know of this answer: that the session has ended, or that its
+    /// server could not be listed and how old what is told is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub say: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -671,6 +698,23 @@ pub struct AgentDetail {
     pub report: Option<AgentReport>,
     pub last_output_seconds_ago: Option<u64>,
     pub screen: Option<String>,
+    /// The agent's last answer, for a chat, when the terminal keeps only the screen of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<SessionAnswer>,
+}
+
+/// An agent's answer as it wrote it, or the end of a long one.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SessionAnswer {
+    /// When it was given, in milliseconds since the Unix epoch.
+    pub answered_at: u64,
+    /// Why a later turn may have made it old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe_old: Option<String>,
+    /// What is left out, and the call that reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    pub text: String,
 }
 
 /// What came of a launch's brief: whether it was sent, and where the agent
@@ -696,6 +740,9 @@ pub struct SessionReplied {
     #[serde(flatten)]
     pub detail: AgentDetail,
     pub sent: ReplyKind,
+    /// How to read what the agent answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

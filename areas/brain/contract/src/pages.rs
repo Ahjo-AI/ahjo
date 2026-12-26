@@ -42,6 +42,11 @@ pub const WRITE_STOPPED: &str = "write_stopped";
 pub const UNKNOWN_WRITE: &str = "unknown_write";
 /// No edit that is kept has that id.
 pub const UNKNOWN_EDIT: &str = "unknown_edit";
+/// No page has a sign with that id now.
+pub const UNKNOWN_SIGN: &str = "unknown_sign";
+/// The file with the signs that somebody has judged does not read, and is
+/// left as it is.
+pub const JUDGED_UNREADABLE: &str = "judged_unreadable";
 /// The page has no version of that commit.
 pub const UNKNOWN_VERSION: &str = "unknown_version";
 
@@ -326,6 +331,21 @@ pub struct SpanShow {
     /// the brain, its title or an alias; its path when it is deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+}
+
+/// Write what the changes between the start of one day and the end of another
+/// add up to: what they made untrue, and what is new. The user's own coding
+/// agent on the server's machine reads the words that changed, and the server
+/// checks every quote. Nothing is written into the brain. A caller that leaves
+/// ends the agent, unless it gave a key.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SpanSumUp {
+    pub span: DaySpan,
+    /// Any unique string, so that a slow answer is not lost: the call then
+    /// answers within 25 s, with `running` when it is still being written.
+    /// The same call again waits for that answer, which is kept for an hour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// The last commits that touched the brain, the newest first.
@@ -882,6 +902,72 @@ pub struct SpannedPage {
     pub after: Option<String>,
 }
 
+/// What the changes of a span add up to. With nothing in `changed`, `new` and
+/// `unsupported` there is nothing to say, unless it is still `running`. With
+/// something in `unsupported` alone, what was written could not be shown to be
+/// true, which does not say that there is nothing.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpanSummed {
+    /// Its two ends and its time zone.
+    pub span: DaySpan,
+    /// What was true when the span began and is no longer, the most important
+    /// first.
+    pub changed: Vec<ChangedBelief>,
+    /// What is known since and was not before, the most important first.
+    pub new: Vec<Statement>,
+    /// What the agent stated and the pages do not bear out, left out of both.
+    pub unsupported: Vec<UnsupportedClaim>,
+    pub read: SpanRead,
+    /// There is no answer yet: the same call with the same key waits for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ChangedBelief {
+    /// What is no longer true, with words its page had when the span began
+    /// and has no more.
+    pub was: Statement,
+    /// What is true in its place, with words its page had when the span
+    /// ended. None when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<Statement>,
+}
+
+/// What the agent says, and the words of the page it rests on, as the server
+/// found them there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Statement {
+    pub text: String,
+    /// The path its page has now, or had last.
+    pub path: String,
+    /// The page's title in the span.
+    pub title: String,
+    /// The page can be opened: it is there today.
+    pub is_there: bool,
+    pub quote: String,
+}
+
+/// What of a span the agent was given to read, and what not.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SpanRead {
+    /// How many pages' changed words it was given. With none, no agent was
+    /// asked.
+    pub pages: usize,
+    /// The paths of those among them whose changed words had no room whole.
+    pub cut: Vec<String>,
+    /// The paths of the pages that there was no room for at all.
+    pub left_out: Vec<String>,
+    /// How many records of Ahjo Desk changed, which are not read.
+    pub desk_records: usize,
+    /// How many pages wait in the inbox, which are not read.
+    pub inbox: usize,
+    /// How many pages were touched, and say what they said.
+    pub unchanged: usize,
+    /// How many commits changed so many pages at once that they are left out.
+    pub reordered: usize,
+}
+
 /// What a page is at the end of a span, beside what it was at the start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -990,6 +1076,10 @@ pub struct BrainStatus {
     /// What the gardener's last work failed on, until it ends well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tending_fault: Option<String>,
+    /// An original that the user began to take out for good and that is not
+    /// gone from everywhere yet: what is left, and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taking_out_fault: Option<String>,
 }
 
 /// What the gardener does, and how each of its jobs last ended.
@@ -1121,6 +1211,73 @@ pub struct KeptCleared {
     pub stayed: Vec<String>,
 }
 
+/// List the signs that a page may be wrong, but those somebody has judged.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SignList {}
+
+/// Say that a page still holds, whatever a sign on it says: the sign is
+/// listed no more until its paragraph changes, or what it points at does.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SignJudge {
+    /// The sign's id.
+    pub id: String,
+    /// Who says so, where that is not the user of the server's computer. It
+    /// is the caller's claim, which nobody has checked. A chat is named by
+    /// its own name whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SignsListed {
+    /// By the path of their page and the line.
+    pub signs: Vec<Sign>,
+    /// Why signs that somebody has judged are listed too: the file that says
+    /// so does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    /// What could not be looked at, each in words, so that what is a sign
+    /// there is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unseen: Vec<String>,
+}
+
+/// One sign that a page may be wrong. Each says what it is in `why`, so that
+/// a kind that is not known can be shown as the others are.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Sign {
+    pub id: String,
+    #[serde(default)]
+    pub kind: SignKind,
+    pub page: PageLine,
+    /// The line of the page's file, from 1.
+    pub line: usize,
+    /// That line, or the start of a long one.
+    pub text: String,
+    /// The file or the page that it points at.
+    pub target: String,
+    /// Why the page may be wrong, in plain words.
+    pub why: String,
+    /// The day since which it may be, such as 2031-02-03. For what is gone it
+    /// is the day of the line that links it, as nobody recorded when it went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignKind {
+    /// It links a file or a page that is not there.
+    Gone,
+    /// It links a desk ask that was answered again after the line was
+    /// written, and does not tell of the last answer yet.
+    NewerRound,
+    /// Something this release does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// A check reads every page that changed, so it may take longer than an
 /// answer about one.
 const CHECKING: Duration = Duration::from_secs(60);
@@ -1161,9 +1318,12 @@ ahjo_core::typed_commands! {
     PageVersionShow => "page_version_show", PageVersionShown, timeout CHECKING;
     DayList => "day_list", DaysListed, timeout CHECKING;
     SpanShow => "span_show", SpanShown, timeout CHECKING;
+    SpanSumUp => "span_sum_up", SpanSummed, timeout ASKING;
     ChangeList => "change_list", ChangesListed, timeout CHECKING;
     FiledList => "filed_list", FiledListed, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;
+    SignList => "sign_list", SignsListed, timeout CHECKING;
+    SignJudge => "sign_judge", SignsListed, timeout CHECKING;
     StatusShow => "status_show", BrainStatus, timeout CHECKING;
     TendingShow => "tending_show", TendingShown;
     TendingRun => "tending_run", TendingShown, timeout TENDING;
@@ -1246,5 +1406,18 @@ mod tests {
             "commits": [], "halves": 2});
         let page: SpannedPage = serde_json::from_value(page).unwrap();
         assert_eq!(page.became, Became::Unknown);
+    }
+
+    #[test]
+    fn a_sign_of_a_newer_kind_reads_and_still_says_why() {
+        let page = serde_json::to_value(PageLine::default()).unwrap();
+        let sign = json!({"id": "a1", "kind": "doubt", "page": page, "line": 3, "text": "Oak.",
+            "target": "oak", "why": "Somebody doubted it.", "doubter": "Robin"});
+        let read: SignsListed =
+            serde_json::from_value(json!({"signs": [sign], "checked": 1})).unwrap();
+        assert_eq!(read.signs[0].kind, SignKind::Unknown);
+        assert_eq!(read.signs[0].why, "Somebody doubted it.");
+        assert_eq!((&read.signs[0].since, &read.fault), (&None, &None));
+        assert!(read.unseen.is_empty());
     }
 }

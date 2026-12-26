@@ -23,7 +23,8 @@ pub trait Sessions: Send + Sync {
     /// listed: with nobody looking at the list that may be a while ago.
     fn list(&self) -> Vec<SessionInfo>;
 
-    /// Every session as the servers hold them now, listed for this ask.
+    /// Every session as the servers hold them now, listed for this ask; those
+    /// of a server that could not be listed as an earlier listing found them.
     fn listed(&self) -> Reply<'_, Vec<SessionInfo>>;
 
     /// The names of the sessions in a private workspace, listed for this

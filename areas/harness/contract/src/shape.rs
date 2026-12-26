@@ -302,7 +302,8 @@ pub enum Load {
     /// At the start, before the first word.
     #[default]
     Start,
-    /// Later, when the agent touches a file it applies to.
+    /// Not at the start but later: when the agent touches a file it applies
+    /// to, or, for a skill kept out of the prompt, when it is asked for by name.
     Later,
     /// Present but kept out (excluded, switched off, shadowed, over a cap).
     Off,

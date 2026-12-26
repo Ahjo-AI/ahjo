@@ -252,6 +252,10 @@ defined in `areas/host/contract/src/record.rs`, with their version and file
 layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
 to the same folder, as `areas/host/contract/src/claims.rs` defines it.
 
+Ahjo Brain's server keeps `signs.json` in its own folder: the signs that a
+page may be wrong which somebody has judged, with who and when. Losing it only
+brings those signs back.
+
 **Host's claims need no node.** `ahjo host run` and `ahjo host change` decide
 by themselves, through `engine/admission`, under a lock on one state file that
 they and the node's Host area write through the same crate. They are the
@@ -338,7 +342,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Calendar | timed things on a week of days and hours | `widgets::calendar::Calendar`, `calendar::Frame`, `calendar::Item`, `calendar::Moving`, `calendar::Dropped`, `calendar::OnSlot`, `calendar::OnMenu` |
 | Charts | a measure over time on a fixed scale, its kinds stacked in the theme's series colours; days of hours as squares by level on the theme's grey ramp, hatched when off and dotted when not recorded, with problem and restart marks; a legend whose kinds open their split on hover; the squares' key, behind a small (i) where room is short; a time stack's hours can be pointed at and pressed | `widgets::chart::time_stack`, `chart::hour_grid`, `chart::legend`, `chart::split`, `chart::key`, `chart::info`, `chart::Level`, `chart::Shade`, `Theme::series`, `Theme::ramp`; `Popup::on_origin_click` for a press under a hover popup |
 | Range of days | days chosen on a strip of days: a drag across it, an edge dragged, a click for one day, an arrow key for an end | `widgets::day_range::follow`, `day_range::Strip`, `day_range::Range`, `day_range::paint_wash`, `day_range::paint_edges` |
-| Dial | how much of a whole is used now, as a lit arc with its figure, or a bare ring | `widgets::dial::dial`, `dial::ring` |
+| Dial | how much of a whole is used now, as a lit arc with its figure, whole or in two parts with their key, or a bare ring | `widgets::dial::dial`, `dial::split`, `dial::split_key`, `dial::ring` |
 | Tiles | things of one kind shown side by side or one under another, such as runs; the one that waits on the user edged | `pane::tile`, `pane::grid`, `pane::columns` (balanced columns of cards) |
 | Page skeleton | a list beside the thing, with heads, rows, tables, empty states and Send | `pane::page`, `list`, `detail`, `detail_wide_scrolled`, `row`, `table`, `empty`, `send` |
 | Text field | any typed text, one line or a wrapping note, with undo and an edit menu | `widgets::field::TextField`, `widgets::undo`, `frame::of` |

@@ -235,6 +235,95 @@ fn parts_past_their_date_gather_on_one_page_of_the_archive() {
     assert_eq!(made.brain.check(None).unwrap().problems, []);
 }
 
+/// Of a Record its writer dated in part, the part goes to the archive word for
+/// word, in one commit with the rest, which stays byte for byte. What is kept
+/// as it was received stays whole, whatever is dated in it.
+#[test]
+fn the_dated_parts_of_a_record_move_and_what_was_received_stays_whole() {
+    let policy = "origins = { answers = \"evidence\" }\n\
+                  [kinds.note]\n[kinds.research]\nrecord = true\n\
+                  [kinds.talk]\nrecord = true\nhome = \"evidence\"\n\
+                  [kinds.source]\nrecord = true\nsource = true\n\
+                  [collections.knowledge]\n[collections.evidence]\nrecords = true\n";
+    let words = "Prices, as of *May*:  \n\n- Oak: 12 €\n- Ash: `9`\n\n```\n  kept   as is\n```";
+    let front =
+        |kind: &str, more: &str| format!("---\nkind: {kind}\nsummary: \"Wood.\"\n{more}---\n");
+    let dated = "# Wood\n\n<!-- expires: 2001-01-01 -->\nGone.\n\nHolds.\n";
+    let study = format!(
+        "{}# Wood\n\nHolds.\n\n## Prices\n<!-- expires: 2001-01-01 -->\n{words}\n\n## Grain\n\nStraight.\n",
+        front("research", "")
+    );
+    let received = [
+        ("knowledge/talk.md", front("talk", "") + dated),
+        ("knowledge/source.md", front("source", "") + dated),
+        (
+            "knowledge/answer.md",
+            front("note", "origin: answers\n") + dated,
+        ),
+        ("evidence/study.md", front("research", "") + dated),
+    ];
+    let mut pages = vec![("brain.toml", policy), ("knowledge/wood.md", &study)];
+    pages.extend(received.iter().map(|(path, text)| (*path, text.as_str())));
+    let made = Made::of(&pages);
+    let before = made.head();
+    let problems = made.brain.check(None).unwrap().problems;
+
+    // Stopped before it began, it has done nothing.
+    let stops = AtomicBool::new(true);
+    let stopped = Way {
+        is_trial: false,
+        stops: &stops,
+    };
+    assert!(tend(&made, Brain::archive_expired, stopped).is_err());
+    assert_eq!(
+        (made.head(), made.text("knowledge/wood.md")),
+        (before.clone(), study.clone())
+    );
+
+    let tended = tend(&made, Brain::archive_expired, way(false)).unwrap();
+    let to = "expired/knowledge/wood-parts.md";
+    assert_eq!(done(&tended), [("knowledge/wood.md", to)]);
+    let left = study.replace(
+        &format!("## Prices\n<!-- expires: 2001-01-01 -->\n{words}\n\n"),
+        "",
+    );
+    assert_eq!(made.text("knowledge/wood.md"), left);
+    let archive = made.text(to);
+    assert_eq!(
+        archive.matches(&format!("\n## Prices\n{words}\n")).count(),
+        1,
+        "{archive}"
+    );
+    let commits = git(&made.root(), &["rev-list", &format!("{before}..HEAD")]);
+    assert_eq!(commits.lines().count(), 1);
+    let files = git(
+        &made.root(),
+        &["show", "--name-only", "--no-renames", "--format="],
+    );
+    assert_eq!(files, format!("{to}\nknowledge/wood.md"));
+    assert_eq!(made.brain.check(None).unwrap().problems, problems);
+    let asked = ahjo_brain_engine::Search {
+        words: "ash oak prices".into(),
+        is_archive: true,
+        ..Default::default()
+    };
+    let found = made.brain.search(&asked).unwrap();
+    assert!(
+        found.found.iter().any(|hit| hit.page.path == to),
+        "{found:?}"
+    );
+
+    for (path, text) in &received {
+        assert_eq!(&made.text(path), text);
+        assert!(why(&tended, path).contains("as it was received"), "{path}");
+    }
+    // Run again, it finds nothing to move.
+    let head = made.head();
+    let again = tend(&made, Brain::archive_expired, way(false)).unwrap();
+    assert_eq!(done(&again), []);
+    assert_eq!((made.head(), made.text(to)), (head, archive));
+}
+
 /// Each stays for a reason of its own, and one that can be done is done.
 #[test]
 fn what_cannot_be_archived_stays_and_holds_up_nothing() {
@@ -243,7 +332,7 @@ fn what_cannot_be_archived_stays_and_holds_up_nothing() {
         ("a/edited.md", OLD),
         ("a/taken.md", OLD),
         ("expired/a/taken.md", "# Another\n"),
-        ("a/log.md", &format!("---\nkind: log\n---\n{part}")),
+        ("a/said.md", &format!("---\nkind: source\n---\n{part}")),
         ("a/day.md", "---\nexpires: 2001-02-30\n---\n# Day\n"),
         ("a/parts.md", part),
         ("expired/a/parts-parts.md", "# Not of the gardener\n"),
@@ -257,7 +346,7 @@ fn what_cannot_be_archived_stays_and_holds_up_nothing() {
         ("a/edited.md", "not committed"),
         ("a/draft.md", "not committed"),
         ("a/taken.md", "expired/a/taken.md exists"),
-        ("a/log.md", "a Record stays whole"),
+        ("a/said.md", "as it was received stays whole"),
         ("a/day.md", "YYYY-MM-DD"),
         ("a/parts.md", "a page of something else"),
     ] {
@@ -951,4 +1040,52 @@ fn an_agent_is_given_what_it_has_not_seen() {
     assert!(why(&tended, "inbox/key.md").contains("a password"));
     // A commit that is gone from the history: only the inbox.
     assert_eq!(given(Some((&"1".repeat(40), None))), ["inbox/new.md"]);
+}
+
+/// ahjo-j856: it was read as a link that ran on to the next link's `]]`, and
+/// the page was refused.
+#[test]
+fn a_page_with_a_link_left_open_is_saved() {
+    let made = Made::of(&[("notes/tides.md", "---\nkind: note\n---\n# Tides\n")]);
+    let page = |last: &str| {
+        format!("---\nkind: note\n---\n# Moon\n\nA [[ left open.\n\nIt pulls the [[{last}]].\n")
+    };
+    made.put("notes/moon.md", &page("tides"));
+    made.commit();
+    // The link after it is still one.
+    made.put("notes/moon.md", &page("nowhere"));
+    let problems = made.brain.check(None).unwrap().problems;
+    let problems: Vec<&str> = problems.iter().map(|found| found.text.as_str()).collect();
+    assert_eq!(problems, ["broken link [[nowhere]] in notes/moon.md"]);
+}
+
+/// It reads as text, so its page loses a link without a word. The page is
+/// saved all the same.
+#[test]
+fn a_link_broken_over_lines_is_warned_of() {
+    let policy = "[collections.notes]\n[collections.records]\nrecords = true\n[kinds.note]\n";
+    let tides = "---\nkind: note\n---\n# Tides\n";
+    let made = Made::of(&[("brain.toml", policy), ("notes/tides.md", tides)]);
+    let page = "---\nkind: note\n---\n# Moon\n\nIt pulls the [[tides|seas\nand lakes]].\n";
+    let warned = |paths: Option<&[String]>| -> Vec<String> {
+        let checked = made.brain.check(paths).unwrap();
+        assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+        let warnings = checked.warnings.into_iter();
+        warnings.map(|found| found.text).collect()
+    };
+    let told = |path: &str| {
+        [format!(
+            "{path}: body line 3 has a link broken over lines; write it on one line"
+        )]
+    };
+    made.put("notes/moon.md", page);
+    made.commit();
+    assert_eq!(warned(None), told("notes/moon.md"));
+    // A Record is told of when it is written, and left as it is after.
+    let record = "records/old.md";
+    made.put(record, page);
+    fs::remove_file(made.root().join("notes/moon.md")).unwrap();
+    assert_eq!(warned(Some(&[record.to_owned()])), told(record));
+    made.commit();
+    assert!(warned(None).is_empty());
 }

@@ -616,7 +616,8 @@ impl Limits {
         let title = self.title;
         let whole = async move {
             let _turns = (turn, asks);
-            let run = |args| (tool.call)(args);
+            let may_read = status.kept.may.contains(&May::Read);
+            let run = |args| mcp::reading(may_read, (tool.call)(args));
             let answer = status.once.run(&tool, args, run).await;
             ended.outcome = match &answer {
                 Ok(_) => "ok".into(),

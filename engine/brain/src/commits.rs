@@ -1371,7 +1371,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     Err(io::Error::other("it keeps changing; try again"))
 }
 
-fn is_gone(error: &io::Error) -> bool {
+pub(crate) fn is_gone(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 

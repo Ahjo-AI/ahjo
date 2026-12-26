@@ -3,8 +3,11 @@
 //! the last, so an unwatched Issues tab costs nothing (AGENTS.md: timers run
 //! only while something subscribes). A Beads store is read as soon as
 //! watching starts and then again only when its Dolt manifest changed since
-//! the last attempt, failed or not; a store without a manifest Ahjo can
-//! read is not read again until watching starts anew, and says so. GitHub
+//! the last attempt. One whose read failed is tried again by itself too,
+//! after waits that grow from [`AGAIN`] to [`LONGEST`], or shows at once what
+//! another read of it found meanwhile. A store without a manifest Ahjo can
+//! read is, once read, not read again until watching starts anew, and says
+//! so. GitHub
 //! is read when watching starts (unless it was read less than [`EVERY`]
 //! ago, across watches) and again only when a watcher asks for it with
 //! [`Issues::refresh`]: nothing rereads a remote store on a timer
@@ -14,13 +17,16 @@
 //! marker, so a node that starts again shows the stores at once.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
+use ahjo_node_kit::whole_file;
 use anyhow::Result;
 use futures_util::{StreamExt, stream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::beads::{self, Bd};
 use super::config::{Config, Project};
@@ -32,6 +38,11 @@ use super::model::{ProjectView, RepoView, Snapshot, StoreView};
 /// reads, so a change made in a shell shows within seconds. A Beads store
 /// is read only when its manifest changed.
 pub const LOOK: Duration = Duration::from_secs(3);
+/// How long after a store's read failed it is tried again: bd may only have
+/// been busy. Each failure after it, of a store that did not change, doubles
+/// the wait up to [`LONGEST`], so one that is broken costs little.
+const AGAIN: Duration = Duration::from_secs(10);
+const LONGEST: Duration = Duration::from_secs(30 * 60);
 /// How recent a GitHub read a new watcher takes as it is.
 pub const EVERY: Duration = Duration::from_secs(60);
 /// Limit tracker processes while letting independent projects overlap.
@@ -66,6 +77,14 @@ pub(super) struct Inner {
 struct Read {
     marker: Option<Vec<u8>>,
     items: Arc<Vec<Item>>,
+}
+
+/// Every project as one answer tells it.
+pub struct Reading {
+    pub snapshot: Arc<Snapshot>,
+    /// The stores still being read, told as last read: they changed since,
+    /// or, without a manifest Ahjo can read, may have.
+    pub earlier: Vec<String>,
 }
 
 #[derive(Default)]
@@ -253,6 +272,68 @@ impl Issues {
         self.0.snapshot.borrow().clone()
     }
 
+    /// Every project for one answer: read again where it changed, or, once
+    /// that takes longer than an answer waits, as last read, with the stores
+    /// it is behind on named. The reading goes on for the next answer. A
+    /// `later_page` goes with the page before it, so it waits for nothing
+    /// that was read before.
+    pub async fn reading(&self, later_page: bool) -> Reading {
+        let watching = self.subscribe();
+        let requested = self.refresh();
+        let work = self.clone();
+        // Of its own, so an answer that does not wait does not stop it: the
+        // poller stops with its last watcher, and bd with it.
+        let mut read = tokio::spawn(async move {
+            let _watching = watching;
+            work.refreshed(requested).await
+        });
+        let patience = match later_page {
+            true => Duration::ZERO,
+            false => self.0.bd.patience(),
+        };
+        if let Ok(snapshot) = tokio::time::timeout(patience, &mut read).await {
+            return Reading {
+                snapshot: snapshot.expect("waiting for a refresh does not panic"),
+                earlier: Vec::new(),
+            };
+        }
+        match self.as_last_read() {
+            Some(reading) => reading,
+            None => Reading {
+                snapshot: read.await.expect("waiting for a refresh does not panic"),
+                earlier: Vec::new(),
+            },
+        }
+    }
+
+    /// The projects as last read. None while a store has never been read,
+    /// and where there is a GitHub repository, which does not say that it
+    /// changed.
+    fn as_last_read(&self) -> Option<Reading> {
+        let snapshot = self.last();
+        let mut earlier = Vec::new();
+        for project in &snapshot.projects {
+            let ProjectView::Beads(view) = project else {
+                return None;
+            };
+            if view.items.is_none() && view.error.is_none() {
+                return None;
+            }
+            let marker = beads::marker(&view.folder).ok();
+            let stores = self.0.stores.lock().unwrap();
+            // The items too: a store just read may not be in the snapshot.
+            let is_current = stores.get(&view.folder).is_some_and(|read| {
+                marker.is_some()
+                    && read.marker == marker
+                    && view.items.as_deref() == Some(read.items.as_slice())
+            });
+            if !is_current {
+                earlier.push(view.folder.clone());
+            }
+        }
+        Some(Reading { snapshot, earlier })
+    }
+
     /// The snapshot as last read, which is what watchers were last sent.
     pub fn last(&self) -> Arc<Snapshot> {
         self.0.snapshot.borrow().clone()
@@ -281,23 +362,27 @@ impl Inner {
     /// whether this read them.
     pub(super) async fn store(&self, folder: &str) -> Result<(Arc<Vec<Item>>, bool)> {
         let marker = beads::marker(folder).ok();
-        if let Some(read) = self.stores.lock().unwrap().get(folder)
-            && marker.is_some()
-            && read.marker == marker
-        {
-            return Ok((read.items.clone(), false));
+        if let Some(items) = self.read_at(folder, marker.as_deref()) {
+            return Ok((items, false));
         }
-        let json = match marker.as_deref().and_then(|m| self.kept_read(folder, m)) {
-            Some(json) => json,
+        let parse = |json: &str| super::beads_parse::parse(json, &self.node, folder);
+        let kept = marker.as_deref().and_then(|m| self.kept_read(folder, m));
+        let items = match kept.and_then(|json| parse(&json).ok()) {
+            Some(items) => items,
             None => {
                 let json = self.bd.list(folder).await?;
-                if let Some(marker) = &marker {
-                    self.keep_read(folder, marker, &json)?;
+                // One that makes no sense is not kept: bd is asked again.
+                let items = parse(&json)?;
+                if let Some(marker) = &marker
+                    && let Err(e) = self.keep_read(folder, marker, &json)
+                {
+                    // Only a node that starts again misses it: it asks bd.
+                    eprintln!("work: keeping the last read of {folder}: {e}");
                 }
-                json
+                items
             }
         };
-        let items = Arc::new(super::beads_parse::parse(&json, &self.node, folder)?);
+        let items = Arc::new(items);
         self.stores.lock().unwrap().insert(
             folder.to_owned(),
             Read {
@@ -306,6 +391,13 @@ impl Inner {
             },
         );
         Ok((items, true))
+    }
+
+    /// The store's Beads, if they were read at this marker.
+    fn read_at(&self, folder: &str, marker: Option<&[u8]>) -> Option<Arc<Vec<Item>>> {
+        let stores = self.stores.lock().unwrap();
+        let read = stores.get(folder)?;
+        (marker.is_some() && read.marker.as_deref() == marker).then(|| read.items.clone())
     }
 
     /// The file a store's last read is kept in.
@@ -324,16 +416,14 @@ impl Inner {
         (kept_marker == hex(marker)).then(|| json.to_owned())
     }
 
-    fn keep_read(&self, folder: &str, marker: &[u8], json: &str) -> Result<()> {
+    /// Keeps a store's read. Its watchers and an answer may do so at once.
+    fn keep_read(&self, folder: &str, marker: &[u8], json: &str) -> std::io::Result<()> {
         let Some(file) = self.kept_file(folder) else {
             return Ok(());
         };
         let dir = file.parent().expect("kept reads have a folder");
         std::fs::create_dir_all(dir)?;
-        let partial = file.with_extension("partial");
-        std::fs::write(&partial, format!("{}\n{json}", hex(marker)))?;
-        std::fs::rename(&partial, &file)?;
-        Ok(())
+        whole_file::replace(&file, None, |out| write!(out, "{}\n{json}", hex(marker)))
     }
 }
 
@@ -357,10 +447,8 @@ impl Inner {
         let json = serde_json::to_string(&*self.prefixes.lock().unwrap())
             .expect("a map of strings is JSON");
         let file = dir.join(PREFIXES);
-        let partial = file.with_extension("partial");
         let kept = std::fs::create_dir_all(dir)
-            .and_then(|_| std::fs::write(&partial, json))
-            .and_then(|_| std::fs::rename(&partial, &file));
+            .and_then(|()| whole_file::replace(&file, None, |out| out.write_all(json.as_bytes())));
         if let Err(e) = kept {
             eprintln!("work: keeping store prefixes in {}: {e}", file.display());
         }
@@ -414,8 +502,7 @@ impl Drop for Subscription {
 /// The stores' manifests are looked at every round; GitHub is read in the
 /// first round (unless read within [`EVERY`]) and in a refresh's.
 async fn rounds(work: Arc<Inner>) {
-    // Each store's marker at this session's last attempt to read it.
-    let mut attempted: HashMap<usize, Result<Vec<u8>, String>> = HashMap::new();
+    let mut attempts: HashMap<usize, Attempt> = HashMap::new();
     let mut github = github_wait(&work).is_zero();
     loop {
         let requested = work.poll.lock().unwrap().refresh;
@@ -423,19 +510,25 @@ async fn rounds(work: Arc<Inner>) {
         if refreshing {
             github = true;
             // Every store is looked at again: one whose marker moved, or
-            // that has none, is read.
-            attempted.clear();
+            // that has none, or that failed, is read, and its failures
+            // before this count no more.
+            attempts.clear();
         }
         let mut jobs = Vec::new();
+        let mut due_stores = Vec::new();
         for (index, project) in work.config.projects.iter().enumerate() {
             match project {
                 Project::GitHub(_) if !github => {}
                 Project::GitHub(_) => jobs.push((index, project, None)),
                 Project::Beads(store) => {
                     let marker = beads::marker(&store.folder);
-                    let due = due(attempted.get(&index), &marker);
                     let unseen = marker.as_ref().err().cloned();
-                    attempted.insert(index, marker);
+                    let last = attempts.get(&index);
+                    let due = is_due(last, &marker, Instant::now())
+                        || last.is_some_and(|last| last.failures > 0)
+                            && (work.read_at(&store.folder, marker.as_deref().ok())).is_some();
+                    let attempt = Attempt::after(attempts.remove(&index), marker);
+                    attempts.insert(index, attempt);
                     if !due {
                         work.snapshot.send_if_modified(|snapshot| {
                             let ProjectView::Beads(view) =
@@ -449,6 +542,7 @@ async fn rounds(work: Arc<Inner>) {
                         });
                         continue;
                     }
+                    due_stores.push(index);
                     jobs.push((index, project, unseen));
                 }
             }
@@ -500,8 +594,10 @@ async fn rounds(work: Arc<Inner>) {
                                         true
                                     }
                                     Err(error) => {
-                                        view.error = Some(format!("{error:#}"));
-                                        true
+                                        let error = Some(format!("{error:#}"));
+                                        let changed = view.error != error;
+                                        view.error = error;
+                                        unwatched_changed || changed
                                     }
                                 }
                             });
@@ -510,6 +606,13 @@ async fn rounds(work: Arc<Inner>) {
                 }
             })
             .await;
+        let snapshot = work.snapshot.borrow().clone();
+        for index in due_stores {
+            let view = &snapshot.projects[index];
+            let failed = matches!(view, ProjectView::Beads(view) if view.error.is_some());
+            let attempt = attempts.get_mut(&index).expect("a store due was attempted");
+            attempt.ended(failed, Instant::now());
+        }
         if github {
             work.poll.lock().unwrap().last_github = Some(Instant::now());
         }
@@ -537,16 +640,49 @@ fn github_wait(work: &Inner) -> Duration {
         .map_or(Duration::ZERO, |at| EVERY.saturating_sub(at.elapsed()))
 }
 
-/// Whether a store is read this round, given its marker at this session's
-/// last attempt and now: always at a session's first round, then only when
-/// the marker changed. A store without one waits for the next session.
-fn due(before: Option<&Result<Vec<u8>, String>>, now: &Result<Vec<u8>, String>) -> bool {
-    match (before, now) {
-        (None, _) => true,
-        (Some(Ok(before)), Ok(now)) => before != now,
-        (Some(Err(_)), Ok(_)) => true,
-        (Some(_), Err(_)) => false,
+/// This session's last attempt to read a store.
+struct Attempt {
+    /// The store's marker then.
+    marker: Result<Vec<u8>, String>,
+    /// How often in a row its reads at that marker failed.
+    failures: u32,
+    /// When it is read again although it did not change, after a failure.
+    again: Option<Instant>,
+}
+
+impl Attempt {
+    /// The attempt that follows `last`, at `marker`.
+    fn after(last: Option<Attempt>, marker: Result<Vec<u8>, String>) -> Attempt {
+        let same = last.filter(|last| last.marker == marker);
+        let (failures, again) = same.map_or((0, None), |last| (last.failures, last.again));
+        Attempt {
+            marker,
+            failures,
+            again,
+        }
     }
+
+    fn ended(&mut self, failed: bool, now: Instant) {
+        if !failed {
+            (self.failures, self.again) = (0, None);
+            return;
+        }
+        let wait = AGAIN.saturating_mul(1 << self.failures.min(16));
+        self.failures += 1;
+        self.again = Some(now + wait.min(LONGEST));
+    }
+}
+
+/// Whether a store is read this round, given this session's last attempt and
+/// its marker now: always at a session's first round, then when the marker
+/// changed, or once the wait after a failure is over. One without a marker
+/// that was read waits for the next session.
+fn is_due(last: Option<&Attempt>, marker: &Result<Vec<u8>, String>, now: Instant) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    let changed = marker.is_ok() && last.marker != *marker;
+    changed || last.again.is_some_and(|again| again <= now)
 }
 
 fn unix_ms() -> u64 {
@@ -559,6 +695,7 @@ fn unix_ms() -> u64 {
 pub(super) mod tests {
     use std::path::PathBuf;
 
+    use super::super::beads::PATIENCE;
     use super::*;
     use crate::issues::config::{Repo, Store};
 
@@ -786,6 +923,45 @@ pub(super) mod tests {
         assert_eq!(fake.runs("bd").len(), 2);
     }
 
+    /// ahjo-2czp: a comment's answer and the watchers' round read a store at
+    /// once, and the read that could not be kept was lost.
+    #[tokio::test]
+    async fn a_read_that_cannot_be_kept_is_told_and_two_at_once_are_both_kept() {
+        let fake = Fake::new("unkept", "exit 1", &fixture("beads.json"));
+        let keeping = |kept: PathBuf| {
+            Issues::keeping(
+                Config::default(),
+                "n1",
+                Gh::new("/nonexistent/gh-must-not-run"),
+                Bd::new(fake.dir.join("bd").display().to_string()),
+                Some(kept),
+            )
+        };
+        let blocked = fake.dir.join("a-file");
+        std::fs::write(&blocked, "").unwrap();
+        let (items, read) = keeping(blocked).0.store(&fake.store()).await.unwrap();
+        assert!(read && items.len() == 4);
+
+        let work = keeping(fake.dir.join("kept"));
+        let together = std::sync::Barrier::new(4);
+        // Looked at after all of them: one that stops leaves the rest waiting.
+        let failed = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        together.wait();
+                        let kept = work.0.keep_read("a", b"m", "[]");
+                        failed.lock().unwrap().extend(kept.err());
+                    }
+                });
+            }
+        });
+        let failed = failed.into_inner().unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(work.0.kept_read("a", b"m").as_deref(), Some("[]"));
+    }
+
     #[tokio::test]
     async fn a_refresh_or_a_restart_reads_only_the_stores_that_changed() {
         let fake = Fake::new("kept", "exit 1", &fixture("beads.json"));
@@ -828,6 +1004,73 @@ pub(super) mod tests {
         fake.touch();
         assert_eq!(read(&start()).await, Some(4));
         assert_eq!(fake.runs("bd").len(), 3, "nor misses a change");
+    }
+
+    /// ahjo-k1dq.18: bd takes a second and more to print a large store, so
+    /// an answer that waited for it took as long.
+    #[tokio::test]
+    async fn an_answer_does_not_wait_out_a_changed_store_and_says_it_is_behind() {
+        let fake = Fake::new(
+            "held-store",
+            "exit 1",
+            r#"while [ -f "${0%/*}/hold" ]; do sleep 0.01; done; cat items.json"#,
+        );
+        let write = |status: &str| {
+            let item = format!(
+                r#"[{{"id":"tst-1","title":"Task","status":"{status}","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"}}]"#
+            );
+            std::fs::write(fake.dir.join("store/items.json"), item).unwrap();
+        };
+        let hold = fake.dir.join("hold");
+        let work = fake.work(vec![Project::Beads(Store {
+            folder: fake.store(),
+        })]);
+        let told = |reading: &Reading| {
+            let items = store(&reading.snapshot, 0).items.as_ref().unwrap();
+            (items[0].status.clone(), reading.earlier.clone())
+        };
+        // Nothing earlier to tell: the first answer waits, a later page's too.
+        write("open");
+        std::fs::write(&hold, "").unwrap();
+        let mut first = Box::pin(work.reading(true));
+        let waited = tokio::time::timeout(PATIENCE * 2, &mut first).await;
+        assert!(waited.is_err(), "answered from a store never read");
+        std::fs::remove_file(&hold).unwrap();
+        assert_eq!(told(&first.await), ("open".into(), vec![]));
+
+        write("closed");
+        fake.touch();
+        std::fs::write(&hold, "").unwrap();
+        let behind = ("open".to_owned(), vec![fake.store()]);
+        for later_page in [false, true, false] {
+            assert_eq!(told(&work.reading(later_page).await), behind);
+        }
+        // The reading the first of them began goes on, and is the only one.
+        assert_eq!(fake.runs("bd").len(), 2);
+        std::fs::remove_file(&hold).unwrap();
+        let now = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let reading = work.reading(false).await;
+                if reading.earlier.is_empty() {
+                    break told(&reading);
+                }
+            }
+        });
+        assert_eq!(now.await.unwrap(), ("closed".into(), vec![]));
+        assert_eq!(fake.runs("bd").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_with_a_repository_waits_for_github() {
+        let fake = Fake::with_held_github("answer", &fixture("ahjo.json"), "exit 1");
+        let work = fake.work(vec![ahjo()]);
+        let mut answer = Box::pin(work.reading(false));
+        let waited = tokio::time::timeout(PATIENCE * 2, &mut answer).await;
+        assert!(waited.is_err(), "answered before GitHub did");
+        fake.release_github();
+        let reading = answer.await;
+        assert!(repo(&reading.snapshot, 0).synced.is_some());
+        assert_eq!(reading.earlier, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -922,19 +1165,145 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_store_is_read_again_only_when_its_marker_changes() {
+    fn a_store_is_read_again_when_its_marker_changes_or_after_a_failure() {
         let one: Result<Vec<u8>, String> = Ok(b"one".to_vec());
         let two: Result<Vec<u8>, String> = Ok(b"two".to_vec());
         let none: Result<Vec<u8>, String> = Err("no manifest".into());
+        let start = Instant::now();
+        let read = |marker: &Result<Vec<u8>, String>| Attempt::after(None, marker.clone());
+        let due = |last: &Attempt, marker| is_due(Some(last), marker, start + LONGEST);
         assert!(
-            due(None, &one) && due(None, &none),
+            is_due(None, &one, start) && is_due(None, &none, start),
             "a session's first round"
         );
-        assert!(!due(Some(&one), &one), "unchanged");
-        assert!(due(Some(&one), &two), "written");
-        assert!(due(Some(&none), &one), "a manifest appeared");
-        assert!(!due(Some(&none), &none), "no marker: never by itself");
-        assert!(!due(Some(&one), &none));
+        assert!(!due(&read(&one), &one), "unchanged");
+        assert!(due(&read(&one), &two), "written");
+        assert!(due(&read(&none), &one), "a manifest appeared");
+        assert!(!due(&read(&none), &none), "no marker: never by itself");
+        assert!(!due(&read(&one), &none));
+
+        // One that always fails is tried ever more seldom, but never given up.
+        let (mut last, mut now, mut waits) = (read(&one), start, vec![]);
+        for _ in 0..40 {
+            last.ended(true, now);
+            let wait = last.again.unwrap() - now;
+            assert!(!is_due(Some(&last), &one, now + wait - LOOK));
+            now += wait;
+            assert!(is_due(Some(&last), &one, now));
+            last = Attempt::after(Some(last), one.clone());
+            waits.push(wait);
+        }
+        assert_eq!(waits[..3], [AGAIN, AGAIN * 2, AGAIN * 4]);
+        assert!(waits.is_sorted() && waits[39] == LONGEST, "{waits:?}");
+        // Another change starts over, and so does a read that succeeds.
+        let mut changed = Attempt::after(Some(last), two.clone());
+        assert!(!is_due(Some(&changed), &two, now + LONGEST));
+        changed.ended(true, now);
+        assert_eq!(changed.again, Some(now + AGAIN));
+        changed.ended(false, now);
+        assert!(!is_due(Some(&changed), &two, now + LONGEST));
+    }
+
+    /// ahjo-d3he: bd was only busy, and the page kept the error and the old
+    /// Beads until the store changed.
+    #[tokio::test]
+    async fn a_store_whose_read_failed_is_read_again_or_taken_from_another_read() {
+        for another_reads in [false, true] {
+            let answer = format!(
+                r#"if [ -f "${{0%/*}}/busy" ]; then echo 'Error: database locked' >&2; exit 1; fi; {}"#,
+                fixture("beads.json")
+            );
+            let fake = Fake::new(&format!("again-{another_reads}"), "exit 1", &answer);
+            std::fs::write(fake.dir.join("busy"), "").unwrap();
+            let work = fake.work(vec![Project::Beads(Store {
+                folder: fake.store(),
+            })]);
+            let mut watching = work.subscribe();
+            while store(&*watching.next().await, 0).error.is_none() {}
+            std::fs::remove_file(fake.dir.join("busy")).unwrap();
+            if another_reads {
+                work.0.store(&fake.store()).await.unwrap();
+            }
+            // The round's own look first notes that the read failed.
+            tokio::task::yield_now().await;
+            tokio::time::pause();
+            let paused = Instant::now();
+            if !another_reads {
+                // bd is run, which takes real time.
+                tokio::time::advance(AGAIN + LOOK).await;
+                tokio::time::resume();
+            }
+            let shown = tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let snapshot = watching.next().await;
+                    if store(&snapshot, 0).items.is_some() {
+                        break snapshot;
+                    }
+                }
+            })
+            .await
+            .expect("the page kept the failed read");
+            // The paused clock goes from one timer to the next.
+            assert!(!another_reads || paused.elapsed() <= LOOK);
+            assert_eq!(store(&shown, 0).error, None);
+            assert_eq!(store(&shown, 0).items.as_ref().unwrap().len(), 4);
+            assert_eq!(fake.runs("bd").len(), 2, "{another_reads}");
+        }
+    }
+
+    /// A refresh starts the waits over: one pressed during an outage does
+    /// not put off the next try by itself.
+    #[tokio::test]
+    async fn a_refresh_while_reads_fail_lengthens_no_wait() {
+        let fake = Fake::new("outage", "exit 1", "exit 1");
+        let work = fake.work(vec![Project::Beads(Store {
+            folder: fake.store(),
+        })]);
+        let mut watching = work.subscribe();
+        while store(&*watching.next().await, 0).error.is_none() {}
+        for _ in 0..2 {
+            work.refreshed(work.refresh()).await;
+        }
+        assert_eq!(fake.runs("bd").len(), 3);
+        tokio::task::yield_now().await;
+        tokio::time::pause();
+        tokio::time::advance(AGAIN + LOOK).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while fake.runs("bd").len() < 4 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the refreshes put the next try off");
+    }
+
+    /// An answer that makes no sense was kept, and every read after it of the
+    /// same store took it from there.
+    #[tokio::test]
+    async fn an_answer_that_does_not_parse_is_not_kept() {
+        let answer = format!(
+            r#"if [ -f "${{0%/*}}/odd" ]; then echo '[{{"id": 7}}]'; exit 0; fi; {}"#,
+            fixture("beads.json")
+        );
+        let fake = Fake::new("odd-answer", "exit 1", &answer);
+        let work = Issues::keeping(
+            Config::default(),
+            "n1",
+            Gh::new("/nonexistent/gh-must-not-run"),
+            Bd::new(fake.dir.join("bd").display().to_string()),
+            Some(fake.dir.join("kept")),
+        );
+        std::fs::write(fake.dir.join("odd"), "").unwrap();
+        assert!(work.0.store(&fake.store()).await.is_err());
+        std::fs::remove_file(fake.dir.join("odd")).unwrap();
+        // One that an older node kept is passed over too.
+        let marker = beads::marker(&fake.store()).unwrap();
+        assert_eq!(work.0.kept_read(&fake.store(), &marker), None);
+        work.0.keep_read(&fake.store(), &marker, "[{").unwrap();
+        let (items, read) = work.0.store(&fake.store()).await.unwrap();
+        assert!(read && items.len() == 4);
+        assert_eq!(fake.runs("bd").len(), 2);
     }
 
     #[tokio::test]

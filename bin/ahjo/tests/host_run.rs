@@ -45,7 +45,7 @@ while [ "$1" != -- ]; do
 done
 shift
 [ ! -e "$D/no-scope" ] || exit 1
-G="$D/cgroup/jobs.slice/$U"
+G="$D/cgroup/hostjobs.slice/$U"
 mkfifo "$D/fifo-$U"
 setsid sh -c 'cat "$1"; printf "populated 0\n" > "$2/events"
     mv "$2/events" "$2/cgroup.events"; mv "$2" "$3" && rm -r "$3"' \
@@ -58,7 +58,7 @@ echo 536870912 > "$N/memory.peak"; echo 16777216 > "$N/memory.swap.current"
 printf 'max 0\noom_kill 0\n' > "$N/memory.events"
 mv "$N" "$G"
 [ ! -e "$D/no-gate" ] || { shift; set -- "$D/no-gate/there" "$@"; }
-export GROUP="jobs.slice/$U"
+export GROUP="hostjobs.slice/$U"
 exec "$@"
 "#;
 
@@ -82,7 +82,7 @@ impl Machine {
     /// Its pool is 4 GiB.
     fn new(label: &str) -> Machine {
         let dir = ahjo_testkit::fresh_dir(&format!("host-run-{label}"));
-        for folder in ["state", "bin", "home", "cgroup/jobs.slice", "proc"] {
+        for folder in ["state", "bin", "home", "cgroup/hostjobs.slice", "proc"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
         }
         let machine = Machine {
@@ -106,7 +106,7 @@ impl Machine {
             ),
         );
         machine.put("cgroup/cgroup.procs", "");
-        machine.put("cgroup/jobs.slice/cgroup.events", "populated 0\n");
+        machine.put("cgroup/hostjobs.slice/cgroup.events", "populated 0\n");
         machine.script("systemd-run", SYSTEMD_RUN);
         machine.script("systemctl", SYSTEMCTL);
         for file in ["groups.jsonl", "attribution.jsonl"] {
@@ -125,7 +125,7 @@ impl Machine {
         self.put(
             "state/settings.toml",
             &format!(
-                "slice = \"jobs.slice\"\npool_gib = 4\ncgroups = \"{dir}/cgroup\"\n\
+                "slice = \"hostjobs.slice\"\npool_gib = 4\ncgroups = \"{dir}/cgroup\"\n\
                  proc = \"{dir}/proc\"\nlook_every_s = 0.05\nsample_every_s = 0.01\n{more}"
             ),
         );
@@ -240,7 +240,7 @@ impl Machine {
             .to_owned();
         let last = self
             .dir
-            .join("cgroup/jobs.slice")
+            .join("cgroup/hostjobs.slice")
             .join(unit)
             .join("memory.events");
         let mut reads = Inotify::init().unwrap();
@@ -364,7 +364,7 @@ fn a_job_runs_and_is_found_among_past_jobs_with_what_it_held() {
     assert_eq!(machine.text("began"), format!("{claim}\n"));
     let told = machine.text("systemd-run-was-told");
     for line in [
-        "--slice=jobs.slice".to_owned(),
+        "--slice=hostjobs.slice".to_owned(),
         format!("--unit=host-{claim}.scope"),
         format!("--property=MemoryMax={}", 2 * GIB),
         format!("--property=MemorySwapMax={}", 2 * GIB),
@@ -568,16 +568,16 @@ fn what_cannot_be_read_or_is_heavys_is_refused_and_starts_nothing() {
         machine.put("state/settings.toml", &text);
     };
     for (from, to, words) in [
-        ("jobs.slice\"", "heavyjobs.slice\"", "slice is heavy's"),
+        ("hostjobs.slice\"", "heavyjobs.slice\"", "slice is heavy's"),
         (
-            "jobs.slice\"",
+            "hostjobs.slice\"",
             "a.slice/heavyjobs-host.slice\"",
             "slice is heavy's",
         ),
-        ("jobs.slice\"", "wisqi.slice\"", "slice is heavy's"),
+        ("hostjobs.slice\"", "wisqi.slice\"", "slice is heavy's"),
         (
-            "jobs.slice\"",
-            "/jobs.slice\"",
+            "hostjobs.slice\"",
+            "/hostjobs.slice\"",
             "not a path below the cgroup root",
         ),
         ("pool_gib = 4", "", "pool_gib"),
@@ -1191,9 +1191,9 @@ fn it_is_not_closed_while_anything_would_be_lost() {
     refused("the user keeps the graphics card");
     assert_eq!(machine.ends(&["reserve", "--none"]).code(), Some(0));
 
-    machine.put("cgroup/jobs.slice/cgroup.events", "populated 1\n");
+    machine.put("cgroup/hostjobs.slice/cgroup.events", "populated 1\n");
     refused("jobs run in");
-    machine.put("cgroup/jobs.slice/cgroup.events", "populated 0\n");
+    machine.put("cgroup/hostjobs.slice/cgroup.events", "populated 0\n");
     assert_eq!(machine.ends(&["close"]).code(), Some(0));
 }
 

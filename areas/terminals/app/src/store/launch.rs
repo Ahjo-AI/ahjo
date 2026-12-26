@@ -5,7 +5,7 @@
 
 use ahjo_app_kit::text::fuzzy;
 use ahjo_terminals_contract::commands::ProjectSummary;
-use ahjo_terminals_contract::{Outcome, Session};
+use ahjo_terminals_contract::{Outcome, Session, Untaken};
 
 /// What a launch types into the new session's shell. Empty for the shell.
 pub fn command_line(command: &str, flags: &str) -> String {
@@ -118,6 +118,21 @@ pub fn untaken(outcome: Outcome, name: &str) -> Option<String> {
     }
 }
 
+/// What the user is told when keys typed into `name` went nowhere.
+pub fn untyped(why: Untaken, name: &str) -> String {
+    let why = match why {
+        Untaken::AgentQuit => "its agent quit. Its shell takes what you type after a pause.",
+        Untaken::GivenUp => {
+            "it waited behind a text for the agent, and both were given up with Ctrl+C elsewhere."
+        }
+        Untaken::NoAnswer => {
+            "its terminal's server did not answer. What you typed before that may still arrive, \
+             so look before you press Enter."
+        }
+    };
+    format!("{name} did not get what you typed: {why}")
+}
+
 /// What Notify promises for a harness's command, `None` if the node can't
 /// hook it (docs/protocol.md, Agent events): it knows Claude Code and Codex
 /// by the program's name.
@@ -125,8 +140,7 @@ pub fn notify_label(command: &str) -> Option<&'static str> {
     let program = command.trim().rsplit(['/', '\\']).next()?;
     let program = program.split('.').next()?;
     match program {
-        "claude" => Some("Notify when it finishes or needs you"),
-        "codex" => Some("Notify when it finishes (not when it asks)"),
+        "claude" | "codex" => Some("Notify when it finishes or needs you"),
         _ => None,
     }
 }
@@ -566,7 +580,11 @@ mod tests {
     #[test]
     fn notify_is_offered_for_the_harnesses_the_node_hooks() {
         assert!(notify_label("/usr/local/bin/claude").is_some());
-        assert!(notify_label(r"C:\tools\codex.exe").is_some());
+        assert_eq!(
+            notify_label(r"C:\tools\codex.exe"),
+            notify_label("claude"),
+            "the node reports a question of either"
+        );
         assert_eq!(notify_label("aider"), None);
         assert_eq!(notify_label(""), None);
     }

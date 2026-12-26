@@ -505,6 +505,66 @@ fn marker(line: &str) -> Option<Marker> {
     })
 }
 
+/// The marks a line begins with, when a fence follows them: that is code in
+/// the last one's item. After a task's box it is the task's words.
+fn marks_before_fence(line: &str) -> Vec<Marker> {
+    let mut marks: Vec<Marker> = vec![];
+    let mut at = 0;
+    while let Some(mark) = marker(&line[at..]).filter(|mark| mark.checked.is_none()) {
+        let from = at;
+        at += mark.at;
+        marks.push(Marker {
+            marker: from + mark.marker.start..from + mark.marker.end,
+            at,
+            ..mark
+        });
+    }
+    if fence(&line[at..]).is_none() {
+        marks.clear();
+    }
+    marks
+}
+
+/// Where on a line the fence of a block of code begins, past the marks of
+/// the lists it opens.
+pub(in crate::widgets) fn fence_at(line: &str) -> Option<usize> {
+    let at = marks_before_fence(line).last().map_or(0, |mark| mark.at);
+    fence(&line[at..]).map(|_| at)
+}
+
+/// How far in a line is after `more` of it, by its space and its marks, from
+/// `wide` before that.
+fn column(wide: usize, more: &str) -> usize {
+    more.bytes().fold(wide, |wide, c| match c {
+        b'\t' => wide + 4 - wide % 4,
+        _ => wide + 1,
+    })
+}
+
+/// Whether a block of code opened by `open` ends with this line.
+fn closes(line: &str, open: &Fence) -> bool {
+    fence(line).is_some_and(|f| f.mark == open.mark && f.len >= open.len && f.info.is_empty())
+}
+
+/// The fence of a line that opens a block of code, past the marks of any
+/// quotes and items.
+fn any_fence(mut line: &str) -> Option<Fence<'_>> {
+    let mark = |line| {
+        let item = || marker(line).filter(|mark| mark.checked.is_none());
+        quote_mark(line).or_else(|| item().map(|mark| mark.at))
+    };
+    while let Some(at) = mark(line) {
+        line = &line[at..];
+    }
+    fence(line)
+}
+
+/// Whether a line stands far enough in to be in the item whose mark stands
+/// at `item`.
+fn is_in(line: &str, item: usize) -> bool {
+    is_blank(line) || indent(line).1 >= item + 2
+}
+
 /// Whether a line ends the paragraph above it and begins a block.
 fn begins(line: &str) -> bool {
     heading(line).is_some()
@@ -568,6 +628,36 @@ pub fn read(text: &str, how: &Reading) -> Vec<Block> {
     reader.blocks
 }
 
+/// The text's blocks of code, each with its lines, counted from 0, and
+/// after the items its first line opens.
+pub(in crate::widgets) fn codes(text: &str) -> Vec<(Range<usize>, Vec<Block>)> {
+    let mut codes = vec![];
+    if !text.contains("```") && !text.contains("~~~") {
+        return codes;
+    }
+    let breaks = |bytes: Range<usize>| text[bytes].matches('\n').count();
+    let (mut line, mut at) = (0, 0);
+    let mut opened: Vec<Block> = vec![];
+    for block in read(text, &Reading::default()) {
+        // An item with words ends before a line break, so nothing touches it.
+        if (opened.last()).is_some_and(|item| item.bytes.end != block.bytes.start) {
+            opened.clear();
+        }
+        match block.kind {
+            Kind::Item(_) => opened.push(block),
+            Kind::Code(_) => {
+                let first = line + breaks(at..block.bytes.start);
+                line = first + breaks(block.bytes.clone());
+                at = block.bytes.end;
+                opened.push(block);
+                codes.push((first..line + 1, std::mem::take(&mut opened)));
+            }
+            _ => {}
+        }
+    }
+    codes
+}
+
 struct Reader<'a> {
     text: &'a str,
     how: &'a Reading<'a>,
@@ -602,8 +692,31 @@ impl<'a> Reader<'a> {
                 depth: depth + items.len(),
                 pieces: vec![],
             };
-            if let Some(open) = fence(line) {
-                i = self.code(lines, i, &open, &mut block);
+            let marks = marks_before_fence(line);
+            if let Some(last) = marks.last() {
+                let (mut at, mut wide) = (0, 0);
+                for mark in &marks {
+                    let end = l.at + mark.at;
+                    self.blocks.push(Block {
+                        kind: Kind::Item(Item {
+                            number: mark.number.clone(),
+                            checked: None,
+                            marker: l.at + mark.marker.start..l.at + mark.marker.end,
+                        }),
+                        bytes: block.bytes.start..end,
+                        depth: depth + items.len(),
+                        pieces: vec![Piece::empty(end)],
+                        ..block.clone()
+                    });
+                    block.bytes.start = end;
+                    wide = column(wide, &line[at..mark.marker.start]);
+                    at = mark.marker.start;
+                    items.push(wide);
+                }
+                block.depth = depth + items.len();
+                i = self.code(lines, i, last.at, items.last(), &mut block);
+            } else if fence(line).is_some() {
+                i = self.code(lines, i, indent(line).0, items.last(), &mut block);
             } else if let Some((level, words)) = heading(line) {
                 block.kind = Kind::Heading(level);
                 block.pieces = vec![self.words(&[l.at + words.start..l.at + words.end])];
@@ -687,26 +800,60 @@ impl<'a> Reader<'a> {
         inline::read(self.text, lines, self.how, false)
     }
 
-    /// Fenced code from line `i`; the line after it.
-    fn code(&self, lines: &[Line], i: usize, open: &Fence, block: &mut Block) -> usize {
-        let closes = |l: &Line| {
-            fence(self.line(l))
-                .is_some_and(|f| f.mark == open.mark && f.len >= open.len && f.info.is_empty())
+    /// Fenced code from line `i`, whose fence is at its byte `at`; the line
+    /// after it. Code nobody closed ends with the `item` it is in; a line
+    /// less far in is still its code when the next fence closes it in there.
+    fn code(
+        &self,
+        lines: &[Line],
+        i: usize,
+        at: usize,
+        item: Option<&usize>,
+        block: &mut Block,
+    ) -> usize {
+        let line = self.line(&lines[i]);
+        let Some(open) = fence(&line[at..]) else {
+            return i + 1;
         };
-        let last = (lines[i + 1..].iter().position(closes)).map_or(lines.len(), |n| i + 1 + n);
+        let is_inside = |line| item.is_none_or(|item| is_in(line, *item));
+        let ends = |l: &Line| closes(self.line(l), &open) || !is_inside(self.line(l));
+        let mut last = (lines[i + 1..].iter().position(ends)).map_or(lines.len(), |n| i + 1 + n);
+        // The next fence that could close it, or opens another block.
+        let next = (lines[last..].iter().map(|l| self.line(l))).position(|line| {
+            any_fence(line).is_some_and(|f| f.mark == open.mark && f.len >= open.len)
+        });
+        if let Some(next) = next.map(|n| last + n)
+            && let line = self.line(&lines[next])
+            && closes(line, &open)
+            && is_inside(line)
+        {
+            last = next;
+        }
+        let is_closed = lines.get(last).is_some_and(|l| closes(self.line(l), &open));
+        let mut held = &lines[i + 1..last];
+        // The space between an item and what follows is not its code's.
+        while !is_closed
+            && last < lines.len()
+            && let Some((l, before)) = held.split_last()
+            && is_blank(self.line(l))
+        {
+            held = before;
+        }
         // Its lines stand as far in as its fence does.
-        let (inset, _) = indent(self.line(&lines[i]));
-        let words: Vec<Range<usize>> = (lines[i + 1..last].iter())
+        let words: Vec<Range<usize>> = (held.iter())
             .filter(|l| !l.hidden)
-            .map(|l| l.at + indent(self.line(l)).0.min(inset)..l.end)
+            .map(|l| l.at + indent(self.line(l)).0.min(at)..l.end)
             .collect();
         block.kind = Kind::Code(open.info.split_whitespace().next().map(str::to_string));
-        block.bytes.end = lines[last.min(lines.len() - 1)].end;
+        block.bytes.end = match is_closed {
+            true => lines[last].end,
+            false => held.last().unwrap_or(&lines[i]).end,
+        };
         block.pieces = vec![match words.is_empty() {
             true => Piece::empty(lines[i].end),
             false => inline::raw(self.text, &words),
         }];
-        last + 1
+        last + usize::from(is_closed)
     }
 
     fn table(&self, lines: &[Line], block: &mut Block) {

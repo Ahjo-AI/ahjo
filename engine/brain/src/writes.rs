@@ -30,6 +30,9 @@ const SHOWN: usize = 12;
 const MOST_EDITS: usize = 20;
 /// Longer names than this make paths that some programs refuse.
 const LONGEST_SLUG: usize = 80;
+/// The bytes in the first line of a commit's message, which Git takes as an
+/// argument: Windows has room for 32 thousand letters of those in all.
+const LONGEST_SUBJECT: usize = 8 * 1024;
 
 /// What a page was written from.
 #[derive(Clone, Copy, Debug)]
@@ -198,6 +201,13 @@ impl Brain {
         if edits.is_empty() || edits.len() > MOST_EDITS {
             return Err(bad(format!(
                 "an edit has from 1 to {MOST_EDITS} replacements"
+            )));
+        }
+        // It changes nothing, so its answer would only tell what the page has.
+        if let Some(at) = edits.iter().position(|(from, to)| from == to) {
+            return Err(bad(format!(
+                "edit {}: its old and new text are the same",
+                at + 1
             )));
         }
         let path = one(now, name)?;
@@ -381,6 +391,17 @@ impl Brain {
     ) -> Result<Written, Error> {
         if message.text.trim().is_empty() {
             return Err(bad("a commit needs a message"));
+        }
+        // What Git would refuse is refused before the page is looked at:
+        // later it would tell that the page had what an edit replaces.
+        if message.text.contains('\0') {
+            return Err(bad("a commit's message cannot have a NUL character"));
+        }
+        let subject = message.text.trim().lines().next().unwrap_or_default();
+        if subject.len() > LONGEST_SUBJECT {
+            return Err(bad(format!(
+                "the first line of a commit's message has at most {LONGEST_SUBJECT} bytes"
+            )));
         }
         let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
         turn.is_local = message.is_local;
@@ -719,8 +740,23 @@ impl Brain {
             ("origin_path", Value::One(added.origin)),
             ("captured", Value::One(expiry::today())),
         ];
+        let stored = (added.fields.iter())
+            .find(|(name, _)| ["blob", "manifest"].contains(name))
+            .map(|(_, stored)| stored.clone());
         fields.extend((added.fields.into_iter()).map(|(name, value)| (name, Value::One(value))));
-        Ok((self.create_with(&new, fields)?, false))
+        let path = self.create_with(&new, fields)?;
+        // The user may have taken the same file out before the page named it.
+        if stored.is_some_and(|stored| !sources::is_stored(sources, &stored)) {
+            sources::add(sources, target, is_external)?;
+            self.read_again(&path)?;
+        }
+        Ok((path, false))
+    }
+
+    /// Has the page looked at again, whose stored file came after it.
+    pub(crate) fn read_again(&self, path: &str) -> Result<(), Error> {
+        sources::read_again(&self.folder.root.join(path))
+            .map_err(|error| Error::new("brain_failed", format!("{path}: {error}")))
     }
 
     /// The file of the page at `path`, on this machine.

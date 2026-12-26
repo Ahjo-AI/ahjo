@@ -121,6 +121,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         uptime: Some(60),
         load: Some(1.5),
         windows_memory: usage(6),
+        windows_held_for_linux: Some(5),
         heavy: Some(vec![ahjo_host_contract::Heavy {
             name: "rustc".into(),
             cwd: Some("/srv/a".into()),
@@ -318,6 +319,10 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             "claim refused",
             terminals::claim_refused(7, "held by another client"),
         ),
+        (
+            "input untaken",
+            terminals::input_untaken(7, terminals::Untaken::GivenUp),
+        ),
         // host.
         ("host on", ahjo_host_contract::encode_on(true)),
         (
@@ -501,8 +506,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         // relays.
         (
             "relays snapshot",
-            ahjo_relays_contract::snapshot(&ahjo_relays_contract::RelaySnapshot {
-                relays: vec![ahjo_relays_contract::RelayListing {
+            relays::snapshot(&relays::RelaysRead::All(relays::RelaySnapshot {
+                relays: vec![relays::RelayListing {
                     slug: "hello".into(),
                     id: "relay_1".into(),
                     title: "Hello".into(),
@@ -511,9 +516,34 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                     steps: 3,
                     broken: Some("its file moved".into()),
                 }],
+            })),
+        ),
+        (
+            "relays snapshot, not listed",
+            relays::snapshot(&relays::RelaysRead::Failed {
+                error: "relays: permission denied".into(),
             }),
         ),
-        ("runs snapshot", ahjo_relays_contract::runs_snapshot(&[run])),
+        (
+            "runs snapshot",
+            relays::runs_snapshot(&relays::RunsRead::All(vec![run])),
+        ),
+        (
+            "runs snapshot, one unread",
+            relays::runs_snapshot(&relays::RunsRead::Part {
+                runs: vec![],
+                unread: vec![relays::UnreadRun {
+                    run_id: "run_2".into(),
+                    why: "its last line is cut off".into(),
+                }],
+            }),
+        ),
+        (
+            "runs snapshot, not listed",
+            relays::runs_snapshot(&relays::RunsRead::Failed {
+                error: "runs: permission denied".into(),
+            }),
+        ),
         ("relays watch", channel(ahjo_relays_contract::WATCH, true)),
         (
             "runs watch",

@@ -436,7 +436,7 @@ pub fn totals(shown: &LoadShown) -> (Option<u64>, Option<u64>) {
 
 /// Bytes in a gigabyte as the load says it: 2^30, so the machine's 31
 /// is the 31 its owner knows it by (`31 GB`, as the agreed picture says).
-const GB: f64 = (1u64 << 30) as f64;
+pub(crate) const GB: f64 = (1u64 << 30) as f64;
 
 /// A size in whole gigabytes (`31 GB`), as the scales say it.
 pub fn gb(bytes: u64) -> String {

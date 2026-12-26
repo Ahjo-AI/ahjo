@@ -1,6 +1,7 @@
 //! The launcher and the hub against a real tmux on scratch sockets.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use ahjo_term::engine::Engine;
 use ahjo_testkit::tmux::*;
@@ -144,11 +145,13 @@ async fn launches_in_the_folder_at_the_size_and_deletes_exactly_one() {
     runs_in(&server, "theirs", &folder).await;
     server.run(&["kill-session", "-t", "theirs"]);
 
-    crate::launch::delete(&server.socket(), &id).await.unwrap();
+    crate::launch::delete(&server.socket(), &id, None)
+        .await
+        .unwrap();
     let left = server.run(&["list-sessions", "-F", "#{session_name}"]);
     assert_eq!(left.trim(), "keep");
     assert!(
-        crate::launch::delete(&server.socket(), "keep")
+        crate::launch::delete(&server.socket(), "keep", None)
             .await
             .is_err()
     );
@@ -215,4 +218,52 @@ async fn window_picker_lists_the_active_pane_of_each_window_on_its_server() {
     assert!(hub.windows("$999999").await.is_err());
     a.stop().await;
     b.stop().await;
+}
+
+/// A launch whose server stops answering once it has made the session says
+/// what may still come of it, and the half-made session goes when it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_half_made_on_a_server_that_stops_answering_is_ended_later() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("keep", 80, 24);
+    let server = Arc::new(server);
+    let hangs = Arc::new(Mutex::new(None));
+    let backend = super::send::Interrupted::new(&server);
+    let hang = {
+        let (server, hangs) = (server.clone(), hangs.clone());
+        move || *hangs.lock().unwrap() = Some(server.hang())
+    };
+    *backend.once_made.lock().unwrap() = Some(Box::new(hang));
+    let engine = Engine::start_lazy(backend);
+    let launch = Launch {
+        harness: "shell".into(),
+        folder: std::env::temp_dir().to_string_lossy().into_owned(),
+        name: "half".into(),
+        flags: String::new(),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: Some("bead:n:/srv/app#app-1".into()),
+    };
+    let config = Config::default();
+    let failed = crate::launch::launch(&engine, &config, &launch, NO_HOOKS, None).await;
+    let failed = format!("{:#}", failed.unwrap_err());
+    for part in [
+        "is there until its server answers",
+        "command set-option may still be done once the server answers",
+    ] {
+        assert!(failed.contains(part), "{failed}");
+    }
+    drop(hangs.lock().unwrap().take());
+    eventually("the half-made session ended", || {
+        (server
+            .run(&["list-sessions", "-F", "#{session_name}"])
+            .trim()
+            == "keep")
+            .then_some(())
+    })
+    .await;
+    engine.stop().await;
 }

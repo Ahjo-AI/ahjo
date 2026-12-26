@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_brain_contract::pages::{
     AGENT_FAILED, Claim, NO_AGENT, QuestionAnswered, UnsupportedClaim,
@@ -17,6 +17,7 @@ use ahjo_node_kit::agent::{Agent, Kind, Tools, is_here};
 use ahjo_node_kit::mcp;
 use ahjo_node_kit::product::chat_names;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{settings::Ask, wire};
@@ -93,23 +94,80 @@ impl Asker {
             let message = format!("a question has from 1 to {LONGEST} bytes");
             return Err(Error::new("bad_request", message));
         }
+        let data = self.data.clone();
+        let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
+        let answer: Answer = (self
+            .says(&prompt, &schema(), Some(&self.tools), "brain search")
+            .await)
+            .map_err(|mut error| {
+                if error.code == AGENT_FAILED {
+                    error.message.push_str(", nor does the tool brain_search");
+                }
+                error
+            })?;
+        blocking(move || checked(&brain, answer, &chat_names(&data)?)).await
+    }
+
+    /// What the agent says to `prompt`, with the brain's `tools` if any.
+    /// `instead` is the command that needs no agent.
+    pub async fn says<T: DeserializeOwned>(
+        &self,
+        prompt: &str,
+        schema: &Value,
+        tools: Option<&Tools>,
+        instead: &str,
+    ) -> Result<T, Error> {
         let set = &self.settings;
         let within = Duration::from_secs(set.seconds.unwrap_or(SECONDS));
         let wanted = (set.agent, &set.model, &set.effort);
         let agent = installed(wanted, ("brain.ask", CLAUDE), within).map_err(|error| {
-            let message = format!("{}, or use brain search", error.message);
+            let message = format!("{}, or use {instead}", error.message);
             Error::new(&error.code, message)
         })?;
-        let data = self.data.clone();
-        let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
-        let answer: Answer =
-            (agent.ask(&prompt, &schema(), Some(&self.tools)).await).map_err(|why| {
-                Error::new(AGENT_FAILED, format!("{why}. brain search needs no agent"))
-            })?;
-        tokio::task::spawn_blocking(move || checked(&brain, answer, &chat_names(&data)?))
-            .await
-            .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
+        let said = self.asked(agent, prompt, schema, tools).await;
+        said.map_err(|why| Error::new(AGENT_FAILED, format!("{why}. {instead} needs no agent")))
     }
+
+    /// What `agent` says, or Codex in the time that is left when Claude
+    /// Code met its limit and the file names neither.
+    async fn asked<T: DeserializeOwned>(
+        &self,
+        agent: Agent,
+        prompt: &str,
+        schema: &Value,
+        tools: Option<&Tools>,
+    ) -> Result<T, String> {
+        let started = Instant::now();
+        let failed = match agent.ask(prompt, schema, tools).await {
+            Ok(said) => return Ok(said),
+            Err(failed) => failed,
+        };
+        eprintln!("brain: no answer: {}", failed.logged);
+        let has_other =
+            self.settings.agent.is_none() && agent.kind == Kind::Claude && is_here(Kind::Codex);
+        if !failed.at_limit || !has_other {
+            return Err(failed.why);
+        }
+        // The model and the effort in the file are those of the first.
+        let other = Agent {
+            kind: Kind::Codex,
+            model: None,
+            effort: None,
+            within: agent.within.saturating_sub(started.elapsed()),
+        };
+        other.ask(prompt, schema, tools).await.map_err(|other| {
+            eprintln!("brain: nor from the other agent: {}", other.logged);
+            format!("{}; and {}", failed.why, other.why)
+        })
+    }
+}
+
+/// What `work` gives, off the server's own threads.
+pub async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    (tokio::task::spawn_blocking(work).await)
+        .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
 }
 
 /// The brain's tools that only read, where the server at `address` has them.
@@ -140,13 +198,15 @@ pub fn installed(
             .find(|kind| is_here(*kind)),
     };
     let Some(kind) = one else {
-        let wanted = match agent {
-            Some(kind) => format!("{}, which [{of}] names,", kind.program()),
-            None => "Claude Code or Codex".into(),
+        let missing = match agent {
+            Some(kind) => format!(
+                "Its settings name {} ([{of}]), which is not installed there. Install it",
+                kind.program()
+            ),
+            None => "Neither Claude Code nor Codex is installed there. Install one".into(),
         };
         let message = format!(
-            "this is done by your own coding agent, and {wanted} is not on the brain's machine. \
-             Install it there and sign in"
+            "this needs a coding agent on the brain's computer. {missing} there and sign in"
         );
         return Err(Error::new(NO_AGENT, message));
     };
@@ -212,7 +272,7 @@ fn checked(brain: &Brain, answer: Answer, chats: &[String]) -> Result<QuestionAn
     Ok(answered)
 }
 
-fn told(page: &str, not: NotSaid) -> String {
+pub fn told(page: &str, not: NotSaid) -> String {
     match not {
         NotSaid::NoPage => format!("there is no page {page}"),
         NotSaid::Unreadable => format!("{page} cannot be read"),
