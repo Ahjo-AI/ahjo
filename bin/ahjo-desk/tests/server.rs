@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use ahjo_app_desk::answer::Verdict;
@@ -17,10 +17,11 @@ use ahjo_app_desk::desk::{self, Place, Unread};
 use ahjo_app_desk::marks::Tool;
 use ahjo_app_desk::model::{Compare, Mark, Stamp};
 use ahjo_app_kit::Error;
+use ahjo_app_kit::frame::Status as Said;
 use ahjo_app_kit::link::http;
 use ahjo_desk_contract::{
-    self as wire, AskAnswer, AskCreate, AskShow, Copied, Draft, DraftChoice, DraftDoc, DraftMedia,
-    DraftQuestion, MEDIA_PATH, Status, Tmux, TypedCommand, UntoldList,
+    self as wire, AskAnswer, AskCreate, AskShow, Copied, DeskWait, Draft, DraftChoice, DraftDoc,
+    DraftMedia, DraftQuestion, MEDIA_PATH, Status, Tmux, TypedCommand, UntoldList,
 };
 use ahjo_node_kit::product::{DESK, Instance};
 use gpui::{Entity, VisualTestContext};
@@ -421,13 +422,14 @@ impl Connected {
     }
 }
 
-fn answer(mut stream: TcpStream, on: &AtomicBool, behind: &str) {
+/// A request's head and body; none when nobody asked.
+fn request(stream: &TcpStream) -> Option<(String, Vec<u8>)> {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let (mut head, mut length) = (String::new(), 0);
     while !head.ends_with("\r\n\r\n") {
         let start = head.len();
         if reader.read_line(&mut head).unwrap_or(0) == 0 {
-            return;
+            return None;
         }
         let line = head[start..].to_ascii_lowercase();
         if let Some(said) = line.strip_prefix("content-length:") {
@@ -436,6 +438,23 @@ fn answer(mut stream: TcpStream, on: &AtomicBool, behind: &str) {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
+    Some((head, body))
+}
+
+/// What the server `behind` answers.
+fn passed_on(behind: &str, head: &str, body: &[u8]) -> Vec<u8> {
+    let mut server = TcpStream::connect(behind.trim_start_matches("http://")).unwrap();
+    server.write_all(head.as_bytes()).unwrap();
+    server.write_all(body).unwrap();
+    let mut said = vec![];
+    let _ = server.read_to_end(&mut said);
+    said
+}
+
+fn answer(mut stream: TcpStream, on: &AtomicBool, behind: &str) {
+    let Some((head, body)) = request(&stream) else {
+        return;
+    };
     let asked = |name: &str| head.starts_with(&format!("POST /api/call/{name} "));
     let said = if asked("connection_edit") {
         let change: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -451,10 +470,7 @@ fn answer(mut stream: TcpStream, on: &AtomicBool, behind: &str) {
                            "working": is_on, "why": null});
         json!({"connections": [brain]})
     } else {
-        let mut server = TcpStream::connect(behind.trim_start_matches("http://")).unwrap();
-        server.write_all(head.as_bytes()).unwrap();
-        server.write_all(&body).unwrap();
-        let _ = std::io::copy(&mut server, &mut stream);
+        let _ = stream.write_all(&passed_on(behind, &head, &body));
         return;
     };
     let said = said.to_string();
@@ -470,6 +486,145 @@ fn status(app: &Entity<DeskApp>, cx: &mut VisualTestContext) -> Option<String> {
         let frame = a.frame.read(cx);
         frame.status_shown().map(|said| said.text.clone())
     })
+}
+
+/// `server` from an address of its own, which answers one command as the test
+/// has it.
+struct Relay {
+    url: String,
+    plan: Arc<Mutex<Plan>>,
+}
+
+#[derive(Default)]
+struct Plan {
+    /// The command that fails.
+    fails: &'static str,
+    /// Those before the one that brings an answer do not, and that one is
+    /// slow: it comes only after another has failed.
+    is_first_slow: bool,
+    failed: usize,
+    /// The change that the last wait for one had seen.
+    waits_after: Option<i64>,
+}
+
+impl Relay {
+    fn start(server: &Server) -> Relay {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (plan, behind) = (Arc::new(Mutex::new(Plan::default())), server.url.clone());
+        let its = plan.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (plan, behind) = (its.clone(), behind.clone());
+                std::thread::spawn(move || relayed(stream.unwrap(), &plan, &behind));
+            }
+        });
+        Relay { url, plan }
+    }
+
+    fn fails(&self, command: &'static str, is_first_slow: bool) {
+        let mut plan = self.plan.lock().unwrap();
+        (plan.fails, plan.is_first_slow, plan.failed) = (command, is_first_slow, 0);
+    }
+
+    fn failed(&self) -> usize {
+        self.plan.lock().unwrap().failed
+    }
+}
+
+fn relayed(mut stream: TcpStream, plan: &Mutex<Plan>, behind: &str) {
+    let Some((head, body)) = request(&stream) else {
+        return;
+    };
+    let asked = |name: &str| head.starts_with(&format!("POST /api/call/{name} "));
+    let is_it = {
+        let mut plan = plan.lock().unwrap();
+        if asked("desk_wait") {
+            let wait: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            plan.waits_after = wait["after"].as_i64();
+        }
+        !plan.fails.is_empty() && asked(plan.fails)
+    };
+    let said = passed_on(behind, &head, &body);
+    if is_it {
+        let brings_it = String::from_utf8_lossy(&said).contains("ChatGPT");
+        let mut its = plan.lock().unwrap();
+        if !its.is_first_slow {
+            its.failed += 1;
+            let why = json!({"code": "failed", "message": "not now"}).to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 500 Failed\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{why}",
+                why.len()
+            );
+            return;
+        }
+        its.is_first_slow = !brings_it;
+        drop(its);
+        while brings_it && plan.lock().unwrap().failed == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let _ = stream.write_all(&said);
+}
+
+/// The desk fails once to say whose session is to be told: it is asked again,
+/// though nothing changes there any more (ahjo-fgsu).
+#[gpui::test]
+fn a_desk_that_fails_to_say_what_is_untold_is_asked_again(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-untold-fails");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let (relay, node) = (Relay::start(&server), FakeNode::start(&["lamp-maker"], &[]));
+    let (app, cx) = open_relayed(&relay, &node, &dir, cx);
+    settled(&app, cx, 0);
+    relay.fails("untold_list", false);
+    answer_in(&server, "L1", "ChatGPT");
+    until(cx, "the failure", |_| relay.failed() > 0);
+    has_read_all(&relay, &server, cx);
+    relay.fails("", false);
+    told(&node, cx, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The read that brings an answer is slow, and dropped for a later one that
+/// fails: its session is told all the same (ahjo-fgsu).
+#[gpui::test]
+fn an_answer_whose_read_was_overtaken_is_told(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-overtaken");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let (relay, node) = (Relay::start(&server), FakeNode::start(&["lamp-maker"], &[]));
+    let (app, cx) = open_relayed(&relay, &node, &dir, cx);
+    settled(&app, cx, 0);
+    relay.fails("ask_sync", true);
+    answer_in(&server, "L1", "ChatGPT");
+    has_read_all(&relay, &server, cx);
+    assert!(relay.failed() > 0);
+    relay.fails("", false);
+    told(&node, cx, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn open_relayed<'a>(
+    relay: &Relay,
+    node: &FakeNode,
+    dir: &Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
+    let desk = Place::parse(&format!("Lamps={}/lamps", relay.url));
+    open_at(vec![desk], Some(node), dir, true, cx)
+}
+
+/// Until the app only waits for what comes after the desk's last change.
+fn has_read_all(relay: &Relay, server: &Server, cx: &mut VisualTestContext) {
+    let last = server.call(&DeskWait {
+        desk: Some("lamps".into()),
+        ..Default::default()
+    });
+    until(cx, "that it waits for the next change", |_| {
+        relay.plan.lock().unwrap().waits_after == Some(last.change)
+    });
 }
 
 #[gpui::test]
@@ -558,6 +713,7 @@ fn answered(id: &str, via: &str) -> AskAnswer {
 /// done with them.
 fn settled(app: &Entity<DeskApp>, cx: &mut VisualTestContext, answered: usize) {
     until(cx, "the answers read and told", |cx| {
+        later(cx);
         app.read_with(cx, |a, _| {
             let asks = a.desks.iter().flat_map(|d| &d.asks);
             asks.filter(|ask| ask.answer.is_some()).count() == answered
@@ -591,8 +747,9 @@ fn a_session_is_told_once_of_an_answer_given_elsewhere(cx: &mut gpui::TestAppCon
         };
         server.post("lamps", None, ask);
     }
-    // Another session, which asked nothing.
+    // Another session, which asked nothing. The node fails now and then.
     let node = FakeNode::start(&["lamp-maker", "bystander"], &[]);
+    node.state.lock().unwrap().fails_lists = 1;
     {
         let (one, cx) = open(&server, Some(&node), &dir, cx);
         let (two, cx) = open(&server, Some(&node), &other, cx);
@@ -602,15 +759,15 @@ fn a_session_is_told_once_of_an_answer_given_elsewhere(cx: &mut gpui::TestAppCon
             });
         }
         answer_in(&server, "L1", "the browser page");
-        until(cx, "the page's answer told", |_| node.sent().len() == 1);
+        told(&node, cx, 1);
         answer_in(&server, "L2", "ChatGPT");
-        until(cx, "the chat's answer told", |_| node.sent().len() == 2);
+        told(&node, cx, 2);
         show(&one, cx, "L3");
         one.update(cx, |a, cx| {
             a.draft_mut().unwrap().words = "Ash".into();
             a.send(Verdict::Send, cx);
         });
-        until(cx, "the Desk's own told", |_| node.sent().len() == 3);
+        told(&node, cx, 3);
         each_reads([&one, &two], cx);
         settled(&one, cx, 3);
         settled(&two, cx, 3);
@@ -622,7 +779,7 @@ fn a_session_is_told_once_of_an_answer_given_elsewhere(cx: &mut gpui::TestAppCon
     // Answered while no Desk is open.
     answer_in(&server, "L4", "ChatGPT");
     let (app, cx) = open(&server, Some(&node), &dir, cx);
-    until(cx, "told once opened", |_| node.sent().len() == 4);
+    told(&node, cx, 4);
     settled(&app, cx, 4);
     let sent = node.sent();
     let told: Vec<(&str, bool)> = [
@@ -840,9 +997,9 @@ fn a_job_answered_elsewhere_while_its_check_runs_is_told_once(cx: &mut gpui::Tes
 }
 
 /// Two answers whose sessions do not run here are offered one after the
-/// other; one he puts aside is not offered again, also not by the app started
-/// anew, and its desk keeps the telling for whoever has the session
-/// (ahjo-q8ns).
+/// other. One he puts aside is not offered again, also not by the app started
+/// anew on its settings file, where the other, left as it was, is. Their desk
+/// keeps the telling for whoever has the session (ahjo-q8ns).
 #[gpui::test]
 fn an_offer_put_aside_is_not_made_again(cx: &mut gpui::TestAppContext) {
     let dir = scratch("server-aside");
@@ -854,7 +1011,7 @@ fn an_offer_put_aside_is_not_made_again(cx: &mut gpui::TestAppContext) {
     let node = FakeNode::start(&["bystander"], &projects);
     answer_in(&server, "L1", "ChatGPT");
     answer_in(&server, "L2", "ChatGPT");
-    let kept = {
+    {
         let (app, cx) = open(&server, Some(&node), &dir, cx);
         let first = offered(&app, cx);
         app.update(cx, |a, cx| a.refresh_all(cx));
@@ -864,26 +1021,20 @@ fn an_offer_put_aside_is_not_made_again(cx: &mut gpui::TestAppContext) {
         click(cx, "status-close");
         let second = offered(&app, cx);
         assert!(second.starts_with("L2 "), "{second}");
+        let file = dir.join("desk.json");
+        until(cx, "it in the settings file", |cx| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            text.contains("/lamps L1 r1")
+        });
         // As when it is closed: it looks no more.
-        app.update(cx, |a, _| {
-            a.config.tell_session = false;
-            a.config.aside.clone()
-        })
-    };
-    assert_eq!(kept.len(), 1, "{kept:?}");
+        app.update(cx, |a, _| a.config.tell_session = false);
+    }
     assert_eq!(untold(&server), ["L1", "L2"], "their desk keeps both");
 
     let (app, cx) = open(&server, Some(&node), &dir, cx);
-    app.update(cx, |a, cx| {
-        a.config.aside = kept;
-        a.refresh_all(cx);
-    });
-    until(cx, "the offer of the second", |cx| {
-        app.read_with(cx, |a, cx| {
-            let said = a.frame.read(cx).status_shown();
-            said.is_some_and(|said| said.text.starts_with("L2 "))
-        })
-    });
+    let again = offered(&app, cx);
+    assert!(again.starts_with("L2 "), "{again}");
     click(cx, "status-close");
     settled(&app, cx, 2);
     let said = app.read_with(cx, |a, cx| a.frame.read(cx).status_shown().cloned());
@@ -912,25 +1063,139 @@ fn a_node_that_cannot_list_every_session_is_said_after_a_while(cx: &mut gpui::Te
     node.state.lock().unwrap().is_partial = true;
     let (app, cx) = open(&server, Some(&node), &dir, cx);
     answer_in(&server, "L1", "ChatGPT");
-    let status = |cx: &mut VisualTestContext| {
-        app.read_with(cx, |a, cx| a.frame.read(cx).status_shown().cloned())
-    };
     until(cx, "that it waits", |cx| {
         app.read_with(cx, |a, _| a.tells())
     });
-    assert!(status(cx).is_none(), "not at once");
+    assert!(standing(&app, cx).is_none(), "not at once");
+    let words = said_in_time(&app, cx);
+    let away = "lamp-maker is not among the sessions this node could list";
+    assert!(words.contains(away), "{words}");
+    assert_eq!(untold(&server), ["L1"], "and it is still tried");
+
+    // The session shows after all: it is told, and the offer goes. A press
+    // that was on its way sends it to nobody else.
+    let press = standing(&app, cx).unwrap().action.unwrap().1;
+    node.state.lock().unwrap().live.push("lamp-maker".into());
+    until(cx, "it told", |cx| {
+        later(cx);
+        node.sent().len() == 1
+    });
+    until(cx, "the offer gone", |cx| standing(&app, cx).is_none());
+    cx.update(|window, cx| press(window, cx));
+    until(cx, "that it was told meanwhile", |cx| {
+        app.read_with(cx, |a, cx| {
+            let toast = a.frame.read(cx).toast.as_ref().map(|it| it.text.clone());
+            toast.is_some_and(|words| words.contains("told meanwhile"))
+        })
+    });
+    assert_eq!(node.sent().len(), 1, "{:?}", node.sent());
+    assert_eq!(node.sent()[0].0, "lamp-maker");
+    assert!(node.launched().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn standing(app: &Entity<DeskApp>, cx: &mut VisualTestContext) -> Option<Said> {
+    app.read_with(cx, |a, cx| a.frame.read(cx).status_shown().cloned())
+}
+
+/// Until the node was sent `count` notes. What could not be told is tried
+/// again by the app's clock, which stands still in a test.
+fn told(node: &FakeNode, cx: &mut VisualTestContext, count: usize) {
+    until(cx, &format!("{count} told"), |cx| {
+        later(cx);
+        node.sent().len() == count
+    });
+}
+
+/// Until the desk and the node are asked again.
+fn later(cx: &mut VisualTestContext) {
+    let again = Duration::from_millis(ahjo_app_desk::tokens::TELL_AGAIN_MS);
+    cx.executor().advance_clock(again);
+}
+
+/// What the status line says once the node was asked some times.
+fn said_in_time(app: &Entity<DeskApp>, cx: &mut VisualTestContext) -> String {
     let mut words = String::new();
-    until(cx, "the offer", |cx| {
-        let again = Duration::from_millis(ahjo_app_desk::tokens::TELL_AGAIN_MS);
-        cx.executor().advance_clock(again);
-        words = status(cx).map(|said| said.text).unwrap_or_default();
+    until(cx, "that he hears of it", |cx| {
+        later(cx);
+        words = standing(app, cx).map(|said| said.text).unwrap_or_default();
         !words.is_empty()
     });
-    assert!(
-        words.contains("lamp-maker is not among the sessions this node could list"),
-        "{words}"
-    );
-    assert_eq!(untold(&server), ["L1"], "and it is still tried");
+    words
+}
+
+/// A node that does not answer, or does not say where an answer can go, is not
+/// waited for in silence, and is still asked (ahjo-q8ns).
+#[gpui::test]
+fn a_silent_node_is_said_once_and_asked_on(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-silent");
+    let server = Server::start(&dir, DESKS);
+    for title in ["Which wood?", "Which shade?", "Which oil?"] {
+        server.post("lamps", None, from_the_maker(title, None));
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["lamp-maker"], &projects);
+    let away = FakeNode {
+        url: "http://127.0.0.1:1".into(),
+        state: node.state.clone(),
+    };
+    let (app, cx) = open(&server, Some(&away), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    let words = said_in_time(&app, cx);
+    assert!(words.starts_with("L1 answered, but the session"), "{words}");
+    assert!(words.contains("node did not answer"), "{words}");
+    // Closed, it is not said again while the node stays silent.
+    click(cx, "status-close");
+    for _ in 0..3 {
+        later(cx);
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    assert!(standing(&app, cx).is_none());
+    app.update(cx, |a, _| a.config.node = node.url.clone());
+    until(cx, "it told", |cx| {
+        later(cx);
+        node.sent().len() == 1
+    });
+
+    // Now the session is gone, and the node does not say where else.
+    settled(&app, cx, 1);
+    {
+        let mut state = node.state.lock().unwrap();
+        state.live = vec!["bystander".into()];
+        state.fails_projects = true;
+    }
+    answer_in(&server, "L2", "ChatGPT");
+    let words = said_in_time(&app, cx);
+    assert!(words.contains("no projects now"), "{words}");
+    node.state.lock().unwrap().fails_projects = false;
+    until(cx, "the offer in its place", |cx| {
+        later(cx);
+        standing(&app, cx).is_some_and(|said| said.action.is_some())
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// He turns the telling off just as this app has taken one: it is told all the
+/// same, for no other app will (ahjo-q8ns).
+#[gpui::test]
+fn a_telling_taken_is_told_though_he_turns_it_off(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-turned-off");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    settled(&app, cx, 0);
+    answer_in(&server, "L1", "ChatGPT");
+    // The desk has given it out, and the app has not heard so yet.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !untold(&server).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "never taken");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.update(cx, |a, _| a.config.tell_session = false);
+    until(cx, "it told", |_| node.sent().len() == 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 

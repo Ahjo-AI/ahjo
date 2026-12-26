@@ -202,11 +202,11 @@ pub fn kept(pan: f32, size: f32, room: f32) -> f32 {
 
 /// Room around the surface's pictures.
 pub const STAGE_PAD: f32 = 16.;
-/// How long until a node that did not answer is asked again to tell the
-/// sessions of answers given elsewhere.
+/// How long until a desk or node that did not answer is asked again, to tell
+/// the sessions of answers given elsewhere.
 pub const TELL_AGAIN_MS: u64 = 60_000;
-/// How many times a node that cannot list all its sessions is asked for one
-/// before he is offered another.
+/// How many times a node that does not answer, or cannot list all its
+/// sessions, is asked before he hears of it.
 pub const TELL_TRIES: usize = 5;
 /// How long a notice stays.
 pub const TOAST_MS: u64 = 3200;
