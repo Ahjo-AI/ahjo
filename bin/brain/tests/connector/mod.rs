@@ -651,14 +651,15 @@ fn a_chat_that_may_not_read_hears_the_same_of_every_edit_not_made() {
     let _serving = home.serve();
     let writer = Chat::new(&home, "pine", "write");
     let reader = Chat::new(&home, "oak", "read,write");
-    let answer = |chat: &Chat, edits: &[(&str, &str)]| {
+    let sent = |chat: &Chat, message: &str, edits: &[(&str, &str)]| {
         let edits: Vec<Value> = (edits.iter())
             .map(|(old, new)| json!({"old_text": old, "new_text": new}))
             .collect();
-        let asked = json!({"slug": "Building boats", "message": "Mend", "edits": edits});
+        let asked = json!({"slug": "Building boats", "message": message, "edits": edits});
         let params = json!({"name": "brain_edit_page", "arguments": asked});
         chat.asks("tools/call", params).1["result"].to_string()
     };
+    let answer = |chat: &Chat, edits: &[(&str, &str)]| sent(chat, "Mend", edits);
     let is_there = "Oak is cheap";
     let absent = answer(&writer, &[("no such words", "[[nowhere]]")]);
     holds(&absent, &["the edit was not made"]);
@@ -672,6 +673,28 @@ fn a_chat_that_may_not_read_hears_the_same_of_every_edit_not_made() {
         assert_eq!(answer(&writer, edits), absent, "{edits:?}");
         holds(&answer(&reader, edits), &[why]);
     }
+
+    // A message Git would refuse, once there is something to commit.
+    let long = "long ".repeat(30_000);
+    for (message, why) in [("Mend\n\nx\0", "NUL"), (&long, "first line")] {
+        let [found, not] = [is_there, "no such words"].map(|old| {
+            let edits = [(old, "Oak is dear")];
+            sent(&writer, message, &edits)
+        });
+        holds(&found, &["bad_request", why]);
+        assert_eq!(found, not, "{why}");
+    }
+
+    // Nor does what stops only the commit tell: Git cannot sign it.
+    let page = home.pages().join("knowledge/boats/boats.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    home.git(&["config", "commit.gpgSign", "true"]);
+    home.git(&["config", "gpg.program", "no-such-program"]);
+    let edits = [(is_there, "Oak is dear")];
+    holds(&answer(&reader, &edits), &["git_failed"]);
+    assert_eq!(answer(&writer, &edits), absent);
+    assert_eq!(answer(&writer, &[("no such words", "x")]), absent);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), text);
 }
 
 #[test]
