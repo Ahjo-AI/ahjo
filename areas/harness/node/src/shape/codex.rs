@@ -482,7 +482,7 @@ fn skills(
     ));
     if effective(&["skills", "bundled", "enabled"]) != Some(Value::Bool(false)) {
         let mut bundled = scan(&home.join("skills/.system"), Origin::Plugin, false);
-        for s in &mut bundled {
+        for s in bundled.iter_mut().filter(|s| s.load != Load::Off) {
             s.why = Some("comes with Codex".into());
         }
         all.extend(bundled);

@@ -26,8 +26,8 @@ use crate::menu::Menu;
 use crate::theme::{Theme, size};
 use crate::widgets::{kit, pane};
 use gpui::{
-    Anchor, Anchored, AnyElement, AnyView, App, AppContext, Bounds, Context, Div, ElementId,
-    Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render,
+    Anchor, Anchored, AnyElement, AnyView, App, AppContext, Bounds, ClickEvent, Context, Div,
+    ElementId, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render,
     SharedString, Size, Stateful, Subscription, WeakEntity, WeakFocusHandle, Window, anchored,
     canvas, div, point, prelude::*, px, size,
 };
@@ -51,6 +51,9 @@ pub struct Spot {
     /// Beside the thing on its left rather than under it, for a popup
     /// this wide ([`Spot::to_left`]).
     left: Option<Pixels>,
+    /// Enter or Space on the thing opened it: a menu starts on its first
+    /// row ([`Popup::menu`]).
+    keyed: bool,
 }
 
 impl Spot {
@@ -62,6 +65,7 @@ impl Spot {
             at,
             follows: None,
             left: None,
+            keyed: false,
         }
     }
 
@@ -73,6 +77,7 @@ impl Spot {
             at: thing.origin,
             follows: None,
             left: None,
+            keyed: false,
         }
     }
 
@@ -83,6 +88,7 @@ impl Spot {
             at,
             follows: None,
             left: None,
+            keyed: false,
         }
     }
 
@@ -216,9 +222,23 @@ impl Opener {
     }
 }
 
+/// Where a popup opened by a click stands: on `drawn`, the thing's bounds
+/// and key as last drawn. One opened from the keyboard hangs from the
+/// thing's edge.
+fn clicked(drawn: Option<(Bounds<Pixels>, u64)>, e: &ClickEvent) -> Spot {
+    let keyed = matches!(e, ClickEvent::Keyboard(_));
+    let spot = match drawn {
+        Some((thing, key)) if keyed => Spot::thing(thing).following(key),
+        Some((thing, key)) => Spot::on(thing, e.position()).following(key),
+        None => Spot::point(e.position()),
+    };
+    Spot { keyed, ..spot }
+}
+
 /// Something a popup opens from, giving its own bounds as drawn: a press of
 /// `button` on it runs `open` with a [`Spot`] on it, so the popup stands
-/// flush against what was pressed and outlines it.
+/// flush against what was pressed and outlines it. What the left button
+/// opens, Enter and Space open too while the thing has the keyboard.
 pub trait OpensPopup: InteractiveElement + ParentElement + Sized {
     fn on_popup(
         self,
@@ -227,7 +247,8 @@ pub trait OpensPopup: InteractiveElement + ParentElement + Sized {
     ) -> Self {
         let drawn = Rc::new(Cell::new(None::<(Bounds<Pixels>, u64)>));
         let keep = drawn.clone();
-        self.child(
+        let open = Rc::new(open);
+        let mut thing = self.child(
             canvas(
                 move |bounds, window, cx| {
                     keep.set(Some((bounds, follow::drawn(bounds, window, cx))))
@@ -236,8 +257,17 @@ pub trait OpensPopup: InteractiveElement + ParentElement + Sized {
             )
             .absolute()
             .inset_0(),
-        )
-        .on_mouse_down(button, move |e, window, cx| {
+        );
+        if button == MouseButton::Left {
+            let (drawn, open) = (drawn.clone(), open.clone());
+            thing.interactivity().on_click(move |e, window, cx| {
+                // The mouse opened it as it went down.
+                if matches!(e, ClickEvent::Keyboard(_)) {
+                    open(clicked(drawn.get(), e), window, cx)
+                }
+            });
+        }
+        thing.on_mouse_down(button, move |e, window, cx| {
             let spot = match drawn.get() {
                 Some((thing, key)) => Spot::on(thing, e.position).following(key),
                 None => Spot::point(e.position),
@@ -332,13 +362,7 @@ pub trait OpensPopupOnClick: StatefulInteractiveElement + ParentElement + Sized 
             .absolute()
             .inset_0(),
         )
-        .on_click(move |e, window, cx| {
-            let spot = match drawn.get() {
-                Some((thing, key)) => Spot::on(thing, e.position()).following(key),
-                None => Spot::point(e.position()),
-            };
-            open(spot, window, cx)
-        })
+        .on_click(move |e, window, cx| open(clicked(drawn.get(), e), window, cx))
     }
 }
 
@@ -416,8 +440,13 @@ impl Popup {
     }
 
     /// `menu`'s rows beside `spot`. A menu passes: anything else opening
-    /// closes it.
+    /// closes it. Opened from the keyboard, its first row is lit, unless
+    /// `menu` has a lit row already.
     pub fn menu(spot: Spot, menu: Menu) -> Self {
+        let menu = match spot.keyed && menu.lit().is_none() {
+            true => menu.keyed(),
+            false => menu,
+        };
         Self::new(spot, Content::Menu(menu))
     }
 

@@ -12,9 +12,9 @@ mod tmux_socket;
 use std::future::Future;
 use std::pin::Pin;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
-pub use client::{ControlClient, Reader, Writer};
+pub use client::{ControlClient, Reader, Watcher, Writer};
 
 pub type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub type Attaching<'a> = Reply<'a, ControlClient>;
@@ -30,6 +30,10 @@ impl Drop for Stream {
         self.completion.abort();
     }
 }
+
+/// Why a session is not ended: its id is another's by now.
+pub const NOT_THAT_SESSION: &str =
+    "that session is gone: its server started again and gave its id to another";
 
 /// One server of sessions, such as one tmux socket or holder.
 pub trait Backend: Send + Sync + 'static {
@@ -56,9 +60,18 @@ pub trait Backend: Send + Sync + 'static {
     fn kill_session<'a>(&'a self, session: &'a crate::SessionRef) -> Reply<'a, ()>;
 
     /// End the session with this id, whoever started it, and what runs in
-    /// it. A job its shell detached, or never hangs up, keeps running.
-    fn end_session<'a>(&'a self, session: &'a str) -> Reply<'a, ()> {
+    /// it. A job its shell detached, or never hangs up, keeps running. With
+    /// `created`, only if the session was made then: a server started again
+    /// gives the ids out anew.
+    fn end_session<'a>(&'a self, session: &'a str, created: Option<i64>) -> Reply<'a, ()> {
         Box::pin(async move {
+            if let Some(created) = created {
+                let format = "#{session_created}";
+                let args = ["display-message", "-p", "-t", session, format];
+                if self.command(&args).await?.trim() != created.to_string() {
+                    bail!("{NOT_THAT_SESSION}");
+                }
+            }
             self.command(&["kill-session", "-t", session]).await?;
             Ok(())
         })

@@ -310,7 +310,7 @@ impl Terminals {
                     continue;
                 }
             };
-            match self.fleet.delete(&k.node, &s.id) {
+            match self.fleet.delete(&k.node, &s) {
                 Some(id) => sent.push(Sent {
                     node: k.node.clone(),
                     id,
