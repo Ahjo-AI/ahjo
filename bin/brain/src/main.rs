@@ -5,6 +5,7 @@
 
 mod connector;
 mod show;
+mod take_out;
 mod used;
 mod write;
 
@@ -57,6 +58,11 @@ usage:
                                           move or rename a page with the links to it, and commit that
   brain delete PAGE -m MESSAGE --base VERSION
                                           delete a page that nothing links to, and commit that
+  brain take-out PAGE|FINGERPRINT         take an original out for good, for the user alone and only in
+                                          a terminal: its page, its file, the text made from it, what
+                                          the search index and the backup hold of it. Says
+                                          first what goes and which pages link to it, and asks for its
+                                          name; one that was cut off is finished by the next
   brain new KIND SUBJECT TITLE [--summary S] [--facets A,B] [--aliases A,B] [--origin O] [--expires DAY|90d]
                                           make a page to write in, where this brain has such pages;
                                           commit it once it is written
@@ -109,8 +115,9 @@ usage:
                                           starts it, as in claude mcp add brain -- brain mcp
   brain --version                         this build's version
 
-PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve and
-mcp takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
+PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve,
+mcp and take-out takes --json for the whole answer. What a brain asks of its pages is in its own
+brain.toml.
 
 A program named as this brain's settings file but ending in .used, beside it, is handed a line of
 JSON for each search, show, ask, new page and commit. Without one, no record is kept of them;
@@ -256,6 +263,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "write" => write::page(words).await,
         "edit" => write::edit(words).await,
         "delete" => write::delete(words).await,
+        "take-out" => take_out::run(words).await,
         "move" => write::move_page(words).await,
         "new" => write::new(words).await,
         "add-source" => write::add_source(words).await,

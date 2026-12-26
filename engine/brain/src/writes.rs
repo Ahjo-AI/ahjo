@@ -726,8 +726,23 @@ impl Brain {
             ("origin_path", Value::One(added.origin)),
             ("captured", Value::One(expiry::today())),
         ];
+        let stored = (added.fields.iter())
+            .find(|(name, _)| ["blob", "manifest"].contains(name))
+            .map(|(_, stored)| stored.clone());
         fields.extend((added.fields.into_iter()).map(|(name, value)| (name, Value::One(value))));
-        Ok((self.create_with(&new, fields)?, false))
+        let path = self.create_with(&new, fields)?;
+        // The user may have taken the same file out before the page named it.
+        if stored.is_some_and(|stored| !sources::is_stored(sources, &stored)) {
+            sources::add(sources, target, is_external)?;
+            self.read_again(&path)?;
+        }
+        Ok((path, false))
+    }
+
+    /// Has the page looked at again, whose stored file came after it.
+    pub(crate) fn read_again(&self, path: &str) -> Result<(), Error> {
+        sources::read_again(&self.folder.root.join(path))
+            .map_err(|error| Error::new("brain_failed", format!("{path}: {error}")))
     }
 
     /// The file of the page at `path`, on this machine.
