@@ -275,15 +275,20 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
         if let Some(open) = open {
             let mut next = at + 1;
             let close = loop {
-                let Some(rest) = (next < count)
-                    .then(|| within(line(next), open.before))
-                    .flatten()
-                else {
+                if next == count {
                     break None;
+                }
+                let inside = within(line(next), open.before);
+                // Of an indented block the closing fence may stand less far in.
+                let marks = match open.before.trim().is_empty() {
+                    true => line(next).trim(),
+                    false => inside.unwrap_or("").trim_end(),
                 };
-                let marks = rest.trim_end();
                 if marks.len() >= open.len && marks.chars().all(|mark| mark == open.mark) {
                     break Some(next);
+                }
+                if inside.is_none() {
+                    break None;
                 }
                 next += 1;
             };
@@ -465,6 +470,8 @@ mod tests {
             ("> ```\n> a\n\n[[knots]]\n\n```\nb\n```\n", 1),
             ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
             ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
+            // Closed at the margin.
+            ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
             // One like it later in the page still opens a block.
             ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
             // None of these closes a block.
@@ -485,10 +492,11 @@ mod tests {
     }
 
     /// On pages made up of what links and code are written with, by a rule that
-    /// makes the same ones each time.
+    /// makes the same ones each time. Both sides are told what code is by
+    /// [`pieces`], so this does not prove where a block of code ends.
     #[test]
     fn a_move_writes_the_links_the_index_counts_and_nothing_else() {
-        const PARTS: [&str; 24] = [
+        const PARTS: [&str; 27] = [
             "[[knots",
             "[[knots]]",
             "[[",
@@ -513,6 +521,9 @@ mod tests {
             ")",
             "\\",
             "\n  ```sh\n",
+            "`x`",
+            "\n> ```",
+            "\n- ```",
         ];
         let moved = Move {
             from: "rig/knots.md",
