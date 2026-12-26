@@ -871,10 +871,7 @@ impl RelaysPage {
         let mut has_acts = false;
         for step in flow::build(relay).sections.iter().flat_map(|s| &s.steps) {
             let status = state.states.get(&step.id).copied();
-            let word = state_word(
-                status,
-                run.waiting_gates.iter().any(|g| g.gate_id == step.id),
-            );
+            let word = state_word(status);
             let selector = format!("run-step-{}-{}", step.id, word.replace(' ', "-"));
             let who = self.step_who(relay, &step.id);
             let mut name = div()
@@ -1066,7 +1063,7 @@ impl RelaysPage {
                 name.into_any_element(),
                 pane::cell(who).text_color(t.text2).into_any_element(),
                 pane::cell(word)
-                    .text_color(state_colour(t, status, word))
+                    .text_color(state_colour(t, status))
                     .into_any_element(),
                 div()
                     .flex()
@@ -1287,7 +1284,7 @@ fn standing(
             };
             (words, colour)
         }
-        "blocked" | "waiting_user" => (
+        "blocked" => (
             format!(
                 "{} · {span}",
                 sentence(&phrases.join("; ")).trim_end_matches('.')
@@ -1422,12 +1419,8 @@ fn primary_output(run: &RunProjection) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-pub(super) fn state_word(state: Option<run_state::CardState>, asks_you: bool) -> &'static str {
+pub(super) fn state_word(state: Option<run_state::CardState>) -> &'static str {
     use run_state::CardState;
-    // Only a user gate an older node left open waits for a person.
-    if asks_you {
-        return "waits for you";
-    }
     match state {
         Some(CardState::Running) => "running",
         Some(CardState::Done) => "done",
@@ -1441,15 +1434,8 @@ pub(super) fn state_word(state: Option<run_state::CardState>, asks_you: bool) ->
 
 /// Colour means state: running, failed, blocked or waiting. Done and not
 /// yet are quiet.
-pub(super) fn state_colour(
-    t: &Theme,
-    state: Option<run_state::CardState>,
-    word: &str,
-) -> gpui::Hsla {
+pub(super) fn state_colour(t: &Theme, state: Option<run_state::CardState>) -> gpui::Hsla {
     use run_state::CardState;
-    if word == "waits for you" {
-        return t.needs;
-    }
     match state {
         Some(CardState::Running) => t.running,
         Some(CardState::Failed) => t.error,

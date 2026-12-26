@@ -35,10 +35,9 @@ impl RelaysPage {
             .iter()
             .filter(|e| e.gate_id == gate && e.kind == "gate_verdict" && !e.verdict.is_empty())
             .collect();
-        let waits = run.waiting_gates.iter().any(|w| w.gate_id == gate);
         let block = run.events.iter().rfind(|e| e.kind == "run_blocked");
         let is_blocked = run.status == "blocked" && block.is_some_and(|b| b.gate_id == gate);
-        if verdicts.is_empty() && !waits && !is_blocked {
+        if verdicts.is_empty() && !is_blocked {
             part = part.child(
                 div()
                     .debug_selector(|| "gate-run-not-reached".into())
@@ -129,10 +128,6 @@ impl RelaysPage {
                     .child("The run is blocked here"),
             );
         }
-        // Only a run an older node left waits for the user at a gate.
-        if waits {
-            part = part.child(div().text_color(t.needs).child("Waiting for you"));
-        }
         Some(part.pb(px(TAB_GAP)).border_b_1().border_color(t.divider))
     }
 
@@ -213,7 +208,7 @@ impl RelaysPage {
         }
         if g.kinds.contains(&GateKind::User) {
             part = part.child(div().text_color(t.text2).child(
-                "This older gate waits for you, so no new run can start. Choose a check or a judge.",
+                "This older gate was yours to decide, which no gate is any more, so no new run can start. Choose a check or a judge.",
             ));
         }
         Some(part)

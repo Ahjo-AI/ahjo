@@ -142,7 +142,6 @@ fn drawn(
 pub(super) fn tone(o: Outcome, t: &Theme) -> Hsla {
     match o {
         Outcome::Running | Outcome::Judging => t.running,
-        Outcome::Waiting => t.needs,
         Outcome::Fail => t.fail,
         Outcome::Pass | Outcome::Picked => t.pass,
         Outcome::Done => t.done,
@@ -155,7 +154,6 @@ fn word(o: Outcome) -> &'static str {
         Outcome::Picked => "picked",
         Outcome::Pass => "pass",
         Outcome::Fail => "fail",
-        Outcome::Waiting => "waiting for you",
         Outcome::Judging => "judging",
         Outcome::Running => "running",
         Outcome::Stopped => "stopped",
@@ -209,7 +207,7 @@ pub(super) fn glyph_in(o: Outcome, colour: Hsla, size: f32) -> AnyElement {
                 let body = match o {
                     Outcome::Fail => frame + &grate(1.),
                     Outcome::Pass | Outcome::Picked => frame + &grate(0.2),
-                    Outcome::Judging | Outcome::Waiting => frame + &grate(0.55),
+                    Outcome::Judging => frame + &grate(0.55),
                     Outcome::Running => format!(
                         r#"<circle cx="12" cy="13" r="8" fill="none" stroke="{c}" stroke-width="1.6" stroke-dasharray="3 3"/>"#
                     ),
@@ -1203,7 +1201,6 @@ impl RelaysPage {
                 (_, Some(stop)) => stop.text.clone(),
                 (Outcome::Running, _) => "Working.".into(),
                 (Outcome::Judging, _) => "Being judged.".into(),
-                (Outcome::Waiting, _) => "Waits for you on the board.".into(),
                 _ => String::new(),
             }
         } else {

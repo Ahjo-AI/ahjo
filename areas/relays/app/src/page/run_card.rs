@@ -85,8 +85,7 @@ impl RelaysPage {
         let relay = self.run_relay()?.clone();
         let run = self.selected_run()?;
         let state = run_state::project(&run.events).states.get(&id).copied();
-        let asks_you = run.waiting_gates.iter().any(|w| w.gate_id == id);
-        let word = run_view::state_word(state, asks_you);
+        let word = run_view::state_word(state);
         let head = div()
             .flex()
             .items_center()
@@ -106,7 +105,7 @@ impl RelaysPage {
             .child(
                 div()
                     .flex_none()
-                    .text_color(run_view::state_colour(&t, state, word))
+                    .text_color(run_view::state_colour(&t, state))
                     .child(word),
             );
         let (body, acts) = if relay.steps.iter().any(|s| s.id == id) {

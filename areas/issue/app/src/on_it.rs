@@ -67,15 +67,6 @@ impl Issue {
                 opens: desk.map(|desk| Opens::Address(format!("{desk}/ask/{ask}"))),
             });
         }
-        for gate in runs
-            .iter()
-            .filter(|run| is_on(&run.issue) && run.status == "waiting_user")
-        {
-            lines.push(Line {
-                mark: Some((Stand::Waits, true)),
-                ..run("Waits on", gate, "waits on you")
-            });
-        }
         for reference in &r.family.blockers {
             let found = self.board.find(reference);
             if found.is_some_and(|i| self.board.rows[i].status == Status::Closed) {
@@ -142,10 +133,7 @@ impl Issue {
         }
         let others = on.iter().filter(|s| Some(&s.name) != lead.as_ref());
         lines.extend(others.map(|s| session(s, &r.reference)));
-        for other in runs
-            .iter()
-            .filter(|run| is_on(&run.issue) && run.status != "waiting_user")
-        {
+        for other in runs.iter().filter(|run| is_on(&run.issue)) {
             lines.push(run("Runs", other, &other.status));
         }
         lines
