@@ -18,14 +18,16 @@
 //! and all; a page without anything chosen fills the detail with [`empty`].
 
 use crate::ask::Ask;
-use crate::frame::Status;
+use crate::frame::{self, Status};
 use crate::host::Host;
 use crate::theme::{Theme, art, size, theme, ty};
+use crate::widgets::field;
 use gpui::{
-    AnyElement, App, Axis, Bounds, CursorStyle, DispatchPhase, Div, ElementId, FocusHandle,
-    FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, UniformList, UniformListDecoration, UniformListScrollHandle, Window,
-    canvas, div, fill, img, point, prelude::*, px, relative, uniform_list,
+    AnyElement, App, Axis, Bounds, CursorStyle, DispatchPhase, Div, Element, ElementId,
+    FocusHandle, FontWeight, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, UniformList,
+    UniformListDecoration, UniformListScrollHandle, Window, canvas, div, fill, img, point,
+    prelude::*, px, relative, uniform_list,
 };
 
 use std::cell::Cell;
@@ -776,9 +778,17 @@ pub fn detail_frame(head: Div, body: impl IntoElement) -> Div {
 
 /// The header line: as high as the tab bar, a rule under it. A list's
 /// head comes from [`list_head`]; a detail's holds the thing's [`title`],
-/// then [`send`] and its actions.
+/// then [`send`] and its actions. Tab goes from a field in it to its
+/// buttons, by the rule of [`frame::tab_key`].
 pub fn head(t: &Theme) -> Div {
+    let tab = |back: bool, window: &mut Window, cx: &mut App| {
+        if frame::tab_on(frame::of(window, cx).as_ref(), back, window, cx) {
+            cx.stop_propagation();
+        }
+    };
     div()
+        .capture_action(move |_: &field::Tab, window, cx| tab(false, window, cx))
+        .capture_action(move |_: &field::TabBack, window, cx| tab(true, window, cx))
         .flex_none()
         .h(px(size::TAB_BAR))
         .px(px(size::HEAD_PAD))
@@ -901,21 +911,21 @@ impl<T> Clone for Fold<T> {
     }
 }
 
+impl<T> FoldDrawn<T> {
+    /// Whether an action that stands `at` has no room in the row.
+    fn is_out(&self, at: Option<Bounds<Pixels>>) -> bool {
+        self.row.is_some_and(|row| {
+            at.is_none_or(|at| at.top() >= row.bottom() || at.right() > row.right())
+        })
+    }
+}
+
 impl<T: Copy + 'static> Fold<T> {
     /// What had no room in the head as it was last drawn, in its order.
     fn folded(&self) -> Vec<T> {
         let drawn = self.drawn.borrow();
-        let Some(row) = drawn.row else {
-            return Vec::new();
-        };
-        drawn
-            .acts
-            .iter()
-            .filter(|(_, at)| {
-                at.is_none_or(|at| at.top() >= row.bottom() || at.right() > row.right())
-            })
-            .map(|(act, _)| *act)
-            .collect()
+        let out = drawn.acts.iter().filter(|(_, at)| drawn.is_out(*at));
+        out.map(|(act, _)| *act).collect()
     }
 
     /// A head's menu: first, together, what had no room in the head, as
@@ -931,6 +941,70 @@ impl<T: Copy + 'static> Fold<T> {
         }
         menu.extend(rows);
         menu
+    }
+}
+
+/// An action of a [`folding`] row, laid out always and drawn only where the
+/// row has room for it, so Tab does not stop at one that does not show.
+struct Foldable<T> {
+    act: AnyElement,
+    index: usize,
+    drawn: std::rc::Rc<std::cell::RefCell<FoldDrawn<T>>>,
+}
+
+impl<T: 'static> IntoElement for Foldable<T> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<T: 'static> Element for Foldable<T> {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.act.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(slot) = self.drawn.borrow_mut().acts.get_mut(self.index) {
+            slot.1 = Some(bounds);
+        }
+        self.act.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !self.drawn.borrow().is_out(Some(bounds)) {
+            self.act.paint(window, cx);
+        }
     }
 }
 
@@ -980,28 +1054,18 @@ pub fn folding<T: Copy + 'static>(fold: &Fold<T>, acts: Vec<(T, Stateful<Div>)>)
         // away when it alone has no room.
         .child(div().flex_none().w_0().h_full());
     for (index, (_, act)) in acts.into_iter().enumerate() {
-        let at = fold.drawn.clone();
         line = line.child(
             div()
-                .relative()
                 .flex_none()
                 .h_full()
                 .ml(px(size::HEAD_GAP))
                 .flex()
                 .items_center()
-                .child(act)
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            if let Some(slot) = at.borrow_mut().acts.get_mut(index) {
-                                slot.1 = Some(bounds);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                ),
+                .child(Foldable {
+                    act: act.into_any_element(),
+                    index,
+                    drawn: fold.drawn.clone(),
+                }),
         );
     }
     line
@@ -1843,5 +1907,129 @@ mod keeps_place {
         scroll.scroll_to_top_of_item(5);
         redraw(cx);
         assert_eq!(scroll.top_item(), 5);
+    }
+
+    /// A page with a head: a field, two actions that fold, and "…".
+    struct Headed {
+        focus: FocusHandle,
+        search: gpui::Entity<field::TextField>,
+        frame: gpui::Entity<crate::frame::AppFrame>,
+        fold: Fold<&'static str>,
+        pressed: Vec<&'static str>,
+        /// Enter as the page itself hears it.
+        entered: usize,
+    }
+
+    impl gpui::Render for Headed {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let t = theme(cx).clone();
+            let over = frame::over_window(&self.frame, window, cx);
+            let act = |name: &'static str| {
+                act(&t, name, name)
+                    .debug_selector(move || name.into())
+                    .on_click(cx.listener(move |page, _, _, _| page.pressed.push(name)))
+            };
+            let acts = ["one", "two"].map(|name| (name, act(name)));
+            let more = act("more");
+            div()
+                .track_focus(&self.focus)
+                .size_full()
+                .on_key_down(cx.listener(|page, e: &gpui::KeyDownEvent, window, cx| {
+                    page.entered += usize::from(e.keystroke.key == "enter");
+                    crate::frame::tab_key(&page.frame, e, window, cx);
+                }))
+                .child(
+                    head(&t)
+                        .child(div().w(px(100.)).flex_none().child(self.search.clone()))
+                        .child(folding(&self.fold, acts.into()))
+                        .child(more),
+                )
+                .children(over)
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reaches_every_button_a_head_shows_and_none_it_folds(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        cx.update(|cx| {
+            cx.set_global(Theme::default());
+            field::bind_keys(cx);
+        });
+        let (page, cx) = cx.add_window_view(|_, cx| Headed {
+            focus: cx.focus_handle(),
+            search: cx.new(|cx| field::TextField::new(cx, "Find")),
+            frame: cx.new(|_| Default::default()),
+            fold: Fold::default(),
+            pressed: vec![],
+            entered: 0,
+        });
+        let start = |cx: &mut gpui::VisualTestContext| {
+            page.update_in(cx, |page, window, cx| {
+                page.pressed.clear();
+                window.focus(&page.focus, cx);
+            });
+            cx.run_until_parked();
+        };
+        let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            cx.simulate_keystrokes(key);
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+        };
+        let pressed =
+            |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.pressed.clone());
+
+        cx.simulate_resize(gpui::size(px(800.), px(300.)));
+        start(cx);
+        // Through the field, which hears Tab itself, to each in turn.
+        for key in ["tab", "tab", "enter", "tab", "space", "tab", "enter"] {
+            press(cx, key);
+        }
+        assert_eq!(pressed(cx), ["one", "two", "more"]);
+        press(cx, "shift-tab");
+        press(cx, "enter");
+        assert_eq!(pressed(cx).last(), Some(&"two"));
+        assert_eq!(page.read_with(cx, |p, _| p.entered), 0, "the button's own");
+
+        // Folded, the two are in the menu alone.
+        cx.simulate_resize(gpui::size(px(190.), px(300.)));
+        start(cx);
+        assert_eq!(page.read_with(cx, |p, _| p.fold.folded()), ["one", "two"]);
+        for key in ["tab", "tab", "enter"] {
+            press(cx, key);
+        }
+        assert_eq!(pressed(cx), ["more"]);
+
+        // A click presses it and leaves the keyboard with the page.
+        start(cx);
+        let at = cx.debug_bounds("more").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        assert_eq!(pressed(cx), ["more"]);
+        assert!(page.update_in(cx, |p, window, _| p.focus.is_focused(window)));
+
+        // With something open over the page, Tab leaves neither the page
+        // nor a field in its head.
+        page.update_in(cx, |page, window, cx| {
+            let search = page.search.read(cx).focus_handle(cx);
+            window.focus(&search, cx);
+            let menu = crate::menu::Menu::new(vec![crate::menu::MenuRow::new("Row", |_, _| {})]);
+            let popup = crate::popup::Popup::menu(crate::popup::Spot::default(), menu);
+            page.frame
+                .update(cx, |f, cx| f.open_popup("page", popup, cx));
+        });
+        cx.run_until_parked();
+        for key in ["tab", "shift-tab"] {
+            press(cx, key);
+            assert!(page.update_in(cx, |p, window, cx| {
+                p.search.read(cx).focus_handle(cx).is_focused(window)
+            }));
+        }
+        start(cx);
+        press(cx, "tab");
+        assert!(page.update_in(cx, |p, window, _| p.focus.is_focused(window)));
     }
 }
