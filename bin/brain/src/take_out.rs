@@ -7,17 +7,18 @@
 //! next is written down before it begins, so one that is cut off is finished
 //! by the next run.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
 use ahjo_brain_contract::pages::PageDelete;
-use ahjo_brain_server::taking_out::{Found, Noted, Original, Step, TakingOut, Why, at};
+use ahjo_brain_server::taking_out::{Found, Noted, Original, Step, TakingOut, Why, at, indented};
 use ahjo_node_kit::product::{Args, Instance};
 
 use crate::write::is_local;
 use crate::{Failed, meant};
 
-const USAGE: &str = "usage: brain take-out PAGE|HASH, which has no flags";
+const USAGE: &str = "usage: brain take-out PAGE|FINGERPRINT, which has no flags";
 
 pub async fn run(words: &[String]) -> Result<ExitCode, Failed> {
     let args = Args::read(words, &[], 1..=usize::MAX, USAGE)?;
@@ -52,7 +53,8 @@ pub async fn run(words: &[String]) -> Result<ExitCode, Failed> {
                 Some(noted)
             }
             Again::Ask { page, is_whole } => {
-                match is_whole {
+                // What was deleted before is still owed to the backup.
+                match is_whole && noted.gone.is_empty() {
                     true => work.forget()?,
                     false => left = Some(noted),
                 }
@@ -99,7 +101,7 @@ fn again(work: &TakingOut, noted: &Noted) -> Result<Again, Failed> {
     match work.is_unchanged(page)? {
         Some(true) => Ok(Again::GoOn),
         Some(false) => {
-            say("Its page has changed since an earlier run that deleted nothing.")?;
+            say("Its page has changed since an earlier run.")?;
             Ok(Again::Ask {
                 page: page.path.clone(),
                 is_whole: true,
@@ -133,7 +135,7 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
             listed(&found.linked_from)
         ))));
     }
-    say(&before(&found, work.has_backup()))?;
+    say(&before(&found, work))?;
     if !is_agreed(&found.original.name)? {
         say("Nothing was changed.")?;
         if let Some(left) = &left {
@@ -145,6 +147,8 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
     let mut known: Vec<String> = found.stay.into_values().flatten().collect();
     let mut gone = Vec::new();
     let is_begun = left.is_some();
+    let mut backup = work.backup().map(ToOwned::to_owned);
+    let mut index = work.index()?;
     if let Some(left) = left {
         for hash in left.original.hashes {
             if !original.hashes.contains(&hash) {
@@ -153,6 +157,8 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
         }
         known.extend(left.known);
         gone = left.gone;
+        backup = backup.or(left.backup);
+        index = left.index;
     }
     let noted = Noted {
         step: match original.page {
@@ -164,6 +170,9 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
         known,
         gone,
         is_begun,
+        backup,
+        index,
+        renamed: Vec::new(),
     };
     work.note(&noted)?;
     at("noted");
@@ -195,7 +204,7 @@ fn unfinished(work: &TakingOut, failed: Failed) -> Failed {
 /// Does what is left, from the step that is noted.
 async fn finish(brain: &Instance, work: &TakingOut, mut noted: Noted) -> Result<ExitCode, Failed> {
     if noted.step == Step::Page {
-        delete_page(brain, work, &noted).await?;
+        noted.renamed = delete_page(brain, work, &noted).await?;
         at("page");
         noted.step = Step::Files;
         work.note(&noted)?;
@@ -234,6 +243,7 @@ async fn finish(brain: &Instance, work: &TakingOut, mut noted: Noted) -> Result<
     noted.step = Step::Index;
     work.note(&noted)?;
 
+    work.is_same_index(&mut noted)?;
     work.empty_index(&noted.original, &stay)?;
     say(match stay.is_empty() {
         true => "The search index holds nothing of it.",
@@ -241,27 +251,19 @@ async fn finish(brain: &Instance, work: &TakingOut, mut noted: Noted) -> Result<
     })?;
     at("index");
     noted.step = Step::Backup;
+    if let Some(program) = work.backup() {
+        noted.backup = Some(program.to_owned());
+    }
     work.note(&noted)?;
 
-    match (work.has_backup(), noted.gone.is_empty()) {
-        (false, _) => say(NO_BACKUP)?,
+    match (noted.backup.is_some(), noted.gone.is_empty()) {
+        (false, _) => say(&no_backup(work))?,
         (true, true) => say("The backup was not touched, as its files stay.")?,
-        (true, false) => {
-            let is_back = noted.gone.iter().any(|hash| stay.contains_key(hash));
-            work.empty_backup(&noted.gone).map_err(|error| {
-                let mut failed = Failed::from(error);
-                if is_back {
-                    failed.message.push_str(
-                        "\nIf it refuses because the file has been put in again, delete the page \
-                         that names it with brain delete, then run this again.",
-                    );
-                }
-                failed
-            })?;
-        }
+        (true, false) => empty_backup(work, &noted, &stay)?,
     }
     at("backup");
 
+    work.is_same_index(&mut noted)?;
     let remains = work.remains(&noted.original, &stay)?;
     if !remains.is_empty() {
         noted.step = Step::Files;
@@ -272,21 +274,67 @@ async fn finish(brain: &Instance, work: &TakingOut, mut noted: Noted) -> Result<
         )));
     }
     work.forget()?;
-    say(&after(&noted.original, stay.is_empty(), work.has_backup()))?;
+    say(&after(work, &noted, stay.is_empty()))?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// Has the server delete the page, unless that is done.
-async fn delete_page(brain: &Instance, work: &TakingOut, noted: &Noted) -> Result<(), Failed> {
+fn empty_backup(
+    work: &TakingOut,
+    noted: &Noted,
+    stay: &BTreeMap<String, Vec<String>>,
+) -> Result<(), Failed> {
+    if work.backup().is_some() {
+        say("The backup's program is at work, which can take some minutes.")?;
+    }
+    let said = work.empty_backup(noted).map_err(|error| {
+        let mut failed = Failed::from(error);
+        let again: BTreeSet<&String> = (noted.gone.iter())
+            .filter_map(|hash| stay.get(hash))
+            .flatten()
+            .collect();
+        if work.backup().is_some() && !again.is_empty() {
+            let pages: Vec<String> = again.into_iter().cloned().collect();
+            failed.message.push_str(&format!(
+                "\nIf it refuses because the same file has been put in again, delete what names it \
+                 with brain delete, then run this again. Once this is finished, the file can be \
+                 added once more. These pages name it:\n{}",
+                listed(&pages)
+            ));
+        }
+        failed
+    })?;
+    match said.contains('\n') {
+        true => say(&format!("The backup's program says:\n{}", indented(&said))),
+        false => say(&format!("The backup's program says: {said}")),
+    }
+}
+
+/// Has the server delete the page, unless it is not there any more. Then come
+/// the pages that name its files since: one may be that page, renamed.
+async fn delete_page(
+    brain: &Instance,
+    work: &TakingOut,
+    noted: &Noted,
+) -> Result<Vec<String>, Failed> {
     let Some(page) = &noted.original.page else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     if work.is_unchanged(page)?.is_none() {
         // Moved while the user was asked.
         if let Some((path, _)) = work.moved(noted)? {
             return Err(Failed::said(format!("its page is now at {path}")));
         }
-        return say("Its page is deleted.");
+        let renamed = work.named_since(noted)?;
+        let mut told = format!("Its page is not at {} any more.", page.path);
+        if !renamed.is_empty() {
+            told.push_str(&format!(
+                " These pages name its files since then, so one may be that page by another name. \
+                 They stay:\n{}",
+                listed(&renamed)
+            ));
+        }
+        say(&told)?;
+        return Ok(renamed);
     }
     let request = PageDelete {
         page: page.path.clone(),
@@ -321,14 +369,18 @@ async fn delete_page(brain: &Instance, work: &TakingOut, noted: &Noted) -> Resul
     }
     let done = answer?;
     say("Its page is deleted.")?;
-    match &done.unpushed {
-        Some(unpushed) => say(&unpushed.text),
-        None => Ok(()),
+    if let Some(unpushed) = &done.unpushed {
+        say(&unpushed.text)?;
     }
+    Ok(Vec::new())
 }
 
-const NO_BACKUP: &str = "No backup was touched: this brain's settings name no program that takes \
-                         files out of one ([brain.backup] take_out).";
+fn no_backup(work: &TakingOut) -> String {
+    format!(
+        "No backup was touched: no program that takes files out of one is named ({}).",
+        work.setting()
+    )
+}
 
 fn is_of(original: &Original, name: &str) -> bool {
     let name = name.trim();
@@ -338,7 +390,7 @@ fn is_of(original: &Original, name: &str) -> bool {
 }
 
 /// What the user is told before anything is changed.
-fn before(found: &Found, has_backup: bool) -> String {
+fn before(found: &Found, work: &TakingOut) -> String {
     let original = &found.original;
     let mut lines = vec!["This takes out for good, with no way back:".to_owned()];
     if let Some(page) = &original.page {
@@ -363,9 +415,9 @@ fn before(found: &Found, has_backup: bool) -> String {
     }
     lines.extend(going.iter().map(|file| format!("  the file {file}")));
     if !going.is_empty() {
-        lines.push(match has_backup {
-            true => "  what the backup holds of these files, its history included".to_owned(),
-            false => NO_BACKUP.to_owned(),
+        lines.push(match work.backup() {
+            Some(_) => "  these files in the backup, also in its older versions".to_owned(),
+            None => no_backup(work),
         });
     }
     for (file, pages) in staying {
@@ -383,7 +435,8 @@ fn quoted(original: &Original) -> Vec<String> {
     let mut lines = Vec::new();
     if !original.quoted.is_empty() {
         lines.push(format!(
-            "These pages may quote it or name it by its hash, and are not changed:\n{}",
+            "These pages may quote it or name it by its fingerprint, a long number made from \
+             the file, and are not changed:\n{}",
             listed(&original.quoted)
         ));
     }
@@ -403,7 +456,8 @@ fn quoted(original: &Original) -> Vec<String> {
 }
 
 /// What the user is told at the end: no program can take these out.
-fn after(original: &Original, is_all: bool, has_backup: bool) -> String {
+fn after(work: &TakingOut, noted: &Noted, is_all: bool) -> String {
+    let original = &noted.original;
     let what = match is_all {
         true => "Taken out",
         false => "Taken out, but for the files that stay",
@@ -411,24 +465,22 @@ fn after(original: &Original, is_all: bool, has_backup: bool) -> String {
     let mut lines = vec![format!("{what}: {}.", original.name)];
     lines.push("What remains elsewhere:".to_owned());
     if original.page.is_some() {
-        lines.push(
-            "  its page as it was, with its name, its size and any excerpt, in the history of the \
-             brain's pages in Git, also where that is pushed to"
-                .to_owned(),
-        );
+        lines.push(format!(
+            "  Older versions of its page can still be read, {}.",
+            work.elsewhere()
+        ));
     }
-    lines.push("  what agents wrote from it on other pages, and those pages' history".to_owned());
-    lines.push("  what a model or a chat has read of it".to_owned());
-    if !has_backup {
-        lines.push(
-            "  any backup of the brain's originals, as the settings name no program that takes \
-             files out of one"
-                .to_owned(),
-        );
+    lines.extend((noted.renamed.iter()).map(|page| {
+        format!("  The page {page} names a file of it, and may be its own page by another name.")
+    }));
+    lines.push("  Other pages, now or in older versions, may say what was in it.".to_owned());
+    lines.push("  A model or a chat may have read it.".to_owned());
+    if noted.backup.is_none() {
+        lines.push("  Any backup of the brain's originals still holds it.".to_owned());
     }
     if !original.origin.is_empty() {
         lines.push(format!(
-            "  what is where it came from, which is not touched: {}",
+            "  Where it came from is not touched: {}",
             original.origin
         ));
     }
@@ -450,9 +502,7 @@ fn say(words: &str) -> Result<(), Failed> {
 }
 
 fn listed(pages: &[String]) -> String {
-    (pages.iter().map(|page| format!("  {page}")))
-        .collect::<Vec<_>>()
-        .join("\n")
+    indented(&pages.join("\n"))
 }
 
 fn short(hash: &str) -> &str {

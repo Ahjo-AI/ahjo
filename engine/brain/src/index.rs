@@ -248,31 +248,60 @@ const ERASES: &str = "PRAGMA secure_delete = ON;";
 /// How long an index may take to let go of a page.
 const LETTING_GO: Duration = Duration::from_secs(60);
 
-fn beside_the_server(folder: &Path) -> Result<Option<Connection>, Error> {
+/// The index of the server that runs. There always is one, so one that is not
+/// where it should be was moved, and holds what it held.
+fn beside_the_server(folder: &Path) -> Result<Connection, Error> {
     let file = folder.join(FILE);
-    if !file.exists() {
-        return Ok(None);
+    let is_there = file.try_exists().map_err(|why| not_emptied(folder, why))?;
+    if !is_there {
+        return Err(not_emptied(folder, NOT_THERE));
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(&file, flags).map_err(not_emptied)?;
-    db.busy_timeout(Duration::from_secs(5))
-        .map_err(not_emptied)?;
-    Ok(Some(db))
+    let open = || {
+        let db = Connection::open_with_flags(&file, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        Ok(db)
+    };
+    open().map_err(|why: rusqlite::Error| not_emptied(folder, why))
 }
 
-fn not_emptied(why: impl std::fmt::Display) -> Error {
-    let message = format!("the search index may still hold what was deleted: {why}");
+fn not_emptied(folder: &Path, why: impl std::fmt::Display) -> Error {
+    let file = folder.join(FILE);
+    let message = format!(
+        "the search index, which was looked for at {}, may still hold what was deleted: {why}",
+        file.display()
+    );
     Error::new("index_failed", message)
 }
+
+/// Which file the index in `folder` is, to tell it from one that comes in its
+/// place: a server makes another as soon as its own is gone, and the first may
+/// only have been moved.
+pub fn which(folder: &Path) -> Result<String, Error> {
+    let found = std::fs::metadata(folder.join(FILE)).map_err(|why| {
+        match why.kind() == std::io::ErrorKind::NotFound {
+            true => not_emptied(folder, NOT_THERE),
+            false => not_emptied(folder, why),
+        }
+    })?;
+    #[cfg(unix)]
+    let which = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", found.dev(), found.ino())
+    };
+    #[cfg(not(unix))]
+    let which = format!("{:?}", found.created().ok());
+    Ok(which)
+}
+
+const NOT_THERE: &str = "it is not there";
 
 /// Refuses while the index in `folder` is of a server that leaves remains of
 /// what it deletes, or that keeps it otherwise than this build.
 pub fn is_letting_go(folder: &Path) -> Result<(), Error> {
-    let Some(db) = beside_the_server(folder)? else {
-        return Ok(());
-    };
-    let format: i64 =
-        (db.query_row("PRAGMA user_version", [], |row| row.get(0))).map_err(not_emptied)?;
+    let db = beside_the_server(folder)?;
+    let format: i64 = (db.query_row("PRAGMA user_version", [], |row| row.get(0)))
+        .map_err(|why| not_emptied(folder, why))?;
     match format == FORMAT {
         true => Ok(()),
         false => Err(Error::new(
@@ -299,23 +328,27 @@ impl Gone<'_> {
             held.optional().map(|held| held.is_some())
         };
         if let Some(place) = self.place {
-            if at_place(place).map_err(not_emptied)? {
+            if at_place(place).map_err(|why| not_emptied(folder, why))? {
                 return Ok(true);
             }
             let vectors = folder.join(meaning::FILE);
-            if vectors::holds(&vectors, vectors::key(place)).map_err(not_emptied)? {
+            if vectors::holds(&vectors, vectors::key(place))
+                .map_err(|why| not_emptied(folder, why))?
+            {
                 return Ok(true);
             }
         }
         let mut naming = (db.prepare_cached("SELECT place FROM item WHERE instr(front, ?) > 0"))
-            .map_err(not_emptied)?;
+            .map_err(|why| not_emptied(folder, why))?;
         for hash in self.hashes {
-            let mut places = naming.query([hash]).map_err(not_emptied)?;
-            while let Some(row) = places.next().map_err(not_emptied)? {
-                if !self
-                    .stay
-                    .contains(&row.get::<_, String>(0).map_err(not_emptied)?)
-                {
+            let mut places = naming
+                .query([hash])
+                .map_err(|why| not_emptied(folder, why))?;
+            while let Some(row) = places.next().map_err(|why| not_emptied(folder, why))? {
+                if !self.stay.contains(
+                    &row.get::<_, String>(0)
+                        .map_err(|why| not_emptied(folder, why))?,
+                ) {
                     return Ok(true);
                 }
             }
@@ -326,19 +359,14 @@ impl Gone<'_> {
 
 /// Whether the index in `folder` holds what is gone.
 pub fn holds(folder: &Path, gone: &Gone) -> Result<bool, Error> {
-    match beside_the_server(folder)? {
-        Some(db) => gone.is_held(folder, &db),
-        None => Ok(false),
-    }
+    gone.is_held(folder, &beside_the_server(folder)?)
 }
 
 /// Returns once the index in `folder` holds nothing of what is gone, and its
 /// log, where what it deleted may still stand, is empty.
 pub fn let_go(folder: &Path, gone: &Gone) -> Result<(), Error> {
     is_letting_go(folder)?;
-    let Some(mut db) = beside_the_server(folder)? else {
-        return Ok(());
-    };
+    let mut db = beside_the_server(folder)?;
     let began = Instant::now();
     let mut are_words_new = false;
     loop {
@@ -346,7 +374,7 @@ pub fn let_go(folder: &Path, gone: &Gone) -> Result<(), Error> {
             true => "the server has not followed the pages yet",
             false => {
                 if !are_words_new {
-                    leave_anew(&mut db).map_err(not_emptied)?;
+                    leave_anew(&mut db).map_err(|why| not_emptied(folder, why))?;
                     are_words_new = true;
                 }
                 let is_busy: rusqlite::Result<bool> =
@@ -357,12 +385,12 @@ pub fn let_go(folder: &Path, gone: &Gone) -> Result<(), Error> {
                     Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
                         "others keep writing it"
                     }
-                    Err(error) => return Err(not_emptied(error)),
+                    Err(error) => return Err(not_emptied(folder, error)),
                 }
             }
         };
         if began.elapsed() >= LETTING_GO {
-            return Err(not_emptied(why));
+            return Err(not_emptied(folder, why));
         }
         thread::sleep(Duration::from_millis(50));
     }

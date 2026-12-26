@@ -58,9 +58,9 @@ usage:
                                           move or rename a page with the links to it, and commit that
   brain delete PAGE -m MESSAGE --base VERSION
                                           delete a page that nothing links to, and commit that
-  brain take-out PAGE|HASH                take an original out for good, for the user alone and only in
+  brain take-out PAGE|FINGERPRINT         take an original out for good, for the user alone and only in
                                           a terminal: its page, its file, the text made from it, what
-                                          the search index holds and the backup's history of it. Says
+                                          the search index and the backup hold of it. Says
                                           first what goes and which pages link to it, and asks for its
                                           name; one that was cut off is finished by the next
   brain new KIND SUBJECT TITLE [--summary S] [--facets A,B] [--aliases A,B] [--origin O] [--expires DAY|90d]

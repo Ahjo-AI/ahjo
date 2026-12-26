@@ -80,6 +80,9 @@ pub struct Found {
     /// The files that are there, by their names in the store, with their
     /// sizes.
     pub files: Vec<(String, u64)>,
+    /// Whether the original itself, whose hash is the first, is there. If not,
+    /// the settings may name another folder than the one it is in.
+    pub is_stored: bool,
     /// The hashes that other pages name, with those pages: they stay.
     pub stay: BTreeMap<String, Vec<String>>,
 }
@@ -109,6 +112,7 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
         let files = present(places, &hashes)?;
         let (quoted, uncompared) = quoting(places, &hashes, None)?;
         return Ok(Found {
+            is_stored: is_stored(&files, &hashes),
             files,
             original: Original {
                 name: hashes[0][..SHORT].to_owned(),
@@ -147,6 +151,7 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
     let files = present(places, &hashes)?;
     let (quoted, uncompared) = quoting(places, &hashes, Some(&path))?;
     Ok(Found {
+        is_stored: is_stored(&files, &hashes),
         files,
         original: Original {
             name: page.slug.clone(),
@@ -199,6 +204,37 @@ pub fn moved(
         .collect();
     now.sort();
     Ok(now.first().map(|(_, path)| ((*path).clone(), is_all)))
+}
+
+/// The pages that name one of its files and are not among `known`, those that
+/// did before.
+pub fn named_since(
+    places: &Places,
+    original: &Original,
+    known: &[String],
+) -> Result<Vec<String>, Error> {
+    let naming = naming(&places.pages)?;
+    let now: BTreeSet<&String> = (original.hashes.iter())
+        .filter_map(|hash| naming.get(hash))
+        .flatten()
+        .filter(|path| !known.contains(path))
+        .collect();
+    Ok(now.into_iter().cloned().collect())
+}
+
+/// Where else the older versions of the pages are, as a person says it.
+pub fn elsewhere(places: &Places) -> &'static str {
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&places.pages)
+        .args(["config", "--get-regexp", r"^remote\..*\.url$"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match listed.map(|listed| String::from_utf8_lossy(&listed.stdout).to_lowercase()) {
+        Ok(remotes) if remotes.is_empty() => "here",
+        Ok(remotes) if remotes.contains("github.com") => "here and on GitHub",
+        _ => "here and wherever the pages are sent",
+    }
 }
 
 /// What still holds the original, apart from the files that `stay` with the
@@ -299,6 +335,11 @@ pub fn delete_files(
     Ok(stay)
 }
 
+/// Which file the search index is.
+pub fn index(places: &Places) -> Result<String, Error> {
+    index::which(&places.index)
+}
+
 /// Returns once the search index holds nothing of the page that is gone, nor
 /// of its files, and what it held is written over on the disk.
 pub fn empty_index(
@@ -388,7 +429,7 @@ fn named_by(path: &str, text: &str) -> Result<Vec<String>, Error> {
             let said = fields.many("sha256");
             if field == "blob" && said.iter().any(|said| said.to_lowercase() != hash) {
                 return Err(refused(format!(
-                    "{path} names one file and gives the hash of another; mend the page first"
+                    "{path} names one file and gives the fingerprint of another; mend the page first"
                 )));
             }
             if !hashes.contains(&hash) {
@@ -489,8 +530,11 @@ fn each_page(root: &Path, mut read: impl FnMut(&str, &str)) -> Result<(), Error>
     Ok(())
 }
 
-/// The files that are there. The original itself, whose hash is the first,
-/// must be: else the settings may name another folder than the one it is in.
+fn is_stored(files: &[(String, u64)], hashes: &[String]) -> bool {
+    files.iter().any(|(name, _)| name.starts_with(&hashes[0]))
+}
+
+/// The files that are there.
 fn present(places: &Places, hashes: &[String]) -> Result<Vec<(String, u64)>, Error> {
     let sources = &places.sources;
     let mut files = Vec::new();
@@ -502,13 +546,6 @@ fn present(places: &Places, hashes: &[String]) -> Result<Vec<(String, u64)>, Err
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             files.push((name.into_owned(), size));
         }
-    }
-    if !files.iter().any(|(name, _)| name.starts_with(&hashes[0])) {
-        return Err(refused(format!(
-            "the original {}… is not in the folder of originals, {}",
-            &hashes[0][..SHORT],
-            sources.display()
-        )));
     }
     Ok(files)
 }

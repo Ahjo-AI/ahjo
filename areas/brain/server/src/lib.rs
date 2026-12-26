@@ -24,8 +24,8 @@
 //! [brain.backup]
 //! take_out = "~/bin/take-out" # takes files out of the backup of the sources for good, for
 //!                            # `brain take-out`: run as `take-out --sources FOLDER HASH...`, it
-//!                            # ends well only once the backup holds none of them; without it no
-//!                            # backup is touched
+//!                            # says what it did and ends well only once the backup holds none of
+//!                            # them; without it no backup is touched
 //! ```
 
 mod agent;

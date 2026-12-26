@@ -29,6 +29,14 @@ pub struct Backup {
 }
 
 impl Backup {
+    /// Where the user names that program.
+    pub fn setting(config: &Config) -> String {
+        format!(
+            "take_out under [brain.backup] in {}",
+            config.file().display()
+        )
+    }
+
     /// The program that takes a file out of the backup, if one is named.
     pub fn read(config: &Config) -> Result<Option<PathBuf>, Error> {
         let set = config.section::<Section>(crate::SECTION)?.backup;
@@ -39,7 +47,10 @@ impl Backup {
             true => Ok(Some(program)),
             false => {
                 let program = program.display();
-                let message = format!("[brain.backup] take_out names {program}, which is no file");
+                let message = format!(
+                    "{} names {program}, which is no file",
+                    Backup::setting(config)
+                );
                 Err(Error::new("bad_config", message))
             }
         }

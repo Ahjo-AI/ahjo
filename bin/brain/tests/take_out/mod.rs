@@ -29,7 +29,7 @@ done
 [ ! -e "$0.fails" ] || { : > "$0.begun"; echo no net >&2; exit 3; }
 rm -f "$0.begun"
 [ ! -e "$0.brings" ] || cp "$0.brings" "$(cat "$0.to")"
-echo 'The backup no longer holds it.'
+[ -e "$0.silent" ] || echo 'The backup no longer holds it.'
 "#;
 const POINTS: &[&str] = &[
     "noted", "page", "aside", "removed", "files", "index", "backup",
@@ -258,8 +258,9 @@ fn an_original_goes_from_everywhere_and_nothing_else_does() {
             "  the page evidence/letter.md",
             &format!("  the file {}….txt, {} bytes", &BLOB_HASH[..12], BLOB.len()),
             &format!("  the file {}….md", &TEXT_HASH[..12]),
-            "its history included",
-            "These pages may quote it or name it by its hash, and are not changed:\n  knowledge/boats/quote.md\n",
+            "  these files in the backup, also in its older versions",
+            "These pages may quote it or name it by its fingerprint, a long number made from the \
+             file, and are not changed:\n  knowledge/boats/quote.md\n",
         ],
     );
     holds(
@@ -268,9 +269,10 @@ fn an_original_goes_from_everywhere_and_nothing_else_does() {
             "Its page is deleted.",
             "Its files are deleted.",
             "The search index holds nothing of it.",
-            "The backup no longer holds it.",
+            "The backup's program says: The backup no longer holds it.",
             "Taken out: letter.",
             "What remains elsewhere:",
+            "Older versions of its page can still be read, here.",
             "/home/robin/letter.txt",
             "  knowledge/boats/quote.md",
         ],
@@ -279,6 +281,10 @@ fn an_original_goes_from_everywhere_and_nothing_else_does() {
         !said.contains("plain.md") && !said.contains("tide.md"),
         "{said}"
     );
+    // Words for a person who has never seen Git.
+    for word in ["Git", "hash", "history", "commit", "push", "unlinked"] {
+        assert!(!said.contains(word), "{word}: {said}");
+    }
     assert_eq!(made.files(), made.without_letter(before));
     made.assert_not_found();
     made.assert_nothing_waits();
@@ -429,7 +435,23 @@ fn a_file_stays_while_another_page_names_it() {
         &said,
         &["is not in the folder of originals", "Nothing was changed"],
     );
-    assert_eq!((made.files(), made.asked()), (before.clone(), asked));
+    // The backup may hold it all the same: how it goes there, word by word.
+    let ends = |end: &str| format!("{}{end}", made.home.dir.path().display());
+    let command = format!(
+        "\n  {} --sources {} {BLOB_HASH}\n",
+        ends("/empty-backup"),
+        ends("/sources")
+    );
+    holds(&said, &[&command]);
+    assert_eq!(
+        (made.files(), made.asked()),
+        (before.clone(), asked.clone())
+    );
+    let done = std::process::Command::new("sh")
+        .args(["-c", command.trim()])
+        .output();
+    assert!(done.unwrap().status.success());
+    assert_eq!(made.asked().lines().count(), asked.lines().count() + 1);
     assert!(before.keys().any(|path| path.contains(OTHER_HASH)));
 }
 
@@ -635,7 +657,13 @@ fn a_file_put_in_again_before_the_backup_was_begun_does_not_end_the_work() {
     assert_eq!(code, Some(1), "{said}");
     holds(
         &said,
-        &["is still in the store", "brain delete", "not finished"],
+        &[
+            "is still in the store",
+            "brain delete",
+            "can be added once more",
+            "  evidence/again.md",
+            "not finished",
+        ],
     );
     assert!(!said.contains("Taken out"), "{said}");
     // It says the version to give, as for any page that was not read.
@@ -709,8 +737,151 @@ fn a_backup_that_no_program_is_named_for_is_among_what_remains() {
     let set = std::fs::read_to_string(made.home.file()).unwrap();
     let end = set.find("[brain.backup]").unwrap();
     std::fs::write(made.home.file(), &set[..end]).unwrap();
+    // A folder that is not there, so nothing leaves this machine.
+    let remote = made.home.dir.path().join("github.com/robin.git");
+    (made.home).git(&["remote", "add", "origin", remote.to_str().unwrap()]);
     let (said, code) = made.run("letter", "letter", None);
     assert_eq!(code, Some(0), "{said}");
+    holds(&said, &["can still be read, here and on GitHub."]);
     let (_, remains) = said.split_once("What remains elsewhere:").unwrap();
-    holds(remains, &["any backup of the brain's originals"]);
+    holds(remains, &["Any backup of the brain's originals"]);
+}
+
+#[test]
+fn a_backup_that_is_owed_stays_so_when_its_setting_goes() {
+    for point in [None, Some("noted"), Some("index")] {
+        let made = Made::new(&[]);
+        let set = std::fs::read_to_string(made.home.file()).unwrap();
+        let fails = made.beside("fails");
+        std::fs::write(&fails, "").unwrap();
+        assert_ne!(made.run("letter", "letter", point).1, Some(0));
+        let end = set.find("[brain.backup]").unwrap();
+        std::fs::write(made.home.file(), &set[..end]).unwrap();
+        for _ in 0..2 {
+            let (said, code) = made.run("letter", "", None);
+            assert_eq!(code, Some(1), "{point:?}: {said}");
+            holds(
+                &said,
+                &[
+                    "take_out under [brain.backup] in ",
+                    made.home.file().to_str().unwrap(),
+                    "/empty-backup",
+                    "not finished",
+                ],
+            );
+            assert!(!said.contains("Taken out"), "{said}");
+        }
+        std::fs::write(made.home.file(), &set).unwrap();
+        std::fs::remove_file(fails).unwrap();
+        assert_eq!(made.run("letter", "", None).1, Some(0));
+        made.assert_nothing_waits();
+    }
+}
+
+#[test]
+fn a_program_that_says_nothing_has_not_emptied_the_backup() {
+    let made = Made::new(&[]);
+    std::fs::write(made.beside("silent"), "").unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["without saying what it did", "not finished"]);
+    assert!(!said.contains("Taken out"), "{said}");
+    std::fs::remove_file(made.beside("silent")).unwrap();
+    assert_eq!(made.run("letter", "", None).1, Some(0));
+}
+
+#[test]
+fn an_index_that_is_not_where_it_should_be_leaves_the_work_unfinished() {
+    let made = Made::new(&[]);
+    let all = made.files();
+    let data = made.home.config().join("data");
+    let [index, away, none] = ["index", "away", "none"].map(|name| data.join(name));
+    assert_eq!(made.run("letter", "letter", Some("page")).1, None);
+    // The server would make another at once in a folder where it can.
+    std::fs::create_dir(&none).unwrap();
+    std::fs::set_permissions(&none, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::rename(&index, &away).unwrap();
+    while std::fs::rename(&none, &index).is_err() {
+        let _ = std::fs::remove_dir_all(&index);
+    }
+    let file = index.join("words.sqlite");
+    for _ in 0..2 {
+        let (said, code) = made.run("letter", "", None);
+        assert_eq!(code, Some(1), "{said}");
+        holds(
+            &said,
+            &[file.to_str().unwrap(), "not there", "not finished"],
+        );
+        assert!(!said.contains("Taken out"), "{said}");
+    }
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::rename(&away, &index).unwrap();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(made.files(), made.without_letter(all));
+    made.assert_not_found();
+}
+
+#[test]
+fn an_index_that_the_server_made_anew_is_not_taken_for_the_one_that_was_moved() {
+    let made = Made::new(&[]);
+    let data = made.home.config().join("data");
+    let file = data.join("index/words.sqlite");
+    assert_eq!(made.run("letter", "letter", Some("page")).1, None);
+    std::fs::rename(data.join("index"), data.join("away")).unwrap();
+    // A page that is written has the server look at its index.
+    let began = std::time::Instant::now();
+    for at in 0.. {
+        made.home
+            .write(&format!("knowledge/boats/more-{at}.md"), super::NOTE);
+        let (found, _, code) = made.home.run(&["search", "tide"]);
+        if file.exists() && code == 0 && found.contains("tide") {
+            break;
+        }
+        assert!(began.elapsed().as_secs() < 30, "{found}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &["was made anew", "delete it yourself", "not finished"],
+    );
+    assert!(!said.contains("Taken out"), "{said}");
+    std::fs::remove_dir_all(data.join("away")).unwrap();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(0), "{said}");
+}
+
+#[test]
+fn a_page_that_is_renamed_and_names_less_after_a_cut_is_said_to_stay() {
+    let made = Made::new(&[]);
+    assert_eq!(made.run("letter", "letter", Some("noted")).1, None);
+    let old = std::fs::read_to_string(made.page("evidence/letter.md")).unwrap();
+    let new: Vec<&str> = (old.lines())
+        .filter(|line| !line.starts_with("text: "))
+        .collect();
+    std::fs::write(made.page("evidence/other.md"), new.join("\n")).unwrap();
+    std::fs::remove_file(made.page("evidence/letter.md")).unwrap();
+    made.commit();
+    std::fs::write(made.beside("fails"), "").unwrap();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(
+        &said,
+        &[
+            "Its page is not at evidence/letter.md any more.",
+            "They stay:\n  evidence/other.md",
+            "may now be evidence/other.md, which stays",
+        ],
+    );
+    assert!(!said.contains("page is deleted"), "{said}");
+    std::fs::remove_file(made.beside("fails")).unwrap();
+    let (said, code) = made.run("letter", "", None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(
+        &said,
+        &["but for the files that stay", "The page evidence/other.md"],
+    );
+    assert!(made.page("evidence/other.md").exists() && made.stored(BLOB_HASH, "txt").exists());
 }

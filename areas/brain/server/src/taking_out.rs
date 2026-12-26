@@ -45,18 +45,37 @@ pub struct Noted {
     /// An earlier run may have deleted something of it, though `step` is the
     /// first: its page was found anew.
     pub is_begun: bool,
+    /// The program that takes it out of the backup, once the settings named
+    /// one: from then on the backup is owed.
+    pub backup: Option<PathBuf>,
+    /// Which file the search index was when the user was asked.
+    pub index: String,
+    /// The pages that came to name its files when its own was not at its path
+    /// any more: one may be that page, by another name.
+    pub renamed: Vec<String>,
 }
 
 impl Noted {
     /// What is done of it, in a sentence without its end.
-    pub fn so_far(&self) -> &'static str {
-        match self.step {
-            Step::Page => "Its page and its files may still be here",
-            Step::Files => "Its page is deleted, and its files may still be here",
-            Step::Index => {
-                "Its page and its files are deleted, and the search index may still hold it"
+    pub fn so_far(&self) -> String {
+        let renamed = self.renamed.join(" or ");
+        match (self.step, renamed.is_empty()) {
+            (Step::Page, _) => "Its page and its files may still be here".into(),
+            (Step::Files, true) => "Its page is deleted, and its files may still be here".into(),
+            (Step::Index, true) => {
+                "Its page and its files are deleted, and the search index may still hold it".into()
             }
-            Step::Backup => "It is gone from the brain, and the backup may still hold it",
+            (Step::Backup, true) => {
+                "It is gone from the brain, and the backup may still hold it".into()
+            }
+            (step, false) => {
+                let rest = match step {
+                    Step::Index => "the search index may still hold the rest",
+                    Step::Backup => "the backup may still hold the rest",
+                    _ => "its files may still be here",
+                };
+                format!("Its page may now be {renamed}, which stays, and {rest}")
+            }
         }
     }
 }
@@ -67,6 +86,8 @@ pub struct TakingOut {
     note: PathBuf,
     /// The program that takes a file out of the brain's backup.
     program: Option<PathBuf>,
+    /// Where the user names it.
+    setting: String,
     _lock: File,
 }
 
@@ -99,12 +120,19 @@ impl TakingOut {
             places: places.of_engine(),
             note: data.join(NOTE),
             program,
+            setting: Backup::setting(config),
             _lock: lock,
         })
     }
 
-    pub fn has_backup(&self) -> bool {
-        self.program.is_some()
+    /// The program that takes a file out of the brain's backup, if one is named.
+    pub fn backup(&self) -> Option<&Path> {
+        self.program.as_deref()
+    }
+
+    /// Where the user names that program.
+    pub fn setting(&self) -> &str {
+        &self.setting
     }
 
     /// The one that was cut off, if any.
@@ -122,6 +150,16 @@ impl TakingOut {
         engine::moved(&self.places, &noted.original, &noted.known)
     }
 
+    /// The pages that came to name its files since the user was asked.
+    pub fn named_since(&self, noted: &Noted) -> Result<Vec<String>, Error> {
+        engine::named_since(&self.places, &noted.original, &noted.known)
+    }
+
+    /// Where the older versions of the pages are, as a person says it.
+    pub fn elsewhere(&self) -> &'static str {
+        engine::elsewhere(&self.places)
+    }
+
     /// What still holds the original, but for the files that `stay`.
     pub fn remains(
         &self,
@@ -133,7 +171,49 @@ impl TakingOut {
 
     /// The original that `name` means. Nothing is changed.
     pub fn find(&self, name: &str) -> Result<Found, Error> {
-        engine::find(&self.places, name)
+        let found = engine::find(&self.places, name)?;
+        match found.is_stored {
+            true => Ok(found),
+            false => Err(self.not_stored(&found)),
+        }
+    }
+
+    /// With how to take it out of the backup, which may be all that holds it.
+    fn not_stored(&self, found: &Found) -> Error {
+        let hashes = &found.original.hashes;
+        let mut message = format!(
+            "the original {}… is not in the folder of originals, {}",
+            &hashes[0][..12],
+            self.places.sources.display()
+        );
+        let is_stored =
+            |hash: &String| (found.files.iter()).any(|(name, _)| name.starts_with(hash.as_str()));
+        let mut left = (hashes.iter())
+            .filter(|hash| !is_stored(hash) && !found.stay.contains_key(*hash))
+            .map(String::as_str)
+            .peekable();
+        if left.peek().is_some() {
+            message.push_str(&match &self.program {
+                Some(program) => {
+                    let begin = [program, Path::new("--sources"), &self.places.sources];
+                    let words: Vec<String> = (begin.iter())
+                        .map(|word| shell_word(&word.display().to_string()))
+                        .chain(left.map(str::to_owned))
+                        .collect();
+                    format!(
+                        "\nIf only the backup holds it, this takes it out there for good, and does \
+                         not ask first:\n  {}",
+                        words.join(" ")
+                    )
+                }
+                None => format!(
+                    "\nWhether a backup holds it cannot be told: no program that takes files out \
+                     of one is named ({})",
+                    self.setting
+                ),
+            });
+        }
+        Error::new("refused", message)
     }
 
     /// Writes down what is done next, before it is done.
@@ -172,6 +252,27 @@ impl TakingOut {
         engine::delete_files(&self.places, hashes)
     }
 
+    pub fn index(&self) -> Result<String, Error> {
+        engine::index(&self.places)
+    }
+
+    /// Fails once when the search index is another file than when this began,
+    /// and takes the new one for its index from then on.
+    pub fn is_same_index(&self, noted: &mut Noted) -> Result<(), Error> {
+        let now = self.index()?;
+        if now == noted.index {
+            return Ok(());
+        }
+        noted.index = now;
+        self.note(noted)?;
+        let message = format!(
+            "the search index in {} was made anew since this began. If the earlier one was moved \
+             or copied, it still holds the original: delete it yourself, then run this again",
+            self.places.index.display()
+        );
+        Err(Error::new("index_failed", message))
+    }
+
     pub fn empty_index(
         &self,
         original: &Original,
@@ -180,27 +281,62 @@ impl TakingOut {
         engine::empty_index(&self.places, original, stay)
     }
 
-    /// Has the instance's program take these files out of the backup. What it
-    /// says goes to this terminal.
-    pub fn empty_backup(&self, hashes: &[String]) -> Result<(), Error> {
-        let Some(program) = &self.program else {
-            return Ok(());
-        };
+    /// Has the instance's program take these files out of the backup, and
+    /// gives what it says of that: nobody here can look into the backup.
+    pub fn empty_backup(&self, noted: &Noted) -> Result<String, Error> {
         let failed = |why: String| {
-            let message = format!("the backup may still hold it: {} {why}", program.display());
+            let message = format!("the backup may still hold it: {why}");
             Error::new("backup_failed", message)
         };
+        let Some(program) = &self.program else {
+            let was = (noted.backup.iter()).map(|was| format!(", which was {}", was.display()));
+            return Err(failed(format!(
+                "its program is not named any more. Set {}{}",
+                self.setting,
+                was.collect::<String>()
+            )));
+        };
+        let name = program.display();
         let ended = Command::new(program)
             .arg("--sources")
             .arg(&self.places.sources)
-            .args(hashes)
+            .args(&noted.gone)
             .stdin(Stdio::null())
-            .status()
-            .map_err(|error| failed(format!("did not run: {error}")))?;
-        match ended.success() {
-            true => Ok(()),
-            false => Err(failed(format!("failed ({ended})"))),
+            .output()
+            .map_err(|error| failed(format!("its program {name} did not run: {error}")))?;
+        let [said, faults] =
+            [&ended.stdout, &ended.stderr].map(|said| String::from_utf8_lossy(said));
+        let (said, faults) = (said.trim(), faults.trim());
+        match (ended.status.success(), said.is_empty()) {
+            (true, false) => Ok(said.to_owned()),
+            (true, true) => Err(failed(format!(
+                "its program {name} ended without saying what it did"
+            ))),
+            (false, _) => {
+                let all = [said, faults].join("\n");
+                Err(failed(format!(
+                    "its program {name} failed ({}) and says:\n{}",
+                    ended.status,
+                    indented(all.trim())
+                )))
+            }
         }
+    }
+}
+
+/// Each line two spaces in, as what belongs to the line before.
+pub fn indented(text: &str) -> String {
+    (text.lines().map(|line| format!("  {line}")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `word` as a shell reads it back whole.
+fn shell_word(word: &str) -> String {
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "/._-+:@%".contains(letter);
+    match word.chars().all(is_plain) {
+        true => word.to_owned(),
+        false => format!("'{}'", word.replace('\'', r"'\''")),
     }
 }
 
