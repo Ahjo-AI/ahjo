@@ -462,7 +462,12 @@ impl Terminals {
                                 .overflow_hidden()
                                 .p(px(6.))
                                 .bg(t.term_bg)
-                                .child(body),
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .child(body)
+                                        .when(s.silent, |d| d.opacity(crate::theme::fade::DIMMED)),
+                                ),
                         ),
                 );
         }

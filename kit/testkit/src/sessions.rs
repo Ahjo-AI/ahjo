@@ -124,6 +124,7 @@ impl FakeSessions {
             activity: Activity::default(),
             waiting: vec![],
             user: user.map(str::to_owned),
+            is_silent: false,
         });
         drop(state);
         self.changed.send_modify(|n| *n += 1);

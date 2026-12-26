@@ -78,7 +78,8 @@ pub fn sessions(
                     .filter(|f| !f.command.is_empty())
                     .map(|f| f.command.clone()),
                 cwd,
-                active: Some(session.activity.active),
+                silent: session.is_silent,
+                active: Some(session.activity.active && !session.is_silent),
                 last: session
                     .activity
                     .last_output
@@ -216,6 +217,7 @@ mod tests {
                     },
                     waiting: vec![(2, "Do you want to proceed?".into())],
                     user: Some("alice".into()),
+                    is_silent: false,
                 },
                 SessionInfo {
                     id: "$1".into(),
@@ -227,6 +229,7 @@ mod tests {
                     activity: Activity::default(),
                     waiting: vec![],
                     user: None,
+                    is_silent: false,
                 },
             ],
             &HashMap::from([(
@@ -262,6 +265,33 @@ mod tests {
         );
     }
 
+    /// What a server that does not answer last said is not told as current.
+    #[test]
+    fn a_session_of_a_silent_server_is_not_active() {
+        let session = SessionInfo {
+            id: "$0".into(),
+            name: "a".into(),
+            panes: vec![],
+            seat: None,
+            facts: None,
+            counted: None,
+            activity: Activity {
+                active: true,
+                last_output: None,
+            },
+            waiting: vec![],
+            user: None,
+            is_silent: true,
+        };
+        let frame = sessions(&[session], &HashMap::new(), 1, Instant::now(), |_| {
+            Place::default()
+        });
+        assert_eq!(
+            std::str::from_utf8(&frame[1..]).unwrap(),
+            r#"[{"id":"$0","name":"a","panes":[],"private":false,"silent":true,"active":false}]"#
+        );
+    }
+
     #[test]
     fn marks_the_sizing_seat_for_its_holder_and_everyone_else() {
         let held = [SessionInfo {
@@ -274,6 +304,7 @@ mod tests {
             activity: Activity::default(),
             waiting: vec![],
             user: None,
+            is_silent: false,
         }];
         let json = |me| {
             String::from_utf8(

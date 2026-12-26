@@ -2319,6 +2319,8 @@ struct Hold {
     is_unseen: std::sync::atomic::AtomicBool,
     /// Nor any read of this pane's, `%0`, which `held` tells of.
     unseen: std::sync::Mutex<Option<String>>,
+    /// No client that attaches is answered, which `held` tells of.
+    is_unattached: std::sync::atomic::AtomicBool,
     release: tokio::sync::Notify,
 }
 
@@ -2393,6 +2395,11 @@ impl ahjo_term::backend::Backend for Counting {
         self.inner.stream(args)
     }
     fn attach<'a>(&'a self, session: &'a str) -> ahjo_term::backend::Attaching<'a> {
+        let unattached = &self.hold.is_unattached;
+        if unattached.load(std::sync::atomic::Ordering::SeqCst) {
+            self.hold.held.notify_one();
+            return Box::pin(std::future::pending());
+        }
         self.inner.attach(session)
     }
 }
@@ -2605,4 +2612,46 @@ async fn a_listing_under_way_is_not_fresh() {
     let names: Vec<_> = sessions.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["alpha", "beta"]);
     engine.stop().await;
+}
+
+/// ahjo-6fxv: a stop ends though a follower waits on a server that hangs,
+/// with more typed to it than its socket takes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_does_not_wait_for_a_server_that_hangs() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let hangs = server.hang();
+    // Until the queue is full too, so a stop finds no room in it.
+    let mut typed = 0;
+    while engine.send_input(pane, vec![b'a'; 16 << 10]).await.is_ok() {
+        typed += 1;
+        assert!(typed < 1000, "a hung server took it all");
+    }
+    let stopped = tokio::time::timeout(Duration::from_secs(20), engine.stop()).await;
+    drop(hangs);
+    stopped.expect("the engine to stop");
+}
+
+/// Nor for one that takes the client and says nothing.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_an_attach_without_an_answer() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    hold.is_unattached
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = Engine::start(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    hold.held.notified().await;
+    let stopped = tokio::time::timeout(Duration::from_secs(20), engine.stop()).await;
+    stopped.expect("the engine to stop");
 }

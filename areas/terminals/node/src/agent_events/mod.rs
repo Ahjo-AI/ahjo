@@ -387,6 +387,7 @@ mod tests {
                     activity: Default::default(),
                     waiting: vec![],
                     user: None,
+                    is_silent: false,
                 })
                 .collect()
         };

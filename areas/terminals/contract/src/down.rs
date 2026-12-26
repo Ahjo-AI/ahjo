@@ -120,6 +120,10 @@ pub struct Session {
     /// too old to say, which a reader takes as private.
     #[serde(default)]
     pub private: Option<bool>,
+    /// Its tmux server does not answer: the rest is as it last was. Said
+    /// only while it is so; an older reader passes over it.
+    #[serde(default)]
+    pub silent: bool,
     /// What its agent last reported through its hooks.
     #[serde(default)]
     pub event: Option<AgentEvent>,
@@ -322,6 +326,9 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
         }
         if let Some(private) = session.private {
             json.push_str(&format!(",\"private\":{private}"));
+        }
+        if session.silent {
+            json.push_str(",\"silent\":true");
         }
         if let Some(active) = session.active {
             json.push_str(&format!(",\"active\":{active}"));
@@ -572,6 +579,21 @@ mod tests {
             decode(&input).is_none(),
             "an up frame kind is not a down frame"
         );
+    }
+
+    #[test]
+    fn a_silent_server_is_said_only_while_it_is() {
+        let session = |silent| Session {
+            id: "$1".into(),
+            name: "a".into(),
+            silent,
+            ..Session::default()
+        };
+        let listed = [session(true), session(false)];
+        let frame = sessions(&listed);
+        assert_eq!(decode(&frame), Some(Down::Sessions(listed.to_vec())));
+        let said = String::from_utf8_lossy(&frame).matches("silent").count();
+        assert_eq!(said, 1, "a frame without it is as it was");
     }
 
     #[test]

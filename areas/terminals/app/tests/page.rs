@@ -527,6 +527,45 @@ fn a_session_in_a_window_takes_typing_and_shows_its_output(cx: &mut TestAppConte
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// ahjo-c8mk: while its tmux server does not answer, a session's last screen
+/// stays under words that say so, the rail names the server, and nothing is
+/// typed to it; once it answers, the window goes on by itself.
+#[gpui::test]
+fn a_window_says_that_its_tmux_server_does_not_answer(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-page-silent") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "silent", cx);
+    cx.simulate_input("echo before-$((6*7))");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the output in the window", |cx| {
+        shown(cx).contains("before-42")
+    });
+    assert!(cx.debug_bounds("rail-no-answer").is_none());
+
+    let pid = tmux(&running, &["display-message", "-p", "#{pid}"]);
+    // It goes on however this test ends.
+    let hangs = ahjo_testkit::warden::Warden::new(r#"kill -CONT "$1""#, &[pid.as_ref()]);
+    let stopped = std::process::Command::new("kill")
+        .args(["-STOP", &pid])
+        .status();
+    assert!(stopped.unwrap().success());
+    until(cx, "the window and the rail to say so", |cx| {
+        cx.debug_bounds("waiting-for").is_some() && cx.debug_bounds("rail-no-answer").is_some()
+    });
+    cx.simulate_input("lost");
+
+    drop(hangs);
+    until(cx, "the words to go", |cx| {
+        cx.debug_bounds("waiting-for").is_none() && cx.debug_bounds("rail-no-answer").is_none()
+    });
+    cx.simulate_input("echo after-$((6*7))");
+    cx.simulate_keystrokes("enter");
+    until(cx, "typing to go on", |cx| shown(cx).contains("after-42"));
+    assert!(!shown(cx).contains("lost"), "{}", shown(cx));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 #[gpui::test]
 fn a_page_hands_a_reference_into_a_session_through_send(cx: &mut TestAppContext) {
     let Some(running) = start("terminals-page-send") else {

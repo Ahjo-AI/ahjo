@@ -999,11 +999,10 @@ impl Hub {
         all
     }
 
-    /// Stops following every server.
+    /// Stops following every server, all at once: one that hangs takes its
+    /// time, and holds up none of the others.
     pub async fn stop(&self) {
-        for server in &self.servers {
-            server.engine.stop().await;
-        }
+        futures_util::future::join_all(self.servers.iter().map(|s| s.engine.stop())).await;
     }
 }
 

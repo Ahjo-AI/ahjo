@@ -2110,7 +2110,8 @@ impl Terminals {
     pub fn slot_pane(&self, i: usize) -> Option<PaneAt> {
         if i == PEEK_SLOT {
             let p = self.peek.as_ref()?;
-            self.fleet.session(&p.key)?;
+            // To a server that does not answer nothing is typed.
+            self.fleet.session(&p.key).filter(|s| !s.silent)?;
             return Some(PaneAt {
                 node: p.key.node.clone(),
                 pane: p.pane?,
