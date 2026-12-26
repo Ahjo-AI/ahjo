@@ -10,3 +10,6 @@ publish = false
 workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+rustix = { version = "1", features = ["time"] }
