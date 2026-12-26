@@ -51,7 +51,7 @@ pub struct SessionRead {
     pub lines: Option<usize>,
     /// Return the whole scrollback and screen.
     pub all: Option<bool>,
-    /// The next_cursor of the part before: goes on with the lines above it. Lines may come twice if the session writes meanwhile.
+    /// The next_cursor of the part before, or "answer" for the agent's whole last answer: goes on with the lines above it. Lines may come twice if the session writes meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
@@ -416,6 +416,12 @@ pub struct SessionReadout {
     /// An active tmux pane mode or input-disabled, sampled when read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_blocked: Option<String>,
+    /// Of an agent's answer: when it was given, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<u64>,
+    /// Why a later turn may have made that answer old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe_old: Option<String>,
     pub text: String,
 }
 
@@ -692,6 +698,23 @@ pub struct AgentDetail {
     pub report: Option<AgentReport>,
     pub last_output_seconds_ago: Option<u64>,
     pub screen: Option<String>,
+    /// The agent's last answer, for a chat, when the terminal keeps only the screen of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<SessionAnswer>,
+}
+
+/// An agent's answer as it wrote it, or the end of a long one.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SessionAnswer {
+    /// When it was given, in milliseconds since the Unix epoch.
+    pub answered_at: u64,
+    /// Why a later turn may have made it old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe_old: Option<String>,
+    /// What is left out, and the call that reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+    pub text: String,
 }
 
 /// What came of a launch's brief: whether it was sent, and where the agent
@@ -717,6 +740,9 @@ pub struct SessionReplied {
     #[serde(flatten)]
     pub detail: AgentDetail,
     pub sent: ReplyKind,
+    /// How to read what the agent answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

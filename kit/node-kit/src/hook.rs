@@ -15,8 +15,10 @@ use anyhow::{Context, Result, bail};
 /// How long a hook may take to report.
 const REPORT_WITHIN: Duration = Duration::from_secs(2);
 
-/// The most of a payload that is read.
-pub const MAX_PAYLOAD: usize = 16 * 1024;
+/// The most of a payload that is read whole: what Linux lets one argument
+/// hold, and Codex gives its payload as one. That is at most 131,071 bytes, so
+/// of a longer notice of Codex's no report comes at all.
+pub const MAX_PAYLOAD: usize = 128 * 1024;
 
 /// The word before the command run after the report.
 pub const THEN: &str = "--then";
@@ -47,8 +49,9 @@ pub fn report(args: &[String]) {
             use std::io::IsTerminal;
             let mut payload = Vec::new();
             if !std::io::stdin().is_terminal() {
+                // One byte more tells the node that this is not all of it.
                 let _ = std::io::stdin()
-                    .take(MAX_PAYLOAD as u64)
+                    .take(MAX_PAYLOAD as u64 + 1)
                     .read_to_end(&mut payload);
             }
             payload
