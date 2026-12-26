@@ -50,6 +50,9 @@ const SCHEMA: u32 = 1;
 /// under way at most.
 const MOST_CALLS: usize = 8;
 const MOST_ASKS: usize = 1;
+/// How many of those calls one connector has at most, so that it alone never
+/// shuts the others out.
+const MOST_EACH: usize = 6;
 /// How many messages of any kind they have under way at most, and how many
 /// connections the door has.
 const MOST_MESSAGES: usize = 32;
@@ -100,6 +103,8 @@ struct One {
 struct Status {
     kept: Kept,
     now: Mutex<Now>,
+    /// Its own part of [`Limits::calls`].
+    calls: Arc<Semaphore>,
     /// Kept here, within the limits and the record: a repeat is a call too.
     once: Once,
 }
@@ -219,6 +224,7 @@ impl Chats {
                 is_untold: false,
             }),
             kept,
+            calls: Arc::new(Semaphore::new(MOST_EACH)),
             once: Once::of(MOST_KEYS),
         });
         let may = &status.kept.may;
@@ -580,6 +586,9 @@ impl Limits {
                 "too much is under way; try again in a while",
             ))
         };
+        let Ok(own) = status.calls.clone().try_acquire_owned() else {
+            return busy(&mut ended);
+        };
         let Ok(turn) = self.calls.clone().try_acquire_owned() else {
             return busy(&mut ended);
         };
@@ -616,7 +625,7 @@ impl Limits {
         }
         let title = self.title;
         let whole = async move {
-            let _turns = (turn, asks);
+            let _turns = (own, turn, asks);
             let may_read = status.kept.may.contains(&May::Read);
             let run = |args| mcp::reading(may_read, (tool.call)(args));
             let answer = status.once.run(&tool, args, run).await;
@@ -834,10 +843,14 @@ mod tests {
     struct Nothing {}
 
     fn status() -> Arc<Status> {
+        status_of("pine")
+    }
+
+    fn status_of(name: &str) -> Arc<Status> {
         let made = Timestamp::now();
         Arc::new(Status {
             kept: Kept {
-                name: "pine".into(),
+                name: name.into(),
                 sha256: String::new(),
                 may: vec![May::Read, May::Write],
                 made,
@@ -845,6 +858,7 @@ mod tests {
                 revoked: None,
             },
             now: Mutex::default(),
+            calls: Arc::new(Semaphore::new(MOST_EACH)),
             once: Once::of(MOST_KEYS),
         })
     }
@@ -895,10 +909,12 @@ mod tests {
         let tool = limits.clone().held(&tool, status());
         // The same call again and again, which runs once.
         let asked = json!({"idempotency_key": "one"});
-        let calls: Vec<_> = (0..MOST_CALLS)
+        let calls: Vec<_> = (0..MOST_EACH)
             .map(|_| tokio::spawn((tool.call)(asked.clone())))
             .collect();
-        while limits.calls.available_permits() > 0 || runs.load(Ordering::SeqCst) == 0 {
+        while limits.calls.available_permits() > MOST_CALLS - MOST_EACH
+            || runs.load(Ordering::SeqCst) == 0
+        {
             tokio::task::yield_now().await;
         }
         let refused = (tool.call)(asked.clone()).await.unwrap_err();
@@ -909,11 +925,49 @@ mod tests {
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         let ok = outcomes(&limits).iter().filter(|it| *it == "ok").count();
-        assert_eq!(ok, MOST_CALLS, "each has its line");
+        assert_eq!(ok, MOST_EACH, "each has its line");
         // And so has a repeat that is refused.
         let other = json!({"idempotency_key": 7});
         (tool.call)(other).await.unwrap_err();
         assert_eq!(outcomes(&limits).last().unwrap(), "invalid_argument");
+    }
+
+    #[tokio::test]
+    async fn one_connector_with_all_it_can_have_leaves_room_for_another() {
+        let (_dir, limits) = limits();
+        let go = Arc::new(Semaphore::new(0));
+        let waits = go.clone();
+        let tool = Command::named("lamp_light", Effect::Reads, move |_: Nothing| {
+            let waits = waits.clone();
+            async move {
+                waits.acquire().await.unwrap().forget();
+                Ok(json!({}))
+            }
+        });
+        let [pine, oak, elm] =
+            ["pine", "oak", "elm"].map(|name| limits.clone().held(&tool, status_of(name)));
+        // Each is asked once, so it has its place or is refused.
+        let begin = |tool: &Command| {
+            let mut call = Box::pin((tool.call)(json!({})));
+            let asked = futures_util::FutureExt::now_or_never(&mut call);
+            asked.map_or(Ok(call), |answer| Err(answer.unwrap_err().code))
+        };
+        let mut calls: Vec<_> = (0..MOST_EACH).map(|_| begin(&pine).ok().unwrap()).collect();
+        assert_eq!(begin(&pine).err().unwrap(), "busy");
+        for _ in MOST_EACH..MOST_CALLS {
+            calls.push(begin(&oak).ok().unwrap());
+        }
+        assert_eq!(begin(&elm).err().unwrap(), "busy", "all have eight");
+        go.add_permits(MOST_CALLS);
+        for call in calls {
+            call.await.unwrap();
+        }
+        // Every place is free again, its own and the shared one.
+        go.add_permits(MOST_EACH);
+        let calls: Vec<_> = (0..MOST_EACH).map(|_| begin(&pine).ok().unwrap()).collect();
+        for call in calls {
+            call.await.unwrap();
+        }
     }
 
     #[tokio::test]
