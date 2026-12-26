@@ -106,14 +106,13 @@ impl Index {
             _ => Vec::new(),
         };
         let among = |items: &[Item]| {
-            let mut found = find_in(
+            find_in(
                 beside.iter().chain(items.iter()),
                 &words,
                 near,
                 linked(roots),
-            );
-            found.matches.retain(|m| shown(Path::new(&m.path)));
-            found
+                &shown,
+            )
         };
         let found = among(&items);
         if !found.matches.is_empty() {
@@ -126,7 +125,13 @@ impl Index {
     /// [`Self::find`] puts first, answered without a walk of the roots.
     /// Only names as written: a looser one here may give way to a file
     /// elsewhere, and a waiting Enter opens the first answered.
-    pub fn find_beside(&self, roots: &Roots, query: &str, folder: &Path) -> Matches {
+    pub fn find_beside(
+        &self,
+        roots: &Roots,
+        query: &str,
+        folder: &Path,
+        shown: impl Fn(&Path) -> bool,
+    ) -> Matches {
         let Some(words) = words(query) else {
             return nothing();
         };
@@ -149,12 +154,14 @@ impl Index {
                 &words,
                 None,
                 linked(roots),
+                &shown,
             ),
             None => find_in(
                 walk_one(folder).iter().filter(written),
                 &words,
                 None,
                 linked(roots),
+                &shown,
             ),
         }
     }
@@ -443,12 +450,15 @@ fn linked(roots: &Roots) -> impl Fn(&str) -> bool {
 }
 
 /// The best of `items` for `words`. A link among them is followed, by
-/// `linked`, only once its path holds the words.
+/// `linked`, only once its path holds the words. What is not `shown` neither
+/// takes a place among the results nor tells that there are more: it is
+/// asked of the best in turn, not of every hit, as it looks at the disk.
 fn find_in<'a>(
     items: impl Iterator<Item = &'a Item>,
     words: &[String],
     near: Option<&Path>,
     linked: impl Fn(&str) -> bool,
+    shown: impl Fn(&Path) -> bool,
 ) -> Matches {
     // Rank: under the folder stood in, every word in the name, the name
     // starting with the first word, then the shorter path, the newer, and
@@ -498,17 +508,21 @@ fn find_in<'a>(
         );
         hits.push((key, item));
     }
-    if hits.iter().any(|(key, _)| key.0 == 0) {
-        hits.retain(|(key, _)| key.0 < 2);
-    }
-    let truncated = hits.len() > RESULTS;
-    if truncated {
-        hits.select_nth_unstable_by_key(RESULTS, |hit| hit.0);
-        hits.truncate(RESULTS);
-    }
     hits.sort_unstable_by_key(|hit| hit.0);
+    let mut best: Vec<(u8, &Item)> = Vec::new();
+    for (key, item) in hits {
+        // The names a slip away come last, for when none is as written.
+        if best.len() > RESULTS || (key.0 == 2 && best.first().is_some_and(|b| b.0 == 0)) {
+            break;
+        }
+        if shown(Path::new(&item.path)) {
+            best.push((key.0, item));
+        }
+    }
+    let truncated = best.len() > RESULTS;
+    best.truncate(RESULTS);
     Matches {
-        matches: hits
+        matches: best
             .into_iter()
             .map(|(_, item)| Match {
                 path: item.path.clone(),
@@ -617,7 +631,7 @@ mod tests {
         ];
         let found = |q: &str| -> Vec<String> {
             let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
-            find_in(items.iter(), &words, None, |_| false)
+            find_in(items.iter(), &words, None, |_| false, |_| true)
                 .matches
                 .into_iter()
                 .map(|m| m.path)
@@ -646,7 +660,7 @@ mod tests {
         ];
         let found = |q: &str| -> Vec<String> {
             let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
-            find_in(items.iter(), &words, None, |_| false)
+            find_in(items.iter(), &words, None, |_| false, |_| true)
                 .matches
                 .into_iter()
                 .map(|m| m.path)
@@ -671,7 +685,7 @@ mod tests {
             item("/r/guide/other.md", 1),
         ];
         let found = |q: &str| -> Vec<String> {
-            find_in(items.iter(), &[q.to_string()], None, |_| false)
+            find_in(items.iter(), &[q.to_string()], None, |_| false, |_| true)
                 .matches
                 .into_iter()
                 .map(|m| m.path)
@@ -703,7 +717,7 @@ mod tests {
         let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
         let (index, here) = (Arc::new(Index::default()), root.join("here"));
         let beside = |index: &Index, query: &str| {
-            let found = index.find_beside(&roots, query, &here).matches;
+            let found = index.find_beside(&roots, query, &here, |_| true).matches;
             found.into_iter().map(|m| m.name).collect::<Vec<_>>()
         };
         // Before the index is kept, and from it.
@@ -752,12 +766,37 @@ mod tests {
         assert_eq!(found(), ["plan.txt"]);
     }
 
+    /// Sixty withheld files fill no place of the fifty, and are not told of
+    /// (ahjo-eeg4, from its second review).
+    #[test]
+    fn what_is_not_shown_takes_no_place_and_is_not_told_of() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root");
+        for n in 0..RESULTS + 10 {
+            std::fs::write(root.join(format!("plan-w{n:02}")), "x").unwrap();
+        }
+        std::fs::create_dir(root.join("zz")).unwrap();
+        std::fs::write(root.join("zz/my-plan-shown.txt"), "x").unwrap();
+        let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
+        let index = Arc::new(Index::default());
+        let shown = |p: &Path| p.ends_with("zz/my-plan-shown.txt");
+        for found in [
+            index.find(&roots, "plan", None, shown),
+            index.find_beside(&roots, "plan", &root, shown),
+        ] {
+            let names: Vec<_> = found.matches.into_iter().map(|m| m.name).collect();
+            assert_eq!(names, ["my-plan-shown.txt"]);
+            assert!(!found.truncated);
+        }
+        assert!(index.find(&roots, "plan", None, |_| true).truncated);
+    }
+
     /// Lowered, this capital is a byte shorter than as written.
     #[test]
     fn a_path_that_shrinks_when_lowered_is_searched() {
         let items = [item("/r/\u{1e9e}/\u{e4}.md", 1)];
         let found = |q: &str| {
-            find_in(items.iter(), &[q.to_string()], None, |_| false)
+            find_in(items.iter(), &[q.to_string()], None, |_| false, |_| true)
                 .matches
                 .len()
         };
@@ -774,7 +813,7 @@ mod tests {
         ];
         let words = ["terrain".to_string()];
         let paths = |near: Option<&Path>| -> Vec<String> {
-            find_in(items.iter(), &words, near, |_| false)
+            find_in(items.iter(), &words, near, |_| false, |_| true)
                 .matches
                 .into_iter()
                 .map(|m| m.path)
@@ -841,7 +880,7 @@ mod tests {
             ["55-link.txt"]
         );
         assert_eq!(
-            names(index.find_beside(&roots, "55-link", &root)),
+            names(index.find_beside(&roots, "55-link", &root, |_| true)),
             ["55-link.txt"]
         );
         // What changed is the file itself, not a link to it.
@@ -889,7 +928,7 @@ mod tests {
         // whether the roots' walk covers the folder or not.
         let beside = |folder: &Path| -> Vec<String> {
             index
-                .find_beside(&roots, "pic", folder)
+                .find_beside(&roots, "pic", folder, |_| true)
                 .matches
                 .into_iter()
                 .map(|m| m.name)
@@ -899,7 +938,7 @@ mod tests {
         assert_eq!(beside(&root.join("src")), ["pic.rs"]);
         assert_eq!(
             Index::default()
-                .find_beside(&roots, "pic", &root.join("src"))
+                .find_beside(&roots, "pic", &root.join("src"), |_| true)
                 .matches
                 .len(),
             1,
