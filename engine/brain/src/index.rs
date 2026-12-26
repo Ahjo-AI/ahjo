@@ -1151,7 +1151,10 @@ impl Open {
     ) -> rusqlite::Result<Vec<String>> {
         let tx = self.db.transaction()?;
         let (mut written, mut unread) = (Vec::new(), Vec::new());
+        let (probe, many) = (Instant::now(), batch.len());
+        let (mut erasing, mut erased, mut unstamped, mut was_unstamped) = (Duration::ZERO, 0, 0, 0);
         for (page, stamp) in batch {
+            unstamped += usize::from(stamp.is_none());
             let Ok((_, bytes)) = pages::read(&root.join(&page.path)) else {
                 unread.push(page.path.clone());
                 continue;
@@ -1161,7 +1164,11 @@ impl Open {
             let shown = stamp.map_or_else(String::new, Stamp::to_text);
             let before = self.held.get(&page.path);
             if let Some(before) = before {
+                let at = Instant::now();
+                was_unstamped += usize::from(before.stamp.is_none());
                 erase(&tx, before)?;
+                erasing += at.elapsed();
+                erased += 1;
             }
             let id = match before {
                 Some(before) => {
@@ -1227,6 +1234,9 @@ impl Open {
             written.push((page, held));
         }
         tx.commit()?;
+        if many > 30 {
+            eprintln!("PROBE put {many} pages, {unstamped} without a stamp, in {:?}; erased {erased} ({was_unstamped} kept without one) in {erasing:?}", probe.elapsed());
+        }
         let many = written.len().max(1) as u64;
         self.readers.writes.fetch_add(many, Ordering::SeqCst);
         for (page, held) in written {

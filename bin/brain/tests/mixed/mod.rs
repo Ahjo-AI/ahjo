@@ -4,6 +4,8 @@
 //! nothing works out.
 #![cfg(unix)]
 
+mod stuck;
+
 use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
 use std::sync::Mutex;
@@ -14,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::limits::made::{Dice, word};
 use super::{Home, limits, ran};
+use stuck::Heard;
 
 const WRITERS: usize = 20;
 const KILLS: usize = 8;
@@ -57,7 +60,7 @@ fn is_away(home: &Home, err: &str) -> bool {
 }
 
 /// Writes its own page over and over through the command.
-fn writes(home: &Home, who: usize, said: &Said, is_over: &AtomicBool) {
+fn writes(home: &Home, who: usize, said: &Said, heard: &Heard, is_over: &AtomicBool) {
     let (name, path) = (format!("writer{who}"), format!("notes/writers/w{who}.md"));
     let file = home.dir.path().join(format!("given{who}"));
     let _ends = Ends(is_over);
@@ -73,7 +76,9 @@ fn writes(home: &Home, who: usize, said: &Said, is_over: &AtomicBool) {
         let args = ["write", &path, "-m", "a write", how, "--file", given];
         // One that failed may have been done all the same. Only what was
         // said to be done counts.
+        heard.asks(who);
         let (_, err, code) = home.run(&args);
+        heard.hears(who, code, &err);
         if code == 0 {
             said.lock()
                 .unwrap()
@@ -176,6 +181,7 @@ fn known(home: &Home) -> Vec<Value> {
 
 #[test]
 fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
+    let begun = Instant::now();
     let home = Home::new();
     limits::made::brain(&home.pages(), PAGES, 600);
     home.git(&["init", "-q", "-b", "main"]);
@@ -185,32 +191,55 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
     home.git(&["commit", "-q", "-m", "first"]);
 
     let (said, is_over) = (Said::default(), AtomicBool::new(false));
+    let heard = Heard::of(WRITERS);
     std::thread::scope(|all| {
         for who in 0..WRITERS {
-            let (home, said, is_over) = (&home, &said, &is_over);
-            all.spawn(move || writes(home, who, said, is_over));
+            let (home, said, heard, is_over) = (&home, &said, &heard, &is_over);
+            all.spawn(move || writes(home, who, said, heard, is_over));
         }
         all.spawn(|| commits(&home, &said, &is_over));
         all.spawn(|| searches(&home, &is_over));
         let _ends = Ends(&is_over);
         let mut dice = Dice::new();
-        for _ in 0..KILLS {
+        for kill in 0..KILLS {
             let before = served(&said).0;
-            let serving = home.serve_at_once();
+            let mut serving = home.serve_at_once();
             // Killed at any moment of its work, once it does some.
             let started = Instant::now();
+            let mut sampled = 0;
             while served(&said).0 < before + 5 {
-                assert!(started.elapsed() < super::PATIENCE, "nothing is committed");
+                assert!(
+                    started.elapsed() < super::PATIENCE,
+                    "server {kill} committed {} in {:?}:{}",
+                    served(&said).0 - before,
+                    started.elapsed(),
+                    stuck::told(&home, &mut serving, &heard)
+                );
+                if started.elapsed().as_secs() >= 4 + 3 * sampled {
+                    sampled += 1;
+                    eprintln!("SAMPLE server {kill} {}", stuck::told(&home, &mut serving, &heard));
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
+            eprintln!(
+                "TIMING server {kill}: 5 commits after {:?}, {:?} in all",
+                started.elapsed(),
+                begun.elapsed()
+            );
             std::thread::sleep(Duration::from_millis(dice.below(400) as u64));
             drop(serving);
+            let said = std::fs::read_to_string(home.dir.path().join("server-said")).unwrap();
+            said.lines().filter(|line| line.contains("PROBE")).for_each(|line| eprintln!("{kill} {line}"));
         }
         // The last one lives until each has had its turn.
-        let _serving = home.serve_at_once();
+        let mut serving = home.serve_at_once();
         let started = Instant::now();
         while served(&said).1 < WRITERS {
-            assert!(started.elapsed() < super::PATIENCE, "some never committed");
+            assert!(
+                started.elapsed() < super::PATIENCE,
+                "some never committed:{}",
+                stuck::told(&home, &mut serving, &heard)
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     });
