@@ -1697,6 +1697,7 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
         panes: HashMap::new(),
         facts: HashMap::new(),
         activity: HashMap::new(),
+        counted: HashMap::new(),
     };
     for line in facts.lines() {
         if let Some((id, value)) = line.split_once('\t')
