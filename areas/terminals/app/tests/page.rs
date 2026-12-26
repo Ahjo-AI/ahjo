@@ -1783,6 +1783,47 @@ fn what_an_agent_opens_leaves_the_terminals_their_size(cx: &mut TestAppContext) 
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// A notice that offers Peek goes as Peek is pressed, and not only when its
+/// time is up: it would stand over the corner of what it opened.
+#[gpui::test]
+fn a_notice_goes_as_its_peek_is_pressed(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-notice-peek") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "notice-peek", cx);
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    // Typing in alpha, so beta is offered and not opened.
+    cx.simulate_input("echo half");
+    let args = ["open", "--page", "sessions", "--session", "beta", "--node"];
+    let mut args = args.map(String::from).to_vec();
+    args.push(running.url.clone());
+    let opened = rt.spawn(async move {
+        let done = ahjo_node_kit::cli::run("view", &args, &mut Vec::new()).await;
+        done.expect("the command runs")
+    });
+    until(cx, "beta offered", |cx| {
+        cx.debug_bounds("status-action").is_some()
+    });
+    assert_eq!(rt.block_on(opened).expect("its task"), 0);
+    // However slow this machine is, its time is not up.
+    shell.update(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.clone();
+        frame.update(cx, |f, _| {
+            let said = f.status.as_mut().expect("it is said");
+            said.at = std::time::SystemTime::now();
+        })
+    });
+    click(cx, "status-action".into());
+    until(cx, "beta in Peek", |cx| cx.debug_bounds("peek").is_some());
+    let said = shell.read_with(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.read(cx);
+        frame.status.as_ref().map(|said| said.text.clone())
+    });
+    assert_eq!(said, None);
+    assert!(cx.debug_bounds("status").is_none());
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 /// `ahjo view open` of a session changes no session's size, by tmux's own
 /// account. While the user types in a terminal, or in Peek, it is offered:
 /// its row and the page's name have a mark, which stays when the words on

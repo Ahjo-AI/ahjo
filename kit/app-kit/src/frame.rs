@@ -45,7 +45,7 @@ const WEB_VIEWS: usize = STACK + 10_000;
 /// A line for the status line: what happened, whether it failed, and a
 /// button that acts on it. A failure stays until it is closed or replaced,
 /// as do words that say what the app waits for; others go after
-/// [`NOTICE_SHOWN`].
+/// [`NOTICE_SHOWN`], or as their button is pressed.
 #[derive(Clone)]
 pub struct Status {
     pub at: SystemTime,
@@ -1096,9 +1096,9 @@ fn notice_column(
         at,
         text,
         failure,
+        lasts,
         action,
         pictures,
-        ..
     }) = status
     {
         let mut notice = kit::panel(&t)
@@ -1131,11 +1131,19 @@ fn notice_column(
                             .text(text.clone(), vec![], "\n", t.selection),
                     ),
             );
+        let frame = frame.downgrade();
         if let Some((label, run)) = action {
+            let frame = frame.clone();
             said = said.child(
                 kit::button(&t, "status-action", label, kit::Kind::Plain)
                     .debug_selector(|| "status-action".into())
                     .on_click(move |_, window, cx| {
+                        // Taken up, an offer has no more to say. A failure is
+                        // still one, and who said what is under way takes
+                        // that back. Before it runs: it may say something.
+                        if !failure && !lasts {
+                            let _ = frame.update(cx, |f, cx| f.withdraw(at, cx));
+                        }
                         let run = run.clone();
                         window.defer(cx, move |window, cx| run(window, cx));
                     }),
@@ -1159,7 +1167,6 @@ fn notice_column(
         }
         notice = notice.child(said);
         // Every word on it closes, a failure and words not yet stale alike.
-        let frame = frame.downgrade();
         notice = notice.child(
             kit::close(&t, "status-close", None).on_click(move |_, _, cx| {
                 let _ = frame.update(cx, |f, cx| f.withdraw(at, cx));
