@@ -180,13 +180,9 @@ pub(crate) const CAPTURE: [&str; 7] = ["capture-pane", "-p", "-e", "-J", "-S", "
 /// pane's updates; a viewer asks [`crate::engine::Engine::history`].
 pub async fn capture(backend: &dyn Backend, pane: PaneId) -> Result<String> {
     let target = format!("%{pane}");
-    tokio::time::timeout(
-        BUDGET,
-        backend.command(&[&CAPTURE[..], &[&target]].concat()),
-    )
-    .await
-    .context("capture-pane took too long")?
-    .context("capture-pane")
+    (backend.command_within(&[&CAPTURE[..], &[&target]].concat(), BUDGET))
+        .await
+        .context("capture-pane")
 }
 
 fn clip(line: &str) -> String {

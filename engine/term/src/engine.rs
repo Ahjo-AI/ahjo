@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -44,8 +44,10 @@ use crate::backend::Backend;
 use crate::control::{self, Event, Notification, PaneId};
 use crate::utf8::Utf8Gate;
 
+mod answering;
 mod delivery;
-use delivery::{Deliveries, Delivery, Readiness, Withheld};
+use answering::{Answering, Unanswered};
+use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 pub use delivery::{
     Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
 };
@@ -177,7 +179,13 @@ pub struct Engine {
 }
 
 struct Shared {
+    /// What is asked of the server goes through here ([`answering`]).
     backend: Arc<dyn Backend>,
+    /// The backend itself, for the listing.
+    unguarded: Arc<dyn Backend>,
+    /// The last listing failed because the server did not answer in time.
+    /// Changes with [`State::unlisted`], under its lock.
+    is_silent: Arc<AtomicBool>,
     lazy: bool,
     timings: EngineTimings,
     state: Mutex<State>,
@@ -206,14 +214,15 @@ struct State {
     /// Why the last listing failed, if it did: the sessions and their names
     /// are then those of an earlier one, or none.
     unlisted: Option<String>,
-    /// It failed because the server did not answer in time.
-    is_silent: bool,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
     /// Sessions launched to run a harness that no listing has held yet
     /// ([`Engine::runs_harness`]). One that the next listing lacks has gone,
     /// and its id may come again.
     launched: HashMap<String, Start>,
+    /// The panes some of whose keys were refused, as their server did not
+    /// answer.
+    refused: HashMap<PaneId, Left>,
 }
 
 /// A server whose last listing failed ([`Engine::unlisted`]).
@@ -521,8 +530,15 @@ impl Engine {
 
     fn start_mode(backend: impl Backend, lazy: bool, timings: EngineTimings) -> Engine {
         let (generation, _) = watch::channel(0);
+        let unguarded: Arc<dyn Backend> = Arc::new(backend);
+        let is_silent = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
-            backend: Arc::new(backend),
+            backend: Arc::new(Answering {
+                backend: unguarded.clone(),
+                is_silent: is_silent.clone(),
+            }),
+            unguarded,
+            is_silent,
             lazy,
             timings,
             state: Mutex::new(State::default()),
@@ -856,7 +872,7 @@ impl Engine {
         let why = state.unlisted.clone()?;
         Some(Unlisted {
             why,
-            is_silent: state.is_silent,
+            is_silent: self.shared.is_silent.load(Ordering::SeqCst),
             listed_at: state.listed_at,
         })
     }
@@ -870,10 +886,9 @@ impl Engine {
         }
         let told = {
             let mut state = self.shared.state.lock().unwrap();
-            let told = !state.is_silent;
+            let told = !self.shared.is_silent.swap(true, Ordering::SeqCst);
             if told {
                 state.unlisted = Some(no_answer(wait));
-                state.is_silent = true;
             }
             told
         };
@@ -911,10 +926,32 @@ impl Engine {
     }
 
     /// As [`Engine::send_input`], what a person types at a client. Keys
-    /// typed for a harness that has gone go nowhere, and `by` is told.
+    /// typed for a harness that has gone go nowhere, and `by` is told. So do
+    /// keys a silent server has no room for, with what `by` types there until
+    /// it pauses: were the rest taken once the server answers, a line without
+    /// its middle would be run.
     pub async fn type_input(&self, pane: PaneId, data: Vec<u8>, by: Typist) -> Result<()> {
-        let by = Some(by);
-        self.input(delivery::Input { pane, data, by }).await
+        let now = tokio::time::Instant::now();
+        if let Some(refused) = self.shared.state.lock().unwrap().refused.get_mut(&pane)
+            && refused.takes(&by, delivery::is_ctrl_c(&data), now)
+        {
+            return Ok(());
+        }
+        let typist = Some(by.clone());
+        let input = delivery::Input {
+            pane,
+            data,
+            by: typist,
+        };
+        let taken = self.input(input).await;
+        if taken.as_ref().is_err_and(|error| error.is::<Unanswered>()) {
+            let now = tokio::time::Instant::now();
+            let mut state = self.shared.state.lock().unwrap();
+            state.refused.retain(|_, refused| !refused.is_over(now));
+            let refused = state.refused.entry(pane);
+            (refused.or_insert_with(|| Left::unanswered(pane, now))).refuse(&by, now);
+        }
+        taken
     }
 
     async fn input(&self, input: delivery::Input) -> Result<()> {
@@ -1094,7 +1131,7 @@ impl Engine {
         if mode.trim() == "manual" {
             bail!("This window has a pinned size and cannot be resized by viewers");
         }
-        let requests = {
+        let (owner, before, requests) = {
             let mut state = self.shared.state.lock().unwrap();
             let owner = state
                 .panes
@@ -1104,18 +1141,32 @@ impl Engine {
                 .clone();
             let session = state.sessions.get_mut(&owner).context("unknown session")?;
             session.need_output();
-            let changed = session.seat.replace(holder) != Some(holder);
+            let before = session.seat.replace(holder);
             let requests = session.requests.clone();
             drop(state);
-            if changed {
+            if before != Some(holder) {
                 self.shared.bump();
             }
-            requests
+            (owner, before, requests)
         };
         let (cols, rows) = (cols.clamp(1, MAX_GRID), rows.clamp(1, MAX_GRID));
-        self.shared
-            .tell(&requests, Request::Claim { cols, rows })
-            .await
+        let claim = Request::Claim { cols, rows };
+        let taken = self.shared.tell(&requests, claim).await;
+        if taken.is_err() && before != Some(holder) {
+            // Whoever had the seat still sizes the window.
+            {
+                let mut state = self.shared.state.lock().unwrap();
+                let session = state.sessions.get_mut(&owner);
+                if let Some(session) = session.filter(|s| s.seat == Some(holder)) {
+                    session.seat = before;
+                }
+            }
+            self.shared.bump();
+            if before.is_none() {
+                let _ = self.shared.give_back(&requests);
+            }
+        }
+        taken
     }
 
     /// Gives the pane's session's sizing seat back, if `holder` has it: our
@@ -1139,7 +1190,7 @@ impl Engine {
             self.shared.bump();
             requests
         };
-        self.shared.tell(&requests, Request::Release).await
+        self.shared.give_back(&requests)
     }
 
     /// Reads every session's badge facts again, for a browser that has just
@@ -1172,7 +1223,7 @@ impl Engine {
         }
         self.shared.bump();
         for requests in held {
-            let _ = self.shared.tell(&requests, Request::Release).await;
+            let _ = self.shared.give_back(&requests);
         }
     }
 
@@ -1208,6 +1259,35 @@ impl Drop for Engine {
 }
 
 impl Pane {
+    fn new(
+        session: &str,
+        command: &str,
+        (rows, cols): (NonZeroU16, NonZeroU16),
+        replace_invalid_utf8: bool,
+    ) -> Pane {
+        Pane {
+            owner: session.to_owned(),
+            command: command.to_owned(),
+            screen: pane_screen(rows, cols, replace_invalid_utf8),
+            synced: false,
+            seeding: false,
+            capture: None,
+            capture_size: None,
+            seed: 0,
+            wrote_seeding: false,
+            pausing: false,
+            held: None,
+            viewers: None,
+            changes: 0,
+            utf8: Utf8Gate::new(replace_invalid_utf8),
+            waiting: None,
+            looked: 0,
+            input_at: None,
+            resized: None,
+            reading: None,
+        }
+    }
+
     /// Reads the screen for a waiting prompt if it changed since the last
     /// look. True if whether it waits, or what it asks, changed.
     fn look(&mut self) -> bool {
@@ -1281,7 +1361,7 @@ impl Shared {
     async fn tell(&self, requests: &mpsc::Sender<Request>, request: Request) -> Result<()> {
         let mut changed = self.generation.subscribe();
         let silent = async {
-            while !self.state.lock().unwrap().is_silent {
+            while !self.is_silent.load(Ordering::SeqCst) {
                 if changed.changed().await.is_err() {
                     return;
                 }
@@ -1294,8 +1374,26 @@ impl Shared {
                     .send(request);
                 Ok(())
             }
-            () = silent => bail!("its server does not answer"),
-            () = tokio::time::sleep(ANSWERS_WITHIN) => bail!(no_answer(ANSWERS_WITHIN)),
+            () = silent => bail!(Unanswered),
+            () = tokio::time::sleep(ANSWERS_WITHIN) => bail!(Unanswered),
+        }
+    }
+
+    /// Has a session's follower stop sizing its window. Never lost, or the
+    /// window would keep a size nobody looks at, and never waited for: with
+    /// the queue full it goes in as soon as there is room, ahead of whatever
+    /// asks for room later.
+    fn give_back(&self, requests: &mpsc::Sender<Request>) -> Result<()> {
+        match requests.try_send(Request::Release) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                bail!("the connection to the session has ended")
+            }
+            Err(mpsc::error::TrySendError::Full(release)) => {
+                let requests = requests.clone();
+                tokio::spawn(async move { requests.send(release).await });
+                Ok(())
+            }
         }
     }
 
@@ -1316,12 +1414,12 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         };
         let mut is_silent = false;
         let read = tokio::time::timeout(ANSWERS_WITHIN, async {
-            let found = list_sessions(shared.backend.as_ref()).await?;
+            let found = list_sessions(shared.unguarded.as_ref()).await?;
             // Three server-wide reads, independent of the number of
             // sessions, keep list-only clients cheap on a large fleet.
             let discovers = shared.lazy && !found.is_empty();
             let discovered = if discovers {
-                discover_all(shared.backend.as_ref()).await
+                discover_all(shared.unguarded.as_ref()).await
             } else {
                 None
             };
@@ -1425,7 +1523,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
             }
             let mut tells = state.unlisted != unlisted;
             state.unlisted = unlisted;
-            state.is_silent = is_silent;
+            shared.is_silent.store(is_silent, Ordering::SeqCst);
             tells |= !std::mem::replace(&mut state.listed, true);
             // Followers read the panes of an engine that is not lazy.
             for session in state.sessions.values_mut().filter(|_| shared.lazy) {
@@ -1642,27 +1740,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
         let (id, cols, rows) = (*id, *cols, *rows);
         let pane = state.panes.entry(id).or_insert_with(|| {
             changed = true;
-            Pane {
-                owner: session.to_owned(),
-                command: command.clone(),
-                screen: pane_screen(rows, cols, false),
-                synced: false,
-                seeding: false,
-                capture: None,
-                capture_size: None,
-                seed: 0,
-                wrote_seeding: false,
-                pausing: false,
-                held: None,
-                viewers: None,
-                changes: 0,
-                utf8: Utf8Gate::new(false),
-                waiting: None,
-                looked: 0,
-                input_at: None,
-                resized: None,
-                reading: None,
-            }
+            Pane::new(session, command, (rows, cols), false)
         });
         if pane.command != *command {
             pane.command.clone_from(command);
@@ -1754,7 +1832,7 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
         for id in panes {
             let target = format!("%{id}");
             let args = ["capture-pane", "-p", "-t", &target];
-            let asked = shared.backend.command(&args);
+            let asked = shared.unguarded.command(&args);
             let text = match tokio::time::timeout(ANSWERS_WITHIN, asked).await {
                 Ok(Ok(text)) => text,
                 Ok(Err(_)) => continue,
@@ -2558,7 +2636,15 @@ async fn follow_inner(
                 Some(Request::Claim { cols, rows }) => {
                     seat.claim(session, cols, rows, &mut out, &mut pending);
                 }
-                Some(Request::Release) => seat.release(session, &mut out, &mut pending),
+                Some(Request::Release) => {
+                    // Whoever has taken the seat since sizes the window.
+                    let state = shared.state.lock().unwrap();
+                    let is_free = (state.sessions.get(session)).is_none_or(|s| s.seat.is_none());
+                    drop(state);
+                    if is_free {
+                        seat.release(session, &mut out, &mut pending);
+                    }
+                }
                 Some(Request::RefreshFacts) => request_facts(session, &mut out, &mut pending),
                 Some(Request::History(id)) => {
                     let mut state = shared.state.lock().unwrap();
@@ -3140,27 +3226,7 @@ fn on_reply(
                 let (id, cols, rows) = (*id, *cols, *rows);
                 let pane = state.panes.entry(id).or_insert_with(|| {
                     changed = true;
-                    Pane {
-                        owner: session.to_owned(),
-                        command: command.clone(),
-                        screen: pane_screen(rows, cols, replace_invalid_utf8),
-                        synced: false,
-                        seeding: false,
-                        capture: None,
-                        capture_size: None,
-                        seed: 0,
-                        wrote_seeding: false,
-                        pausing: false,
-                        held: None,
-                        viewers: None,
-                        changes: 0,
-                        utf8: Utf8Gate::new(replace_invalid_utf8),
-                        waiting: None,
-                        looked: 0,
-                        input_at: None,
-                        resized: None,
-                        reading: None,
-                    }
+                    Pane::new(session, command, (rows, cols), replace_invalid_utf8)
                 });
                 if pane.owner != session {
                     continue;
@@ -3512,5 +3578,164 @@ mod tests {
         assert!(!says(
             "error connecting to /tmp/can't find session: owned/tmux (Permission denied)"
         ));
+    }
+
+    /// A server that never answers.
+    struct Mute;
+
+    impl Backend for Mute {
+        fn command<'a>(&'a self, _: &'a [&'a str]) -> crate::backend::Reply<'a, String> {
+            Box::pin(std::future::pending())
+        }
+        fn create_session<'a>(
+            &'a self,
+            _: &'a crate::SessionSpec,
+        ) -> crate::backend::Reply<'a, crate::SessionRef> {
+            Box::pin(std::future::pending())
+        }
+        fn kill_session<'a>(&'a self, _: &'a crate::SessionRef) -> crate::backend::Reply<'a, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn size<'a>(&'a self, _: &'a str, _: u16, _: u16) -> crate::backend::Reply<'a, ()> {
+            Box::pin(std::future::pending())
+        }
+        fn stream<'a>(
+            &'a self,
+            _: &'a [&'a str],
+        ) -> crate::backend::Reply<'a, crate::backend::Stream> {
+            Box::pin(std::future::pending())
+        }
+        fn attach<'a>(&'a self, _: &'a str) -> crate::backend::Attaching<'a> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// An engine on [`Mute`] with pane 7 of a session, and that session's
+    /// queue, which the test empties as a follower would.
+    fn mute() -> (Engine, mpsc::Receiver<Request>) {
+        let engine = Engine::start_lazy(Mute);
+        let (requests, queue) = mpsc::channel(64);
+        let size = NonZeroU16::new(24).unwrap();
+        let mut state = engine.shared.state.lock().unwrap();
+        let pane = Pane::new("$0", "sh", (size, size), false);
+        state.panes.insert(7, pane);
+        let session = Session {
+            replace_invalid_utf8: false,
+            name: "it".to_owned(),
+            panes: vec![7],
+            requests,
+            seat: None,
+            facts: None,
+            activity: Activity::default(),
+            follow: None,
+            following: true,
+            read: None,
+            tried: None,
+            harness: false,
+            start: Start::default(),
+            was_read: true,
+        };
+        state.sessions.insert("$0".to_owned(), session);
+        drop(state);
+        (engine, queue)
+    }
+
+    /// Everything queued: the keys of each input, and the name of the rest.
+    fn queued(queue: &mut mpsc::Receiver<Request>) -> Vec<String> {
+        std::iter::from_fn(|| queue.try_recv().ok())
+            .map(|request| match request {
+                Request::Input(input) => String::from_utf8(input.data).unwrap(),
+                Request::Release => "release".to_owned(),
+                Request::Claim { cols, .. } => format!("claim {cols}"),
+                _ => "other".to_owned(),
+            })
+            .collect()
+    }
+
+    /// Keys refused while a server is silent are not followed by the rest of
+    /// their line, and its Enter, once it answers: half a line would be run.
+    /// Who typed them is told, and is heard again after a pause.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_with_keys_refused_is_not_ended() {
+        let (engine, mut queue) = mute();
+        let (untaken, mut told) = mpsc::unbounded_channel();
+        let by = Typist { pane: 107, untaken };
+        let types = async |keys: &str| {
+            engine
+                .type_input(7, keys.as_bytes().to_vec(), by.clone())
+                .await
+        };
+        for _ in 0..64 {
+            types("a").await.unwrap();
+        }
+        assert!(told.try_recv().is_err(), "all wait for the server");
+        types("b").await.unwrap_err();
+        assert_eq!(told.try_recv().ok(), Some((107, Untaken::NoAnswer)));
+
+        // The server answers, and there is room again.
+        assert_eq!(queued(&mut queue), vec!["a"; 64]);
+        for keys in ["c", "\r"] {
+            types(keys).await.unwrap();
+        }
+        assert_eq!(queued(&mut queue), Vec::<String>::new());
+        // Another client's keys are its own.
+        let (untaken, mut other_told) = mpsc::unbounded_channel();
+        let other = Typist { pane: 7, untaken };
+        engine.type_input(7, b"d".to_vec(), other).await.unwrap();
+        assert_eq!(queued(&mut queue), ["d"]);
+        assert!(told.try_recv().is_err() && other_told.try_recv().is_err());
+
+        // Ctrl+C gives the line up, as a pause does.
+        types("\x03").await.unwrap();
+        types("e").await.unwrap();
+        assert_eq!(queued(&mut queue), ["\x03", "e"]);
+        for _ in 0..64 {
+            types("a").await.unwrap();
+        }
+        types("b").await.unwrap_err();
+        queued(&mut queue);
+        tokio::time::advance(delivery::TYPING_PAUSE).await;
+        types("f").await.unwrap();
+        assert_eq!(queued(&mut queue), ["f"]);
+    }
+
+    /// The seat given back while a server is silent is given back to it too,
+    /// before whatever is asked for later, and nobody waits for that.
+    #[tokio::test(start_paused = true)]
+    async fn a_seat_given_back_to_a_silent_server_is_not_kept() {
+        for all in [false, true] {
+            let (engine, mut queue) = mute();
+            let seat = |holder| {
+                let mut state = engine.shared.state.lock().unwrap();
+                state.sessions.get_mut("$0").unwrap().seat = holder;
+            };
+            seat(Some(1));
+            for _ in 0..64 {
+                engine.send_input(7, b"a".to_vec()).await.unwrap();
+            }
+            let begun = tokio::time::Instant::now();
+            match all {
+                true => engine.release_all(1).await,
+                false => engine.release(7, 1).await.unwrap(),
+            }
+            assert_eq!(begun.elapsed(), Duration::ZERO);
+            tokio::task::yield_now().await;
+            queued(&mut queue);
+            tokio::task::yield_now().await;
+            assert_eq!(queued(&mut queue), ["release"], "all: {all}");
+        }
+    }
+
+    /// The limit is where every question goes through, so none is without.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_to_a_silent_server_has_a_limit_and_then_is_refused_at_once() {
+        let (engine, _queue) = mute();
+        let ask = async || engine.backend().command(&["display-message"]).await;
+        assert!(ask().await.unwrap_err().is::<Unanswered>());
+        engine.fresh().await;
+        let begun = tokio::time::Instant::now();
+        assert!(ask().await.unwrap_err().is::<Unanswered>());
+        assert!(engine.claim(7, 1, 80, 24).await.is_err());
+        assert_eq!(begun.elapsed(), Duration::ZERO);
     }
 }

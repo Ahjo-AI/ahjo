@@ -99,6 +99,8 @@ pub enum Untaken {
     HarnessGone,
     /// They waited behind a text that someone else gave up with Ctrl+C.
     GivenUp,
+    /// The terminal's server did not answer, and no more could wait for it.
+    NoAnswer,
 }
 
 /// The client a person typed keys at, told when the keys go nowhere.
@@ -701,15 +703,22 @@ enum Queued {
     Input(Input),
 }
 
-/// A pane whose harness has gone while someone may still be typing for it.
-struct Left {
+/// Whether these keys are the Ctrl+C that gives up what was typed.
+pub(super) fn is_ctrl_c(data: &[u8]) -> bool {
+    data == [0x03]
+}
+
+/// A pane some of whose keys went nowhere, as its harness has gone or its
+/// server did not answer, while someone may still be typing the rest.
+pub(super) struct Left {
     pane: PaneId,
-    /// Until when what a client not in `typing` types is for the harness.
+    why: Untaken,
+    /// Until when what a client not in `typing` types goes nowhere too.
     until: Instant,
     typing: Vec<Typing>,
 }
 
-/// A client that has typed since the harness went.
+/// A client that has typed since.
 struct Typing {
     by: Typist,
     until: Instant,
@@ -718,13 +727,41 @@ struct Typing {
 }
 
 impl Left {
-    /// Whether what `by` types at `now` is still for the harness and goes
-    /// nowhere. It hears so, again after each [`TYPING_PAUSE`] it types on.
-    fn takes(&mut self, by: &Typist, is_ctrl_c: bool, now: Instant) -> bool {
+    /// No key of a pane went nowhere yet, at `now`, for want of an answer.
+    pub fn unanswered(pane: PaneId, now: Instant) -> Left {
+        Left {
+            pane,
+            why: Untaken::NoAnswer,
+            until: now,
+            typing: vec![],
+        }
+    }
+
+    /// Keys of `by` went nowhere at `now`: it is told, and what it types on
+    /// goes nowhere too ([`Left::takes`]).
+    pub fn refuse(&mut self, by: &Typist, now: Instant) {
+        self.typing.retain(|typing| !typing.by.is(by));
+        self.typing.push(Typing {
+            by: by.clone(),
+            until: now + TYPING_PAUSE,
+            told: now,
+        });
+        by.tell(self.why);
+    }
+
+    /// Whether whoever typed there has paused since.
+    pub fn is_over(&self, now: Instant) -> bool {
+        self.typing.iter().all(|typing| typing.until <= now)
+    }
+
+    /// Whether what `by` types at `now` belongs to what went nowhere, and
+    /// goes there too. It hears so, again after each [`TYPING_PAUSE`] it
+    /// types on.
+    pub fn takes(&mut self, by: &Typist, is_ctrl_c: bool, now: Instant) -> bool {
         let known = (self.typing.iter_mut()).find(|typing| typing.by.is(by));
         let until = known.as_ref().map_or(self.until, |typing| typing.until);
         let takes = !is_ctrl_c && now < until;
-        // After Ctrl+C or a pause what it types is for the shell.
+        // After Ctrl+C or a pause what it types is a new line.
         let until = if takes { now + TYPING_PAUSE } else { now };
         let tells = match known {
             Some(typing) => {
@@ -743,7 +780,7 @@ impl Left {
             }
         };
         if tells {
-            by.tell(Untaken::HarnessGone);
+            by.tell(self.why);
         }
         takes
     }
@@ -796,7 +833,7 @@ impl Deliveries {
     ) {
         input.data = shown_paste(input.data);
         let pane = input.pane;
-        let is_ctrl_c = input.data == [0x03];
+        let is_ctrl_c = is_ctrl_c(&input.data);
         if let Some(by) = &input.by
             && let Some(left) = self.left.as_mut().filter(|left| left.pane == pane)
             && left.takes(by, is_ctrl_c, now)
@@ -877,6 +914,7 @@ impl Deliveries {
     fn harness_gone(&mut self, pane: PaneId, now: Instant) {
         let mut left = Left {
             pane,
+            why: Untaken::HarnessGone,
             until: now + TYPING_PAUSE,
             typing: vec![],
         };

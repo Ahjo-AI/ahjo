@@ -269,6 +269,7 @@ impl Channel for Terminal {
                     let why = match why {
                         Untaken::HarnessGone => contract::Untaken::AgentQuit,
                         Untaken::GivenUp => contract::Untaken::GivenUp,
+                        Untaken::NoAnswer => contract::Untaken::NoAnswer,
                     };
                     contract::input_untaken(pane, why)
                 }),
@@ -573,5 +574,43 @@ mod tests {
         is_typed(&own, "it-goes-on").await;
         drop(hangs);
         terminal.hub.stop().await;
+    }
+
+    /// Taking a terminal's size, as opening it or a resize of the app does,
+    /// and a text for its agent, each ask its server something first.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claim_or_a_send_on_a_server_that_does_not_answer_holds_up_no_other_terminal() {
+        for is_claim in [true, false] {
+            let (Some(own), Some(other)) = (Tmux::start(), Tmux::start()) else {
+                return;
+            };
+            let (mut terminal, _, [mine, theirs]) = client_of(&own, &other).await;
+            let (server, _) = terminal.hub.pane(theirs).unwrap();
+            server.engine.runs_harness("$0");
+            let asks = match is_claim {
+                true => Up::Claim(theirs, 100, 30),
+                false => Up::Send {
+                    pane: theirs,
+                    id: 1,
+                    enter: true,
+                    ready: true,
+                    above: None,
+                    text: "a brief".to_owned(),
+                },
+            };
+            let hangs = other.hang();
+            let frame = contract::encode_up(&asks);
+            // Before the server is known to be silent, and after.
+            for _ in 0..2 {
+                let received = terminal.receive(frame.clone());
+                (tokio::time::timeout(std::time::Duration::from_secs(20), received).await)
+                    .expect("the loop goes on");
+            }
+            type_all(&mut terminal, mine, &[b"echo it-goes-on\r"]).await;
+            is_typed(&own, "it-goes-on").await;
+            drop(hangs);
+            terminal.hub.stop().await;
+        }
     }
 }
