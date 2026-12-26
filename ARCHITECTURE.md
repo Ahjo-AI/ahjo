@@ -241,10 +241,8 @@ top what the page does.
 
 ## Stored data
 
-A stored file's schema number changes when a field is renamed or a field's
-meaning changes, together with an upgrade that moves older files on. An added
-optional field leaves the number as it is. The relays' upgrade
-(`engine/relays/src/state_upgrade.rs`) is the example to follow.
+When a change gives stored data a new shape, the existing data is converted once
+and compared with the old. The code that reads the old shape is then deleted.
 
 Host's records, the machine measurements its meter
 (`areas/host/node/src/meter`) appends while `[host] records` is set, are

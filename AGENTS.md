@@ -44,7 +44,8 @@ You own an outcome, such as a page being good on its journeys, and keep going
 until it is. Fix what the assigned outcome requires, wherever the cause lives. Push to main
 when the change passes the checks; CI runs the whole workspace on main too, and a
 red main is fixed forward by whoever broke it. Tell the other owners only when
-you change a `contract` or `kit/` interface they use. File unrelated findings separately.
+you change a `contract` or `kit/` interface they use. The `beads` skill says which
+findings become a Bead.
 
 When the user corrects the work or states a preference in your session rather
 than on the desk, carry it to the brain page it corrects before the task ends
