@@ -417,11 +417,12 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
     for kept in ahjo_node_kit::mcp::KEPT_FROM_CHATS {
         files = files.keeping_from_connectors(setup.dir.join(kept));
     }
-    // A misspelled path would withhold nothing; one made later counts, so
-    // this is said, not refused.
+    // A misspelled path withholds only the misspelled name; one made later
+    // counts, so this is said, not refused.
     for missing in files.roots.withheld_from_connectors_missing() {
         eprintln!(
-            "ahjo: [files] withheld_from_connectors {} is not there; it withholds nothing until it is",
+            "ahjo: [files] withheld_from_connectors {} is not there. It is withheld by that name \
+             all the same; if the name is misspelled, what was meant is not withheld",
             missing.display()
         );
     }

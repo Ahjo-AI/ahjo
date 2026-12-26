@@ -957,6 +957,20 @@ fn a_section_lent_for_the_other_pages_gives_way_on_its_own(cx: &mut TestAppConte
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
     assert!(is_open(cx), "Enter on it");
+    // The button is gone with the edge: the page shown has the keyboard.
+    click(cx, "tab-toy-a");
+    let on_page =
+        |cx: &mut VisualTestContext| cx.update(|w, cx| alpha().read(cx).focus.is_focused(w));
+    put_away(cx);
+    cx.update(|window, cx| window.blur(cx));
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert!(is_open(cx) && on_page(cx), "after Enter");
+    put_away(cx);
+    click(cx, "side-open");
+    assert!(is_open(cx) && on_page(cx), "after a click");
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

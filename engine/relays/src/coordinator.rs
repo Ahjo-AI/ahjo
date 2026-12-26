@@ -123,6 +123,14 @@ impl Drop for Inner {
 pub struct Coordinator {
     pub(crate) inner: Arc<Inner>,
 }
+/// The runs a node holds, from [`Coordinator::read_all`].
+pub struct RunsHeld {
+    /// Those that read, the oldest first.
+    pub runs: Vec<RunProjection>,
+    /// The id of each that does not, with why.
+    pub unread: Vec<(String, crate::Error)>,
+}
+
 impl Coordinator {
     /// The repositories this node's config names, which a step may work in.
     pub fn repositories(&self) -> Vec<String> {
@@ -254,12 +262,13 @@ impl Coordinator {
         ))
     }
     pub fn run(&self, id: &str) -> Result<RunProjection, crate::Error> {
-        // An id no run could have is no run either.
-        if self
-            .ledger(id)
-            .is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput)
-            || self.ledger(id).is_ok_and(|ledger| !ledger.path().exists())
-        {
+        let is_run = match self.ledger(id) {
+            // A file that cannot be looked at may still be there.
+            Ok(ledger) => ledger.path().try_exists().map_err(crate::error::io)?,
+            // An id no run could have is no run either.
+            Err(error) => error.kind() != io::ErrorKind::InvalidInput,
+        };
+        if !is_run {
             return Err(crate::Error::new(
                 "not_found",
                 format!("there is no run {id:?} on this node; ahjo run list shows its runs"),
@@ -276,7 +285,7 @@ impl Coordinator {
     pub fn frozen_relay(&self, id: &str) -> Result<ahjo_relay_model::Relay, crate::Error> {
         (|| -> io::Result<ahjo_relay_model::Relay> {
             let ledger = self.ledger(id)?;
-            if !ledger.path().exists() {
+            if !ledger.path().try_exists()? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "run not found"));
             }
             let path = self
@@ -317,6 +326,33 @@ impl Coordinator {
         })()
         .map_err(crate::error::io)
     }
+    /// Every run that can be read, the oldest first, and each that cannot
+    /// with why. No `runs` folder is no runs; one that cannot be listed is
+    /// the error, which a chat can read, so it does not say where the folder
+    /// is.
+    pub fn read_all(&self) -> Result<RunsHeld, crate::Error> {
+        let mut runs = Vec::new();
+        let mut unread = Vec::new();
+        let ids = crate::links::names_in(&self.inner.root.join("runs"), ".ndjson")
+            .map_err(|error| crate::Error::new("io", format!("runs: {error}")))?;
+        for id in ids {
+            match self.run(&id) {
+                Ok(run) => runs.push(run),
+                // Gone since it was listed, or a file no run could have.
+                Err(error) if error.code == "not_found" => {}
+                Err(error) => unread.push((id, error)),
+            }
+        }
+        runs.sort_by(|a, b| {
+            let parse = |value: &str| {
+                time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            };
+            (parse(&a.started_at), &a.run_id).cmp(&(parse(&b.started_at), &b.run_id))
+        });
+        Ok(RunsHeld { runs, unread })
+    }
+    /// The runs that can be read, in short.
     pub fn list(
         &self,
         relay: Option<&str>,
@@ -330,27 +366,7 @@ impl Coordinator {
                     .and_then(|slug| Store::new(&self.inner.root).read_relay(&slug).ok())
                     .map(|m| m.id)
             });
-            let mut views = Vec::new();
-            for entry in std::fs::read_dir(self.inner.root.join("runs"))? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if let Some(id) = name.strip_suffix(".ndjson")
-                    && let Ok(p) = self.run(id).map_err(crate::error::to_io)
-                {
-                    views.push(p);
-                }
-            }
-            views.sort_by(|a, b| {
-                let parse = |value: &str| {
-                    time::OffsetDateTime::parse(
-                        value,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .ok()
-                };
-                (parse(&a.started_at), &a.run_id).cmp(&(parse(&b.started_at), &b.run_id))
-            });
+            let views = self.read_all().map_err(crate::error::to_io)?.runs;
             let mut counts = BTreeMap::new();
             let mut summaries = Vec::new();
             for p in views {

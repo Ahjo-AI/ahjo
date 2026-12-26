@@ -914,22 +914,33 @@ pub(crate) async fn target(
 
 /// The session `wanted` names, by id or else by unique name.
 pub(crate) fn find(ctx: &Ctx, wanted: &str) -> Result<SessionInfo> {
+    let none = || format!("no session named {wanted}; ahjo session list shows them");
+    known(ctx, wanted)?.with_context(none)
+}
+
+/// The session `wanted` names; none when there is none. Refused when that is
+/// not known, as several have the name or a server could not be listed.
+pub(crate) fn known(ctx: &Ctx, wanted: &str) -> Result<Option<SessionInfo>> {
     let sessions = ctx.hub.sessions();
     if let Some(session) = sessions.iter().find(|s| s.id == wanted) {
-        return Ok(session.clone());
+        return Ok(Some(session.clone()));
     }
     let mut named = sessions.iter().filter(|s| s.name == wanted);
     match (named.next(), named.next()) {
-        (Some(session), None) => Ok(session.clone()),
+        (Some(session), None) => Ok(Some(session.clone())),
         (Some(_), Some(_)) => {
             bail!("several sessions are named {wanted}; give its id, as ahjo session list shows it")
         }
         (None, _) => {
             let unlisted = ctx.hub.unlisted();
-            let unlisted = unlisted.iter().map(|server| format!("; {server}"));
+            if unlisted.is_empty() {
+                return Ok(None);
+            }
+            let unlisted: Vec<String> = unlisted.iter().map(ToString::to_string).collect();
             bail!(
-                "no session named {wanted}; ahjo session list shows them{}",
-                unlisted.collect::<String>()
+                "it is not known whether there is a session {wanted}: none that could be listed \
+                 has the name, and {}",
+                unlisted.join("; ")
             )
         }
     }

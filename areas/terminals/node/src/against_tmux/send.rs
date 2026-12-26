@@ -9,7 +9,7 @@
 //! Linux and macOS only, as tmux is.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ahjo_term::backend::tmux::Socket;
@@ -807,6 +807,68 @@ async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
     engine.stop().await;
 }
 
+/// ahjo-5hx9: a harness that a shell's script runs gets its text. Once it has
+/// quit, a `read` the script is left at gets none: later lines of that text
+/// could reach the shell the script was started from.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_in_a_shells_script_gets_its_text_and_the_script_none() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\nprintf '\\033[?2004h'\n: > \"$1\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1\"\n",
+    );
+    let script = server.dir().join("wrapper.sh");
+    write_script(
+        &script,
+        format!(
+            "'{}' \"$1\"\n: > \"$1.over\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1.over\"\n",
+            harness.display()
+        ),
+    );
+    launched_shell(&server, &engine, "PS1='$ '\n").await;
+    let file = server.dir().join("read-by-harness");
+    let over = server.dir().join("read-by-harness.over");
+    let config = crate::launch::Config::parse("harness script bash").unwrap();
+    let request = crate::launch::Launch {
+        harness: "script".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "script".into(),
+        flags: format!("'{}' '{}'", script.display(), file.display()),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    eventually("the harness at work", || file.exists().then_some(())).await;
+    let sessions = engine.snapshot().sessions;
+    let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+    let wait = Duration::from_secs(20);
+    let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the brief", || {
+        read(&file).contains("a brief").then_some(())
+    })
+    .await;
+
+    eventually("the script without its harness", || {
+        over.exists().then_some(())
+    })
+    .await;
+    let sent = engine.deliver_when_ready(pane, "another".into(), true, wait);
+    let error = sent.await.unwrap().await.expect_err("the script got it");
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert_eq!(read(&over), "");
+    engine.stop().await;
+}
+
 /// ahjo-z6xf: a session marked as a harness's before the engine has listed
 /// it, as a launch that did not attach marks it, is one all the same. Which
 /// shell it was started from is not known then; a shell inside the pane's
@@ -862,6 +924,10 @@ struct Interrupted {
     /// own client stays until `lets_go` has a permit, so tmux does press it.
     ends_at_enter: Arc<AtomicBool>,
     lets_go: Arc<Semaphore>,
+    /// The server answers no listing, which `unheard` counts, and lets no
+    /// follower attach.
+    is_silent: Arc<AtomicBool>,
+    unheard: Arc<AtomicUsize>,
 }
 
 impl Interrupted {
@@ -871,6 +937,8 @@ impl Interrupted {
             opens: Arc::new(Semaphore::new(1)),
             ends_at_enter: Arc::default(),
             lets_go: Arc::new(Semaphore::new(0)),
+            is_silent: Arc::default(),
+            unheard: Arc::default(),
         }
     }
 }
@@ -892,6 +960,10 @@ impl Backend for Interrupted {
         self.socket.kill_session(session)
     }
     fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        if args[0] == "list-sessions" && self.is_silent.load(Ordering::SeqCst) {
+            self.unheard.fetch_add(1, Ordering::SeqCst);
+            return Box::pin(async { anyhow::bail!("no answer") });
+        }
         self.socket.command(args)
     }
     fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
@@ -903,6 +975,7 @@ impl Backend for Interrupted {
     fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
         Box::pin(async move {
             drop(self.opens.acquire().await?);
+            anyhow::ensure!(!self.is_silent.load(Ordering::SeqCst), "no answer");
             let mut client = self.socket.attach(session).await?;
             if !self.ends_at_enter.load(Ordering::SeqCst) {
                 return Ok(client);
@@ -1342,4 +1415,85 @@ async fn agent_seats_submit() {
         drop(server);
         let _ = std::fs::remove_dir_all(&folder);
     }
+}
+
+/// ahjo-72ri: a session whose control client ends while its server answers no
+/// listing may well live. It stays listed until a listing lacks it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_stays_listed_until_a_listing_lacks_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("agent", 80, 24);
+    let silent = Interrupted::new(&server);
+    let (is_silent, unheard) = (silent.is_silent.clone(), silent.unheard.clone());
+    let engine = Engine::start(silent);
+    seeded_pane(&engine).await;
+    let names = || -> Vec<String> {
+        let sessions = engine.sessions().into_iter();
+        sessions.map(|session| session.name).collect()
+    };
+
+    is_silent.store(true, Ordering::SeqCst);
+    server.run(&["detach-client", "-s", "agent"]);
+    // Nothing else asks for a listing: the engine has heard that its client
+    // ended, and has asked in vain.
+    eventually("a listing in vain", || {
+        (unheard.load(Ordering::SeqCst) > 0 && engine.unlisted().is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(names(), ["agent"]);
+
+    is_silent.store(false, Ordering::SeqCst);
+    let pane = seeded_pane(&engine).await;
+    assert!(engine.unlisted().is_none());
+    engine.send_input(pane, b"x".to_vec()).await.unwrap();
+
+    let heard = unheard.load(Ordering::SeqCst);
+    is_silent.store(true, Ordering::SeqCst);
+    server.run(&["new-session", "-d", "-s", "other", "sleep 600"]);
+    server.run(&["kill-session", "-t", "agent"]);
+    eventually("a listing in vain", || {
+        (unheard.load(Ordering::SeqCst) > heard && engine.unlisted().is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(names(), ["agent"]);
+    is_silent.store(false, Ordering::SeqCst);
+    engine.fresh().await;
+    eventually("the one that ended off the list", || {
+        (names() == ["other"]).then_some(())
+    })
+    .await;
+    engine.stop().await;
+}
+
+/// ahjo-72ri: a session listed just before its server falls silent has no
+/// panes yet and gets none. Whoever waits for the others is not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_could_not_be_followed_keeps_nobody_waiting() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("agent", 80, 24);
+    let mut silent = Interrupted::new(&server);
+    let opens = Arc::new(Semaphore::new(0));
+    silent.opens = opens.clone();
+    let is_silent = silent.is_silent.clone();
+    let engine = Engine::start(silent);
+    eventually("the session listed", || {
+        (engine.sessions().len() == 1).then_some(())
+    })
+    .await;
+
+    is_silent.store(true, Ordering::SeqCst);
+    // It waits already when the follower fails to attach.
+    let waits = tokio::time::timeout(Duration::from_secs(20), engine.ready());
+    let (waited, ()) = tokio::join!(waits, async { opens.add_permits(1) });
+    waited.expect("nothing is left to wait for");
+    eventually("a listing in vain", || engine.unlisted()).await;
+    assert_eq!(engine.sessions().len(), 1);
+
+    is_silent.store(false, Ordering::SeqCst);
+    seeded_pane(&engine).await;
+    engine.stop().await;
 }

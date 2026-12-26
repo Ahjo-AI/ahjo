@@ -20,6 +20,14 @@
 //! model = "opus"
 //! effort = "high"
 //! minutes = 30               # for one instruction
+//!
+//! [brain.backup]
+//! take_out = "~/bin/take-out" # takes files out of the backup of the sources for good, for
+//!                            # `brain take-out`: run as `take-out --sources FOLDER HASH...`, it
+//!                            # prints a line `gone HASH` for each that the backup does not hold
+//!                            # any more, and ends well once that is all of them. One without its
+//!                            # line leaves the work unfinished; the user is shown whatever else
+//!                            # it prints. Without this setting no backup is touched
 //! ```
 
 mod agent;
@@ -29,6 +37,7 @@ mod keyed;
 mod settings;
 mod signs;
 mod sum_up;
+pub mod taking_out;
 mod tender;
 mod wire;
 
@@ -101,13 +110,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         .filter_map(|folder| folder.canonicalize().ok())
         .collect();
     let folders = folders(own.into_iter().chain(&real));
-    let brain = Arc::new(Brain::open(&ahjo_brain_engine::Places {
-        pages: places.pages,
-        sources: places.sources,
-        index: places.index,
-        model: Some(places.model),
-        policy: String::new(),
-    })?);
+    let brain = Arc::new(Brain::open(&places.of_engine())?);
     let gardener = Arc::new(gardener::Gardener::open(
         brain.clone(),
         tender::Tender::new(tending, tools),
@@ -140,6 +143,7 @@ impl Area for Server {
         (unpushed.into_iter())
             .chain(meaning_fault(&self.brain))
             .chain(self.gardener.fault())
+            .chain(taking_out::fault(&self.data))
             .collect()
     }
 
@@ -305,16 +309,20 @@ impl Area for Server {
                 let judged = self.judged.clone();
                 move |brain, asked: SignJudge| judged.judge(brain, &asked)
             }),
-            self.tends(Effect::Reads, |gardener, _: StatusShow| {
-                let brain = &gardener.brain;
-                let (kept, stopped) = brain.kept()?;
-                Ok(BrainStatus {
-                    unpushed: brain.unpushed().map(wire::unpushed),
-                    kept: wire::kept(kept, stopped),
-                    lock_fault: brain.stuck_lock(),
-                    meaning_fault: meaning_fault(brain),
-                    tending_fault: gardener.fault(),
-                })
+            self.tends(Effect::Reads, {
+                let data = self.data.clone();
+                move |gardener, _: StatusShow| {
+                    let brain = &gardener.brain;
+                    let (kept, stopped) = brain.kept()?;
+                    Ok(BrainStatus {
+                        unpushed: brain.unpushed().map(wire::unpushed),
+                        kept: wire::kept(kept, stopped),
+                        lock_fault: brain.stuck_lock(),
+                        meaning_fault: meaning_fault(brain),
+                        tending_fault: gardener.fault(),
+                        taking_out_fault: taking_out::fault(&data),
+                    })
+                }
             }),
             self.tends(Effect::Reads, |gardener, _: TendingShow| {
                 Ok(gardener.shown())
