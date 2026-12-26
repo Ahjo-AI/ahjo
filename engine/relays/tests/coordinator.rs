@@ -2147,7 +2147,11 @@ fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
     assert_eq!(error.code, "run_unread");
     let file = format!("nothing was started: {first}.ndjson, line 1, column 1: not valid JSON");
     assert!(error.message.starts_with(&file), "{}", error.message);
-    let todo = format!("Move the run's files ({first}.*) out of the relays' runs folder");
+    // Moved away first, a run that did the work would have it done again.
+    let todo = format!(
+        "Repair it and restart the node. Only if that run did not do this work, move its files \
+         ({first}.*) out of the relays' runs folder instead"
+    );
     assert!(error.message.contains(&todo), "{}", error.message);
     assert!(!error.message.contains("sk-secret"), "{}", error.message);
     // Another run is surely the one, or no key was given.

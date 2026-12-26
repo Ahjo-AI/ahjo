@@ -125,6 +125,10 @@ pub fn untyped(why: Untaken, name: &str) -> String {
         Untaken::GivenUp => {
             "it waited behind a text for the agent, and both were given up with Ctrl+C elsewhere."
         }
+        Untaken::NoAnswer => {
+            "its terminal's server did not answer. What you typed before that may still arrive, \
+             so look before you press Enter."
+        }
     };
     format!("{name} did not get what you typed: {why}")
 }

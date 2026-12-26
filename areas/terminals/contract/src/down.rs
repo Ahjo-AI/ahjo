@@ -505,6 +505,7 @@ pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {
             why: match b.get(4)? {
                 0 => Untaken::AgentQuit,
                 1 => Untaken::GivenUp,
+                2 => Untaken::NoAnswer,
                 _ => return None,
             },
         },
@@ -541,6 +542,14 @@ mod tests {
             }),
             "an outcome it does not know is unknown"
         );
+    }
+
+    #[test]
+    fn decodes_each_reason_keys_went_nowhere() {
+        for why in [Untaken::AgentQuit, Untaken::GivenUp, Untaken::NoAnswer] {
+            let told = decode(&crate::input_untaken(7, why));
+            assert!(matches!(told, Some(Down::InputUntaken { pane: 7, why: w }) if w == why));
+        }
     }
 
     #[test]

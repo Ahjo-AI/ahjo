@@ -177,6 +177,13 @@ async fn a_freehand_seat_runs_a_step_to_its_done_line() {
     .unwrap();
     let workspace = server.dir().join("work");
     std::fs::create_dir(&workspace).unwrap();
+    // Its server stalls for longer than it is given elsewhere: the step waits.
+    server.new_session("other", 80, 24);
+    let hangs = server.hang();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(6));
+        drop(hangs);
+    });
     let run = coordinator
         .start_relay(RunStart {
             relay: "free".into(),
