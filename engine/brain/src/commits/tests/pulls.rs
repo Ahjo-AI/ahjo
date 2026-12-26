@@ -289,7 +289,7 @@ fn killed(point: &str, is_ahead: bool, is_git_too: bool) {
         let asked = unsafe { libc::kill(-group, 0) };
         asked != 0
     });
-    home.git(&["fsck", "--strict", "--no-dangling"]);
+    home.is_sound();
 
     // What Git's own words tell a person to do, and then all goes on.
     for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] {
