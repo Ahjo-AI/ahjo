@@ -54,6 +54,9 @@ pub struct Status {
     /// It says what is under way: whoever said it withdraws it.
     pub lasts: bool,
     pub action: Option<(String, Run)>,
+    /// What closing it does besides. Words replaced by others or withdrawn
+    /// are not closed.
+    pub closed: Option<Run>,
     /// Small pictures of what it is about, at most [`PICTURE_PIXELS`].
     pub pictures: Vec<Arc<Image>>,
 }
@@ -66,6 +69,7 @@ impl Status {
             failure: false,
             lasts: false,
             action: None,
+            closed: None,
             pictures: Vec::new(),
         }
     }
@@ -91,6 +95,12 @@ impl Status {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Rc::new(run)));
+        self
+    }
+
+    /// Does `run` too when the user closes it.
+    pub fn on_close(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.closed = Some(Rc::new(run));
         self
     }
 
@@ -1097,6 +1107,7 @@ fn notice_column(
         text,
         failure,
         action,
+        closed,
         pictures,
         ..
     }) = status
@@ -1160,11 +1171,14 @@ fn notice_column(
         notice = notice.child(said);
         // Every word on it closes, a failure and words not yet stale alike.
         let frame = frame.downgrade();
-        notice = notice.child(
-            kit::close(&t, "status-close", None).on_click(move |_, _, cx| {
+        notice = notice.child(kit::close(&t, "status-close", None).on_click(
+            move |_, window, cx| {
                 let _ = frame.update(cx, |f, cx| f.withdraw(at, cx));
-            }),
-        );
+                if let Some(run) = closed.clone() {
+                    window.defer(cx, move |window, cx| run(window, cx));
+                }
+            },
+        ));
         column = column.child(notice);
     }
     // The toast's words after the status line's, as they stand.
@@ -1825,8 +1839,13 @@ mod tests {
         use gpui::{Modifiers, VisualTestContext, point};
         cx.update(|cx| cx.set_global(Theme::default()));
         let frame = cx.new(|_| AppFrame::default());
+        let closed = Rc::new(RefCell::new(0));
+        let closes = closed.clone();
         frame.update(cx, |f, cx| {
-            f.report(Status::failure("Could not rename"), cx);
+            let closes = closes.clone();
+            let failure = Status::failure("Could not rename");
+            let failure = failure.on_close(move |_, _| *closes.borrow_mut() += 1);
+            f.report(failure, cx);
             f.toast("Copied", cx);
         });
         let pressed = Rc::new(RefCell::new(0));
@@ -1855,8 +1874,10 @@ mod tests {
             }
         }
         let close = cx.debug_bounds("status-close").expect("drawn").center();
+        assert_eq!(*closed.borrow(), 0);
         cx.simulate_click(close, none);
         assert!(frame.read_with(cx, |f, _| f.status_shown().is_none()));
+        assert_eq!(*closed.borrow(), 1, "and what closing it does is done");
         assert_eq!(*pressed.borrow(), 1);
     }
 
