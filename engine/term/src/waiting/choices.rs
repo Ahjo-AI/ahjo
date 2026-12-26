@@ -373,11 +373,14 @@ mod tests {
     }
 
     #[test]
-    fn a_question_in_a_small_pane_is_known_by_its_page() {
+    fn a_question_is_known_by_its_heading_with_a_page_or_a_countdown() {
         let footer = "  pgup/pgdn to page | tab to add notes | enter to submit answer";
         for heading in [
             "  page 2/10 · Q1/1",
             "  page 2/10 · auto-resolves in 0m 59s",
+            "  Question 1/1 · page 2/3 (pgup/pgdn)",
+            "  Question 1/1 · auto-resolves in 0m 59s",
+            "  Question 1/1 (1 unanswered) · page 2/3",
         ] {
             let rows = [
                 heading,

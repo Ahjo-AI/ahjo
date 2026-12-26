@@ -117,6 +117,21 @@ pub(crate) fn said(text: String, issue: Option<&str>, to_agent: bool) -> Result<
     Ok(text)
 }
 
+/// `text` without the line that the connector it came by put first, and the
+/// blank line after it ([`ahjo_node_kit::mcp::ToolSet::mark`]). A line like it
+/// that the chat wrote stands below that one, and stays.
+fn unmarked(text: &str) -> &str {
+    let Some(set) = ahjo_node_kit::mcp::connector_set() else {
+        return text;
+    };
+    match ahjo_node_kit::from::split(text) {
+        Some((line, rest)) if line.contains(&format!(" · Ahjo connector {set} · call ")) => {
+            rest.strip_prefix('\n').unwrap_or(rest)
+        }
+        _ => text,
+    }
+}
+
 /// Where the agent in `session`'s `pane` is now. `kind` is its harness when
 /// known, else read from what the pane runs; a harness Ahjo cannot read
 /// counts as working while it writes.
@@ -988,7 +1003,8 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
             if takes == Some(Takes::Value) {
                 // The value is the connector's: no sender, and no file in
                 // its place.
-                ctx.hub.deliver_whole(pane, text).await?.await?;
+                let value = unmarked(&text).to_owned();
+                ctx.hub.deliver_whole(pane, value).await?.await?;
             } else {
                 let text = said(text, args.issue.as_deref(), true)?;
                 ctx.hub.deliver(pane, text, true).await?.await?;
@@ -1015,6 +1031,14 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
                     "{} asks {question:?}, but its options could not be read: look with \
                      session_show, then reply again",
                     info.name
+                ),
+                // It may be a draft that looks like options, and would take
+                // the letter.
+                (Some(menu), None) if menu.told.is_empty() => bail!(
+                    "{} asks {question:?}, and the screen does not show for sure what a key \
+                     does there. {}",
+                    info.name,
+                    offered(Some(menu), &info.name)
                 ),
                 _ if key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()) => {
                     key.as_bytes().to_vec()

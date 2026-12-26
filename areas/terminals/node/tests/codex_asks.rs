@@ -198,6 +198,24 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
     }
     assert_eq!(read(), before);
 
+    // Nor does a letter go into a form that may hold a draft like a list.
+    let list = "  Field 1/1\n  Server: server-1\n\n  Name the steps\n\n  › 1. Build it\n    \
+                2. Delete it\n\n  enter to submit | f6 to decline | esc to cancel";
+    std::fs::write(dir.join("codex.screen"), list).unwrap();
+    tmux.run(&["send-keys", "-t", "told", "Enter", "Enter"]);
+    listed(&node, "the list", |list| {
+        named(list, "told").to_string().contains("Name the steps")
+    })
+    .await;
+    for text in ["1", "y"] {
+        let reply = json!({"session": "told", "text": text});
+        let refused = node.call("session_reply", reply).await.unwrap_err();
+        let said = format!("{refused:?}");
+        assert!(said.contains("does not show for sure"), "{text}: {said}");
+    }
+    let shown = tmux.run(&["capture-pane", "-p", "-t", "told"]);
+    assert!(!shown.contains('y'), "{shown}");
+
     // A connector's form gets the value alone, whoever sends it.
     let form = "../../../engine/term/tests/fixtures/waiting/codex-form-words.txt";
     let form = Path::new(env!("CARGO_MANIFEST_DIR")).join(form);
