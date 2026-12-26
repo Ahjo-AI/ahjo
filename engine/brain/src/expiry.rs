@@ -5,6 +5,7 @@
 //! right under a heading, or above one. The day itself still holds, and days
 //! are UTC's.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -139,6 +140,7 @@ impl Shape {
 pub fn parts(body: &str) -> (Vec<Part>, Vec<String>) {
     let (mut parts, mut errors) = (Vec::new(), Vec::new());
     let shape = Shape::of(body);
+    let stray: HashSet<usize> = shape.stray.into_iter().collect();
     for (at, line) in shape.lines.into_iter().enumerate() {
         match line {
             Line::Marker(Some(until)) => parts.push(Part { line: at, until }),
@@ -146,7 +148,7 @@ pub fn parts(body: &str) -> (Vec<Part>, Vec<String>) {
                 "body line {}: expiry marker needs a valid YYYY-MM-DD date",
                 at + 1
             )),
-            _ if shape.stray.contains(&at) => errors.push(format!(
+            _ if stray.contains(&at) => errors.push(format!(
                 "body line {}: an expiry marker stands on a line of its own, outside quotes and \
                  other HTML",
                 at + 1

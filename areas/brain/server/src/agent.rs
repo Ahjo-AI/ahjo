@@ -31,6 +31,10 @@ const MOST_FOUND: usize = 1_000;
 /// How many letters of a text a tool gives when not told, and at most.
 const LETTERS: usize = 100_000;
 const MOST_LETTERS: usize = 200_000;
+/// The most bytes of a page that a chat which may not read writes: checking
+/// them holds up all other changes. The longest page of the user's brain had
+/// 199 KB in December 2026.
+const MOST_WRITTEN: usize = 256 * 1024;
 /// What a chat gets of a search and of a page when it names no limit: a search
 /// was 8 KB and a page 10 KB, before the chat could tell whether it is the
 /// one it wants (ahjo-k1dq.14). Of 207 pages found, 55% fit whole, and of the
@@ -559,6 +563,13 @@ pub fn tools(server: &Server) -> AgentTools {
                 done.map_err(|error| unplaced(brain, error, &name))
             }),
             server.runs(writes, |brain, asked: WritePage| {
+                let length = asked.content.len();
+                if length > MOST_WRITTEN && !mcp::may_read() {
+                    return Err(bad(format!(
+                        "a page written by a chat that may not read the brain has at most \
+                         {MOST_WRITTEN} bytes, and this has {length}: make several pages of it"
+                    )));
+                }
                 // An empty base is of a page that never was.
                 let is_first = asked
                     .base

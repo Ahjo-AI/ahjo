@@ -1,5 +1,6 @@
 //! One page: what its file says of it.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -166,10 +167,10 @@ impl Page {
 
     /// What it may be called: its slug, title and aliases, in lowercase.
     pub fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
+        let (mut names, mut known) = (Vec::new(), HashSet::new());
         for name in [&self.slug, &self.title].into_iter().chain(&self.aliases) {
             let name = name.trim().to_lowercase();
-            if !name.is_empty() && !names.contains(&name) {
+            if !name.is_empty() && known.insert(name.clone()) {
                 names.push(name);
             }
         }
