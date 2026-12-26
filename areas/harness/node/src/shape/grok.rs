@@ -1033,22 +1033,26 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
     let by_paths = front
         .get("paths")
         .is_some_and(|p| !p.is_empty() && p != "[]");
+    // A skill with `paths:` in its front matter is not in the
+    // first request (seen in a request); it loads later, when
+    // the files its paths name are in play. One that is also kept from
+    // the model is run by its slash command alone (08-skills).
+    let asked = super::asked(&front);
+    let (load, why) = match by_paths && !asked {
+        true => (
+            Load::Later,
+            Some("not in the first request; its paths name when it loads".to_owned()),
+        ),
+        false => super::when(asked),
+    };
     Some(SeenSkill {
         name,
         description,
         path: shown(file),
         target: file.parent().and_then(target).map(|p| shown(&p)),
         origin,
-        // A skill with `paths:` in its front matter is not in the
-        // first request (seen in a request); it loads later, when
-        // the files its paths name are in play.
-        load: if by_paths { Load::Later } else { Load::Start },
-        why: if by_paths {
-            Some("not in the first request; its paths name when it loads".to_owned())
-        } else {
-            (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
-                .then(|| "only when asked for by name".to_owned())
-        },
+        load,
+        why,
         ..SeenSkill::default()
     })
 }

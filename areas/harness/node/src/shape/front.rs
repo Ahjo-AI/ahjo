@@ -77,6 +77,99 @@ pub fn front(text: &str, of: Of) -> Result<BTreeMap<String, String>, Unread> {
     said(&lines, of).or_else(again).ok_or(Unread::Refused)
 }
 
+/// Whether a skill's `agents/openai.yaml` keeps it out of Codex's prompt
+/// until it is asked for by name: `allow_implicit_invocation: false` under
+/// `policy`. Codex 0.179.0 passes over a whole file in which something it
+/// knows has the wrong shape, and the skill is in the prompt. A text that
+/// another part of the file stands in for (`*name`) is not looked up here.
+pub fn codex_waits(text: &str) -> bool {
+    const FLAG: &str = "policy.allow_implicit_invocation";
+    const LISTS: &[&str] = &["policy.products", "dependencies.tools"];
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.len() > MOST {
+        return false;
+    }
+    // What is open around an event: the key whose value comes next in a
+    // table, or none in a list.
+    let mut open: Vec<Option<String>> = vec![];
+    let (mut known, mut documents, mut waits) = (BTreeSet::new(), 0, false);
+    for event in Parser::new_from_str(text) {
+        let Ok((event, _)) = event else {
+            return false;
+        };
+        let said = match &event {
+            Event::Scalar(text, style, ..) => (*style == ScalarStyle::Plain).then(|| &**text),
+            Event::SequenceStart(..) | Event::MappingStart(..) | Event::Alias(..) => None,
+            Event::SequenceEnd | Event::MappingEnd => {
+                open.pop();
+                if let Some(Some(key)) = open.last_mut() {
+                    key.clear();
+                }
+                continue;
+            }
+            Event::DocumentStart(..) => {
+                documents += 1;
+                continue;
+            }
+            _ => continue,
+        };
+        let table = matches!(event, Event::MappingStart(..));
+        let list = matches!(event, Event::SequenceStart(..));
+        let null = said.is_some_and(|text| ["", "~", "null", "Null", "NULL"].contains(&text));
+        // Known things stand no more than two tables down.
+        let path = match open.as_slice() {
+            [Some(one)] => one.clone(),
+            [Some(one), Some(two)] => format!("{one}.{two}"),
+            _ => String::new(),
+        };
+        let fits = match (open.as_slice(), &*path) {
+            ([], _) => table,
+            ([Some(one), Some(two), None], _) if one == "dependencies" && two == "tools" => table,
+            (_, "interface" | "dependencies" | "policy") => table || null,
+            (_, FLAG) => {
+                waits = said.is_some_and(|text| ["false", "False", "FALSE"].contains(&text));
+                waits || null || said.is_some_and(|t| ["true", "True", "TRUE"].contains(&t))
+            }
+            (_, path) if LISTS.contains(&path) => list || null,
+            _ => true,
+        };
+        // An empty key is one that comes next.
+        let is_key = matches!(open.last(), Some(Some(key)) if key.is_empty());
+        if is_key {
+            let key = match &event {
+                // None that Codex knows is empty or has a dot in it.
+                Event::Scalar(text, ..) if text.is_empty() || text.contains('.') => "?".to_owned(),
+                Event::Scalar(text, ..) => text.to_string(),
+                // A list or a table as a key is nothing Codex knows.
+                _ => return false,
+            };
+            let path = match open.as_slice() {
+                [_] => key.clone(),
+                [Some(one), _] => format!("{one}.{key}"),
+                _ => String::new(),
+            };
+            let is_known = ["interface", "dependencies", "policy", FLAG].contains(&&*path)
+                || LISTS.contains(&&*path);
+            if is_known && !known.insert(path) {
+                return false;
+            }
+            *open.last_mut().expect("a table is open") = Some(key);
+        } else if !fits {
+            return false;
+        } else if let Some(Some(key)) = open.last_mut()
+            && !(table || list)
+        {
+            key.clear();
+        }
+        if table {
+            open.push(Some(String::new()));
+        } else if list {
+            open.push(None);
+        }
+    }
+    waits && documents == 1
+}
+
 /// What Pi takes for the front matter: from the text's first dashes to the
 /// next line that begins with some, whatever comes after either.
 fn pi_lines(text: &str) -> Option<Vec<&str>> {
@@ -364,6 +457,54 @@ fn fields(yaml: &str, repeats: Repeats) -> Option<Vec<(String, Value)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each was put beside a skill, and the skills in the prompt of Codex
+    /// 0.179.0 looked at (`codex debug prompt-input`).
+    #[test]
+    fn codex_keeps_a_skill_out_of_its_prompt_as_its_settings_say() {
+        const NO: &str = "policy:\n  allow_implicit_invocation: false\n";
+        for waits in [
+            NO,
+            "policy:\n  allow_implicit_invocation: False\n",
+            "policy:\n  allow_implicit_invocation: FALSE\n",
+            "policy:\n  allow_implicit_invocation: !!bool false\n",
+            "policy: {allow_implicit_invocation: false}\n",
+            "policy:\r\n  allow_implicit_invocation: false\r\n",
+            &format!("---\n{NO}"),
+            &format!("{NO}...\n"),
+            &format!("\u{feff}{NO}"),
+            &format!("dependencies:\ninterface:\n{NO}"),
+            &format!("dependencies:\n  tools:\n    - {{value: x}}\n{NO}"),
+            &format!("interface:\n  display_name: 7\n{NO}"),
+            &format!("what: [1]\n{NO}"),
+            "policy:\n  other: 1\n  products: [codex]\n  allow_implicit_invocation: false\n",
+        ] {
+            assert!(codex_waits(waits), "{waits}");
+        }
+        for in_prompt in [
+            "",
+            "policy: 7\n",
+            "policy:\n  allow_implicit_invocation: true\n",
+            "policy:\n  allow_implicit_invocation: no\n",
+            "policy:\n  allow_implicit_invocation: \"false\"\n",
+            "policy:\n\tallow_implicit_invocation: false\n",
+            "allow_implicit_invocation: false\n",
+            "policy.allow_implicit_invocation: false\n",
+            "policy:\n  allow_implicit_invocation: true\n  allow_implicit_invocation: false\n",
+            &format!("{NO}{NO}"),
+            &format!("{NO}---\na: 1\n"),
+            &format!("{NO}  products: 7\n"),
+            &format!("interface: [\n{NO}"),
+            &format!("interface: 7\n{NO}"),
+            &format!("dependencies: 7\n{NO}"),
+            &format!("dependencies:\n  tools: 7\n{NO}"),
+            &format!("dependencies:\n  tools:\n    - 7\n{NO}"),
+        ] {
+            assert!(!codex_waits(in_prompt), "{in_prompt}");
+        }
+        // What nests without end takes no more than its text.
+        assert!(!codex_waits(&"[".repeat(MOST)));
+    }
 
     /// Each was put in a skill and a rule and `agy` run with them.
     #[test]

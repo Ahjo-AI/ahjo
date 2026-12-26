@@ -365,20 +365,24 @@ impl Inner {
         if let Some(items) = self.read_at(folder, marker.as_deref()) {
             return Ok((items, false));
         }
-        let json = match marker.as_deref().and_then(|m| self.kept_read(folder, m)) {
-            Some(json) => json,
+        let parse = |json: &str| super::beads_parse::parse(json, &self.node, folder);
+        let kept = marker.as_deref().and_then(|m| self.kept_read(folder, m));
+        let items = match kept.and_then(|json| parse(&json).ok()) {
+            Some(items) => items,
             None => {
                 let json = self.bd.list(folder).await?;
+                // One that makes no sense is not kept: bd is asked again.
+                let items = parse(&json)?;
                 if let Some(marker) = &marker
                     && let Err(e) = self.keep_read(folder, marker, &json)
                 {
                     // Only a node that starts again misses it: it asks bd.
                     eprintln!("work: keeping the last read of {folder}: {e}");
                 }
-                json
+                items
             }
         };
-        let items = Arc::new(super::beads_parse::parse(&json, &self.node, folder)?);
+        let items = Arc::new(items);
         self.stores.lock().unwrap().insert(
             folder.to_owned(),
             Read {
@@ -505,6 +509,10 @@ async fn rounds(work: Arc<Inner>) {
         let refreshing = requested > *work.refreshed.borrow();
         if refreshing {
             github = true;
+            // Every store is looked at again: one whose marker moved, or
+            // that has none, or that failed, is read, and its failures
+            // before this count no more.
+            attempts.clear();
         }
         let mut jobs = Vec::new();
         let mut due_stores = Vec::new();
@@ -516,10 +524,7 @@ async fn rounds(work: Arc<Inner>) {
                     let marker = beads::marker(&store.folder);
                     let unseen = marker.as_ref().err().cloned();
                     let last = attempts.get(&index);
-                    // A refresh looks at every store again: one whose marker
-                    // moved, or that has none, or that failed, is read.
-                    let due = refreshing
-                        || is_due(last, &marker, Instant::now())
+                    let due = is_due(last, &marker, Instant::now())
                         || last.is_some_and(|last| last.failures > 0)
                             && (work.read_at(&store.folder, marker.as_deref().ok())).is_some();
                     let attempt = Attempt::after(attempts.remove(&index), marker);
@@ -1222,9 +1227,12 @@ pub(super) mod tests {
             // The round's own look first notes that the read failed.
             tokio::task::yield_now().await;
             tokio::time::pause();
-            let passes = if another_reads { LOOK } else { AGAIN + LOOK };
-            tokio::time::advance(passes).await;
-            tokio::time::resume();
+            let paused = Instant::now();
+            if !another_reads {
+                // bd is run, which takes real time.
+                tokio::time::advance(AGAIN + LOOK).await;
+                tokio::time::resume();
+            }
             let shown = tokio::time::timeout(Duration::from_secs(8), async {
                 loop {
                     let snapshot = watching.next().await;
@@ -1235,10 +1243,67 @@ pub(super) mod tests {
             })
             .await
             .expect("the page kept the failed read");
+            // The paused clock goes from one timer to the next.
+            assert!(!another_reads || paused.elapsed() <= LOOK);
             assert_eq!(store(&shown, 0).error, None);
             assert_eq!(store(&shown, 0).items.as_ref().unwrap().len(), 4);
             assert_eq!(fake.runs("bd").len(), 2, "{another_reads}");
         }
+    }
+
+    /// A refresh starts the waits over: one pressed during an outage does
+    /// not put off the next try by itself.
+    #[tokio::test]
+    async fn a_refresh_while_reads_fail_lengthens_no_wait() {
+        let fake = Fake::new("outage", "exit 1", "exit 1");
+        let work = fake.work(vec![Project::Beads(Store {
+            folder: fake.store(),
+        })]);
+        let mut watching = work.subscribe();
+        while store(&*watching.next().await, 0).error.is_none() {}
+        for _ in 0..2 {
+            work.refreshed(work.refresh()).await;
+        }
+        assert_eq!(fake.runs("bd").len(), 3);
+        tokio::task::yield_now().await;
+        tokio::time::pause();
+        tokio::time::advance(AGAIN + LOOK).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while fake.runs("bd").len() < 4 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the refreshes put the next try off");
+    }
+
+    /// An answer that makes no sense was kept, and every read after it of the
+    /// same store took it from there.
+    #[tokio::test]
+    async fn an_answer_that_does_not_parse_is_not_kept() {
+        let answer = format!(
+            r#"if [ -f "${{0%/*}}/odd" ]; then echo '[{{"id": 7}}]'; exit 0; fi; {}"#,
+            fixture("beads.json")
+        );
+        let fake = Fake::new("odd-answer", "exit 1", &answer);
+        let work = Issues::keeping(
+            Config::default(),
+            "n1",
+            Gh::new("/nonexistent/gh-must-not-run"),
+            Bd::new(fake.dir.join("bd").display().to_string()),
+            Some(fake.dir.join("kept")),
+        );
+        std::fs::write(fake.dir.join("odd"), "").unwrap();
+        assert!(work.0.store(&fake.store()).await.is_err());
+        std::fs::remove_file(fake.dir.join("odd")).unwrap();
+        // One that an older node kept is passed over too.
+        let marker = beads::marker(&fake.store()).unwrap();
+        assert_eq!(work.0.kept_read(&fake.store(), &marker), None);
+        work.0.keep_read(&fake.store(), &marker, "[{").unwrap();
+        let (items, read) = work.0.store(&fake.store()).await.unwrap();
+        assert!(read && items.len() == 4);
+        assert_eq!(fake.runs("bd").len(), 2);
     }
 
     #[tokio::test]

@@ -30,6 +30,8 @@ pub(crate) struct Entry {
     pub origin: sh::Origin,
     /// The harnesses that see it, by name.
     pub seen: Vec<&'static str>,
+    /// When a harness loads it that does not at the start.
+    pub later: Vec<String>,
     /// Why a harness that finds it does not use it.
     pub why: Vec<String>,
     /// Whether a harness whose files Ahjo changes finds it.
@@ -55,6 +57,7 @@ pub(crate) fn entries(shapes: &[Shape]) -> Vec<Entry> {
                             path: s.path.clone(),
                             origin: s.origin,
                             seen: vec![],
+                            later: vec![],
                             why: vec![],
                             edits: false,
                         },
@@ -68,7 +71,14 @@ pub(crate) fn entries(shapes: &[Shape]) -> Vec<Entry> {
                 if let Some(w) = &s.why {
                     e.why.push(format!("{harness}: {w}"));
                 }
-            } else if !e.seen.contains(&harness) {
+                continue;
+            }
+            if s.load == Load::Later
+                && let Some(w) = &s.why
+            {
+                e.later.push(format!("{harness}: {w}"));
+            }
+            if !e.seen.contains(&harness) {
                 e.seen.push(harness);
             }
         }
@@ -268,13 +278,17 @@ impl HarnessPage {
                 &e.path, None, &home,
             ))),
         ));
+        for w in &e.later {
+            let when = ahjo_app_kit::widgets::select::words(sh::at_home(w, &home));
+            lines = lines.child(pane::line(t, "Loads", div().child(when)));
+        }
         for w in &e.why {
             lines = lines.child(pane::line(
                 t,
                 "Not used",
                 div()
                     .text_color(t.needs)
-                    .child(ahjo_app_kit::widgets::select::words(w.clone())),
+                    .child(ahjo_app_kit::widgets::select::words(sh::at_home(w, &home))),
             ));
         }
         facts = facts.child(lines);
@@ -362,6 +376,24 @@ mod tests {
         assert_eq!(matching(&all, "hand LEAVE").len(), 1);
         assert_eq!(matching(&all, "hnadoff").len(), 1, "a slip forgiven");
         assert!(matching(&all, "deploy").is_empty());
+    }
+
+    #[test]
+    fn a_skill_asked_for_by_name_is_seen_and_says_when_it_loads() {
+        let skill = |load, why: Option<&str>| SeenSkill {
+            path: "/home/u/a/SKILL.md".into(),
+            load,
+            why: why.map(str::to_owned),
+            ..SeenSkill::default()
+        };
+        let asked = skill(Load::Later, Some("only when asked for by name"));
+        let all = entries(&[
+            shape("claude", vec![asked]),
+            shape("codex", vec![skill(Load::Start, None)]),
+        ]);
+        assert_eq!(all[0].seen, ["Claude Code", "Codex"]);
+        assert_eq!(all[0].later, ["Claude Code: only when asked for by name"]);
+        assert!(all[0].why.is_empty());
     }
 
     #[test]

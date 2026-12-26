@@ -24,8 +24,8 @@
 //! Code may load it.
 
 use super::{
-    Roots, ancestors, below, git_root, glob, instruction, json_file, main_root, once, shadow,
-    shown, skills_in, source, with_imports,
+    BY_NAME, Roots, ancestors, below, git_root, glob, instruction, json_file, main_root, once,
+    shadow, shown, skills_in, source, with_imports,
 };
 use ahjo_harness_contract::shape::{
     Hook, HookAt, Instruction, Load, Origin, SeenSkill, Server, Setting, Shape, Source,
@@ -413,9 +413,9 @@ fn skills(
                 s.load = Load::Off;
                 s.why = Some(format!("switched off {by}"));
             }
-            "user-invocable-only" => {
-                s.load = Load::Off;
-                s.why = Some(format!("only when you type its name, {by}"));
+            "user-invocable-only" if s.load != Load::Off => {
+                s.load = Load::Later;
+                s.why = Some(format!("{BY_NAME}, {by}"));
             }
             "name-only" if s.load == Load::Start => {
                 s.why = Some(format!("listed by name only, {by}"));
