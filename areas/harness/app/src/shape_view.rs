@@ -411,7 +411,7 @@ impl HarnessPage {
                 }
                 Err(e) => {
                     v.shape = None;
-                    v.error = Some(e.to_string());
+                    v.error = Some(e.message);
                 }
             }
             cx.notify();
@@ -528,7 +528,7 @@ impl HarnessPage {
                 }
                 Err(e) => page
                     .host
-                    .report(Status::failure(format!("Not read: {e}")), cx),
+                    .report(Status::failure(format!("Not read: {}", e.message)), cx),
             }
             cx.notify();
         });
@@ -596,7 +596,7 @@ impl HarnessPage {
                 }
                 Err(e) => page
                     .host
-                    .report(Status::failure(format!("Not saved: {e}")), cx),
+                    .report(Status::failure(format!("Not saved: {}", e.message)), cx),
             }
             cx.notify();
         });
@@ -627,9 +627,10 @@ impl HarnessPage {
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }
-                Err(e) => page
-                    .host
-                    .report(Status::failure(format!("Hook not changed: {e}")), cx),
+                Err(e) => page.host.report(
+                    Status::failure(format!("Hook not changed: {}", e.message)),
+                    cx,
+                ),
             }
             cx.notify();
         };
@@ -783,9 +784,10 @@ impl HarnessPage {
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }
-                Err(e) => page
-                    .host
-                    .report(Status::failure(format!("Setting not changed: {e}")), cx),
+                Err(e) => page.host.report(
+                    Status::failure(format!("Setting not changed: {}", e.message)),
+                    cx,
+                ),
             }
             cx.notify();
         });

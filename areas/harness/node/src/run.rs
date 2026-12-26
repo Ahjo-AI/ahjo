@@ -60,7 +60,7 @@ pub async fn fetch(home: &Home, dir: &Path) -> Result<(), String> {
     command.arg("-C").arg(dir).args(["fetch", "--quiet"]);
     let output = match tokio::time::timeout(FETCH_TIMEOUT, command.output()).await {
         Err(_) => return Err("fetch took too long".into()),
-        Ok(Err(error)) => return Err(format!("running git: {error}")),
+        Ok(Err(error)) => return Err(ahjo_core::plain(&format!("running git: {error}"))),
         Ok(Ok(output)) => output,
     };
     if output.status.success() {

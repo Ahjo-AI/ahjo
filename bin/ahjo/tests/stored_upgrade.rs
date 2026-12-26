@@ -109,3 +109,105 @@ async fn a_node_with_a_torn_run_file_starts_and_its_terminals_answer() {
     assert_eq!(std::fs::read_to_string(kept).unwrap(), torn);
     node.stop().await;
 }
+
+/// An area that cannot open what is stored for it is closed alone: the node
+/// starts, its terminals answer, and the closed areas are named with why
+/// wherever one asks for them (ahjo-sbb7).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_that_cannot_open_its_stored_data_is_closed_and_the_node_starts() {
+    use ahjo_testkit::tmux::{Server, eventually, session_text};
+    use std::os::unix::fs::PermissionsExt;
+    let Some(tmux) = Server::start_in("ahjo-closed-area") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let areas = [
+        ahjo_terminals::LISTING,
+        ahjo_issue::LISTING,
+        ahjo_harness::LISTING,
+        ahjo_relays::LISTING,
+        ahjo_host::LISTING,
+    ];
+    let config = format!(
+        "[terminals]\nsocket = {:?}\n[host]\nsetup = \"\"\n",
+        tmux.socket_path()
+    );
+    let rights = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for (broken, is_file) in [("agents", true), ("agents", false), ("relays", false)] {
+        let dir = fresh_dir("ahjo-closed-area");
+        let path = dir.join(broken);
+        if is_file {
+            std::fs::write(&path, "private").unwrap();
+        } else {
+            std::fs::create_dir_all(&path).unwrap();
+            rights(&path, 0o000);
+            if std::fs::read_dir(&path).is_ok() {
+                // Root reads it all the same.
+                rights(&path, 0o700);
+                continue;
+            }
+        }
+        let started = Node::start_in(dir.clone(), &areas, &config).await;
+        if !is_file {
+            rights(&path, 0o700);
+        }
+        let node = started.unwrap_or_else(|e| panic!("{broken}: the node starts: {e:#}"));
+        let sessions = node.sessions();
+        eventually("the terminal answers", || {
+            session_text(sessions.as_ref(), "alpha")?
+                .contains('$')
+                .then_some(())
+        })
+        .await;
+        let listed = node.call("area_list", json!({})).await.unwrap();
+        let shown = node.call("host_show", json!({"full": true})).await.unwrap();
+        for area in listed["areas"].as_array().unwrap() {
+            let name = area["name"].as_str().unwrap();
+            // Relays reads the saved agents too.
+            let is_closed = ["harness", "relays"].contains(&name);
+            assert_eq!(area["state"] == "closed", is_closed, "{broken}: {listed}");
+            let events = (shown["events"].as_array().unwrap().iter())
+                .filter(|event| event["failure"] == true && event["kind"] == name)
+                .count();
+            assert_eq!(events, usize::from(is_closed), "{broken}: {shown}");
+            if is_closed {
+                let why = area["why"].as_str().unwrap();
+                let named = format!("`{broken}` in the node's folder ");
+                assert!(why.contains(&named), "{broken}: {why}");
+                assert!(!why.contains("(io)"), "{why}");
+                assert!(!why.contains(dir.to_str().unwrap()), "{why}");
+                assert!(!why.contains("private"), "{why}");
+            }
+        }
+        for command in ["agent_list", "run_list"] {
+            let refused = node.call(command, json!({})).await.unwrap_err();
+            assert_eq!(refused.code, "area_closed", "{refused}");
+            assert!(refused.message.contains(broken), "{refused}");
+        }
+        node.stop().await;
+    }
+}
+
+/// A second node on the same relays must not run them too: it does not start.
+#[tokio::test(flavor = "multi_thread")]
+async fn relays_another_node_holds_still_refuse_the_start() {
+    let areas = [
+        sessions::LISTING,
+        ahjo_issue::LISTING,
+        ahjo_harness::LISTING,
+        ahjo_relays::LISTING,
+    ];
+    let dir = fresh_dir("ahjo-held-relays");
+    let root = dir.join("relays");
+    std::fs::create_dir_all(&root).unwrap();
+    let held = std::fs::File::create(root.join("coordinator.lock")).unwrap();
+    held.lock().unwrap();
+    let Err(error) = Node::start_in(dir, &areas, "").await else {
+        panic!("the node starts beside another");
+    };
+    let said = format!("{error:#}");
+    assert!(said.contains("another coordinator owns"), "{said}");
+}

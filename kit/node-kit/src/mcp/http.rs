@@ -193,10 +193,13 @@ async fn run(
             mcp.node.as_str(),
             "unknown",
         );
-        return Err(not_taken(
-            StatusCode::NOT_FOUND,
-            Error::new("unknown_command", format!("Unknown command: {name}")),
-        ));
+        return Err(match mcp.closed(&reach, name) {
+            Some(closed) => not_taken(StatusCode::SERVICE_UNAVAILABLE, closed),
+            None => not_taken(
+                StatusCode::NOT_FOUND,
+                Error::new("unknown_command", format!("Unknown command: {name}")),
+            ),
+        });
     };
     let body = axum::body::to_bytes(body, MAX_COMMAND_ARGS)
         .await

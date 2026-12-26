@@ -16,7 +16,9 @@ use ahjo_core::Error;
 use ahjo_harness_contract::commands::*;
 use ahjo_harness_contract::quota::ShowQuota;
 use ahjo_harness_contract::{FAILED, FETCH_FAILED, WATCH};
-use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
+use ahjo_node_kit::{
+    Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup, Unopened,
+};
 use ahjo_term::Sessions;
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -165,9 +167,16 @@ pub fn build(setup: &Setup) -> Result<Built> {
     if let (Some(home), Some(path)) = (&mut home, section.path) {
         home.path = path.iter().map(|p| setup.config.path(p)).collect();
     }
-    ahjo_relay_engine::Store::upgrade_agents_in(&setup.dir)?;
+    // Bringing the agents up to date reads the relays beside them.
+    let unopened = |error| {
+        Unopened::new(
+            "harnesses",
+            ahjo_relay_engine::Store::unopened_in(&setup.dir, &error),
+        )
+    };
+    ahjo_relay_engine::Store::upgrade_agents_in(&setup.dir).map_err(unopened)?;
     let root = ahjo_relay_engine::Store::root_in(&setup.dir);
-    let agents = Arc::new(agents::Service::new(root, fixture_codex)?);
+    let agents = Arc::new(agents::Service::new(root, fixture_codex).map_err(unopened)?);
     let node = setup.node.id.to_string();
     let sync_state = Arc::new(SyncState::default());
     let files = setup.commands.clone();

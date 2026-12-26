@@ -14,6 +14,7 @@ use ahjo_core::{
     },
 };
 
+use crate::closed::Closed;
 use crate::config::Config;
 use crate::serve::BuiltAreas;
 use crate::view::{self, Views};
@@ -30,6 +31,8 @@ pub(crate) struct Own {
     /// The areas this node serves, asked how they are set up: a connection
     /// changes that while the node runs.
     pub built: BuiltAreas,
+    /// The areas it could not open, with why.
+    pub closed: Vec<Closed>,
     pub node: NodeId,
     /// The apps connected to this node, for view control.
     pub views: Arc<Views>,
@@ -54,7 +57,7 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
     )];
     let set_up = own.clone();
     commands.push(Command::for_request(Effect::Reads, move |_: AreaList| {
-        let areas = standings(&set_up.areas, &set_up.built);
+        let areas = standings(&set_up);
         async move { Ok::<_, Error>(AreasListed { areas }) }
     }));
     commands.extend(view::commands(&own.views, own.node.clone()));
@@ -71,25 +74,26 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
 }
 
 /// How each of `names` is set up: what each area built says it lacks
-/// ([`crate::Area::unset`]), and off for one not built.
-fn standings(
-    names: &[&'static str],
-    built: &[(crate::Listing, Arc<dyn crate::Area>)],
-) -> Vec<AreaListed> {
+/// ([`crate::Area::unset`]), why a closed one is, and off for any other not
+/// built.
+fn standings(own: &Own) -> Vec<AreaListed> {
     let standing = |name: &&'static str| {
-        let area = built.iter().find(|(listed, _)| listed.name == *name);
+        let closed = own.closed.iter().find(|closed| closed.area == *name);
+        let area = own.built.iter().find(|(listed, _)| listed.name == *name);
         let unset = area.map(|(_, area)| area.unset()).unwrap_or_default();
         AreaListed {
             name: (*name).to_owned(),
             state: match (area, unset.is_empty()) {
+                (None, _) if closed.is_some() => AreaState::Closed,
                 (None, _) => AreaState::Off,
                 (Some(_), true) => AreaState::Ready,
                 (Some(_), false) => AreaState::Unconfigured,
             },
             unset,
+            why: closed.map(|closed| closed.said.why.clone()),
         }
     };
-    names.iter().map(standing).collect()
+    own.areas.iter().map(standing).collect()
 }
 
 /// The versions this build reaches, and which one it is.

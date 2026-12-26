@@ -134,7 +134,9 @@ impl HarnessPage {
                         c.shapes.sort_by(|a, b| a.harness.cmp(&b.harness));
                         c.error = None;
                     }
-                    Err(e) => c.error = Some(e.to_string()),
+                    // The page says it already, for the whole node.
+                    Err(e) if e.code == "area_closed" => c.error = None,
+                    Err(e) => c.error = Some(e.message),
                 }
                 cx.notify();
             });

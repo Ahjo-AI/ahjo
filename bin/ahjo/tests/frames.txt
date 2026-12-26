@@ -1,5 +1,6 @@
 protocol 29
 hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":29,"off":["relays"]}
+hello with a closed area	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":29,"closed":[{"area":"relays","why":"w"}]}
 nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":29,"state":"online","address":"100.64.0.1:7777"}]
 nodes on	\x1b\x01
 view shown	\xb0{"page":"sessions"}

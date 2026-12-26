@@ -369,6 +369,17 @@ impl Host {
         self.read(cx, |h| h.link(node.as_str())).flatten()
     }
 
+    /// Why `node` closed `area` as it started, if it did: it then sends none
+    /// of the area's frames, so a page says this and not that it is reading.
+    pub fn closed(&self, node: &NodeId, area: &str, cx: &App) -> Option<String> {
+        let of = |h: &Hub| {
+            let hello = h.fleet.get(node.as_str())?.hello.as_ref()?;
+            let closed = hello.closed.iter().find(|closed| closed.area == area)?;
+            Some(closed.to_string())
+        };
+        self.read(cx, of).flatten()
+    }
+
     /// No node answers: the serving node's link went or was refused, as
     /// the top bar's offline words say. A page with nothing read yet says
     /// so rather than that it is reading.

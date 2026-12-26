@@ -208,10 +208,12 @@ impl Coordinator {
                 .create(true)
                 .truncate(false)
                 .open(root.join("coordinator.lock"))?;
-            lock.try_lock().map_err(|e| {
-                io::Error::other(format!(
-                    "another coordinator owns this state directory: {e}"
-                ))
+            lock.try_lock().map_err(|e| match e {
+                std::fs::TryLockError::WouldBlock => io::Error::other(crate::Error::new(
+                    "coordinator_held",
+                    format!("another coordinator owns this state directory: {e}"),
+                )),
+                std::fs::TryLockError::Error(e) => e,
             })?;
             let runs = root.join("runs");
             let mut set_aside = SetAside::default();
@@ -338,17 +340,7 @@ impl Coordinator {
             if !ledger.path().try_exists()? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "run not found"));
             }
-            let path = self
-                .inner
-                .root
-                .join("runs")
-                .join(format!("{id}.snapshot.toml"));
-            let text = crate::fault::text(&path)?;
-            ahjo_relay_model::Relay::parse(&text).map_err(|error| {
-                let fault = crate::fault::Fault::toml(&text, &error.code);
-                let said = fault.said(id, "snapshot.toml", false);
-                io::Error::new(io::ErrorKind::InvalidData, said)
-            })
+            crate::fault::frozen_relay(&self.inner.root.join("runs"), id)
         })()
         .map_err(crate::error::io)
     }

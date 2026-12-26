@@ -13,7 +13,7 @@ use std::path::Path;
 use ahjo_core::commands::View;
 use ahjo_core::fleet::{self, Peer};
 use ahjo_core::frame::{RESERVED, channel};
-use ahjo_core::{Hello, PROTOCOL, view};
+use ahjo_core::{ClosedArea, Hello, PROTOCOL, view};
 use serde_json::json;
 
 /// Set to rewrite `tests/frames.txt` at today's protocol.
@@ -234,6 +234,23 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 version: "1.2.3".into(),
                 protocol: PROTOCOL,
                 off: vec!["relays".into()],
+                closed: vec![],
+            }
+            .encode(),
+        ),
+        (
+            "hello with a closed area",
+            Hello {
+                node: "0123abcd".into(),
+                device: "rig".into(),
+                environment: "wsl".into(),
+                version: "1.2.3".into(),
+                protocol: PROTOCOL,
+                off: vec![],
+                closed: vec![ClosedArea {
+                    area: "relays".into(),
+                    why: "w".into(),
+                }],
             }
             .encode(),
         ),

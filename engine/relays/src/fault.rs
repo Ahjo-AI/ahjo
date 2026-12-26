@@ -146,3 +146,43 @@ pub(crate) fn text(path: &Path) -> io::Result<String> {
     is_file(path)?;
     std::fs::read_to_string(path)
 }
+
+/// Reads the TOML file a run froze at its start, `ending` being its name
+/// after the run's id, for a caller that may pass the reason on to a chat.
+pub(crate) fn frozen<T>(
+    runs: &Path,
+    run: &str,
+    ending: &str,
+    parse: impl FnOnce(&str) -> Result<T, crate::Error>,
+) -> io::Result<T> {
+    frozen_or_fault(runs, run, ending, parse)
+        .map_err(|(fault, error)| io::Error::new(error.kind(), fault.said(run, ending, false)))
+}
+
+/// [`frozen`] with the fault itself, and the error in its own words, which
+/// are for the node's log alone.
+pub(crate) fn frozen_or_fault<T>(
+    runs: &Path,
+    run: &str,
+    ending: &str,
+    parse: impl FnOnce(&str) -> Result<T, crate::Error>,
+) -> Result<T, (Fault, io::Error)> {
+    let path = runs.join(format!("{run}.{ending}"));
+    let text = text(&path).map_err(|error| (Fault::unreadable(&path, &error), error))?;
+    parse(&text).map_err(|error| {
+        let fault = Fault::toml(&text, &error.code);
+        (fault, io::Error::new(ErrorKind::InvalidData, error.message))
+    })
+}
+
+/// [`frozen`] for the relay a run froze.
+pub(crate) fn frozen_relay(runs: &Path, run: &str) -> io::Result<ahjo_relay_model::Relay> {
+    frozen(runs, run, "snapshot.toml", ahjo_relay_model::Relay::parse)
+}
+
+/// [`frozen`] for what a run's seats and code gates were bound to.
+pub(crate) fn frozen_bindings(runs: &Path, run: &str) -> io::Result<crate::BindingsSnapshot> {
+    frozen(runs, run, "bindings.toml", |text| {
+        toml::from_str(text).map_err(|error| crate::Error::new("invalid_data", error.to_string()))
+    })
+}

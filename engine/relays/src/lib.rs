@@ -95,6 +95,7 @@ mod state_upgrade;
 mod store;
 mod stored_upgrade;
 mod turn_worktrees;
+mod unopened;
 mod user_replay;
 mod validate;
 

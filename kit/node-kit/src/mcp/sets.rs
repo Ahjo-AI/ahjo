@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use super::once::Once;
 use super::upstream::{Answer, Listed, Upstream};
+use crate::closed::{Closed, refusal};
 use crate::config::NodeSection;
 use crate::{Command, Effect, Listing};
 use ahjo_core::{Error, NodeId};
@@ -482,6 +483,8 @@ pub(super) fn effect(tool: &Value) -> Effect {
 pub(super) struct Relays {
     /// The commands of every area the set does not leave.
     pub every: Arc<[Command]>,
+    /// The areas it would reach that are closed, whose commands say so.
+    pub closed: Arc<[Closed]>,
     pub node: NodeId,
     pub vocabulary: Vocabulary,
     pub runs: Runs,
@@ -602,7 +605,7 @@ impl Relays {
         let name = now_called(self.renamed, name).unwrap_or(name);
         let command = (self.every.iter())
             .find(|c| c.name == name)
-            .ok_or_else(|| unknown(name))?;
+            .ok_or_else(|| refusal(&self.closed, name).unwrap_or_else(|| unknown(name)))?;
         let with = self.runs.with(command);
         admits(relay, name, command.effect, self.runs, with)?;
         let mut inner = Value::Object(args.arguments.unwrap_or_default());

@@ -14,7 +14,7 @@ use ahjo_core::frame::Kinds;
 use ahjo_node_kit::mcp::{Renamed, ToolSet};
 use ahjo_node_kit::{
     Area, BoxFuture, Build, Built, Channel, Client, Command, Config, Effect, Listing, NodeClient,
-    NodeError, Options, Running, Setup,
+    NodeError, Options, Running, Setup, Unopened,
 };
 use axum::Router;
 use axum::http::Method;
@@ -292,6 +292,92 @@ async fn an_area_its_section_turns_off_is_not_built_and_says_so() {
         "{refused:#}"
     );
     node.stop().await.unwrap();
+}
+
+/// An area whose stored data does not open is left out, and every way to its
+/// commands says it is closed and why, never that it is turned off, which
+/// callers read as nothing being there (ahjo-sbb7).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_that_cannot_open_its_stored_data_is_closed_and_says_why() {
+    fn unopened(setup: &Setup) -> anyhow::Result<Built> {
+        let file = setup.dir.join("shades.toml");
+        Built::then(move |_| {
+            Err(Unopened::new("shades", format!("{} is torn", file.display())).into())
+        })
+    }
+    let shades = listed("shades", &[0x70..=0x71], &["shades_close"], &unopened);
+    let set = ToolSet {
+        tools: &["command_search", "command_read", "command_change"],
+        ..HOME
+    };
+    let node = start_with(&[LIGHTS_LISTED, shades], &[set], "")
+        .await
+        .unwrap();
+    let why = "The node's shades could not be read: the node's folder/shades.toml is torn";
+    let said = format!("{why}. Repair it and restart the node.");
+
+    let (_, body) = post(&node, "/api/call/area_list", json!({}), "").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["areas"],
+        json!([
+            { "name": "lights", "state": "ready" },
+            { "name": "shades", "state": "closed", "why": why },
+        ])
+    );
+    let error = json!({ "code": "area_closed", "message": said });
+    let (status, body) = post(&node, "/api/call/shades_close", json!({}), "").await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, &body["error"]), (503, &error));
+    let call = |name: &str, arguments: Value| {
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": arguments } })
+    };
+    let relayed = json!({ "command": "shades_close", "arguments": {} });
+    for (at, call) in [
+        ("/mcp".to_owned(), call("shades_close", json!({}))),
+        (
+            format!("/mcp/{}", HOME.name),
+            call("shades_close", json!({})),
+        ),
+        (format!("/mcp/{}", HOME.name), call("command_read", relayed)),
+    ] {
+        let (_, body) = rpc(&node, &at, call).await;
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["result"]["isError"], true, "{at}: {body}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), error, "{at}");
+    }
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    assert_eq!(rpc(&node, "/mcp/shades", list).await, (404, said));
+
+    let url = format!("http://{}/", node.address);
+    let client = NodeClient::new(Some(&url)).unwrap();
+    let (health, _) = client
+        .request(Method::GET, "/api/health", None, None)
+        .await
+        .unwrap();
+    assert_eq!(health["off"], json!([]));
+    assert_eq!(health["closed"], json!([{ "area": "shades", "why": why }]));
+    let args: Vec<String> = ["close", "--node", &url].map(String::from).to_vec();
+    let refused = ahjo_node_kit::cli::run("shades", &args, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains(&format!("closed on this node: shades, {why}")),
+        "{refused:#}"
+    );
+    node.stop().await.unwrap();
+}
+
+/// Only stored data that does not open closes an area: a bad setting, or any
+/// other failure, still ends the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_area_that_fails_on_anything_else_ends_the_start() {
+    fn bad(_: &Setup) -> anyhow::Result<Built> {
+        anyhow::bail!("[shades] depth is a number")
+    }
+    let said = refusal(listed("shades", &[], &["shades_close"], &bad)).await;
+    assert!(said.contains("[shades] depth is a number"), "{said}");
 }
 
 /// Starts the lights and `second` together and answers with the refusal.

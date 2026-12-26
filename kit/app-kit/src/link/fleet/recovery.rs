@@ -155,6 +155,7 @@ async fn be(
         version: "test".into(),
         protocol: PROTOCOL,
         off: vec![],
+        closed: vec![],
     };
     let sessions = serde_json::json!([{
         "id": "$1", "name": who.session, "panes": [{"id": 1, "cols": 80, "rows": 24}],

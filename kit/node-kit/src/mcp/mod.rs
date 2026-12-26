@@ -28,6 +28,7 @@ use axum::response::Response;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
+use crate::closed::{Closed, refusal};
 use crate::{AgentTools, Command, Effect};
 
 pub use calls::Commands;
@@ -272,6 +273,8 @@ pub(crate) struct Mcp {
     sets: Vec<Set>,
     /// Areas the config turned off, named when a client asks for one.
     off: Vec<&'static str>,
+    /// Areas that could not open their stored data, named with why.
+    closed: std::sync::Arc<[Closed]>,
     /// What the connectors' door keeps and tells ([`notice`]).
     door: Option<notice::Door>,
 }
@@ -289,6 +292,7 @@ impl Mcp {
         node: NodeId,
         groups: Vec<Group>,
         off: Vec<&'static str>,
+        closed: &[Closed],
         sets: &[ToolSet],
         told: &crate::config::NodeSection,
     ) -> Mcp {
@@ -316,6 +320,9 @@ impl Mcp {
                 let forward: Vec<_> = set.forward.iter().filter_map(served).collect();
                 let relays = sets::Relays {
                     every: reached.clone(),
+                    closed: (closed.iter().filter(|area| !set.leaves(area.area)))
+                        .cloned()
+                        .collect(),
                     node: node.clone(),
                     vocabulary: set.vocabulary,
                     runs: sets::Runs::of(set),
@@ -362,6 +369,7 @@ impl Mcp {
             untooled: Vec::new(),
             sets,
             off,
+            closed: closed.into(),
             door: None,
         }
     }
@@ -664,6 +672,9 @@ impl Mcp {
                 None if self.off.contains(&name) => {
                     return Err(format!("the area {name} is turned off on this node"));
                 }
+                None if let Some(area) = self.closed.iter().find(|area| area.area == name) => {
+                    return Err(area.said.to_string());
+                }
                 None if self.sets.iter().any(|s| visible(s) && s.name == name) => {
                     return Err(format!("{PATH}/{name} is a tool set of its own"));
                 }
@@ -823,6 +834,17 @@ impl Mcp {
             Reach::Set(at) => named(sets::now_called(&self.sets[*at].renamed, name)?),
             Reach::Groups(_) => None,
         })
+    }
+
+    /// Why `name`, which [`Mcp::command`] does not find on `reach`, is
+    /// refused when its area is closed. A set says it of what it reaches.
+    fn closed(&self, reach: &Reach, name: &str) -> Option<ahjo_core::Error> {
+        let Reach::Set(at) = reach else {
+            return refusal(&self.closed, name);
+        };
+        let set = &self.sets[*at];
+        let name = sets::now_called(&set.renamed, name).unwrap_or(name);
+        refusal(&set.relays.as_ref()?.closed, name)
     }
 
     /// The command whose answer a call of `tool` with `args` gives: the

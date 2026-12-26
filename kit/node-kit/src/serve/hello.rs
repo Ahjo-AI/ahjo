@@ -1,11 +1,13 @@
 //! The hello this node sends first on every `/ws` connection
 //! ([`ahjo_core::Hello`] writes and reads it).
 
+use crate::closed::{self, Closed};
 use crate::identity::Identity;
 use ahjo_core::{Hello, PROTOCOL};
 
-/// The hello this node sends, saying which of its areas are `off`.
-pub fn hello(node: &Identity, off: &[&str]) -> Vec<u8> {
+/// The hello this node sends, saying which of its areas are `off` and which it
+/// `closed`.
+pub(crate) fn hello(node: &Identity, off: &[&str], closed: &[Closed]) -> Vec<u8> {
     Hello {
         node: node.id.as_str().into(),
         device: node.device.clone(),
@@ -13,6 +15,7 @@ pub fn hello(node: &Identity, off: &[&str]) -> Vec<u8> {
         version: crate::VERSION.into(),
         protocol: PROTOCOL,
         off: off.iter().map(|area| area.to_string()).collect(),
+        closed: closed::said(closed),
     }
     .encode()
 }
@@ -29,7 +32,7 @@ mod tests {
             device: "rig".into(),
             environment: Environment::Windows,
         };
-        let hello = Hello::decode(&hello(&node, &["lights"])).unwrap();
+        let hello = Hello::decode(&hello(&node, &["lights"], &[])).unwrap();
         assert_eq!(hello.node, "0123abcd");
         assert_eq!(hello.device, "rig");
         assert_eq!(hello.environment, "windows");
@@ -46,7 +49,7 @@ mod tests {
             device: "rig \"main\"".into(),
             environment: Environment::Wsl,
         };
-        let frame = hello(&node, &[]);
+        let frame = hello(&node, &[], &[]);
         assert_eq!(frame[0], 0x00);
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),

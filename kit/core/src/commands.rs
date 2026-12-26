@@ -21,8 +21,8 @@ pub struct ConfigShown {
 }
 
 /// List the areas of this node, such as brain or media, and whether each is
-/// ready, not set up yet (which keys its config lacks, and what they give) or
-/// disabled.
+/// ready, not set up yet (which keys its config lacks, and what they give),
+/// disabled, or closed because its stored data could not be opened (and why).
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AreaList {}
@@ -39,6 +39,9 @@ pub struct AreaListed {
     /// The settings an unconfigured area lacks; what does not need them works.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unset: Vec<Unset>,
+    /// Why a closed area is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -47,6 +50,8 @@ pub enum AreaState {
     Ready,
     Unconfigured,
     Off,
+    /// What the node stored for it could not be opened as the node started.
+    Closed,
 }
 
 /// A setting left out of the node's config that something needs.

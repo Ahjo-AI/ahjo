@@ -103,7 +103,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         provided: Provided::default(),
         commands: Commands::default(),
     };
-    let (built, off) = serve::build(&setup, areas)?;
+    let (built, off, closed) = serve::build(&setup, areas)?;
     let offered = || built.iter().filter_map(|(_, area)| area.agent_tools());
     let reading = offered().map(|mut area| {
         // An agent that answers a question from these is not to ask another.
@@ -142,6 +142,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         node.id.clone(),
         groups,
         off.clone(),
+        &closed,
         &[],
         &NodeSection::default(),
     )
@@ -151,6 +152,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
     let shared = Arc::new(Shared {
         node,
         off,
+        closed,
         areas: built,
         views: None,
         liveness: Liveness::default(),
@@ -392,6 +394,7 @@ async fn health(State(told): State<Arc<Health>>) -> Response {
         "serves": product.release.serves,
         "protocol": PROTOCOL,
         "off": shared.off,
+        "closed": crate::closed::said(&shared.closed),
         "needs": needs,
         "pid": std::process::id(),
     }))
