@@ -78,6 +78,9 @@ pub enum Pushes {
     /// Every commit is, but a lock that Git left stands in the way of pulls:
     /// which, and what to do.
     Locked(String),
+    /// Only a lock that Git left keeps it from packing the history: which,
+    /// and what to do.
+    Unpacked(String),
     /// A node cannot tell.
     Untold,
 }

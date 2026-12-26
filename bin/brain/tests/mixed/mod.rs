@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::{PipeReader, PipeWriter, Read, pipe};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +49,45 @@ type Heard = Mutex<BTreeMap<usize, String>>;
 fn told(home: &Home, heard: &Heard) -> String {
     let server = std::fs::read_to_string(home.dir.path().join("server-said"));
     format!("{:#?}\n{}", heard.lock().unwrap(), server.unwrap())
+}
+
+/// Knows when every Git that was started has ended. After a commit Git packs
+/// what is loose, and nobody waits for that: not the server, and not a person's
+/// commit. A killed server leaves it at work.
+struct Gits(PipeReader, PipeWriter);
+
+impl Gits {
+    fn new() -> Gits {
+        let (ends, held) = pipe().unwrap();
+        Gits(ends, held)
+    }
+
+    /// `command`, holding the pipe open for as long as it or any process
+    /// that came of it lives.
+    fn holding(&self, command: &Command) -> Command {
+        let mut held = Command::new("sh");
+        held.args(["-c", r#"exec "$@" 9>&1 >/dev/null"#, "sh"])
+            .arg(command.get_program())
+            .args(command.get_args())
+            .env_clear();
+        for (name, value) in command.get_envs() {
+            if let Some(value) = value {
+                held.env(name, value);
+            }
+        }
+        if let Some(dir) = command.get_current_dir() {
+            held.current_dir(dir);
+        }
+        held.stdout(self.1.try_clone().unwrap());
+        held
+    }
+
+    /// Returns once they all have ended.
+    fn ended(self) {
+        let Gits(mut ends, held) = self;
+        drop(held);
+        ends.read_to_end(&mut Vec::new()).unwrap();
+    }
 }
 
 /// How long one waits who found the server away.
@@ -115,7 +155,7 @@ fn served(said: &Said) -> (usize, usize) {
 }
 
 /// Commits a page of its own with Git, as a person beside the server does.
-fn commits(home: &Home, said: &Said, is_over: &AtomicBool) {
+fn commits(home: &Home, gits: &Gits, said: &Said, is_over: &AtomicBool) {
     let path = OUTSIDE;
     let _ends = Ends(is_over);
     let mut times = 0;
@@ -125,9 +165,10 @@ fn commits(home: &Home, said: &Said, is_over: &AtomicBool) {
         let git = |args: &[&str]| {
             let mut git = Command::new("git");
             git.arg("-C").arg(home.pages()).args(args);
+            git.env("PATH", std::env::var_os("PATH").unwrap());
             git.env("GIT_CONFIG_GLOBAL", home.dir.path().join("none"));
             git.env("GIT_CONFIG_NOSYSTEM", "1");
-            ran(git).2 == 0
+            ran(gits.holding(&git)).2 == 0
         };
         // Refused while the server has the repository.
         if git(&["add", path]) && git(&["commit", "-q", "-m", "outside", "--", path]) {
@@ -207,20 +248,21 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         file.unwrap().set_modified(SystemTime::now()).unwrap();
     }
 
-    let (said, is_over) = (Said::default(), AtomicBool::new(false));
+    let (said, is_over, gits) = (Said::default(), AtomicBool::new(false), Gits::new());
+    let serve_at_once = || home.serve_by(gits.holding(&home.command(&["serve"])));
     let heard = Heard::default();
     std::thread::scope(|all| {
         for who in 0..WRITERS {
             let (home, said, heard, is_over) = (&home, &said, &heard, &is_over);
             all.spawn(move || writes(home, who, said, heard, is_over));
         }
-        all.spawn(|| commits(&home, &said, &is_over));
+        all.spawn(|| commits(&home, &gits, &said, &is_over));
         all.spawn(|| searches(&home, &is_over));
         let _ends = Ends(&is_over);
         let mut dice = Dice::new();
         for _ in 0..KILLS {
             let before = served(&said).0;
-            let serving = home.serve_at_once();
+            let serving = serve_at_once();
             // Killed at any moment of its work, once it does some.
             let started = Instant::now();
             while served(&said).0 < before + 5 {
@@ -235,7 +277,7 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
             drop(serving);
         }
         // The last one lives until each has had its turn.
-        let _serving = home.serve_at_once();
+        let _serving = serve_at_once();
         let started = Instant::now();
         while served(&said).1 < WRITERS {
             assert!(
@@ -247,13 +289,15 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         }
     });
 
-    let serving = home.serve_at_once();
     let said = said.into_inner().unwrap();
     println!(
         "{} commits said to be done",
         said.values().map(Vec::len).sum::<usize>()
     );
     assert_eq!(said.len(), WRITERS + 1, "each of them committed something");
+    // fsck lists the loose objects of a folder and then reads each: one that is
+    // packed in between it calls missing, though it is there (ahjo-pbt8).
+    gits.ended();
     home.git(&["fsck", "--strict"]);
     let all = home.git(&["rev-list", "--objects", "HEAD"]);
     let all: HashSet<&str> = all
@@ -273,6 +317,7 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         assert!(now.lines().count() >= last.lines().count(), "{path}: {now}");
     }
 
+    let serving = home.serve_at_once();
     let followed = known(&home);
     drop(serving);
     std::fs::remove_dir_all(home.config().join("data/index")).unwrap();

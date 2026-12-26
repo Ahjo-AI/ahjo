@@ -724,6 +724,17 @@ fn a_lock_that_stays_is_said_and_a_stop_ends_a_pull() {
     holds(status["lock_fault"].as_str().unwrap(), &[names]);
     std::fs::remove_file(&lock).unwrap();
     assert!(!home.brain(&["status"]).contains(names));
+    let lock = home.pages().join(".git/objects/maintenance.lock");
+    let left = std::fs::File::create(&lock).unwrap();
+    left.set_modified(ago - std::time::Duration::from_secs(12 * 60 * 60))
+        .unwrap();
+    drop(left);
+    let names = "objects/maintenance.lock has been there since";
+    holds(&home.brain(&["status"]), &[names]);
+    let status = home.json(&["status"]);
+    holds(status["maintenance_fault"].as_str().unwrap(), &[names]);
+    std::fs::remove_file(&lock).unwrap();
+    assert!(!home.brain(&["status"]).contains(names));
 
     let asked = home.dir.path().join("asked");
     let silent = format!(
