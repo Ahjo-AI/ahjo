@@ -1135,10 +1135,10 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
                 // The value is the connector's: no sender, and no file in
                 // its place.
                 let value = unmarked(&text).to_owned();
-                ctx.hub.deliver_whole(pane, value).await?.await?;
+                ctx.hub.answer_whole(pane, value).await?.await?;
             } else {
                 let text = said(text, args.issue.as_deref(), true)?;
-                ctx.hub.deliver(pane, text, true).await?.await?;
+                ctx.hub.answer_question(pane, text).await?.await?;
             }
             false
         }

@@ -121,9 +121,18 @@ pub fn session_reference(name: &str, named: Option<(&str, &str)>, node: &str) ->
 
 /// What the drawer says when a send to `name` did not simply arrive. An
 /// unknown outcome is not sent again from the drawer: the pane may hold it.
-pub fn said(outcome: Outcome, name: &str) -> Option<String> {
+/// `asks` is what the session asks, if it does.
+pub fn said(outcome: Outcome, name: &str, asks: Option<&str>) -> Option<String> {
     match outcome {
         Outcome::Delivered => None,
+        Outcome::Failed if asks.is_some() => {
+            let asks = asks.filter(|asks| !asks.is_empty());
+            let asks = asks.map_or("something".to_owned(), |asks| format!("“{asks}”"));
+            Some(format!(
+                "Not delivered: {name} asks {asks}, which Enter would answer. {name} is \
+                 unchanged. Answer it, then send again."
+            ))
+        }
         Outcome::Failed => Some(format!(
             "Not delivered: the pane is gone, its agent has quit or tmux refused it. {name} is \
              unchanged."
@@ -379,13 +388,15 @@ mod tests {
 
     #[test]
     fn each_outcome_says_what_to_do_and_unknown_says_look_first() {
-        assert_eq!(said(Outcome::Delivered, "alpha"), None);
+        assert_eq!(said(Outcome::Delivered, "alpha", None), None);
         assert!(
-            said(Outcome::Failed, "alpha")
+            said(Outcome::Failed, "alpha", None)
                 .unwrap()
                 .contains("unchanged")
         );
-        let unknown = said(Outcome::Unknown, "alpha").unwrap();
+        let asked = said(Outcome::Failed, "alpha", Some("Proceed?")).unwrap();
+        assert!(asked.contains("asks “Proceed?”"), "{asked}");
+        let unknown = said(Outcome::Unknown, "alpha", None).unwrap();
         assert!(unknown.contains("Look at the pane"), "{unknown}");
     }
 

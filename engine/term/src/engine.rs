@@ -48,10 +48,10 @@ mod answering;
 mod delivery;
 use answering::Answering;
 pub use answering::Unanswered;
-use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 pub use delivery::{
-    Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
+    Asked, Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
 };
+use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 
 /// How long a delivery into a just-launched pane waits for the pane to get
 /// ready for a paste (#242): an agent harness can take seconds to start.
@@ -278,6 +278,8 @@ impl Session {
 struct Pane {
     /// The session whose client feeds this pane.
     owner: String,
+    /// Its first process.
+    pid: String,
     command: String,
     screen: vt100::Parser,
     synced: bool,
@@ -1000,9 +1002,20 @@ impl Engine {
     /// Queues text for delivery into a pane as one paste, then Enter once the
     /// paste has settled, if asked. The future it returns resolves once tmux
     /// has taken the text and the Enter: delivered, not read (CHROTE 2 PRD).
-    /// Dropped before the delivery's turn, it withdraws the delivery.
+    /// Dropped before the delivery's turn, it withdraws the delivery. Where
+    /// the pane asks something that the Enter would answer, nothing goes in
+    /// and it resolves to [`Asked`]; where it comes to ask once the text is
+    /// in, to [`NotSubmitted`].
     pub async fn deliver(&self, pane: PaneId, text: String, enter: bool) -> Result<Delivering> {
-        self.queue(Delivery::new(pane, text, enter, None)).await
+        let (mut delivery, delivering) = Delivery::new(pane, text, enter, None);
+        delivery.looks = enter;
+        self.queue((delivery, delivering)).await
+    }
+
+    /// As [`Engine::deliver`], the answer to what the pane asks, and its
+    /// Enter: only for a caller that has read the question.
+    pub async fn deliver_answer(&self, pane: PaneId, text: String) -> Result<Delivering> {
+        self.queue(Delivery::new(pane, text, true, None)).await
     }
 
     /// As [`Engine::deliver`], into a pane that may still be starting: the
@@ -1264,6 +1277,7 @@ impl Pane {
     ) -> Pane {
         Pane {
             owner: session.to_owned(),
+            pid: String::new(),
             command: command.to_owned(),
             screen: pane_screen(rows, cols, replace_invalid_utf8),
             synced: false,
@@ -1639,6 +1653,7 @@ struct ListedPane {
     id: PaneId,
     cols: NonZeroU16,
     rows: NonZeroU16,
+    pid: String,
     command: String,
 }
 
@@ -1701,6 +1716,7 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
         ) else {
             continue;
         };
+        let pid = first_pid(command);
         let command = pid_program(command);
         let activity = fields.collect::<Vec<_>>();
         let counted = activity.first().and_then(|at| at.parse().ok());
@@ -1715,6 +1731,7 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
                 id,
                 cols,
                 rows,
+                pid,
                 command,
             });
         for (latest, seconds) in [
@@ -1747,6 +1764,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
         id,
         cols,
         rows,
+        pid,
         command,
     } in listed
     {
@@ -1755,6 +1773,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
             changed = true;
             Pane::new(session, command, (rows, cols), false)
         });
+        pane.pid.clone_from(pid);
         if pane.command != *command {
             pane.command.clone_from(command);
             changed = true;
@@ -2011,6 +2030,11 @@ fn leave_output(session: &str, wrote: SystemTime) -> Option<[String; 2]> {
 const LIST_PANES_FORMAT: &str =
     "#{pane_id} #{pane_width} #{pane_height}\t#{pane_pid} #{pane_current_command}";
 
+/// The pid in `<pane_pid> <pane_current_command>`.
+fn first_pid(value: &str) -> String {
+    value.split(' ').next().unwrap_or_default().to_owned()
+}
+
 /// A pane's program from `<pane_pid> <pane_current_command>`.
 pub fn pid_program(value: &str) -> String {
     let (pid, command) = value.split_once(' ').unwrap_or(("", value));
@@ -2083,6 +2107,25 @@ fn shell_reads(pid: &str) -> bool {
         let front = front.to_string();
         let name = std::fs::read_to_string(format!("/proc/{front}/comm"));
         name.is_ok_and(|name| SHELLS.contains(&name.trim())) && !waits_for_child(&front)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// As [`shell_reads`], and certain of it: a question above its prompt was left
+/// there by a program that has ended. Another user's shell does not tell
+/// whether it waits for a child, and does not count.
+fn shell_rests(pid: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let known = |(_, front)| {
+            std::fs::read_to_string(format!("/proc/{front}/wchan"))
+                .is_ok_and(|at| !matches!(at.trim(), "" | "0"))
+        };
+        shell_reads(pid) && groups(pid).is_some_and(known)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -2437,7 +2480,10 @@ async fn follow_inner(
                                     continue_and_read(pane, id, &mut out, &mut pending);
                                 }
                             }
-                            what => on_reply(shared, session, what, ok, lines, &mut out, &mut pending),
+                            what => {
+                                on_reply(shared, session, what, ok, lines, &mut out, &mut pending);
+                                deliveries.heard_reply(tokio::time::Instant::now());
+                            }
                         }
                     }
                     Event::Notification(Notification::Output { pane, data }) => {
@@ -2632,7 +2678,7 @@ async fn follow_inner(
                 if let Some((pane, _)) = deliveries.readying() {
                     let mut readiness = readiness(shared, pane);
                     // An old shell reads with bracketed paste off.
-                    if matches!(readiness, Readiness::Ready | Readiness::NotYet)
+                    if matches!(readiness, Readiness::Ready | Readiness::NotYet | Readiness::Unread)
                         && deliveries.shell_reads()
                     {
                         readiness = Readiness::Shell;
@@ -2838,12 +2884,13 @@ fn readiness(shared: &Shared, pane: PaneId) -> Readiness {
         return Readiness::Gone;
     };
     if !pane.synced {
-        return Readiness::NotYet;
+        return Readiness::Unread;
     }
     // Read the screen now rather than at the next look after output.
     let changed = pane.look();
-    let readiness = if pane.waiting.is_some() {
-        Readiness::Asking
+    let asks = (pane.waiting.clone()).filter(|_| !shell_rests(&pane.pid));
+    let readiness = if let Some(question) = asks {
+        Readiness::Asking(question)
     } else if pane.screen.screen().bracketed_paste() {
         Readiness::Ready
     } else {
@@ -2856,14 +2903,14 @@ fn readiness(shared: &Shared, pane: PaneId) -> Readiness {
     readiness
 }
 
-/// What the pane shows now that a waiting delivery's Enter must not meet.
+/// What the pane shows now that a delivery's Enter must not meet.
 fn withheld(shared: &Shared, pane: PaneId, shell_reads: bool) -> Option<Withheld> {
     if shell_reads {
         return Some(Withheld::HarnessGone);
     }
-    if readiness(shared, pane) != Readiness::Asking {
+    let Readiness::Asking(question) = readiness(shared, pane) else {
         return None;
-    }
+    };
     let state = shared.state.lock().unwrap();
     let pane = state.panes.get(&pane)?;
     let screen = pane.screen.screen();
@@ -2871,7 +2918,7 @@ fn withheld(shared: &Shared, pane: PaneId, shell_reads: bool) -> Option<Withheld
     let rows: Vec<String> = screen.rows(0, cols.get()).collect();
     let marked = crate::waiting::marked(rows.iter().map(String::as_str));
     Some(Withheld::Asks {
-        question: pane.waiting.clone().unwrap_or_default(),
+        question,
         marked: marked.map(str::to_owned),
     })
 }
@@ -3225,6 +3272,7 @@ fn on_reply(
                         id,
                         cols,
                         rows,
+                        pid: first_pid(command),
                         command: pid_program(command),
                     })
                 })
@@ -3235,6 +3283,7 @@ fn on_reply(
                 id,
                 cols,
                 rows,
+                pid,
                 command,
             } in &listed
             {
@@ -3246,6 +3295,7 @@ fn on_reply(
                 if pane.owner != session {
                     continue;
                 }
+                pane.pid.clone_from(pid);
                 if pane.command != *command {
                     pane.command.clone_from(command);
                     changed = true;

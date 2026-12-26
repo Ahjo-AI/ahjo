@@ -95,6 +95,7 @@ impl SeatExecutor {
             let mut warned = vec![false; request.limits.warnings.len()];
             let mut counted = 0;
             let mut lost = std::collections::HashSet::new();
+            let mut seen_gone = std::collections::HashSet::new();
             let mut checked: Option<std::time::Instant> = None;
             // Reading a transcript costs, so live counts refresh every few seconds.
             let mut metered: Option<std::time::Instant> = None;
@@ -129,8 +130,14 @@ impl SeatExecutor {
                         if matches!(tokio::time::timeout(Duration::from_millis(250), self.seats.seat_alive(worker_seat)).await, Ok(Ok(false))) {
                             let text = format!("Worker {} (session {}) is gone. Continue without that worker.", worker.id, worker_seat.session_name);
                             let data = json!({"mode":"agentic-leader","observer":"ahjo-seat","phase":"work","outcome":"gone","anomaly":true,"seat_id":worker.id,"lead_seat":definition.id,"session_ref":format!("terminal:{}", worker_seat.session_name)});
-                            sink.emit(ExecutionEvent { kind: "worker_observation".into(), seat_id: worker.id.clone(), data: data.as_object().unwrap().clone() }).map_err(|e| format!("seat_ledger_unavailable: {e}"))?;
-                            self.seats.notify(&id, &text).await.map_err(|e| e.message)?;
+                            if seen_gone.insert(worker.id.clone()) {
+                                sink.emit(ExecutionEvent { kind: "worker_observation".into(), seat_id: worker.id.clone(), data: data.as_object().unwrap().clone() }).map_err(|e| format!("seat_ledger_unavailable: {e}"))?;
+                            }
+                            match self.seats.notify(&id, &text).await {
+                                // The lead is told once its question is answered.
+                                Err(error) if error.code == super::SEAT_ASKS => continue,
+                                told => told.map_err(|e| e.message)?,
+                            }
                             lost.insert(worker.id.clone());
                         }
                     }

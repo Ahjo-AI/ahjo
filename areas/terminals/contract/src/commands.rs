@@ -56,7 +56,7 @@ pub struct SessionRead {
     pub cursor: Option<String>,
 }
 
-/// Paste text and normally press Enter. The receipt confirms transport only.
+/// Paste text and normally press Enter, which is refused while the pane asks something: session_reply answers that. The receipt confirms transport only.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionSend {
