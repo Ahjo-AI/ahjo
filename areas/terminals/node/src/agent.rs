@@ -326,6 +326,16 @@ fn asks(look: &Look, session: &str) -> Option<String> {
     Some(format!("{question} {offered}{answer}"))
 }
 
+/// What `session show` says beside the look: first that the look is an old
+/// one, when the session's server could not be listed, then what it asks.
+fn shown_says(unlisted: Option<String>, asks: Option<String>) -> Option<String> {
+    let old = unlisted.map(|server| {
+        format!("{server}: this is of the session as it was then, and it may have ended since.")
+    });
+    let said: Vec<_> = old.into_iter().chain(asks).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// The details shared by each answer about a session's agent.
 fn detail(look: &Look, lines: usize) -> AgentDetail {
     AgentDetail {
@@ -791,14 +801,10 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         node: ctx.node.clone(),
         above: above(&ctx, &info.name, pane, &now, lines).await,
         detail: Some(detail(&now, lines)),
-        // An old look says so before what the session asked then.
-        say: unlisted
-            .map(|server| {
-                format!(
-                    "{server}: this is of the session as it was then, and it may have ended since"
-                )
-            })
-            .or_else(|| asks(&now, &info.name)),
+        say: shown_says(
+            unlisted.map(|server| server.to_string()),
+            asks(&now, &info.name),
+        ),
         name: Some(info.name.clone()),
         session: info.id,
         state: now.state,
@@ -1044,6 +1050,19 @@ pub(crate) fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_look_is_marked_before_what_the_session_asked() {
+        let asks = || Some("It asks: \"Go on?\".".to_owned());
+        let both = shown_says(Some("no list".into()), asks()).unwrap();
+        assert!(both.starts_with("no list: this is of the session as it was then"));
+        assert!(
+            both.ends_with("ended since. It asks: \"Go on?\"."),
+            "{both}"
+        );
+        assert_eq!(shown_says(None, asks()), asks());
+        assert_eq!(shown_says(None, None), None);
+    }
 
     #[test]
     fn a_briefed_codex_does_not_check_for_updates_unless_told_to() {

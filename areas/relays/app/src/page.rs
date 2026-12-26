@@ -2924,7 +2924,9 @@ impl Page for RelaysPage {
             cx.notify();
             return;
         };
-        if let Frame::Runs(runs) = &frame {
+        if let Frame::Runs(read) = &frame
+            && let Some(runs) = read.runs()
+        {
             self.report_new_asks(node, runs, window, cx);
         }
         self.state.apply_frame(node.as_str(), frame);
