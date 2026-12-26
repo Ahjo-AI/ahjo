@@ -91,7 +91,7 @@ impl RelaysPage {
                     .child("This relay is empty"),
             )
             .child(div().text_color(t.text2).child(
-                "Start with an Input: what you hand the relay when you run it. \
+                "Start with an Input: what a run of the relay is given. \
                  Then add a step with the + on its card, and an End where the work is done.",
             ))
             .child(
@@ -237,8 +237,8 @@ impl RelaysPage {
         body
     }
 
-    /// The relay's head over its board: its name, Start (or what it still
-    /// lacks), adding a step, undo and redo, Flow, and the rest in a menu.
+    /// The relay's head over its board: its name, what it still
+    /// lacks before it can run, adding a step, undo and redo, Flow, and the rest in a menu.
     pub(super) fn relay_head(
         &self,
         t: &Theme,
@@ -251,40 +251,22 @@ impl RelaysPage {
         } else {
             relay.title.clone()
         };
-        // Start stays while its form is open beside it.
-        let ready = self.relay_run_ready() || (self.run.starting && self.run.selected.is_none());
+        let ready = self.relay_run_ready();
         let complete = self.validation_complete();
         let busy = self.writing;
         // An empty relay's board already says how to begin.
         let empty = relay.input_cards.is_empty() && relay.steps.is_empty();
-        // Start only when it can run; until then, how much it still lacks,
-        // listed under the board.
-        let start = if ready {
-            // A start asked for from another page opens its form beside it.
-            kit::button(t, "prepare-run", "Start", Kind::Primary)
-                .debug_selector(|| "prepare-run".into())
-                .tooltip(kit::tip("Give it what it asks for and set it off"))
-                .child(self.run.start_button.track())
-                .on_popup_click(popup::to_page(cx.entity().downgrade(), |p, spot, _, cx| {
-                    p.run.start_at = Some(spot);
-                    p.prepare_run(cx)
+        // How much it still lacks before it can run, listed under the board
+        // only when asked for: the count says enough.
+        let todo = self.todo(relay).len();
+        let lacks = (!ready && complete && todo > 0 && !empty).then(|| {
+            pane::act(t, "relay-todo", format!("{todo} to do before it can run"))
+                .debug_selector(|| "relay-todo".into())
+                .on_click(cx.listener(|p, _, _, cx| {
+                    p.todo_open = !p.todo_open;
+                    cx.notify();
                 }))
-                .into_any_element()
-        } else {
-            let todo = self.todo(relay).len();
-            if complete && todo > 0 && !empty {
-                // The list itself only when asked for: the count says enough.
-                pane::act(t, "relay-todo", format!("{todo} to do before it can run"))
-                    .debug_selector(|| "relay-todo".into())
-                    .on_click(cx.listener(|p, _, _, cx| {
-                        p.todo_open = !p.todo_open;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            }
-        };
+        });
         let failed = self.validation_failed();
         // What a narrow head has no room for goes into its menu, so no
         // action's words are cut off at the window's edge.
@@ -353,7 +335,7 @@ impl RelaysPage {
                             "relay-run-quiet".into()
                         }
                     })
-                    .child(start),
+                    .children(lacks),
             );
         pane::head(t)
             .child(
@@ -374,7 +356,7 @@ impl RelaysPage {
                         }
                     })),
             )
-            // Start stays where it is whatever the head folds.
+            // What it lacks stays where it is whatever the head folds.
             .children(self.return_to_run(t, cx))
             .child(actions)
             .child(foldable)

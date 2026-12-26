@@ -376,7 +376,7 @@ impl RelaysPage {
             } else if groups.is_empty() {
                 Some("No relays yet. Choose New to make a board.")
             } else {
-                Some("No runs yet. Open a relay to start one.")
+                Some("No runs yet. An agent starts one.")
             };
             body = body.children(words.map(|words| pane::empty(t, words, None)));
         }

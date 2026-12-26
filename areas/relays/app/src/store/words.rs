@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_run_is_handed_over_by_what_addresses_it() {
-        let run: Run = serde_json::from_value(serde_json::json!({"run_id":"r-7","status":"blocked","final":false,"resume_allowed":false,"epoch":1,"relay_slug":"daily","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":"","updated_at":"","waiting_gates":[],"events":[]})).unwrap();
+        let run: Run = serde_json::from_value(serde_json::json!({"run_id":"r-7","status":"blocked","final":false,"resume_allowed":false,"epoch":1,"relay_slug":"daily","relay_id":"m","relay_rev":1,"input_card_id":"i","issue":"","cwd":"","repository":"","base":"","context_paths":[],"inputs":[],"outputs":[],"event_count":1,"started_by":"","started_at":"","updated_at":"","events":[]})).unwrap();
         assert_eq!(
             run_reference(&run, "rig"),
             "run r-7 (relay daily, blocked) on rig"

@@ -1,5 +1,6 @@
 //! Driver-facing gate state on the frozen graph.
 
+use ahjo_relay_model::old_user_gates::ANSWERED;
 use ahjo_relay_model::{GateState, RunGate};
 use serde_json::Value;
 
@@ -15,23 +16,11 @@ impl Coordinator {
             .iter()
             .map(|gate| {
                 let answer = events.iter().rev().find(|e| {
-                    e.gate_id == gate.id
-                        && (e.kind == "user_verdict_recorded" || e.kind == "gate_verdict")
+                    e.gate_id == gate.id && (e.kind == ANSWERED || e.kind == "gate_verdict")
                 });
                 let state = if let Some(answer) = answer {
-                    let answer = answer
-                        .data
-                        .get("requested_seq")
-                        .and_then(Value::as_u64)
-                        .and_then(|seq| {
-                            events.iter().rev().find(|e| {
-                                e.kind == "user_verdict_recorded"
-                                    && e.gate_id == gate.id
-                                    && e.data.get("requested_seq").and_then(Value::as_u64)
-                                        == Some(seq)
-                            })
-                        })
-                        .unwrap_or(answer);
+                    let answer =
+                        crate::old_user_gates::answer_to(&events, answer).unwrap_or(answer);
                     GateState::Answered {
                         verdict: answer
                             .data

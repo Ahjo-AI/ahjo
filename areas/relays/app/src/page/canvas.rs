@@ -7,8 +7,7 @@ use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick};
 use ahjo_app_kit::widgets::boundary;
 use ahjo_relays_contract::{
-    Effort, EndOutcome, Formation, GateKind, LayoutCard, Relay, SeatSettings, UserChannel,
-    WhenSpent,
+    Effort, EndOutcome, Formation, GateKind, LayoutCard, Relay, SeatSettings, WhenSpent,
 };
 use gpui::{
     AnyElement, App, Bounds, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point,
@@ -695,7 +694,7 @@ impl RelaysPage {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let color = self.finding_color(t, matching.iter().any(|(_, error)| *error));
+            let color = t.text2;
             layer = layer.child(
                 div()
                     .id(SharedString::from(selector.clone()))
@@ -838,7 +837,7 @@ impl RelaysPage {
                 .top(px(y - side - EDGE * z))
                 .size(px(side))
                 .rounded_full()
-                .bg(self.finding_color(t, issues.iter().any(|(_, error)| *error)))
+                .bg(t.text2)
                 .text_color(t.bg)
                 .text_size(px(CARD_SMALL * z))
                 .flex()
@@ -850,15 +849,6 @@ impl RelaysPage {
         )
     }
 
-    /// A finding's colour: red or amber once a run was asked for, a quiet
-    /// to-do while the relay is being built.
-    fn finding_color(&self, t: &ahjo_app_kit::theme::Theme, error: bool) -> gpui::Hsla {
-        match (self.run_tried, error) {
-            (false, _) => t.text2,
-            (true, true) => t.error,
-            (true, false) => t.needs,
-        }
-    }
     #[allow(clippy::too_many_arguments)]
     fn canvas_card(
         &self,
@@ -915,7 +905,7 @@ impl RelaysPage {
             .iter()
             .filter(|(finding, _)| finding.card_id == id)
             .collect();
-        let issue_color = self.finding_color(t, issues.iter().any(|(_, error)| *error));
+        let issue_color = t.text2;
         let color = match state {
             Some(crate::store::run_state::CardState::Done) => t.done,
             Some(
@@ -938,7 +928,7 @@ impl RelaysPage {
             _ => t.divider,
         };
         // A step is drawn as a card whole; a gate is its gatehouse and the
-        // card of its words, the start is its play control and an end is its mark.
+        // card of its words, the start and an end are their marks.
         let boxed = card.kind == board::Kind::Step;
         let marked = self.reveal_card.as_deref() == Some(&id)
             || self.flow_focus.as_deref() == Some(&id)
@@ -1007,48 +997,9 @@ impl RelaysPage {
             .cursor_pointer()
             .debug_selector(move || selector.clone())
             .child(face);
-        let rendered = if card.kind == board::Kind::Input && !running {
-            let card_id = card.id.clone();
-            let runnable = self.relay_input_runnable(&card_id);
-            rendered.child(
-                div()
-                    .id(SharedString::from(format!("canvas-play-{card_id}")))
-                    .debug_selector({
-                        let card_id = card_id.clone();
-                        move || format!("canvas-play-{card_id}")
-                    })
-                    .size_full()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if runnable { t.accent } else { t.divider })
-                    .bg(if runnable { t.accent } else { t.surface })
-                    .text_color(if runnable { t.on_accent() } else { t.text2 })
-                    .text_size(px(CARD_TEXT * z))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .tooltip(kit::tip(if runnable {
-                        "Start a run"
-                    } else {
-                        "Start a run (it needs work first)"
-                    }))
-                    .relative()
-                    .child("▶")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // The start form stands beside it.
-                    .on_popup_click(popup::to_page(
-                        cx.entity().downgrade(),
-                        move |page, spot, _, cx| {
-                            cx.stop_propagation();
-                            page.run.start_at = Some(spot);
-                            page.prepare_card_run(&card_id, cx);
-                        },
-                    )),
-            )
-        } else if card.kind == board::Kind::Input {
-            // In a run the ▶ is where the run came in; the card's click
-            // opens what it was given.
+        let rendered = if card.kind == board::Kind::Input {
+            // The ▶ marks where a run comes in. It is no button: the card's
+            // click opens what a run takes, or what this one was given.
             let card_id = card.id.clone();
             let given = self
                 .selected_run()
@@ -1845,7 +1796,7 @@ fn settings(seat: &ahjo_relays_contract::Seat, catalog: Catalog) -> SeatSettings
 }
 
 /// What a card says. A step: its number, its name, and who works it. The
-/// start: a play control. A gate: its question, what it asks, and who
+/// start: its mark. A gate: its question, what it asks, and who
 /// answers. An end: its name.
 fn card_face(
     t: &ahjo_app_kit::theme::Theme,
@@ -1863,7 +1814,7 @@ fn card_face(
             };
             step_face(t, relay, f, z, run, catalog)
         }
-        // The start is its play control, drawn by the card itself.
+        // The start is its mark, drawn by the card itself.
         board::Kind::Input | board::Kind::Limit => div(),
         board::Kind::Gate => {
             let Some(g) = relay.gates.iter().find(|g| g.id == card.id) else {
@@ -2982,7 +2933,6 @@ fn new_input(x: i64, y: i64) -> RelayChange {
         title: "Input".into(),
         goal: String::new(),
         files: vec![],
-        user_channel: UserChannel::Unset,
         x,
         y,
     }

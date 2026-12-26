@@ -52,14 +52,14 @@ impl Coordinator {
         let ledger = self.ledger(id)?;
         let events = ledger.read().map_err(crate::error::to_io)?;
         crate::gate_replay::validate(&events)?;
-        crate::user_replay::validate(&events)?;
+        crate::old_user_gates::validate(&events)?;
         crate::code_binding::validate_run(self, id, &events)?;
         let projection = crate::project_run(&events, id).map_err(crate::error::to_io)?;
         if projection.status != "blocked" || !projection.resume_allowed {
             // Left at a user gate by an older node: say so here too.
             if projection.block_code == "invalid_gate_kind" {
                 let relay = self.frozen_relay(id).map_err(crate::error::to_io)?;
-                crate::authoring::refuse_resuming_user_gates(id, &relay)
+                crate::old_user_gates::refuse_resuming(id, &relay)
                     .map_err(io::Error::other)?;
             }
             return Err(io::Error::new(
@@ -111,7 +111,7 @@ impl Coordinator {
             .and_then(|v| v.as_str())
             .is_some_and(|step| !step.is_empty());
         if !single {
-            crate::authoring::refuse_resuming_user_gates(id, &relay).map_err(io::Error::other)?;
+            crate::old_user_gates::refuse_resuming(id, &relay).map_err(io::Error::other)?;
         }
         let bindings = crate::fault::frozen_bindings(&runs, id)?;
         let actor = if request.actor.is_empty() {

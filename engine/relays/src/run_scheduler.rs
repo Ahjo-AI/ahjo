@@ -279,7 +279,7 @@ pub(crate) fn schedule(
         }
         let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
         if let Err(error) = crate::gate_replay::validate(&events)
-            .and_then(|()| crate::user_replay::validate(&events))
+            .and_then(|()| crate::old_user_gates::validate(&events))
             .and_then(|()| crate::code_binding::validate_run(c, id, &events))
         {
             if running.is_empty() {

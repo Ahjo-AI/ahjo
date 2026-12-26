@@ -364,7 +364,6 @@ fn a_run_an_older_node_left_at_a_user_gate_says_why_it_does_not_go_on() {
     assert_eq!(run.block_code, "invalid_gate_kind");
     assert!(!run.resume_allowed);
     // It is blocked at the gate, which no longer waits for the user.
-    assert!(run.waiting_gates.is_empty());
     let blocked = run.events.iter().find(|e| e.kind == "run_blocked").unwrap();
     assert_eq!(blocked.gate_id, "gate_review");
     assert!(!run.events.iter().any(|e| e.kind == "gate_verdict"));

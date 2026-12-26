@@ -1,5 +1,6 @@
 //! Public, sanitized views of a validated run ledger.
 use crate::{Coordinator, RunEvent, run_replay::Replay, validate_ledger};
+use ahjo_relay_model::old_user_gates::{ANSWERED, asked_seq};
 use ahjo_relay_model::{PublicEvent, PublicInputRef, RunProjection, RunSendBack};
 use std::io;
 
@@ -91,7 +92,6 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
             started_at: first.timestamp.clone(),
             updated_at: first.timestamp.clone(),
             ended_by: String::new(),
-            waiting_gates: Vec::new(),
             events: Vec::new(),
         };
         for event in events {
@@ -151,11 +151,7 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                 seat_id: event.seat_id.clone(),
                 gate_id: event.gate_id.clone(),
                 attempt: event.attempt,
-                requested_seq: event
-                    .data
-                    .get("requested_seq")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
+                requested_seq: asked_seq(&event.data).unwrap_or(0),
                 status: string(event, "status"),
                 commit: string(event, "commit"),
                 verdict: string(event, "verdict"),
@@ -180,12 +176,7 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                 },
                 detail: if event.kind == "seat_dispatch" {
                     string(event, "rejection")
-                } else if sent_back
-                    || matches!(
-                        event.kind.as_str(),
-                        "user_verdict_recorded" | "run_canceled"
-                    )
-                {
+                } else if sent_back || matches!(event.kind.as_str(), ANSWERED | "run_canceled") {
                     string(event, "reason")
                 } else if event.kind == "run_blocked" && string(event, "detail").is_empty() {
                     // A block says why in its reason when it has no detail.

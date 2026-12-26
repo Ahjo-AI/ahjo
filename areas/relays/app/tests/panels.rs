@@ -634,11 +634,9 @@ fn an_inputs_panel_says_what_a_run_takes(cx: &mut TestAppContext) {
                 rest.contains("how much it hurts") && !rest.contains("required = true")
             })
     });
-    // A notification, the default, is the only way to ask about a gate
-    // he decides: no choice is offered.
-    click(cx, "canvas-start-inp_bug");
+    // The start's mark opens the same panel; it starts nothing.
+    click(cx, "canvas-play-inp_bug");
     until(cx, "the panel again", |cx| has(cx, "run-input-0"));
-    assert!(!has(cx, "channel-session"));
 }
 
 #[gpui::test]

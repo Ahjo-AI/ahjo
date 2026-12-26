@@ -1,8 +1,6 @@
 //! Revision-checked edits of relay definitions.
 use crate::{Error, Store};
-use ahjo_relay_model::{
-    Edit, GateKind, Layout, LayoutCard, Precondition, Relay, RelayChange, RelayDeletion,
-};
+use ahjo_relay_model::{Edit, Layout, LayoutCard, Precondition, Relay, RelayChange, RelayDeletion};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -144,7 +142,7 @@ impl Store {
             (crate::links::read_definition(&path(self, &source))?, laid)
         };
         let original = Relay::parse(&raw)?;
-        refuse_new_user_gates(None, &original)?;
+        crate::old_user_gates::refuse_new(None, &original)?;
         refuse_new_waiting_limits(None, &original)?;
         let laid = laid.map(|raw| parse_document(&raw)).transpose()?;
         self.create_from(parse_document(&raw)?, laid, slug, title, actor)
@@ -274,7 +272,7 @@ impl Store {
                 if !matches!(effect, ChangeEffect::Remove(_)) {
                     check_supported(&relay, &updated)?;
                 }
-                refuse_new_user_gates(Some(&relay), &updated)?;
+                crate::old_user_gates::refuse_new(Some(&relay), &updated)?;
                 refuse_new_waiting_limits(Some(&relay), &updated)?;
                 stage_layout(&mut layout, &layout_path, &updated, effect)?;
                 changed = true;
@@ -450,24 +448,6 @@ fn apply_change(
     Ok(effect)
 }
 
-/// Nobody can put the user on a gate. An old document may keep the user
-/// gates it has, so its other edits still save, but no edit adds one.
-pub(crate) fn refuse_new_user_gates(before: Option<&Relay>, after: &Relay) -> Result<(), Error> {
-    let had = |id: &str| {
-        before.is_some_and(|relay| {
-            relay
-                .gates
-                .iter()
-                .any(|gate| gate.id == id && gate.kinds.contains(&GateKind::User))
-        })
-    };
-    let added: Vec<_> = user_gates(after).filter(|id| !had(id)).collect();
-    if added.is_empty() {
-        return Ok(());
-    }
-    Err(user_gate_error(&after.slug, &added))
-}
-
 /// Nobody waits for a person when a limit is spent. An old document may keep
 /// the limits it has that wait, so its other edits still save, but no edit
 /// makes a limit wait.
@@ -515,50 +495,6 @@ fn waiting_limit_error(relay: &Relay, limits: &[&str]) -> Error {
             "relay {:?}: limit {} waits for you when it is spent, and nobody waits for a person. Make it fail the run, or let the best judged attempt go on",
             relay.slug,
             names.join(", ")
-        ),
-    )
-}
-
-/// Starting a run refuses any user gate, old or new.
-pub(crate) fn refuse_user_gates(relay: &Relay) -> Result<(), Error> {
-    let gates: Vec<_> = user_gates(relay).collect();
-    if gates.is_empty() {
-        return Ok(());
-    }
-    Err(user_gate_error(&relay.slug, &gates))
-}
-
-/// A run carries the relay as it stood when it started, so editing the
-/// relay cannot let it go on: it says to abort the run and start again.
-pub(crate) fn refuse_resuming_user_gates(id: &str, relay: &Relay) -> Result<(), Error> {
-    let gates: Vec<_> = user_gates(relay).collect();
-    if gates.is_empty() {
-        return Ok(());
-    }
-    Err(Error::new(
-        "invalid_gate_kind",
-        format!(
-            "run {id} goes on with relay {:?} as it started, which puts the user on gate {}: nobody can put the user on a gate. Abort the run with ahjo run abort, make the gate a code check or a judge, and start a new run; if the user must decide, end the run with a Desk ask",
-            relay.slug,
-            gates.join(", ")
-        ),
-    ))
-}
-
-fn user_gates(relay: &Relay) -> impl Iterator<Item = &str> {
-    relay
-        .gates
-        .iter()
-        .filter(|gate| gate.kinds.contains(&GateKind::User))
-        .map(|gate| gate.id.as_str())
-}
-
-fn user_gate_error(slug: &str, gates: &[&str]) -> Error {
-    Error::new(
-        "invalid_gate_kind",
-        format!(
-            "relay {slug:?} puts the user on gate {}: nobody can put the user on a gate. Make it a code check or a judge; if the user must decide, end the run with a Desk ask",
-            gates.join(", ")
         ),
     )
 }

@@ -54,9 +54,7 @@ pub(crate) fn advance(
         drain_gates,
     } = context;
     for gate in &relay.gates {
-        if stopped
-            && !(gate.kinds.len() == 1 && gate.kinds[0] == ahjo_relay_model::GateKind::User)
-            && !(drain_gates.contains(&gate.id) && replay.evaluating.contains_key(&gate.id))
+        if stopped && !(drain_gates.contains(&gate.id) && replay.evaluating.contains_key(&gate.id))
         {
             continue;
         }

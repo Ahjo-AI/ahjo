@@ -298,10 +298,8 @@ async fn relay_command_schemas_and_cli_help_match_the_document_surface() {
     let change = &command_schema("relay_edit")["properties"]["changes"];
     let vocabulary: &[(&str, &[&str])] = &[
         ("formation", &["", "solo", "peer", "orchestrated"]),
-        ("kinds", &["code", "judge", "user"]),
         ("outcome", &["", "done", "desk", "rejected"]),
         ("kind", &["", "text", "file", "folder"]),
-        ("user_channel", &["", "notify", "session"]),
         ("when_spent", &["", "stop", "best", "fail"]),
         (
             "harness",
@@ -320,6 +318,13 @@ async fn relay_command_schemas_and_cli_help_match_the_document_surface() {
             &["", "low", "medium", "high", "xhigh", "max", "ultra"],
         ),
     ];
+    // An older relay's file may hold a user gate; no edit offers one.
+    assert!(has_field_enum(
+        document,
+        "kinds",
+        &["code", "judge", "user"]
+    ));
+    assert!(has_field_enum(change, "kinds", &["code", "judge"]));
     for (field, values) in vocabulary {
         assert!(
             has_field_enum(document, field, values),

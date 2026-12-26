@@ -2,15 +2,13 @@
 use super::*;
 use crate::store::run_state;
 
-use super::start_form::{StartAsk, StartAt, StartEvent, StartForm, StartFrom};
 use ahjo_app_kit::ask::Ask;
 use ahjo_relays_contract::{
     Relay, RunAttempts, RunProjection,
     run_commands::{RunAbort, RunShow},
 };
-use gpui::{AnyElement, FocusHandle, Focusable, Subscription};
+use gpui::{AnyElement, FocusHandle, Focusable};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 pub(super) struct RunUi {
     pub(super) selected: Option<String>,
@@ -26,16 +24,6 @@ pub(super) struct RunUi {
     pub(super) conversations: super::run_conversation::Conversations,
     pub(super) reveal_step: Option<String>,
     pub(super) frozen: Option<Relay>,
-    /// The start form stands in for a run.
-    pub(super) starting: bool,
-    /// What the start form is opened from; none (an ask from another
-    /// page) opens it beside the relay's Start.
-    pub(super) start_at: Option<Spot>,
-    /// The relay's Start, which a start asked for elsewhere opens beside.
-    pub(super) start_button: popup::Opener,
-    /// The start form, for the open relay.
-    pub(super) start: Entity<StartForm>,
-    _start_events: Subscription,
     /// A run command is sent and not yet answered.
     pub(super) busy: bool,
     /// Stop's confirmation, beside Stop, while it is open.
@@ -74,9 +62,7 @@ pub(super) struct RunUi {
     pub(super) evidence: crate::store::evidence::Store,
 }
 impl RunUi {
-    pub fn new(host: Host, cx: &mut Context<RelaysPage>) -> Self {
-        let start = cx.new(|cx| StartForm::new(host, cx));
-        let start_events = cx.subscribe(&start, |page, _, event, cx| page.start_event(event, cx));
+    pub fn new(cx: &mut Context<RelaysPage>) -> Self {
         Self {
             selected: None,
             inspect: None,
@@ -85,11 +71,6 @@ impl RunUi {
             conversations: Default::default(),
             reveal_step: None,
             frozen: None,
-            starting: false,
-            start_at: None,
-            start_button: Default::default(),
-            start,
-            _start_events: start_events,
             busy: false,
             stop_popup: None,
             stop_reason: cx.new(|cx| TextField::new(cx, "Why (optional)")),
@@ -115,17 +96,13 @@ impl RunUi {
     }
 }
 impl RelaysPage {
-    pub(super) fn run_unsaved(&self, cx: &gpui::App) -> Option<String> {
-        self.run.start.read(cx).unsaved(cx)
-    }
-    /// The run shown is let go: its popups (the start form, Stop's
-    /// confirmation, the attempts) close with it, since each holds the
+    /// The run shown is let go: its popups (Stop's confirmation,
+    /// the attempts) close with it, since each holds the
     /// press and the keyboard until it does, and what it drew is gone.
     pub(super) fn reset_run(&mut self, cx: &mut Context<Self>) {
         self.end_stop(cx);
-        self.end_start(cx);
         self.end_attempts(cx);
-        self.run = RunUi::new(self.host.clone(), cx);
+        self.run = RunUi::new(cx);
         self.inspect_when_read = None;
     }
     pub(super) fn reveal_run(&mut self, id: String, part: Option<String>, cx: &mut Context<Self>) {
@@ -133,11 +110,8 @@ impl RelaysPage {
         self.run.reveal_step = part;
         cx.notify();
     }
-    pub(super) fn start_uncertain(&self, cx: &gpui::App) -> bool {
-        self.run.start.read(cx).uncertain()
-    }
     pub(super) fn is_showing_run(&self) -> bool {
-        self.run.selected.is_some() || self.run.starting
+        self.run.selected.is_some()
     }
     pub(super) fn selected_run(&self) -> Option<&RunProjection> {
         let (node, _) = self.state.selected.as_ref()?;
@@ -148,19 +122,6 @@ impl RelaysPage {
             .get(self.run.selected.as_ref()?)
     }
     pub(super) fn show_run(&mut self, run: String, cx: &mut Context<Self>) {
-        if self.run_unsaved(cx).is_some() {
-            let words = "Save or send the current run draft before opening another run.";
-            // Said where it is seen: in the start form while it is open.
-            if self.run.starting {
-                self.run
-                    .start
-                    .update(cx, |form, cx| form.say(words.into(), cx));
-            } else {
-                self.run.error = Some(words.into());
-            }
-            cx.notify();
-            return;
-        }
         let Some((node, _)) = self.state.selected.clone() else {
             return;
         };
@@ -168,7 +129,6 @@ impl RelaysPage {
         self.run.selected = Some(run.clone());
         self.run.reveal_step = None;
         self.end_stop(cx);
-        self.end_start(cx);
         self.run.frozen = None;
         self.run.attempts = None;
         self.run.board_attempts.clear();
@@ -243,200 +203,6 @@ impl RelaysPage {
             self.attempts(cx);
         }
         self.follow_seats(true, cx);
-    }
-    pub(super) fn prepare_run(&mut self, cx: &mut Context<Self>) {
-        let Some(card) = self
-            .state
-            .relay
-            .as_ref()
-            .and_then(|m| m.input_cards.first())
-            .map(|c| c.id.clone())
-        else {
-            self.state.error = Some("This relay has no input card.".into());
-            cx.notify();
-            return;
-        };
-        self.prepare_card_run(&card, cx);
-    }
-    /// Start at the Input card whose play control was used.
-    pub(super) fn prepare_card_run(&mut self, id: &str, cx: &mut Context<Self>) {
-        let card = id.to_owned();
-        if self.leaves_first(move |p, cx| p.prepare_card_run(&card, cx)) {
-            return;
-        }
-        // Not while the relay as saved a moment ago is still being checked.
-        if !self.relay_input_runnable(id) && !self.canvas_findings().is_empty() {
-            // What it lacks, listed under the board and marked on it.
-            self.run_tried = true;
-            self.todo_open = true;
-        }
-        if self.unsaved(cx).is_some() {
-            self.state.error = Some("Save or discard the current draft first.".into());
-            cx.notify();
-            return;
-        }
-        if !self
-            .state
-            .relay
-            .as_ref()
-            .is_some_and(|m| m.input_cards.iter().any(|c| c.id == id))
-        {
-            return;
-        }
-        self.open_start_form(StartFrom::Input(id.to_owned()), cx);
-    }
-    /// The page's start form, for the open relay starting `from`, beside
-    /// what was pressed or the relay's Start as next drawn.
-    fn open_start_form(&mut self, from: StartFrom, cx: &mut Context<Self>) {
-        let (Some((node, slug)), Some((relay, etag))) = (
-            self.state.selected.clone(),
-            self.state.relay.clone().zip(self.state.relay_etag.clone()),
-        ) else {
-            return;
-        };
-        let runs = self
-            .state
-            .nodes
-            .get(&node)
-            .map(|feed| feed.runs.values().cloned().collect())
-            .unwrap_or_default();
-        let page = cx.entity().downgrade();
-        let ask = StartAsk {
-            node,
-            slug,
-            relay,
-            etag,
-            from,
-            runs,
-            repositories: self.repositories.clone(),
-            rev_now: Rc::new(move |cx| {
-                page.upgrade()
-                    .and_then(|page| page.read(cx).state.relay.as_ref().map(|relay| relay.rev))
-            }),
-        };
-        let at = match self.run.start_at.take() {
-            Some(spot) => StartAt::Spot(spot),
-            None => StartAt::Opener(self.run.start_button.clone()),
-        };
-        self.run.selected = None;
-        self.run.error = None;
-        self.run.starting = true;
-        self.run
-            .start
-            .update(cx, |form, cx| form.prepare(ask, at, cx));
-        cx.notify();
-    }
-    /// What the start form says: a run started shows; a form closed
-    /// leaves the relay shown.
-    fn start_event(&mut self, event: &StartEvent, cx: &mut Context<Self>) {
-        match event {
-            StartEvent::Started { node, run } => {
-                self.end_start(cx);
-                if self.state.selected.as_ref().is_some_and(|(n, _)| n == node) {
-                    self.show_run(run.clone(), cx);
-                }
-            }
-            StartEvent::Closed => {
-                self.run.starting = false;
-                self.run.error = None;
-                cx.notify();
-            }
-        }
-    }
-    /// The start form offers what the node's runs hold now.
-    pub(super) fn sync_start_runs(&mut self, node: &str, cx: &mut Context<Self>) {
-        if !self.run.starting || self.run.start.read(cx).node() != node {
-            return;
-        }
-        let runs = self
-            .state
-            .nodes
-            .get(node)
-            .map(|feed| feed.runs.values().cloned().collect())
-            .unwrap_or_default();
-        self.run
-            .start
-            .update(cx, |form, cx| form.set_runs(runs, cx));
-    }
-    /// Open another relay with a run's output as its first input and
-    /// the run's folder as where it works.
-    pub(super) fn use_output(
-        &mut self,
-        node: String,
-        slug: String,
-        value: String,
-        folder: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.carry = Some((value, folder));
-        let target = (node.clone(), slug.clone());
-        self.open(node, slug, cx);
-        if self.state.selected.as_ref() != Some(&target) {
-            self.carry = None;
-        }
-    }
-    /// The start form of the open relay, its first input holding `value`.
-    pub(super) fn start_with(&mut self, value: &str, folder: &str, cx: &mut Context<Self>) {
-        // Asked for from another page: nothing here was clicked.
-        self.run.start_at = None;
-        self.prepare_run(cx);
-        let first = self
-            .state
-            .relay
-            .as_ref()
-            .and_then(|m| m.input_cards.first())
-            .and_then(|card| card.inputs.first())
-            .map(|input| input.name.clone())
-            .unwrap_or_else(|| "brief".into());
-        let values = [(first, value.to_owned())];
-        self.run
-            .start
-            .update(cx, |form, cx| form.fill(&values, folder, cx));
-    }
-    /// The start form for a finished run's relay, holding its inputs.
-    pub(super) fn run_again(
-        &mut self,
-        card: &str,
-        inputs: &[(String, String)],
-        cx: &mut Context<Self>,
-    ) {
-        let known = self
-            .state
-            .relay
-            .as_ref()
-            .is_some_and(|m| m.input_cards.iter().any(|c| c.id == card));
-        if known {
-            self.prepare_card_run(card, cx);
-        } else {
-            self.prepare_run(cx);
-        }
-        self.run
-            .start
-            .update(cx, |form, cx| form.fill(inputs, "", cx));
-    }
-    pub(super) fn prepare_step_run(&mut self, id: String, cx: &mut Context<Self>) {
-        let step = id.clone();
-        if self.leaves_first(move |p, cx| p.prepare_step_run(step, cx)) {
-            return;
-        }
-        if self.start_uncertain(cx) {
-            return;
-        }
-        if self.unsaved(cx).is_some() {
-            self.state.error = Some("Save or discard the current draft first.".into());
-            cx.notify();
-            return;
-        }
-        if self.state.relay.is_none() || self.state.relay_etag.is_none() {
-            return;
-        }
-        self.editor = None;
-        self.open_start_form(StartFrom::Step(id), cx);
-    }
-    /// The start form is done with: it closes, keeping nothing open.
-    pub(super) fn end_start(&mut self, cx: &mut Context<Self>) {
-        self.run.starting = false;
-        self.run.start.update(cx, |form, cx| form.close(cx));
     }
     /// Stop pressed: its confirmation beside it, the keyboard in its
     /// reason.

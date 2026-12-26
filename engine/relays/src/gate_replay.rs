@@ -1,5 +1,6 @@
 //! Check gate evaluation boundaries while rebuilding a run.
 use crate::RunEvent;
+use ahjo_relay_model::old_user_gates::{ASKED, asked_seq};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -31,17 +32,12 @@ pub(crate) fn validate(events: &[RunEvent]) -> io::Result<()> {
                 }
             }
             // A pick judges no open evaluation: it answers its pick_started.
-            "user_input_requested" | "gate_verdict" if crate::run_pick::is_pick(event) => {}
-            "user_input_requested" if active.remove(event.gate_id.as_str()).is_none() => {
+            ASKED | "gate_verdict" if crate::run_pick::is_pick(event) => {}
+            ASKED if active.remove(event.gate_id.as_str()).is_none() => {
                 return Err(invalid("a user request has no open evaluation"));
             }
             "gate_verdict"
-                if event
-                    .data
-                    .get("requested_seq")
-                    .and_then(|value| value.as_u64())
-                    .unwrap_or(0)
-                    == 0
+                if asked_seq(&event.data).is_none()
                     && active.remove(event.gate_id.as_str()).is_none() =>
             {
                 return Err(invalid("a gate verdict has no open evaluation"));

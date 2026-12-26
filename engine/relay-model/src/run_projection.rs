@@ -89,18 +89,6 @@ fn is_zero_u64(n: &u64) -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub struct WaitingGate {
-    pub gate_id: String,
-    pub requested_seq: u64,
-    pub requested_at: String,
-    /// A pick request's candidates and the judge's recommendation: it is
-    /// answered with a pick (`gates/{gate}/pick`), never a verdict.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pick: Option<serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
 pub struct RunProjection {
     pub run_id: String,
     pub status: String,
@@ -139,7 +127,6 @@ pub struct RunProjection {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ended_by: String,
-    pub waiting_gates: Vec<WaitingGate>,
     pub events: Vec<PublicEvent>,
 }
 

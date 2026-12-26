@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, VecDeque};
 pub enum View {
     /// The runs going now, then every relay.
     List,
-    /// One relay: Start and its runs, newest first.
+    /// One relay: its runs, newest first.
     Relay { node: String, slug: String },
     /// One run: its steps, what came out, Open on Relays.
     Run { node: String, run: String },
@@ -313,7 +313,7 @@ mod tests {
             "input_card_id": "i", "issue": "", "cwd": "", "repository": "", "base": "",
             "context_paths": [], "inputs": [], "outputs": [], "event_count": 1,
             "started_by": "", "started_at": started, "updated_at": started,
-            "waiting_gates": [], "events": []
+            "events": []
         }))
         .unwrap()
     }

@@ -590,7 +590,7 @@ impl Coordinator {
         // A one-step run never reaches a gate, so only a whole run refuses
         // a gate the user decides.
         if !single {
-            crate::authoring::refuse_user_gates(&relay).map_err(AdmissionFailure::Refused)?;
+            crate::old_user_gates::refuse_starting(&relay).map_err(AdmissionFailure::Refused)?;
         }
         // A limit applies to one step alone too.
         if !old_node && !self.made_by_old_node() {

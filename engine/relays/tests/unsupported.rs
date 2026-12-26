@@ -14,30 +14,16 @@ fn reports_unsupported_capabilities_on_the_nodes_and_refuses_admission() {
     let store = Store::new(&root);
     let mut relay = gated();
     let solo = validate(&relay, &store.saved_agents(), &Harnesses::default());
-    assert!(
-        !solo
-            .errors
-            .iter()
-            .any(|f| matches!(f.code, Code::UnsupportedStep | Code::UnsupportedUserChannel))
-    );
+    assert!(!solo.errors.iter().any(|f| f.code == Code::UnsupportedStep));
     let step = &mut relay.steps[0];
     step.formation = ahjo_relay_model::Formation::Peer;
     let mut seat = step.seats[0].clone();
     seat.id = "second".into();
     step.seats.push(seat);
-    relay.input_cards[0].user_channel = ahjo_relay_model::UserChannel::Session;
     let report = validate(&relay, &store.saved_agents(), &Harnesses::default());
     assert!(report.errors.iter().any(|f| f.code == Code::UnsupportedStep
         && f.card_id == relay.steps[0].id
         && f.message.contains("not supported")));
-    assert!(
-        report
-            .errors
-            .iter()
-            .any(|f| f.code == Code::UnsupportedUserChannel
-                && f.card_id == relay.gates[0].id
-                && f.message.contains("not supported"))
-    );
     let admitted = run_admission(
         &relay,
         &store.saved_agents(),
@@ -52,45 +38,26 @@ fn reports_unsupported_capabilities_on_the_nodes_and_refuses_admission() {
             .iter()
             .any(|f| f.code == Code::UnsupportedStep)
     );
-    assert!(
-        admitted
-            .errors
-            .iter()
-            .any(|f| f.code == Code::UnsupportedUserChannel)
-    );
-    relay.input_cards[0].user_channel = ahjo_relay_model::UserChannel::Unset;
     relay.steps[0].formation = ahjo_relay_model::Formation::Orchestrated;
     relay.steps[0].seats[0].lead = true;
-    let report = validate(&relay, &store.saved_agents(), &Harnesses::default());
-    assert!(!report.errors.iter().any(|f| matches!(
-        f.code,
-        Code::UnsupportedStep | Code::UnsupportedUserChannel | Code::OrchestratedLead
-    )));
-    relay.input_cards[0].user_channel = ahjo_relay_model::UserChannel::Session;
-    relay.wires.clear();
     let report = validate(&relay, &store.saved_agents(), &Harnesses::default());
     assert!(
         !report
             .errors
             .iter()
-            .any(|f| f.code == Code::UnsupportedUserChannel),
-        "an unreachable user gate does not use this channel"
+            .any(|f| matches!(f.code, Code::UnsupportedStep | Code::OrchestratedLead))
     );
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn legacy_relays_can_be_repaired_without_allowing_unrelated_saves() {
-    use ahjo_relay_model::{InputCardUpdate, Precondition, RelayChange};
+    use ahjo_relay_model::{Precondition, RelayChange};
     let root = ahjo_testkit::fresh_dir("unsupported-repair").join("relays");
     let folder = root.join("relays");
     std::fs::create_dir_all(&folder).unwrap();
     let source = include_str!("../../../areas/relays/app/tests/fixtures/gated.relay.toml")
-        .replace("formation = \"solo\"", "formation = \"peer\"")
-        .replace(
-            "id = \"inp_start\"",
-            "id = \"inp_start\"\nuser_channel = \"session\"",
-        );
+        .replace("formation = \"solo\"", "formation = \"peer\"");
     std::fs::write(folder.join("gated.relay.toml"), source).unwrap();
     let store = Store::new(&root);
     let current = store.relay_edit("gated").unwrap();
@@ -100,12 +67,6 @@ fn legacy_relays_can_be_repaired_without_allowing_unrelated_saves() {
             .errors
             .iter()
             .any(|f| f.code == Code::UnsupportedStep)
-    );
-    assert!(
-        findings
-            .errors
-            .iter()
-            .any(|f| f.code == Code::UnsupportedUserChannel)
     );
     let pre = |edit: &ahjo_relay_model::Edit| Precondition {
         rev: edit.relay.rev,
@@ -121,24 +82,11 @@ fn legacy_relays_can_be_repaired_without_allowing_unrelated_saves() {
         .unwrap_err();
     assert_eq!(denied.code, "unsupported_step");
     assert_eq!(store.relay_edit("gated").unwrap().etag, current.etag);
-    let card = current.relay.input_cards[0].id.clone();
     let step = current.relay.steps[0].id.clone();
     let repaired = store
         .patch(
             "gated",
             pre(&current),
-            RelayChange::UpdateInputCard(InputCardUpdate {
-                id: card,
-                user_channel: Some(ahjo_relay_model::UserChannel::Notify),
-                ..Default::default()
-            }),
-            "",
-        )
-        .unwrap();
-    let repaired = store
-        .patch(
-            "gated",
-            pre(&repaired),
             RelayChange::SetStepFormation {
                 id: step,
                 formation: ahjo_relay_model::Formation::Solo,
@@ -171,7 +119,7 @@ const LAB: ahjo_node_kit::Listing = ahjo_node_kit::Listing {
     ..ahjo_relays::LISTING
 };
 #[tokio::test(flavor = "multi_thread")]
-async fn cli_refuses_to_save_unsupported_step_and_channel() {
+async fn cli_refuses_to_save_unsupported_step() {
     use ahjo_testkit::{node::Node, sessions};
     use serde_json::json;
     let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
@@ -185,16 +133,10 @@ async fn cli_refuses_to_save_unsupported_step_and_channel() {
     )
     .unwrap();
     let before = std::fs::read(folder.join("gated.relay.toml")).unwrap();
-    for (operation, code) in [
-        (
-            json!({"create_step":{"formation":"peer"}}),
-            "unsupported_step",
-        ),
-        (
-            json!({"update_input_card":{"id":"inp_start","user_channel":"session"}}),
-            "unsupported_user_channel",
-        ),
-    ] {
+    for (operation, code) in [(
+        json!({"create_step":{"formation":"peer"}}),
+        "unsupported_step",
+    )] {
         let mut output = Vec::new();
         let args = vec![
             "edit".into(),

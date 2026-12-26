@@ -1,6 +1,7 @@
 //! Immutable identity and limits for a run's pure code-gate profile.
 use crate::{GateEvidence, JudgeVerdict};
 use ahjo_relay_model::Gate;
+use ahjo_relay_model::old_user_gates::{ASKED, asked_seq};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -153,7 +154,7 @@ pub(crate) fn validate_results(
     }
     for aggregate in events
         .iter()
-        .filter(|event| event.kind == "user_input_requested" || event.kind == "gate_verdict")
+        .filter(|event| event.kind == ASKED || event.kind == "gate_verdict")
     {
         let Some(gate) = relay.gate(&aggregate.gate_id) else {
             continue;
@@ -161,12 +162,7 @@ pub(crate) fn validate_results(
         if !gate.kinds.contains(&ahjo_relay_model::GateKind::Code) {
             continue;
         }
-        let through = aggregate
-            .data
-            .get("requested_seq")
-            .and_then(|v| v.as_u64())
-            .filter(|seq| *seq > 0)
-            .unwrap_or(aggregate.seq);
+        let through = asked_seq(&aggregate.data).unwrap_or(aggregate.seq);
         let evaluation = events
             .iter()
             .rev()
@@ -261,7 +257,7 @@ pub(crate) fn validate_run(
     let snapshot = root.join(format!("{run}.snapshot.toml"));
     let has_aggregate = events
         .iter()
-        .any(|event| event.kind == "gate_verdict" || event.kind == "user_input_requested");
+        .any(|event| event.kind == "gate_verdict" || event.kind == ASKED);
     if !has_code && (!has_aggregate || !snapshot.exists()) {
         return Ok(());
     }

@@ -22,8 +22,7 @@ use std::time::Duration;
 
 /// What one test's relays area answers to: the node's fake sessions, the
 /// step it holds until the test releases it, the frames its channels saw,
-/// whether reading a run fails, and a start it holds unanswered until the
-/// test lets it go.
+/// and whether reading a run fails.
 struct Lab {
     sessions: OnceLock<Arc<FakeSessions>>,
     release: Mutex<Option<mpsc::Receiver<()>>>,
@@ -31,9 +30,6 @@ struct Lab {
     fail_run_read: AtomicBool,
     /// Whether reading a relay or its layout fails.
     fail_relay_read: AtomicBool,
-    hold_start: AtomicBool,
-    start_go: tokio::sync::Notify,
-    starts_held: std::sync::atomic::AtomicUsize,
     /// Whether the step fails, once released.
     fail_step: AtomicBool,
     /// Edits of a relay are held until `edit_go`, then refused.
@@ -49,9 +45,6 @@ impl Lab {
             watches: Mutex::default(),
             fail_run_read: AtomicBool::new(false),
             fail_relay_read: AtomicBool::new(false),
-            hold_start: AtomicBool::new(false),
-            start_go: tokio::sync::Notify::new(),
-            starts_held: Default::default(),
             fail_step: AtomicBool::new(false),
             refuse_edits: AtomicBool::new(false),
             edits_held: Default::default(),
@@ -79,21 +72,6 @@ impl ahjo_node_kit::Area for ObservedArea {
             .commands()
             .into_iter()
             .map(|mut command| {
-                if command.name == "relay_run" {
-                    let original = command.call.clone();
-                    let lab = self.1.clone();
-                    command.call = Arc::new(move |args| {
-                        let (lab, original) = (lab.clone(), original.clone());
-                        Box::pin(async move {
-                            if lab.hold_start.load(Ordering::SeqCst) {
-                                let go = lab.start_go.notified();
-                                lab.starts_held.fetch_add(1, Ordering::SeqCst);
-                                go.await;
-                            }
-                            original(args).await
-                        })
-                    });
-                }
                 if command.name == "relay_edit" {
                     let original = command.call.clone();
                     let lab = self.1.clone();
@@ -404,11 +382,6 @@ fn starts_a_run_sees_active_step_resumes_a_block_and_shows_admission_findings(
             "Deliver reviewed work"
         );
     });
-    // Start is there once the relay as it was just saved is checked.
-    until(cx, "Start for the saved step", |cx| {
-        cx.debug_bounds("prepare-run").is_some()
-    });
-    // Start right after typing: saved, then the run is set up.
     click(cx, "relay-card-fmn_work");
     until(cx, "the step's panel", |cx| {
         cx.debug_bounds("step-title").is_some()
@@ -416,44 +389,27 @@ fn starts_a_run_sees_active_step_resumes_a_block_and_shows_admission_findings(
     click(cx, "step-title");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Typed");
-    click(cx, "prepare-run");
-    until(cx, "brief field", |cx| {
-        cx.debug_bounds("run-input-brief").is_some()
-    });
-    click(cx, "run-cancel");
-    until(cx, "start cancelled, and what was typed checked", |cx| {
-        cx.debug_bounds("run-input-brief").is_none() && cx.debug_bounds("prepare-run").is_some()
-    });
-    click(cx, "prepare-run");
-    until(cx, "brief reopened", |cx| {
-        cx.debug_bounds("run-input-brief").is_some()
+    click(cx, "step-save");
+    until(cx, "the typed title saved", |cx| {
+        cx.debug_bounds("step-title").is_none()
     });
     cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
-    cx.run_until_parked();
-    // Context paths wait behind one line with the other rarely needed fields.
-    click(cx, "run-start-more");
-    cx.run_until_parked();
-    let footer = cx.debug_bounds("run-start-actions").unwrap();
-    let start = cx.debug_bounds("run-start").unwrap();
-    let cancel = cx.debug_bounds("run-cancel").unwrap();
-    assert!(start.center().y >= footer.origin.y && cancel.center().y >= footer.origin.y);
-    let paths = cx.debug_bounds("run-context-paths").unwrap();
-    assert!(paths.origin.y + paths.size.height <= footer.origin.y);
-    cx.simulate_resize(gpui::size(px(800.), px(600.)));
-    cx.run_until_parked();
-    let footer = cx.debug_bounds("run-start-actions").unwrap();
-    assert!(footer.origin.y + footer.size.height <= px(600.));
-    cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
-    cx.run_until_parked();
-    click(cx, "run-input-brief");
-    cx.simulate_input("hello");
-    cx.run_until_parked();
-    assert!(
-        !shell
-            .read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx))
-            .is_empty()
-    );
-    click(cx, "run-start");
+    let run = start_run(&running, "hello");
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub())
+            .for_page("test", &[])
+            .ask(
+                Ask::Reveal {
+                    what: "run".into(),
+                    id: run,
+                    node: Some(NodeId(running.id.clone())),
+                    part: None,
+                    beside: false,
+                },
+                cx,
+            )
+            .unwrap();
+    });
     until(cx, "active step", |cx| {
         cx.debug_bounds("run-step-fmn_work-running").is_some()
             && cx.debug_bounds("run-sentence-running Typed").is_some()
@@ -599,68 +555,6 @@ fn starts_a_run_sees_active_step_resumes_a_block_and_shows_admission_findings(
     // No repository, so nothing to land; a finished run can still be sent.
     assert!(cx.debug_bounds("run-land").is_none());
     assert!(cx.debug_bounds("run-send").is_some());
-    click(cx, "run-again");
-    until(cx, "start form for the same relay", |cx| {
-        cx.debug_bounds("run-start").is_some()
-    });
-    assert!(
-        !shell
-            .read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx))
-            .is_empty(),
-        "Run again carries the finished run's inputs into the start form"
-    );
-    click(cx, "run-cancel");
-    until(cx, "start form closed", |cx| {
-        cx.debug_bounds("run-start").is_none()
-    });
-    shell.update(cx, |s, cx| {
-        Host::new(s.hub())
-            .for_page("test", &[])
-            .ask(
-                Ask::Reveal {
-                    what: "run".into(),
-                    id: run_id.clone(),
-                    node: Some(NodeId(running.id.clone())),
-                    part: None,
-                    beside: false,
-                },
-                cx,
-            )
-            .unwrap();
-    });
-    // Start next offers the relays to start from what the run produced.
-    // The head settles once the relay has loaded (Run again joins it).
-    until(cx, "the run's next", |cx| {
-        cx.debug_bounds("run-next").is_some() && cx.debug_bounds("run-again").is_some()
-    });
-    click(cx, "run-next");
-    cx.run_until_parked();
-    until(cx, "relays to use it in", |cx| {
-        cx.debug_bounds("menu-label-Gated").is_some()
-    });
-    click(cx, "menu-label-Gated");
-    until(cx, "start form holding the output", |cx| {
-        cx.debug_bounds("run-start").is_some()
-    });
-    // Asked for from another run, it stands beside the relay's Start.
-    let start = cx.debug_bounds("prepare-run").expect("the relay's Start");
-    let form = cx.debug_bounds("popup").expect("the start form");
-    assert!(
-        (form.top() - start.bottom()).abs() <= px(1.)
-            && form.left() < start.right()
-            && form.right() > start.left(),
-        "{form:?} beside {start:?}"
-    );
-    assert!(
-        !shell
-            .read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx))
-            .is_empty(),
-        "the output fills the next relay's first input"
-    );
-    click(cx, "run-cancel");
-    until(cx, "start form closed again", |cx| {
-        cx.debug_bounds("run-start").is_none()
-    });
     shell.update(cx, |s, cx| {
         Host::new(s.hub())
             .for_page("test", &[])
@@ -708,264 +602,16 @@ fn starts_a_run_sees_active_step_resumes_a_block_and_shows_admission_findings(
     until(cx, "bad relay", |cx| {
         cx.debug_bounds("relay-card-empty").is_some()
     });
-    // Start is offered only to a relay that can run; this one says how
-    // much it still lacks, listed under its board.
+    // It says how much it still lacks before it can run, listed under its
+    // board.
     until(cx, "what it lacks", |cx| {
         cx.debug_bounds("relay-todo").is_some()
     });
-    assert!(cx.debug_bounds("prepare-run").is_none());
     click(cx, "relay-todo");
     until(cx, "the to-do under the board", |cx| {
-        cx.debug_bounds("canvas-findings").is_some() && cx.debug_bounds("canvas-play-inp").is_some()
+        cx.debug_bounds("canvas-findings").is_some()
     });
-    // Its Input's play control still tries, and the node says why not.
-    click(cx, "canvas-play-inp");
-    until(cx, "start form", |cx| {
-        cx.debug_bounds("run-start").is_some()
-    });
-    click(cx, "run-start");
-    until(cx, "required input", |cx| {
-        cx.debug_bounds("run-required-topic").is_some()
-    });
-    click(cx, "run-input-topic");
-    cx.simulate_input("A topic");
-    let expected = tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
-        let relay = common::call(&client, "relay_show", serde_json::json!({"relay":"admission-findings","full":true})).await.unwrap();
-        let error = common::call(&client, "relay_run", json!({"relay":"admission-findings", "input":"inp", "expected_rev":relay["relay"]["rev"], "expected_etag":relay["etag"], "inputs":{"topic":"A topic"}})).await.unwrap_err();
-        assert_eq!(error.code, "run_admission_failed");
-        let findings: serde_json::Value = serde_json::from_str(error.message.strip_prefix("run admission failed: ").unwrap()).unwrap();
-        let title = |id: &str| relay["relay"]["step"].as_array().unwrap().iter().find(|f| f["id"] == id).map_or(id.to_owned(), |f| f["title"].as_str().unwrap().to_owned());
-        findings.as_array().unwrap().iter().map(|f| match f["card_id"].as_str().unwrap() { "" => f["message"].as_str().unwrap().to_owned(), id => format!("{}: {}", title(id), f["message"].as_str().unwrap()) }).collect::<Vec<_>>()
-    });
-    assert!(expected.len() > 1);
-    click(cx, "run-start");
-    for (i, finding) in expected.iter().enumerate() {
-        let selector = format!("run-finding-{i}-{finding}");
-        until(cx, "admission finding", |cx| {
-            cx.debug_bounds(Box::leak(selector.clone().into_boxed_str()))
-                .is_some()
-        });
-    }
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
-}
-
-fn assert_missing_input_visible(
-    cx: &mut VisualTestContext,
-    input: &'static str,
-    reason: &'static str,
-) {
-    let field = cx.debug_bounds(input).unwrap();
-    let reason = cx.debug_bounds(reason).unwrap();
-    let popup = cx.debug_bounds("start-dialog").unwrap();
-    let actions = cx.debug_bounds("run-start-actions").unwrap();
-    for bounds in [field, reason] {
-        assert!(
-            bounds.top() >= popup.top() && bounds.bottom() <= actions.top(),
-            "missing field and reason must be visible"
-        );
-    }
-    assert!(
-        (reason.top() >= field.bottom() && reason.top() - field.bottom() < px(40.))
-            || (field.top() >= reason.bottom() && field.top() - reason.bottom() < px(40.)),
-        "reason should be next to the field"
-    );
-}
-
-#[gpui::test]
-fn missing_start_inputs_are_visible_and_the_draft_survives(cx: &mut TestAppContext) {
-    let (release, receiver) = mpsc::channel();
-    let lab = Lab::new(receiver);
-    let running = start(true, &lab);
-    let settings = running.value.join("app-settings.json");
-    cx.executor().allow_parking();
-    cx.update(|cx| {
-        ahjo_app_shell::prepare(cx);
-        cx.set_app_identity("io.ahjo.test", "Ahjo test");
-    });
-    let (url, path) = (running.url.clone(), settings.clone());
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        ahjo_app_shell::start(
-            &[ahjo_relays_app::build, other],
-            Some(url),
-            Some(path),
-            window,
-            cx,
-        )
-    });
-    shell.update(cx, |s, cx| {
-        Host::new(s.hub())
-            .for_page("test", &[])
-            .ask(
-                Ask::Reveal {
-                    what: "relay".into(),
-                    id: "required-journey".into(),
-                    node: Some(NodeId(running.id.clone())),
-                    part: None,
-                    beside: false,
-                },
-                cx,
-            )
-            .unwrap();
-    });
-    until(cx, "relay", |cx| cx.debug_bounds("prepare-run").is_some());
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
-    let runs =
-        || runtime.block_on(async { common::call(&client, "run_list", json!({})).await.unwrap() });
-    let baseline = runs()["runs"].as_array().unwrap().len();
-
-    for (width, height) in [(1024., 600.), (1280., 800.)] {
-        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-        click(cx, "prepare-run");
-        until(cx, "start", |cx| cx.debug_bounds("run-start").is_some());
-        if cx.debug_bounds("run-start-more").is_some() {
-            click(cx, "run-start-more");
-        }
-        let popup = cx.debug_bounds("start-dialog").unwrap();
-        cx.simulate_event(gpui::ScrollEvent {
-            position: popup.center(),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
-            modifiers: Default::default(),
-            touch_phase: gpui::TouchPhase::Moved,
-            source: gpui::ScrollSource::Pointer,
-        });
-        cx.run_until_parked();
-        click(cx, "run-keep-sessions");
-        cx.simulate_resize(gpui::size(px(width), px(height)));
-        cx.run_until_parked();
-        if width == 1024. {
-            let popup = cx.debug_bounds("start-dialog").unwrap();
-            cx.simulate_event(gpui::ScrollEvent {
-                position: popup.center(),
-                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
-                modifiers: Default::default(),
-                touch_phase: gpui::TouchPhase::Moved,
-                source: gpui::ScrollSource::Pointer,
-            });
-            cx.run_until_parked();
-            let first = cx.debug_bounds("run-input-zeta").unwrap();
-            assert!(
-                first.top() < popup.top(),
-                "first field must start out of view, field={first:?}, popup={popup:?}"
-            );
-        }
-        click(cx, "run-start");
-        until(cx, "first missing reason", |cx| {
-            cx.debug_bounds("run-required-zeta").is_some()
-        });
-        assert_missing_input_visible(cx, "run-input-zeta", "run-required-zeta");
-        assert_eq!(runs()["runs"].as_array().unwrap().len(), baseline);
-        cx.simulate_input("the first value");
-        click(cx, "run-start");
-        until(cx, "second missing reason", |cx| {
-            cx.debug_bounds("run-required-alpha").is_some()
-        });
-        assert_missing_input_visible(cx, "run-input-alpha", "run-required-alpha");
-        assert_eq!(runs()["runs"].as_array().unwrap().len(), baseline);
-        if width == 1024. {
-            click(cx, "run-cancel");
-        } else {
-            cx.simulate_input("the second value");
-            click(cx, "run-start");
-        }
-    }
-    until(cx, "one run", |_| {
-        runs()["runs"].as_array().unwrap().len() == baseline + 1
-    });
-    let list = runs();
-    let run_id = list["runs"][0]["run_id"].as_str().unwrap();
-    let shown = runtime.block_on(async {
-        common::call(&client, "run_show", json!({"run": run_id, "events": true}))
-            .await
-            .unwrap()
-    });
-    let inputs = shown["state"]["inputs"].as_array().unwrap();
-    assert!(
-        inputs
-            .iter()
-            .any(|input| input["name"] == "zeta" && input["value"] == "the first value")
-    );
-    assert!(
-        inputs
-            .iter()
-            .any(|input| input["name"] == "alpha" && input["value"] == "the second value")
-    );
-    let ledger = std::fs::read_to_string(
-        running
-            .value
-            .join("relays/runs")
-            .join(format!("{run_id}.ndjson")),
-    )
-    .unwrap();
-    let first_event: serde_json::Value =
-        serde_json::from_str(ledger.lines().next().unwrap()).unwrap();
-    assert_eq!(first_event["data"]["keep_sessions"], true);
-    release.send(()).unwrap();
-}
-
-/// A start whose answer has not come may have started a run: while it is
-/// held, neither Escape nor Cancel closes its form; once it answers, the
-/// run shows.
-#[gpui::test]
-fn an_unanswered_start_refuses_close(cx: &mut TestAppContext) {
-    let (release, receiver) = mpsc::channel();
-    let lab = Lab::new(receiver);
-    let running = start(false, &lab);
-    cx.executor().allow_parking();
-    cx.update(|cx| {
-        ahjo_app_shell::prepare(cx);
-        cx.set_app_identity("io.ahjo.test", "Ahjo test");
-    });
-    let url = running.url.clone();
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        ahjo_app_shell::start(
-            &[ahjo_relays_app::build, other],
-            Some(url),
-            None,
-            window,
-            cx,
-        )
-    });
-    shell.update(cx, |s, cx| {
-        Host::new(s.hub())
-            .for_page("test", &[])
-            .ask(
-                Ask::Reveal {
-                    what: "relay".into(),
-                    id: "gated".into(),
-                    node: Some(NodeId(running.id.clone())),
-                    part: None,
-                    beside: false,
-                },
-                cx,
-            )
-            .unwrap();
-    });
-    until(cx, "relay", |cx| cx.debug_bounds("prepare-run").is_some());
-    click(cx, "prepare-run");
-    until(cx, "the start form, with Cancel", |cx| {
-        cx.debug_bounds("run-start").is_some() && cx.debug_bounds("run-cancel").is_some()
-    });
-    click(cx, "run-input-brief");
-    cx.simulate_input("hello");
-    cx.run_until_parked();
-    lab.hold_start.store(true, Ordering::SeqCst);
-    click(cx, "run-start");
-    until(cx, "the start held, Cancel gone", |cx| {
-        lab.starts_held.load(Ordering::SeqCst) == 1 && cx.debug_bounds("run-cancel").is_none()
-    });
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("start-dialog").is_some(),
-        "Escape must not close the form of a start that may have run"
-    );
-    lab.start_go.notify_one();
-    until(cx, "the run shown, the form gone", |cx| {
-        cx.debug_bounds("start-dialog").is_none() && cx.debug_bounds("run-abort").is_some()
-    });
-    release.send(()).unwrap();
 }
 
 /// A choice on a card, still on its way to the node when the user clicks
@@ -1058,23 +704,11 @@ fn panel_app<'a>(
     (shell, cx)
 }
 
-fn run_count(running: &Served<std::path::PathBuf>) -> usize {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
-    runtime.block_on(async {
-        common::call(&client, "run_list", json!({})).await.unwrap()["runs"]
-            .as_array()
-            .unwrap()
-            .len()
-    })
-}
-
 /// From another page, Ctrl+Shift+R opens the Relays panel with the keyboard
-/// in its find; a relay found there starts once however often Start is
-/// pressed while the start is out; the new run opens in the panel while the
+/// in its find; a run of a relay found there opens in the panel while the
 /// page shown stays; Open on Relays shows that same run on the Relays page.
 #[gpui::test]
-fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut TestAppContext) {
+fn the_panel_follows_a_run_beside_another_page_and_opens_it_on_relays(cx: &mut TestAppContext) {
     let (release, receiver) = mpsc::channel();
     let lab = Lab::new(receiver);
     let running = start(false, &lab);
@@ -1094,10 +728,6 @@ fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut 
     until(cx, "the relays heard", |cx| {
         cx.debug_bounds("relays-panel-relay-gated").is_some()
     });
-    let baseline = run_count(&running);
-    // A fresh node: the run started is then the only one, so a run shown
-    // on the Relays page is that run.
-    assert_eq!(baseline, 0);
     // The keyboard is in the find: typing narrows, Enter opens.
     cx.simulate_input("gated");
     cx.run_until_parked();
@@ -1108,40 +738,12 @@ fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut 
     );
     cx.simulate_keystrokes("enter");
     until(cx, "the relay in the panel", |cx| {
-        cx.debug_bounds("relays-panel-start").is_some()
+        cx.debug_bounds("relays-panel-open").is_some()
     });
-    click(cx, "relays-panel-start");
-    until(cx, "the start form", |cx| {
-        cx.debug_bounds("run-start").is_some()
-    });
-    click(cx, "run-input-brief");
-    cx.simulate_input("from the panel");
-    cx.run_until_parked();
-    lab.hold_start.store(true, Ordering::SeqCst);
-    click(cx, "run-start");
-    until(cx, "the start held", |_| {
-        lab.starts_held.load(Ordering::SeqCst) == 1
-    });
-    // Pressed again while out, and Enter in the brief: nothing more is
-    // asked.
-    assert!(
-        cx.debug_bounds("run-start").is_some(),
-        "the form stays while its start is out"
-    );
-    click(cx, "run-start");
-    click(cx, "run-input-brief");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(lab.starts_held.load(Ordering::SeqCst), 1);
-    lab.hold_start.store(false, Ordering::SeqCst);
-    lab.start_go.notify_one();
-    until(cx, "the new run in the panel", |cx| {
-        cx.debug_bounds("start-dialog").is_none() && cx.debug_bounds("relays-panel-input").is_some()
-    });
-    assert_eq!(run_count(&running), baseline + 1, "one run, not two");
+    open_panel_run(cx, &start_run(&running, "from an agent"));
     assert!(
         shell.read_with(cx, |s, _| s.shown_page() == Some("other")),
-        "starting in the panel leaves the page shown"
+        "a run opened in the panel leaves the page shown"
     );
     click(cx, "relays-panel-open");
     until(cx, "the same run on the Relays page", |cx| {
@@ -1152,7 +754,7 @@ fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut 
 }
 
 /// Editing a step on the Relays page, the user opens the Relays panel over
-/// the editor and starts a run there: the page's draft stays, Open on
+/// the editor and follows a run there: the page's draft stays, Open on
 /// Relays refuses to drop it, and the editor's own tab brings it back, its
 /// draft ready to save.
 #[gpui::test]
@@ -1193,19 +795,7 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
             && cx.debug_bounds("step-goal").is_some()
     });
     click(cx, "relays-panel-relay-gated");
-    until(cx, "Start", |cx| {
-        cx.debug_bounds("relays-panel-start").is_some()
-    });
-    click(cx, "relays-panel-start");
-    until(cx, "the start form", |cx| {
-        cx.debug_bounds("run-start").is_some()
-    });
-    click(cx, "run-input-brief");
-    cx.simulate_input("beside the draft");
-    click(cx, "run-start");
-    until(cx, "the new run in the panel", |cx| {
-        cx.debug_bounds("relays-panel-input").is_some()
-    });
+    open_panel_run(cx, &start_run(&running, "beside the draft"));
     click(cx, "relays-panel-open");
     until(cx, "the page says why it stays", |cx| {
         cx.debug_bounds("relays-error").is_some()
@@ -1282,14 +872,27 @@ fn the_latest_step_link_opens_the_run_with_that_step_inspected(cx: &mut TestAppC
 }
 
 /// Starts a run of the gated relay, its step held, and gives its id.
-fn held_run(running: &Served<std::path::PathBuf>) -> String {
+/// Opens run `run` from the Relays panel's relay.
+fn open_panel_run(cx: &mut VisualTestContext, run: &str) {
+    let row: &'static str = Box::leak(format!("relays-panel-run-{run}").into_boxed_str());
+    until(cx, "the run in the panel", |cx| {
+        cx.debug_bounds(row).is_some()
+    });
+    click(cx, row);
+    until(cx, "its input", |cx| {
+        cx.debug_bounds("relays-panel-input").is_some()
+    });
+}
+
+/// Starts a run of the gated relay by the command, as an agent does.
+fn start_run(running: &Served<std::path::PathBuf>, brief: &str) -> String {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
     runtime.block_on(async {
         common::call(
             &client,
             "relay_run",
-            json!({"relay": "gated", "input": "inp_start", "inputs": {"brief": "held"}}),
+            json!({"relay": "gated", "input": "inp_start", "inputs": {"brief": brief}}),
         )
         .await
         .unwrap()
@@ -1308,7 +911,7 @@ fn try_again_on_a_run_clears_every_read_that_failed(cx: &mut TestAppContext) {
     let (release, receiver) = mpsc::channel();
     let lab = Lab::new(receiver);
     let running = start(false, &lab);
-    let run = held_run(&running);
+    let run = start_run(&running, "held");
     let (shell, cx) = panel_app(cx, &running);
     shell.update(cx, |s, cx| {
         Host::new(s.hub()).for_page("other", &[]).show(cx);
@@ -1406,7 +1009,7 @@ fn a_steps_panel_leaves_the_run_room_to_read(cx: &mut TestAppContext) {
     let (release, receiver) = mpsc::channel();
     let lab = Lab::new(receiver);
     let running = start(false, &lab);
-    let run = held_run(&running);
+    let run = start_run(&running, "held");
     let (shell, cx) = panel_app(cx, &running);
     cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
     shell.update(cx, |s, cx| {

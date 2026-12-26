@@ -27,8 +27,6 @@ fn responses_read_back_with_their_empty_fields_left_out() {
                      "port_id": "out", "attempt": 1}],
         "event_count": 2, "started_by": "user",
         "started_at": "2026-11-11T00:00:00Z", "updated_at": "2026-11-11T00:00:01Z",
-        "waiting_gates": [{"gate_id": "gte_a", "requested_seq": 2,
-                          "requested_at": "2026-11-11T00:00:01Z"}],
         "events": [
             {"seq": 1, "type": "run_started"},
             {"seq": 2, "type": "user_input_requested", "gate_id": "gte_a", "attempt": 1,

@@ -2,7 +2,6 @@
 use crate::Error;
 use ahjo_relay_model::{
     End, EndOutcome, Formation, Gate, GateKind, InputCard, Port, Relay, RelayChange, Seat, Step,
-    UserChannel,
 };
 use serde::Serialize;
 use toml_edit::{ArrayOfTables, DocumentMut, Item};
@@ -60,7 +59,6 @@ pub(crate) fn apply(
             title,
             goal,
             mut files,
-            user_channel,
             x,
             y,
         } => {
@@ -74,11 +72,6 @@ pub(crate) fn apply(
                 },
                 goal,
                 files,
-                user_channel: if user_channel == UserChannel::Notify {
-                    UserChannel::Unset
-                } else {
-                    user_channel
-                },
                 ..InputCard::default()
             };
             append(doc, "input_card", &card)?;
