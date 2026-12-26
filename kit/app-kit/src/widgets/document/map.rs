@@ -525,10 +525,10 @@ fn marks_before_fence(line: &str) -> Vec<Marker> {
     marks
 }
 
-/// How far in the byte `at` of a line stands, by the space and the marks
-/// before it.
-fn column(line: &str, at: usize) -> usize {
-    line[..at].bytes().fold(0, |wide, c| match c {
+/// How far in a line is after `more` of it, by its space and its marks, from
+/// `wide` before that.
+fn column(wide: usize, more: &str) -> usize {
+    more.bytes().fold(wide, |wide, c| match c {
         b'\t' => wide + 4 - wide % 4,
         _ => wide + 1,
     })
@@ -537,6 +537,19 @@ fn column(line: &str, at: usize) -> usize {
 /// Whether a block of code opened by `open` ends with this line.
 fn closes(line: &str, open: &Fence) -> bool {
     fence(line).is_some_and(|f| f.mark == open.mark && f.len >= open.len && f.info.is_empty())
+}
+
+/// The fence of a line that opens a block of code, past the marks of any
+/// quotes and items.
+fn any_fence(mut line: &str) -> Option<Fence<'_>> {
+    let mark = |line| {
+        let item = || marker(line).filter(|mark| mark.checked.is_none());
+        quote_mark(line).or_else(|| item().map(|mark| mark.at))
+    };
+    while let Some(at) = mark(line) {
+        line = &line[at..];
+    }
+    fence(line)
 }
 
 /// Whether a line stands far enough in to be in the item whose mark stands
@@ -644,6 +657,7 @@ impl<'a> Reader<'a> {
             };
             let marks = marks_before_fence(line);
             if let Some(last) = marks.last() {
+                let (mut at, mut wide) = (0, 0);
                 for mark in &marks {
                     let end = l.at + mark.at;
                     self.blocks.push(Block {
@@ -658,7 +672,9 @@ impl<'a> Reader<'a> {
                         ..block.clone()
                     });
                     block.bytes.start = end;
-                    items.push(column(line, mark.marker.start));
+                    wide = column(wide, &line[at..mark.marker.start]);
+                    at = mark.marker.start;
+                    items.push(wide);
                 }
                 block.depth = depth + items.len();
                 i = self.code(lines, i, last.at, items.last(), &mut block);
@@ -748,7 +764,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Fenced code from line `i`, whose fence is at its byte `at`; the line
-    /// after it. Code nobody closed ends with the `item` it is in.
+    /// after it. Code nobody closed ends with the `item` it is in; a line
+    /// less far in is still its code when the next fence closes it in there.
     fn code(
         &self,
         lines: &[Line],
@@ -761,11 +778,20 @@ impl<'a> Reader<'a> {
         let Some(open) = fence(&line[at..]) else {
             return i + 1;
         };
-        let ends = |l: &Line| {
-            let line = self.line(l);
-            closes(line, &open) || item.is_some_and(|item| !is_in(line, *item))
-        };
-        let last = (lines[i + 1..].iter().position(ends)).map_or(lines.len(), |n| i + 1 + n);
+        let is_inside = |line| item.is_none_or(|item| is_in(line, *item));
+        let ends = |l: &Line| closes(self.line(l), &open) || !is_inside(self.line(l));
+        let mut last = (lines[i + 1..].iter().position(ends)).map_or(lines.len(), |n| i + 1 + n);
+        // The next fence that could close it, or opens another block.
+        let next = (lines[last..].iter().map(|l| self.line(l))).position(|line| {
+            any_fence(line).is_some_and(|f| f.mark == open.mark && f.len >= open.len)
+        });
+        if let Some(next) = next.map(|n| last + n)
+            && let line = self.line(&lines[next])
+            && closes(line, &open)
+            && is_inside(line)
+        {
+            last = next;
+        }
         let is_closed = lines.get(last).is_some_and(|l| closes(self.line(l), &open));
         let mut held = &lines[i + 1..last];
         // The space between an item and what follows is not its code's.

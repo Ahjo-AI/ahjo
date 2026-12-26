@@ -671,6 +671,7 @@ fn a_long_paragraph_is_read_in_step_with_its_length() {
         "[a](b) ![",
         "*a_ ",
         ">",
+        "- ```\na\n- ~~~\nb\n",
     ] {
         let grew = grows(|long| bit.repeat(long / bit.len()), &how);
         assert!(grew < STEPS, "{bit:?} took {grew} times as long");
@@ -688,6 +689,9 @@ fn a_long_paragraph_is_read_in_step_with_its_length() {
         let grew = grows(nested, &how);
         assert!(grew < STEPS, "{open:?} nested took {grew} times as long");
     }
+    // Code in as many items as its line has marks.
+    let grew = grows(|long| "- ".repeat(long / 2) + "```", &how);
+    assert!(grew < STEPS, "a line of marks took {grew} times as long");
 }
 
 #[test]
@@ -804,6 +808,19 @@ fn a_block_of_code_ends_with_its_own_fence_or_with_what_it_is_in() {
         ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
         ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
         ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
+        // Its lines may stand less far in than its item, as a script's do.
+        (
+            "1. Run:\n   ```sh\n   cat <<EOF\n[[x]]\nEOF\n   ```\n2. Then [[knots]]\n",
+            1,
+        ),
+        ("- ```\n[[x]]\n  ```\n- [[knots]]\n", 1),
+        ("> 1. ```\n> [[x]]\n>   ```\n> 2. [[knots]]\n", 1),
+        // The next fence is another block's.
+        ("- ```\n  a\n- [[knots]]\n- ```\n  [[x]]\n  ```\n", 1),
+        (
+            "- ```\n  a\n\n[[knots]]\n> ```\n> [[x]]\n> ```\n- b\n  ```\n  [[x]]\n  ```\n",
+            1,
+        ),
         // Closed at the margin.
         ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
         // None of these closes a block.
