@@ -183,8 +183,7 @@ impl Terminals {
                     continue;
                 }
                 shown += found.len();
-                block =
-                    block.child(self.environment_heading(&t, &n.environment, n.live || !d.live));
+                block = block.child(self.environment_heading(&t, n, n.live || !d.live));
                 for group in sessions::groups(&found) {
                     if !self.collapsed(&group.fold_key(&n.node)) {
                         self.rail_shown
@@ -307,6 +306,7 @@ impl Terminals {
                             .justify_center()
                             .rounded(px(size::RADIUS))
                             .cursor_pointer()
+                            .when(s.silent, |d| d.opacity(crate::theme::fade::DIMMED))
                             .text_size(px(size::SMALL))
                             .text_color(if in_focused { t.text } else { t.text2 })
                             .when(in_focused, |d| {
@@ -345,8 +345,14 @@ impl Terminals {
             .into_any_element()
     }
 
-    /// An environment of a device; "waiting" when it alone is away.
-    fn environment_heading(&self, t: &Theme, environment: &str, quiet: bool) -> AnyElement {
+    /// An environment of a device; "waiting" when it alone is away, and
+    /// which of its tmux servers does not answer while one does not.
+    fn environment_heading(&self, t: &Theme, n: &devices::NodeRows, quiet: bool) -> AnyElement {
+        let silent = sessions::silent_servers(&n.sessions).filter(|_| n.live);
+        let word = match silent {
+            None => waiting_word(t, !quiet).into_any_element(),
+            Some((short, whole)) => no_answer_word(t, &n.node, short, whole),
+        };
         div()
             .pl(px(22.))
             .pr(px(12.))
@@ -354,9 +360,9 @@ impl Terminals {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(node_mark::strip(t, environment, 60.))
+            .child(node_mark::strip(t, &n.environment, 60.))
             .child(div().flex_1())
-            .child(waiting_word(t, !quiet))
+            .child(word)
             .into_any_element()
     }
 
@@ -476,6 +482,7 @@ impl Terminals {
             .group(group.clone())
             .debug_selector(move || selector)
             .when(anchor, |d| d.relative().child(self.pick_row.track()))
+            .when(s.silent, |d| d.opacity(crate::theme::fade::DIMMED))
             .min_h(px(size::ROW))
             .mx(px(inset))
             // The names stand under their group's name.
@@ -733,7 +740,9 @@ impl Terminals {
             .get(&key.node)
             .is_some_and(|c| c.state == LinkState::Open))
         .then(|| self.away_since(&key.node));
+        let silent = session.as_ref().filter(|s| s.silent && away.is_none());
         let word = match &away {
+            None if silent.is_some() => Some("no answer, last screen".to_string()),
             Some(Some(at)) => Some(format!("offline since {at}, last screen")),
             Some(None) => Some("offline, last screen".to_string()),
             None => self
@@ -795,7 +804,7 @@ impl Terminals {
                     .child("Shift+Esc"),
             );
         let live = match (&session, pane) {
-            (Some(s), Some(pane)) if away.is_none() => self.source(PEEK_SLOT, pane, s),
+            (Some(s), Some(pane)) if away.is_none() && !s.silent => self.source(PEEK_SLOT, pane, s),
             _ => None,
         };
         let body: AnyElement = match (live, &session) {
@@ -807,9 +816,13 @@ impl Terminals {
                 let last = pane.and_then(|pane| self.fleet.screen(&key.node, pane));
                 let note = kit::note(
                     &t,
-                    match away {
-                        Some(_) => format!("Waiting for {device}; it comes back by itself."),
-                        None => "Connecting…".to_string(),
+                    match (away, silent) {
+                        (Some(_), _) => format!("Waiting for {device}; it comes back by itself."),
+                        (None, Some(s)) => format!(
+                            "Waiting for {}; it comes back by itself.",
+                            sessions::server_of(s)
+                        ),
+                        (None, None) => "Connecting…".to_string(),
                     },
                     None,
                 )
@@ -897,6 +910,23 @@ fn waiting_word(t: &Theme, away: bool) -> gpui::Div {
         .text_size(px(size::TINY))
         .text_color(t.dim)
         .child("waiting")
+}
+
+/// Which server does not answer, in the place of [`waiting_word`]: cut to
+/// the room there is, and in full under the pointer.
+fn no_answer_word(t: &Theme, node: &str, short: String, whole: String) -> AnyElement {
+    div()
+        .id(gpui::SharedString::from(format!("no-answer-{node}")))
+        .debug_selector(|| "rail-no-answer".into())
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(size::TINY))
+        .text_color(t.dim)
+        .child(short)
+        .tooltip(kit::tip(whole))
+        .into_any_element()
 }
 
 /// A program the session runs that is no harness, by its name at the row's

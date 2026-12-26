@@ -272,6 +272,30 @@ pub(super) struct Source {
     top: Option<usize>,
 }
 
+/// Over a window's last screen while what it shows is away: whom it waits
+/// for, and why.
+fn waiting_for(t: &Theme, whom: &str, why: String) -> AnyElement {
+    div()
+        .debug_selector(|| "waiting-for".into())
+        // Within the window's width: in a narrow one it wraps.
+        .max_w_full()
+        .px(px(14.))
+        .py(px(8.))
+        .rounded(px(size::RADIUS))
+        .bg(alpha(t.surface, 0.85))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(2.))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(format!("Waiting for {whom}")),
+        )
+        .child(kit::note(t, why, Some(t.dim)).max_w_full().text_center())
+        .into_any_element()
+}
+
 impl Terminals {
     pub fn render_terminals(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.tidy_histories();
@@ -831,32 +855,14 @@ impl Terminals {
                     .and_then(|n| self.away_since(n))
                     .map(|at| format!("Away since {at}. "))
                     .unwrap_or_default();
-                let note = div()
-                    // Within the window's width: in a narrow one it wraps.
-                    .max_w_full()
-                    .px(px(14.))
-                    .py(px(8.))
-                    .rounded(px(size::RADIUS))
-                    .bg(alpha(t.surface, 0.85))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Waiting for {device}")),
-                    )
-                    .child(
-                        kit::note(
-                            &t,
-                            format!("{since}The session is kept; it comes back by itself."),
-                            Some(t.dim),
-                        )
-                        .max_w_full()
-                        .text_center(),
-                    );
-                self.detached_body(last, note.into_any_element(), &t)
+                let why = format!("{since}The session is kept; it comes back by itself.");
+                let note = waiting_for(&t, &device, why);
+                self.detached_body(last, note, &t)
+            }
+            TileState::Silent(session) => {
+                let why = "It does not answer. The session is kept; it comes back by itself.";
+                let note = waiting_for(&t, &sessions::server_of(session), why.into());
+                self.detached_body(self.bound_pane_screen(i), note, &t)
             }
             TileState::Ended(name) => {
                 let note = match binding
@@ -1067,6 +1073,7 @@ impl Terminals {
                 TileState::Live { .. } | TileState::Empty => None,
                 TileState::Connecting(_) => Some("connecting"),
                 TileState::Lost(_) => Some("offline"),
+                TileState::Silent(_) => Some("no answer"),
                 TileState::Ended(_) => Some("ended"),
             }
         };

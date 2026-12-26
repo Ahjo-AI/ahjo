@@ -89,7 +89,7 @@ impl Terminals {
                 self.fleet.ended_screen(key, bound.pane)?;
                 Some(keyed(DrawnAt::Page, key))
             }
-            TileState::Lost(_) => {
+            TileState::Lost(_) | TileState::Silent(_) => {
                 self.bound_pane_screen(i)?;
                 let session = sessions::find(&self.fleet.all, key)?;
                 Some(listed(DrawnAt::Page, session))

@@ -361,6 +361,21 @@ impl Remote {
                 } else {
                     vec![]
                 };
+                // A claim made as a server stopped answering may be lost: the
+                // window that shows the pane claims again, unless another
+                // app has it now.
+                for s in &list {
+                    let was_silent = |old: &Session| old.silent && old.id == s.id;
+                    if !s.silent
+                        && s.seat != Some(SizingPane::Other)
+                        && self.sessions.iter().any(was_silent)
+                    {
+                        self.claimed.retain(|pane, had| {
+                            let at = s.panes.iter().find(|p| p.id == *pane);
+                            at.is_none_or(|p| (p.cols, p.rows) == (had.cols, had.rows))
+                        });
+                    }
+                }
                 self.sessions = list;
                 self.known = true;
                 for m in self.search.iter_mut().flat_map(|s| &mut s.matches) {
@@ -911,6 +926,42 @@ mod tests {
             .filter_map(|f| ahjo_terminals_contract::decode_up(&f).ok())
             .filter(|up| matches!(up, Up::Claim(..)))
             .collect()
+    }
+
+    /// A claim a silent server never took is made again once it answers.
+    #[test]
+    fn a_lost_claim_is_made_again_when_the_server_answers() {
+        let mut client = Remote::new("node", Screens::default());
+        client.opened();
+        let list = |client: &mut Remote, silent, seat| {
+            let session = Session {
+                id: "$1".into(),
+                name: "a".into(),
+                silent,
+                seat,
+                panes: vec![ahjo_terminals_contract::Pane {
+                    id: 7,
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            client.frame(Down::Sessions(vec![session]));
+        };
+        list(&mut client, false, None);
+        client.claim(7, 100, 30);
+        list(&mut client, true, None);
+        client.claim(7, 100, 30);
+        assert_eq!(claims(&mut client).len(), 1, "it is not asked while silent");
+        list(&mut client, false, None);
+        client.claim(7, 100, 30);
+        assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
+
+        list(&mut client, true, None);
+        list(&mut client, false, Some(SizingPane::Other));
+        client.claim(7, 100, 30);
+        assert!(claims(&mut client).is_empty(), "another app has it");
     }
 
     /// A pane is sized by whoever was used last: the same grid is claimed

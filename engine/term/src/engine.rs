@@ -417,6 +417,9 @@ pub struct SessionInfo {
     /// Whose tmux server it is on, if not the service user's own. Set by
     /// the server hub.
     pub user: Option<String>,
+    /// Its server does not answer ([`Unlisted::is_silent`]): the rest is as
+    /// it last was.
+    pub is_silent: bool,
 }
 
 /// One pane's identity, dimensions and foreground program.
@@ -691,10 +694,12 @@ impl Engine {
     /// The sessions and their panes' sizes, without screen contents.
     pub fn sessions(&self) -> Vec<SessionInfo> {
         let state = self.shared.state.lock().unwrap();
+        let is_silent = self.shared.is_silent.load(Ordering::SeqCst);
         state
             .sessions
             .iter()
             .map(|(id, session)| SessionInfo {
+                is_silent,
                 id: id.clone(),
                 name: session.name.clone(),
                 panes: session
@@ -1429,7 +1434,11 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
             };
             anyhow::Ok((found, discovers, discovered))
         });
-        let read = read.await.unwrap_or_else(|_| {
+        let read = tokio::select! {
+            _ = &mut stopped => break,
+            read = read => read,
+        };
+        let read = read.unwrap_or_else(|_| {
             is_silent = true;
             Err(anyhow!(no_answer(ANSWERS_WITHIN)))
         });
@@ -1599,21 +1608,41 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         session.following.then(|| session.requests.clone())
     };
     let mut asked = HashSet::new();
-    for id in tasks.keys() {
-        if let Some(request) = following(id) {
-            let _ = request.send(Request::Stop).await;
-            asked.insert(id.clone());
-        }
-    }
-    for (id, task) in tasks {
-        match following(&id) {
-            Some(request) if !asked.contains(&id) => {
+    let leaving = async {
+        for id in tasks.keys() {
+            if let Some(request) = following(id) {
                 let _ = request.send(Request::Stop).await;
+                asked.insert(id.clone());
             }
-            Some(_) => {}
-            None if shared.lazy => task.abort(),
-            None => {}
         }
+        for (id, task) in &mut tasks {
+            match following(id) {
+                Some(request) if !asked.contains(id) => {
+                    let _ = request.send(Request::Stop).await;
+                }
+                Some(_) => {}
+                None if shared.lazy => task.abort(),
+                None => {}
+            }
+            let _ = task.await;
+        }
+    };
+    if tokio::time::timeout(ANSWERS_WITHIN, leaving).await.is_ok() {
+        return;
+    }
+    // A follower of a server that hangs reads no request while it attaches
+    // or writes. Without its task its client goes.
+    tasks.retain(|_, task| !task.is_finished());
+    let left: Vec<&str> = tasks.keys().map(String::as_str).collect();
+    eprintln!(
+        "ahjo: stopped without waiting for {}: {}",
+        left.join(", "),
+        no_answer(ANSWERS_WITHIN)
+    );
+    for task in tasks.values() {
+        task.abort();
+    }
+    for task in tasks.into_values() {
         let _ = task.await;
     }
 }
