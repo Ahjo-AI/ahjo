@@ -249,9 +249,9 @@ struct Session {
     /// A listing-only session has no control client until output is needed.
     follow: Option<Arc<Notify>>,
     following: bool,
-    /// While nobody follows it: the last output its screens were read for
-    /// a waiting prompt at, whether that read came after the output's
-    /// second had passed, and when it was made.
+    /// While nobody follows it: the last activity tmux counted when its
+    /// screens were read for a waiting prompt, whether that read came after
+    /// the second of it had passed, and when it was made.
     read: Option<(Option<SystemTime>, bool, tokio::time::Instant)>,
     /// When such a read of it last began, whether or not it ended.
     tried: Option<tokio::time::Instant>,
@@ -1646,7 +1646,10 @@ struct ListedPane {
 struct Discovery {
     panes: HashMap<String, Vec<ListedPane>>,
     facts: HashMap<String, Facts>,
+    /// The last output of each session, as a follower would start from it.
     activity: HashMap<String, SystemTime>,
+    /// The last activity tmux counted in each, a redraw's too.
+    counted: HashMap<String, SystemTime>,
 }
 
 /// Read all unopened sessions with a fixed number of tmux commands.
@@ -1699,7 +1702,9 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
             continue;
         };
         let command = pid_program(command);
-        let Some(activity) = starting_output(&fields.collect::<Vec<_>>().join(" ")) else {
+        let activity = fields.collect::<Vec<_>>();
+        let counted = activity.first().and_then(|at| at.parse().ok());
+        let Some(activity) = starting_output(&activity.join(" ")) else {
             continue;
         };
         found
@@ -1712,12 +1717,16 @@ async fn discover_all(backend: &dyn Backend) -> Option<Discovery> {
                 rows,
                 command,
             });
-        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(activity);
-        found
-            .activity
-            .entry(session.to_owned())
-            .and_modify(|old| *old = (*old).max(at))
-            .or_insert(at);
+        for (latest, seconds) in [
+            (&mut found.activity, activity),
+            (&mut found.counted, counted.unwrap_or(activity)),
+        ] {
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+            latest
+                .entry(session.to_owned())
+                .and_modify(|old| *old = (*old).max(at))
+                .or_insert(at);
+        }
     }
     Some(found)
 }
@@ -1797,10 +1806,12 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
 /// agent that asks in the background shows as waiting without anyone
 /// opening it. A session is read when the listing says it wrote since its
 /// last read and has gone quiet, as a prompt does, so a quiet session costs
-/// nothing and a busy one a capture every [`BUSY_READ`]. `capture-pane`
-/// only reads: the session gets no client, size or activity from it. Ends
-/// at a screen the server does not show in [`ANSWERS_WITHIN`]. A session not
-/// read to its end, then or when this is dropped, is still due.
+/// nothing and a busy one a capture every [`BUSY_READ`]. What tmux counted
+/// just after a follower left is read too: it may be the redraw for its
+/// leaving, which is no news, or a question. `capture-pane` only reads: the
+/// session gets no client, size or activity from it. Ends at a screen the
+/// server does not show in [`ANSWERS_WITHIN`]. A session not read to its
+/// end, then or when this is dropped, is still due.
 async fn read_unfollowed(shared: &Shared, found: &Discovery) {
     let now = tokio::time::Instant::now();
     let mut due: Vec<_> = {
@@ -1810,7 +1821,7 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
             .iter()
             .filter(|(_, session)| !session.following)
             .filter_map(|(id, session)| {
-                let wrote = found.activity.get(id).copied();
+                let wrote = found.counted.get(id).copied();
                 // tmux counts whole seconds: only a read made after the
                 // second of the last output can have seen all of it.
                 let quiet = wrote
