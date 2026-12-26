@@ -39,7 +39,12 @@ impl RelaysPage {
         let block = run.events.iter().rfind(|e| e.kind == "run_blocked");
         let is_blocked = run.status == "blocked" && block.is_some_and(|b| b.gate_id == gate);
         if verdicts.is_empty() && !waits && !is_blocked {
-            part = part.child(div().text_color(t.text2).child("Not reached yet."));
+            part = part.child(
+                div()
+                    .debug_selector(|| "gate-run-not-reached".into())
+                    .text_color(t.text2)
+                    .child("Not reached yet."),
+            );
         }
         let problems: Vec<_> = self
             .run
@@ -117,7 +122,12 @@ impl RelaysPage {
             }
         }
         if is_blocked {
-            part = part.child(div().text_color(t.needs).child("The run is blocked here"));
+            part = part.child(
+                div()
+                    .debug_selector(|| "gate-run-blocked".into())
+                    .text_color(t.needs)
+                    .child("The run is blocked here"),
+            );
         }
         // Only a run an older node left waits for the user at a gate.
         if waits {

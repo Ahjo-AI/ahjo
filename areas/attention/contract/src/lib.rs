@@ -25,7 +25,7 @@ pub struct AttentionShown {
     pub node: String,
     /// When this was worked out: give it as since to see only what changed after.
     pub at: String,
-    /// Sessions waiting for an answer or with a report nobody has seen, runs at a user gate, blocked or failed, and scheduled prompts held or whose last send failed.
+    /// Sessions waiting for an answer or with a report nobody has seen, runs blocked or failed, and scheduled prompts held or whose last send failed.
     pub attention: Lines,
     pub sessions: AttentionSessions,
     pub runs: AttentionRuns,
@@ -81,7 +81,7 @@ pub struct AttentionSessions {
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct AttentionRuns {
     pub running: Lines,
-    /// Waiting for the user at a gate, or blocked.
+    /// Blocked.
     pub waiting: Lines,
     /// Ended in the last day, or since.
     pub ended: Lines,

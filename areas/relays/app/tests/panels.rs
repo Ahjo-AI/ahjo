@@ -111,7 +111,49 @@ struct Fixture {
     hold: Arc<AtomicBool>,
 }
 
+/// The gate's judge, for a run.
+const JUDGE: &str = r#"
+[[step]]
+id = "fmn_judge"
+formation = "solo"
+title = "Judge"
+[step.brief]
+goal = "Judge the fix."
+[[step.input]]
+id = "port_in"
+label = "Fix"
+[[step.output]]
+id = "port_out"
+label = "Verdict"
+[[step.seat]]
+id = "seat_judge"
+label = "Judge"
+harness = "openai-codex"
+effort = "medium"
+
+[[wire]]
+id = "edge_judge"
+from = "gate_review:judge"
+to = "fmn_judge:port_in"
+
+[[wire]]
+id = "edge_verdict"
+from = "fmn_judge:port_out"
+to = "gate_review:judge"
+"#;
+
 fn start(with_run: bool) -> Served<Fixture> {
+    // A run's gate is a check that nothing passes: nobody can start a run
+    // on a gate the user decides, as the board's is.
+    let check = "kinds = [\"code\"]\ncheck = \"output_absent\"\ncheck_version = \"1\"\ncheck_value = \"lab-fake output\"";
+    let text = match with_run {
+        true => RELAY.replace("kinds = [\"user\"]", check),
+        false => RELAY.to_owned(),
+    };
+    start_on(text, with_run)
+}
+
+fn start_on(text: String, with_run: bool) -> Served<Fixture> {
     serve(move || async move {
         let hold = Arc::new(AtomicBool::new(true));
         let relays = Listing {
@@ -129,13 +171,6 @@ fn start(with_run: bool) -> Served<Fixture> {
         let dir = node.dir().join("relays/relays");
         std::fs::create_dir_all(&dir).unwrap();
         let relay = dir.join("fix.relay.toml");
-        // A run's gate is a check that nothing passes: nobody can start a run
-        // on a gate the user decides, as the board's is.
-        let check = "kinds = [\"code\"]\ncheck = \"output_absent\"\ncheck_version = \"1\"\ncheck_value = \"lab-fake output\"";
-        let text = match with_run {
-            true => RELAY.replace("kinds = [\"user\"]", check),
-            false => RELAY.to_owned(),
-        };
         std::fs::write(&relay, text).unwrap();
         let run = if with_run {
             let answer = node
@@ -417,6 +452,32 @@ fn a_click_outside_keeps_what_was_not_saved(cx: &mut TestAppContext) {
     until(cx, "the other closed too", |cx| {
         !has(cx, "panel-tab-relays/cover")
     });
+}
+
+/// A run blocked at a gate that gave no verdict has reached it (ahjo-athh).
+#[gpui::test]
+fn a_gate_the_run_is_blocked_at_says_so(cx: &mut TestAppContext) {
+    let judged = RELAY.replace("kinds = [\"user\"]", "kinds = [\"judge\"]");
+    // The lab's judge says nothing a verdict can be read from.
+    let running = start_on(format!("{judged}{JUDGE}"), true);
+    running.hold.store(false, Ordering::SeqCst);
+    let run = running.run.clone().unwrap();
+    let cx = open(cx, &running);
+    let row = format!("run-row-{run}");
+    until(cx, "the run under Blocked", |cx| {
+        has(cx, "relays-section-blocked") && has(cx, &row)
+    });
+    click(cx, &row);
+    until(cx, "the run's view", |cx| has(cx, "run-graph"));
+    click(cx, "run-graph");
+    until(cx, "the gate on the run's board", |cx| {
+        has(cx, "relay-card-gate_review")
+    });
+    click(cx, "relay-card-gate_review");
+    until(cx, "the block in the gate's details", |cx| {
+        has(cx, "gate-run-blocked")
+    });
+    assert!(!has(cx, "gate-run-not-reached"));
 }
 
 #[gpui::test]
