@@ -1,0 +1,40 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   /work
+
+
+❯ Use your AskUserQuestion tool once, with one question: Which colour should the island be? Header Colour, single
+  choice, options Green (like moss), Blue (like the sea), Red (like autumn). Then stop.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Colour
+
+  Which colour should the island be?
+  ❯ 1. Green
+       Like moss
+    2. Blue
+       Like the sea
+    3. Red
+       Like autumn
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

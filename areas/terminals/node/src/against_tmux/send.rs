@@ -928,8 +928,8 @@ struct Interrupted {
     /// follower attach.
     is_silent: Arc<AtomicBool>,
     unheard: Arc<AtomicUsize>,
-    /// Each listing says in `begun` that it was asked for, and is answered
-    /// once `replies` has a permit for it.
+    /// Each listing says in `begun` that tmux has answered it, and is told
+    /// that answer once `replies` has a permit for it.
     is_slow: Arc<AtomicBool>,
     begun: Arc<Notify>,
     replies: Arc<Semaphore>,
@@ -974,9 +974,10 @@ impl Backend for Interrupted {
         }
         if args[0] == "list-sessions" && self.is_slow.load(Ordering::SeqCst) {
             return Box::pin(async move {
+                let reply = self.socket.command(args).await;
                 self.begun.notify_one();
                 self.replies.acquire().await?.forget();
-                self.socket.command(args).await
+                reply
             });
         }
         self.socket.command(args)
@@ -1569,4 +1570,47 @@ async fn a_server_that_is_slow_twice_fails_no_command_for_the_others() {
     .await;
     hub.ready().await.unwrap();
     hub.session(&theirs).unwrap();
+}
+
+/// ahjo-5cua: the listing that finds a server answering again may have begun
+/// before the command did, and says nothing of a session made in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_answers_again_is_listed_since_the_command_began() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("before", 80, 24);
+    let slow = Interrupted::new(&server);
+    let (is_slow, begun, replies) = (
+        slow.is_slow.clone(),
+        slow.begun.clone(),
+        slow.replies.clone(),
+    );
+    let engine = Arc::new(Engine::start_lazy(slow));
+    let hub = crate::hub::Hub::new(vec![crate::hub::Server { user: None, engine }]).unwrap();
+    hub.ready().await.unwrap();
+    is_slow.store(true, Ordering::SeqCst);
+    hub.ready().await.unwrap();
+    begun.notified().await;
+    assert!(!hub.unlisted().is_empty(), "it is silent");
+
+    // It is asked again, says what it holds, and then one more is made.
+    begun.notified().await;
+    server.new_session("since", 80, 24);
+    let answers = async {
+        replies.add_permits(2);
+        eventually("the server answering again", || {
+            hub.unlisted().is_empty().then_some(())
+        })
+        .await;
+        // Past what a command gives a silent server.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        is_slow.store(false, Ordering::SeqCst);
+        replies.add_permits(2);
+    };
+    let known = async {
+        hub.ready().await.unwrap();
+        hub.sessions().len()
+    };
+    assert_eq!(tokio::join!(known, answers).0, 2);
 }

@@ -30,6 +30,9 @@ const SHOWN: usize = 12;
 const MOST_EDITS: usize = 20;
 /// Longer names than this make paths that some programs refuse.
 const LONGEST_SLUG: usize = 80;
+/// The bytes in the first line of a commit's message, which Git takes as an
+/// argument: Windows has room for 32 thousand letters of those in all.
+const LONGEST_SUBJECT: usize = 8 * 1024;
 
 /// What a page was written from.
 #[derive(Clone, Copy, Debug)]
@@ -388,6 +391,17 @@ impl Brain {
     ) -> Result<Written, Error> {
         if message.text.trim().is_empty() {
             return Err(bad("a commit needs a message"));
+        }
+        // What Git would refuse is refused before the page is looked at:
+        // later it would tell that the page had what an edit replaces.
+        if message.text.contains('\0') {
+            return Err(bad("a commit's message cannot have a NUL character"));
+        }
+        let subject = message.text.trim().lines().next().unwrap_or_default();
+        if subject.len() > LONGEST_SUBJECT {
+            return Err(bad(format!(
+                "the first line of a commit's message has at most {LONGEST_SUBJECT} bytes"
+            )));
         }
         let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
         turn.is_local = message.is_local;

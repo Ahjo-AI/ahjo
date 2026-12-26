@@ -418,6 +418,20 @@ fn below(root: u32, processes: &[Process]) -> Vec<u32> {
     found.split_off(1)
 }
 
+impl Server {
+    /// Stops the server as Ctrl+Z does: it takes questions and answers none.
+    /// It goes on when the warden is dropped or the test process dies, so
+    /// that it can be ended.
+    pub fn hang(&self) -> Warden {
+        let pid = self.run(&["display-message", "-p", "#{pid}"]);
+        let goes_on = Warden::new(r#"kill -CONT "$1""#, &[pid.trim().as_ref()]);
+        let mut stop = Command::new("kill");
+        let stopped = stop.args(["-STOP", pid.trim()]).status();
+        assert!(stopped.expect("run kill").success());
+        goes_on
+    }
+}
+
 /// Ends the server on the socket in `dir` and removes `dir` once the test
 /// is gone. It ends it by its process id, as [`Server::stop`] does: a
 /// host's `tmux` may be a wrapper that refuses `kill-server` (ahjo-q7j5).

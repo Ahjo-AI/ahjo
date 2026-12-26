@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
-    Claim, EDIT_UNCLEAR, Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit,
-    UnsupportedClaim,
+    COMMIT_UNCLEAR, Claim, EDIT_UNCLEAR, Finding, PageEdit, PageWrite, PageWritten,
+    QuestionAnswered, TextEdit, UnsupportedClaim, WRITE_STOPPED,
 };
 use ahjo_brain_engine::{
     Brain, Document, NotReady, POLICY_FILE, Page, Results, Search as Asked, Shown, Sorts, Unread,
@@ -671,7 +671,21 @@ fn unnamed(error: Error, path: &str) -> Error {
 const NOT_EDITED: &str = "the edit was not made: an old text is not in the page exactly once, or \
                           the page as edited is the same or does not pass the brain check, which \
                           looks at its front matter (kind, summary, facets, aliases, entity) and \
-                          at whether each link and relation leads to one page";
+                          at whether each link and relation leads to one page, or the brain \
+                          cannot commit it now";
+
+/// The refusals of an edit that come before its old text is looked for, or
+/// from a write that a disk or Git broke off, which no caller can bring about.
+/// Any other could tell that the text was found.
+const NOT_OF_THE_TEXT: [&str; 7] = [
+    "bad_request",
+    "unknown_page",
+    "unreadable_page",
+    "no_repository",
+    WRITE_STOPPED,
+    "commit_unfinished",
+    COMMIT_UNCLEAR,
+];
 
 /// `error`, which refused to edit the page `name`, without the paths of the
 /// pages that name may mean when the caller may not read them: a title is no
@@ -680,7 +694,7 @@ fn unplaced(brain: &Brain, mut error: Error, name: &str) -> Error {
     if mcp::may_read() {
         return error;
     }
-    if [EDIT_UNCLEAR, CHECK_REFUSED].contains(&error.code.as_str()) {
+    if !NOT_OF_THE_TEXT.contains(&error.code.as_str()) {
         return Error::new(EDIT_UNCLEAR, NOT_EDITED);
     }
     match brain.paths(name).as_deref() {

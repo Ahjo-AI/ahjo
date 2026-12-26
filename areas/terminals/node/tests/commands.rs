@@ -11,7 +11,6 @@ use ahjo_testkit::node::Node as TestNode;
 use ahjo_testkit::tmux::{
     Server, capture, compile_program, eventually, eventually_async, runs_in, session_text,
 };
-use ahjo_testkit::warden::Warden;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1154,17 +1153,6 @@ async fn cli_launches_on_the_offered_users_scratch_server() {
     node.stop().await;
 }
 
-/// Stops a tmux server as Ctrl+Z does: it takes questions and answers none.
-/// It goes on when the warden is dropped or the test process dies, so that it
-/// can be ended.
-fn stopped(server: &Server) -> Warden {
-    let pid = server.display("theirs", "#{pid}");
-    let goes_on = Warden::new(r#"kill -CONT "$1""#, &[pid.as_ref()]);
-    let mut stop = std::process::Command::new("kill");
-    assert!(stop.args(["-STOP", &pid]).status().unwrap().success());
-    goes_on
-}
-
 /// ahjo-5cua: one server that does not answer holds up no command for the
 /// others, and a command for one of its sessions says so.
 #[tokio::test(flavor = "multi_thread")]
@@ -1221,7 +1209,7 @@ async fn a_server_that_does_not_answer_holds_up_no_command_for_the_others() {
     let asking = call("session_wait", json!({})).await.unwrap();
     assert_eq!(split(&asking), "needs-input", "{asking}");
 
-    let stopped = stopped(&other);
+    let stopped = other.hang();
     // The first to ask finds out.
     let listed = call("session_list", json!({})).await.unwrap();
     assert_eq!(split(&listed), "needs-input", "{listed}");

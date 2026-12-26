@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{HarnessGone, NotReady, NotSubmitted, SessionInfo};
+use ahjo_term::engine::{Activity, HarnessGone, NotReady, NotSubmitted, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
-use ahjo_term::waiting::{Choices, choices};
+use ahjo_term::waiting::{Choices, Takes, choices};
 use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{
     MAX_SEND,
@@ -28,8 +28,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::agent_events::{Event, Kind};
-use crate::commands::{Ctx, find, known, target, visible};
+use crate::agent_events::{Answer, Event, Kind};
+use crate::commands::{ANSWER, Ctx, find, known, portion, target, visible};
 use crate::launch::{Launch, SHELL, check_name};
 use crate::projects;
 
@@ -84,7 +84,7 @@ struct Look {
 }
 
 /// The harness whose screens Ahjo can read, by the program's name.
-fn kind_of(command: &str) -> Option<Harness> {
+pub(crate) fn kind_of(command: &str) -> Option<Harness> {
     match ahjo_node_kit::from::harness(command)? {
         "claude-code" => Some(Harness::Claude),
         "openai-codex" => Some(Harness::Codex),
@@ -115,6 +115,21 @@ pub(crate) fn said(text: String, issue: Option<&str>, to_agent: bool) -> Result<
         bail!("text is longer than {MAX_SEND} bytes");
     }
     Ok(text)
+}
+
+/// `text` without the line that the connector it came by put first, and the
+/// blank line after it ([`ahjo_node_kit::mcp::ToolSet::mark`]). A line like it
+/// that the chat wrote stands below that one, and stays.
+fn unmarked(text: &str) -> &str {
+    let Some(set) = ahjo_node_kit::mcp::connector_set() else {
+        return text;
+    };
+    match ahjo_node_kit::from::split(text) {
+        Some((line, rest)) if line.contains(&format!(" · Ahjo connector {set} · call ")) => {
+            rest.strip_prefix('\n').unwrap_or(rest)
+        }
+        _ => text,
+    }
 }
 
 /// Where the agent in `session`'s `pane` is now. `kind` is its harness when
@@ -159,7 +174,7 @@ fn agent_state(state: SessionState, report: Option<&Event>) -> State {
     }
 }
 
-fn session_harness(info: &SessionInfo) -> Option<Harness> {
+pub(crate) fn session_harness(info: &SessionInfo) -> Option<Harness> {
     info.facts
         .as_ref()
         .and_then(|facts| kind_of(&facts.command))
@@ -220,9 +235,9 @@ fn observe(
     let working = kind
         .zip(pane)
         .and_then(|(kind, pane)| {
-            ctx.hub
-                .read_screen(pane)
-                .map(|screen| harness::working(kind, &screen))
+            let working = harness::working(kind, &ctx.hub.read_screen(pane)?);
+            ctx.hub.observed(&info.id, working);
+            Some(working)
         })
         .unwrap_or(info.activity.active);
     let state = if question.is_some() {
@@ -302,6 +317,10 @@ fn offered(menu: Option<&Choices>, session: &str) -> String {
     said.join(" ")
 }
 
+/// Said of a question someone is writing an answer to.
+const DRAFT: &str = "Someone has begun to write an answer in it, which a reply would be added to: \
+                     leave it to them.";
+
 /// What a waiting agent asks, its options, and the call that answers it, as
 /// an answer says them after a sentence of its own; `None` when it asks
 /// nothing. Which option is the user's to choose: nothing here chooses.
@@ -313,6 +332,17 @@ fn asks(look: &Look, session: &str) -> Option<String> {
         false => format!("It asks: {question:?}."),
     };
     let menu = menu(look);
+    let words = match menu.as_ref().map(|menu| menu.takes) {
+        Some(Takes::Words | Takes::Value) => Some(format!(
+            "It takes words. Answer it with session_reply {}.",
+            json!({ "session": session, "text": "<the answer>" })
+        )),
+        Some(Takes::Draft) => Some(DRAFT.to_owned()),
+        Some(Takes::Choice) | None => None,
+    };
+    if let Some(words) = words {
+        return Some(format!("{question} {words}"));
+    }
     let offered = offered(menu.as_ref(), session);
     let answer = match menu.is_some_and(|menu| !menu.told.is_empty()) {
         true => format!(
@@ -341,7 +371,104 @@ fn detail(look: &Look, lines: usize) -> AgentDetail {
         report: look.report.as_ref().map(report_summary),
         last_output_seconds_ago: look.last_output,
         screen: look.screen.as_deref().map(|screen| tail(screen, lines)),
+        answer: None,
     }
+}
+
+/// The agent's finished answer as `session show` gives it to a chat when its
+/// program keeps nothing above the screen (ahjo-xc4x): whole, or the end of a
+/// long one with the call that reads the part above. The `screen` beside it
+/// takes its share of what a chat gets at once.
+fn shown_answer(
+    info: &SessionInfo,
+    answer: &Answer,
+    screen: Option<&str>,
+) -> Option<SessionAnswer> {
+    let rows: Vec<&str> = answer.text.trim_end().lines().collect();
+    let taken = screen.map_or(0, |screen| ahjo_node_kit::mcp::size(&screen));
+    let (_, next, text) = portion(&rows, info, ANSWER, None, None, taken).ok()?;
+    let cut = next.map(|next| {
+        format!(
+            "the end of an answer of {} lines; what is above it: {}",
+            rows.len(),
+            read_call(json!({ "session": info.name, "cursor": next }))
+        )
+    });
+    Some(SessionAnswer {
+        answered_at: answer.at,
+        maybe_old: maybe_old(answer.at, &info.activity),
+        cut,
+        text,
+    })
+}
+
+/// The whole last answer of the session's agent, or why there is none. A chat
+/// gets none of a session in a private workspace, or of one that cannot be
+/// told not to be: asked at each call, as the list and the folder change.
+/// An agent that `asks` is within a turn, and what is kept is of one before.
+pub(crate) async fn kept_answer(
+    ctx: &Ctx,
+    info: &SessionInfo,
+    asks: bool,
+) -> Result<Answer, &'static str> {
+    if asks {
+        return Err("it has not finished its present turn");
+    }
+    let answer = ctx.hub.answer(&info.id).ok_or(
+        "no whole answer of it is kept (this node keeps one from the agent's own notice, until \
+         its next turn or a restart of the node)",
+    )?;
+    if ahjo_node_kit::mcp::summary(None) && ctx.hub.is_private_now(&info.id).await.unwrap_or(true) {
+        return Err("this node gives a chat no whole answer of it");
+    }
+    Ok(answer)
+}
+
+/// How long an agent may go on writing after its notice of a finished turn:
+/// it draws the end of the answer and its prompt.
+const DRAWS_ON: Duration = Duration::from_secs(10);
+
+/// What says that the answer given at `at` may not be the last: a turn that
+/// was started outside Ahjo and gave no notice is only seen to have written.
+pub(crate) fn maybe_old(at: u64, activity: &Activity) -> Option<String> {
+    let wrote = match activity.active {
+        true => std::time::SystemTime::now(),
+        false => activity.last_output?,
+    };
+    let answered = std::time::UNIX_EPOCH + Duration::from_millis(at);
+    let after = wrote.duration_since(answered).ok()?;
+    (after > DRAWS_ON).then(|| {
+        format!(
+            "the session wrote again {} s after this answer: if a turn began outside Ahjo since, \
+             the answer is older than its screen",
+            after.as_secs()
+        )
+    })
+}
+
+/// The `session_read` call as whoever asks makes it.
+fn read_call(arguments: serde_json::Value) -> String {
+    match ahjo_node_kit::mcp::summary(None) {
+        true => format!(
+            "command_read {}",
+            json!({ "command": "session_read", "arguments": arguments })
+        ),
+        false => format!("session_read {arguments}"),
+    }
+}
+
+/// Whether `pane` is on the alternate screen, and how many lines are above
+/// it; `None` where the terminals' server does not say (the Windows holder,
+/// or one that does not answer).
+async fn history(ctx: &Ctx, pane: PaneId) -> Option<(bool, usize)> {
+    let (server, own) = ctx.hub.pane(pane)?;
+    server.answers().ok()?;
+    let target = format!("%{own}");
+    let format = "#{alternate_on} #{history_size}";
+    let asked = ["display-message", "-p", "-t", &target, format];
+    let told = server.backend().command(&asked).await.ok()?;
+    let (alternate, history) = told.trim().split_once(' ')?;
+    Some((alternate == "1", history.parse().ok()?))
 }
 
 /// `project search`: the project folders a fragment names.
@@ -793,12 +920,29 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         }
         now = look(&ctx, &info.id, pane, None);
     }
+    let history = history(&ctx, pane).await;
+    // Where the server does not count the lines, there may be none.
+    let keeps_screen = history.is_none_or(|(is_alternate, _)| is_alternate);
+    let is_agent = session_harness(&info).is_some() && now.state != State::Working;
+    let answer = match keeps_screen && is_agent {
+        true => Some(kept_answer(&ctx, &info, now.state == State::NeedsInput).await),
+        false => None,
+    };
+    let mut detail = detail(&now, lines);
+    if let Some(Ok(answer)) = &answer
+        && ahjo_node_kit::mcp::summary(None)
+    {
+        // As it is after the wait.
+        let info = find(&ctx, &info.id).unwrap_or_else(|_| info.clone());
+        detail.answer = shown_answer(&info, answer, detail.screen.as_deref());
+    }
+    let answer = answer.map(|answer| answer.map(|_| ()));
     let mut unlisted = ctx.hub.unlisted().into_iter();
     let unlisted = unlisted.find(|server| server.user == info.user);
     Ok(SessionShown {
         node: ctx.node.clone(),
-        above: above(&ctx, &info.name, pane, &now, lines).await,
-        detail: Some(detail(&now, lines)),
+        above: history.and_then(|history| above(&info.name, &now, lines, history, answer)),
+        detail: Some(detail),
         say: shown_says(
             unlisted.map(|server| server.to_string()),
             asks(&now, &info.name),
@@ -814,48 +958,47 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
 /// answer longer than the screen starts in: how many there are and the call
 /// that reads them (ahjo-8zt8.10). `None` where there are none, or where the
 /// terminals' server does not count them (the Windows holder).
-async fn above(
-    ctx: &Ctx,
+fn above(
     session: &str,
-    pane: PaneId,
     look: &Look,
     lines: usize,
+    (is_alternate, history): (bool, usize),
+    answer: Option<Result<(), &'static str>>,
 ) -> Option<String> {
     let screen = look.screen.as_deref()?.lines().count();
-    let (server, own) = ctx.hub.pane(pane)?;
-    server.answers().ok()?;
-    let target = format!("%{own}");
-    let format = "#{alternate_on} #{history_size}";
-    let asked = ["display-message", "-p", "-t", &target, format];
-    let told = server.backend().command(&asked).await.ok()?;
-    let (alternate, history) = told.trim().split_once(' ')?;
     let left_out = screen.saturating_sub(lines);
     // A program on the alternate screen, as Codex is, keeps what it showed
     // before to itself; the history is the shell's from before it.
-    let is_alternate = alternate == "1";
     let (rows, read) = match is_alternate {
         true => (left_out, json!({ "session": session })),
         false => (
-            history.parse::<usize>().ok()? + left_out,
+            history + left_out,
             json!({ "session": session, "all": true }),
         ),
     };
-    let call = match ahjo_node_kit::mcp::summary(None) {
-        true => format!(
-            "command_read {}",
-            json!({ "command": "session_read", "arguments": read })
+    let call = read_call(read);
+    let answer = match answer {
+        None => String::new(),
+        Some(Ok(())) if ahjo_node_kit::mcp::summary(None) => {
+            "; its last answer is in answer".into()
+        }
+        Some(Ok(())) => format!(
+            "; its whole last answer: {}",
+            read_call(json!({ "session": session, "cursor": ANSWER }))
         ),
-        false => format!("session_read {read}"),
+        Some(Err(why)) => format!("; {why}, so only the screen can be read"),
     };
     match (rows, is_alternate) {
         (0, false) => None,
-        (0, true) => Some("nothing: its program keeps only this screen in the terminal".into()),
+        (0, true) => Some(format!(
+            "nothing: its program keeps only this screen in the terminal{answer}"
+        )),
         (_, false) => Some(format!(
             "{rows} more lines: {call}; next_cursor in its answer gives the ones above it"
         )),
         (_, true) => Some(format!(
             "{rows} more lines of this screen: {call}; its program keeps nothing above the screen \
-             in the terminal"
+             in the terminal{answer}"
         )),
     }
 }
@@ -955,7 +1098,8 @@ fn cursor_of(sessions: &[SessionWaited]) -> String {
 }
 
 /// `session reply`: the text typed into the agent and submitted, or, while
-/// its screen asks with a menu, the option's key pressed.
+/// its screen asks with a menu, the option's key pressed. A question that
+/// takes words gets the text, and a connector's form the text alone.
 pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> {
     let text = args.text;
     if text.trim().is_empty() {
@@ -966,12 +1110,40 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     }
     let (info, pane) = target(&ctx, &args.session, None).await?;
     let _follow = ctx.hub.subscribe(pane);
+    // A node just started knows that it asks before it has the screen.
+    visible(&ctx, pane).await?;
     let before = look(&ctx, &info.id, pane, None);
+    let menu = menu(&before);
+    let takes = menu.as_ref().map(|menu| menu.takes);
     let pressed = match (&before.state, &before.question) {
         (State::Gone, _) => bail!("{} has ended", info.name),
+        (State::NeedsInput, Some(question)) if takes == Some(Takes::Draft) => {
+            bail!("{} asks {question:?}. {DRAFT}", info.name)
+        }
+        // Its screen may be shown by another program, or left there by an
+        // agent that was killed: a shell would run the words.
+        (State::NeedsInput, Some(question))
+            if matches!(takes, Some(Takes::Words | Takes::Value)) =>
+        {
+            if !runs_agent(&ctx, pane).await? {
+                bail!(
+                    "{} shows {question:?}, but no agent runs there to take an answer",
+                    info.name
+                );
+            }
+            if takes == Some(Takes::Value) {
+                // The value is the connector's: no sender, and no file in
+                // its place.
+                let value = unmarked(&text).to_owned();
+                ctx.hub.deliver_whole(pane, value).await?.await?;
+            } else {
+                let text = said(text, args.issue.as_deref(), true)?;
+                ctx.hub.deliver(pane, text, true).await?.await?;
+            }
+            false
+        }
         (State::NeedsInput, Some(question)) => {
             let key = text.trim();
-            let menu = menu(&before);
             let number = key.parse::<usize>().ok();
             let keys = match (&menu, number) {
                 (Some(menu), Some(n)) => {
@@ -986,6 +1158,19 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
                     })?;
                     chosen.keys.clone()
                 }
+                (None, _) => bail!(
+                    "{} asks {question:?}, but its options could not be read: look with \
+                     session_show, then reply again",
+                    info.name
+                ),
+                // It may be a draft that looks like options, and would take
+                // the letter.
+                (Some(menu), None) if menu.told.is_empty() => bail!(
+                    "{} asks {question:?}, and the screen does not show for sure what a key \
+                     does there. {}",
+                    info.name,
+                    offered(Some(menu), &info.name)
+                ),
                 _ if key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()) => {
                     key.as_bytes().to_vec()
                 }
@@ -995,7 +1180,7 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
                     info.name
                 ),
             };
-            ctx.hub.send_input(pane, keys).await?;
+            ctx.hub.choose(pane, keys).await?;
             true
         }
         _ => {
@@ -1022,6 +1207,7 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
     }
     Ok(SessionReplied {
         node: ctx.node.clone(),
+        // No whole answer: what a chat's change answered is kept on disk.
         detail: detail(&now, TAIL),
         name: info.name.clone(),
         session: info.id,
@@ -1031,6 +1217,11 @@ pub async fn reply(ctx: Arc<Ctx>, args: SessionReply) -> Result<SessionReplied> 
         } else {
             ReplyKind::Text
         },
+        follow: Some(format!(
+            "session_show {} waits for the agent and shows its screen, and its whole last answer \
+             where this node has one to give",
+            json!({ "session": info.name, "wait": MAX_WAIT })
+        )),
     })
 }
 
@@ -1049,6 +1240,27 @@ pub(crate) fn grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_may_be_old_once_the_session_wrote_long_after_it() {
+        let answered = std::time::SystemTime::now() - Duration::from_secs(100);
+        let at = answered.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let at = at.as_millis() as u64;
+        let wrote = |active, after| {
+            let last_output = Some(answered + Duration::from_secs(after));
+            maybe_old(
+                at,
+                &Activity {
+                    active,
+                    last_output,
+                },
+            )
+        };
+        assert_eq!(wrote(false, 0), None);
+        assert_eq!(wrote(false, 3), None, "it drew the end of the answer");
+        assert!(wrote(false, 60).unwrap().contains("wrote again"));
+        assert!(wrote(true, 0).is_some(), "it writes now");
+    }
 
     #[test]
     fn an_old_look_is_marked_before_what_the_session_asked() {

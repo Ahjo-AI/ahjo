@@ -2267,6 +2267,8 @@ struct Hold {
     is_silent: std::sync::atomic::AtomicBool,
     /// No read of a pane's screen is answered.
     is_unseen: std::sync::atomic::AtomicBool,
+    /// Nor any read of this pane's, `%0`, which `held` tells of.
+    unseen: std::sync::Mutex<Option<String>>,
     release: tokio::sync::Notify,
 }
 
@@ -2299,10 +2301,18 @@ impl ahjo_term::backend::Backend for Counting {
                     .hold
                     .is_silent
                     .load(std::sync::atomic::Ordering::SeqCst),
-                "capture-pane" => self
-                    .hold
-                    .is_unseen
-                    .load(std::sync::atomic::Ordering::SeqCst),
+                "capture-pane" => {
+                    let unseen = self.hold.unseen.lock().unwrap().clone();
+                    let is_unseen = unseen.as_deref() == args.last().copied();
+                    if is_unseen {
+                        self.hold.held.notify_one();
+                    }
+                    is_unseen
+                        || self
+                            .hold
+                            .is_unseen
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                }
                 _ => false,
             };
             if unanswered {
@@ -2467,6 +2477,57 @@ async fn a_server_that_answers_again_is_no_longer_silent_though_nobody_looks() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(commands.load(SeqCst), before, "it is asked no more");
     engine.stop().await;
+}
+
+/// A session whose screen is never shown keeps no other's from being read,
+/// however often the listing is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_is_never_shown_keeps_no_other_from_being_read() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let asks =
+        "printf 'Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\n\\nEsc to cancel\\n'; sleep 600";
+    server.run(&["new-session", "-d", "-s", "beta", asks]);
+    let hold = std::sync::Arc::new(Hold::default());
+    *hold.unseen.lock().unwrap() = Some("%0".to_owned());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    engine.ready().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let asks = || engine.sessions().iter().any(|s| !s.waiting.is_empty());
+    while !asks() {
+        assert!(tokio::time::Instant::now() < deadline, "never read");
+        // Each breaks off what the one before it still reads.
+        engine.fresh().await;
+    }
+    engine.stop().await;
+}
+
+/// A stop does not wait for a screen the server does not show.
+#[tokio::test]
+async fn a_stop_waits_for_no_screen() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    *hold.unseen.lock().unwrap() = Some("%0".to_owned());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    hold.held.notified().await;
+    // From here the clock moves only when all there is to do is wait for it.
+    tokio::time::pause();
+    let begun = tokio::time::Instant::now();
+    engine.stop().await;
+    assert_eq!(begun.elapsed(), Duration::ZERO);
 }
 
 /// A listing that read the server before the question does not answer it,

@@ -243,6 +243,8 @@ struct Session {
     /// a waiting prompt at, whether that read came after the output's
     /// second had passed, and when it was made.
     read: Option<(Option<SystemTime>, bool, tokio::time::Instant)>,
+    /// When such a read of it last began, whether or not it ended.
+    tried: Option<tokio::time::Instant>,
     /// It was launched to run a harness, not as a shell
     /// ([`Engine::runs_harness`]).
     harness: bool,
@@ -785,7 +787,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::History(pane)).await
+        self.shared.tell(&requests, Request::History(pane)).await
     }
 
     /// Reads the visible cells and cursor together from the held screen.
@@ -928,7 +930,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::Input(input)).await
+        self.shared.tell(&requests, Request::Input(input)).await
     }
 
     /// Reads a reason tmux will intercept or ignore input, without sending any.
@@ -1071,7 +1073,7 @@ impl Engine {
             session.need_output();
             session.requests.clone()
         };
-        tell(&requests, Request::Send(delivery)).await?;
+        self.shared.tell(&requests, Request::Send(delivery)).await?;
         Ok(delivering)
     }
 
@@ -1111,7 +1113,9 @@ impl Engine {
             requests
         };
         let (cols, rows) = (cols.clamp(1, MAX_GRID), rows.clamp(1, MAX_GRID));
-        tell(&requests, Request::Claim { cols, rows }).await
+        self.shared
+            .tell(&requests, Request::Claim { cols, rows })
+            .await
     }
 
     /// Gives the pane's session's sizing seat back, if `holder` has it: our
@@ -1135,7 +1139,7 @@ impl Engine {
             self.shared.bump();
             requests
         };
-        tell(&requests, Request::Release).await
+        self.shared.tell(&requests, Request::Release).await
     }
 
     /// Reads every session's badge facts again, for a browser that has just
@@ -1168,7 +1172,7 @@ impl Engine {
         }
         self.shared.bump();
         for requests in held {
-            let _ = tell(&requests, Request::Release).await;
+            let _ = self.shared.tell(&requests, Request::Release).await;
         }
     }
 
@@ -1201,13 +1205,6 @@ impl Drop for Engine {
             supervisor.abort();
         }
     }
-}
-
-async fn tell(requests: &mpsc::Sender<Request>, request: Request) -> Result<()> {
-    requests
-        .send(request)
-        .await
-        .map_err(|_| anyhow!("the connection to the session has ended"))
 }
 
 impl Pane {
@@ -1278,6 +1275,30 @@ impl State {
 }
 
 impl Shared {
+    /// Queues a request for a session's follower. One whose server does not
+    /// answer takes none, so once its queue is full this is refused, soon,
+    /// rather than hold up whoever asks and all they do elsewhere.
+    async fn tell(&self, requests: &mpsc::Sender<Request>, request: Request) -> Result<()> {
+        let mut changed = self.generation.subscribe();
+        let silent = async {
+            while !self.state.lock().unwrap().is_silent {
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            free = requests.reserve() => {
+                free.map_err(|_| anyhow!("the connection to the session has ended"))?
+                    .send(request);
+                Ok(())
+            }
+            () = silent => bail!("its server does not answer"),
+            () = tokio::time::sleep(ANSWERS_WITHIN) => bail!(no_answer(ANSWERS_WITHIN)),
+        }
+    }
+
     fn bump(&self) {
         self.generation.send_modify(|generation| *generation += 1);
     }
@@ -1361,6 +1382,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             follow: follow.clone(),
                             following: !shared.lazy,
                             read: None,
+                            tried: None,
                             harness: launched.is_some(),
                             start: launched.unwrap_or_default(),
                             was_read: false,
@@ -1420,15 +1442,19 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                 read_unfollowed(&shared, discovered).await;
             }
         });
-        let is_read = tokio::time::timeout(SCREENS_WITHIN, &mut reading).await;
+        let is_read = tokio::select! {
+            _ = &mut stopped => break,
+            read = tokio::time::timeout(SCREENS_WITHIN, &mut reading) => read.is_ok(),
+        };
         // One that is silent still had not answered who asked meanwhile.
         let answered = match is_silent {
             true => shared.asks.load(Ordering::SeqCst),
             false => asked,
         };
         shared.listings.send_replace(answered);
-        if is_read.is_err() {
+        if !is_read {
             tokio::select! {
+                _ = &mut stopped => break,
                 () = &mut reading => {}
                 // What was not read yet is due in the listing asked for.
                 () = shared.wake.notified() => shared.wake.notify_one(),
@@ -1695,7 +1721,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
 /// read to its end, then or when this is dropped, is still due.
 async fn read_unfollowed(shared: &Shared, found: &Discovery) {
     let now = tokio::time::Instant::now();
-    let due: Vec<_> = {
+    let mut due: Vec<_> = {
         let state = shared.state.lock().unwrap();
         state
             .sessions
@@ -1713,11 +1739,17 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) {
                     Some((at, settled, _)) if at == wrote => !settled && quiet,
                     Some((_, _, when)) => quiet || now.duration_since(when) >= BUSY_READ,
                 };
-                due.then(|| (id.clone(), session.panes.clone(), (wrote, quiet, now)))
+                let read = (wrote, quiet, now);
+                due.then(|| (session.tried, id.clone(), session.panes.clone(), read))
             })
             .collect()
     };
-    for (session, panes, read) in due {
+    // One that never ends holds up the others in one listing only.
+    due.sort_by_key(|(tried, ..)| *tried);
+    for (_, session, panes, read) in due {
+        if let Some(session) = shared.state.lock().unwrap().sessions.get_mut(&session) {
+            session.tried = Some(tokio::time::Instant::now());
+        }
         let mut changed = false;
         for id in panes {
             let target = format!("%{id}");
