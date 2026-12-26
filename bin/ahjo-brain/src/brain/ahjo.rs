@@ -36,9 +36,11 @@ impl At<'_> {
 
     pub async fn pushes(&self) -> Result<Pushes, Error> {
         let status = self.call(&StatusShow {}).await?;
-        Ok(match status.unpushed {
-            Some(unpushed) => Pushes::Failed(unpushed.text),
-            None => Pushes::Fine,
+        Ok(match (status.unpushed, status.lock_fault) {
+            (Some(unpushed), None) => Pushes::Failed(unpushed.text),
+            (Some(unpushed), Some(lock)) => Pushes::Failed(format!("{}\n{lock}", unpushed.text)),
+            (None, Some(lock)) => Pushes::Locked(lock),
+            (None, None) => Pushes::Fine,
         })
     }
 

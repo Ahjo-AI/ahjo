@@ -200,6 +200,13 @@ impl Brain {
                 "an edit has from 1 to {MOST_EDITS} replacements"
             )));
         }
+        // It changes nothing, so its answer would only tell what the page has.
+        if let Some(at) = edits.iter().position(|(from, to)| from == to) {
+            return Err(bad(format!(
+                "edit {}: its old and new text are the same",
+                at + 1
+            )));
+        }
         let path = one(now, name)?;
         let old = self.bytes(&path)?.ok_or_else(|| no_page(name))?;
         let mut text = String::from_utf8(old.clone())

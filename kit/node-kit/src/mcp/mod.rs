@@ -68,6 +68,7 @@ tokio::task_local! {
     static CONNECTOR_FILES: Option<std::sync::Arc<crate::config::ConnectorFiles>>;
     static CONNECTOR_SET: Option<String>;
     static CHAT: Option<String>;
+    static NO_READ: bool;
 }
 
 /// Whether the call the current command runs for came through the
@@ -82,6 +83,22 @@ tokio::task_local! {
 /// withheld from it.
 pub fn through_connectors() -> bool {
     CONNECTOR.try_with(|c| *c).unwrap_or(false)
+}
+
+/// Whether the caller of the current command may also read: a product's chat
+/// that the user let only write or ask may not, so an answer to it tells
+/// nothing of what others wrote. True for any other caller. It fails open
+/// outside a call, as [`through_connectors`] does.
+pub fn may_read() -> bool {
+    !NO_READ.try_with(|no| *no).unwrap_or(false)
+}
+
+/// `work` for a caller that may read, or not ([`may_read`]).
+pub(crate) fn reading<F: std::future::Future>(
+    may: bool,
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    NO_READ.scope(!may, work)
 }
 
 /// The file policy for the current config-defined connector, if any.
@@ -117,6 +134,7 @@ pub fn transport() -> Option<Transport> {
 pub fn carry<F: std::future::Future>(work: F) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
     let connector = through_connectors();
+    let work = reading(may_read(), work);
     let work = CONNECTOR_SET.scope(
         connector_set(),
         CONNECTOR.scope(
@@ -145,7 +163,9 @@ pub async fn blocking<R: Send + 'static>(
     let files = connector_files();
     let set = connector_set();
     let chat = chat();
+    let no_read = !may_read();
     tokio::task::spawn_blocking(move || {
+        let work = || NO_READ.sync_scope(no_read, work);
         CONNECTOR_SET.sync_scope(set, || {
             CONNECTOR.sync_scope(connector, || {
                 CONNECTOR_FILES.sync_scope(files, || {

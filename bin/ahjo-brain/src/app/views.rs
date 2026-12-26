@@ -416,23 +416,24 @@ impl BrainApp {
         }
     }
 
-    /// What the foot says of the brain's commits, and whether some are not
-    /// pushed; none when all is well.
+    /// What the foot says of the brain and its remote, and whether it is a
+    /// fault; none when all is well.
     pub(super) fn push_words(&self) -> Option<(&'static str, bool)> {
         self.data.as_ref()?;
         match &self.news.pushes {
             Pushes::Fine => None,
             Pushes::Failed(_) => Some(("Not pushed", true)),
+            Pushes::Locked(_) => Some(("Pulls blocked", true)),
             Pushes::Untold => Some(("Pushes not reported", false)),
         }
     }
 
-    /// The brain's commits that are not pushed, or that nobody can tell, at
-    /// the foot; why, and what to do, in its tip.
+    /// Commits that are not pushed, a lock in the way of pulls, or that
+    /// nobody can tell, at the foot; why, and what to do, in its tip.
     pub(super) fn push_pill(&self, t: &Theme) -> Option<AnyElement> {
         let (words, is_failed) = self.push_words()?;
         let tip = match &self.news.pushes {
-            Pushes::Failed(text) => text.clone(),
+            Pushes::Failed(text) | Pushes::Locked(text) => text.clone(),
             _ => "This brain is read through Ahjo Swarm's node, which does not say \
                   whether its commits were pushed."
                 .to_string(),

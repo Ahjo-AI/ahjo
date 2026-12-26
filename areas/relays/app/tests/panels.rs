@@ -628,3 +628,25 @@ fn after_a_restart_the_relays_are_at_the_view_they_had(cx: &mut TestAppContext) 
         tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_ref() == Some(&place)
     });
 }
+
+/// A run deleted while the app was closed is not waited for: the panel is at
+/// the list once the node's runs are read.
+#[gpui::test]
+fn after_a_restart_the_relays_leave_a_run_that_is_gone(cx: &mut TestAppContext) {
+    let running = start(true);
+    let place = format!("run/{}/gone", running.id);
+    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
+    let dir = running.settings.parent().unwrap();
+    ahjo_testkit::app::left_open(dir, vec![tab], 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (url, settings) = (running.url.clone(), running.settings.clone());
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
+        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
+    });
+    until(cx, "the panel to leave the run", |cx| {
+        let tab = left_now(&shell, cx).remove(0);
+        tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.is_none()
+    });
+}
