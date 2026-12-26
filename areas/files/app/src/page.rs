@@ -2091,7 +2091,7 @@ impl FilesPage {
                 if is_earlier {
                     p.theirs_read(theirs, cx);
                 }
-                if is_text && !again {
+                if is_text {
                     p.read_changes(cx);
                 }
                 if p.infile.is_some() {
