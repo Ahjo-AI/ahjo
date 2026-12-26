@@ -2249,6 +2249,56 @@ async fn a_follower_starts_from_output_in_another_window() {
     engine.stop().await;
 }
 
+/// ahjo-05qj: as a node is started again, its follower leaves word of the
+/// session's last output, and what tmux counts in the seconds after is taken
+/// for a redraw. A question asked in them still shows as waiting, and stops
+/// when answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_asked_just_after_a_follower_left_waits_and_clears() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    // Sizing the window makes this follower keep the output as it leaves.
+    engine.claim(pane, 1, 90, 30).await.unwrap();
+    window_becomes(&server, "alpha", "90x30").await;
+    engine.stop().await;
+    let left = server.run(&["show-options", "-qv", "-t", "alpha", "@ahjo-left"]);
+    assert!(!left.trim().is_empty(), "the follower kept nothing");
+    // It left just now, however long the rest takes here.
+    let left = (now_secs() + 600).to_string();
+    server.run(&["set-option", "-t", "alpha", "@ahjo-left", &left]);
+    // The second of the last output is over, so one read has seen it all.
+    let wrote = || -> u64 {
+        server
+            .display("alpha", "#{window_activity}")
+            .parse()
+            .unwrap()
+    };
+    while now_secs() < wrote() + 2 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let engine = Engine::start_lazy(server.socket());
+    engine.fresh().await;
+    assert_eq!(waiting_in(&engine, "alpha"), Some(vec![]));
+    let looking = engine.look();
+    server.run(&["send-keys", "-t", "alpha", PROMPT, "Enter"]);
+    eventually("the question waits", || {
+        (!waiting_in(&engine, "alpha")?.is_empty()).then_some(())
+    })
+    .await;
+    server.run(&["send-keys", "-t", "alpha", "1", "Enter"]);
+    eventually("the question clears", || {
+        waiting_in(&engine, "alpha")?.is_empty().then_some(())
+    })
+    .await;
+    drop(looking);
+    engine.stop().await;
+}
+
 /// A tmux server's backend that counts the commands run on it.
 struct Counting {
     inner: ahjo_term::backend::tmux::Socket,

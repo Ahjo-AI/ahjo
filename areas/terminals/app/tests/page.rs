@@ -29,6 +29,7 @@ use gpui::{
     Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, Window, div, point,
     prelude::*, px,
 };
+use serde_json::{Value, json};
 
 const AREAS: &[Listing] = &[ahjo_terminals::LISTING];
 const AREAS_WITH_FILES: &[Listing] = &[ahjo_terminals::LISTING, ahjo_files::LISTING];
@@ -1199,8 +1200,9 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     cx.simulate_click(at, Modifiers::none());
     closed(cx, "the diagram's chip");
 
-    // An agent's `ahjo view open` brings the page forward; the windows
-    // are as they were when the terminals come back.
+    // A page that `ahjo view open` asks for as a terminal has the keyboard
+    // waits on its name, and the user's press brings it forward; the
+    // windows are as they were when the terminals come back.
     let rt = tokio::runtime::Runtime::new().expect("a runtime");
     let path = picture.display().to_string();
     for (page_id, thing) in [
@@ -1221,6 +1223,9 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
         });
         until(cx, "ahjo view open answered", |_| opened.is_finished());
         assert_eq!(rt.block_on(opened).expect("its task"), 0, "{page_id}");
+        assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("sessions"));
+        click(cx, format!("tab-{page_id}"));
+        cx.run_until_parked();
         assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some(page_id));
         assert_eq!(width(), whole, "with {page_id} shown by ahjo view open");
         let terminals = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("sessions", &[]));
@@ -1231,6 +1236,842 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
         sized(cx, &format!("the terminals back from {page_id}"));
         assert_eq!(width(), whole, "with the terminals back from {page_id}");
     }
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// What was asked of the node before this has reached tmux: the page has
+/// waited longer than it ever does to ask for a size, and what then went
+/// to `session` on the same link, by no act of the user, is on its screen.
+fn all_asked_is_done(
+    cx: &mut VisualTestContext,
+    running: &Running,
+    page: &Entity<Terminals>,
+    session: &str,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static MARKS: AtomicUsize = AtomicUsize::new(100);
+    for _ in 0..30 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let mark = MARKS.fetch_add(1, Ordering::Relaxed);
+    let pane = tmux(
+        running,
+        &["display-message", "-p", "-t", session, "#{pane_id}"],
+    );
+    let pane: u32 = pane.trim().trim_start_matches('%').parse().expect("a pane");
+    page.update(cx, |p, cx| {
+        // The line being typed is given up first.
+        let line = format!("\u{15}echo mark-$(({mark}+0))-\r");
+        p.fleet.input(&running.node, pane, line.as_bytes());
+        p.flush(cx);
+    });
+    until(cx, "the mark on the session's screen", |_| {
+        tmux(running, &["capture-pane", "-p", "-t", session]).contains(&format!("mark-{mark}-"))
+    });
+}
+
+/// The size of session `name`, by tmux's own account.
+fn size_of(running: &Running, name: &str) -> String {
+    let size = "#{window_width}x#{window_height}";
+    let size = tmux(running, &["display-message", "-p", "-t", name, size]);
+    size.trim().to_string()
+}
+
+/// A client of tmux's own in a session, as over SSH, at a size of its own.
+struct Attached(std::process::Child);
+
+impl Attached {
+    fn to(running: &Running, session: &str, size: (u16, u16)) -> Self {
+        use std::io::Write;
+        let tmux = std::env::var_os("AHJO_TMUX").unwrap_or_else(|| "tmux".into());
+        let mut child = std::process::Command::new(tmux)
+            .arg("-S")
+            .arg(&running.socket)
+            .args(["-C", "attach-session", "-t", session])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a client");
+        let line = format!("refresh-client -C {},{}\n", size.0, size.1);
+        let to = child.stdin.as_mut().expect("its input");
+        to.write_all(line.as_bytes()).expect("it takes its size");
+        Self(child)
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A test's own tmux server, stopped where it is until this is dropped: it
+/// answers nothing meanwhile.
+struct Halted(String);
+
+impl Halted {
+    fn new(running: &Running) -> Self {
+        let halted = Self(tmux(running, &["display-message", "-p", "#{pid}"]));
+        halted.signal("-STOP");
+        halted
+    }
+
+    fn signal(&self, signal: &str) {
+        let sent = std::process::Command::new("kill")
+            .args([signal, &self.0])
+            .status();
+        assert!(sent.expect("kill runs").success(), "{signal} {}", self.0);
+    }
+}
+
+impl Drop for Halted {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+/// The node lists alpha with nobody attached; someone attaches to it while
+/// no app is connected, so no listing says so; an app opens with alpha in a
+/// window. The list it gets first is the old one, and tmux answers nothing
+/// newer until the window is drawn. Alpha keeps its size until the user
+/// clicks.
+#[gpui::test]
+fn an_app_that_starts_leaves_a_session_someone_just_attached_to(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-just-attached") else {
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let mut out = Vec::new();
+    let args = ["list", "--node", &running.url].map(String::from);
+    let listed = rt.block_on(ahjo_node_kit::cli::run("session", &args, &mut out));
+    assert_eq!(listed.expect("the command runs"), 0);
+    let _attached = Attached::to(&running, "alpha", (91, 23));
+    until_sized(&running, "alpha", "91x23");
+
+    let mut workspace = ahjo_terminals_app::store::workspace::Workspace::default();
+    let alpha = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    workspace.bind_in(0, 0, alpha, None);
+    let settings = ahjo_testkit::fresh_dir("just-attached-settings").join("app.json");
+    let kept = json!({ "sessions": { "workspace": workspace } });
+    std::fs::write(&settings, kept.to_string()).expect("the settings");
+
+    let halted = Halted::new(&running);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (url, path) = (running.url.clone(), settings.clone());
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[terminals, toy], Some(url), Some(path), window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    until(cx, "alpha's window drawn from the first list", |cx| {
+        page.read_with(cx, |p, _| p.slot_pane(0).is_some()) && cx.debug_bounds("window-0").is_some()
+    });
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    drop(halted);
+    all_asked_is_done(cx, &running, &page, "alpha");
+    assert_eq!(size_of(&running, "alpha"), "91x23", "the app opened");
+
+    click(cx, "window-0".into());
+    until(cx, "the size its window asks for", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        size_of(&running, "alpha") != "91x23"
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// Waits for `session` to have `size`, by tmux's own account.
+fn until_sized(running: &Running, session: &str, size: &str) {
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(15));
+    while size_of(running, session) != size {
+        assert!(Instant::now() < deadline, "{session} never had {size}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A window sizes its session only by the user's own act. A second app that
+/// opens on the same windows, a link that comes back and a command that
+/// shows Sessions leave the size to the app that has it, also when the user
+/// changed the window's room meanwhile; a click, typing or showing Sessions
+/// takes it. A session that no app sizes gets its window's size at once.
+#[gpui::test]
+fn a_session_changes_size_by_the_users_act_alone(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-whose-size") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "whose-size", cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let claims = |cx: &mut VisualTestContext, page: &Entity<Terminals>, window: usize| {
+        page.read_with(cx, |p, _| {
+            let at = p.slot_pane(window).filter(|_| p.resizing.is_empty())?;
+            let claimed = p.fleet.claimed(&at.node, at.pane)?;
+            Some(format!("{}x{}", claimed.cols, claimed.rows))
+        })
+    };
+    let sized_by = |cx: &mut VisualTestContext, page: &Entity<Terminals>, window: usize| {
+        let name = ["alpha", "beta"][window];
+        until(cx, "the size its window asks for", |cx| {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            claims(cx, page, window).is_some_and(|size| size == size_of(&running, name))
+        });
+        size_of(&running, name)
+    };
+    all_asked_is_done(cx, &running, &page, "alpha");
+    let first = sized_by(cx, &page, 0);
+    let free = size_of(&running, "beta");
+
+    // A second app, whose windows hold alpha, and beta, which nobody sizes.
+    let beta = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "beta".into(),
+    };
+    page.update(cx, |p, cx| p.save(cx));
+    shell.update(cx, |s, cx| assert!(s.saved(cx)));
+    let text = std::fs::read_to_string(&settings).expect("the settings");
+    let mut theirs: Value = serde_json::from_str(&text).expect("they read");
+    let workspace = page.read_with(cx, |p, _| {
+        let mut ws = p.settings.workspace.clone();
+        ws.bind_in(0, 1, beta.clone(), None);
+        ws.set_windows(0, 2);
+        ws.focus = 0;
+        ws
+    });
+    fn put(value: &mut Value, workspace: &Value) -> bool {
+        let Some(map) = value.as_object_mut() else {
+            return false;
+        };
+        if let Some(kept) = map.get_mut("workspace") {
+            *kept = workspace.clone();
+            return true;
+        }
+        map.values_mut().any(|v| put(v, workspace))
+    }
+    let workspace = serde_json::to_value(workspace).expect("it writes");
+    assert!(put(&mut theirs, &workspace), "{theirs}");
+    let folder = ahjo_testkit::fresh_dir("ahjo-second-app");
+    let path = folder.join("app.json");
+    std::fs::write(&path, theirs.to_string()).expect("their settings");
+    let mut app = TestAppContext::clone(cx);
+    let url = running.url.clone();
+    let (second_shell, other) = app.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[terminals, toy], Some(url), Some(path), window, cx)
+    });
+    other.simulate_resize(gpui::size(px(1000.), px(700.)));
+    let second = PAGE.with(|p| p.borrow().clone()).expect("the second page");
+    assert!(second != page);
+    until(other, "alpha in the second app", |cx| {
+        second.read_with(cx, |p, _| {
+            p.window_text(0).is_some_and(|t| !t.trim().is_empty())
+        })
+    });
+    assert_ne!(sized_by(other, &second, 1), free, "nobody sized beta");
+    all_asked_is_done(other, &running, &second, "alpha");
+    assert_eq!(size_of(&running, "alpha"), first, "a second app opened");
+
+    // The user clicks alpha there.
+    click(other, "window-0".into());
+    let small = sized_by(other, &second, 0);
+    assert_ne!(small, first);
+
+    // The first app's link comes back.
+    let node = ahjo_core::NodeId(running.node.clone());
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.link_changed(&node, Some(LinkState::Connecting), window, cx);
+            p.link_changed(&node, Some(LinkState::Open), window, cx);
+            p.sync(cx);
+        })
+    });
+    tmux(&running, &["new-session", "-d", "-s", "gamma"]);
+    until(cx, "the sessions listed again", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "gamma"))
+    });
+    all_asked_is_done(cx, &running, &page, "alpha");
+    assert_eq!(size_of(&running, "alpha"), small, "a link came back");
+
+    // On another page the user makes the window lower; a command shows
+    // Sessions there.
+    click(cx, "tab-toy".into());
+    cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+    let command = |cx: &mut VisualTestContext| {
+        let mut body = 7u32.to_le_bytes().to_vec();
+        body.extend(br#"{"do":"open","page":"sessions"}"#);
+        let (node, kind) = (node.clone(), ahjo_core::view::COMMAND);
+        shell.update(cx, |s, cx| {
+            let frame = ahjo_app_kit::hub::HubEvent::Frame { node, kind, body };
+            s.hub().update(cx, |_, cx| cx.emit(frame));
+        });
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("sessions"));
+    };
+    command(cx);
+    all_asked_is_done(cx, &running, &page, "alpha");
+    assert_eq!(
+        size_of(&running, "alpha"),
+        small,
+        "a command showed Sessions"
+    );
+
+    // The user shows Sessions; then the other app takes it by a click, and
+    // this one by typing.
+    click(cx, "tab-toy".into());
+    click(cx, "tab-sessions-0".into());
+    let shown = sized_by(cx, &page, 0);
+    assert!(shown != small && shown != first, "{shown}");
+    let told = |cx: &mut VisualTestContext, page: &Entity<Terminals>, size: &str| {
+        until(cx, "the other app's size on the screen", |cx| {
+            page.read_with(cx, |p, _| {
+                let at = p.slot_pane(0).expect("alpha");
+                let screen = p.fleet.screen(&at.node, at.pane).expect("its screen");
+                let s = screen.lock();
+                format!("{}x{}", s.cols, s.rows) == size
+            })
+        });
+    };
+    // An app claims its size again at most once a second.
+    let may_claim = |cx: &mut VisualTestContext, page: &Entity<Terminals>| {
+        until(cx, "a second since its last claim", |cx| {
+            page.read_with(cx, |p, _| {
+                let at = p.slot_pane(0).expect("alpha");
+                let claimed = p.fleet.claimed(&at.node, at.pane).expect("a claim");
+                claimed.at.elapsed() > Duration::from_secs(1)
+            })
+        });
+    };
+    told(other, &second, &shown);
+    may_claim(other, &second);
+    click(other, "window-0".into());
+    until(other, "the second app's size again", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        size_of(&running, "alpha") == small
+    });
+    told(cx, &page, &small);
+    may_claim(cx, &page);
+
+    // The pointer over it and the wheel, both of which its program hears,
+    // and typing in Peek take nothing.
+    let hears = "printf '\\033[?1003h'; cat";
+    tmux(&running, &["send-keys", "-t", "alpha", hears, "Enter"]);
+    until(cx, "a program that hears the pointer", |cx| {
+        page.read_with(cx, |p, _| {
+            let at = p.slot_pane(0).expect("alpha");
+            let screen = p.fleet.screen(&at.node, at.pane).expect("its screen");
+            let mode = screen.lock().mode();
+            mode.intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
+        })
+    });
+    let over = cx.debug_bounds("window-0").expect("its window").center();
+    cx.simulate_mouse_move(over, None, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: over,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+        ..Default::default()
+    });
+    all_asked_is_done(cx, &running, &page, "gamma");
+    assert_eq!(
+        size_of(&running, "alpha"),
+        small,
+        "the pointer and the wheel"
+    );
+    let alpha = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    cx.update(|window, cx| page.update(cx, |p, cx| p.open_peek(alpha, window, cx)));
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, cx| p.peek_has_keys(cx)));
+    cx.simulate_input("y");
+    all_asked_is_done(cx, &running, &page, "gamma");
+    assert_eq!(size_of(&running, "alpha"), small, "typing in Peek");
+    click(cx, "peek-close".into());
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+    cx.simulate_input("x");
+    until(cx, "the first app's size by typing", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        size_of(&running, "alpha") == shown
+    });
+
+    // The first app's user has beta beside alpha and sizes it. The second
+    // app's link comes back, and its user acts before the sessions are
+    // painted there: that is no act on beta.
+    page.update(cx, |p, cx| {
+        p.settings.workspace.bind_in(0, 1, beta.clone(), None);
+        p.settings.workspace.set_windows(0, 2);
+        p.sync(cx);
+        cx.notify();
+    });
+    until(cx, "beta beside alpha", |cx| {
+        page.read_with(cx, |p, _| p.slot_pane(1).is_some())
+    });
+    cx.run_until_parked();
+    click(cx, "window-1".into());
+    let theirs = sized_by(cx, &page, 1);
+    other.update(|window, cx| {
+        second.update(cx, |p, cx| {
+            p.link_changed(&node, Some(LinkState::Connecting), window, cx);
+            p.link_changed(&node, Some(LinkState::Open), window, cx);
+            p.sync(cx);
+        });
+        let hub = second_shell.read(cx).hub().clone();
+        hub.update(cx, |h, _| h.act_in_panel(None));
+    });
+    tmux(&running, &["new-session", "-d", "-s", "delta"]);
+    until(other, "the sessions listed again there", |cx| {
+        second.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "delta"))
+    });
+    all_asked_is_done(other, &running, &second, "gamma");
+    assert_eq!(size_of(&running, "beta"), theirs, "an act before the list");
+    drop(second_shell);
+    let _ = std::fs::remove_dir_all(folder);
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// Only the user's own acts change a terminal's size. What an agent opens
+/// in the hidden panel waits there: the session keeps its size and the
+/// terminal the keyboard, and the panel's name has a mark; a press on it
+/// shows what waits. In the open panel it shows at once. The user's own
+/// Send, pressed in another app, opens the panel.
+#[gpui::test]
+fn what_an_agent_opens_leaves_the_terminals_their_size(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-agent-opens") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "agent-opens", cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
+    let width = || -> usize {
+        let args = ["display-message", "-p", "-t", "alpha", "#{window_width}"];
+        tmux(&running, &args).trim().parse().expect("a width")
+    };
+    // tmux has the grid the page asked for, and none waits to be asked.
+    let sized = |cx: &mut VisualTestContext, what: &str| -> usize {
+        for _ in 0..10 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        until(cx, what, |cx| {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            let asked = page.read_with(cx, |p, _| {
+                let at = p.slot_pane(0).filter(|_| p.resizing.is_empty())?;
+                Some(p.fleet.claimed(&at.node, at.pane)?.cols as usize)
+            });
+            asked == Some(width())
+        });
+        width()
+    };
+    let has_keys = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| page.read(cx).term_focus.is_focused(window))
+    };
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).is_some();
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    // `view_send` as a command, or as the user's press in another app.
+    let send = |cx: &mut VisualTestContext, text: &str, by_user: bool| {
+        let mut params = json!({ "name": "view_send", "arguments": { "text": text } });
+        if by_user {
+            params["_meta"][ahjo_core::view::BY_USER] = json!(true);
+        }
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params
+        });
+        let client = ahjo_node_kit::NodeClient::new(Some(&running.url)).unwrap();
+        let sent = rt.spawn(async move {
+            let post = axum::http::Method::POST;
+            client
+                .request(post, "/mcp", Some(call), None)
+                .await
+                .unwrap()
+                .0
+        });
+        until(cx, "view_send answered", |_| sent.is_finished());
+        let answer = rt.block_on(sent).unwrap();
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    };
+    let whole = sized(cx, "alpha sized to its window");
+    assert!(has_keys(cx));
+
+    // A tab, and Send with a text, while the panel is hidden.
+    let note = cx.update(|_, cx| cx.new(|cx| Note(cx.focus_handle())));
+    let shows = cx.update(|_, cx| toy.offer_panel(Panel::new("note", note.clone()), cx));
+    assert!(!shows);
+    send(cx, "brain page a.md", false);
+    until(cx, "something new waits", |cx| drawn(cx, "panel-news-0"));
+    assert_eq!(sized(cx, "with both waiting"), whole);
+    assert!(!drawn(cx, "panel-right") && has_keys(cx));
+
+    // The user opens the panel: both are there, and the mark goes.
+    click(cx, "panel-name-0".into());
+    until(cx, "what waited", |cx| {
+        drawn(cx, "toy-note") && drawn(cx, "send-drawer")
+    });
+    let reference = page.read_with(cx, |p, _| p.send.reference.clone());
+    assert_eq!(reference.as_deref(), Some("brain page a.md"));
+    assert!(!drawn(cx, "panel-news-0"));
+    let beside = sized(cx, "beside the panel");
+    assert!(beside < whole);
+
+    // Open, it shows what an agent opens, at the size it has.
+    click(cx, "panel-under-close".into());
+    until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
+    click(cx, "window-0".into());
+    assert!(has_keys(cx));
+    send(cx, "brain page b.md", false);
+    until(cx, "Send in the open panel", |cx| drawn(cx, "send-drawer"));
+    assert!(has_keys(cx), "the keyboard stays in the terminal");
+    assert_eq!(sized(cx, "with Send in the open panel"), beside);
+    click(cx, "panel-under-close".into());
+    click(cx, "panel-name-0".into());
+    until(cx, "the panel away", |cx| !drawn(cx, "panel-right"));
+    assert_eq!(sized(cx, "with the panel away"), whole);
+
+    // Send opened by the user has what waits for it.
+    send(cx, "brain page c.md", false);
+    until(cx, "Send waits", |cx| drawn(cx, "panel-news-0"));
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send by its key", |cx| drawn(cx, "send-drawer"));
+    let reference = page.read_with(cx, |p, _| p.send.reference.clone());
+    assert_eq!(reference.as_deref(), Some("brain page c.md"));
+
+    // What the user is writing to a session stays the message to it.
+    let beta = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "beta".into(),
+    };
+    cx.update(|window, cx| page.update(cx, |p, cx| p.open_send(beta.clone(), window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("to be");
+    let theirs = page.read_with(cx, |p, _| p.send.reference.clone());
+    send(cx, "brain page e.md", false);
+    send(cx, "brain page f.md", false);
+    until(cx, "Send says more wait", |cx| drawn(cx, "send-more"));
+    cx.simulate_input("ta");
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.send_message.read(cx).text, "to beta");
+        assert_eq!(p.send.reference, theirs);
+        assert_eq!(p.send_targets, std::slice::from_ref(&beta));
+    });
+    // They wait until it is closed, and the closed panel keeps its mark.
+    cx.simulate_keystrokes("escape");
+    until(cx, "the panel away, the next waiting", |cx| {
+        !drawn(cx, "panel-right") && drawn(cx, "panel-news-0")
+    });
+    assert_eq!(sized(cx, "with two waiting"), whole);
+    // The user opens it: the open panel shows each once the one before it
+    // is closed.
+    click(cx, "panel-name-0".into());
+    for (text, waits) in [("brain page e.md", true), ("brain page f.md", false)] {
+        until(cx, "the next in Send", |cx| {
+            let reference = page.read_with(cx, |p, _| p.send.reference.clone());
+            drawn(cx, "send-drawer") && reference.as_deref() == Some(text)
+        });
+        assert_eq!(drawn(cx, "send-more"), waits);
+        click(cx, "panel-under-close".into());
+    }
+    until(cx, "Send closed", |cx| !drawn(cx, "send-drawer"));
+    if drawn(cx, "panel-right") {
+        click(cx, "panel-name-0".into());
+    }
+    until(cx, "the panel away again", |cx| !drawn(cx, "panel-right"));
+    assert!(!drawn(cx, "panel-news-0"));
+
+    // The user's own press in another app says so.
+    send(cx, "brain page d.md", true);
+    until(cx, "the user's Send", |cx| drawn(cx, "send-drawer"));
+    assert!(sized(cx, "beside the user's Send") < whole);
+
+    // One that comes while a send is on its way waits until it has gone.
+    page.update(cx, |p, _| p.send.uploading = true);
+    send(cx, "brain page g.md", false);
+    until(cx, "Send says one more waits", |cx| drawn(cx, "send-more"));
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.send.reference.as_deref(), Some("brain page d.md"));
+    });
+    // Closed and opened again meanwhile, Send is still about the earlier
+    // one. It is alone in the panel, whose own close this is.
+    click(cx, "panel-close".into());
+    until(cx, "the last one waiting", |cx| drawn(cx, "panel-news-0"));
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "Send again", |cx| {
+        drawn(cx, "send-drawer") && drawn(cx, "send-more")
+    });
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.send.reference.as_deref(), Some("brain page d.md"));
+    });
+    page.update(cx, |p, _| p.send.uploading = false);
+    click(cx, "panel-close".into());
+    until(cx, "the last one waiting", |cx| drawn(cx, "panel-news-0"));
+    cx.simulate_keystrokes("ctrl-shift-enter");
+    until(cx, "it in Send", |cx| {
+        let reference = page.read_with(cx, |p, _| p.send.reference.clone());
+        reference.as_deref() == Some("brain page g.md")
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// A notice that offers Peek goes as Peek is pressed, and not only when its
+/// time is up: it would stand over the corner of what it opened.
+#[gpui::test]
+fn a_notice_goes_as_its_peek_is_pressed(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-notice-peek") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "notice-peek", cx);
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    // Typing in alpha, so beta is offered and not opened.
+    cx.simulate_input("echo half");
+    let args = ["open", "--page", "sessions", "--session", "beta", "--node"];
+    let mut args = args.map(String::from).to_vec();
+    args.push(running.url.clone());
+    let opened = rt.spawn(async move {
+        let done = ahjo_node_kit::cli::run("view", &args, &mut Vec::new()).await;
+        done.expect("the command runs")
+    });
+    until(cx, "beta offered", |cx| {
+        cx.debug_bounds("status-action").is_some()
+    });
+    assert_eq!(rt.block_on(opened).expect("its task"), 0);
+    // However slow this machine is, its time is not up.
+    shell.update(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.clone();
+        frame.update(cx, |f, _| {
+            let said = f.status.as_mut().expect("it is said");
+            said.at = std::time::SystemTime::now();
+        })
+    });
+    click(cx, "status-action".into());
+    until(cx, "beta in Peek", |cx| cx.debug_bounds("peek").is_some());
+    let said = shell.read_with(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.read(cx);
+        frame.status.as_ref().map(|said| said.text.clone())
+    });
+    assert_eq!(said, None);
+    assert!(cx.debug_bounds("status").is_none());
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// `ahjo view open` of a session changes no session's size, by tmux's own
+/// account. While the user types in a terminal, or in Peek, it is offered:
+/// its row and the page's name have a mark, which stays when the words on
+/// the status line go, and a press on the name opens each in Peek. With
+/// nobody typing it is in Peek at once, also when a hidden window holds it;
+/// a second does not take that place. One that a window shows needs
+/// nothing. The user's click on another page still opens the session
+/// itself.
+#[gpui::test]
+fn a_command_that_opens_a_session_changes_no_size(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-command-opens") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "command-opens", cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    let sizes = || -> Vec<String> {
+        let size = "#{window_width}x#{window_height}";
+        let of = |name: &&str| tmux(&running, &["display-message", "-p", "-t", name, size]);
+        ["alpha", "beta"].iter().map(of).collect()
+    };
+    let screen = |name: &str| tmux(&running, &["capture-pane", "-p", "-t", name]);
+    tmux(&running, &["new-session", "-d", "-s", "gamma"]);
+    let beta = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "beta".into(),
+    };
+    until(cx, "alpha sized to its window, beta listed", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        page.read_with(cx, |p, _| {
+            let claimed = p.slot_pane(0).filter(|_| p.resizing.is_empty());
+            let claimed = claimed.and_then(|at| p.fleet.claimed(&at.node, at.pane));
+            let width = tmux(
+                &running,
+                &["display-message", "-p", "-t", "alpha", "#{window_width}"],
+            );
+            claimed.is_some_and(|c| c.cols.to_string() == width.trim())
+                && p.fleet.session(&beta).is_some()
+                && p.fleet.all.iter().any(|s| s.name == "gamma")
+        })
+    });
+    let before = sizes();
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let open = |cx: &mut VisualTestContext, name: &str| {
+        let args = ["open", "--page", "sessions", "--session", name, "--node"];
+        let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        args.push(running.url.clone());
+        let opened = rt.spawn(async move {
+            let mut out = Vec::new();
+            let done = ahjo_node_kit::cli::run("view", &args, &mut out).await;
+            done.expect("the command runs")
+        });
+        until(cx, "ahjo view open answered", |_| opened.is_finished());
+        assert_eq!(rt.block_on(opened).expect("its task"), 0, "{name}");
+    };
+    let peeked = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| p.peek.as_ref().map(|k| k.key.name.clone()))
+    };
+
+    let dot = |cx: &mut VisualTestContext, name: &str| {
+        let row = format!("offered-{}::{name}", running.node);
+        cx.debug_bounds(Box::leak(row.into_boxed_str())).is_some()
+    };
+    let on_name = |cx: &mut VisualTestContext| cx.debug_bounds("offered-sessions-0").is_some();
+    let words_go = |cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.clone();
+            frame.update(cx, |f, cx| {
+                f.status.as_mut().expect("it is said").at -= ahjo_app_kit::frame::NOTICE_SHOWN;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-action").is_none());
+    };
+
+    // Has the keyboard and takes no typing, as a list does.
+    let elsewhere = cx.update(|_, cx| cx.focus_handle());
+
+    // No window holds beta, then a hidden one does.
+    for is_bound in [false, true] {
+        if is_bound {
+            page.update(cx, |p, cx| {
+                p.settings.workspace.bind_in(0, 1, beta.clone(), None);
+                p.settings.workspace.set_windows(0, 1);
+                p.settings.workspace.focus = 0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        let windows = page.read_with(cx, |p, _| p.settings.workspace.clone());
+        let word = if is_bound { "bound" } else { "free" };
+        // Half a line is typed in alpha as the commands come.
+        cx.simulate_input(&format!("echo {word}-on-$((4"));
+        open(cx, "beta");
+        open(cx, "gamma");
+        until(cx, "both offered", |cx| dot(cx, "beta") && dot(cx, "gamma"));
+        assert_eq!(peeked(cx), None);
+        words_go(cx);
+        assert!(dot(cx, "beta") && dot(cx, "gamma") && on_name(cx));
+        cx.simulate_input("0+2))");
+        cx.simulate_keystrokes("enter");
+        until(cx, "the whole line in alpha", |_| {
+            screen("alpha").contains(&format!("{word}-on-42"))
+        });
+
+        // A press on the page's name goes to the first.
+        click(cx, "tab-sessions-0".into());
+        until(cx, "beta in Peek", |cx| {
+            cx.debug_bounds("peek-body").is_some()
+        });
+        assert_eq!(peeked(cx).as_deref(), Some("beta"));
+        assert!(!dot(cx, "beta") && dot(cx, "gamma") && on_name(cx));
+        // The Peek the user types in stays, and what is said moves no row.
+        cx.simulate_input(&format!("echo {word}-in-$((4"));
+        let peek = cx.debug_bounds("peek");
+        open(cx, "gamma");
+        cx.run_until_parked();
+        assert_eq!(peeked(cx).as_deref(), Some("beta"));
+        assert!(cx.debug_bounds("status-action").is_some());
+        assert_eq!(cx.debug_bounds("peek"), peek, "what is said moves no row");
+        cx.simulate_input("0+2))");
+        cx.simulate_keystrokes("enter");
+        until(cx, "the whole line in beta", |_| {
+            screen("beta").contains(&format!("{word}-in-42"))
+        });
+        assert!(!screen("alpha").contains(&format!("{word}-in")));
+        cx.simulate_keystrokes("shift-escape");
+        until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+        assert!(
+            cx.update(|window, cx| page.read(cx).term_focus.is_focused(window)),
+            "the keyboard is back in the terminal"
+        );
+        click(cx, "tab-sessions-0".into());
+        until(cx, "gamma in Peek", |cx| {
+            cx.debug_bounds("peek-body").is_some()
+        });
+        assert_eq!(peeked(cx).as_deref(), Some("gamma"));
+        assert!(!dot(cx, "gamma") && !on_name(cx));
+        cx.simulate_keystrokes("shift-escape");
+        until(cx, "Peek closed again", |cx| {
+            cx.debug_bounds("peek").is_none()
+        });
+
+        // With nobody typing it is in Peek at once, and stays there.
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        cx.run_until_parked();
+        open(cx, "beta");
+        until(cx, "beta drawn in Peek", |cx| {
+            cx.debug_bounds("peek-body").is_some()
+        });
+        open(cx, "gamma");
+        cx.run_until_parked();
+        assert_eq!(peeked(cx).as_deref(), Some("beta"));
+        assert!(dot(cx, "gamma") && !dot(cx, "beta"));
+        page.read_with(cx, |p, cx| assert!(!p.peek_has_keys(cx)));
+        click(cx, "tab-sessions-0".into());
+        until(cx, "gamma in Peek too", |cx| {
+            peeked(cx).as_deref() == Some("gamma") && cx.debug_bounds("peek-body").is_some()
+        });
+        cx.simulate_keystrokes("shift-escape");
+        until(cx, "Peek closed at last", |cx| {
+            cx.debug_bounds("peek").is_none()
+        });
+        all_asked_is_done(cx, &running, &page, "alpha");
+        assert_eq!(sizes(), before, "beta in Peek, bound: {is_bound}");
+        let now = page.read_with(cx, |p, _| p.settings.workspace.clone());
+        assert_eq!(now, windows, "the windows are as they were");
+        click(cx, "window-0".into());
+    }
+
+    // The one a window shows needs no Peek and no offer.
+    open(cx, "alpha");
+    all_asked_is_done(cx, &running, &page, "alpha");
+    assert_eq!(peeked(cx), None);
+    assert!(!on_name(cx));
+    assert_eq!(sizes(), before);
+
+    // The user's click on another page opens beta itself, at its window's
+    // size.
+    let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
+    let ask = Ask::Reveal {
+        what: "session".into(),
+        id: "beta".into(),
+        node: None,
+        part: None,
+        beside: false,
+    };
+    cx.update(|_, cx| toy.ask(ask, cx)).unwrap();
+    until(cx, "beta sized to its window", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        sizes()[1] != before[1]
+    });
+    assert_eq!(peeked(cx), None);
+
+    // Both in view, a command for alpha leaves the typing in beta.
+    let windows = page.read_with(cx, |p, _| p.settings.workspace.clone());
+    assert_eq!((windows.windows().len(), windows.focus), (2, 1));
+    cx.simulate_input("echo beside-$((4");
+    open(cx, "alpha");
+    cx.simulate_input("0+2))");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the whole line in beta's window", |_| {
+        screen("beta").contains("beside-42")
+    });
+    assert_eq!(peeked(cx), None);
+    let now = page.read_with(cx, |p, _| p.settings.workspace.clone());
+    assert_eq!(now, windows);
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
@@ -3051,6 +3892,10 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     until(cx, "keyboard opens Peek for its close control", |cx| {
         cx.debug_bounds("peek-send").is_some()
     });
+    // It stands in Peek's own head, on none of the page's words.
+    let card = cx.debug_bounds("peek").expect("Peek");
+    let close = cx.debug_bounds("peek-close").expect("its ×");
+    assert_eq!(card.intersect(&close), close, "{close:?} in {card:?}");
     click(cx, "peek-close".into());
     until(cx, "its × closes Peek", |cx| {
         cx.debug_bounds("peek-send").is_none()

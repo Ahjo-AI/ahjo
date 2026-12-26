@@ -230,6 +230,7 @@ name = "ahjo-app-kit"
 version = "0.1.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-document",
  "ahjo-testkit",
  "async-channel",
  "futures-util",
@@ -394,6 +395,7 @@ name = "ahjo-brain-engine"
 version = "0.1.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-document",
  "imbl",
  "jiff",
  "libc",
@@ -513,6 +515,10 @@ dependencies = [
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "ahjo-document"
+version = "0.1.1"
 
 [[package]]
 name = "ahjo-files"
@@ -1107,6 +1113,7 @@ dependencies = [
  "ahjo-testkit",
  "alacritty_terminal",
  "async-channel",
+ "axum",
  "gpui-pre",
  "image",
  "log",

@@ -166,6 +166,13 @@ async fn a_codex_that_asks_is_reported_where_the_launch_notifies() {
         std::fs::copy(file.path(), kept.join(file.file_name())).unwrap();
     }
     node.stop().await;
+    // Its follower may leave word of the last output as it goes, and what
+    // tmux counts in the seconds after is then taken for a redraw. It always
+    // does here, and those seconds last as long as the test (ahjo-05qj).
+    let wrote = tmux.display("told", "#{window_activity}");
+    let left = (wrote.parse::<u64>().unwrap() + 600).to_string();
+    tmux.run(&["set-option", "-t", "told", "@ahjo-output", &wrote]);
+    tmux.run(&["set-option", "-t", "told", "@ahjo-left", &left]);
     let node = start(&tmux, &launch, after).await;
     listed(&node, "the question", |list| {
         asks_now(named(list, "told")) && asks_now(named(list, "untold"))

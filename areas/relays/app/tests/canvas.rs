@@ -1,10 +1,11 @@
 #![cfg(unix)]
 mod common;
 use ahjo_app_kit::link::client::LinkState;
+use ahjo_app_kit::{Ask, Host};
 use ahjo_node_kit::{Area, Built, Listing, NodeClient, Setup};
 use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::{node::Node, sessions};
-use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -673,10 +674,17 @@ fn open_held<'a>(
     running: &Served<()>,
     cx: &'a mut TestAppContext,
 ) -> &'a mut VisualTestContext {
+    open_held_in(slow, running, cx).1
+}
+fn open_held_in<'a>(
+    slow: &Arc<Slow>,
+    running: &Served<()>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<ahjo_app_shell::Shell>, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let url = running.url.clone();
-    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
     });
     let relay: &'static str = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
@@ -687,7 +695,14 @@ fn open_held<'a>(
     });
     ahjo_testkit::app::click(cx, "canvas-fit");
     slow.is_held.store(true, Ordering::SeqCst);
-    cx
+    (shell, cx)
+}
+
+/// Whether the page has the answer to every write. Asking the window to
+/// close would say so too, but where it is not yet so the window's question
+/// comes up and takes the next click.
+fn all_saved(shell: &Entity<ahjo_app_shell::Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx).is_empty())
 }
 
 /// A move and a wire taken off while an earlier move is still being saved
@@ -887,18 +902,23 @@ fn undo_during_a_save_says_it_is_still_saving(cx: &mut TestAppContext) {
     slow.is_held.store(false, Ordering::SeqCst);
 }
 
-/// A refused move stays named when another relay is asked for during the next
-/// save, and until a change is made anew (ahjo-ekm4, from its second review).
-#[gpui::test]
-fn a_refusal_stays_said_when_another_relay_is_clicked(cx: &mut TestAppContext) {
-    let slow = Arc::new(Slow::default());
-    let running = start_slow(&slow);
+/// A second relay beside hello, by the name of Other.
+fn add_other(slow: &Slow) {
     let file = slow.file.get().unwrap();
     let other = std::fs::read_to_string(file)
         .unwrap()
         .replace("msn_hello", "msn_other")
         .replace("slug = \"hello\"", "slug = \"other\"");
     std::fs::write(file.with_file_name("other.relay.toml"), other).unwrap();
+}
+
+/// A refused move stays named when another relay is asked for during the next
+/// save, and until a change is made anew (ahjo-ekm4, from its second review).
+#[gpui::test]
+fn a_refusal_stays_said_when_another_relay_is_clicked(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    add_other(&slow);
     slow.refuses_places.store(true, Ordering::SeqCst);
     slow.holds_edits.store(true, Ordering::SeqCst);
     let cx = open_held(&slow, &running, cx);
@@ -925,13 +945,13 @@ fn a_refusal_stays_said_when_a_queued_step_is_wired(cx: &mut TestAppContext) {
     let slow = Arc::new(Slow::default());
     let running = start_slow(&slow);
     slow.refuses_places.store(true, Ordering::SeqCst);
-    let cx = open_held(&slow, &running, cx);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
     // With its wire off, Work offers the step that comes next.
     slow.is_held.store(false, Ordering::SeqCst);
     let port = middle(cx, "relay-port-end_done:in");
     drag(cx, port, (0., -200.));
     until(cx, "the wire is off", |cx| {
-        cx.debug_bounds("canvas-next-fmn_work").is_some() && cx.simulate_close()
+        cx.debug_bounds("canvas-next-fmn_work").is_some() && all_saved(&shell, cx)
     });
     slow.is_held.store(true, Ordering::SeqCst);
     let work = middle(cx, "relay-card-fmn_work");
@@ -980,7 +1000,7 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
     let slow = Arc::new(Slow::default());
     let running = start_slow(&slow);
     slow.refuses_places.store(true, Ordering::SeqCst);
-    let cx = open_held(&slow, &running, cx);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
     for down in [60., 30., 30.] {
         let work = middle(cx, "relay-card-fmn_work");
         drag(cx, work, (0., down));
@@ -990,7 +1010,7 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
     }
     slow.is_held.store(false, Ordering::SeqCst);
     until(cx, "all three refused", |cx| {
-        slow.waiting.load(Ordering::SeqCst) == 3 && cx.simulate_close()
+        slow.waiting.load(Ordering::SeqCst) == 3 && all_saved(&shell, cx)
     });
     let said = first_words(cx);
     assert_eq!(said.matches("was not saved").count(), 1, "{said}");
@@ -1000,6 +1020,169 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
     drag(cx, work, (0., 60.));
     until(cx, "the fourth is saved", |cx| {
         slow.waiting.load(Ordering::SeqCst) == 4 && cx.simulate_close()
+    });
+    assert!(cx.debug_bounds("relays-error").is_none());
+}
+
+/// Two cards of one name are refused in the same words: one of them moved
+/// again and saved leaves the other's move said (ahjo-zmo5, from its review).
+#[gpui::test]
+fn a_refusal_stays_said_while_another_card_of_the_name_is_not_saved(cx: &mut TestAppContext) {
+    let cx = move_again_of_two_alike(&["relay-card-fmn_work"], cx);
+    assert!(cx.debug_bounds("relays-error").is_some());
+}
+
+/// Both moved again and saved, nothing is left undone.
+#[gpui::test]
+fn a_refusal_goes_once_both_cards_of_the_name_are_saved(cx: &mut TestAppContext) {
+    let cx = move_again_of_two_alike(&["relay-card-fmn_work", "relay-card-end_done"], cx);
+    assert!(cx.debug_bounds("relays-error").is_none());
+}
+
+/// Moves two cards of one name, both refused, then moves `again` while the
+/// wire's save is held, and has all of it saved.
+fn move_again_of_two_alike<'a>(
+    again: &[&'static str],
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let file = slow.file.get().unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    let same = text.replace("title = \"Done\"", "title = \"Work\"");
+    assert_ne!(same, text);
+    std::fs::write(file, same).unwrap();
+    slow.refuses_places.store(true, Ordering::SeqCst);
+    slow.holds_edits.store(true, Ordering::SeqCst);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
+    for card in ["relay-card-fmn_work", "relay-card-end_done"] {
+        let at = middle(cx, card);
+        drag(cx, at, (0., 60.));
+        until(cx, "the first move is being saved", |_| {
+            slow.waiting.load(Ordering::SeqCst) == 1
+        });
+    }
+    let port = middle(cx, "relay-port-end_done:in");
+    drag(cx, port, (0., -200.));
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "both refused, the wire being saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 3 && cx.debug_bounds("relays-error").is_some()
+    });
+    let said = first_words(cx);
+    assert!(said.contains("(2 times)"), "{said}");
+    // During that save, so that what was refused is not past for the change.
+    for card in again {
+        let at = middle(cx, card);
+        drag(cx, at, (0., 30.));
+    }
+    slow.refuses_places.store(false, Ordering::SeqCst);
+    slow.holds_edits.store(false, Ordering::SeqCst);
+    until(cx, "what was moved again is saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 3 + again.len() && all_saved(&shell, cx)
+    });
+    cx
+}
+
+/// Has the move of Work refused while the wire taken off after it is still
+/// being saved.
+fn refuse_move_before_wire(slow: &Arc<Slow>, cx: &mut VisualTestContext) {
+    slow.refuses_places.store(true, Ordering::SeqCst);
+    slow.holds_edits.store(true, Ordering::SeqCst);
+    move_then_take_wire_off(slow, cx);
+    slow.is_held.store(false, Ordering::SeqCst);
+    until(cx, "the move refused, the wire being saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 2 && cx.debug_bounds("relays-error").is_some()
+    });
+}
+
+/// A relay asked for by a link during a save opens by itself after it: what
+/// was refused is still said, with the relay it was on (ahjo-zmo5).
+#[gpui::test]
+fn a_refusal_stays_said_when_a_linked_relay_opens_by_itself(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    add_other(&slow);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
+    refuse_move_before_wire(&slow, cx);
+    shell.update(cx, |shell, cx| {
+        let ask = Ask::Reveal {
+            what: "relay".into(),
+            id: "other".into(),
+            node: None,
+            part: Some("fmn_work".into()),
+            beside: false,
+        };
+        let host = Host::new(shell.hub()).for_page("test", &[]);
+        host.ask(ask, cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("relay-reveal-fmn_work").is_none());
+    slow.holds_edits.store(false, Ordering::SeqCst);
+    until(cx, "the other relay, by itself", |cx| {
+        cx.debug_bounds("relay-reveal-fmn_work").is_some()
+    });
+    let said = first_words(cx);
+    let named = "On “Hello”: The move of “Work” was not saved";
+    assert!(said.contains(named), "{said}");
+}
+
+/// A move refused, then made again and saved, is no longer said not to be
+/// (ahjo-zmo5).
+#[gpui::test]
+fn a_refused_move_made_again_and_saved_is_no_longer_said(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let cx = open_held(&slow, &running, cx);
+    refuse_move_before_wire(&slow, cx);
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 30.));
+    let said = first_words(cx);
+    assert!(said.contains("The move of “Work” was not saved"), "{said}");
+    slow.refuses_places.store(false, Ordering::SeqCst);
+    slow.holds_edits.store(false, Ordering::SeqCst);
+    until(cx, "the second move is saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 3 && cx.simulate_close()
+    });
+    assert!(cx.debug_bounds("relays-error").is_none());
+}
+
+/// Where no relay is open, nothing is said of one: neither on the overview
+/// nor once the relay is deleted (ahjo-zmo5).
+#[gpui::test]
+fn a_refusal_goes_with_the_relay_it_was_on(cx: &mut TestAppContext) {
+    let slow = Arc::new(Slow::default());
+    let running = start_slow(&slow);
+    let (shell, cx) = open_held_in(&slow, &running, cx);
+    refuse_move_before_wire(&slow, cx);
+    slow.holds_edits.store(false, Ordering::SeqCst);
+    until(cx, "all is saved", |cx| all_saved(&shell, cx));
+    assert!(cx.debug_bounds("relays-error").is_some());
+    ahjo_testkit::app::click(cx, "relay-overview");
+    until(cx, "the overview", |cx| {
+        cx.debug_bounds("relay-canvas").is_none()
+    });
+    assert!(cx.debug_bounds("relays-error").is_none());
+
+    let relay: &'static str = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
+    ahjo_testkit::app::click(cx, relay);
+    until(cx, "the board again", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
+    let work = middle(cx, "relay-card-fmn_work");
+    drag(cx, work, (0., 60.));
+    until(cx, "refused again", |cx| {
+        cx.debug_bounds("relays-error").is_some()
+    });
+    let board = cx.debug_bounds("relay-canvas").unwrap();
+    let empty = point(board.origin.x + px(6.), board.origin.y + px(6.));
+    cx.simulate_click(empty, Modifiers::none());
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked about the relay", |cx| {
+        cx.debug_bounds("menu-label-Delete relay").is_some()
+    });
+    cx.simulate_keystrokes("enter");
+    until(cx, "the relay is gone", |cx| {
+        cx.debug_bounds("relay-canvas").is_none()
     });
     assert!(cx.debug_bounds("relays-error").is_none());
 }

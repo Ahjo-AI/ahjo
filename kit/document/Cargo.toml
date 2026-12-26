@@ -1,0 +1,12 @@
+[package]
+name = "ahjo-document"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A Markdown text read into blocks and pieces, each letter with the bytes it stands for."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

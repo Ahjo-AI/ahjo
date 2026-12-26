@@ -5,6 +5,7 @@ use ahjo_app_kit::widgets::merge::{self, Merge};
 use ahjo_app_kit::widgets::syntax;
 use gpui::{ImageFormat, RenderImage};
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Where a file under an edit changes, in the merge's words.
@@ -46,13 +47,27 @@ impl Part {
     }
 }
 
+/// A Markdown text's blocks, and the lines (0-based) each came from.
+#[derive(Clone)]
+pub struct Rendering {
+    pub blocks: Vec<Block>,
+    pub lines: Vec<Range<usize>>,
+}
+
+impl Rendering {
+    fn of(text: &str) -> Self {
+        let (blocks, lines) = markdown::parse_lines(text).into_iter().unzip();
+        Self { blocks, lines }
+    }
+}
+
 #[derive(Clone)]
 pub enum Show {
     Reading,
     /// Text in the code view; Markdown also has its rendering. With a
     /// part, only those lines of a file too long to show whole.
     Text {
-        markdown: Option<Vec<Block>>,
+        markdown: Option<Rendering>,
         part: Option<Part>,
     },
     /// A picture, decoded, and its size in pixels.
@@ -318,7 +333,7 @@ impl Opened {
             }
         ) {
             self.show = Show::Text {
-                markdown: Some(markdown::parse(text)),
+                markdown: Some(Rendering::of(text)),
                 part: None,
             };
         }
@@ -549,7 +564,7 @@ pub fn show(name: &str, bytes: &[u8]) -> (Show, String, Option<String>) {
     match kinds::as_text(bytes) {
         Some(text) => {
             let small = text.len() <= MAX_EDIT;
-            let markdown = (small && kind == kinds::Kind::Markdown).then(|| markdown::parse(&text));
+            let markdown = (small && kind == kinds::Kind::Markdown).then(|| Rendering::of(&text));
             let pretty = if small { pretty(name, &text) } else { None };
             (
                 Show::Text {

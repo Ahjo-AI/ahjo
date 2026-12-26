@@ -45,7 +45,7 @@ const WEB_VIEWS: usize = STACK + 10_000;
 /// A line for the status line: what happened, whether it failed, and a
 /// button that acts on it. A failure stays until it is closed or replaced,
 /// as do words that say what the app waits for; others go after
-/// [`NOTICE_SHOWN`].
+/// [`NOTICE_SHOWN`], or as their button is pressed.
 #[derive(Clone)]
 pub struct Status {
     pub at: SystemTime,
@@ -54,6 +54,9 @@ pub struct Status {
     /// It says what is under way: whoever said it withdraws it.
     pub lasts: bool,
     pub action: Option<(String, Run)>,
+    /// What closing it does besides. Words replaced by others or withdrawn
+    /// are not closed.
+    pub closed: Option<Run>,
     /// Small pictures of what it is about, at most [`PICTURE_PIXELS`].
     pub pictures: Vec<Arc<Image>>,
 }
@@ -66,6 +69,7 @@ impl Status {
             failure: false,
             lasts: false,
             action: None,
+            closed: None,
             pictures: Vec::new(),
         }
     }
@@ -94,6 +98,12 @@ impl Status {
         self
     }
 
+    /// Does `run` too when the user closes it.
+    pub fn on_close(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.closed = Some(Rc::new(run));
+        self
+    }
+
     /// Shows `pictures` beside the words.
     pub fn pictures(mut self, pictures: Vec<Arc<Image>>) -> Self {
         self.pictures = pictures;
@@ -119,12 +129,19 @@ pub enum Cover {
 }
 
 /// How a layer stands over its room, and so where the shell draws its
-/// close control: every layer shows one unless it is an edit in place.
+/// close control: every layer shows one unless it is an edit in place, and
+/// one the page shows through draws its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     /// Its view fills the room and draws its own head along the room's
     /// top; the close control stands at the room's top right, on that head.
     Cover,
+    /// A cover the page shows through, around a card its view draws, with
+    /// the close control ([`crate::widgets::kit::close`]) in the card's own
+    /// head: at the room's corner it would stand on the page's words. What
+    /// is said moves none of it: the notices stand over its corner, as over
+    /// the page's own.
+    SeeThrough,
     /// The shell draws a card (as it draws a popup's frame) at the top of
     /// the room, or in its middle; the view draws only what is in it, and
     /// the close control stands at the card's top right. A press outside
@@ -161,6 +178,9 @@ pub struct Layer {
     /// Escape is its content's (a terminal's program), so it does not
     /// close it; it says on screen how it closes.
     pub keeps_escape: bool,
+    /// It opened without the keyboard, which stays where the user types
+    /// until a press in it moves it here.
+    pub leaves_keyboard: bool,
     /// Files dropped anywhere in its room, the card and beside it.
     pub drops: Option<Drops>,
     /// What had the keyboard as it opened; set as the stack settles.
@@ -180,6 +200,7 @@ impl Layer {
             focus: None,
             dismiss: None,
             keeps_escape: false,
+            leaves_keyboard: false,
             drops: None,
             back: None,
         }
@@ -192,6 +213,13 @@ impl Layer {
 
     pub fn keeps_escape(mut self) -> Self {
         self.keeps_escape = true;
+        self
+    }
+
+    /// For what a command opened, not the user: opening it moves no
+    /// keyboard. Its own press handler focuses it.
+    pub fn leaves_keyboard(mut self) -> Self {
+        self.leaves_keyboard = true;
         self
     }
 
@@ -233,6 +261,13 @@ impl Layer {
         dropped: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.drops = Some(Rc::new(dropped));
+        self
+    }
+
+    /// The page shows through it, around its own card
+    /// ([`Shape::SeeThrough`]).
+    pub fn see_through(mut self) -> Self {
+        self.shape = Shape::SeeThrough;
         self
     }
 
@@ -288,10 +323,12 @@ impl Surface {
         }
     }
 
-    /// What has the keyboard while it is on top.
+    /// What has the keyboard while it is on top: nothing for a layer that
+    /// leaves it where it was.
     pub fn focus(&self) -> Option<&FocusHandle> {
         match self {
             Surface::Popup(p) => p.popup.focus.as_ref(),
+            Surface::Layer(l) if l.leaves_keyboard => None,
             Surface::Layer(l) => l.focus.as_ref(),
         }
     }
@@ -938,16 +975,19 @@ pub fn notices(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> {
 /// and the notices. While a layer is open what the status line says stands
 /// under the layer's room, which gives way to it: in sight, and on none of
 /// the layer's buttons. The page itself keeps its size, so no terminal in
-/// it is resized. A toast alone moves nothing.
+/// it is resized. A layer the page shows through gives no way: the notices
+/// stand over its corner, and hide no other row of the terminals in it and
+/// behind it. A toast alone moves nothing.
 pub fn over_page(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec<AnyElement> {
-    let mut layers = stack(frame, Cover::Page, window, cx).layers;
-    match gives_way(frame, Cover::Page, cx) {
+    let layers = stack(frame, Cover::Page, window, cx).layers;
+    match said_over(frame, Cover::Page, cx) {
         Some(depth) if !over_window_holds(frame, cx) => {
-            vec![above_notices(frame, Cover::Page, depth, layers, cx)]
+            vec![above_notices(frame, depth, layers, cx)]
         }
         _ => {
-            layers.extend(notices(frame, cx));
-            layers
+            let mut out: Vec<_> = layers.into_iter().map(|(_, l)| l).collect();
+            out.extend(notices(frame, cx));
+            out
         }
     }
 }
@@ -958,9 +998,9 @@ pub fn over_page(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec
 /// ([`over_page`]), and nothing else shows it meanwhile.
 pub fn over_window(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> Vec<AnyElement> {
     let over = stack(frame, Cover::Window, window, cx);
-    let mut out = match gives_way(frame, Cover::Window, cx) {
-        Some(depth) => vec![above_notices(frame, Cover::Window, depth, over.layers, cx)],
-        None => over.layers,
+    let mut out = match said_over(frame, Cover::Window, cx) {
+        Some(depth) => vec![above_notices(frame, depth, over.layers, cx)],
+        None => over.layers.into_iter().map(|(_, l)| l).collect(),
     };
     out.extend(over.beside);
     out
@@ -968,12 +1008,12 @@ pub fn over_window(frame: &Entity<AppFrame>, window: &Window, cx: &mut App) -> V
 
 /// The notices stand under a layer over the whole window.
 fn over_window_holds(frame: &Entity<AppFrame>, cx: &App) -> bool {
-    gives_way(frame, Cover::Window, cx).is_some()
+    said_over(frame, Cover::Window, cx).is_some()
 }
 
 /// The depth on the stack of the last layer over `cover` that has a room,
-/// while the status line says something that room gives way to.
-fn gives_way(frame: &Entity<AppFrame>, cover: Cover, cx: &App) -> Option<usize> {
+/// while the status line says something: that stands over the layer.
+fn said_over(frame: &Entity<AppFrame>, cover: Cover, cx: &App) -> Option<usize> {
     let f = frame.read(cx);
     f.status_shown()?;
     let last = f.stack.iter().enumerate().filter(
@@ -982,19 +1022,19 @@ fn gives_way(frame: &Entity<AppFrame>, cover: Cover, cx: &App) -> Option<usize> 
     last.map(|(depth, _)| depth).last()
 }
 
-/// `layers` in a room that ends above the notices.
+/// `layers` in a room that ends above the notices, but for those the page
+/// shows through, which keep the whole of it.
 fn above_notices(
     frame: &Entity<AppFrame>,
-    cover: Cover,
     depth: usize,
-    layers: Vec<AnyElement>,
+    layers: Vec<(Shape, AnyElement)>,
     cx: &mut App,
 ) -> AnyElement {
-    let covered = frame
-        .read(cx)
-        .stack
-        .iter()
-        .any(|s| matches!(s, Surface::Layer(l) if l.cover == cover && l.shape == Shape::Cover));
+    let covered = layers.iter().any(|(shape, _)| *shape == Shape::Cover);
+    let (whole, above): (Vec<_>, Vec<_>) = layers
+        .into_iter()
+        .partition(|(shape, _)| *shape == Shape::SeeThrough);
+    let drawn = |layers: Vec<(Shape, AnyElement)>| layers.into_iter().map(|(_, l)| l);
     let bg = theme(cx).bg;
     let column = notice_column(frame, size::NOTICE, cx).map(|column| {
         let strip = div()
@@ -1010,13 +1050,14 @@ fn above_notices(
         // outside its card, and under what opened over it.
         deferred(strip).with_priority(STACK + depth)
     });
-    let room = div().relative().flex_1().min_h_0().children(layers);
+    let room = div().relative().flex_1().min_h_0();
     div()
         .absolute()
         .inset_0()
         .flex()
         .flex_col()
-        .child(room)
+        .children(drawn(whole))
+        .child(room.children(drawn(above)))
         .children(column)
         .into_any_element()
 }
@@ -1065,9 +1106,10 @@ fn notice_column(
         at,
         text,
         failure,
+        lasts,
         action,
+        closed,
         pictures,
-        ..
     }) = status
     {
         let mut notice = kit::panel(&t)
@@ -1100,11 +1142,19 @@ fn notice_column(
                             .text(text.clone(), vec![], "\n", t.selection),
                     ),
             );
+        let frame = frame.downgrade();
         if let Some((label, run)) = action {
+            let frame = frame.clone();
             said = said.child(
                 kit::button(&t, "status-action", label, kit::Kind::Plain)
                     .debug_selector(|| "status-action".into())
                     .on_click(move |_, window, cx| {
+                        // Taken up, an offer has no more to say. A failure is
+                        // still one, and who said what is under way takes
+                        // that back. Before it runs: it may say something.
+                        if !failure && !lasts {
+                            let _ = frame.update(cx, |f, cx| f.withdraw(at, cx));
+                        }
                         let run = run.clone();
                         window.defer(cx, move |window, cx| run(window, cx));
                     }),
@@ -1128,12 +1178,14 @@ fn notice_column(
         }
         notice = notice.child(said);
         // Every word on it closes, a failure and words not yet stale alike.
-        let frame = frame.downgrade();
-        notice = notice.child(
-            kit::close(&t, "status-close", None).on_click(move |_, _, cx| {
+        notice = notice.child(kit::close(&t, "status-close", None).on_click(
+            move |_, window, cx| {
                 let _ = frame.update(cx, |f, cx| f.withdraw(at, cx));
-            }),
-        );
+                if let Some(run) = closed.clone() {
+                    window.defer(cx, move |window, cx| run(window, cx));
+                }
+            },
+        ));
         column = column.child(notice);
     }
     // The toast's words after the status line's, as they stand.
@@ -1229,8 +1281,8 @@ pub fn of(window: &Window, cx: &App) -> Option<Entity<AppFrame>> {
 
 /// What [`stack`] drew.
 struct Over {
-    /// The layers, for the room they are over.
-    layers: Vec<AnyElement>,
+    /// The layers, each with its shape, for the room they are over.
+    layers: Vec<(Shape, AnyElement)>,
     /// What is placed in the window itself, whatever room the layers have.
     /// It goes after them: at one priority the later is on top.
     beside: Vec<AnyElement>,
@@ -1267,8 +1319,10 @@ fn stack(frame: &Entity<AppFrame>, cover: Cover, window: &Window, cx: &mut App) 
         match s {
             Surface::Layer(l) if l.cover == cover => {
                 let id = l.view.entity_id().as_u64() as usize;
+                let shape = l.shape;
                 let layer = render_layer(frame, l, cx);
-                layers.push(
+                layers.push((
+                    shape,
                     deferred(
                         div().absolute().inset_0().child(layer).with_animation(
                             ("layer-in", id),
@@ -1279,7 +1333,7 @@ fn stack(frame: &Entity<AppFrame>, cover: Cover, window: &Window, cx: &mut App) 
                     )
                     .with_priority(STACK + depth)
                     .into_any_element(),
-                )
+                ))
             }
             Surface::Popup(p) if cover == Cover::Window => {
                 beside.push(render_popup(frame, depth, p, window, cx))
@@ -1399,18 +1453,16 @@ fn render_layer(frame: &Entity<AppFrame>, layer: Layer, cx: &mut App) -> AnyElem
         Shape::InPlace => layer.view.into_any_element(),
         // A cover hides the room, so it takes every press in it: what is
         // under it never hears one.
-        Shape::Cover => drops(div().absolute().inset_0())
+        Shape::Cover | Shape::SeeThrough => drops(div().absolute().inset_0())
             .occlude()
             // Recorded before its view: a web view the layer carries is
             // painted after the record, so the layer does not hide it.
             .child(record(frame, layer.name.clone(), cx))
             .child(layer.view)
-            .child(
-                close
-                    .absolute()
-                    .top(px(COVER_CLOSE_INSET))
-                    .right(px(COVER_CLOSE_INSET)),
-            )
+            .when(layer.shape == Shape::Cover, |d| {
+                let inset = px(COVER_CLOSE_INSET);
+                d.child(close.absolute().top(inset).right(inset))
+            })
             .into_any_element(),
         Shape::Card { middle, .. } => {
             let room = drops(div())
@@ -1577,6 +1629,7 @@ fn render_menu(
                 row.keys_shown(cx)
                     .map(|c| div().text_size(px(size::SMALL)).text_color(t.dim).child(c)),
             )
+            .when(row.waits, |d| d.child(kit::waiting_dot(&t)))
             .children(row.info.clone().map(|i| div().text_color(t.text2).child(i)));
         let selector = format!("menu-row-{at}{i}");
         list = list.child(
@@ -1793,8 +1846,13 @@ mod tests {
         use gpui::{Modifiers, VisualTestContext, point};
         cx.update(|cx| cx.set_global(Theme::default()));
         let frame = cx.new(|_| AppFrame::default());
+        let closed = Rc::new(RefCell::new(0));
+        let closes = closed.clone();
         frame.update(cx, |f, cx| {
-            f.report(Status::failure("Could not rename"), cx);
+            let closes = closes.clone();
+            let failure = Status::failure("Could not rename");
+            let failure = failure.on_close(move |_, _| *closes.borrow_mut() += 1);
+            f.report(failure, cx);
             f.toast("Copied", cx);
         });
         let pressed = Rc::new(RefCell::new(0));
@@ -1823,8 +1881,10 @@ mod tests {
             }
         }
         let close = cx.debug_bounds("status-close").expect("drawn").center();
+        assert_eq!(*closed.borrow(), 0);
         cx.simulate_click(close, none);
         assert!(frame.read_with(cx, |f, _| f.status_shown().is_none()));
+        assert_eq!(*closed.borrow(), 1, "and what closing it does is done");
         assert_eq!(*pressed.borrow(), 1);
     }
 

@@ -218,7 +218,6 @@ impl RelaysPage {
                 .unwrap_or_default();
             body = body.child(self.resume_choices(t, &run, &reason, cx));
         }
-        body = body.children(self.run_gates(t, &run, relay.as_ref(), &node_name, cx));
         body = body.children(self.run_result(t, &run, &node, &node_name, &name_of, cx));
         body = body.child(self.run_inputs(t, &run, &node, cx));
         if let Some(relay) = &relay {
@@ -872,10 +871,7 @@ impl RelaysPage {
         let mut has_acts = false;
         for step in flow::build(relay).sections.iter().flat_map(|s| &s.steps) {
             let status = state.states.get(&step.id).copied();
-            let word = state_word(
-                status,
-                run.waiting_gates.iter().any(|g| g.gate_id == step.id),
-            );
+            let word = state_word(status);
             let selector = format!("run-step-{}-{}", step.id, word.replace(' ', "-"));
             let who = self.step_who(relay, &step.id);
             let mut name = div()
@@ -1067,7 +1063,7 @@ impl RelaysPage {
                 name.into_any_element(),
                 pane::cell(who).text_color(t.text2).into_any_element(),
                 pane::cell(word)
-                    .text_color(state_colour(t, status, word))
+                    .text_color(state_colour(t, status))
                     .into_any_element(),
                 div()
                     .flex()
@@ -1288,7 +1284,7 @@ fn standing(
             };
             (words, colour)
         }
-        "blocked" | "waiting_user" => (
+        "blocked" => (
             format!(
                 "{} · {span}",
                 sentence(&phrases.join("; ")).trim_end_matches('.')
@@ -1423,12 +1419,8 @@ fn primary_output(run: &RunProjection) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-pub(super) fn state_word(state: Option<run_state::CardState>, asks_you: bool) -> &'static str {
+pub(super) fn state_word(state: Option<run_state::CardState>) -> &'static str {
     use run_state::CardState;
-    // Only a user gate an older node left open waits for a person.
-    if asks_you {
-        return "waits for you";
-    }
     match state {
         Some(CardState::Running) => "running",
         Some(CardState::Done) => "done",
@@ -1442,251 +1434,14 @@ pub(super) fn state_word(state: Option<run_state::CardState>, asks_you: bool) ->
 
 /// Colour means state: running, failed, blocked or waiting. Done and not
 /// yet are quiet.
-pub(super) fn state_colour(
-    t: &Theme,
-    state: Option<run_state::CardState>,
-    word: &str,
-) -> gpui::Hsla {
+pub(super) fn state_colour(t: &Theme, state: Option<run_state::CardState>) -> gpui::Hsla {
     use run_state::CardState;
-    if word == "waits for you" {
-        return t.needs;
-    }
     match state {
         Some(CardState::Running) => t.running,
         Some(CardState::Failed) => t.error,
         Some(CardState::Blocked | CardState::Waiting) => t.needs,
         Some(CardState::Done) => t.text2,
         Some(CardState::Canceled) | None => t.dim,
-    }
-}
-
-impl RelaysPage {
-    /// Each gate waiting on the user: what it asks, what it was handed,
-    /// and its answers.
-    fn run_gates(
-        &self,
-        t: &Theme,
-        run: &RunProjection,
-        relay: Option<&Relay>,
-        node_name: &str,
-        cx: &mut Context<Self>,
-    ) -> Vec<Div> {
-        let mut out = Vec::new();
-        for gate in &run.waiting_gates {
-            let gate_id = gate.gate_id.clone();
-            let seq = gate.requested_seq;
-            let gate_title = relay
-                .map(|m| m.card_title(&gate_id))
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or("Review")
-                .to_owned();
-            let mut row = pane::section(t, format!("Waits for you · {gate_title}"))
-                .debug_selector(|| "run-gate".into())
-                .gap(px(size::HEAD_GAP))
-                .child(div().debug_selector({
-                    let title = gate_title.clone();
-                    move || format!("gate-title-{title}")
-                }));
-            if let Some((_, Ok(Some(request)))) = self.run.gates.get(&gate_id) {
-                let input = request.inputs.first();
-                let source = relay
-                    .zip(input)
-                    .map(|(relay, input)| crate::store::gate::source(relay, &input.from_card_id))
-                    .unwrap_or_else(|| "upstream step".into());
-                let quote = input
-                    .filter(|input| !input.text.trim().is_empty())
-                    .map_or_else(
-                        || "The upstream step sent no text.".to_owned(),
-                        |input| input.text.clone(),
-                    );
-                let question = if request.criterion.trim().is_empty() {
-                    "Review the result and decide whether to approve it.".to_owned()
-                } else {
-                    request.criterion.clone()
-                };
-                row = row
-                    .child(
-                        div().debug_selector(|| "gate-request-loaded".into()).child(
-                            div()
-                                .debug_selector({
-                                    let question = question.clone();
-                                    move || format!("gate-question-{question}")
-                                })
-                                .text_color(t.text)
-                                .child(question),
-                        ),
-                    )
-                    .child(
-                        pane::meta(t, format!("From {source}"), None)
-                            .debug_selector(move || format!("gate-source-{source}")),
-                    )
-                    .child(
-                        pane::scroll(SharedString::from(format!("gate-input-{seq}")))
-                            .debug_selector(|| "gate-input-quote".into())
-                            .max_h(px(size::NOTICE))
-                            .pl(px(size::ROW_PAD))
-                            .border_l_1()
-                            .border_color(t.divider)
-                            .text_color(t.text2)
-                            .child(quote),
-                    );
-                if input.is_some_and(|input| input.truncated) {
-                    row = row.child(pane::meta(t, "Showing the start of a long input.", None));
-                }
-            } else if let Some((_, Err(error))) = self.run.gates.get(&gate_id) {
-                let retry_gate = gate_id.clone();
-                row =
-                    row.child(div().text_color(t.error).child(
-                        ahjo_app_kit::widgets::select::label(
-                            format!("gate-error-{gate_id}"),
-                            format!("Could not load gate input: {error}"),
-                        ),
-                    ))
-                    .child(
-                        div().flex().child(
-                            pane::act(
-                                t,
-                                SharedString::from(format!("gate-retry-{gate_id}")),
-                                "Try again",
-                            )
-                            .debug_selector(|| "gate-retry".into())
-                            .on_click(cx.listener(
-                                move |page, _, _, cx| {
-                                    let reason = page.run.reasons.get(&retry_gate).cloned();
-                                    page.run.gates.remove(&retry_gate);
-                                    page.sync_gate(cx);
-                                    if let Some(reason) = reason {
-                                        page.run.reasons.insert(retry_gate.clone(), reason);
-                                    }
-                                },
-                            )),
-                        ),
-                    );
-            } else {
-                row = row.child(pane::meta(t, "Reading what it was handed…", None));
-            }
-            if let Some(reason) = self.run.reasons.get(&gate_id) {
-                row = row.child(
-                    div()
-                        .debug_selector(|| "gate-reason".into())
-                        .child(reason.clone()),
-                );
-            }
-            let mut approve_label = "Approve".to_owned();
-            let mut reject_label = "Send back".to_owned();
-            let mut routes = Vec::new();
-            if let Some(relay) = relay
-                && let Some(flow::FlowStep {
-                    kind: flow::FlowStepKind::Gate { pass, fail, .. },
-                    ..
-                }) = flow::build(relay)
-                    .sections
-                    .iter()
-                    .flat_map(|s| &s.steps)
-                    .find(|s| s.id == gate_id)
-            {
-                let alone = !run_state::project(&run.events)
-                    .states
-                    .iter()
-                    .any(|(id, state)| {
-                        id != &gate_id
-                            && matches!(
-                                state,
-                                run_state::CardState::Running | run_state::CardState::Waiting
-                            )
-                    });
-                let (approve_words, approve) = crate::store::gate::route(pass, "Approve", alone);
-                let (reject_words, reject) = crate::store::gate::route(fail, "Send back", alone);
-                approve_label = approve;
-                reject_label = reject;
-                routes.push(approve_words);
-                routes.push(reject_words);
-            }
-            let mut actions = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(size::HEAD_GAP));
-            if let Some(pick) = &gate.pick {
-                let name = |id: &str| match relay {
-                    Some(relay) => crate::store::gate::source(relay, id),
-                    None => id.to_owned(),
-                };
-                for line in crate::store::gate::picking_words(pick, "", name) {
-                    if !line.is_empty() {
-                        row = row.child(div().text_color(t.text2).child(line));
-                    }
-                }
-                if let Some(step) = pick.get("step_id").and_then(|v| v.as_str()) {
-                    let step = step.to_owned();
-                    actions = actions.child(
-                        pane::act(
-                            t,
-                            SharedString::from(format!("gate-compare-{gate_id}")),
-                            "Compare attempts",
-                        )
-                        .debug_selector(|| "gate-compare".into())
-                        .on_popup_click(popup::to_page(
-                            cx.entity().downgrade(),
-                            move |page, spot, _, cx| {
-                                page.run.pending_attempt = Some((step.clone(), true, None));
-                                page.run.attempts_from = Some(spot);
-                                page.attempts(cx);
-                            },
-                        )),
-                    );
-                }
-                for (index, choice) in crate::store::gate::pick_choices(pick, name)
-                    .into_iter()
-                    .enumerate()
-                {
-                    let gate = gate_id.clone();
-                    let candidate = (choice.step, choice.attempt);
-                    actions =
-                        actions.child(
-                            kit::button(
-                                t,
-                                (SharedString::from(format!("pick-{gate_id}")), index),
-                                choice.label,
-                                Kind::Primary,
-                            )
-                            .on_click(cx.listener(
-                                move |p, _, _, cx| p.pick(&gate, seq, candidate.clone(), cx),
-                            )),
-                        );
-                }
-            } else {
-                for line in routes {
-                    row = row.child(div().text_color(t.text2).child(line));
-                }
-                for (word, verdict, kind) in [
-                    (approve_label, "pass", Kind::Primary),
-                    (reject_label, "fail", Kind::Plain),
-                ] {
-                    let gate = gate_id.clone();
-                    actions = actions.child(
-                        kit::button(
-                            t,
-                            SharedString::from(format!("gate-{gate_id}-{verdict}")),
-                            word,
-                            kind,
-                        )
-                        .debug_selector(move || format!("gate-{verdict}"))
-                        .on_click(
-                            cx.listener(move |p, _, _, cx| p.verdict(&gate, seq, verdict, cx)),
-                        ),
-                    );
-                }
-            }
-            actions = actions.child(pane::send(
-                t,
-                SharedString::from(format!("gate-send-{gate_id}")),
-                &self.host,
-                crate::store::words::gate_reference(run, gate, node_name),
-            ));
-            out.push(row.child(actions));
-        }
-        out
     }
 }
 

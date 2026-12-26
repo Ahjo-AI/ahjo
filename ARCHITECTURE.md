@@ -114,6 +114,7 @@ areas/<area>/
     app/        the app side: store, views, its page
 kit/
     core/       ids, the error shape, the frame envelope, the node's own frames
+    document/   a Markdown text read into what a page shows, for the app kit and the brain's engine. No I/O.
     node-kit/   what a node area plugs into
     app-kit/    what an app area plugs into: theme, widgets, node link, Host, Page
     app-shell/  Swarm's shell: window chrome, tab bar, keys, view control

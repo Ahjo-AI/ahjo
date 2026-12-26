@@ -423,17 +423,9 @@ mod tests {
         let mut a = attempt(1, vec![]);
         a.verdicts = vec![verdict("review", "", true), verdict("other", "fail", false)];
         let none = Deciding::default();
-        let stopped = Deciding {
-            is_stopped: true,
-            ..none.clone()
-        };
-        let waiting = Deciding {
-            waiting: std::collections::HashSet::from(["review".to_owned()]),
-            ..stopped.clone()
-        };
-        // Its judge works on it, unless the gate waits for the user.
+        let stopped = Deciding { is_stopped: true };
+        // Its judge works on it.
         assert_eq!(gate_outcome(&a, "review", &none), Outcome::Judging);
-        assert_eq!(gate_outcome(&a, "review", &waiting), Outcome::Waiting);
         // Nobody judges in a run that is blocked or stopped.
         assert_eq!(gate_outcome(&a, "review", &stopped), Outcome::Stopped);
         // Deciding still, it has no reason to give after its word.

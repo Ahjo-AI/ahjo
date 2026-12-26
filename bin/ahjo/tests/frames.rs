@@ -68,7 +68,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         issue: Some("bead:n:/srv/a#a-1".into()),
         dedicated: true,
         private: Some(false),
-        silent: false,
+        silent: true,
         active: Some(true),
         last: Some(1500),
         event: Some(terminals::AgentEvent {

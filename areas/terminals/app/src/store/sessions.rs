@@ -503,10 +503,10 @@ pub fn silent_servers(sessions: &[Session]) -> Option<(String, String)> {
 }
 
 /// A row's activity: `active` while it writes, then how long since;
-/// `waiting` while its server does not answer, as for a node that is away.
+/// `no answer` while its server gives none.
 pub fn activity(s: &Session, now_ms: u64) -> String {
     if s.silent {
-        return "waiting".into();
+        return "no answer".into();
     }
     if s.active == Some(true) {
         return "active".into();
@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_servers_sessions_wait_and_name_it_once() {
+    fn a_silent_servers_sessions_say_so_and_name_it_once() {
         let on = |name: &str, user: Option<&str>, silent| Session {
             user: user.map(str::to_owned),
             silent,
@@ -592,7 +592,7 @@ mod tests {
             said("tmux: no answer", "No answer from the node's tmux server")
         );
         assert_eq!(silent_servers(&all[2..]), None);
-        assert_eq!(activity(&all[0], 0), "waiting");
+        assert_eq!(activity(&all[0], 0), "no answer");
         assert_eq!(activity(&all[2], 0), "active");
         assert_eq!(server_of(&all[2]), "the node's tmux server");
     }

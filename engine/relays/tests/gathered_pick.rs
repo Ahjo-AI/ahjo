@@ -6,7 +6,7 @@ mod run_support;
 use ahjo_relay_engine::{
     Coordinator, ExecutionSink, Executor, LabExecutor, RunSettings, StepExecution, StepResult,
 };
-use ahjo_relay_model::{RunProjection, RunStart, UserPick};
+use ahjo_relay_model::{RunProjection, RunStart};
 use run_support::Scratch;
 use std::{
     collections::BTreeMap,
@@ -140,15 +140,10 @@ struct Race {
 
 impl Race {
     fn start(kinds: &str, repository: bool, judge_picks: &'static str) -> Self {
-        Self::start_relay(race(kinds), kinds, repository, judge_picks)
+        Self::start_relay(race(kinds), repository, judge_picks)
     }
 
-    fn start_relay(
-        relay: String,
-        kinds: &str,
-        repository: bool,
-        judge_picks: &'static str,
-    ) -> Self {
+    fn start_relay(relay: String, repository: bool, judge_picks: &'static str) -> Self {
         let root = Scratch::new();
         let place = root.0.join(if repository { "checkout" } else { "folder" });
         std::fs::create_dir(&place).unwrap();
@@ -170,16 +165,8 @@ impl Race {
             judged: judged.clone(),
         };
         let c = Coordinator::open(&root.0, settings, Box::new(executor)).unwrap();
-        // Nobody can put the user on a gate now; a run an older node
-        // started with the user picking still runs to its end.
-        let start = if kinds.contains("user") {
-            Coordinator::start_relay_as_old_node
-        } else {
-            Coordinator::start_relay
-        };
-        let id = start(
-            &c,
-            RunStart {
+        let id = c
+            .start_relay(RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,
@@ -195,9 +182,8 @@ impl Race {
                 },
                 inputs: BTreeMap::from([("brief".into(), "the task".into())]),
                 ..Default::default()
-            },
-        )
-        .unwrap_or_else(|e| panic!("start: {e:?}"));
+            })
+            .unwrap_or_else(|e| panic!("start: {e:?}"));
         Race {
             root,
             c,
@@ -212,12 +198,12 @@ impl Race {
             .unwrap()
     }
 
-    /// Wait until the run is final, blocked, or waiting on a gate.
+    /// Wait until the run is final or blocked.
     fn settle(&self) -> RunProjection {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let p = self.c.run(&self.id).unwrap();
-            if p.r#final || p.status == "blocked" || !p.waiting_gates.is_empty() {
+            if p.r#final || p.status == "blocked" {
                 return p;
             }
             assert!(
@@ -265,62 +251,6 @@ fn picked(step: &str) -> Vec<(String, i64, bool, bool)> {
 }
 
 #[test]
-fn you_pick_one_of_two_sibling_drafts_and_only_it_reaches_the_run_branch() {
-    let race = Race::start("[\"user\"]", true, "");
-    let waiting = race.settle();
-    let gate = (waiting.waiting_gates.first())
-        .unwrap_or_else(|| panic!("no gate waits:\n{}", race.ledger()));
-    assert_eq!(gate.gate_id, "gate_pick", "{}", race.ledger());
-    let pick = gate.pick.as_ref().unwrap();
-    assert_eq!(
-        pick["candidates"],
-        serde_json::json!([{"step_id":"fmn_a","attempt":1},{"step_id":"fmn_b","attempt":1}])
-    );
-    // Neither draft reached the run branch while the pick waits.
-    assert_eq!(race.draft(), "original");
-    let refused = race
-        .c
-        .record_pick(
-            &race.id,
-            "gate_pick",
-            UserPick {
-                requested_seq: gate.requested_seq,
-                attempt: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-    assert!(
-        refused.message.contains("naming the step"),
-        "{}",
-        refused.message
-    );
-    race.c
-        .record_pick(
-            &race.id,
-            "gate_pick",
-            UserPick {
-                requested_seq: gate.requested_seq,
-                step: "fmn_b".into(),
-                attempt: 1,
-                reason: "tighter".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let done = race.settle();
-    assert_eq!(done.status, "succeeded", "{}", race.ledger());
-    assert_eq!(race.draft(), "from fmn_b");
-    let log = git(
-        &race.root.0.join("worktrees").join(&race.id),
-        &["log", "--format=%s"],
-    );
-    assert!(log.contains("work of fmn_b"), "{log}");
-    assert!(!log.contains("work of fmn_a"), "{log}");
-    assert_eq!(race.attempts(), picked("fmn_b"));
-}
-
-#[test]
 fn a_judge_picks_among_sibling_drafts_by_step() {
     let race = Race::start("[\"step\"]", true, "fmn_a");
     let done = race.settle();
@@ -329,29 +259,18 @@ fn a_judge_picks_among_sibling_drafts_by_step() {
     judged.sort();
     assert_eq!(judged, ["from fmn_a", "from fmn_b"]);
     assert_eq!(race.draft(), "from fmn_a");
+    let log = git(
+        &race.root.0.join("worktrees").join(&race.id),
+        &["log", "--format=%s"],
+    );
+    assert!(log.contains("work of fmn_a"), "{log}");
+    assert!(!log.contains("work of fmn_b"), "{log}");
     assert_eq!(race.attempts(), picked("fmn_a"));
 }
 
 #[test]
 fn a_folder_run_publishes_only_the_picked_siblings_files() {
-    // A run an older node started, where the user picks: nothing reaches
-    // the folder before the pick.
-    let race = Race::start("[\"user\"]", false, "");
-    let waiting = race.settle();
-    let gate = &waiting.waiting_gates[0];
-    assert_eq!(race.draft(), "original", "{}", race.ledger());
-    race.c
-        .record_pick(
-            &race.id,
-            "gate_pick",
-            UserPick {
-                requested_seq: gate.requested_seq,
-                step: "fmn_a".into(),
-                attempt: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    let race = Race::start("[\"step\"]", false, "fmn_a");
     let done = race.settle();
     assert_eq!(done.status, "succeeded", "{}", race.ledger());
     assert_eq!(race.draft(), "from fmn_a");
@@ -362,7 +281,7 @@ fn a_folder_run_publishes_only_the_picked_siblings_files() {
 fn only_the_picked_siblings_ask_reaches_a_desk_end() {
     let kinds = "[\"step\"]";
     let relay = race(kinds).replace("outcome = \"done\"", "outcome = \"desk\"");
-    let race = Race::start_relay(relay, kinds, false, "fmn_b");
+    let race = Race::start_relay(relay, false, "fmn_b");
     let done = race.settle();
     assert_eq!(done.status, "succeeded", "{}", race.ledger());
     let asks: Vec<_> = (done.desk_asks.iter())

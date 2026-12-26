@@ -141,6 +141,7 @@ impl RelaysPage {
         self.editor = None;
         self.canvas = canvas::View::default();
         self.wanted = None;
+        self.refused.clear();
         self.state.error = None;
         self.validation.clear();
         self.comments = None;

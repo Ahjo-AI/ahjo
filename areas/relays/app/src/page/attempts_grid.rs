@@ -142,7 +142,6 @@ fn drawn(
 pub(super) fn tone(o: Outcome, t: &Theme) -> Hsla {
     match o {
         Outcome::Running | Outcome::Judging => t.running,
-        Outcome::Waiting => t.needs,
         Outcome::Fail => t.fail,
         Outcome::Pass | Outcome::Picked => t.pass,
         Outcome::Done => t.done,
@@ -155,7 +154,6 @@ fn word(o: Outcome) -> &'static str {
         Outcome::Picked => "picked",
         Outcome::Pass => "pass",
         Outcome::Fail => "fail",
-        Outcome::Waiting => "waiting for you",
         Outcome::Judging => "judging",
         Outcome::Running => "running",
         Outcome::Stopped => "stopped",
@@ -209,7 +207,7 @@ pub(super) fn glyph_in(o: Outcome, colour: Hsla, size: f32) -> AnyElement {
                 let body = match o {
                     Outcome::Fail => frame + &grate(1.),
                     Outcome::Pass | Outcome::Picked => frame + &grate(0.2),
-                    Outcome::Judging | Outcome::Waiting => frame + &grate(0.55),
+                    Outcome::Judging => frame + &grate(0.55),
                     Outcome::Running => format!(
                         r#"<circle cx="12" cy="13" r="8" fill="none" stroke="{c}" stroke-width="1.6" stroke-dasharray="3 3"/>"#
                     ),
@@ -849,26 +847,6 @@ impl RelaysPage {
         }
     }
 
-    /// Picks the chosen attempt at the gate that waits for a pick on this
-    /// step: the gate, its request and the attempts it picks from.
-    fn pick_waiting(&self) -> Option<(String, u64, Vec<i64>)> {
-        let window = self.run.attempt_window.as_ref()?;
-        let run = self.selected_run()?;
-        run.waiting_gates.iter().find_map(|gate| {
-            let pick = gate.pick.as_ref()?;
-            (pick.get("step_id")?.as_str()? == window.step).then(|| {
-                (
-                    gate.gate_id.clone(),
-                    gate.requested_seq,
-                    pick.get("candidates")
-                        .and_then(|v| v.as_array())
-                        .map(|c| c.iter().filter_map(|n| n.as_i64()).collect())
-                        .unwrap_or_default(),
-                )
-            })
-        })
-    }
-
     fn attempts_view(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = &theme(cx).clone();
         // Many rows can be narrowed to the names holding some words.
@@ -928,7 +906,6 @@ impl RelaysPage {
         let heads = grid::heads(&reasons);
         let items: Vec<Vec<Item>> = lanes.iter().map(|l| l.items.clone()).collect();
         let rows = grid::rows(&items);
-        let pick = self.pick_waiting();
         let settled = window
             .attempts()
             .iter()
@@ -1106,7 +1083,6 @@ impl RelaysPage {
                 Some(lane.attempt.attempt) == settled,
                 Some(lane.attempt.attempt) == chosen,
                 i > 0 && lanes[i - 1].outcome == Outcome::Fail,
-                pick.as_ref(),
                 t,
                 cx,
             ));
@@ -1182,7 +1158,7 @@ impl RelaysPage {
                     p.grid_zoom(z, n.abs(), cx);
                 });
             }));
-        let mut root = div()
+        div()
             .id("attempts-window")
             .debug_selector(|| "attempts-window".into())
             .track_focus(&self.run.attempts_focus)
@@ -1193,40 +1169,8 @@ impl RelaysPage {
             .bg(t.bg)
             .text_color(t.text)
             .child(head)
-            .child(body);
-        if let Some((gate, seq, candidates)) = pick
-            && let Some(n) = chosen.filter(|n| candidates.contains(n))
-        {
-            root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(size::HEAD_GAP))
-                    .p(px(size::HEAD_PAD))
-                    .border_t_1()
-                    .border_color(t.divider)
-                    .child(
-                        div()
-                            .flex_1()
-                            .debug_selector(|| "attempt-pick-reason".into())
-                            .child(self.run.attempt_reason.clone()),
-                    )
-                    .child(
-                        kit::button(
-                            t,
-                            "attempts-pick-go",
-                            format!("Pick attempt {n}"),
-                            Kind::Primary,
-                        )
-                        .debug_selector(|| "attempts-pick-go".into())
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            let reason = page.run.attempt_reason.read(cx).text.trim().to_owned();
-                            page.pick_with_reason(&gate, seq, (None, n), Some(reason), cx);
-                        })),
-                    ),
-            );
-        }
-        root.into_any_element()
+            .child(body)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1238,7 +1182,6 @@ impl RelaysPage {
         settled: bool,
         chosen: bool,
         sent_back: bool,
-        pick: Option<&(String, u64, Vec<i64>)>,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1258,7 +1201,6 @@ impl RelaysPage {
                 (_, Some(stop)) => stop.text.clone(),
                 (Outcome::Running, _) => "Working.".into(),
                 (Outcome::Judging, _) => "Being judged.".into(),
-                (Outcome::Waiting, _) => "Waits for you on the board.".into(),
                 _ => String::new(),
             }
         } else {
@@ -1413,16 +1355,6 @@ impl RelaysPage {
                             cx.notify();
                         }
                     })),
-            );
-        }
-        if let Some((_, _, candidates)) = pick
-            && candidates.contains(&n)
-        {
-            links = links.child(
-                div()
-                    .text_size(px(size::SMALL))
-                    .text_color(t.needs)
-                    .child("can be picked"),
             );
         }
         head.child(links).into_any_element()

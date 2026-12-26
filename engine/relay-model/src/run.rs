@@ -100,33 +100,6 @@ pub struct RunSessionSummary {
     pub seat_id: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
-pub struct UserVerdict {
-    pub requested_seq: u64,
-    pub verdict: String,
-    pub reason: String,
-    /// The seat ID of the seat whose agent typed a verdict the actor made.
-    pub seat_id: String,
-    pub actor: String,
-}
-
-/// The user's pick on a gate's pending pick.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "snake_case")]
-pub struct UserPick {
-    /// The exact pending request picked on.
-    pub requested_seq: u64,
-    /// The picked attempt's step, needed where several steps feed the gate.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub step: String,
-    pub attempt: i64,
-    pub reason: String,
-    /// The seat ID of the seat whose agent typed a pick the actor made.
-    pub seat_id: String,
-    pub actor: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunInput {
     pub name: String,

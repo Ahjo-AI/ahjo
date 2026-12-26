@@ -30,12 +30,19 @@ pub type SharedScreen = Arc<Mutex<Screen>>;
 /// How long a claim is given to arrive before typing claims it again.
 pub const RETAKE_EVERY: Duration = Duration::from_secs(1);
 
+/// A claim refused no longer than this before its server was found silent
+/// was lost to that silence: the node gives a question 4 s, and finds out in
+/// a listing begun up to 2 s later, which has 4 s too.
+const LOST_WITHIN: Duration = Duration::from_secs(10);
+
 /// A grid this app asked the node to size a pane to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Claimed {
     pub cols: u16,
     pub rows: u16,
     pub at: Instant,
+    /// When the node refused it.
+    refused: Option<Instant>,
 }
 pub type Screens = Arc<Mutex<HashMap<u32, SharedScreen>>>;
 
@@ -228,6 +235,8 @@ pub struct Remote {
     subscribed: HashSet<u32>,
     /// The grid each pane's seat was last claimed at by this app, and when.
     claimed: HashMap<u32, Claimed>,
+    /// The panes it sized when its last link went; `None` until one has.
+    sized_before: Option<HashSet<u32>>,
     pending: HashMap<u32, Request>,
     pub thumbs: HashMap<u32, Thumb>,
     pub search: Option<Search>,
@@ -247,6 +256,7 @@ impl Remote {
             ended_screens: HashMap::new(),
             subscribed: HashSet::new(),
             claimed: HashMap::new(),
+            sized_before: None,
             pending: HashMap::new(),
             thumbs: HashMap::new(),
             search: None,
@@ -298,6 +308,13 @@ impl Remote {
         }
         self.out.clear();
         self.subscribed.clear();
+        // One that went before it listed anything sized nothing yet.
+        if self.known {
+            self.known = false;
+            // Where another client took the seat since, that one sized it.
+            let sized = self.claimed.keys().copied();
+            self.sized_before = Some(sized.filter(|pane| self.has_seat(*pane)).collect());
+        }
         self.claimed.clear();
         unanswered
     }
@@ -361,23 +378,13 @@ impl Remote {
                 } else {
                     vec![]
                 };
-                // A claim made as a server stopped answering may be lost: the
-                // window that shows the pane claims again, unless another
-                // app has it now.
-                for s in &list {
-                    let was_silent = |old: &Session| old.silent && old.id == s.id;
-                    if !s.silent
-                        && s.seat != Some(SizingPane::Other)
-                        && self.sessions.iter().any(was_silent)
-                    {
-                        self.claimed.retain(|pane, had| {
-                            let at = s.panes.iter().find(|p| p.id == *pane);
-                            at.is_none_or(|p| (p.cols, p.rows) == (had.cols, had.rows))
-                        });
-                    }
-                }
+                let again = self.claims_to_repeat(&list);
                 self.sessions = list;
                 self.known = true;
+                for (pane, lost) in again {
+                    self.claimed.remove(&pane);
+                    self.claim(pane, lost.cols, lost.rows);
+                }
                 for m in self.search.iter_mut().flat_map(|s| &mut s.matches) {
                     m.follow(&self.sessions);
                 }
@@ -466,7 +473,10 @@ impl Remote {
             }
             // The claim stays recorded, so the same grid is not asked for
             // again at every paint.
-            Down::ClaimRefused { reason, .. } => {
+            Down::ClaimRefused { pane, reason } => {
+                if let Some(claimed) = self.claimed.get_mut(&pane) {
+                    claimed.refused = Some(Instant::now());
+                }
                 vec![Notice::ClaimRefused(reason)]
             }
             Down::InputUntaken { pane, why } => vec![Notice::InputUntaken { pane, why }],
@@ -520,6 +530,33 @@ impl Remote {
         }
     }
 
+    /// The claims refused because their server did not answer, of the
+    /// sessions that `list` says it answers for again. Only these are made
+    /// anew: one that was taken has been, and whoever sized the window since
+    /// keeps it. Older refusals of a server just found silent are dropped,
+    /// as they had another cause.
+    fn claims_to_repeat(&mut self, list: &[Session]) -> Vec<(u32, Claimed)> {
+        let mut again = vec![];
+        for s in list {
+            let old = self.sessions.iter().find(|old| old.id == s.id);
+            let was_silent = old.is_some_and(|old| old.silent);
+            if s.silent == was_silent {
+                continue;
+            }
+            for pane in &s.panes {
+                let Some(claimed) = self.claimed.get_mut(&pane.id) else {
+                    continue;
+                };
+                if s.silent {
+                    claimed.refused = claimed.refused.filter(|at| at.elapsed() < LOST_WITHIN);
+                } else if claimed.refused.is_some() && s.seat != Some(SizingPane::Other) {
+                    again.push((pane.id, *claimed));
+                }
+            }
+        }
+        again
+    }
+
     fn pane_grid(&self, pane: u32) -> Option<(u16, u16)> {
         self.sessions
             .iter()
@@ -534,11 +571,10 @@ impl Remote {
             .find(|s| s.panes.iter().any(|p| p.id == pane))
     }
 
-    /// Types into a pane. A pane this app sizes that shows another grid
-    /// than the one claimed has been sized by a client used since: typing
-    /// here takes it back.
+    /// Sends a pane's program what was typed, or what the pointer did. That
+    /// sizes nothing: a click or typing in a window also calls
+    /// [`Self::retake`].
     pub fn input(&mut self, pane: u32, bytes: &[u8]) {
-        self.retake(pane);
         self.send(Up::Input(pane, bytes.to_vec()));
     }
 
@@ -572,7 +608,13 @@ impl Remote {
             return;
         }
         let at = Instant::now();
-        self.claimed.insert(pane, Claimed { cols, rows, at });
+        let claimed = Claimed {
+            cols,
+            rows,
+            at,
+            refused: None,
+        };
+        self.claimed.insert(pane, claimed);
         self.send(Up::Claim(pane, cols, rows));
     }
 
@@ -581,13 +623,22 @@ impl Remote {
         self.claimed.get(&pane).copied()
     }
 
+    /// This app sized the pane when the last link went, or there was none.
+    pub fn sized_before(&self, pane: u32) -> bool {
+        let before = self.sized_before.as_ref();
+        before.is_none_or(|panes| panes.contains(&pane))
+    }
+
     /// Whether this app holds the pane's seat: it claimed it, or the node
     /// says so (a list sent before our claim arrived may have said not).
     pub fn holds(&self, pane: u32) -> bool {
-        self.claimed.contains_key(&pane)
-            || self
-                .session_of_pane(pane)
-                .is_some_and(|s| s.seat == Some(SizingPane::Mine))
+        self.claimed.contains_key(&pane) || self.has_seat(pane)
+    }
+
+    /// The node's last list says this app sizes the pane.
+    fn has_seat(&self, pane: u32) -> bool {
+        self.session_of_pane(pane)
+            .is_some_and(|s| s.seat == Some(SizingPane::Mine))
     }
 
     pub fn release(&mut self, pane: u32) {
@@ -928,47 +979,86 @@ mod tests {
             .collect()
     }
 
-    /// A claim a silent server never took is made again once it answers.
+    /// A session whose window another client has at 91x23, as the node lists
+    /// it.
+    fn listed(client: &mut Remote, silent: bool, seat: Option<SizingPane>) {
+        let session = Session {
+            id: "$1".into(),
+            name: "a".into(),
+            silent,
+            seat,
+            panes: vec![ahjo_terminals_contract::Pane {
+                id: 7,
+                cols: 91,
+                rows: 23,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        client.frame(Down::Sessions(vec![session]));
+    }
+
+    fn refuse(client: &mut Remote) {
+        let reason = "the terminal's server did not answer".to_owned();
+        client.frame(Down::ClaimRefused { pane: 7, reason });
+    }
+
+    /// A claim refused as its server stopped answering is made once more
+    /// when it answers, whether refused before the app knew or after.
     #[test]
-    fn a_lost_claim_is_made_again_when_the_server_answers() {
+    fn a_lost_claim_is_made_once_more_when_the_server_answers() {
+        for is_known in [false, true] {
+            let mut client = Remote::new("node", Screens::default());
+            client.opened();
+            listed(&mut client, false, None);
+            client.claim(7, 100, 30);
+            assert_eq!(claims(&mut client).len(), 1);
+            if is_known {
+                listed(&mut client, true, None);
+                refuse(&mut client);
+            } else {
+                refuse(&mut client);
+                listed(&mut client, true, None);
+            }
+            assert!(claims(&mut client).is_empty(), "not while it is silent");
+            listed(&mut client, false, None);
+            assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
+
+            listed(&mut client, true, None);
+            listed(&mut client, false, None);
+            assert!(claims(&mut client).is_empty(), "it was taken this time");
+        }
+    }
+
+    /// A claim that was taken is not made again: another client may size the
+    /// window since, which our seat does not tell of. Nor is one refused
+    /// long before, for another reason.
+    #[test]
+    fn a_server_that_answers_again_takes_no_size_from_another_client() {
         let mut client = Remote::new("node", Screens::default());
         client.opened();
-        let list = |client: &mut Remote, silent, seat| {
-            let session = Session {
-                id: "$1".into(),
-                name: "a".into(),
-                silent,
-                seat,
-                panes: vec![ahjo_terminals_contract::Pane {
-                    id: 7,
-                    cols: 80,
-                    rows: 24,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            client.frame(Down::Sessions(vec![session]));
-        };
-        list(&mut client, false, None);
+        let mine = Some(SizingPane::Mine);
+        listed(&mut client, false, mine);
         client.claim(7, 100, 30);
-        list(&mut client, true, None);
+        assert_eq!(claims(&mut client).len(), 1);
+        listed(&mut client, true, mine);
+        listed(&mut client, false, mine);
         client.claim(7, 100, 30);
-        assert_eq!(claims(&mut client).len(), 1, "it is not asked while silent");
-        list(&mut client, false, None);
-        client.claim(7, 100, 30);
-        assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
+        assert!(claims(&mut client).is_empty());
 
-        list(&mut client, true, None);
-        list(&mut client, false, Some(SizingPane::Other));
-        client.claim(7, 100, 30);
-        assert!(claims(&mut client).is_empty(), "another app has it");
+        refuse(&mut client);
+        client.claimed.get_mut(&7).unwrap().refused = Instant::now().checked_sub(LOST_WITHIN);
+        listed(&mut client, true, mine);
+        listed(&mut client, false, mine);
+        assert!(claims(&mut client).is_empty());
     }
 
     /// A pane is sized by whoever was used last: the same grid is claimed
-    /// once, typing takes the pane back once another client has resized
-    /// it, and not again while that claim is on its way.
+    /// once, using it takes the pane back once another client has resized
+    /// it, and not again while that claim is on its way. Input alone, as
+    /// from the wheel or from Peek, takes nothing.
     #[test]
-    fn typing_takes_back_a_pane_another_client_sized() {
+    fn using_a_pane_takes_it_back_from_another_client() {
         let mut client = Remote::new("node", Screens::default());
         client.opened();
         let screen = Arc::new(Mutex::new(Screen::new(100, 30)));
@@ -978,18 +1068,52 @@ mod tests {
         client.claim(7, 100, 30);
         assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
 
-        // Typing while the pane shows our grid claims nothing.
-        client.input(7, b"a");
+        // Using it while the pane shows our grid claims nothing.
+        client.retake(7);
         assert!(claims(&mut client).is_empty());
 
         // Another client was used and the pane took its size.
         *screen.lock() = Screen::new(120, 40);
-        client.input(7, b"b");
+        client.retake(7);
         assert!(claims(&mut client).is_empty(), "the claim just went");
         client.claimed.get_mut(&7).unwrap().at -= RETAKE_EVERY;
-        client.input(7, b"c");
+        client.input(7, b"a");
+        assert!(claims(&mut client).is_empty(), "input alone");
+        client.retake(7);
         assert_eq!(claims(&mut client), vec![Up::Claim(7, 100, 30)]);
-        client.input(7, b"d");
+        client.retake(7);
         assert!(claims(&mut client).is_empty(), "once a second at most");
+    }
+
+    /// Two apps claimed the pane, the second one last. Their node starts
+    /// again, and only that one is said to have sized it before.
+    #[test]
+    fn of_two_apps_that_lose_the_link_the_last_to_size_it_did() {
+        let list = |seat, foreign| {
+            Down::Sessions(vec![Session {
+                id: "$1".into(),
+                name: "agent".into(),
+                panes: vec![ahjo_terminals_contract::Pane {
+                    id: 7,
+                    ..Default::default()
+                }],
+                seat,
+                foreign,
+                ..Default::default()
+            }])
+        };
+        let sized_before = |seat| {
+            let mut app = Remote::new("node", Screens::default());
+            app.opened();
+            app.frame(list(None, Some(0)));
+            app.claim(7, 100, 30);
+            app.frame(list(Some(seat), Some(0)));
+            app.closed();
+            app.opened();
+            app.frame(list(None, Some(0)));
+            app.sized_before(7)
+        };
+        assert!(!sized_before(SizingPane::Other));
+        assert!(sized_before(SizingPane::Mine));
     }
 }

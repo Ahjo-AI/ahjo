@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Match, Regex};
 
+use crate::front::{Split, split};
+
 /// In a table the bar before the label is written `\|`.
 static WIKI: LazyLock<Regex> = LazyLock::new(|| {
     // In one line and with no `[` in it, as the Brain app shows a link: a
@@ -118,7 +120,10 @@ pub fn relinked(text: &str, moved: &Move, before: &str, after: &str) -> (String,
         let part = replaced(&WIKI, part, &mut count, wiki);
         replaced(&FILE, &part, &mut count, file)
     };
-    let text = (pieces(text).into_iter())
+    // Apart, as the index reads them: nothing left open in the front matter
+    // goes on into the body.
+    let Split { front, body, .. } = split(text);
+    let text = (pieces(front).into_iter().chain(pieces(body)))
         .map(|piece| match piece {
             Piece::Text(part) => write(part),
             Piece::Fence(code) | Piece::Inline(code) => code.to_owned(),
@@ -189,95 +194,6 @@ enum Piece<'a> {
 /// Stands where code was in a text without it: no link goes on across it.
 pub const CODE: char = '\0';
 
-/// The line that opens a block of code.
-struct Fence<'a> {
-    /// What the line has before it: indentation, marks of a quote or a list.
-    before: &'a str,
-    /// How far in, in its quote, a line of what it is in stands.
-    wide: usize,
-    mark: char,
-    len: usize,
-}
-
-/// As the Brain app reads one: backticks with another after them on the line
-/// are code in a text.
-fn fence(line: &str) -> Option<Fence<'_>> {
-    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^((?:[ \t]*(?:>|[-*+][ \t]|\d{1,9}[.)][ \t]))*[ \t]*)(`{3,}|~{3,})(.*)")
-            .unwrap()
-    });
-    if !line.contains("```") && !line.contains("~~~") {
-        return None;
-    }
-    let (_, [before, marks, info]) = OPEN.captures(line)?.extract();
-    let mark = marks.chars().next()?;
-    (!(mark == '`' && info.contains('`'))).then_some(Fence {
-        before,
-        wide: wide_in(before),
-        mark,
-        len: marks.len(),
-    })
-}
-
-/// How far in the lines of an item stand whose code opens after `before`:
-/// two past its mark, as the Brain app has it, or as far as the fence does.
-fn wide_in(before: &str) -> usize {
-    let inner = before.rsplit_once('>').map_or(before, |(_, inner)| {
-        inner.strip_prefix(' ').unwrap_or(inner)
-    });
-    let marks = inner.trim_end();
-    if marks.is_empty() {
-        return wide(inner);
-    }
-    let last = marks.rfind([' ', '\t']).map_or(0, |at| at + 1);
-    wide(&marks[..last]) + 2
-}
-
-/// How wide the start of a line is.
-fn wide(start: &str) -> usize {
-    (start.chars()).fold(0, |wide, letter| match letter {
-        '\t' => wide + 4 - wide % 4,
-        _ => wide + 1,
-    })
-}
-
-/// `line` past the marks of the quotes that `before` has, if it is in them.
-fn quoted<'a>(mut line: &'a str, before: &str) -> Option<&'a str> {
-    for _ in before.matches('>') {
-        let inner = line.trim_start_matches([' ', '\t']).strip_prefix('>')?;
-        line = inner.strip_prefix(' ').unwrap_or(inner);
-    }
-    Some(line)
-}
-
-/// The line that closes the block `open` opens, or where the search for it
-/// ended. What the block is in ends at a line less far in, unless the next
-/// fence like it closes it in there. Until then one less far in may, too.
-fn closing<'a>(
-    lines: impl Iterator<Item = (usize, &'a str)>,
-    open: &Fence,
-) -> Result<usize, usize> {
-    let (mut is_left, mut end) = (false, 0);
-    for (at, line) in lines {
-        end = at;
-        let Some(line) = quoted(line, open.before) else {
-            return Err(at);
-        };
-        let marks = line.trim();
-        let space = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
-        let is_in = marks.is_empty() || wide(space) >= open.wide;
-        let is_closing = marks.len() >= open.len && marks.chars().all(|mark| mark == open.mark);
-        if is_closing && (is_in || !is_left) {
-            return Ok(at);
-        }
-        is_left |= !is_in;
-        if is_left && fence(line).is_some_and(|f| f.mark == open.mark && f.len >= open.len) {
-            return Err(at);
-        }
-    }
-    Err(end + 1)
-}
-
 /// `body` in its parts, which together are it. A fence that never closes,
 /// and a lone backtick, are text, and so is a link with code in its label.
 fn pieces(body: &str) -> Vec<Piece<'_>> {
@@ -295,38 +211,15 @@ fn pieces(body: &str) -> Vec<Piece<'_>> {
         }
         pieces.push(Piece::Text(&text[at..]));
     };
-    let mut starts = vec![0];
-    starts.extend(body.match_indices('\n').map(|(at, _)| at + 1));
-    if starts.last() == Some(&body.len()) {
-        starts.pop();
-    }
-    let count = starts.len();
-    starts.push(body.len());
-    let line = |at: usize| &body[starts[at]..starts[at + 1]];
-    let (mut at, mut from) = (0, 0);
-    // The fences that never close, each with the line its search ended at: one
-    // like it before that line is not looked for again.
-    let mut never: Vec<(Fence, usize)> = Vec::new();
-    while at < count {
-        never.retain(|(_, end)| at < *end);
-        let open = fence(line(at)).filter(|open| {
-            !(never.iter()).any(|(other, _)| {
-                (open.before, open.mark, open.len) == (other.before, other.mark, other.len)
-            })
-        });
-        if let Some(open) = open {
-            let close = closing((at + 1..count).map(|next| (next, line(next))), &open);
-            match close {
-                Ok(close) => {
-                    words(&body[from..starts[at]], &mut pieces);
-                    pieces.push(Piece::Fence(&body[starts[at]..starts[close + 1]]));
-                    at = close;
-                    from = starts[close + 1];
-                }
-                Err(end) => never.push((open, end)),
-            }
-        }
-        at += 1;
+    let mut from = 0;
+    for code in ahjo_document::closed_code(body) {
+        // Whole lines, with the marks before the fence.
+        let start = body[..code.start].rfind('\n').map_or(0, |at| at + 1);
+        let end = body[code.end..].find('\n');
+        let end = end.map_or(body.len(), |at| code.end + at + 1);
+        words(&body[from..start], &mut pieces);
+        pieces.push(Piece::Fence(&body[start..end]));
+        from = end;
     }
     words(&body[from..], &mut pieces);
     pieces
@@ -489,43 +382,14 @@ mod tests {
 
     #[test]
     fn a_block_of_code_ends_with_its_own_fence_or_with_what_it_is_in() {
-        for (body, found) in [
-            ("- ```\n  [[x]]\n  ```\n\n[[knots]]\n", 1),
-            ("- ```\n  [[x]]\n  ```\n[[knots]]\n```\n[[x]]\n```\n", 1),
-            ("- a\n  ```\n  [[x]]\n  ```\n  [[knots]]\n", 1),
-            ("1. - ~~~\n     [[x]]\n     ~~~\n\n[[knots]]\n", 1),
-            ("> 1. ~~~\n>    [[x]]\n>    ~~~\n>\n> [[knots]]\n", 1),
-            ("- ```\n  [[x]]\n```\n[[knots]]\n", 1),
-            // Never closed in its quote or item.
-            ("> ```\n> a\n\n[[knots]]\n\n```\nb\n```\n", 1),
-            ("- ```\n  a\n- b\n\n[[knots]]\n\n```\nb\n```\n", 1),
-            ("- a\n  ```\n  b\n\n[[knots]]\n\n```\nb\n```\n", 1),
-            ("> ```\n\n[[knots]]\n\n> ```\n> [[x]]\n> ```\n", 1),
-            // Its lines may stand less far in than its item, as a script's do.
-            (
-                "1. Run:\n   ```sh\n   cat <<EOF\n[[x]]\nEOF\n   ```\n2. Then [[knots]]\n",
-                1,
-            ),
-            ("- ```\n[[x]]\n  ```\n- [[knots]]\n", 1),
-            ("> 1. ```\n> [[x]]\n>   ```\n> 2. [[knots]]\n", 1),
-            // The next fence is another block's.
-            ("- ```\n  a\n- [[knots]]\n- ```\n  [[x]]\n  ```\n", 1),
-            (
-                "- ```\n  a\n\n[[knots]]\n> ```\n> [[x]]\n> ```\n- b\n  ```\n  [[x]]\n  ```\n",
-                1,
-            ),
-            // Closed at the margin.
-            ("  ```sh\n  [[x]]\n```\n[[knots]]\n\n```\n[[x]]\n```\n", 1),
-            // None of these closes a block.
-            ("```md\n  ```sh\n[[x]]\n```\n[[knots]]\n", 1),
-            ("```md\n- ```\n[[x]]\n```\n[[knots]]\n", 1),
-            ("````md\n```\n[[x]]\n```\n````\n[[knots]]\n", 1),
-            ("```md\n~~~\n[[x]]\n```\n[[knots]]\n", 1),
-            ("```x``` [[knots]]\n[[knots]]\n```\n[[x]]\n```\n", 2),
-            (">```\n>[[x]]\n>  ```\n\n[[knots]]\n", 1),
-            // After a task's box a fence is the task's words.
-            ("- [ ] ``` [[knots]]\n", 1),
-        ] {
+        let pages: &[(&str, usize)] = include!("../../../kit/document/src/test_pages.rs");
+        // Code nobody closed is text here, so that no link is lost.
+        let open = [
+            ("> ```\n> [[knots]]\n\n[[knots]]\n", 2),
+            ("- ```\n  [[knots]]\n- b\n", 1),
+            ("```\n[[knots]]\n", 1),
+        ];
+        for &(body, found) in pages.iter().chain(&open) {
             let links = targets(body, "rig/rig.md");
             assert_eq!(
                 links,
@@ -643,6 +507,33 @@ mod tests {
         );
         let code = "a `b` c\n```\nd\n```\ne\n~~~\nf";
         assert_eq!(without_code(code), "a \0 c\n\0\ne\n~~~\nf");
+    }
+
+    /// The index reads a page's body by itself, so a fence its front matter
+    /// leaves open hides no link of the body from a move either.
+    #[test]
+    fn a_fence_left_open_in_the_front_matter_hides_no_link_from_a_move() {
+        let moved = Move {
+            from: "rig/knots.md",
+            to: "rig/bends.md",
+        };
+        for (front, front_after) in [
+            ("summary: |\n  ```\n  a\n", None),
+            ("```\n", None),
+            ("up: \"[[knots]]\"\n~~~\n", Some("up: \"[[bends]]\"\n~~~\n")),
+        ] {
+            let page = |front: &str, slug: &str| {
+                format!(
+                    "---\n{front}---\nSee [[{slug}]] and [a]({slug}.md).\n\n\
+                     ```\n[[knots]]\n```\n~~~\n[[knots]]\n~~~\n[[{slug}]]\n"
+                )
+            };
+            let text = page(front, "knots");
+            let (after, count) = relinked(&text, &moved, "rig/rig.md", "rig/rig.md");
+            assert_eq!(after, page(front_after.unwrap_or(front), "bends"));
+            let in_body = targets(split(&text).body, "rig/rig.md").len();
+            assert_eq!(count, in_body + usize::from(front_after.is_some()));
+        }
     }
 
     #[test]

@@ -2091,7 +2091,7 @@ impl FilesPage {
                 if is_earlier {
                     p.theirs_read(theirs, cx);
                 }
-                if is_text && !again {
+                if is_text {
                     p.read_changes(cx);
                 }
                 if p.infile.is_some() {
@@ -3418,14 +3418,16 @@ impl FilesPage {
         let Some(o) = &self.opened else {
             return vec![];
         };
-        let Some(changes) = &o.changes else {
+        let open::Show::Text {
+            markdown: Some(rendering),
+            ..
+        } = &o.show
+        else {
             return vec![];
         };
-        let ranges: Vec<_> = ahjo_app_kit::widgets::markdown::parse_lines(&o.saved)
-            .into_iter()
-            .map(|(_, r)| r)
-            .collect();
-        ahjo_app_kit::widgets::markdown::block_marks(&ranges, &changes.marks)
+        o.changes.as_ref().map_or(vec![], |changes| {
+            ahjo_app_kit::widgets::markdown::block_marks(&rendering.lines, &changes.marks)
+        })
     }
 
     /// Scrolls to the next change (or the one before): in the code, or to

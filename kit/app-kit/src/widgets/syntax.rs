@@ -841,7 +841,8 @@ mod tests {
 
     #[test]
     fn markdowns_code_is_coloured_where_a_page_has_it() {
-        for &(text, links) in crate::widgets::document::tests::CODES {
+        let pages: &[(&str, usize)] = include!("../../../document/src/test_pages.rs");
+        for &(text, links) in pages {
             let found: Vec<_> = (page(text).into_iter())
                 .filter(|(_, t)| *t == Token::Link)
                 .map(|(words, _)| words)

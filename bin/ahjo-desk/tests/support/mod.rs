@@ -491,6 +491,12 @@ pub struct NodeState {
     /// How often its sessions were listed, and whether a list is kept waiting.
     pub lists: usize,
     pub holds_lists: bool,
+    /// How many of the next lists fail.
+    pub fails_lists: usize,
+    /// Its projects cannot be read.
+    pub fails_projects: bool,
+    /// It cannot list one of its tmux servers.
+    pub is_partial: bool,
     /// Every send: the session's name and the text.
     pub sent: Vec<(String, String)>,
     /// Every launch's arguments.
@@ -616,9 +622,15 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
                 .push((session, args["text"].as_str().unwrap_or("").to_string()));
             done(json!({"sent": true}))
         }
+        "session_list" if s.fails_lists > 0 => {
+            s.fails_lists -= 1;
+            failed("failed", "no list now".into())
+        }
         "session_list" => done(
-            json!({"node": "test", "sessions": s.live.iter().enumerate().map(|(i, n)| json!({"id": format!("${i}"), "name": n, "created": 7})).collect::<Vec<_>>()}),
+            json!({"node": "test", "sessions": s.live.iter().enumerate().map(|(i, n)| json!({"id": format!("${i}"), "name": n, "created": 7})).collect::<Vec<_>>(),
+                "unlisted": if s.is_partial { vec![json!({"server": "alice", "why": "no answer"})] } else { vec![] }}),
         ),
+        "project_list" if s.fails_projects => failed("failed", "no projects now".into()),
         "project_list" => {
             let mut projects: Vec<Value> = (s.projects.iter())
                 .map(|(p, n, x)| json!({"path": p, "name": n, "prefix": x, "git": true}))

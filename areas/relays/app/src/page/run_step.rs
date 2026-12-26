@@ -517,7 +517,6 @@ impl RelaysPage {
         let outcome = attempts::outcome(attempt, deciding);
         let colour = match outcome {
             attempts::Outcome::Running | attempts::Outcome::Judging => t.running,
-            attempts::Outcome::Waiting => t.needs,
             attempts::Outcome::Fail => t.fail,
             attempts::Outcome::Pass | attempts::Outcome::Picked => t.pass,
             attempts::Outcome::Done => t.done,

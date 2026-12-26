@@ -121,6 +121,21 @@ pub struct Draft {
     pub launch_grid: Option<super::page::Grid>,
 }
 
+/// What an agent handed over that the user has not seen yet.
+pub struct Handed {
+    reference: String,
+    target: Option<Key>,
+}
+
+/// What agents handed over, each until Send has shown it, the first first:
+/// one never takes another's place, nor that of what the user writes.
+#[derive(Default)]
+pub struct Waits {
+    all: Vec<Handed>,
+    /// Send shows the first when it is next drawn.
+    is_due: bool,
+}
+
 /// A session's draft while Send is open for another: what was written
 /// and attached for it.
 #[derive(Default)]
@@ -246,9 +261,84 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Opened with nothing new to hand over, Send shows what an agent
+        // handed over for the same session.
+        let is_bare = reference.is_none() || names_a_session;
+        let mut waits = self.send_waits.all.iter();
+        match waits.position(|w| is_bare && w.target == target) {
+            Some(at) => self.take_waiting(at, cx),
+            None => self.new_draft(reference, target, source, names_a_session, cx),
+        }
+        self.send_waits.is_due = false;
+        self.show_in_panel(surface::SEND, window, cx);
+    }
+
+    /// Send with what an agent hands over. It waits until the user has seen
+    /// it: for the hidden panel to be opened, and for what Send shows now to
+    /// be sent or closed. The keyboard stays where the user types.
+    pub(super) fn offer_send(
+        &mut self,
+        reference: String,
+        target: Option<Key>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_waits.all.push(Handed { reference, target });
+        if !self.in_panel(surface::SEND, cx)
+            && self.offer_waiting(cx)
+            && window.focused(cx).is_none()
+        {
+            self.show_waiting(cx);
+            self.send_resume(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts the first of what waits in the panel. Whether it shows now.
+    fn offer_waiting(&mut self, cx: &mut Context<Self>) -> bool {
+        self.send_waits.is_due = true;
+        let panel = self.panel_of(surface::SEND, cx);
+        self.host.offer_panel(panel, cx)
+    }
+
+    /// Send left the panel, sent or closed: the next that waits is offered.
+    pub(super) fn send_left(&mut self, cx: &mut Context<Self>) {
+        let stands = self.in_panel(surface::SEND, cx) || self.host.panel_waits(surface::SEND, cx);
+        if !stands && !self.send_waits.all.is_empty() {
+            self.offer_waiting(cx);
+            cx.notify();
+        }
+    }
+
+    /// Send is drawn: the user sees the first of what waits, if it is due.
+    fn show_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.send_waits.is_due && !self.busy() && !self.send_waits.all.is_empty() {
+            self.take_waiting(0, cx);
+            self.send_waits.is_due = false;
+        }
+    }
+
+    /// Makes the one at `at` of what waits what Send shows.
+    fn take_waiting(&mut self, at: usize, cx: &mut Context<Self>) {
         if self.busy() {
-            // The last one is still on its way: its draft stays until it lands.
-            self.show_in_panel(surface::SEND, window, cx);
+            return;
+        }
+        let Handed { reference, target } = self.send_waits.all.remove(at);
+        let target = target.filter(|k| self.fleet.session(k).is_some());
+        self.new_draft(Some(reference), target, None, false, cx);
+    }
+
+    /// Makes what Send shows anew. While the last one is still on its way,
+    /// its draft stays until it lands.
+    fn new_draft(
+        &mut self,
+        reference: Option<String>,
+        target: Option<Key>,
+        source: Option<Key>,
+        names_a_session: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() {
             return;
         }
         // Each session has its own draft, kept, put away with Escape or
@@ -271,7 +361,6 @@ impl Terminals {
         };
         self.send_targets = target.into_iter().collect();
         self.send_finder.update(cx, |f, cx| f.clear(cx));
-        self.show_in_panel(surface::SEND, window, cx);
     }
 
     /// Keeps the draft shown for the session it was written for and puts
@@ -774,6 +863,7 @@ impl Terminals {
 
     pub(super) fn render_send(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
+        self.show_waiting(cx);
         let busy = self.busy();
         self.offer_send_targets(cx);
         let mut body = pane::scroll("send-body")
@@ -836,6 +926,15 @@ impl Terminals {
         }
         body = body.child(div().mt(px(8.)).child(kit::label(&t, "Message")));
         body = body.children(self.render_send_reference(&t, cx));
+        let more = self.send_waits.all.len();
+        body = body.when(more > 0, |d| {
+            let words = match more {
+                1 => "One more from an agent waits; it shows after this one.".into(),
+                n => format!("{n} more from agents wait; the next shows after this one."),
+            };
+            let note = kit::note(&t, words, Some(t.dim));
+            d.child(note.debug_selector(|| "send-more".into()))
+        });
         body = body
             .child(self.send_message.clone())
             .child(self.render_send_files(&t, cx));

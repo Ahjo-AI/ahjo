@@ -272,12 +272,14 @@ impl Files {
             .and_then(|folder| self.roots.existing(folder).ok())
             .filter(|folder| folder.is_dir());
         match (beside, near.as_deref()) {
-            (true, Some(folder)) => self.index.find_beside(&self.roots, query, folder),
+            (true, Some(folder)) => {
+                (self.index).find_beside(&self.roots, query, folder, |p| self.shown(p))
+            }
             (true, None) => Matches {
                 matches: vec![],
                 truncated: false,
             },
-            (false, near) => self.index.find(&self.roots, query, near),
+            (false, near) => (self.index).find(&self.roots, query, near, |p| self.shown(p)),
         }
     }
     /// The files changed most recently under the roots, or with a folder

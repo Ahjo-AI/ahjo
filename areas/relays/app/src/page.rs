@@ -109,9 +109,8 @@ pub struct RelaysPage {
     /// what to call it, and that write's own change.
     waiting: std::collections::VecDeque<(String, waiting::Waiting)>,
     in_flight: Option<waiting::Waiting>,
-    /// What was refused since the last change made with nothing being saved,
-    /// each said once, with how many times it was.
-    refused: Vec<(String, usize)>,
+    /// What was refused since the last change made with nothing being saved.
+    refused: Vec<waiting::Refusal>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -473,45 +472,6 @@ impl RelaysPage {
             if previous.is_some_and(|old| old.event_count >= run.event_count) || run.r#final {
                 continue;
             }
-            for gate in &run.waiting_gates {
-                if previous.is_some_and(|old| {
-                    old.waiting_gates
-                        .iter()
-                        .any(|g| g.gate_id == gate.gate_id && g.requested_seq == gate.requested_seq)
-                }) {
-                    continue;
-                }
-                if !window.is_window_active() {
-                    let page = cx.entity().downgrade();
-                    let run_id = run.run_id.clone();
-                    let run_node = node.clone();
-                    self.host.notify(
-                        SystemNotification {
-                            tag: format!("relay-{}-{}-{}", node, run.run_id, gate.requested_seq)
-                                .into(),
-                            // Only a run an older node left at a user gate
-                            // waits for a person; there it is true.
-                            title: format!("{} waits for you", run.relay_slug).into(),
-                            body: format!("Gate {} is waiting for your answer", gate.gate_id)
-                                .into(),
-                            actions: vec![],
-                        },
-                        move |_, cx| {
-                            let _ = page.update(cx, |page, cx| {
-                                page.host.show(cx);
-                                page.wanted = Some(Wanted {
-                                    what: "run".into(),
-                                    id: run_id.clone(),
-                                    node: Some(run_node.clone()),
-                                    part: None,
-                                });
-                                page.resolve_wanted(cx);
-                            });
-                        },
-                        cx,
-                    );
-                }
-            }
             let blocked_seq = |run: &ahjo_relays_contract::RunProjection| {
                 run.events
                     .iter()
@@ -826,7 +786,7 @@ impl RelaysPage {
             return;
         };
         self.wanted = None;
-        self.open(node.clone(), slug.clone(), cx);
+        self.open_keeping_refused(node.clone(), slug.clone(), cx);
         if self.state.selected.as_ref() != Some(&(node, slug)) {
             self.wanted = Some(wanted);
             return;
@@ -848,8 +808,9 @@ impl RelaysPage {
         } else if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft before leaving it.".into());
         } else if self.run.busy {
-            self.state.error =
-                Some("A gate answer is being sent; open it again once it is answered.".into());
+            self.state.error = Some(
+                "The run is being told what you asked; open it again once it has answered.".into(),
+            );
         } else if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
             self.state.error = Some("The relay is being saved; open it again once saved.".into());
         } else {
@@ -1320,10 +1281,11 @@ impl RelaysPage {
                     return;
                 }
                 page.writing = false;
-                page.in_flight = None;
+                let saved = page.in_flight.take();
                 let wires_new = std::mem::take(&mut page.wires_new);
                 match result {
                     Ok(v) => {
+                        page.forget_refused(saved.as_ref());
                         let steps = if reverse.is_empty() {
                             undo::answered(&patch, &relay, &v.definition.relay)
                         } else {
@@ -1382,12 +1344,8 @@ impl RelaysPage {
                         if matches!(mode, WriteMode::Edit) {
                             page.state.error = None;
                         }
-                        if matches!(mode, WriteMode::Queued) || !page.waiting.is_empty() {
-                            let what = page.change_words(&patch);
-                            page.say_not_saved(&what, &error);
-                        } else {
-                            page.say_refused(error);
-                        }
+                        let what = page.change_words(&patch);
+                        page.say_not_saved(&what, &error, saved);
                     }
                 }
                 page.staff_picked_meanwhile(cx);
@@ -1861,6 +1819,9 @@ impl RelaysPage {
             true,
             cx,
         );
+        if self.writing {
+            self.in_flight = Some(waiting::Waiting::Arrange);
+        }
     }
     fn delete_card(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = &mut self.editor else {
@@ -2030,7 +1991,7 @@ impl RelaysPage {
             })
             .children(
                 matches!(ed.kind, EditKind::Gate)
-                    .then(|| self.gate_run_part(&t, &ed.id, false, cx))
+                    .then(|| self.gate_run_part(&t, &ed.id))
                     .flatten(),
             )
             .child(kit::label(&t, "Title"))
@@ -2612,8 +2573,7 @@ impl RelaysPage {
                         use ahjo_app_kit::widgets::field;
                         let is_on_page =
                             window.focused(cx).is_none() || page_focus.contains_focused(window, cx);
-                        let is_typing = (window.context_stack().iter())
-                            .any(|context| context.contains(field::CONTEXT));
+                        let is_typing = ahjo_app_kit::widgets::is_typing(window);
                         if is_on_page && !is_typing {
                             title.update(cx, |field, cx| field.select_everything(cx));
                             field::focus(&title, window, cx);
@@ -2781,7 +2741,7 @@ impl Page for RelaysPage {
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.prices = Self::prices_kept(&self.host, cx);
         // The run shown may have a cost to say now.
-        self.sync_gate(cx);
+        self.sync_run(cx);
         cx.notify();
     }
     const KINDS: ahjo_core::frame::Kinds = ahjo_relays_contract::PAGE_KINDS;
@@ -2933,7 +2893,7 @@ impl Page for RelaysPage {
         self.sync_start_runs(node.as_str(), cx);
         self.resolve_wanted(cx);
         if kind == ahjo_relays_contract::RUNS_SNAPSHOT {
-            self.sync_gate(cx);
+            self.sync_run(cx);
         }
         if kind == ahjo_relays_contract::SNAPSHOT
             && self

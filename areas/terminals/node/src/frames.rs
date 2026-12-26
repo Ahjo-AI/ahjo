@@ -3,7 +3,7 @@
 //! and what became of a send. The contract writes every frame.
 
 use std::collections::HashMap;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use ahjo_term::engine::SessionInfo;
 use ahjo_terminals_contract::{
@@ -20,10 +20,16 @@ use crate::place::Place;
 /// server names the user. A session whose agent reported has its last
 /// report (`crate::agent_events`). `place` tells its project and whether it
 /// is in a private workspace ([`crate::hub::Hub::place`]).
+///
+/// The number of other clients is left out until it was counted after
+/// `since`, when `me` connected. Its app sizes a session that nobody else is
+/// attached to without an act of the user, and someone may have attached
+/// after an older count.
 pub fn sessions(
     sessions: &[SessionInfo],
     events: &HashMap<String, Event>,
     me: u64,
+    since: Instant,
     place: impl Fn(&SessionInfo) -> Place,
 ) -> Vec<u8> {
     let listed: Vec<Session> = sessions
@@ -63,7 +69,9 @@ pub fn sessions(
                     false => SizingPane::Other,
                 }),
                 windows: facts.map(|f| f.windows),
-                foreign: facts.map(|f| f.foreign_clients),
+                foreign: facts
+                    .filter(|_| session.counted.is_some_and(|at| at >= since))
+                    .map(|f| f.foreign_clients),
                 pinned: facts.map(|f| f.pinned),
                 mouse: facts.map(|f| f.mouse),
                 command: facts
@@ -169,6 +177,7 @@ mod tests {
 
     #[test]
     fn encodes_sessions_as_json() {
+        let since = Instant::now();
         let frame = sessions(
             &[
                 SessionInfo {
@@ -201,6 +210,7 @@ mod tests {
                         issue: Some("bead:n:/srv/app#app-1".into()),
                         dedicated: true,
                     }),
+                    counted: Some(since),
                     activity: Activity {
                         active: false,
                         last_output: Some(UNIX_EPOCH + Duration::from_millis(1500)),
@@ -215,6 +225,7 @@ mod tests {
                     panes: vec![],
                     seat: None,
                     facts: None,
+                    counted: None,
                     activity: Activity::default(),
                     waiting: vec![],
                     user: None,
@@ -231,6 +242,7 @@ mod tests {
                 },
             )]),
             1,
+            since,
             |session| match &session.facts {
                 Some(facts) => Place {
                     private: false,
@@ -262,6 +274,7 @@ mod tests {
             panes: vec![],
             seat: None,
             facts: None,
+            counted: None,
             activity: Activity {
                 active: true,
                 last_output: None,
@@ -270,7 +283,9 @@ mod tests {
             user: None,
             is_silent: true,
         };
-        let frame = sessions(&[session], &HashMap::new(), 1, |_| Place::default());
+        let frame = sessions(&[session], &HashMap::new(), 1, Instant::now(), |_| {
+            Place::default()
+        });
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
             r#"[{"id":"$0","name":"a","panes":[],"private":false,"silent":true,"active":false}]"#
@@ -285,6 +300,7 @@ mod tests {
             panes: vec![],
             seat: Some(7),
             facts: None,
+            counted: None,
             activity: Activity::default(),
             waiting: vec![],
             user: None,
@@ -292,7 +308,10 @@ mod tests {
         }];
         let json = |me| {
             String::from_utf8(
-                sessions(&held, &HashMap::new(), me, |_| Place::default())[1..].to_vec(),
+                sessions(&held, &HashMap::new(), me, Instant::now(), |_| {
+                    Place::default()
+                })[1..]
+                    .to_vec(),
             )
             .unwrap()
         };

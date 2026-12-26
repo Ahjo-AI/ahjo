@@ -2,9 +2,9 @@
 //! look.
 
 use super::look::Look;
-use super::map::{Block, Kind, Piece, Style};
 use crate::text::text_select::overlay;
 use crate::theme::alpha;
+use ahjo_document::{Block, Kind, Piece, Style};
 use gpui::{
     Div, FontStyle, FontWeight, HighlightStyle, Hsla, Pixels, SharedString, StrikethroughStyle,
     StyledText, TextLayout, UnderlineStyle, div, prelude::*, px,

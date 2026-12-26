@@ -94,7 +94,8 @@ impl Area for Plugins {
     }
 }
 
-/// Shows `plugin` in the open app's panel, through view control.
+/// Puts `plugin` in the open app's panel, through view control; a hidden
+/// panel stays hidden.
 async fn open(commands: &Commands, plugin: Plugin) -> Result<PluginOpened, Error> {
     let view = commands
         .call(
