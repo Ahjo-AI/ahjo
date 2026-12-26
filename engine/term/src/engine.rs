@@ -46,7 +46,8 @@ use crate::utf8::Utf8Gate;
 
 mod answering;
 mod delivery;
-use answering::{Answering, Unanswered};
+use answering::Answering;
+pub use answering::Unanswered;
 use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 pub use delivery::{
     Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
@@ -576,8 +577,7 @@ impl Engine {
     /// reattaching to an owned session after a node restart.
     pub async fn verify_session(&self, session: &crate::SessionRef) -> Result<()> {
         let reply = self
-            .shared
-            .backend
+            .unhurried()
             .command(&[
                 "display-message",
                 "-p",
@@ -620,8 +620,7 @@ impl Engine {
             crate::owned::SEAT_MARK
         );
         let reply = match self
-            .shared
-            .backend
+            .unhurried()
             .command(&["display-message", "-p", "-t", &target, &format])
             .await
         {
@@ -648,9 +647,17 @@ impl Engine {
         }
     }
 
-    /// The server of sessions this engine follows.
+    /// The server of sessions this engine follows. What is asked of it has
+    /// a limit, and is refused at once while it is silent.
     pub fn backend(&self) -> &Arc<dyn Backend> {
         &self.shared.backend
+    }
+
+    /// The same server for who waits, however long, until it answers: a
+    /// relay's step in a task of its own would fail for good on "did not
+    /// answer" while its agent works on. Never for what holds up others.
+    pub fn unhurried(&self) -> &Arc<dyn Backend> {
+        &self.shared.unguarded
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -1131,7 +1138,7 @@ impl Engine {
         if mode.trim() == "manual" {
             bail!("This window has a pinned size and cannot be resized by viewers");
         }
-        let (owner, before, requests) = {
+        let (owner, requests) = {
             let mut state = self.shared.state.lock().unwrap();
             let owner = state
                 .panes
@@ -1141,32 +1148,22 @@ impl Engine {
                 .clone();
             let session = state.sessions.get_mut(&owner).context("unknown session")?;
             session.need_output();
-            let before = session.seat.replace(holder);
-            let requests = session.requests.clone();
-            drop(state);
-            if before != Some(holder) {
-                self.shared.bump();
-            }
-            (owner, before, requests)
+            (owner, session.requests.clone())
         };
         let (cols, rows) = (cols.clamp(1, MAX_GRID), rows.clamp(1, MAX_GRID));
-        let claim = Request::Claim { cols, rows };
-        let taken = self.shared.tell(&requests, claim).await;
-        if taken.is_err() && before != Some(holder) {
-            // Whoever had the seat still sizes the window.
-            {
-                let mut state = self.shared.state.lock().unwrap();
-                let session = state.sessions.get_mut(&owner);
-                if let Some(session) = session.filter(|s| s.seat == Some(holder)) {
-                    session.seat = before;
-                }
-            }
+        let room = self.shared.room(&requests).await?;
+        // The seat changes hands as the claim goes in, so whoever has it
+        // meanwhile can still give it back, and keeps it if there is no room.
+        let before = {
+            let mut state = self.shared.state.lock().unwrap();
+            let session = state.sessions.get_mut(&owner).context("unknown session")?;
+            room.send(Request::Claim { cols, rows });
+            session.seat.replace(holder)
+        };
+        if before != Some(holder) {
             self.shared.bump();
-            if before.is_none() {
-                let _ = self.shared.give_back(&requests);
-            }
         }
-        taken
+        Ok(())
     }
 
     /// Gives the pane's session's sizing seat back, if `holder` has it: our
@@ -1359,6 +1356,15 @@ impl Shared {
     /// answer takes none, so once its queue is full this is refused, soon,
     /// rather than hold up whoever asks and all they do elsewhere.
     async fn tell(&self, requests: &mpsc::Sender<Request>, request: Request) -> Result<()> {
+        self.room(requests).await?.send(request);
+        Ok(())
+    }
+
+    /// Room for one request, as [`Shared::tell`] waits for it.
+    async fn room<'a>(
+        &self,
+        requests: &'a mpsc::Sender<Request>,
+    ) -> Result<mpsc::Permit<'a, Request>> {
         let mut changed = self.generation.subscribe();
         let silent = async {
             while !self.is_silent.load(Ordering::SeqCst) {
@@ -1370,12 +1376,10 @@ impl Shared {
         tokio::select! {
             biased;
             free = requests.reserve() => {
-                free.map_err(|_| anyhow!("the connection to the session has ended"))?
-                    .send(request);
-                Ok(())
+                free.map_err(|_| anyhow!("the connection to the session has ended"))
             }
-            () = silent => bail!(Unanswered),
-            () = tokio::time::sleep(ANSWERS_WITHIN) => bail!(Unanswered),
+            () = silent => bail!(Unanswered { was_asked: false }),
+            () = tokio::time::sleep(ANSWERS_WITHIN) => bail!(Unanswered { was_asked: false }),
         }
     }
 
@@ -3580,12 +3584,17 @@ mod tests {
         ));
     }
 
-    /// A server that never answers.
-    struct Mute;
+    /// A server that never answers, but what it `says` to display-message.
+    struct Mute {
+        says: Option<&'static str>,
+    }
 
     impl Backend for Mute {
-        fn command<'a>(&'a self, _: &'a [&'a str]) -> crate::backend::Reply<'a, String> {
-            Box::pin(std::future::pending())
+        fn command<'a>(&'a self, args: &'a [&'a str]) -> crate::backend::Reply<'a, String> {
+            match self.says.filter(|_| args[0] == "display-message") {
+                Some(says) => Box::pin(async { Ok(says.to_owned()) }),
+                None => Box::pin(std::future::pending()),
+            }
         }
         fn create_session<'a>(
             &'a self,
@@ -3613,7 +3622,11 @@ mod tests {
     /// An engine on [`Mute`] with pane 7 of a session, and that session's
     /// queue, which the test empties as a follower would.
     fn mute() -> (Engine, mpsc::Receiver<Request>) {
-        let engine = Engine::start_lazy(Mute);
+        mute_but(None)
+    }
+
+    fn mute_but(says: Option<&'static str>) -> (Engine, mpsc::Receiver<Request>) {
+        let engine = Engine::start_lazy(Mute { says });
         let (requests, queue) = mpsc::channel(64);
         let size = NonZeroU16::new(24).unwrap();
         let mut state = engine.shared.state.lock().unwrap();
@@ -3724,6 +3737,31 @@ mod tests {
             tokio::task::yield_now().await;
             assert_eq!(queued(&mut queue), ["release"], "all: {all}");
         }
+    }
+
+    /// A client that leaves while another's claim waits is not given the
+    /// seat back when that claim is refused: nobody would let go of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_refused_gives_no_seat_to_one_who_left() {
+        let (engine, mut queue) = mute_but(Some("latest"));
+        engine.claim(7, 1, 80, 24).await.unwrap();
+        assert_eq!(queued(&mut queue), ["claim 80"]);
+        let seat = || engine.shared.state.lock().unwrap().sessions["$0"].seat;
+        assert_eq!(seat(), Some(1));
+        for _ in 0..64 {
+            engine.send_input(7, b"a".to_vec()).await.unwrap();
+        }
+        let claims = engine.claim(7, 2, 100, 30);
+        let leaves = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            engine.release_all(1).await;
+        };
+        let (claimed, ()) = tokio::join!(claims, leaves);
+        assert!(claimed.unwrap_err().is::<Unanswered>());
+        assert_eq!(seat(), None);
+        queued(&mut queue);
+        tokio::task::yield_now().await;
+        assert_eq!(queued(&mut queue), ["release"]);
     }
 
     /// The limit is where every question goes through, so none is without.

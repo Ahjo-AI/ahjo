@@ -2,8 +2,8 @@
 //! answering, as a tmux that was stopped or hangs does, and whoever asks
 //! would wait without end, with all that waits for them: every key a client
 //! types goes through one loop. So each question has a limit here, and none
-//! is asked of a server known to be silent. Only the listing, which finds
-//! out, asks the backend itself.
+//! is asked of a server known to be silent. The listing, which finds out, and
+//! who can wait ([`super::Engine::unhurried`]) ask the backend itself.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +16,10 @@ use crate::{SessionRef, SessionSpec};
 /// The server did not answer, so what was asked of it was not done, or is
 /// not known to be.
 #[derive(Debug)]
-pub(super) struct Unanswered;
+pub struct Unanswered {
+    /// It was asked, and given up on: it may still do it once it goes on.
+    pub was_asked: bool,
+}
 
 impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,12 +43,12 @@ impl Backend for Answering {
     fn command_within<'a>(&'a self, args: &'a [&'a str], wait: Duration) -> Reply<'a, String> {
         Box::pin(async move {
             if self.is_silent.load(Ordering::SeqCst) {
-                return Err(Unanswered.into());
+                return Err(Unanswered { was_asked: false }.into());
             }
             let asked = self.backend.command(args);
             tokio::time::timeout(wait, asked)
                 .await
-                .unwrap_or_else(|_| Err(Unanswered.into()))
+                .unwrap_or_else(|_| Err(Unanswered { was_asked: true }.into()))
         })
     }
 
