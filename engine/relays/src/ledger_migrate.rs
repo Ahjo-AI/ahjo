@@ -59,6 +59,12 @@ fn migrate_run(runs: &Path, id: &str, ledger: &Path) -> io::Result<()> {
         .as_deref()
         .or(frozen.as_deref())
         .and_then(|text| toml::from_str::<crate::BindingsSnapshot>(text).ok());
+    let text = fs::read_to_string(ledger)?;
+    let upgraded_ledger = upgrade_ledger(&text)?;
+    if upgraded_ledger.is_some() && !text.ends_with('\n') {
+        // Its last line may be cut short; rewriting it would hide that.
+        return Err(invalid("incomplete ledger line"));
+    }
     let changes = [
         upgrade_toml(snapshot, |text| {
             document_migrate::upgrade_text(text, DocumentKind::Relay, |node, seat, agent| {
@@ -75,7 +81,7 @@ fn migrate_run(runs: &Path, id: &str, ledger: &Path) -> io::Result<()> {
             })
         })?,
         upgraded_bindings.map(|text| (bindings, text)),
-        upgrade_ledger(&fs::read_to_string(ledger)?)?.map(|text| (ledger.to_path_buf(), text)),
+        upgraded_ledger.map(|text| (ledger.to_path_buf(), text)),
     ];
     for (path, contents) in changes.into_iter().flatten() {
         replace_private(&path, &contents)?;
@@ -879,6 +885,20 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    /// An old ledger whose last line has no end is not made whole by its
+    /// upgrade: it is refused, and stays as it is.
+    #[test]
+    fn an_old_ledger_with_an_unended_line_is_refused_as_it_is() {
+        let dir = ahjo_testkit::fresh_dir("ledger-unended");
+        let ledger = dir.join("run_old.ndjson");
+        let text = "{\"schema\":3,\"type\":\"run_started\"}";
+        fs::write(&ledger, text).unwrap();
+        let refused = migrate(&dir).unwrap();
+        assert!(refused["run_old"].contains("incomplete ledger line"));
+        assert_eq!(fs::read_to_string(&ledger).unwrap(), text);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A migrated ledger stays private, even when the ledger was readable
     /// by others and a crash left a readable temporary behind.

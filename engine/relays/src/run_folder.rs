@@ -5,6 +5,7 @@ use crate::{Coordinator, RunEvent};
 use ahjo_relay_model::{PublicOrigin, Relay};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::{fs, io};
@@ -84,27 +85,36 @@ fn changed_list(c: &Coordinator, id: &str) -> PathBuf {
 /// Moves each blocked run's changed paths from where a build of
 /// 2026-12-01 kept them (`changed`) to where they are kept now, once, as
 /// the node starts.
-pub(crate) fn upgrade(root: &Path) -> io::Result<()> {
-    let runs = match fs::read_dir(root.join("folder-attempts")) {
+/// A run whose list will not move is set aside in `refused` with why.
+pub(crate) fn upgrade(root: &Path, refused: &mut BTreeMap<String, String>) {
+    let folder = root.join("folder-attempts");
+    let runs = match fs::read_dir(&folder) {
         Ok(runs) => runs,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            eprintln!("ahjo: {} could not be listed: {error}", folder.display());
+            return;
+        }
     };
-    for run in runs {
-        let run = run?.path();
-        let old = run.join("changed");
+    for run in runs.filter_map(Result::ok) {
+        let old = run.path().join("changed");
         if !old.is_file() {
             continue;
         }
-        let new = run.join("changed_paths");
-        if new.exists() {
+        let new = run.path().join("changed_paths");
+        let moved = if new.exists() {
             // Written since by this build: the older list is stale.
-            fs::remove_file(&old)?;
+            fs::remove_file(&old)
         } else {
-            fs::rename(&old, &new)?;
+            fs::rename(&old, &new)
+        };
+        if let Err(error) = moved {
+            let id = run.file_name().to_string_lossy().into_owned();
+            let reason = format!("run {id}'s list of changed paths could not be moved: {error}");
+            eprintln!("ahjo: {reason}");
+            refused.entry(id).or_insert(reason);
         }
     }
-    Ok(())
 }
 
 /// Forgets the paths a run folder changed at, as the run goes on.

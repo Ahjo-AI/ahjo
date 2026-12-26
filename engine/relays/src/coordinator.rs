@@ -92,6 +92,16 @@ pub(crate) struct Control {
     #[cfg(test)]
     pub idle: AtomicBool,
 }
+/// What the start could not take up. It refuses to open until a start takes
+/// it up, and nothing else does.
+#[derive(Default)]
+pub(crate) struct SetAside {
+    /// Why the `runs` folder could not be listed: then no run was taken up.
+    pub folder: Option<String>,
+    /// By run id, why its files could not be migrated (ledger_migrate.rs) or
+    /// the run not recovered (run_recovery.rs).
+    pub runs: BTreeMap<String, String>,
+}
 pub(crate) struct Inner {
     pub root: PathBuf,
     pub settings: RunSettings,
@@ -106,9 +116,7 @@ pub(crate) struct Inner {
     pub workers: Arc<()>,
     pub controls: Mutex<BTreeMap<String, Arc<Control>>>,
     pub recovered: Mutex<BTreeMap<(String, String), crate::StepResult>>,
-    /// Runs whose old ledgers could not be migrated, with why: each refuses
-    /// to open, and nothing else does (ledger_migrate.rs).
-    pub unmigrated: BTreeMap<String, String>,
+    pub set_aside: Mutex<SetAside>,
     pub subscribers: tokio::sync::broadcast::Sender<RunProjection>,
 }
 impl Drop for Inner {
@@ -118,6 +126,15 @@ impl Drop for Inner {
         // lock even if that copy has not closed yet.
         let _ = self.lock.unlock();
     }
+}
+/// Why no run was taken up, without where the folder is, for a chat can read
+/// it.
+fn unlisted(error: &io::Error) -> String {
+    let reason = format!(
+        "runs could not be listed when Ahjo started ({error}), so none was taken up; restart Ahjo once the folder can be read"
+    );
+    eprintln!("ahjo: {reason}");
+    reason
 }
 #[derive(Clone)]
 pub struct Coordinator {
@@ -195,9 +212,15 @@ impl Coordinator {
                     "another coordinator owns this state directory: {e}"
                 ))
             })?;
-            std::fs::create_dir_all(root.join("runs"))?;
-            let unmigrated = crate::ledger_migrate::migrate(&root.join("runs"))?;
-            crate::run_folder::upgrade(root)?;
+            let runs = root.join("runs");
+            let mut set_aside = SetAside::default();
+            match std::fs::create_dir_all(&runs)
+                .and_then(|()| crate::ledger_migrate::migrate(&runs))
+            {
+                Ok(refused) => set_aside.runs = refused,
+                Err(error) => set_aside.folder = Some(unlisted(&error)),
+            }
+            crate::run_folder::upgrade(root, &mut set_aside.runs);
             let (subscribers, _) = tokio::sync::broadcast::channel(128);
             let coordinator = Self {
                 inner: Arc::new(Inner {
@@ -211,11 +234,15 @@ impl Coordinator {
                     workers: Arc::new(()),
                     controls: Mutex::new(BTreeMap::new()),
                     recovered: Mutex::new(BTreeMap::new()),
-                    unmigrated,
+                    set_aside: Mutex::new(set_aside),
                     subscribers,
                 }),
             };
-            coordinator.recover()?;
+            if coordinator.listed().is_ok()
+                && let Err(error) = coordinator.recover()
+            {
+                coordinator.inner.set_aside.lock().unwrap().folder = Some(unlisted(&error));
+            }
             Ok(coordinator)
         })()
         .map_err(crate::error::io)
@@ -246,6 +273,22 @@ impl Coordinator {
             }
         }
     }
+    /// Refuses while the start could not list the runs.
+    fn listed(&self) -> io::Result<()> {
+        match &self.inner.set_aside.lock().unwrap().folder {
+            Some(reason) => Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone())),
+            None => Ok(()),
+        }
+    }
+    /// Why each thing the start could not take up was set aside, for whoever
+    /// tells the user.
+    pub fn set_aside(&self) -> Vec<String> {
+        let set_aside = self.inner.set_aside.lock().unwrap();
+        (set_aside.folder.iter())
+            .chain(set_aside.runs.values())
+            .cloned()
+            .collect()
+    }
     pub(crate) fn ledger(&self, id: &str) -> io::Result<Ledger> {
         if !id.starts_with("run_") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return Err(io::Error::new(
@@ -253,7 +296,8 @@ impl Coordinator {
                 "invalid run id",
             ));
         }
-        if let Some(reason) = self.inner.unmigrated.get(id) {
+        self.listed()?;
+        if let Some(reason) = self.inner.set_aside.lock().unwrap().runs.get(id) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone()));
         }
         Ok(Ledger::new(
@@ -331,6 +375,7 @@ impl Coordinator {
     /// the error, which a chat can read, so it does not say where the folder
     /// is.
     pub fn read_all(&self) -> Result<RunsHeld, crate::Error> {
+        self.listed().map_err(crate::error::io)?;
         let mut runs = Vec::new();
         let mut unread = Vec::new();
         let ids = crate::links::names_in(&self.inner.root.join("runs"), ".ndjson")
@@ -501,6 +546,7 @@ impl Coordinator {
                 "coordinator is shutting down".into(),
             ));
         }
+        self.listed()?;
         // Admission is serialized, so a repeat of a start still being
         // admitted waits here and then finds the run it made.
         if !request.request_id.is_empty()
