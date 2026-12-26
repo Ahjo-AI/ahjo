@@ -411,7 +411,7 @@ impl HarnessPage {
                 }
                 Err(e) => {
                     v.shape = None;
-                    v.error = Some(e.to_string());
+                    v.error = Some(e.message);
                 }
             }
             cx.notify();

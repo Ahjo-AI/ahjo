@@ -302,7 +302,7 @@ async fn an_area_that_cannot_open_its_stored_data_is_closed_and_says_why() {
     fn unopened(setup: &Setup) -> anyhow::Result<Built> {
         let file = setup.dir.join("shades.toml");
         Built::then(move |_| {
-            Err(Unopened::new("the shades", format!("{} is torn", file.display())).into())
+            Err(Unopened::new("shades", format!("{} is torn", file.display())).into())
         })
     }
     let shades = listed("shades", &[0x70..=0x71], &["shades_close"], &unopened);
@@ -313,9 +313,8 @@ async fn an_area_that_cannot_open_its_stored_data_is_closed_and_says_why() {
     let node = start_with(&[LIGHTS_LISTED, shades], &[set], "")
         .await
         .unwrap();
-    let why = "the shades could not be opened: the node's folder/shades.toml is torn";
-    let said =
-        format!("the area shades is closed on this node: {why}. Mend that and restart the node");
+    let why = "The node's shades could not be read: the node's folder/shades.toml is torn";
+    let said = format!("{why}. Repair it and restart the node.");
 
     let (_, body) = post(&node, "/api/call/area_list", json!({}), "").await;
     assert_eq!(

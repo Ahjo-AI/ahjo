@@ -73,8 +73,8 @@ impl Relays {
 }
 
 /// The error that closes this area alone; the relays read the saved agents.
-fn unopened(error: ahjo_relay_engine::Error) -> Unopened {
-    Unopened::new("agents or relays in the node's folder", error)
+fn unopened(dir: &std::path::Path, error: ahjo_relay_engine::Error) -> Unopened {
+    Unopened::new("relays and runs", Store::unopened_in(dir, &error))
 }
 
 pub fn build(setup: &Setup) -> Result<Built> {
@@ -101,11 +101,14 @@ pub fn build_with_executor(
         .map(|path| setup.config.path(&path));
     // A file that did not upgrade is said where the host's health is read
     // (host show --full lists the node's events).
-    for stuck in Store::upgrade_in(&setup.dir, ahjo_node_kit::VERSION).map_err(unopened)? {
+    for stuck in Store::upgrade_in(&setup.dir, ahjo_node_kit::VERSION)
+        .map_err(|error| unopened(&setup.dir, error))?
+    {
         eprintln!("ahjo: {stuck}");
         setup.events.record("relays", true, stuck.to_string());
     }
     let root = Store::root_in(&setup.dir);
+    let dir = setup.dir.clone();
     let node = setup.node.id.to_string();
     let environment = format!("{}/{}", setup.node.device, setup.node.environment.name());
     let events = setup.events.clone();
@@ -140,13 +143,16 @@ pub fn build_with_executor(
         };
         let executor = override_executor.unwrap_or_else(|| Box::new(executor));
         let store = Store::new(&root);
-        store.saved_agents().upgrade().map_err(unopened)?;
+        store
+            .saved_agents()
+            .upgrade()
+            .map_err(|error| unopened(&dir, error))?;
         let coordinator = Coordinator::open(&root, settings, executor).map_err(|error| {
             // Another node runs these relays, or a setting is wrong: neither
             // is data that does not open.
             match error.code.as_str() {
                 "coordinator_held" | "invalid_input" => anyhow::Error::from(error),
-                _ => unopened(error).into(),
+                _ => unopened(&dir, error).into(),
             }
         })?;
         // As a stored file that did not upgrade is said.

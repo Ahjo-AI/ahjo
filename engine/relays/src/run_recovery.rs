@@ -1,6 +1,5 @@
 //! Restart interrupted runs from their durable snapshots.
 use crate::coordinator::Control;
-use crate::fault::Fault;
 use crate::{BindingsSnapshot, Coordinator};
 use ahjo_relay_model::RunStart;
 use std::{
@@ -285,14 +284,10 @@ fn frozen<T>(
     end: &str,
     parse: impl FnOnce(&str) -> Result<T, crate::Error>,
 ) -> Result<T, NotTaken> {
-    let path = runs.join(format!("{id}.{end}"));
-    let refused = |fault: Fault, detail: String| NotTaken {
+    crate::fault::frozen_or_fault(runs, id, end, parse).map_err(|(fault, error)| NotTaken {
         said: fault.said(id, end, true),
-        detail: format!("{id}.{end}: {detail}"),
-    };
-    let text = crate::fault::text(&path)
-        .map_err(|error| refused(Fault::unreadable(&path, &error), error.to_string()))?;
-    parse(&text).map_err(|error| refused(Fault::toml(&text, &error.code), error.message))
+        detail: format!("{id}.{end}: {error}"),
+    })
 }
 
 pub(crate) fn publication_error_code(detail: &str) -> &'static str {

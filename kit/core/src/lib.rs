@@ -21,5 +21,5 @@ pub mod zone;
 pub use command::TypedCommand;
 pub use error::Error;
 pub use frame::Frame;
-pub use hello::{Hello, PROTOCOL};
+pub use hello::{ClosedArea, Hello, PROTOCOL};
 pub use id::{NodeId, Ref};

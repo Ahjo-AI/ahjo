@@ -417,6 +417,12 @@ fn a_run_worktree_is_repaired_and_one_that_will_not_stops_every_start() {
         let error = Store::upgrade_in(&node, "build-1").unwrap_err();
         assert_eq!(error.code, "upgrade_failed");
         assert!(error.message.contains("worktree repair"), "{error}");
+        let named = "worktree workspaces/run_x/fmn_work/1 ";
+        assert!(error.message.contains(named), "{error}");
+        for private in [&repo, &node] {
+            let private = private.to_str().unwrap();
+            assert!(!error.message.contains(private), "{error}");
+        }
     }
     assert!(node.join("relays/worktree-repair.pending").is_file());
     std::fs::remove_dir_all(node.join("relays/workspaces/run_x")).unwrap();

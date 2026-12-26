@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ahjo_core::Error;
+use ahjo_core::{ClosedArea, Error};
 use ahjo_node_kit::identity::{Environment, Identity};
 use ahjo_node_kit::{Config, NodeClient, config};
 use axum::http::Method;
@@ -689,6 +689,13 @@ fn main_pid(service: &str) -> Result<u64, String> {
         .map_err(|_| format!("systemctl gave {service}'s main process as {said:?}"))
 }
 
+/// What a health check that held heard.
+struct Healthy {
+    by: Answered,
+    /// The areas the server closed as it started: it serves without them.
+    closed: Vec<ClosedArea>,
+}
+
 /// Whose answer a health check took.
 #[derive(Debug, PartialEq)]
 enum Answered {
@@ -711,25 +718,24 @@ async fn healthy(
     version_alone: bool,
     service: &str,
     timeout: Duration,
-) -> Result<Answered, String> {
+) -> Result<Healthy, String> {
     answers(listen, None, version, version_alone, service, timeout).await
 }
 
-/// An area a server closed as it started, for its stored data did not open.
-#[derive(serde::Deserialize)]
-struct Closed {
-    area: String,
-    why: String,
-}
-
-/// The areas the server on `listen` says it closed; none for a build from
-/// before a server could close one, and `None` when it does not answer.
-async fn closed_areas(listen: &str) -> Option<Vec<Closed>> {
+/// The areas the server on `listen` says it closed, or `None` when it does
+/// not answer.
+async fn closed_areas(listen: &str) -> Option<Vec<ClosedArea>> {
     let client = NodeClient::new(Some(&health_url(listen))).ok()?;
     let asked = client.request(Method::GET, "/api/health", None, None);
     let answer = tokio::time::timeout(Duration::from_secs(2), asked).await;
     let (health, _) = answer.ok()?.ok()?;
-    Some(serde_json::from_value(health["closed"].clone()).unwrap_or_default())
+    Some(closed_in(&health))
+}
+
+/// The areas a server's `/api/health` says it closed; none for a build from
+/// before a server could close one.
+fn closed_in(health: &Value) -> Vec<ClosedArea> {
+    serde_json::from_value(health["closed"].clone()).unwrap_or_default()
 }
 
 /// Whether a unit in systemd's `state` has stopped and stays stopped.
@@ -750,7 +756,7 @@ async fn answers(
     version_alone: bool,
     service: &str,
     timeout: Duration,
-) -> Result<Answered, String> {
+) -> Result<Healthy, String> {
     let what = if server.is_some() { "server" } else { "node" };
     let client = NodeClient::new(Some(&health_url(listen))).map_err(|e| format!("{e:#}"))?;
     let deadline = Instant::now() + timeout;
@@ -777,14 +783,18 @@ async fn answers(
                         named.map_or("not a product's".into(), |(p, i)| format!("{p}/{i}"))
                     )
                 } else if health["status"] == "ok" && version.is_none_or(|v| v == answered) {
+                    let held = |by| Healthy {
+                        by,
+                        closed: closed_in(&health),
+                    };
                     match (health["pid"].as_u64(), main_pid(service)) {
-                        (None, _) if version_alone => return Ok(Answered::VersionAlone),
+                        (None, _) if version_alone => return Ok(held(Answered::VersionAlone)),
                         (None, _) => format!(
                             "a node answers as version {answered} without its process, \
                              so it cannot be told from another node"
                         ),
                         (Some(_), Err(why)) => why,
-                        (Some(pid), Ok(unit)) if pid == unit => return Ok(Answered::Unit),
+                        (Some(pid), Ok(unit)) if pid == unit => return Ok(held(Answered::Unit)),
                         (Some(pid), Ok(unit)) => format!(
                             "another node answers on it, process {pid}, not {service}'s ({unit})"
                         ),
@@ -953,7 +963,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         systemctl(&["restart", &service])?;
         did.push(format!("restarted {service} with the new unit"));
     }
-    healthy(&listen, Some(&version), false, &service, flags.timeout)
+    let served = healthy(&listen, Some(&version), false, &service, flags.timeout)
         .await
         .map_err(|why| {
             Error::new(
@@ -1024,12 +1034,16 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             .join(", "),
         config_file.display(),
     );
-    for line in handout.iter().chain(&offered.lines) {
+    let closed: Vec<String> = (served.closed.iter())
+        .map(|closed| format!("It serves without the area {}. {closed}", closed.area))
+        .collect();
+    for line in closed.iter().chain(&handout).chain(&offered.lines) {
         summary.push_str(&format!("\n{line}"));
     }
     Ok(json!({
         "summary": summary,
         "changed": !did.is_empty(),
+        "closed": served.closed,
         "connected": offered.connected,
         "not_connected": offered.not_connected,
         "version": version,

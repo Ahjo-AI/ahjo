@@ -90,7 +90,7 @@ fn standings(own: &Own) -> Vec<AreaListed> {
                 (Some(_), false) => AreaState::Unconfigured,
             },
             unset,
-            why: closed.map(|closed| closed.why.clone()),
+            why: closed.map(|closed| closed.said.why.clone()),
         }
     };
     own.areas.iter().map(standing).collect()

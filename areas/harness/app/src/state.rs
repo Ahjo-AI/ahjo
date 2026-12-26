@@ -480,6 +480,16 @@ impl Default for HarnessState {
 }
 
 impl HarnessState {
+    /// The link to `node` is open, and its hello says why its agents are
+    /// closed, or nothing when they are not: a closed one sends no report.
+    pub fn set_closed(&mut self, node: &str, why: Option<String>) {
+        let key = (node.to_owned(), REPORT);
+        match why {
+            Some(why) => self.frame_errors.insert(key, why),
+            None => self.frame_errors.remove(&key),
+        };
+    }
+
     /// A frame of the channel from `node`. Returns a sync's outcome to say.
     pub fn frame(&mut self, node: &str, kind: u8, body: &[u8]) -> Option<Option<Synced>> {
         let key = (node.to_owned(), kind);

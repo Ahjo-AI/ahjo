@@ -2896,6 +2896,9 @@ impl Page for RelaysPage {
         }
         // What failed while the node was out of reach is asked again.
         if state == Some(ahjo_app_kit::link::client::LinkState::Open) {
+            let closed = self.host.closed(node, "relays", cx);
+            self.state.set_closed(node.as_str(), closed);
+            cx.notify();
             let here = (self.state.selected.as_ref()).is_some_and(|(n, _)| n == node.as_str());
             if here {
                 self.retry_unread(cx);

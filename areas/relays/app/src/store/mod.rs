@@ -47,6 +47,8 @@ pub struct Feed {
     unread: BTreeMap<String, String>,
     /// Why the last frame of each kind did not bring all it should.
     errors: BTreeMap<u8, String>,
+    /// Why the node closed its relays as it started: it sends neither frame.
+    closed: Option<String>,
 }
 
 pub(crate) enum Frame {
@@ -81,6 +83,9 @@ impl Feed {
     /// Its relays or runs are still on their way: none came, and nothing
     /// failed.
     pub fn is_reading(&self) -> bool {
+        if self.closed.is_some() {
+            return false;
+        }
         (self.relays.is_none() && !self.errors.contains_key(&SNAPSHOT))
             || (!self.runs_read && !self.errors.contains_key(&RUNS_SNAPSHOT))
     }
@@ -95,7 +100,9 @@ impl Feed {
         if !self.unread.is_empty() {
             return None;
         }
-        self.errors.get(&RUNS_SNAPSHOT).cloned()
+        (self.closed.as_ref())
+            .or(self.errors.get(&RUNS_SNAPSHOT))
+            .cloned()
     }
 
     /// The node has run `id`, whether or not it could be read.
@@ -104,7 +111,7 @@ impl Feed {
     }
 
     pub fn errors(&self) -> impl Iterator<Item = &String> {
-        self.errors.values()
+        self.closed.iter().chain(self.errors.values())
     }
 }
 #[derive(Default)]
@@ -252,6 +259,19 @@ impl Store {
         }
     }
 
+    /// The link to `node` is open, and its hello says why its relays are
+    /// closed, or nothing when they are not.
+    pub(crate) fn set_closed(&mut self, node: &str, why: Option<String>) {
+        if why.is_none() && !self.nodes.contains_key(node) {
+            return;
+        }
+        let feed = self.nodes.entry(node.to_owned()).or_default();
+        feed.closed = why;
+        if feed.closed.is_some() {
+            feed.errors.clear();
+        }
+    }
+
     pub(crate) fn frame_errors(&self) -> impl Iterator<Item = &String> {
         self.nodes.values().flat_map(Feed::errors)
     }
@@ -327,6 +347,20 @@ mod tests {
         assert!(store.read_frame("node", RUNS_SNAPSHOT, b"[]").is_some());
         assert_eq!(store.frame_errors().count(), 1);
         assert!(store.nodes["node"].errors.contains_key(&SNAPSHOT));
+    }
+
+    #[test]
+    fn a_node_that_closed_its_relays_is_not_read_until_it_opens_them() {
+        let mut store = Store::default();
+        store.set_closed("node", None);
+        assert!(store.nodes.is_empty());
+        store.set_closed("node", Some("a torn file".into()));
+        assert!(!store.nodes["node"].is_reading());
+        assert_eq!(store.frame_errors().count(), 1);
+        assert!(store.nodes["node"].run_unread("run_a").is_some());
+        store.set_closed("node", None);
+        assert!(store.nodes["node"].is_reading());
+        assert_eq!(store.frame_errors().count(), 0);
     }
 
     /// Once the runs are listed, one neither read nor named as unread is

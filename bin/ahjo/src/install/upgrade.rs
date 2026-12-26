@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use ahjo_core::Error;
+use ahjo_core::{ClosedArea, Error};
 use ahjo_node_kit::product::{Instance, PRODUCTS, Place, Product};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,8 +53,8 @@ use super::halfway::{self, Journal, Phase, Stops, step};
 use super::placed::{Record, ahjo_beside_a_node, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
 use super::{
-    Answered, Closed, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only,
-    model, place, previous, release, served, source, state, systemctl, unit_dir, version_of,
+    Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, model,
+    place, previous, release, served, source, state, systemctl, unit_dir, version_of,
     version_of_program,
 };
 
@@ -203,6 +203,9 @@ pub(super) struct Server {
     crashed: bool,
     /// Why such a one does not serve as the new build either.
     still_down: Option<String>,
+    /// What to say of the areas it closed as the new build.
+    #[serde(default)]
+    closed: Vec<String>,
     #[serde(skip)]
     back: Back,
 }
@@ -541,6 +544,7 @@ pub(super) async fn upgrade(
                 restarted: false,
                 crashed: false,
                 still_down: None,
+                closed: Vec::new(),
                 back: Back::Untouched,
             }],
             left: Vec::new(),
@@ -939,6 +943,7 @@ fn product_part(
             restarted: false,
             crashed: now == "activating",
             still_down: None,
+            closed: Vec::new(),
             back: Back::Untouched,
         });
     }
@@ -1062,7 +1067,14 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
                         &server.service,
                         flags.timeout,
                     ) => match answered {
-                        Ok(_) => newly_closed(before, &server.listen).await,
+                        Ok(served) => {
+                            let before = before.as_deref();
+                            server.closed = closed_lines(&server.label, before, &served.closed);
+                            // One that had crashed is no worse for it.
+                            (!server.crashed)
+                                .then(|| newly_closed(before, &served.closed))
+                                .flatten()
+                        }
                         Err(why) => Some(why),
                     },
                 },
@@ -1092,15 +1104,33 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
     None
 }
 
-/// What a server that answers as its new build closed as it started and the
-/// build before it had open: that build is put back, with its data, as for one
-/// that does not start. None when the build before did not answer, as the new
-/// one is then no worse.
-async fn newly_closed(before: Option<Vec<Closed>>, listen: &str) -> Option<String> {
+/// The area a server closed as its new build that the build before it had
+/// open: that build is put back, with its data, as for one that does not
+/// start. None when the build before did not answer: `finish` says so.
+fn newly_closed(before: Option<&[ClosedArea]>, now: &[ClosedArea]) -> Option<String> {
     let before = before?;
-    let now = super::closed_areas(listen).await?;
     let new = (now.iter()).find(|now| before.iter().all(|was| was.area != now.area))?;
     Some(format!("it closed the area {}: {}", new.area, new.why))
+}
+
+/// What to say of the areas `who`, a server that stays upgraded, has closed.
+fn closed_lines(who: &str, before: Option<&[ClosedArea]>, now: &[ClosedArea]) -> Vec<String> {
+    let was = |area: &str| match before {
+        None => "Whether the build before had it open could not be asked: it did not answer",
+        Some(before) if before.iter().any(|was| was.area == area) => {
+            "It was closed before the upgrade too"
+        }
+        Some(_) => "It was open before the upgrade",
+    };
+    (now.iter())
+        .map(|closed| {
+            format!(
+                "{who} serves without the area {}. {closed} {}.",
+                closed.area,
+                was(&closed.area)
+            )
+        })
+        .collect()
 }
 
 /// After every part serves as its new build: records what is in place and
@@ -1182,6 +1212,7 @@ async fn finish(
                     server.label, server.service
                 ));
             }
+            lines.extend(server.closed.iter().cloned());
         }
         if !part.is_swarm() {
             products.push(json!({
@@ -1345,7 +1376,7 @@ pub(super) async fn roll_back(mut parts: Vec<Part>, failure: String, timeout: Du
                 )
                 .await
                 {
-                    Ok(answered) if program_back => Back::Serving(answered),
+                    Ok(served) if program_back => Back::Serving(served.by),
                     Ok(_) => Back::StillNew,
                     Err(_) if refused_newer_data(&server.service, since) => Back::NewerData,
                     Err(why) if server.crashed => Back::Crashing(why),
@@ -1482,4 +1513,34 @@ fn report(parts: &[Part], failure: &str) -> Error {
             said.join("\n")
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn closed(area: &str) -> Vec<ClosedArea> {
+        vec![ClosedArea {
+            area: area.into(),
+            why: "torn".into(),
+        }]
+    }
+
+    /// Only an area known to have been open before puts the old build back;
+    /// every other closed one is said (ahjo-sbb7).
+    #[test]
+    fn a_closed_area_is_rolled_back_or_said() {
+        let relays = closed("relays");
+        assert!(newly_closed(Some(&[]), &relays).is_some());
+        for (before, says) in [
+            (Some(relays.as_slice()), "closed before the upgrade too"),
+            (None, "could not be asked"),
+        ] {
+            assert_eq!(newly_closed(before, &relays), None);
+            let said = closed_lines("Swarm's node", before, &relays).join("\n");
+            assert!(said.contains("without the area relays"), "{said}");
+            assert!(said.contains("torn"), "{said}");
+            assert!(said.contains(says), "{said}");
+        }
+    }
 }

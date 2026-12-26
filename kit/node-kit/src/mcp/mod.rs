@@ -673,7 +673,7 @@ impl Mcp {
                     return Err(format!("the area {name} is turned off on this node"));
                 }
                 None if let Some(area) = self.closed.iter().find(|area| area.area == name) => {
-                    return Err(area.to_string());
+                    return Err(area.said.to_string());
                 }
                 None if self.sets.iter().any(|s| visible(s) && s.name == name) => {
                     return Err(format!("{PATH}/{name} is a tool set of its own"));

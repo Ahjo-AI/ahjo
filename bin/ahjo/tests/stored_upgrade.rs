@@ -175,7 +175,9 @@ async fn an_area_that_cannot_open_its_stored_data_is_closed_and_the_node_starts(
             assert_eq!(events, usize::from(is_closed), "{broken}: {shown}");
             if is_closed {
                 let why = area["why"].as_str().unwrap();
-                assert!(why.contains(broken), "{broken}: {why}");
+                let named = format!("`{broken}` in the node's folder ");
+                assert!(why.contains(&named), "{broken}: {why}");
+                assert!(!why.contains("(io)"), "{why}");
                 assert!(!why.contains(dir.to_str().unwrap()), "{why}");
                 assert!(!why.contains("private"), "{why}");
             }

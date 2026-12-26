@@ -168,7 +168,12 @@ pub fn build(setup: &Setup) -> Result<Built> {
         home.path = path.iter().map(|p| setup.config.path(p)).collect();
     }
     // Bringing the agents up to date reads the relays beside them.
-    let unopened = |error| Unopened::new("agents or relays in the node's folder", error);
+    let unopened = |error| {
+        Unopened::new(
+            "harnesses",
+            ahjo_relay_engine::Store::unopened_in(&setup.dir, &error),
+        )
+    };
     ahjo_relay_engine::Store::upgrade_agents_in(&setup.dir).map_err(unopened)?;
     let root = ahjo_relay_engine::Store::root_in(&setup.dir);
     let agents = Arc::new(agents::Service::new(root, fixture_codex).map_err(unopened)?);

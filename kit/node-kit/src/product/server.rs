@@ -394,7 +394,7 @@ async fn health(State(told): State<Arc<Health>>) -> Response {
         "serves": product.release.serves,
         "protocol": PROTOCOL,
         "off": shared.off,
-        "closed": shared.closed,
+        "closed": crate::closed::said(&shared.closed),
         "needs": needs,
         "pid": std::process::id(),
     }))

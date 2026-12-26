@@ -6,8 +6,7 @@
 
 use std::path::Path;
 
-use ahjo_core::Error;
-use serde::Serialize;
+use ahjo_core::{ClosedArea, Error};
 
 use crate::Listing;
 
@@ -18,11 +17,12 @@ use crate::Listing;
 pub struct Unopened(String);
 
 impl Unopened {
-    /// `what` names the data (`the saved agents`), and `error` says why it
-    /// does not open. A chat may read both, so neither quotes a stored file.
-    /// The node's own folder is taken out of them.
-    pub fn new(what: &str, error: impl std::fmt::Display) -> Self {
-        Self(format!("{what} could not be opened: {error}"))
+    /// `what` names what the node now lacks (`relays and runs`), and `why`
+    /// says which file or folder does not open and why. A chat may read
+    /// both, so neither quotes a stored file. The node's own folder is taken
+    /// out of them.
+    pub fn new(what: &str, why: impl std::fmt::Display) -> Self {
+        Self(format!("The node's {what} could not be read: {why}"))
     }
 }
 
@@ -35,11 +35,10 @@ impl std::fmt::Display for Unopened {
 impl std::error::Error for Unopened {}
 
 /// An area this node closed as it started.
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 pub(crate) struct Closed {
     pub area: &'static str,
-    pub why: String,
-    #[serde(skip)]
+    pub said: ClosedArea,
     commands: &'static [&'static str],
 }
 
@@ -48,23 +47,33 @@ impl Closed {
     /// on the node whose folder is `dir`.
     pub fn by(error: &anyhow::Error, listed: &Listing, dir: &Path) -> Option<Self> {
         let Unopened(why) = error.downcast_ref()?;
-        let folder = dir.display().to_string();
         Some(Self {
             area: listed.name,
-            why: why.replace(&folder, "the node's folder"),
+            said: ClosedArea {
+                area: listed.name.into(),
+                why: without_folder(why, dir),
+            },
             commands: listed.commands,
         })
     }
 }
 
-impl std::fmt::Display for Closed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { area, why, .. } = self;
-        write!(
-            f,
-            "the area {area} is closed on this node: {why}. Mend that and restart the node"
-        )
-    }
+/// `why` without where the node's folder `dir` is, as it is named and, when a
+/// link leads there, as it is. The longer goes first: it may hold the other.
+fn without_folder(why: &str, dir: &Path) -> String {
+    let real = dir.canonicalize().ok();
+    let mut names: Vec<String> = (real.iter().map(|real| real.as_path()).chain([dir]))
+        .map(|dir| dir.display().to_string())
+        .collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    (names.iter()).fold(why.to_owned(), |why, name| {
+        why.replace(name, "the node's folder")
+    })
+}
+
+/// The areas closed, as the hello and `/api/health` say them.
+pub(crate) fn said(closed: &[Closed]) -> Vec<ClosedArea> {
+    closed.iter().map(|closed| closed.said.clone()).collect()
 }
 
 /// What a call of `command` is refused with when its area is among `closed`.
@@ -73,5 +82,27 @@ pub(crate) fn refusal(closed: &[Closed], command: &str) -> Option<Error> {
     let area = closed
         .iter()
         .find(|area| area.commands.contains(&command))?;
-    Some(Error::new("area_closed", area.to_string()))
+    Some(Error::new("area_closed", area.said.to_string()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A chat may read the reason, whichever way the folder is reached.
+    #[test]
+    fn a_reason_says_neither_name_of_the_nodes_folder() {
+        let dir = std::env::temp_dir().join(format!("ahjo-closed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("real"), &link).unwrap();
+        let real = link.canonicalize().unwrap();
+        let why = format!("{}/a and {}/b", link.display(), real.display());
+        assert_eq!(
+            without_folder(&why, &link),
+            "the node's folder/a and the node's folder/b"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

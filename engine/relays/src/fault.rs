@@ -155,11 +155,24 @@ pub(crate) fn frozen<T>(
     ending: &str,
     parse: impl FnOnce(&str) -> Result<T, crate::Error>,
 ) -> io::Result<T> {
+    frozen_or_fault(runs, run, ending, parse)
+        .map_err(|(fault, error)| io::Error::new(error.kind(), fault.said(run, ending, false)))
+}
+
+/// [`frozen`] with the fault itself, and the error in its own words, which
+/// are for the node's log alone.
+pub(crate) fn frozen_or_fault<T>(
+    runs: &Path,
+    run: &str,
+    ending: &str,
+    parse: impl FnOnce(&str) -> Result<T, crate::Error>,
+) -> Result<T, (Fault, io::Error)> {
     let path = runs.join(format!("{run}.{ending}"));
-    let refused = |kind, fault: Fault| io::Error::new(kind, fault.said(run, ending, false));
-    let text =
-        text(&path).map_err(|error| refused(error.kind(), Fault::unreadable(&path, &error)))?;
-    parse(&text).map_err(|error| refused(ErrorKind::InvalidData, Fault::toml(&text, &error.code)))
+    let text = text(&path).map_err(|error| (Fault::unreadable(&path, &error), error))?;
+    parse(&text).map_err(|error| {
+        let fault = Fault::toml(&text, &error.code);
+        (fault, io::Error::new(ErrorKind::InvalidData, error.message))
+    })
 }
 
 /// [`frozen`] for the relay a run froze.

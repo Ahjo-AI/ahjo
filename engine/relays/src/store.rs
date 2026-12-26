@@ -60,6 +60,13 @@ impl Store {
         ))
     }
 
+    /// Which file or folder of `node_dir` kept [`Store::upgrade_in`] or the
+    /// coordinator from opening, and why, for the user and for a chat
+    /// (`unopened`).
+    pub fn unopened_in(node_dir: &Path, error: &Error) -> String {
+        crate::unopened::said(node_dir, error)
+    }
+
     /// Puts back the old copy of every stored file the running build's
     /// starts upgraded, for the build before it, which `ahjo upgrade`
     /// returns to when the new one fails. Answers the files put back; a

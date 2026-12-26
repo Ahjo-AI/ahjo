@@ -563,6 +563,46 @@ async fn a_build_that_closes_an_area_is_rolled_back() {
     assert!(same_bytes(&machine.installed(), &first));
 }
 
+/// Install, and an upgrade of a node that had the area closed before, hold
+/// and name each closed area with why (ahjo-sbb7).
+#[tokio::test(flavor = "multi_thread")]
+async fn install_and_upgrade_name_the_areas_the_node_closed() {
+    let Some(tmux) = Server::start_in("ahjo-closed-areas") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let config = machine.dir.join("xdg/ahjo");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("agents"), "").unwrap();
+    let first = machine.build("first");
+    let installed = machine.succeeded(&machine.install(&first));
+    let second = machine.build("second");
+    let upgraded = machine.succeeded(&machine.ahjo(
+        &first,
+        "upgrade",
+        &[
+            "--from",
+            second.to_str().unwrap(),
+            "--timeout",
+            HEALTHY_WITHIN,
+        ],
+    ));
+    for (said, too) in [(&installed, false), (&upgraded, true)] {
+        let said = said["summary"].as_str().unwrap();
+        assert!(said.contains("without the area harness"), "{said}");
+        assert!(
+            said.contains("`agents` in the node's folder is not a folder"),
+            "{said}"
+        );
+        assert_eq!(
+            said.contains("closed before the upgrade too"),
+            too,
+            "{said}"
+        );
+        assert!(!said.contains(config.to_str().unwrap()), "{said}");
+    }
+}
+
 /// A node that crashes as it starts is restarted by systemd, which says
 /// `activating` until then: that is waited for, not taken for a node that
 /// has stopped (ahjo-nryz).

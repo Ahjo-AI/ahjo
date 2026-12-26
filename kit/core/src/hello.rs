@@ -3,7 +3,7 @@
 //! there is no cross-version compatibility, so a client that speaks another
 //! protocol stops here.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::frame::HELLO;
 use crate::json::push_string;
@@ -29,11 +29,32 @@ pub struct Hello {
     /// The areas it has turned off.
     #[serde(default)]
     pub off: Vec<String>,
+    /// The areas it could not open the stored data of. They are not `off`:
+    /// something is there, and cannot be read.
+    #[serde(default)]
+    pub closed: Vec<ClosedArea>,
+}
+
+/// An area a node closed as it started, as its hello and `/api/health` say it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ClosedArea {
+    pub area: String,
+    /// What could not be read, and why: `The node's relays could not be
+    /// read: ...`, without a period.
+    pub why: String,
+}
+
+/// What a page and a refused command say of it.
+impl std::fmt::Display for ClosedArea {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}. Repair it and restart the node.", self.why)
+    }
 }
 
 impl Hello {
     /// `0x00` and JSON: `{"node":…,"device":…,"environment":"wsl","version":"0.0.1","protocol":19}`,
-    /// with `"off"` only when some are off, so an older reader sees all on.
+    /// with `"off"` and `"closed"` only when some are, so an older reader sees
+    /// all on.
     pub fn encode(&self) -> Vec<u8> {
         let mut json = String::from("{\"node\":");
         push_string(&mut json, &self.node);
@@ -46,6 +67,9 @@ impl Hello {
         json.push_str(&format!(",\"protocol\":{}", self.protocol));
         if !self.off.is_empty() {
             json.push_str(&format!(",\"off\":{}", serde_json::json!(self.off)));
+        }
+        if !self.closed.is_empty() {
+            json.push_str(&format!(",\"closed\":{}", serde_json::json!(self.closed)));
         }
         json.push('}');
         let mut frame = vec![HELLO];
@@ -77,6 +101,15 @@ mod tests {
             (h.device.as_str(), h.off.as_slice()),
             ("rig", &["dark".to_string()][..])
         );
+        assert!(h.closed.is_empty());
+        let closed = Hello {
+            closed: vec![ClosedArea {
+                area: "relays".into(),
+                why: "torn".into(),
+            }],
+            ..h
+        };
+        assert_eq!(Hello::decode(&closed.encode()), Some(closed));
         assert_eq!(Hello::decode(b"\x01{}"), None);
         assert_eq!(Hello::decode(&[]), None);
     }

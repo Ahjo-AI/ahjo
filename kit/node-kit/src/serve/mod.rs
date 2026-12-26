@@ -36,7 +36,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub(crate) use addressed::elsewhere;
-pub use hello::hello;
+pub(crate) use hello::hello;
 pub use trust::Trust;
 
 use crate::closed::Closed;
@@ -408,8 +408,8 @@ pub(crate) fn build(
         let Some(area) = Closed::by(&error, listed, &setup.dir) else {
             return Err(error.context(format!("starting {}", listed.name)));
         };
-        eprintln!("ahjo: {area}");
-        setup.events.record(area.area, true, area.to_string());
+        eprintln!("ahjo: the area {} is closed. {}", area.area, area.said);
+        (setup.events).record(area.area, true, area.said.to_string());
         closed.push(area);
         Ok(())
     };
@@ -493,7 +493,7 @@ async fn health(State(shared): State<Arc<Shared>>) -> Response {
         "device": shared.node.device,
         "environment": shared.node.environment.name(),
         "off": shared.off,
-        "closed": shared.closed,
+        "closed": crate::closed::said(&shared.closed),
         "pid": std::process::id(),
         "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
     }))
