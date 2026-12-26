@@ -1,0 +1,16 @@
+schema = 7
+run_id = "run_81dc9ff27ca5eab030ce9e79b4e0a4f3"
+relay_id = "msn_hello"
+relay_slug = "hello"
+relay_rev = 1
+input_card_id = "inp_hello"
+binding = [{ step_id = "fmn_work", seat_id = "seat_work", agent = "builder", harness = "openai-codex", model = "", effort = "medium", agent_path = "/tmp/ahjo-99-run-parity-3762783683118029834/agents/builder.toml", agent_toml = """
+schema = 3
+id = "builder"
+name = "Builder"
+instructions = "Implements scoped changes, exercises them, and leaves a working artifact."
+harness = "claude-code"
+model = ""
+effort = "medium"
+track_record = []
+""", agent_sha256 = "262f0c57dffe784608189fb281cf8de7ea9323784a445d75060e12e44b1579fa" }]

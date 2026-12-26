@@ -6,7 +6,7 @@ use ahjo_relay_model::{
     UnreadableSavedAgent,
 };
 
-use crate::fault::{Fault, Kind};
+use crate::fault::{AGENT_FIELDS, ENTRY_FIELDS, Fault, Kind};
 use crate::{Error, links};
 
 #[derive(Clone, Debug)]
@@ -290,36 +290,62 @@ fn check_etag(etag: &str, raw: &str) -> Result<(), Error> {
 
 /// What keeps a saved agent's file from being read: its name, the place, a
 /// fixed reason and what to do. Never the parser's own words, which quote the
-/// line: a chat may read this, in a relay's findings too.
-fn refusal(id: &str, raw: &str, span: Option<std::ops::Range<usize>>) -> String {
+/// line: a chat may read this, in a relay's findings too. `upgraded` is what
+/// was parsed in the place of an older file.
+fn refusal(id: &str, raw: &str, upgraded: Option<&str>, error: &toml::de::Error) -> String {
     if id == crate::agents_migration::SETUPS_UNREADABLE {
         return "the older saved setups in roles/characters.json could not be read, so none \
                 became a saved agent. Its file in the agents folder says why"
             .into();
     }
-    let kind = match raw.parse::<toml_edit::DocumentMut>() {
-        Ok(_) => Kind::Field,
-        Err(_) => Kind::NotToml,
+    let before = error
+        .span()
+        .and_then(|span| upgraded.unwrap_or(raw).get(..span.start));
+    let kind = if raw.parse::<toml_edit::DocumentMut>().is_err() {
+        Kind::NotToml
+    } else if error.message().starts_with("unknown field") {
+        Kind::AgentKey
+    } else {
+        match before.and_then(field_before) {
+            // An older file may still call its track record this.
+            Some("track_record") if upgraded.is_some() => Kind::Value("notes or track_record"),
+            Some(field) => Kind::Value(field),
+            None => Kind::Field,
+        }
     };
-    // A missing field has no place but the file's start.
-    let before = span
-        .filter(|span| span.start > 0 || kind == Kind::NotToml)
-        .and_then(|span| raw.get(..span.start));
-    let place = before.map_or((0, 0), |before| {
-        let line = before.rsplit('\n').next().unwrap_or_default();
-        (before.matches('\n').count() + 1, line.chars().count() + 1)
-    });
+    // The upgrade moves lines, so a place in it is not the file's.
+    let place = before
+        .filter(|_| upgraded.is_none())
+        .map_or((0, 0), |before| {
+            let line = before.rsplit('\n').next().unwrap_or_default();
+            (before.matches('\n').count() + 1, line.chars().count() + 1)
+        });
     let what = Fault { place, kind }.what(id, "toml");
     format!("agent {id:?}: {what}. Repair it in the agents folder")
+}
+
+/// The field whose value starts where `before` ends, in the program's own
+/// words for it; None for a key that is no field.
+fn field_before(before: &str) -> Option<&'static str> {
+    let key = before.trim_end().strip_suffix('=')?.trim_end();
+    let key = key.trim_end_matches(['"', '\'']);
+    let start = key
+        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .map_or(0, |at| at + 1);
+    AGENT_FIELDS
+        .into_iter()
+        .chain(ENTRY_FIELDS)
+        .find(|field| *field == &key[start..])
 }
 
 pub(crate) fn parse_agent(id: &str, raw: &str) -> Result<SavedAgent, Error> {
     let upgraded = crate::agents_migration::track_record_source(raw);
     let agent: SavedAgent =
         toml::from_str(upgraded.as_deref().unwrap_or(raw)).map_err(|error| {
-            // The upgrade moves lines, so a place in it is not the file's.
-            let span = error.span().filter(|_| upgraded.is_none());
-            Error::new("invalid_definition_source", refusal(id, raw, span))
+            Error::new(
+                "invalid_definition_source",
+                refusal(id, raw, upgraded.as_deref(), &error),
+            )
         })?;
     if agent.schema != SAVED_AGENT_SCHEMA {
         return Err(Error::new(
@@ -334,4 +360,31 @@ pub(crate) fn parse_agent(id: &str, raw: &str) -> Result<SavedAgent, Error> {
         ));
     }
     Ok(agent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field added to the file is one a refusal names.
+    #[test]
+    fn a_refusal_knows_every_field_of_a_saved_agent() {
+        let agent = SavedAgent {
+            track_record: vec![TrackRecordEntry::default()],
+            ..Default::default()
+        };
+        let agent = serde_json::to_value(agent).unwrap();
+        let fields = |value: &serde_json::Value| {
+            let mut fields: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+            fields.sort();
+            fields
+        };
+        let sorted = |known: &[&str]| {
+            let mut known: Vec<_> = known.iter().map(ToString::to_string).collect();
+            known.sort();
+            known
+        };
+        assert_eq!(fields(&agent), sorted(&AGENT_FIELDS));
+        assert_eq!(fields(&agent["track_record"][0]), sorted(&ENTRY_FIELDS));
+    }
 }

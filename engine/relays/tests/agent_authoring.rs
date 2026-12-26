@@ -684,17 +684,49 @@ fn a_broken_saved_agent_is_named_by_its_place_and_not_quoted() {
     let good = SCHEMA_1
         .replace("schema = 1", "schema = 3")
         .replace("[[notes]]", "[[track_record]]");
-    for (from, to, place) in [
+    let old = SCHEMA_1;
+    let unknown = "unknown field. The fields are schema, id, name, instructions, harness, model, \
+                   effort, track_record; those of a track_record entry are at, by, text. Repair";
+    for (good, from, to, said_of_it) in [
         (
+            &*good,
             "\"Write.\"",
             "\"private",
             ", line 4, column 24: not valid TOML",
         ),
         (
+            &good,
             "\"claude-code\"",
             "\"private\"",
-            ", line 5, column 11: a field is missing or has the wrong type",
+            ", line 5, column 11: harness has the wrong type or an unknown value",
         ),
+        (
+            &good,
+            "model =",
+            "private =",
+            &format!(", line 6, column 1: {unknown}"),
+        ),
+        // The file's first character is a place too.
+        (
+            &good,
+            "schema = 3",
+            "private = 3",
+            &format!(", line 1, column 1: {unknown}"),
+        ),
+        // An older file is upgraded as it is read, which moves its lines.
+        (
+            old,
+            "\"medium\"",
+            "\"private\"",
+            ": effort has the wrong type or an unknown value",
+        ),
+        (
+            old,
+            "\"Keeps context\"",
+            "[\"private\"]",
+            ": text has the wrong type or an unknown value",
+        ),
+        (old, "model =", "private =", &format!(": {unknown}")),
     ] {
         let broken = good.replace(from, to);
         assert_ne!(broken, good);
@@ -704,7 +736,7 @@ fn a_broken_saved_agent_is_named_by_its_place_and_not_quoted() {
         let edit = store.agent_edit("writer").unwrap_err().to_string();
         for said in [&unreadable[0].reason, &edit] {
             assert!(!said.contains("private"), "{said}");
-            assert!(said.contains(&format!("writer.toml{place}")), "{said}");
+            assert!(said.contains(&format!("writer.toml{said_of_it}")), "{said}");
         }
     }
 }

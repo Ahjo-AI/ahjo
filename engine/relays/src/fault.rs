@@ -16,6 +16,10 @@ pub(crate) enum Kind {
     NotToml,
     NotFile,
     Field,
+    /// The value of this field, a name from the program and not the file.
+    Value(&'static str),
+    /// A saved agent's file holds a key that is none of its fields.
+    AgentKey,
     Event,
     Issue,
     Upgrade,
@@ -106,6 +110,13 @@ impl Fault {
             Kind::NotToml => "not valid TOML",
             Kind::NotFile => "not a file",
             Kind::Field => "a field is missing or has the wrong type",
+            Kind::Value(field) => &format!("{field} has the wrong type or an unknown value"),
+            Kind::AgentKey => {
+                let (agent, entry) = (AGENT_FIELDS.join(", "), ENTRY_FIELDS.join(", "));
+                &format!(
+                    "unknown field. The fields are {agent}; those of a track_record entry are {entry}"
+                )
+            }
             Kind::Event => "not the event that belongs there",
             Kind::Issue => "its issue is not the full name of one",
             Kind::Upgrade => "not what Ahjo can read there",
@@ -130,6 +141,19 @@ impl Fault {
         )
     }
 }
+
+/// The fields of a saved agent's file, and of an entry in its track record.
+pub(crate) const AGENT_FIELDS: [&str; 8] = [
+    "schema",
+    "id",
+    "name",
+    "instructions",
+    "harness",
+    "model",
+    "effort",
+    "track_record",
+];
+pub(crate) const ENTRY_FIELDS: [&str; 3] = ["at", "by", "text"];
 
 /// Ends what is said of a run the start set aside.
 pub(crate) const THEN_RESTART: &str = ", then restart the node";

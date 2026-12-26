@@ -5,7 +5,9 @@
 #[allow(dead_code)]
 mod run_support;
 use ahjo_relay_engine::{AdmissionFailure, Coordinator, LabExecutor, RunSettings, Store};
-use ahjo_relay_model::{GateKind, GateUpdate, Precondition, RelayChange, ResumeRequest, RunStart};
+use ahjo_relay_model::{
+    GateKind, GateState, GateUpdate, Precondition, RelayChange, ResumeRequest, RunStart,
+};
 use run_support::Scratch;
 use std::collections::BTreeMap;
 
@@ -401,4 +403,46 @@ fn a_run_an_older_node_left_at_a_user_gate_says_why_it_does_not_go_on() {
     let c = open();
     assert_eq!(ledger(), before);
     assert_eq!(c.abort(&id, "user", "").unwrap().status, "canceled");
+}
+
+/// A run that finished at 19d802f6, the last commit whose runs could wait at
+/// a gate for the user; its files are kept as that build wrote them.
+#[test]
+fn a_finished_run_the_user_passed_is_still_shown_with_who_decided() {
+    const RUN: &str = "run_81dc9ff27ca5eab030ce9e79b4e0a4f3";
+    let root = Scratch::new();
+    let runs = root.0.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let recorded =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/passed_user_gate");
+    for ending in ["ndjson", "snapshot.toml", "bindings.toml"] {
+        let name = format!("{RUN}.{ending}");
+        std::fs::copy(recorded.join(&name), runs.join(&name)).unwrap();
+    }
+    let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+
+    let run = c.run(RUN).unwrap();
+    assert!(run.r#final);
+    assert_eq!(run.status, "succeeded");
+    let gates = c.gates(RUN).unwrap();
+    assert_eq!(gates.len(), 1);
+    let GateState::Answered {
+        verdict,
+        by,
+        seat_id,
+    } = &gates[0].state
+    else {
+        panic!("{:?}", gates[0].state);
+    };
+    assert_eq!(
+        (verdict.as_str(), by.as_str(), seat_id.as_deref()),
+        ("pass", "user", Some("seat-7"))
+    );
+    let attempts = c.attempts(RUN, None).unwrap();
+    let verdicts = &attempts.steps[0].attempts[0].verdicts;
+    assert_eq!(verdicts.len(), 1);
+    assert_eq!(verdicts[0].verdict, "pass");
+    assert_eq!(verdicts[0].decided_by, "user");
+    assert_eq!(verdicts[0].reason.text, "Reads well");
+    assert!(!verdicts[0].pending);
 }

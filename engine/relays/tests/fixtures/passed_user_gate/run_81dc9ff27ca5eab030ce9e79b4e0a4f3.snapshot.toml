@@ -1,0 +1,65 @@
+schema = 9
+id = "msn_hello"
+slug = "hello"
+title = "Hello"
+rev = 1
+
+[[input_card]]
+id = "inp_hello"
+title = "Hello"
+goal = "Return the supplied input"
+
+[[step]]
+id = "fmn_work"
+formation = "solo"
+title = "Work"
+[step.brief]
+goal = "Return a short result using the supplied output contract."
+[[step.input]]
+id = "port_in"
+label = "Input"
+[[step.output]]
+id = "port_out"
+label = "Result"
+[[step.seat]]
+id = "seat_work"
+label = "Worker"
+agent = "builder"
+harness = "openai-codex"
+model = "" # harness default
+effort = "medium"
+
+[[end]]
+id = "end_done"
+title = "Done"
+outcome = "done"
+
+[[wire]]
+id = "edge_start"
+from = "inp_hello:out"
+to = "fmn_work:port_in"
+
+[[wire]]
+id = "edge_done"
+from = "fmn_work:port_out"
+to = "gate_review:in"
+
+[[gate]]
+id = "gate_review"
+title = "Review"
+kinds = ["user"]
+
+[[end]]
+id = "end_rejected"
+title = "Rejected"
+outcome = "rejected"
+
+[[wire]]
+id = "edge_pass"
+from = "gate_review:pass"
+to = "end_done:in"
+
+[[wire]]
+id = "edge_fail"
+from = "gate_review:fail"
+to = "end_rejected:in"
