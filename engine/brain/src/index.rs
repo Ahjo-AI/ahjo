@@ -1158,9 +1158,22 @@ impl Open {
             };
             let text = String::from_utf8_lossy(&bytes);
             let body = split(&text).body;
+            // What is only in the file a source was made from is found too.
+            let stored = (page.stored.as_ref()).and_then(|name| sources::text(store, name));
+            let whole = match &stored {
+                Some(stored) => format!("{body}\n\n{stored}"),
+                None => body.to_owned(),
+            };
             let shown = stamp.map_or_else(String::new, Stamp::to_text);
+            let front = front(&page);
             let before = self.held.get(&page.path);
-            if let Some(before) = before {
+            let is_same = match before {
+                Some(before) => is_written(&tx, before, &front, &whole)?,
+                None => false,
+            };
+            if let Some(before) = before
+                && !is_same
+            {
                 erase(&tx, before)?;
             }
             let id = match before {
@@ -1172,7 +1185,7 @@ impl Open {
                     .execute(params![
                         shown,
                         page.is_archived,
-                        front(&page),
+                        front,
                         next(&mut self.change),
                         before.id
                     ])?;
@@ -1187,7 +1200,7 @@ impl Open {
                         page.path,
                         shown,
                         page.is_archived,
-                        front(&page),
+                        front,
                         next(&mut self.change)
                     ])?;
                     let id = tx.last_insert_rowid();
@@ -1197,16 +1210,19 @@ impl Open {
                     id
                 }
             };
+            let held = Held {
+                id,
+                stamp,
+                is_archived: page.is_archived,
+            };
+            if is_same {
+                written.push((page, held));
+                continue;
+            }
             let Tables {
                 pages, sections, ..
             } = tables(page.is_archived);
             let aliases = page.aliases.join(" ");
-            // What is only in the file a source was made from is found too.
-            let stored = (page.stored.as_ref()).and_then(|name| sources::text(store, name));
-            let whole = match &stored {
-                Some(stored) => format!("{body}\n\n{stored}"),
-                None => body.to_owned(),
-            };
             tx.prepare_cached(&format!(
                 "INSERT INTO {pages} (rowid, title, aliases, summary, body) VALUES (?, ?, ?, ?, ?)"
             ))?
@@ -1219,11 +1235,6 @@ impl Open {
                 let row = (id << SECTION_BITS) | at;
                 insert.execute(params![row, page.title, aliases, page.summary, text, name])?;
             }
-            let held = Held {
-                id,
-                stamp,
-                is_archived: page.is_archived,
-            };
             written.push((page, held));
         }
         tx.commit()?;
@@ -1329,6 +1340,20 @@ fn kept(db: &Connection) -> rusqlite::Result<Kept> {
     })
 }
 
+/// Whether what is written of the page `held` is what it says now, `front`,
+/// and its text `whole`. A page read again is most often the same: each one
+/// written shortly before it was read has no stamp, and a start reads it
+/// again. To erase and write a text takes many times as long as to compare
+/// it, and whoever commits waits until all are followed (ahjo-avt4).
+fn is_written(tx: &Connection, held: &Held, front: &str, whole: &str) -> rusqlite::Result<bool> {
+    let pages = tables(held.is_archived).pages;
+    tx.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 FROM item WHERE id = ?1 AND front = ?2) \
+         AND EXISTS (SELECT 1 FROM {pages} WHERE rowid = ?1 AND body = ?3)"
+    ))?
+    .query_row(params![held.id, front, whole], |row| row.get(0))
+}
+
 /// Takes a page's text out, and leaves its number.
 fn erase(tx: &Connection, held: &Held) -> rusqlite::Result<()> {
     let Tables {
@@ -1399,6 +1424,64 @@ mod tests {
             let count = db.query_row("SELECT count(*) FROM item", [], |row| row.get::<_, i64>(0));
             assert_eq!(count.unwrap(), kept, "{format}");
         }
+    }
+
+    /// Erasing and writing every text again kept whoever committed after a
+    /// crash waiting, on a slow machine for a minute (ahjo-avt4).
+    #[test]
+    fn a_start_writes_no_text_again_that_is_the_same() {
+        let (_dir, places) = made();
+        let put = |name: &str, text: &str| {
+            std::fs::write(places.pages.join(format!("{name}.md")), text).unwrap();
+        };
+        let names = ["keel", "mast", "oar"];
+        for name in names {
+            put(name, &format!("# The {name}\n\nOf oak.\n"));
+        }
+        let follow = || {
+            let (index, mut writer, known) = Index::open(&places);
+            let folder = crate::folder::Folder::new(&places.pages, "", known);
+            let unread = writer.open.as_ref().unwrap().unread.len();
+            assert_eq!(writer.follow(&places.pages, &folder.now().unwrap()), None);
+            let of = |word: &str| {
+                let asked = crate::Search {
+                    words: word.into(),
+                    ..Default::default()
+                };
+                let view = index.view().unwrap();
+                view.search(&places.pages, &asked, None)
+                    .unwrap()
+                    .found
+                    .len()
+            };
+            let found = (of("oak"), of("elm"));
+            // Everything the words are kept in.
+            let db = &writer.open.as_ref().unwrap().db;
+            let kept = |table: &str| -> Vec<(i64, Vec<u8>)> {
+                let rows = format!("SELECT id, block FROM {table}_data ORDER BY id");
+                (db.prepare(&rows).unwrap())
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            };
+            let kept = [kept("page"), kept("section")];
+            // As of pages that were read just after they were written, however
+            // long this test takes: the next start reads each again.
+            db.execute("UPDATE item SET stamp = ''", []).unwrap();
+            (unread, found, kept)
+        };
+        let (_, found, first) = follow();
+        assert_eq!(found, (3, 0));
+        let (unread, found, again) = follow();
+        assert_eq!((unread, found), (3, (3, 0)));
+        assert!(first == again, "the same texts were written again");
+
+        // One that is another now is written, alone.
+        put("mast", "# The mast\n\nOf elm.\n");
+        let (unread, found, changed) = follow();
+        assert_eq!((unread, found), (3, (2, 1)));
+        assert!(again != changed);
     }
 
     /// Else another's commit between what it reads and what it writes would

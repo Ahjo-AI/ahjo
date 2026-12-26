@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -40,6 +40,16 @@ impl Drop for Ends<'_> {
     }
 }
 
+/// What each writer heard last, or that it waits for an answer.
+type Heard = Mutex<BTreeMap<usize, String>>;
+
+/// Why nothing goes on: whether the writers wait or are refused, and what
+/// the server says (ahjo-avt4).
+fn told(home: &Home, heard: &Heard) -> String {
+    let server = std::fs::read_to_string(home.dir.path().join("server-said"));
+    format!("{:#?}\n{}", heard.lock().unwrap(), server.unwrap())
+}
+
 /// How long one waits who found the server away.
 const AWAY: Duration = Duration::from_millis(20);
 
@@ -57,7 +67,7 @@ fn is_away(home: &Home, err: &str) -> bool {
 }
 
 /// Writes its own page over and over through the command.
-fn writes(home: &Home, who: usize, said: &Said, is_over: &AtomicBool) {
+fn writes(home: &Home, who: usize, said: &Said, heard: &Heard, is_over: &AtomicBool) {
     let (name, path) = (format!("writer{who}"), format!("notes/writers/w{who}.md"));
     let file = home.dir.path().join(format!("given{who}"));
     let _ends = Ends(is_over);
@@ -73,7 +83,10 @@ fn writes(home: &Home, who: usize, said: &Said, is_over: &AtomicBool) {
         let args = ["write", &path, "-m", "a write", how, "--file", given];
         // One that failed may have been done all the same. Only what was
         // said to be done counts.
+        let hears = |what: &str| heard.lock().unwrap().insert(who, what.into());
+        hears("waits");
         let (_, err, code) = home.run(&args);
+        hears(&format!("{code} {err}"));
         if code == 0 {
             said.lock()
                 .unwrap()
@@ -184,11 +197,22 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
     home.git(&["add", "-A"]);
     home.git(&["commit", "-q", "-m", "first"]);
 
+    // The index holds none of them for sure when they were written just
+    // before it read them, and the next server reads them all again. How fast
+    // the machine is must not say whether that is so here (ahjo-avt4).
+    for file in home.git(&["ls-files", "*.md"]).lines() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(home.pages().join(file));
+        file.unwrap().set_modified(SystemTime::now()).unwrap();
+    }
+
     let (said, is_over) = (Said::default(), AtomicBool::new(false));
+    let heard = Heard::default();
     std::thread::scope(|all| {
         for who in 0..WRITERS {
-            let (home, said, is_over) = (&home, &said, &is_over);
-            all.spawn(move || writes(home, who, said, is_over));
+            let (home, said, heard, is_over) = (&home, &said, &heard, &is_over);
+            all.spawn(move || writes(home, who, said, heard, is_over));
         }
         all.spawn(|| commits(&home, &said, &is_over));
         all.spawn(|| searches(&home, &is_over));
@@ -200,7 +224,11 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
             // Killed at any moment of its work, once it does some.
             let started = Instant::now();
             while served(&said).0 < before + 5 {
-                assert!(started.elapsed() < super::PATIENCE, "nothing is committed");
+                assert!(
+                    started.elapsed() < super::PATIENCE,
+                    "too little is committed: {}",
+                    told(&home, &heard)
+                );
                 std::thread::sleep(Duration::from_millis(5));
             }
             std::thread::sleep(Duration::from_millis(dice.below(400) as u64));
@@ -210,7 +238,11 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         let _serving = home.serve_at_once();
         let started = Instant::now();
         while served(&said).1 < WRITERS {
-            assert!(started.elapsed() < super::PATIENCE, "some never committed");
+            assert!(
+                started.elapsed() < super::PATIENCE,
+                "some never committed: {}",
+                told(&home, &heard)
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     });
