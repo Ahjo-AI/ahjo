@@ -2,7 +2,8 @@
 //! user: the file's name, where in it, one of a few fixed kinds and what to
 //! do. Never a parser's own words, which quote the file, nor the folder.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::path::Path;
 
 /// A line and a column, from 1; 0 is not known.
 pub(crate) type Place = (usize, usize);
@@ -13,6 +14,7 @@ pub(crate) enum Kind {
     TooLong,
     NotJson,
     NotToml,
+    NotFile,
     Field,
     Event,
     Issue,
@@ -28,11 +30,29 @@ pub(crate) struct Fault {
 }
 
 impl Fault {
-    pub fn system(error: &std::io::Error) -> Self {
+    /// Why this file could not be opened, read or replaced.
+    pub fn unreadable(path: &Path, error: &io::Error) -> Self {
+        let other = std::fs::metadata(path).is_ok_and(|found| !found.is_file());
         Self {
             place: (0, 0),
-            kind: Kind::System(error.kind()),
+            kind: match other {
+                true => Kind::NotFile,
+                false => Kind::System(error.kind()),
+            },
         }
+    }
+
+    /// Where a ledger stops short of its last line's end, if it does.
+    pub fn cut(ledger: &[u8]) -> Option<Self> {
+        if ledger.ends_with(b"\n") {
+            return None;
+        }
+        let lines = ledger.iter().filter(|byte| **byte == b'\n').count();
+        let last = ledger.rsplit(|byte| *byte == b'\n').next();
+        Some(Self {
+            place: (lines + 1, last.map_or(0, <[u8]>::len) + 1),
+            kind: Kind::CutOff,
+        })
     }
 
     /// Why this line of a ledger is no event.
@@ -71,9 +91,9 @@ impl Fault {
         }
     }
 
-    /// `ending` is the file's name after the run's id. `restart`: the node
-    /// looks at the file again only when it starts.
-    pub fn said(self, run: &str, ending: &str, restart: bool) -> String {
+    /// What is wrong with the run's file, `ending` being its name after the
+    /// run's id.
+    pub fn what(self, run: &str, ending: &str) -> String {
         let place = match self.place {
             (0, _) => String::new(),
             (line, 0) => format!(", line {line}"),
@@ -84,6 +104,7 @@ impl Fault {
             Kind::TooLong => "longer than an event may be",
             Kind::NotJson => "not valid JSON",
             Kind::NotToml => "not valid TOML",
+            Kind::NotFile => "not a file",
             Kind::Field => "a field is missing or has the wrong type",
             Kind::Event => "not the event that belongs there",
             Kind::Issue => "its issue is not the full name of one",
@@ -91,18 +112,37 @@ impl Fault {
             Kind::Newer => "newer than this build of Ahjo reads",
             Kind::System(kind) => &format!("could not be opened or read ({kind})"),
         };
+        format!("{run}.{ending}{place}: {kind}")
+    }
+
+    /// [`Self::what`] and what to do about it. `restart`: the node looks at
+    /// the file again only when it starts.
+    pub fn said(self, run: &str, ending: &str, restart: bool) -> String {
         let first = match self.kind {
-            Kind::Newer => "Update Ahjo on the node",
-            _ => "Repair it",
-        };
-        let then = if restart {
-            ", then restart the node"
-        } else {
-            ""
+            Kind::Newer => "Update Ahjo on the node, or move",
+            Kind::NotFile => "Move",
+            _ => "Repair it, or move",
         };
         format!(
-            "{run}.{ending}{place}: {kind}. {first}, or move the run's files ({run}.*) out of \
-             the relays' runs folder{then}"
+            "{}. {first} the run's files ({run}.*) out of the relays' runs folder{}",
+            self.what(run, ending),
+            if restart { THEN_RESTART } else { "" }
         )
     }
+}
+
+/// Ends what is said of a run the start set aside.
+pub(crate) const THEN_RESTART: &str = ", then restart the node";
+
+/// Refuses what is not a file: opening a named pipe waits for a writer.
+pub(crate) fn is_file(path: &Path) -> io::Result<()> {
+    if std::fs::metadata(path)?.is_file() {
+        return Ok(());
+    }
+    Err(io::Error::new(ErrorKind::InvalidData, "not a file"))
+}
+
+pub(crate) fn text(path: &Path) -> io::Result<String> {
+    is_file(path)?;
+    std::fs::read_to_string(path)
 }

@@ -2132,19 +2132,33 @@ fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
     assert_ne!(second, first);
     wait_final(&c, &second);
 
-    std::fs::write(&ledger, &whole[..20]).unwrap();
+    let (_, rest) = whole.split_at(20);
+    std::fs::write(&ledger, format!("sk-secret{rest}")).unwrap();
     let ahjo_relay_engine::AdmissionFailure::Refused(error) =
         c.start_relay(keyed("req-1")).unwrap_err()
     else {
         panic!("the start is refused");
     };
     assert_eq!(error.code, "run_unread");
-    let file = format!("{first}.ndjson, line 1, column 21: cut off");
-    assert!(error.message.contains(&file), "{}", error.message);
+    let file = format!("nothing was started: {first}.ndjson, line 1, column 1: not valid JSON");
+    assert!(error.message.starts_with(&file), "{}", error.message);
+    let todo = format!("Move the run's files ({first}.*) out of the relays' runs folder");
+    assert!(error.message.contains(&todo), "{}", error.message);
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
     // Another run is surely the one, or no key was given.
     assert_eq!(c.start_relay(keyed("req-2")).unwrap(), second);
     let third = c.start_relay(request()).unwrap();
     wait_final(&c, &third);
+
+    // A node that died as it wrote the first event had sent out no work.
+    for (key, left) in [("req-3", &whole[..20]), ("req-4", "")] {
+        std::fs::write(&ledger, left).unwrap();
+        let started = c.start_relay(keyed(key)).unwrap();
+        wait_final(&c, &started);
+    }
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
 }
 
 /// `run show` tells a chat why the relay a run froze cannot be read.
@@ -2160,6 +2174,9 @@ fn a_broken_frozen_relay_is_named_and_not_quoted() {
     let told = format!("{id}.snapshot.toml, line 2, column 5: not valid TOML. Repair it");
     assert!(error.message.starts_with(&told), "{}", error.message);
     assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
 }
 
 /// The reopened coordinator resumed the run itself, as #123 decided.

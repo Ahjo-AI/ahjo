@@ -7,8 +7,11 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 /// In a table the bar before the label is written `\|`.
-static WIKI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\\?\|[^\]]*)?\]\]").unwrap());
+static WIKI: LazyLock<Regex> = LazyLock::new(|| {
+    // In one line and with no `[` in it, as the Brain app shows a link: a
+    // `[[` left open is text.
+    Regex::new(r"\[\[([^\]\[|#\n]+?)(?:#[^\]\[|\n]*)?(?:\\?\|[^\]\[\n]*)?\]\]").unwrap()
+});
 static FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\]\(<?([^)>\s]+\.md)(?:#[^)>]*)?>?\)").unwrap());
 
@@ -309,6 +312,15 @@ mod tests {
                 "tiling", "Seams", "mast", "keel", "last", "open", "part", "bench", "my notes"
             ]
         );
+    }
+
+    /// ahjo-j856: one left open is text, and hides no link after it.
+    #[test]
+    fn a_link_ends_in_its_line_and_holds_no_other() {
+        let body = "Left [[ open, then [[mast]].\n\n[[ also [[keel|the\nkeel]] [[hull#a [[b]]\n\
+                    [[rig|the [[sail]] [[[boom]]] [[\n\nLater [[rudder|the rudder]].\n";
+        let found = ["mast", "b", "sail", "boom", "rudder"];
+        assert_eq!(links(body, "notes/rig.md"), found);
     }
 
     #[test]

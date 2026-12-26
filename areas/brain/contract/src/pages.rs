@@ -1076,6 +1076,10 @@ pub struct BrainStatus {
     /// What the gardener's last work failed on, until it ends well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tending_fault: Option<String>,
+    /// An original that the user began to take out for good and that is not
+    /// gone from everywhere yet: what is left, and what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taking_out_fault: Option<String>,
 }
 
 /// What the gardener does, and how each of its jobs last ended.

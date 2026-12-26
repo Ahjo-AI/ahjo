@@ -40,6 +40,7 @@ mod said;
 mod search;
 mod signs;
 mod sources;
+pub mod taking_out;
 mod tend;
 mod vectors;
 mod watch;

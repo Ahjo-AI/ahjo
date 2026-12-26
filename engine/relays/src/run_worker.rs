@@ -299,13 +299,17 @@ fn finalization_path(c: &Coordinator, id: &str) -> PathBuf {
 }
 
 pub(crate) fn pending_finalization(c: &Coordinator, id: &str) -> io::Result<Option<RunEvent>> {
-    match std::fs::read(finalization_path(c, id)) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    let path = finalization_path(c, id);
+    let fault = match crate::fault::text(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(event) => return Ok(Some(event)),
+            Err(error) => crate::fault::Fault::json(error.line(), &error),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => crate::fault::Fault::unreadable(&path, &error),
+    };
+    let said = fault.said(id, "finishing.json", false);
+    Err(io::Error::new(io::ErrorKind::InvalidData, said))
 }
 
 /// Save the exact outcome before any cleanup can make the run non-resumable.

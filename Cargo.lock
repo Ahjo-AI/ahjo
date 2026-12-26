@@ -1889,6 +1889,7 @@ dependencies = [
  "ahjo-node-kit",
  "ahjo-testkit",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

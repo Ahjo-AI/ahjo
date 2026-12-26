@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use ahjo_core::Error;
 use regex::Regex;
@@ -110,12 +111,15 @@ pub fn add(sources: &Path, target: &str, is_external: bool) -> Result<Added, Err
     })
 }
 
+/// How the name of a file begins that is on its way into the store.
+const ADDING: &str = ".adding-";
+
 /// Puts what `from` gives among the sources, unless it is there, and says its
 /// hash and its name there. The hash is of what was stored.
 fn store(sources: &Path, from: &mut impl Read, kind: &str) -> io::Result<(String, String)> {
     let store = sources.join("sha256");
     fs::create_dir_all(&store)?;
-    let next = Unfinished(store.join(format!(".adding-{}", crate::commits::token())));
+    let next = Unfinished(store.join(format!("{ADDING}{}", crate::commits::token())));
     let mut file = File::create_new(&next.0)?;
     let hash = copied(from, &mut file)?;
     file.sync_all()?;
@@ -165,18 +169,179 @@ struct Unfinished(PathBuf);
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        if let Ok(found) = fs::metadata(&self.0) {
-            let mut rights = found.permissions();
-            #[expect(
-                clippy::permissions_set_readonly_false,
-                reason = "it opens a file to everyone on Unix, and this is Windows"
-            )]
-            rights.set_readonly(false);
-            let _ = fs::set_permissions(&self.0, rights);
-        }
-        let _ = fs::remove_file(&self.0);
+        let _ = remove(&self.0);
     }
+}
+
+/// Removes a file of the store, which nobody may write.
+fn remove(file: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if let Ok(found) = fs::metadata(file) {
+        let mut rights = found.permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "it opens a file to everyone on Unix, and this is Windows"
+        )]
+        rights.set_readonly(false);
+        let _ = fs::set_permissions(file, rights);
+    }
+    fs::remove_file(file)
+}
+
+/// How the name of a file begins that is on its way out of the store.
+const ASIDE: &str = ".taking-out-";
+/// After how long a file that was never stored whole is nobody's any more.
+const LEFT_BEHIND: Duration = Duration::from_secs(60 * 60);
+
+/// The folder of the files with this hash; none when it is not there.
+fn shelf(sources: &Path, hash: &str) -> io::Result<Option<PathBuf>> {
+    let store = sources.join("sha256");
+    let shelf = store.join(&hash[..2]);
+    for folder in [&store, &shelf] {
+        match folder.symlink_metadata() {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => {
+                let what = format!("{} is no folder of the store", folder.display());
+                return Err(io::Error::other(what));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(shelf))
+}
+
+/// The files with this hash whose names begin with `before`.
+fn on_shelf(sources: &Path, hash: &str, before: &str) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    if let Some(shelf) = shelf(sources, hash)? {
+        for entry in fs::read_dir(shelf)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let of = (name.strip_prefix(before)).and_then(|name| name.split('.').next());
+            if of == Some(hash) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The stored files with this hash.
+pub fn of_hash(sources: &Path, hash: &str) -> io::Result<Vec<PathBuf>> {
+    on_shelf(sources, hash, "")
+}
+
+/// Moves the files with this hash aside, where no page finds them.
+pub fn set_aside(sources: &Path, hash: &str) -> io::Result<()> {
+    for file in of_hash(sources, hash)? {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        fs::rename(&file, file.with_file_name(format!("{ASIDE}{name}")))?;
+    }
+    synced(sources, hash)
+}
+
+/// Puts the files that were moved aside back where they were. Whether there
+/// were any.
+pub fn put_back(sources: &Path, hash: &str) -> io::Result<bool> {
+    let aside = on_shelf(sources, hash, ASIDE)?;
+    for file in &aside {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        // One that was stored again meanwhile has the same bytes.
+        fs::rename(file, file.with_file_name(&name[ASIDE.len()..]))?;
+    }
+    synced(sources, hash)?;
+    Ok(!aside.is_empty())
+}
+
+/// What the store has of this hash under any name, also on its way in or out.
+pub fn left(sources: &Path, hash: &str) -> io::Result<Vec<PathBuf>> {
+    let mut found = of_hash(sources, hash)?;
+    found.extend(on_shelf(sources, hash, ASIDE)?);
+    found.extend(adding(sources, hash)?.into_iter().map(|(file, _)| file));
+    Ok(found)
+}
+
+/// The files with this hash that are on their way into the store, or that a
+/// program left so that was cut off, each with its age.
+fn adding(sources: &Path, hash: &str) -> io::Result<Vec<(PathBuf, Duration)>> {
+    let entries = match fs::read_dir(sources.join("sha256")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(ADDING) {
+            continue;
+        }
+        // One that is stored meanwhile is there under its own name.
+        let look = || -> io::Result<Option<Duration>> {
+            let is = entry.metadata()?;
+            let is_its =
+                is.is_file() && copied(&mut File::open(entry.path())?, &mut io::sink())? == hash;
+            Ok(is_its.then_some(is.modified()?.elapsed().unwrap_or_default()))
+        };
+        match look() {
+            Ok(age) => found.extend(age.map(|age| (entry.path(), age))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(found)
+}
+
+/// Removes the files that were moved aside for good, and what a program that
+/// was cut off while it stored the same bytes left of them.
+pub fn remove_aside(sources: &Path, hash: &str) -> io::Result<()> {
+    for file in on_shelf(sources, hash, ASIDE)? {
+        remove(&file)?;
+    }
+    synced(sources, hash)?;
+    for (file, age) in adding(sources, hash)? {
+        if age >= LEFT_BEHIND {
+            remove(&file)?;
+        }
+    }
+    Ok(())
+}
+
+/// What became of the names in a folder is on the disk once this returns.
+fn synced(sources: &Path, hash: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(shelf) = shelf(sources, hash)? {
+        File::open(shelf)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = (sources, hash);
+    Ok(())
+}
+
+/// The text of a stored file, whatever it holds.
+pub fn text_of(file: &Path) -> Result<String, Unread> {
+    let kind = (file.extension()).map_or_else(String::new, |kind| kind.to_string_lossy().into());
+    if !is_text(&kind) {
+        return Err(Unread::Binary);
+    }
+    let found = file.metadata().map_err(|_| Unread::Missing)?;
+    if found.len() > MOST_READ {
+        return Err(Unread::TooLarge);
+    }
+    let (_, bytes) = pages::read(file).map_err(|_| Unread::Missing)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Has the index look again at a page whose stored file came after it: it goes
+/// by when the page was last changed.
+pub fn read_again(page: &Path) -> io::Result<()> {
+    (File::options().write(true).open(page)?).set_modified(std::time::SystemTime::now())
+}
+
+/// Whether the file that a page names `name` is in the store.
+pub fn is_stored(sources: &Path, name: &str) -> bool {
+    shelved(sources, name).is_some_and(|(file, _)| file.is_file())
 }
 
 /// The files in `folder`, however deep, with their sizes, by name.

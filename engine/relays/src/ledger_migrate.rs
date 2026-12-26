@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::document_migrate::{self, DocumentKind};
-use crate::fault::{Fault, Kind};
+use crate::fault::{self, Fault, Kind};
 use crate::ledger::LEDGER_SCHEMA;
 
 use serde_json::{Map, Value};
@@ -46,10 +46,10 @@ struct Refused {
     detail: String,
 }
 
-impl From<io::Error> for Refused {
-    fn from(error: io::Error) -> Self {
+impl Refused {
+    fn unreadable(path: &Path, error: &io::Error) -> Self {
         Self {
-            fault: Fault::system(&error),
+            fault: Fault::unreadable(path, error),
             detail: error.to_string(),
         }
     }
@@ -66,10 +66,10 @@ fn migrate_run(runs: &Path, id: &str, ledger: &Path) -> Result<(), (&'static str
     // the process stops between replacements.
     let snapshot = runs.join(format!("{id}.{SNAPSHOT}"));
     let bindings = runs.join(format!("{id}.{BINDINGS}"));
-    let frozen = read_if_there(&bindings).map_err(|error| (BINDINGS, error.into()))?;
+    let frozen = read_if_there(&bindings).map_err(|error| (BINDINGS, error))?;
     let upgraded_bindings =
         upgrade_toml(frozen.as_deref(), upgrade_bindings).map_err(|error| (BINDINGS, error))?;
-    let relay = read_if_there(&snapshot).map_err(|error| (SNAPSHOT, error.into()))?;
+    let relay = read_if_there(&snapshot).map_err(|error| (SNAPSHOT, error))?;
     let frozen = upgraded_bindings
         .as_deref()
         .or(frozen.as_deref())
@@ -89,26 +89,40 @@ fn migrate_run(runs: &Path, id: &str, ledger: &Path) -> Result<(), (&'static str
         })
     })
     .map_err(|error| (SNAPSHOT, error))?;
-    let upgraded_ledger = fs::read_to_string(ledger)
-        .map_err(Refused::from)
-        .and_then(|text| upgrade_ledger(&text))
-        .map_err(|error| (LEDGER, error))?;
+    let text =
+        fault::text(ledger).map_err(|error| (LEDGER, Refused::unreadable(ledger, &error)))?;
+    let upgraded_ledger = upgrade_ledger(&text).map_err(|error| (LEDGER, error))?;
+    // No file of a run changes when its ledger cannot be read: a last line
+    // without its end may be cut short, and rewriting it would hide that.
+    let unread = if upgraded_ledger.is_some() {
+        Fault::cut(text.as_bytes())
+    } else if upgraded_relay.is_some() || upgraded_bindings.is_some() {
+        crate::ledger::parse(text.as_bytes(), id).err()
+    } else {
+        None
+    };
+    if let Some(fault) = unread {
+        let detail = format!("{fault:?}");
+        return Err((LEDGER, Refused { fault, detail }));
+    }
     for (path, ending, contents) in [
         (snapshot.as_path(), SNAPSHOT, upgraded_relay),
         (bindings.as_path(), BINDINGS, upgraded_bindings),
         (ledger, LEDGER, upgraded_ledger),
     ] {
         if let Some(contents) = contents {
-            replace_private(path, &contents).map_err(|error| (ending, error.into()))?;
+            replace_private(path, &contents)
+                .map_err(|error| (ending, Refused::unreadable(path, &error)))?;
         }
     }
     Ok(())
 }
 
-fn read_if_there(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
+fn read_if_there(path: &Path) -> Result<Option<String>, Refused> {
+    match fault::text(path) {
+        Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        read => read.map(Some),
+        Err(error) => Err(Refused::unreadable(path, &error)),
     }
 }
 
@@ -976,6 +990,67 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// An old ledger whose last line has no end is not made whole by its
+    /// upgrade: it is refused, and stays as it is.
+    #[test]
+    fn an_old_ledger_with_an_unended_line_is_refused_as_it_is() {
+        let dir = ahjo_testkit::fresh_dir("ledger-unended");
+        let ledger = dir.join("run_old.ndjson");
+        let text = "{\"schema\":3,\"type\":\"run_started\"}";
+        fs::write(&ledger, text).unwrap();
+        let refused = migrate(&dir).unwrap();
+        let told = "run_old.ndjson, line 1, column 34: cut off before its end.";
+        assert!(refused["run_old"].starts_with(told), "{refused:?}");
+        assert_eq!(fs::read_to_string(&ledger).unwrap(), text);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nor do the files beside a ledger that cannot be read change, though
+    /// the ledger itself needs no upgrade.
+    #[test]
+    fn the_files_beside_an_unread_ledger_stay_as_they_are() {
+        let dir = ahjo_testkit::fresh_dir("ledger-unread-bindings");
+        let bindings = dir.join("run_a.bindings.toml");
+        let old = "schema = 6\nrun_id = \"run_a\"\nmission_id = \"rly_a\"\nmission_slug = \"a\"\nmission_rev = 1\ninput_card_id = \"inp_a\"\n";
+        let whole = format!(
+            "{{\"schema\":{LEDGER_SCHEMA},\"ts\":\"t\",\"run_id\":\"run_a\",\"seq\":1,\"type\":\"run_started\",\"actor\":\"user\"}}\n"
+        );
+        for (ledger, stays) in [(format!("{whole}{{\"seq\""), true), (whole, false)] {
+            fs::write(&bindings, old).unwrap();
+            fs::write(dir.join("run_a.ndjson"), ledger).unwrap();
+            let refused = migrate(&dir).unwrap();
+            assert_eq!(refused.contains_key("run_a"), stays, "{refused:?}");
+            assert_eq!(fs::read_to_string(&bindings).unwrap() == old, stays);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Opening a named pipe waits for a writer: it is refused unopened.
+    #[test]
+    fn a_named_pipe_is_refused_and_not_waited_for() {
+        let dir = ahjo_testkit::fresh_dir("ledger-pipe");
+        fs::write(dir.join("run_b.ndjson"), "{\"type\":\"run_started\"}\n").unwrap();
+        for name in ["run_a.ndjson", "run_b.snapshot.toml"] {
+            let made = std::process::Command::new("mkfifo")
+                .arg(dir.join(name))
+                .status();
+            assert!(made.unwrap().success());
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let runs = dir.clone();
+        std::thread::spawn(move || tell.send(migrate(&runs).unwrap()));
+        let refused = told
+            .recv_timeout(ahjo_testkit::timeout(std::time::Duration::from_secs(10)))
+            .expect("the migration does not wait for the pipe");
+        assert_eq!(
+            refused["run_a"],
+            "run_a.ndjson: not a file. Move the run's files (run_a.*) out of the relays' runs \
+             folder, then restart the node"
+        );
+        assert!(refused["run_b"].starts_with("run_b.snapshot.toml: not a file."));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A migrated ledger stays private, even when the ledger was readable

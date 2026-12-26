@@ -300,7 +300,7 @@ fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
     let retitle = |cx: &mut VisualTestContext, title: &str| {
         click(cx, "relay-card-fmn_fix");
         until(cx, "the step's panel", |cx| {
-            has(cx, "step-title") && !has(cx, "input-start")
+            has(cx, "step-title") && !has(cx, "run-input-0")
         });
         click(cx, "step-title");
         cx.simulate_keystrokes("ctrl-a");
@@ -309,7 +309,7 @@ fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
     retitle(cx, "Repair");
     click(cx, "canvas-start-inp_bug");
     until(cx, "the input's panel in its place", |cx| {
-        has(cx, "input-start")
+        has(cx, "run-input-0")
     });
     assert!(saved(&running, r#"title = "Repair""#));
     // Undo works on the open card, which stays.
@@ -514,32 +514,48 @@ fn an_ends_panel_says_how_a_run_ends_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_inputs_panel_starts_a_run(cx: &mut TestAppContext) {
+fn an_inputs_panel_says_what_a_run_takes(cx: &mut TestAppContext) {
     let running = start(false);
+    // The card also gives an output, with a long explanation.
+    let takes = r#"inputs = [{ name = "report", kind = "text", required = true }]"#;
+    let gives = r#"outputs = [{ name = "change", kind = "text", required = false, from = "fmn_fix:port_out", description = "What was changed and why, the files it touches, how it was tried and what was left for later, so that the next person need not ask." }]"#;
+    let relay = RELAY.replace(takes, &format!("{takes}\n{gives}"));
+    std::fs::write(&running.relay, relay).unwrap();
     let cx = open(cx, &running);
     open_relay(cx, &running);
     // The ▶ starts a run; the names under it open the card's panel.
     click(cx, "canvas-start-inp_bug");
-    until(cx, "the input's panel", |cx| has(cx, "input-start"));
+    until(cx, "the input's panel", |cx| has(cx, "run-input-0"));
     // What a run takes is the card's own: one more, named and saved.
     assert!(has(cx, "run-input-0") && !has(cx, "run-input-1"));
     click(cx, "add-input");
     until(cx, "a blank input", |cx| has(cx, "input-name-1"));
     click(cx, "input-name-1");
     cx.simulate_input("severity");
+    // A long explanation wraps: its field grows with it.
+    let tall = |cx: &mut VisualTestContext| bounds(cx, "input-about-1").unwrap().size.height;
+    let one_line = tall(cx);
+    let output = bounds(cx, "output-about-0").unwrap().size.height;
+    assert!(output > one_line * 2., "so does one already written");
+    click(cx, "input-about-1");
+    cx.simulate_input(&"how much it hurts whoever meets it, ".repeat(6));
+    cx.run_until_parked();
+    assert!(tall(cx) > one_line * 2., "it is read whole");
+    click(cx, "input-optional-1");
     click(cx, "step-save");
     until(cx, "the input saved", |_| {
-        std::fs::read_to_string(&running.relay)
-            .unwrap()
-            .contains(r#"name = "severity""#)
+        let relay = std::fs::read_to_string(&running.relay).unwrap();
+        relay
+            .split_once(r#"name = "severity""#)
+            .is_some_and(|(_, rest)| {
+                rest.contains("how much it hurts") && !rest.contains("required = true")
+            })
     });
     // A notification, the default, is the only way to ask about a gate
     // he decides: no choice is offered.
     click(cx, "canvas-start-inp_bug");
-    until(cx, "the panel again", |cx| has(cx, "input-start"));
+    until(cx, "the panel again", |cx| has(cx, "run-input-0"));
     assert!(!has(cx, "channel-session"));
-    click(cx, "input-start");
-    until(cx, "the start form", |cx| has(cx, "run-start-actions"));
 }
 
 #[gpui::test]

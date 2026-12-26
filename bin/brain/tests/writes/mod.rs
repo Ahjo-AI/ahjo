@@ -207,6 +207,17 @@ fn an_edit_replaces_what_is_there_exactly_once() {
             holds(&err, &["edit 1: ", "exactly once"]);
         }
     }
+    // One that would change nothing says nothing of the page (ahjo-royf).
+    let same = |page: &str, old: &str| {
+        let args = ["edit", page, "-m", "x", "--old", old, "--new", old];
+        let (_, err, code) = home.run(&args);
+        assert_ne!(code, 0);
+        holds(&err, &["edit 1: its old and new text are the same"]);
+        err
+    };
+    let said = same("hull", "Round");
+    assert_eq!(same("hull", "absent words"), said);
+    assert_eq!(same("no such page", "Round"), said);
     assert_eq!(text(&home, HULL), before);
     let (out, err, code) = edit(&["Round", "Nearly round", "Nearly", "Almost"]);
     assert_eq!((err.as_str(), code), ("", 0));
