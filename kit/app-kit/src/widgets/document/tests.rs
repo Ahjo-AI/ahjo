@@ -787,15 +787,12 @@ fn a_copy_of_quoted_code_is_code_again() {
     }
 }
 
-/// The brain counts links outside code (`engine/brain/src/links.rs`, whose
-/// test has most of these pages), and shows here what it counts. They differ
-/// where a fence is not closed as it should be. Nobody closed it: its words
-/// are code here, to the end of what they are in, and text there, so that no
-/// link is lost for a mark left out. After a list's mark it is closed at the
-/// margin, or a line in it stands less far in than its fence: code here, text
-/// there.
 /// Pages with code in lists and quotes, and how many links to `knots` each
-/// has outside its code. A link to `x` is always code.
+/// has outside its code. A link to `x` is always code. The brain counts links
+/// by the same rule (`engine/brain/src/links.rs`, whose test has most of these
+/// pages), but where nobody closed a fence: its words are code here, to the
+/// end of what they are in, and text there, so that no link is lost for a
+/// mark left out. ahjo-l6gx has the other shapes in which they differ.
 pub(in crate::widgets) const CODES: &[(&str, usize)] = &[
     ("- ```\n  [[x]]\n  ```\n\n[[knots]]\n", 1),
     ("- ```\n  [[x]]\n  ```\n[[knots]]\n```\n[[x]]\n```\n", 1),
