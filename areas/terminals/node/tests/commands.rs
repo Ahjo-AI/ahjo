@@ -11,6 +11,7 @@ use ahjo_testkit::node::Node as TestNode;
 use ahjo_testkit::tmux::{
     Server, capture, compile_program, eventually, eventually_async, runs_in, session_text,
 };
+use ahjo_testkit::warden::Warden;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1153,27 +1154,15 @@ async fn cli_launches_on_the_offered_users_scratch_server() {
     node.stop().await;
 }
 
-/// A tmux server stopped as by Ctrl+Z: it takes questions and answers none.
-/// It goes on when this is dropped, so it can be ended.
-struct Stopped(String);
-
-impl Stopped {
-    fn new(server: &Server) -> Stopped {
-        let stopped = Stopped(server.display("theirs", "#{pid}"));
-        stopped.signal("-STOP");
-        stopped
-    }
-
-    fn signal(&self, signal: &str) {
-        let mut kill = std::process::Command::new("kill");
-        assert!(kill.args([signal, &self.0]).status().unwrap().success());
-    }
-}
-
-impl Drop for Stopped {
-    fn drop(&mut self) {
-        self.signal("-CONT");
-    }
+/// Stops a tmux server as Ctrl+Z does: it takes questions and answers none.
+/// It goes on when the warden is dropped or the test process dies, so that it
+/// can be ended.
+fn stopped(server: &Server) -> Warden {
+    let pid = server.display("theirs", "#{pid}");
+    let goes_on = Warden::new(r#"kill -CONT "$1""#, &[pid.as_ref()]);
+    let mut stop = std::process::Command::new("kill");
+    assert!(stop.args(["-STOP", &pid]).status().unwrap().success());
+    goes_on
 }
 
 /// ahjo-5cua: one server that does not answer holds up no command for the
@@ -1190,7 +1179,9 @@ async fn a_server_that_does_not_answer_holds_up_no_command_for_the_others() {
     other.new_session("theirs", 80, 24);
     // Which of its panes is active only its server says.
     other.run(&["new-session", "-d", "-s", "split", "sleep 600"]);
-    other.run(&["split-window", "-t", "split", "sleep 600"]);
+    let asks =
+        "printf 'Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\n\\nEsc to cancel\\n'; sleep 600";
+    other.run(&["split-window", "-t", "split", asks]);
     let config = format!(
         "[terminals]\nsocket = {:?}\nusers = {{ guest = {:?} }}\n",
         own.socket_path(),
@@ -1216,9 +1207,24 @@ async fn a_server_that_does_not_answer_holds_up_no_command_for_the_others() {
     let before = call("session_list", json!({})).await.unwrap();
     assert_eq!(named(&before), (3, vec![]), "{before}");
 
-    let stopped = Stopped::new(&other);
+    // One of its two panes asks, which its screen says once it is quiet.
+    let split = |answer: &Value| {
+        let sessions = answer["sessions"].as_array().unwrap().iter();
+        let mut split = sessions.filter(|session| session["name"] == "split");
+        split.next().unwrap()["state"].clone()
+    };
+    eventually_async("the question seen", async || {
+        let listed = call("session_list", json!({})).await.unwrap();
+        (split(&listed) == "needs-input").then_some(())
+    })
+    .await;
+    let asking = call("session_wait", json!({})).await.unwrap();
+    assert_eq!(split(&asking), "needs-input", "{asking}");
+
+    let stopped = stopped(&other);
     // The first to ask finds out.
     let listed = call("session_list", json!({})).await.unwrap();
+    assert_eq!(split(&listed), "needs-input", "{listed}");
     assert_eq!(named(&listed), (3, vec!["\"guest\"".into()]), "{listed}");
     let why = listed["unlisted"][0]["why"].as_str().unwrap();
     assert!(why.contains("did not answer within"), "{why}");
@@ -1231,6 +1237,8 @@ async fn a_server_that_does_not_answer_holds_up_no_command_for_the_others() {
     call("session_send", send).await.unwrap();
     let waited = call("session_wait", json!({})).await.unwrap();
     assert_eq!(named(&waited), (3, vec!["\"guest\"".into()]), "{waited}");
+    // Its silence is no change to what it asks.
+    assert_eq!(split(&waited), "needs-input", "{waited}");
     let searched = call("session_search", json!({ "query": "x" })).await;
     assert_eq!(searched.unwrap()["unlisted"][0]["user"], "guest");
     for (command, args) in [

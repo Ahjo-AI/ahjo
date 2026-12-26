@@ -202,8 +202,10 @@ pub(crate) async fn works(ctx: &Ctx, pane: PaneId, program: &str) -> Result<bool
     Ok(harness::working(kind, &screen))
 }
 
-/// A question on the active pane takes precedence over a running turn.
-/// Without a harness screen, use the engine's activity observation.
+/// A question on the active pane takes precedence over a running turn. When
+/// its server cannot say which pane is active, any that asks counts, so an
+/// agent that waits is never told as done. Without a harness screen, use the
+/// engine's activity observation.
 fn observe(
     ctx: &Ctx,
     info: &SessionInfo,
@@ -211,13 +213,9 @@ fn observe(
     kind: Option<Harness>,
     text: Option<String>,
 ) -> (SessionState, Option<String>, Option<String>) {
-    let question = pane
-        .and_then(|pane| {
-            info.waiting
-                .iter()
-                .find(|(id, _)| *id == pane)
-                .map(|(_, question)| question.clone())
-        })
+    let question = (info.waiting.iter())
+        .find(|(id, _)| pane.is_none_or(|pane| *id == pane))
+        .map(|(_, question)| question.clone())
         .or_else(|| ahjo_term::waiting::waiting(text.as_deref().unwrap_or_default().lines()));
     let working = kind
         .zip(pane)

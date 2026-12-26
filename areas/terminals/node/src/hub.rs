@@ -14,6 +14,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Event, Events, Kind};
@@ -33,7 +34,8 @@ use ahjo_terminals_contract::commands::UnlistedServer;
 const PANE_BITS: u32 = 24;
 const PANE_MASK: u32 = (1 << PANE_BITS) - 1;
 
-/// How long a launched or renamed session may take to show in the list.
+/// How long a server may take to be listed for a command, and a launched or
+/// renamed session to show in the list.
 const LISTED_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long a command waits for a server that did not answer the last time:
@@ -492,23 +494,21 @@ impl Hub {
     /// Returns once every server's sessions are listed afresh with their
     /// panes ([`Engine::fresh`], [`Engine::ready`]), so a command sees the
     /// sessions there are now, though nobody looks at the list meanwhile. One
-    /// that did not answer before holds nobody up again: [`Hub::unlisted`]
+    /// that does not answer in time holds nobody up again: [`Hub::unlisted`]
     /// has it, and [`Hub::session`] refuses its sessions.
     pub async fn ready(&self) -> Result<()> {
         let mut asked = JoinSet::new();
         for server in &self.servers {
             let (engine, was_silent) = (server.engine.clone(), server.is_silent());
+            let by = Instant::now() + LISTED_WITHIN;
             asked.spawn(async move {
-                let listed = async {
-                    engine.fresh().await;
-                    engine.ready().await;
-                };
-                let wait = if was_silent {
-                    SILENT_WAIT
+                if was_silent {
+                    let _ = timeout(SILENT_WAIT, engine.fresh()).await;
                 } else {
-                    LISTED_WITHIN
-                };
-                tokio::time::timeout(wait, listed).await.is_ok() || was_silent
+                    engine.fresh_within(LISTED_WITHIN).await;
+                }
+                let is_silent = engine.unlisted().is_some_and(|it| it.is_silent);
+                is_silent || (timeout_at(by, engine.ready()).await).is_ok()
             });
         }
         while let Some(listed) = asked.join_next().await {
@@ -625,7 +625,7 @@ impl Hub {
                 }
             }
         };
-        tokio::time::timeout(LISTED_WITHIN, listed)
+        timeout(LISTED_WITHIN, listed)
             .await
             .context("the new session did not show up")?;
         Ok((session, warning))
@@ -659,14 +659,14 @@ impl Hub {
             }) {
                 // A busy session can miss the ask, so it is asked again.
                 server.engine.refresh_facts();
-                let changed = tokio::time::timeout(Duration::from_millis(250), changes.changed());
+                let changed = timeout(Duration::from_millis(250), changes.changed());
                 if let Ok(changed) = changed.await {
                     changed.context("the node is stopping")?;
                 }
             }
             anyhow::Ok(dedicated)
         };
-        tokio::time::timeout(LISTED_WITHIN, listed)
+        timeout(LISTED_WITHIN, listed)
             .await
             .context("the session's issue did not show up")?
     }
@@ -689,7 +689,7 @@ impl Hub {
                 }
             }
         };
-        tokio::time::timeout(LISTED_WITHIN, listed)
+        timeout(LISTED_WITHIN, listed)
             .await
             .context("the new name did not show up")?;
         Ok(())

@@ -62,6 +62,10 @@ const NO_SERVER_RETRY: Duration = Duration::from_secs(1);
 /// ([`Unlisted::is_silent`]): a stopped tmux takes a question and never answers.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(4);
 
+/// How long who asks for a listing waits for the screens it reads too. One
+/// that shows more slowly is read on, until someone asks again.
+const SCREENS_WITHIN: Duration = Duration::from_secs(1);
+
 /// Scrollback lines kept per pane in memory. Zero for now: at vt100's cell
 /// size, 50 panes of 200 columns with 1000 lines each would be hundreds of
 /// megabytes. Scrollback search is a later design question (issue #3).
@@ -202,7 +206,7 @@ struct State {
     /// Why the last listing failed, if it did: the sessions and their names
     /// are then those of an earlier one, or none.
     unlisted: Option<String>,
-    /// It failed because the server did not answer in [`ANSWERS_WITHIN`].
+    /// It failed because the server did not answer in time.
     is_silent: bool,
     /// When the last listing that did not fail was made.
     listed_at: Option<SystemTime>,
@@ -855,6 +859,29 @@ impl Engine {
         })
     }
 
+    /// Returns as [`Engine::fresh`] does, or once `wait` is over: the server
+    /// is then silent ([`Unlisted::is_silent`]) until it has been listed,
+    /// even if it would answer each question of a listing in time.
+    pub async fn fresh_within(&self, wait: Duration) {
+        if tokio::time::timeout(wait, self.fresh()).await.is_ok() {
+            return;
+        }
+        let told = {
+            let mut state = self.shared.state.lock().unwrap();
+            let told = !state.is_silent;
+            if told {
+                state.unlisted = Some(no_answer(wait));
+                state.is_silent = true;
+            }
+            told
+        };
+        if told {
+            self.shared.bump();
+        }
+        // The listing under way may have ended just before.
+        self.relist();
+    }
+
     /// Has the server listed again, without waiting for it.
     pub fn relist(&self) {
         self.shared.wake.notify_one();
@@ -1281,9 +1308,9 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         });
         let read = read.await.unwrap_or_else(|_| {
             is_silent = true;
-            Err(anyhow!(no_answer()))
+            Err(anyhow!(no_answer(ANSWERS_WITHIN)))
         });
-        let unlisted = match read {
+        let (unlisted, discovered) = match read {
             Ok((found, discovers, discovered)) => {
                 for id in marked {
                     if !found.iter().any(|(listed, _)| *listed == id) {
@@ -1353,17 +1380,19 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                     ));
                     tasks.insert(id, task);
                 }
-                if let Some(discovered) = &discovered {
-                    is_silent = !read_unfollowed(&shared, discovered).await;
-                }
                 // Without it, a session renamed since keeps its old name here.
                 let is_unread = discovers && discovered.is_none();
-                (is_silent.then(no_answer))
-                    .or(is_unread.then(|| "the sessions' panes could not be read".to_owned()))
+                let unlisted =
+                    is_unread.then(|| "the sessions' panes could not be read".to_owned());
+                (unlisted, discovered)
             }
             Err(error) => {
-                eprintln!("ahjo: listing sessions: {error:#}");
-                Some(format!("{error:#}"))
+                let why = format!("{error:#}");
+                // Once, not at each listing of a server that stays so.
+                if shared.state.lock().unwrap().unlisted.as_ref() != Some(&why) {
+                    eprintln!("ahjo: listing sessions: {why}");
+                }
+                (Some(why), None)
             }
         };
         let failed = unlisted.is_some();
@@ -1372,9 +1401,10 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
             if unlisted.is_none() {
                 state.listed_at = Some(SystemTime::now());
             }
+            let mut tells = state.unlisted != unlisted;
             state.unlisted = unlisted;
             state.is_silent = is_silent;
-            let mut tells = !std::mem::replace(&mut state.listed, true);
+            tells |= !std::mem::replace(&mut state.listed, true);
             // Followers read the panes of an engine that is not lazy.
             for session in state.sessions.values_mut().filter(|_| shared.lazy) {
                 tells |= !std::mem::replace(&mut session.was_read, true);
@@ -1384,23 +1414,39 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
         if tells {
             shared.bump();
         }
+        // The server has answered, whatever becomes of its screens.
+        let mut reading = std::pin::pin!(async {
+            if let Some(discovered) = &discovered {
+                read_unfollowed(&shared, discovered).await;
+            }
+        });
+        let is_read = tokio::time::timeout(SCREENS_WITHIN, &mut reading).await;
         // One that is silent still had not answered who asked meanwhile.
         let answered = match is_silent {
             true => shared.asks.load(Ordering::SeqCst),
             false => asked,
         };
         shared.listings.send_replace(answered);
+        if is_read.is_err() {
+            tokio::select! {
+                () = &mut reading => {}
+                // What was not read yet is due in the listing asked for.
+                () = shared.wake.notified() => shared.wake.notify_one(),
+            }
+        }
 
         // Wait for something to change. A follower hears of sessions from
         // tmux. With none, for sessions nobody follows, or after a listing
         // that failed, look again after a moment, but only while someone
-        // looks at the list.
+        // looks at the list. A silent server is asked until it answers,
+        // whoever looks: until then commands for it are refused.
         let looked_at = shared.lookers.load(Ordering::SeqCst) > 0;
+        let again = is_silent || looked_at && (tasks.is_empty() || shared.lazy || failed);
         let msg = tokio::select! {
             _ = &mut stopped => break,
             msg = rx.recv() => msg,
             () = shared.wake.notified() => None,
-            _ = tokio::time::sleep(NO_SERVER_RETRY), if looked_at && (tasks.is_empty() || shared.lazy || failed) => None,
+            _ = tokio::time::sleep(NO_SERVER_RETRY), if again => None,
         };
         let mut msgs: Vec<SupervisorMsg> = msg.into_iter().collect();
         while let Ok(msg) = rx.try_recv() {
@@ -1457,11 +1503,8 @@ async fn follow_when_needed(
     follow(shared, session, requests, supervisor).await;
 }
 
-fn no_answer() -> String {
-    format!(
-        "its server did not answer within {} s",
-        ANSWERS_WITHIN.as_secs()
-    )
+fn no_answer(within: Duration) -> String {
+    format!("its server did not answer within {} s", within.as_secs())
 }
 
 struct ListedPane {
@@ -1647,15 +1690,16 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
 /// opening it. A session is read when the listing says it wrote since its
 /// last read and has gone quiet, as a prompt does, so a quiet session costs
 /// nothing and a busy one a capture every [`BUSY_READ`]. `capture-pane`
-/// only reads: the session gets no client, size or activity from it. False
-/// once the server does not answer ([`ANSWERS_WITHIN`]).
-async fn read_unfollowed(shared: &Shared, found: &Discovery) -> bool {
+/// only reads: the session gets no client, size or activity from it. Ends
+/// at a screen the server does not show in [`ANSWERS_WITHIN`]. A session not
+/// read to its end, then or when this is dropped, is still due.
+async fn read_unfollowed(shared: &Shared, found: &Discovery) {
     let now = tokio::time::Instant::now();
-    let due: Vec<(String, Vec<PaneId>)> = {
-        let mut state = shared.state.lock().unwrap();
+    let due: Vec<_> = {
+        let state = shared.state.lock().unwrap();
         state
             .sessions
-            .iter_mut()
+            .iter()
             .filter(|(_, session)| !session.following)
             .filter_map(|(id, session)| {
                 let wrote = found.activity.get(id).copied();
@@ -1669,14 +1713,11 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) -> bool {
                     Some((at, settled, _)) if at == wrote => !settled && quiet,
                     Some((_, _, when)) => quiet || now.duration_since(when) >= BUSY_READ,
                 };
-                due.then(|| {
-                    session.read = Some((wrote, quiet, now));
-                    (id.clone(), session.panes.clone())
-                })
+                due.then(|| (id.clone(), session.panes.clone(), (wrote, quiet, now)))
             })
             .collect()
     };
-    for (session, panes) in due {
+    for (session, panes, read) in due {
         let mut changed = false;
         for id in panes {
             let target = format!("%{id}");
@@ -1685,7 +1726,7 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) -> bool {
             let text = match tokio::time::timeout(ANSWERS_WITHIN, asked).await {
                 Ok(Ok(text)) => text,
                 Ok(Err(_)) => continue,
-                Err(_) => return false,
+                Err(_) => return,
             };
             let waiting = crate::waiting::waiting(text.lines());
             let mut state = shared.state.lock().unwrap();
@@ -1701,11 +1742,13 @@ async fn read_unfollowed(shared: &Shared, found: &Discovery) -> bool {
                 changed = true;
             }
         }
+        if let Some(session) = shared.state.lock().unwrap().sessions.get_mut(&session) {
+            session.read = Some(read);
+        }
         if changed {
             shared.bump();
         }
     }
-    true
 }
 
 fn forget_session(shared: &Shared, id: &str) {
