@@ -49,7 +49,8 @@ mod delivery;
 use answering::Answering;
 pub use answering::Unanswered;
 pub use delivery::{
-    Asked, Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, Typist, Untaken,
+    Asked, Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, SCREEN_WAIT, Typist,
+    Untaken,
 };
 use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 

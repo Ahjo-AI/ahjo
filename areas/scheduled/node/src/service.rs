@@ -68,6 +68,8 @@ const SCHEDULED: &str = "scheduled";
 /// renamed session.
 const SCHEDULER: &str = "agent:ahjo";
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+// ahjo-ui5v: a prompt for a screen that is never read goes in all the same.
+const _: () = assert!(ahjo_term::SCREEN_WAIT.as_millis() + 1000 < SEND_TIMEOUT.as_millis());
 const VALIDATE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TARGETS: usize = 32;
 const MAX_PROMPT: usize = 64 * 1024;

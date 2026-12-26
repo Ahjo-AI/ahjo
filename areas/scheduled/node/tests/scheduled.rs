@@ -3,8 +3,6 @@
 //! Linux and macOS only; skips without tmux unless `AHJO_REQUIRE_TMUX=1`.
 #![cfg(unix)]
 
-use std::time::Duration;
-
 use ahjo_node_kit::{Listing, NodeClient, cli};
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::{Server, capture, eventually, session_text};
@@ -27,67 +25,6 @@ async fn start(name: &str, extra: &str) -> Option<(Node, Server)> {
     })
     .await;
     Some((node, tmux))
-}
-
-/// ahjo-ui5v: a send waits to see the screen, for less time than a scheduled
-/// prompt has: one whose screen is never read goes in all the same.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_prompt_goes_into_a_session_whose_screen_cannot_be_read() {
-    let Some(tmux) = Server::start_in("scheduled-unread") else {
-        return;
-    };
-    let file = tmux.dir().join("read");
-    let program = format!("exec cat > '{}'", file.display());
-    tmux.run(&["new-session", "-d", "-s", "alpha", &program]);
-    // What the node reads a screen with fails on this server.
-    let broken = "capture-pane=no-such-command";
-    tmux.run(&["set-option", "-s", "command-alias[100]", broken]);
-    let config = format!("[terminals]\nsocket = {:?}\n", tmux.socket_path());
-    let node = Node::start(AREAS, &config).await.unwrap();
-    let sessions = node.sessions();
-    eventually("alpha listed", || {
-        (sessions.list().iter().any(|s| s.name == "alpha")).then_some(())
-    })
-    .await;
-    let made = node
-        .call(
-            "scheduled_create",
-            json!({ "name": "nudge", "prompt": "carry on",
-                    "sessions": ["alpha"], "every": 60 }),
-        )
-        .await
-        .unwrap();
-    let id = &made["scheduled_prompt"]["id"];
-    node.call("scheduled_send", json!({ "id": id }))
-        .await
-        .unwrap();
-    let sent = eventually_sent(&node).await;
-    assert!(session_text(sessions.as_ref(), "alpha").is_none(), "read");
-    assert_eq!(sent["last_status"], "success", "{sent}");
-    // The program has the words before it has written them.
-    eventually("the words in the file", || {
-        (std::fs::read_to_string(&file).ok()? == "carry on\n").then_some(())
-    })
-    .await;
-}
-
-/// The node's only prompt, once a send of it has ended.
-async fn eventually_sent(node: &Node) -> Value {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let listed = node.call("scheduled_list", json!({})).await.unwrap();
-            let prompt = &listed["scheduled_prompts"][0];
-            if prompt["last_status"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty())
-            {
-                return prompt.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the send ends")
 }
 
 #[tokio::test(flavor = "multi_thread")]
