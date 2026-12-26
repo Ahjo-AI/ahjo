@@ -10,11 +10,11 @@
 //! letter, a new line is a step of its own to undo, and composed text is
 //! noted for undo when it is finished, not when it begins.
 
-use super::merge::line_puts;
+use super::merge::{line_puts, word_puts};
 use super::pane;
 use super::syntax::{self, Carry, Lang, Token};
 use super::typing;
-use super::undo::{TextEdit, TextHistory, TextState, put_at, starts_word};
+use super::undo::{Forgotten, TextEdit, TextHistory, TextState, put_at, starts_word};
 use crate::theme::{FAMILY, Theme, alpha, size, theme};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -383,22 +383,37 @@ impl Code {
 
     /// Makes the text `text`, which has what somebody else wrote besides, as
     /// [`Document::join`](super::document::Document::join) does.
-    pub fn join(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.put_beside(text, true, cx);
+    pub fn join(&mut self, text: &str, cx: &mut Context<Self>) -> Forgotten {
+        self.put_beside(text, true, cx)
     }
 
-    fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) {
+    /// Makes the text `text` as one step to undo, the selection where it was
+    /// in the words. It is the page's own doing, so also where nobody types.
+    pub fn change_to(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.text == text {
             return;
         }
         let puts = line_puts(&self.text, text);
-        self.history.put(&self.text, &puts, stays);
+        let place = |at| put_at(&puts, at);
+        let chosen = place(self.selected.start)..place(self.selected.end);
+        self.snapshot(TextEdit::Whole);
+        self.text = text.to_owned();
+        self.after_change(chosen, cx);
+    }
+
+    fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) -> Forgotten {
+        if self.text == text {
+            return Forgotten::default();
+        }
+        let puts = word_puts(&self.text, text);
+        let forgotten = self.history.put(&self.text, &puts, stays);
         for r in [&mut self.selected].into_iter().chain(&mut self.marked) {
             *r = put_at(&puts, r.start)..put_at(&puts, r.end);
         }
         self.text = text.to_owned();
         self.reindex();
         cx.notify();
+        forgotten
     }
 
     /// The text was changed in place: find its lines again, select `sel`.
@@ -724,6 +739,12 @@ impl Code {
     /// The first line in view (0-based).
     pub fn top_line(&self) -> usize {
         self.line_at_row(self.top).0
+    }
+
+    /// Whether it may be typed in, the caret and the keyboard left alone.
+    pub fn set_editable(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.editable = on;
+        cx.notify();
     }
 
     /// Turns editing on or off. On, the caret lands at the start of the

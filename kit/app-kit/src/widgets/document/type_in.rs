@@ -8,10 +8,10 @@ use super::map::{Block, Item, Kind, Span, Style};
 use super::view::{Document, DocumentEvent, moved};
 use crate::menu::MenuRow;
 use crate::widgets::field::{self, CARET};
-use crate::widgets::merge::line_puts;
+use crate::widgets::merge::word_puts;
 use crate::widgets::select;
 use crate::widgets::typing::{next, previous, word_left, word_right};
-use crate::widgets::undo::{TextEdit, same_ends};
+use crate::widgets::undo::{Forgotten, TextEdit, same_ends};
 use gpui::{
     App, Bounds, Context, Div, ElementInputHandler, Entity, EntityInputHandler, KeyBinding, Pixels,
     Point, Stateful, TextLayout, UTF16Selection, Window, WrappedLineLayout, actions, fill, point,
@@ -303,20 +303,23 @@ impl Document {
 
     /// Makes the text `text`, which has what somebody else wrote besides:
     /// undoing goes on with what was typed here and never takes theirs out.
-    pub fn join(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.put_beside(text, true, cx);
+    /// Steps that wrote over theirs are forgotten.
+    pub fn join(&mut self, text: &str, cx: &mut Context<Self>) -> Forgotten {
+        self.put_beside(text, true, cx)
     }
 
-    fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) {
+    fn put_beside(&mut self, text: &str, stays: bool, cx: &mut Context<Self>) -> Forgotten {
         let was = self.typing.text.clone();
-        if was != text {
-            let caret = self.caret_stands();
-            self.typing.put_beside(&line_puts(&was, text), stays);
-            self.became(&was, cx);
-            if let Some(stood) = caret {
-                self.hold_caret(stood);
-            }
+        if was == text {
+            return Forgotten::default();
         }
+        let caret = self.caret_stands();
+        let forgotten = self.typing.put_beside(&word_puts(&was, text), stays);
+        self.became(&was, cx);
+        if let Some(stood) = caret {
+            self.hold_caret(stood);
+        }
+        forgotten
     }
 
     /// The text was `was` and is another now.

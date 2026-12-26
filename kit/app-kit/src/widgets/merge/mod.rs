@@ -10,6 +10,7 @@
 mod pieces;
 pub mod rows;
 
+pub(crate) use pieces::word_puts;
 pub use pieces::{Kind, Merge, Row, Side, Sign, line_puts};
 
 use crate::theme::{Theme, alpha, fade, size};

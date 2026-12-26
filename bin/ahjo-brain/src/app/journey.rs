@@ -5,6 +5,7 @@
 use super::*;
 use crate::brain::Over;
 use crate::brain::made::{INBOX, Made, Server};
+use ahjo_app_kit::widgets::merge::Side;
 use ahjo_testkit::app::{bounds, click, held_still, until};
 use gpui::{TestAppContext, VisualTestContext, size};
 use std::time::Duration;
@@ -2190,4 +2191,155 @@ fn words_made_again_while_it_saves_are_saved(cx: &mut TestAppContext) {
         saved.contains("Three more.") && saved.contains("Theirs."),
         "{saved}"
     );
+}
+
+fn four_lines() -> (Made, Server) {
+    let (made, server) = sea_and_wood();
+    made.put(TIDES, "# Tides\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n");
+    (made, server)
+}
+
+const TIDES: &str = "sea/tides.md";
+
+/// Reads the page again until it has `words` that somebody else wrote.
+fn comes_in(app: &Entity<BrainApp>, ed: &Entity<Editor>, words: &str, cx: &mut VisualTestContext) {
+    until(cx, "theirs to come in", |cx| {
+        app.update(cx, |a, cx| a.look_again(cx));
+        ed.read_with(cx, |ed, cx| ed.text(cx).contains(words))
+    });
+}
+
+/// A draft opened while the brain is away and turned over to its Markdown,
+/// which is typed in once the brain is back; theirs, picked there, is what
+/// the page becomes and nothing goes over it.
+#[gpui::test]
+fn theirs_picked_in_a_markdown_opened_while_away_stays(cx: &mut TestAppContext) {
+    let (made, server) = four_lines();
+    let asks = |made: &Made| {
+        ahjo_app_kit::link::server::runtime()
+            .block_on(made.at(&[&server.url]).show(TIDES))
+            .unwrap()
+    };
+    let was = asks(&made);
+    let (app, cx) = open((&made, &server.url), 1440., None, cx);
+    let page = Page {
+        may_type: false,
+        ..reader::page_of(
+            &app.read_with(cx, |a, _| a.data.clone().unwrap()),
+            None,
+            TIDES,
+        )
+    };
+    let theirs = was.text.replace("Two.", "Two theirs.");
+    made.put(TIDES, &theirs);
+    let shown = asks(&made);
+    // As the app opens a page read from this computer.
+    let ed = app.update(cx, |a, cx| {
+        let paper = Paper::new(cx);
+        (paper.document).update(cx, |d, cx| d.open(was.text.clone(), page.clone(), cx));
+        let draft = Draft {
+            path: TIDES.into(),
+            text: was.text.replace("Two.", "Two mine."),
+            base: was.text.clone(),
+            version: Some(was.version.clone()),
+            goes_by_itself: true,
+        };
+        let opened = editor::Opened {
+            path: TIDES.into(),
+            title: "Tides".into(),
+            version: Some(was.version.clone()),
+            draft: Some(draft),
+            fresh: None,
+            lock: Some(Lock::Away),
+        };
+        let (data, reader) = (a.data.clone().unwrap(), Some(a.reader.clone()));
+        a.editor(&data, opened, paper, page.clone(), reader, cx)
+    });
+    app.update_in(cx, |_, window, cx| {
+        ed.update(cx, |ed, cx| {
+            ed.turn_over(window, cx);
+            ed.reread(&shown, false, false, page.clone(), cx);
+            assert!(ed.is_both() && ed.is_over());
+            ed.picked(|| Side::Theirs);
+            ed.save(cx);
+        });
+    });
+    until(cx, "the save to end", |cx| {
+        ed.read_with(cx, |ed, _| !ed.is_saving())
+    });
+    assert_eq!(made.committed(TIDES), theirs);
+    ed.update(cx, |ed, cx| {
+        assert_eq!(ed.text(cx), theirs);
+        let code = ed.code.clone().unwrap();
+        code.update(cx, |c, cx| c.replace_all(&[0..0], "Typed.\n", cx));
+        assert!(ed.text(cx).starts_with("Typed.\n"), "it is typed in again");
+    });
+}
+
+/// Places far apart that were changed in the Markdown are apart to undo
+/// too: what somebody else wrote between them goes in, and a word that was
+/// never saved comes back.
+#[gpui::test]
+fn a_word_taken_out_in_the_markdown_comes_back_over_theirs(cx: &mut TestAppContext) {
+    let (made, server) = four_lines();
+    let (app, cx) = open((&made, &server.url), 1440., Some(TIDES), cx);
+    let ed = writing(&app, cx);
+    caret_after(&ed, "One", cx);
+    cx.simulate_input(" precious");
+    cx.simulate_keystrokes("ctrl-e");
+    ed.update(cx, |ed, cx| {
+        ed.code.clone().unwrap().update(cx, |c, cx| {
+            let text = c.text().replace("One precious", "One");
+            let text = text.replace("Four.", "Four more.");
+            c.replace_all(&[0..c.text().len()], &text, cx);
+        })
+    });
+    cx.simulate_keystrokes("ctrl-e");
+    let text = made.committed(TIDES);
+    made.put(TIDES, &text.replace("Two.", "Two theirs."));
+    saves(&ed, cx);
+    undone_until(&ed, "One precious", true, cx);
+    let text = ed.read_with(cx, |ed, cx| ed.text(cx).to_owned());
+    assert!(text.contains("Two theirs."), "{text}");
+    assert!(bounds(cx, "undo-anew").is_none());
+}
+
+/// Where somebody else changed the words that undo or redo would bring
+/// back, the page says so, until that was seen.
+#[gpui::test]
+fn undo_that_starts_anew_is_said_once(cx: &mut TestAppContext) {
+    let (made, server) = four_lines();
+    let (app, cx) = open((&made, &server.url), 1440., Some(TIDES), cx);
+    let ed = writing(&app, cx);
+    caret_after(&ed, "Two", cx);
+    cx.simulate_input(" words of mine");
+    undone_until(&ed, "Two ", false, cx);
+    let text = made.committed(TIDES);
+    made.put(TIDES, &text.replace("Two.", "Quite another of theirs"));
+    comes_in(&app, &ed, "theirs", cx);
+    shown(cx, "undo-anew");
+    click(cx, "undo-seen");
+    gone(cx, "undo-anew");
+    cx.simulate_keystrokes("ctrl-y");
+    let text = ed.read_with(cx, |ed, cx| ed.text(cx).to_owned());
+    assert_eq!(text, made.committed(TIDES));
+}
+
+/// The brain has words already whose save got no answer: made again here,
+/// they are there once.
+#[gpui::test]
+fn words_the_brain_has_already_are_not_made_again_twice(cx: &mut TestAppContext) {
+    let (made, server) = four_lines();
+    let (app, cx) = open((&made, &server.url), 1440., Some(TIDES), cx);
+    let ed = writing(&app, cx);
+    caret_after(&ed, "Two", cx);
+    cx.simulate_input(" mine");
+    undone_until(&ed, "Two ", false, cx);
+    let text = made.committed(TIDES).replace("Two.", "Two mine.");
+    made.put(TIDES, &text);
+    comes_in(&app, &ed, "Two mine", cx);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("ctrl-y");
+        assert_eq!(ed.read_with(cx, |ed, cx| ed.text(cx).to_owned()), text);
+    }
 }

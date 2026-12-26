@@ -8,6 +8,7 @@
 //! differs from the step after it, so a long page's ring is not hundreds of
 //! copies of the page.
 
+use super::merge::word_puts;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -100,6 +101,118 @@ pub fn put_at(puts: &[Put], i: usize) -> usize {
     now + i - was
 }
 
+/// What somebody else wrote, on its way into the texts of the steps.
+enum Beside {
+    /// Still to be put in.
+    Goes(Put),
+    /// Already there, where the step wrote the same.
+    Stands(Range<usize>),
+}
+
+/// What makes the text `was` of `after`, the one a step made of it: each
+/// place of its own, however far apart they are.
+fn step_puts(after: &str, was: &str) -> Vec<Put> {
+    // Only the lines from the first to the last that differ are compared.
+    let (head, tail) = same_ends(after, was);
+    let from = after[..head].rfind('\n').map_or(0, |i| i + 1);
+    let end = after.len() - tail;
+    let tail = after[end..].find('\n').map_or(0, |i| tail - i - 1);
+    let mut puts = word_puts(
+        &after[from..after.len() - tail],
+        &was[from..was.len() - tail],
+    );
+    for (at, _) in &mut puts {
+        *at = at.start + from..at.end + from;
+    }
+    puts
+}
+
+/// Whether a word would go on from the end of `one` into `two`.
+fn is_one_word(one: &str, two: &str) -> bool {
+    let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    is_word(one.chars().next_back()) && is_word(two.chars().next())
+}
+
+/// `theirs` in a text that has `mine` at the same place `at`, where one of
+/// the two is the other and more. None: they are not the same words.
+fn once(at: usize, theirs: &str, mine: &str) -> Option<Vec<Beside>> {
+    let stands = |from: usize, len: usize| Beside::Stands(from..from + len);
+    let goes = |at: usize, words: &str| Beside::Goes((at..at, words.to_owned()));
+    if theirs == mine {
+        return Some(vec![stands(at, mine.len())]);
+    }
+    if theirs.is_empty() || mine.is_empty() {
+        return None;
+    }
+    let end = at + mine.len();
+    if let Some(rest) = theirs.strip_prefix(mine)
+        && !is_one_word(mine, rest)
+    {
+        return Some(vec![stands(at, mine.len()), goes(end, rest)]);
+    }
+    if let Some(rest) = theirs.strip_suffix(mine)
+        && !is_one_word(rest, mine)
+    {
+        return Some(vec![goes(at, rest), stands(at, mine.len())]);
+    }
+    if let Some(rest) = mine.strip_prefix(theirs)
+        && !is_one_word(theirs, rest)
+    {
+        return Some(vec![stands(at, theirs.len())]);
+    }
+    let rest = mine.strip_suffix(theirs)?;
+    (!is_one_word(rest, theirs)).then(|| vec![stands(end - theirs.len(), theirs.len())])
+}
+
+/// `beside`, which is of one text, as it is of the text that `step` makes of
+/// that one. Where the step wrote over the same place it is left out; None
+/// where it `stays`.
+fn carried(beside: Vec<Beside>, step: &[Put], stays: bool) -> Option<Vec<Beside>> {
+    let mut out = Vec::with_capacity(beside.len());
+    let mut step = step.iter().peekable();
+    let (mut gone, mut come) = (0, 0);
+    for it in beside {
+        let at = match &it {
+            Beside::Goes((at, _)) | Beside::Stands(at) => at.clone(),
+        };
+        while let Some((over, with)) = step.next_if(|(over, _)| over.end <= at.start && *over != at)
+        {
+            gone += over.len();
+            come += with.len();
+        }
+        let now = at.start + come - gone..at.end + come - gone;
+        let over = (step.peek()).filter(|(over, _)| over.start < at.end || *over == at);
+        match (it, over) {
+            (Beside::Goes((_, words)), None) => out.push(Beside::Goes((now, words))),
+            (Beside::Stands(_), None) => out.push(Beside::Stands(now)),
+            (Beside::Goes((_, mut words)), Some((over, with))) if *over == at => {
+                match once(now.start, &words, with) {
+                    Some(its) => out.extend(its),
+                    None if at.is_empty() => {
+                        if is_one_word(&words, with) {
+                            words.push(' ');
+                        }
+                        out.push(Beside::Goes((now, words)));
+                    }
+                    None if stays => return None,
+                    None => {}
+                }
+            }
+            _ if stays => return None,
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// Which steps were forgotten, as something had to stay in the text that a
+/// step wrote over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    pub undo: bool,
+    pub redo: bool,
+}
+
 /// Texts as they stood, the newest whole.
 #[derive(Default)]
 struct Stack {
@@ -165,32 +278,33 @@ impl Stack {
     }
 
     /// Makes `puts`, made in the text `now` the newest of these leads to,
-    /// in all of them too.
-    fn put(&mut self, now: &str, puts: &[Put], stays: bool) {
-        let (mut after, mut puts) = (now.to_string(), puts.to_vec());
+    /// in all of them too. True where some were forgotten for it.
+    fn put(&mut self, now: &str, puts: &[Put], stays: bool) -> bool {
+        let mut after = now.to_string();
+        let mut beside: Vec<_> = puts.iter().cloned().map(Beside::Goes).collect();
         let mut states = vec![];
+        let mut is_cut = false;
         while let Some(mut state) = self.pop() {
-            let (head, tail) = same_ends(&state.text, &after);
-            let step = head..after.len() - tail;
-            let mut its = vec![];
-            for (at, with) in puts {
-                if at.end <= step.start {
-                    its.push((at, with));
-                } else if at.start >= step.end {
-                    let place = |i: usize| i + state.text.len() - after.len();
-                    its.push((place(at.start)..place(at.end), with));
-                } else if stays {
-                    *self = Self::default();
-                    return self.push_all(states);
-                }
-            }
-            puts = its;
+            let step = step_puts(&after, &state.text);
+            let Some(its) = carried(beside, &step, stays) else {
+                self.clear();
+                is_cut = true;
+                break;
+            };
+            beside = its;
+            let puts: Vec<Put> = (beside.iter())
+                .filter_map(|it| match it {
+                    Beside::Goes(put) => Some(put.clone()),
+                    Beside::Stands(_) => None,
+                })
+                .collect();
             state.selected = put_at(&puts, state.selected.start)..put_at(&puts, state.selected.end);
             after = std::mem::take(&mut state.text);
             state.text = with_puts(&after, &puts);
             states.push(state);
         }
         self.push_all(states);
+        is_cut
     }
 
     fn push_all(&mut self, newest_first: Vec<TextState>) {
@@ -250,13 +364,16 @@ impl TextHistory {
     }
 
     /// `puts` were made in the text `now` beside the steps: undoing and
-    /// redoing keep them. In a step that wrote over the same place they go
+    /// redoing keep them, and a step that wrote the same words there does not
+    /// write them twice. In a step that wrote over the same place they go
     /// with it, or where they must `stay`, that step and those past it are
     /// forgotten.
-    pub fn put(&mut self, now: &str, puts: &[Put], stays: bool) {
-        self.undo.put(now, puts, stays);
-        self.redo.put(now, puts, stays);
+    pub fn put(&mut self, now: &str, puts: &[Put], stays: bool) -> Forgotten {
         self.open = None;
+        Forgotten {
+            undo: self.undo.put(now, puts, stays),
+            redo: self.redo.put(now, puts, stays),
+        }
     }
 
     /// Whether there is a step to undo, or to redo.
@@ -457,6 +574,63 @@ mod tests {
         h.put(texts[2], &puts, false);
         let now = h.undo(state("a c\nz y\n")).unwrap();
         assert_eq!(h.undo(now).unwrap().text, texts[0]);
+    }
+
+    /// What makes `now` of the text before it, put in beside the steps from
+    /// `texts`, the last of which is there; then every text undo gives.
+    fn undone_beside(texts: &[&str], now: &str) -> (Vec<String>, Forgotten) {
+        let mut h = TextHistory::default();
+        let (last, steps) = texts.split_last().unwrap();
+        for text in steps {
+            h.record(state(text), TextEdit::Whole, Instant::now());
+        }
+        let forgotten = h.put(last, &word_puts(last, now), true);
+        let (mut on, mut all) = (state(now), vec![]);
+        while let Some(back) = h.undo(on) {
+            all.push(back.text.clone());
+            on = back;
+        }
+        (all, forgotten)
+    }
+
+    #[test]
+    fn a_step_that_changed_places_far_apart_keeps_what_comes_between() {
+        let was = "one mine\n\ntwo\n\nthree\n";
+        let now = "one\n\ntwo\n\nthree more\n";
+        let (all, forgotten) = undone_beside(&[was, now], &now.replace("two", "two theirs"));
+        assert_eq!(all, [was.replace("two", "two theirs")]);
+        assert_eq!(forgotten, Forgotten::default());
+        let (all, forgotten) = undone_beside(&[was, now], &now.replace("three more", "other"));
+        assert!(all.is_empty() && forgotten.undo && !forgotten.redo);
+    }
+
+    #[test]
+    fn words_a_step_wrote_too_are_there_once() {
+        let beside = |steps: &[&str], now: &str| undone_beside(steps, now).0;
+        // Each is a text of undo, back from "two.".
+        let steps = ["two mine more.", "two mine.", "two ."];
+        let all = |now| beside(&[steps[0], steps[1], steps[2], "two."], now);
+        assert_eq!(all("two mine more."), ["two mine more."; 3]);
+        assert_eq!(all("two mine."), ["two mine.", "two mine.", steps[0]]);
+        // Also with more of theirs before or after.
+        let after = all("two mine, theirs.");
+        assert_eq!(after[2], "two mine, theirs more.");
+        assert_eq!(
+            beside(&["two mine.", "two."], "two theirs mine."),
+            ["two theirs mine."]
+        );
+        // A new line of theirs in the same place does not hide it.
+        let new = beside(&["two mine.\n", "two.\n"], "two mine.\nnew\n");
+        assert_eq!(new, ["two mine.\nnew\n"]);
+        // The start of a longer word is not the same word, and two words
+        // side by side stay two.
+        let part = beside(&["two on.", "two."], "two only.");
+        assert_eq!(part, ["two only on."]);
+        assert_eq!(all("two theirs.")[1], "two theirs mine.");
+        // Taken out again by a step past it, it may not go: that step is
+        // forgotten.
+        let (all, forgotten) = undone_beside(&["two.", "two mine.", "two."], "two mine.");
+        assert_eq!((all.len(), forgotten.undo), (1, true));
     }
 
     #[test]

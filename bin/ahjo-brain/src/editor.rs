@@ -25,7 +25,7 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::merge::{self, Choice, Merge, OnChoice, Side};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::syntax::MARKDOWN;
-use ahjo_app_kit::widgets::undo::{put_at, with_puts};
+use ahjo_app_kit::widgets::undo::{Forgotten, with_puts};
 use ahjo_app_kit::{Error, frame};
 use gpui::{
     Anchor, AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, FocusHandle,
@@ -186,6 +186,8 @@ pub struct Editor {
     can_keep: bool,
     /// It is asked whether to discard what was typed.
     is_discarding: bool,
+    /// Steps that were forgotten, until the user has seen that.
+    forgotten: Forgotten,
     /// A note not yet in the brain.
     fresh: Option<Fresh>,
     /// The note's summary as last filled from its words.
@@ -312,6 +314,7 @@ impl Editor {
             is_kept: None,
             can_keep: true,
             is_discarding: false,
+            forgotten: Forgotten::default(),
             fresh: opened.fresh,
             filled,
             focus: cx.focus_handle(),
@@ -582,13 +585,17 @@ impl Editor {
         let page = self.typed_page();
         let document = self.paper.document.clone();
         document.update(cx, |d, cx| d.set_page(page, cx));
+        if let Some(code) = &self.code {
+            code.update(cx, |c, cx| c.set_editable(self.lock.is_none(), cx));
+        }
         if is_kept || self.is_saving() || self.base.version.as_ref() == Some(&shown.version) {
             return;
         }
         let (text, version) = (shown.text.clone(), shown.version.clone());
         if !self.unsaved(cx) {
-            self.put_together(&text.clone(), &text.clone(), text, version, cx);
-            self.stand = Stand::Fine;
+            if self.put_together(&text.clone(), &text.clone(), text, version, cx) {
+                self.stand = Stand::Fine;
+            }
         } else if was_away {
             self.changed_by_others(text, version, cx);
         }
@@ -747,6 +754,7 @@ impl Editor {
     /// Puts the page back as the brain has it: what was typed is gone.
     fn discard(&mut self, cx: &mut Context<Self>) {
         self.is_discarding = false;
+        self.forgotten = Forgotten::default();
         self.code = None;
         let stand = std::mem::replace(&mut self.stand, Stand::Fine);
         if let Stand::Both { merge, version, .. } = stand {
@@ -1137,8 +1145,7 @@ impl Editor {
             if !self.is_of_before(cx) {
                 self.others += lines_of_others(&self.base.text, self.text(cx), &theirs);
             }
-            self.put_together(&both, &both, theirs, version, cx);
-            return true;
+            return self.put_together(&both, &both, theirs, version, cx);
         }
         let stand = Stand::Both {
             merge,
@@ -1152,7 +1159,9 @@ impl Editor {
     /// Makes `both` of the text and `theirs`, which is what the brain has
     /// from now on. What is only theirs goes in beside the steps to undo,
     /// which gives `beside`; what the user gave up of their own is a step,
-    /// and the texts before it are of an era before.
+    /// and the texts before it are of an era before. Only a text that became
+    /// `both` has `theirs` as its base: false, and nothing is saved, where
+    /// it did not.
     fn put_together(
         &mut self,
         both: &str,
@@ -1160,7 +1169,8 @@ impl Editor {
         theirs: String,
         version: String,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let mut forgotten = Forgotten::default();
         let mut is_new_era = self.is_of_before(cx) || both != beside;
         // Under the Markdown is the page as it was when that was opened,
         // which a step goes back to.
@@ -1168,27 +1178,30 @@ impl Editor {
         if self.code.is_some() && document.read(cx).typed_in() == self.era {
             let under = Merge::of(&self.base.text, document.read(cx).text(), &theirs);
             match under.text() {
-                Some(under) => document.update(cx, |d, cx| d.join(&under, cx)),
+                Some(under) => forgotten = document.update(cx, |d, cx| d.join(&under, cx)),
                 None => is_new_era = true,
             }
         }
         if !self.is_of_before(cx) {
-            match &self.code {
+            let now = match &self.code {
                 Some(code) => code.update(cx, |c, cx| c.join(beside, cx)),
                 None => document.update(cx, |d, cx| d.join(beside, cx)),
+            };
+            forgotten.undo |= now.undo;
+            forgotten.redo |= now.redo;
+        }
+        self.forgotten.undo |= forgotten.undo;
+        self.forgotten.redo |= forgotten.redo;
+        if self.text(cx) != both {
+            match &self.code {
+                Some(code) => code.update(cx, |c, cx| c.change_to(both, cx)),
+                None => document.update(cx, |d, cx| d.change_to(both, None, cx)),
             }
         }
         if self.text(cx) != both {
-            match &self.code {
-                Some(code) => code.update(cx, |c, cx| {
-                    let puts = merge::line_puts(c.text(), both);
-                    let chosen = c.selection();
-                    c.replace_all(&[0..c.text().len()], both, cx);
-                    let place = |at| put_at(&puts, at);
-                    c.select(place(chosen.start)..place(chosen.end), cx);
-                }),
-                None => document.update(cx, |d, cx| d.change_to(both, None, cx)),
-            }
+            let why = "The page did not take in what somebody else wrote.";
+            self.not_saved(Stand::Refused(why.into()), cx);
+            return false;
         }
         self.era += usize::from(is_new_era);
         self.set_typed_in(self.era, cx);
@@ -1196,6 +1209,7 @@ impl Editor {
             text: theirs,
             version: Some(version),
         };
+        true
     }
 
     /// Whether the two are on show to be put together. A record's never are.
@@ -1236,7 +1250,9 @@ impl Editor {
         let (theirs, version) = (merge.theirs(), version.clone());
         let beside = merge.clone().text_with(Side::Mine);
         self.stand = Stand::Fine;
-        self.put_together(&text, &beside, theirs, version, cx);
+        if !self.put_together(&text, &beside, theirs, version, cx) {
+            return;
+        }
         match self.unsaved(cx) {
             true => self.save(cx),
             false => self.goes_on(cx),
@@ -1482,7 +1498,29 @@ impl Editor {
                 let words = format!("Somebody else changed this page. {kept}.");
                 (words, Some(show.into_any_element()))
             }
-            _ => return None,
+            _ => {
+                let words = match self.forgotten {
+                    Forgotten { undo: true, .. } => {
+                        "Undo starts anew from here: somebody else changed words of an earlier step."
+                    }
+                    Forgotten { redo: true, .. } => {
+                        "What you undid cannot be made again: somebody else changed those words."
+                    }
+                    _ => return None,
+                };
+                let seen = pane::act(t, "undo-seen", "OK")
+                    .debug_selector(|| "undo-seen".into())
+                    .on_click(cx.listener(|me, _, _, cx| {
+                        me.forgotten = Forgotten::default();
+                        cx.notify();
+                    }));
+                return Some(
+                    div()
+                        .debug_selector(|| "undo-anew".into())
+                        .child(self.over_words(words.into(), [seen.into_any_element()], t))
+                        .into_any_element(),
+                );
+            }
         };
         Some(self.over_words(words, act, t))
     }

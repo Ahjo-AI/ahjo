@@ -1,7 +1,6 @@
 //! What must hold however a page is typed in, undone and saved while
 //! somebody else changes it: no word is lost, on either side.
 use super::*;
-use ahjo_app_kit::widgets::merge::Side;
 use std::collections::BTreeSet;
 
 const PAGE: &str = "sea/tides.md";
@@ -31,9 +30,13 @@ fn marks(text: &str, whose: char) -> BTreeSet<String> {
 /// The page as it is typed in by the user and by somebody else.
 struct Two<'a, 'b> {
     made: &'a Made,
+    /// None while the brain is away.
+    server: Option<Server>,
     app: Entity<BrainApp>,
     ed: Entity<Editor>,
     cx: &'b mut VisualTestContext,
+    /// Saves fail too, and the brain goes away.
+    is_rough: bool,
     seeded: Seeded,
     words: usize,
     /// Somebody else's marks that must be in the brain.
@@ -42,6 +45,23 @@ struct Two<'a, 'b> {
 }
 
 impl Two<'_, '_> {
+    /// Goes on for `steps`, saves and ends.
+    fn go(mut self, steps: usize) {
+        for _ in 0..steps {
+            self.goes_on();
+        }
+        self.turns_back_to_the_words();
+        self.saves();
+        self.ends();
+    }
+
+    /// Said as it is done too, for a wait that never ends.
+    fn does(&mut self, what: impl Into<String>) {
+        let what = what.into();
+        println!("{what}");
+        self.did.push(what);
+    }
+
     fn text(&mut self) -> String {
         self.ed.read_with(self.cx, |ed, cx| ed.text(cx).to_owned())
     }
@@ -84,7 +104,7 @@ impl Two<'_, '_> {
         } else {
             self.cx.simulate_input(&format!(" {word}"));
         }
-        self.did.push(format!("types {word}"));
+        self.does(format!("types {word}"));
     }
 
     /// Takes out a word, whoever wrote it.
@@ -98,7 +118,7 @@ impl Two<'_, '_> {
         let left = marks(&self.text(), 't');
         let word_has = marks(&word, 't');
         (self.theirs).retain(|mark| !word_has.contains(mark) || left.contains(mark));
-        self.did.push(format!("erases {word}"));
+        self.does(format!("erases {word}"));
     }
 
     fn steps(&mut self, key: &str) {
@@ -106,7 +126,7 @@ impl Two<'_, '_> {
         for _ in 0..n {
             self.cx.simulate_keystrokes(key);
         }
-        self.did.push(format!("{key} {n} times"));
+        self.does(format!("{key} {n} times"));
     }
 
     /// Undoes, saves, makes it again and saves that.
@@ -165,7 +185,7 @@ impl Two<'_, '_> {
         if text != self.made.committed(PAGE) {
             self.made.put(PAGE, text);
         }
-        self.did.push(did);
+        self.does(did);
     }
 
     fn is_both(&mut self) -> bool {
@@ -182,7 +202,7 @@ impl Two<'_, '_> {
     /// against what the brain has then.
     fn saves(&mut self) {
         let mut mine = marks(&self.text(), 'u');
-        self.did.push("saves".into());
+        self.does("saves");
         self.cx.simulate_keystrokes("ctrl-s");
         if self.seeded.below(3) == 0 && !self.is_both() {
             // Not to be judged by what was there as it began.
@@ -191,7 +211,7 @@ impl Two<'_, '_> {
                 1 => self.steps("ctrl-z"),
                 _ => self.steps("ctrl-y"),
             }
-            self.did.push("while it saves".into());
+            self.does("while it saves");
             self.save_ends();
             mine = marks(&self.text(), 'u');
             self.cx.simulate_keystrokes("ctrl-s");
@@ -206,7 +226,7 @@ impl Two<'_, '_> {
                 ed.show_both(true, cx);
                 ed.picked(|| [Side::Mine, Side::Theirs][seeded.below(2)])
             });
-            self.did.push(format!("leaves {left:?}"));
+            self.does(format!("leaves {left:?}"));
             for (whose, kept) in [('u', &mut mine), ('t', &mut self.theirs)] {
                 let taken = marks(&taken, whose);
                 kept.retain(|mark| taken.contains(mark) || !marks(&left, whose).contains(mark));
@@ -240,6 +260,7 @@ impl Two<'_, '_> {
             "{lost:?} of the user's: {:#?}\n{saved}",
             self.did
         );
+        self.are_there_once(&saved);
         self.theirs_are_there();
     }
 
@@ -256,7 +277,7 @@ impl Two<'_, '_> {
 
     /// Leaves the page and comes back to it, in an editor of its own.
     fn leaves(&mut self) {
-        self.did.push("leaves the page".into());
+        self.does("leaves the page");
         let mine = marks(&self.text(), 'u');
         turns_to(&self.app, "sea/kelp.md", self.cx);
         until_saved(&self.app, self.cx);
@@ -273,12 +294,69 @@ impl Two<'_, '_> {
         );
     }
 
-    fn goes_on(&mut self) {
+    fn turns_over(&mut self) {
+        self.ed
+            .update_in(self.cx, |ed, window, cx| ed.turn_over(window, cx));
+        self.does("the Markdown");
+    }
+
+    fn turns_back_to_the_words(&mut self) {
         if self.is_both() && self.ed.read_with(self.cx, |ed, _| ed.is_both_shown()) {
             self.ed.update(self.cx, |ed, cx| ed.show_both(false, cx));
-            self.did.push("back to the words".into());
+            self.does("back to the words");
         }
-        match self.seeded.below(20) {
+    }
+
+    /// Presses Ctrl+S where nothing can come of it.
+    fn saves_in_vain(&mut self, why: &str) {
+        self.does(format!("saves in vain: {why}"));
+        self.cx.simulate_keystrokes("ctrl-s");
+        self.save_ends();
+        self.turns_back_to_the_words();
+    }
+
+    /// The brain goes away, is typed on without, and comes back.
+    fn is_away(&mut self) {
+        self.does("the brain goes away");
+        self.server = None;
+        for _ in 0..1 + self.seeded.below(4) {
+            match self.seeded.below(6) {
+                0 | 1 => self.types(),
+                2 => self.steps("ctrl-z"),
+                3 => self.somebody_else(),
+                4 => self.turns_over(),
+                _ => self.saves_in_vain("away"),
+            }
+        }
+        self.server = Some(self.made.serve());
+        self.does("the brain is back");
+    }
+
+    /// The brain may not write where the page is.
+    fn save_fails(&mut self) {
+        let sea = self.made.pages().join("sea");
+        let may_write = |is: bool| {
+            let mut may = std::fs::metadata(&sea).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut may, if is { 0o755 } else { 0o555 });
+            std::fs::set_permissions(&sea, may).unwrap();
+        };
+        may_write(false);
+        self.saves_in_vain("refused");
+        may_write(true);
+    }
+
+    /// The brain takes what was typed, and its answer never comes.
+    fn answer_is_lost(&mut self) {
+        let (text, saved) = (self.text(), self.made.committed(PAGE));
+        // Only over all that somebody else wrote does it take it.
+        if !self.is_both() && marks(&saved, 't').is_subset(&marks(&text, 't')) {
+            self.puts(&text, "the brain has it, unsaid".into());
+        }
+    }
+
+    fn goes_on(&mut self) {
+        self.turns_back_to_the_words();
+        match self.seeded.below(if self.is_rough { 26 } else { 20 }) {
             0..5 => self.types(),
             5 => self.erases(),
             6..8 => self.steps("ctrl-z"),
@@ -286,62 +364,155 @@ impl Two<'_, '_> {
             9..12 => self.somebody_else(),
             12..15 => self.saves(),
             15..18 => self.goes_back_and_forth(),
-            18 => {
-                self.ed
-                    .update_in(self.cx, |ed, window, cx| ed.turn_over(window, cx));
-                self.did.push("the Markdown".into());
-            }
+            18 => self.turns_over(),
+            20 | 21 => self.is_away(),
+            22 | 23 => self.save_fails(),
+            24 | 25 => self.answer_is_lost(),
             _ if self.seeded.below(2) == 0 => self.leaves(),
             _ => {
                 self.app.update(self.cx, |a, cx| a.look_again(cx));
                 self.cx.run_until_parked();
-                self.did.push("reads again".into());
+                self.does("reads again");
             }
         }
+        let text = self.text();
+        self.are_there_once(&text);
+    }
+
+    fn are_there_once(&self, text: &str) {
+        for mark in marks(text, 'u').union(&marks(text, 't')) {
+            // `1;` of `u11;` is no mark: the letter begins it.
+            let n = text.matches(&**mark).count();
+            assert_eq!(n, 1, "{mark} is there {n} times: {:#?}\n{text}", self.did);
+        }
+    }
+
+    /// Lets go of the app, and of what it holds open.
+    fn ends(self) {
+        drop(self.ed);
+        lets_go(self.app, self.cx);
     }
 }
 
-fn typed_by_two(seed: u64, steps: usize, cx: &mut TestAppContext) {
+/// Closes the window of `app`, and waits until nothing holds the app: what it
+/// watches and keeps open goes with it.
+fn lets_go(app: Entity<BrainApp>, cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.remove_window());
+    let held = app.downgrade();
+    drop(app);
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if held.upgrade().is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("something holds the app");
+}
+
+/// A page of [`PAGE`]'s own, and its server.
+fn a_page() -> (Made, Server) {
     let (made, server) = sea_and_wood();
     let lines = "One here.\n\nTwo here.\nThree here.\n\n- Four here.\n";
     made.put(
         PAGE,
         &format!("---\nsummary: Tides\n---\n# Tides\n\n{lines}"),
     );
+    (made, server)
+}
+
+fn typed_by_two(seed: u64, steps: usize, cx: &mut TestAppContext) {
+    let (made, server) = a_page();
     let (app, cx) = open((&made, &server.url), 1440., Some(PAGE), cx);
     let ed = writing(&app, cx);
-    let mut two = Two {
+    let two = Two {
         made: &made,
+        server: Some(server),
         app,
         ed,
         cx,
+        is_rough: false,
         seeded: Seeded(seed),
         words: 0,
         theirs: BTreeSet::new(),
         did: vec![format!("seed {seed:#x}")],
     };
-    for _ in 0..steps {
-        two.goes_on();
+    two.go(steps);
+}
+
+/// As [`typed_by_two`], begun with what a run that ended had kept, opened
+/// while the brain is away; and saves fail, or their answer does not come.
+fn typed_by_two_roughly(seed: u64, steps: usize, cx: &mut TestAppContext) {
+    let (made, server) = a_page();
+    let shown = ahjo_app_kit::link::server::runtime()
+        .block_on(made.at(&[&server.url]).show(PAGE))
+        .unwrap();
+    let url = server.url.clone();
+    // Read once, so that it is on this computer.
+    {
+        let (app, cx) = open((&made, &url), 1440., Some(PAGE), cx);
+        reading_in(&app, cx);
+        until_kept(&made);
+        lets_go(app, cx);
     }
-    if two.ed.read_with(two.cx, |ed, _| ed.is_both()) {
-        two.ed.update(two.cx, |ed, cx| ed.show_both(false, cx));
+    drop(server);
+    let mut seeded = Seeded(seed);
+    let line = ["One here.", "Two here.", "- Four here."][seeded.below(3)];
+    let draft = Draft {
+        path: PAGE.into(),
+        text: shown.text.replace(line, &format!("{line} u1;")),
+        base: shown.text,
+        version: Some(shown.version),
+        goes_by_itself: true,
+    };
+    draft::keep_draft(&made.cache(), &draft).unwrap();
+    let (app, cx) = open((&made, &url), 1440., Some(PAGE), cx);
+    let ed = reading_in(&app, cx);
+    let mut two = Two {
+        made: &made,
+        server: None,
+        app,
+        ed,
+        cx,
+        is_rough: true,
+        seeded,
+        words: 1,
+        theirs: BTreeSet::new(),
+        did: vec![format!("seed {seed:#x}, roughly, a draft of {line}")],
+    };
+    assert_eq!(two.text(), draft.text);
+    for _ in 0..two.seeded.below(3) {
+        two.somebody_else();
     }
+    if two.seeded.below(2) == 0 {
+        two.turns_over();
+    }
+    two.server = Some(made.serve());
+    (two.app).update(two.cx, |a, cx| a.look_again(cx));
+    let ed = two.ed.clone();
+    until(two.cx, "the brain to be back", |cx| {
+        ed.read_with(cx, |ed, _| ed.lock().is_none())
+    });
+    assert!(two.text().contains("u1;"), "{:#?}", two.did);
     two.saves();
+    two.go(steps);
 }
 
 /// After each save the brain has every word of the user's text and every
-/// word of somebody else's, but those the user took out or did not pick.
+/// word of somebody else's, but those the user took out or did not pick,
+/// and each of them once.
 #[gpui::test]
 fn no_word_is_lost_however_a_page_is_typed_in(cx: &mut TestAppContext) {
-    // More of them by hand: `ROUNDS=300 cargo nextest run no_word_is_lost`. Each
-    // round's app watches its folder until the test ends, and a user may have
-    // 1024 such watches at once.
-    let rounds = std::env::var("ROUNDS").map_or(2, |n| n.parse().unwrap());
+    // More of them by hand: `ROUNDS=300 cargo nextest run no_word_is_lost`.
+    let rounds = std::env::var("ROUNDS").map_or(1, |n| n.parse().unwrap());
     // Here words made again were lost, while a base was corrected afterwards.
     typed_by_two(0xcd02_ed7c_0cbe, 40, cx);
+    // Here a change of theirs that one text of redo has not is found.
+    typed_by_two(0x050c_368d_cc75, 40, cx);
     let mut seeds = Seeded(0x9e37_79b9_7f4a_7c15);
-    for _ in 0..rounds {
+    for n in 0..rounds {
         let seed = 1 + seeds.below(1 << 48) as u64;
-        typed_by_two(seed, 40, cx);
+        println!("round {n}, seed {seed:#x}");
+        typed_by_two_roughly(seed, 40, cx);
     }
 }

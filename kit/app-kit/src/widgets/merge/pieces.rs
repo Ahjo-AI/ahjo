@@ -128,6 +128,45 @@ pub fn line_puts(was: &str, now: &str) -> Vec<Put> {
     puts.collect()
 }
 
+/// Past this many bytes a changed stretch is not compared word by word.
+const WORD_BY_WORD: usize = 10_000;
+
+/// What makes `now` of `was`, as [`line_puts`] has it, and in each stretch
+/// word by word.
+pub(crate) fn word_puts(was: &str, now: &str) -> Vec<Put> {
+    let mut out = vec![];
+    for (at, with) in line_puts(was, now) {
+        let is_long = at.len().max(with.len()) > WORD_BY_WORD;
+        if at.is_empty() || with.is_empty() || is_long {
+            out.push((at, with));
+            continue;
+        }
+        let (old, new) = (tokens(&was[at.clone()]), tokens(&with));
+        let (mut o, mut n) = (Ends::of(&old), Ends::of(&new));
+        out.extend(changes(&old, &new).into_iter().map(|(gone, come)| {
+            let gone = o.bytes(gone);
+            let gone = at.start + gone.start..at.start + gone.end;
+            (gone, with[n.bytes(come)].to_owned())
+        }));
+    }
+    out
+}
+
+/// Each word of `text`, and each letter between two.
+fn tokens(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut is_in_word = false;
+    for c in text.chars() {
+        let is_word = c.is_alphanumeric();
+        match out.last_mut().filter(|_| is_word && is_in_word) {
+            Some(word) => word.push(c),
+            None => out.push(c.to_string()),
+        }
+        is_in_word = is_word;
+    }
+    out
+}
+
 /// Where lines end in their text, asked from its first line on.
 struct Ends<'a> {
     lines: &'a [String],
@@ -178,6 +217,25 @@ fn resembles(line: &str, was: &str, until: Instant) -> bool {
         compared.ratio() >= RESEMBLES
     };
     line == was || Instant::now() < until && close()
+}
+
+/// Whether half of the words in the two lines are in both.
+fn has_half_of(one: &str, other: &str) -> bool {
+    let words = |line| -> Vec<String> {
+        let mut words = tokens(line);
+        words.retain(|word| word.contains(char::is_alphanumeric));
+        words
+    };
+    let (one, mut other) = (words(one), words(other));
+    let all = one.len() + other.len();
+    let mut both = 0;
+    for word in one {
+        if let Some(at) = other.iter().position(|it| *it == word) {
+            other.swap_remove(at);
+            both += 2;
+        }
+    }
+    both > 0 && 2 * both >= all
 }
 
 /// What of `now` is not in `was`: from the first word they differ in to
@@ -267,7 +325,9 @@ impl Merge {
     }
 
     /// The two where nobody knows the text both began from: a line that only
-    /// one of them has stays, and where each has its own the user picks.
+    /// one of them has stays, and where each has its own the user picks. So
+    /// it is where each has the same line a little changed, and the two were
+    /// lined up past one another.
     pub fn of_two(mine: &str, theirs: &str) -> Self {
         let (ours, others) = (lines(mine), lines(theirs));
         let (mut both, mut at) = (String::new(), 0);
@@ -276,7 +336,43 @@ impl Merge {
             at = gone.end;
         }
         both.extend(ours[at..].iter().map(String::as_str));
-        Self::of(&both, mine, theirs)
+        let mut out = Self::of(&both, mine, theirs);
+        while let Some(at) = out.line_twice() {
+            out.is_one(at, at + 2);
+        }
+        out
+    }
+
+    /// Makes the pieces from `first` to `last` one place to pick.
+    fn is_one(&mut self, first: usize, last: usize) {
+        let (a, z) = (&self.pieces[first], &self.pieces[last]);
+        let one = Piece {
+            kind: Kind::Both,
+            was: a.was.start..z.was.end,
+            mine: a.mine.start..z.mine.end,
+            theirs: a.theirs.start..z.theirs.end,
+            pick: None,
+        };
+        self.pieces.splice(first..=last, [one]);
+    }
+
+    /// The first of three pieces of which the outer two have, one in the edit
+    /// and one in theirs, a line with half of the other's words.
+    fn line_twice(&self) -> Option<usize> {
+        let mine = |p: &Piece| match p.kind {
+            Kind::Mine | Kind::Both => &self.mine[p.mine.clone()],
+            _ => &[],
+        };
+        let theirs = |p: &Piece| match p.kind {
+            Kind::Theirs | Kind::Both => &self.theirs[p.theirs.clone()],
+            _ => &[],
+        };
+        let is_twice = |mine: &[String], theirs: &[String]| {
+            (mine.iter()).any(|line| theirs.iter().any(|other| has_half_of(line, other)))
+        };
+        self.pieces.windows(3).position(|p| {
+            is_twice(mine(&p[0]), theirs(&p[2])) || is_twice(mine(&p[2]), theirs(&p[0]))
+        })
     }
 
     /// A key that both added to the header, each in a place of its own, is
@@ -291,15 +387,7 @@ impl Merge {
             return;
         };
         while let Some((a, z)) = self.key_twice(end + 1) {
-            let (first, last) = (&self.pieces[a], &self.pieces[z]);
-            let one = Piece {
-                kind: Kind::Both,
-                was: first.was.start..last.was.end,
-                mine: first.mine.start..last.mine.end,
-                theirs: first.theirs.start..last.theirs.end,
-                pick: None,
-            };
-            self.pieces.splice(a..=z, [one]);
+            self.is_one(a, z);
         }
     }
 
@@ -616,6 +704,11 @@ mod tests {
         // A line only one of them has stays, whoever wrote or took it out.
         let m = Merge::of_two("a\nmine\nb\n", "a\nb\ntheirs\n");
         assert_eq!(m.text().as_deref(), Some("a\nmine\nb\ntheirs\n"));
+        // The same line a little changed is picked, not there twice, also
+        // where only the blank line beside it was lined up.
+        let m = Merge::of_two("a\n\nThree here.\n", "a\nThree here, too.\n\n");
+        assert_eq!(m.text(), None);
+        assert_eq!(picked(m, Side::Theirs), "a\nThree here, too.\n\n");
     }
 
     #[test]
@@ -663,6 +756,12 @@ mod tests {
             assert_eq!(crate::widgets::undo::with_puts(was, &made), now);
         }
         assert_eq!(line_puts("one two\n", "one 2 two\n"), [(4..4, "2 ".into())]);
+        let (was, now) = ("a b, c.\n", "a x, c d.\nnew\n");
+        let puts = [(2..3, "x"), (6..6, " d"), (7..7, "\nnew")];
+        assert_eq!(
+            word_puts(was, now),
+            puts.map(|(at, with)| (at, with.into()))
+        );
     }
 
     #[test]
