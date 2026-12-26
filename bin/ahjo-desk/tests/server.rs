@@ -1355,6 +1355,175 @@ fn a_session_on_a_server_that_does_not_answer_is_told_later(cx: &mut gpui::TestA
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Sends his answer to ask `id` from the Desk.
+fn sends(app: &Entity<DeskApp>, cx: &mut VisualTestContext, id: &str) {
+    show(app, cx, id);
+    app.update(cx, |a, _| a.draft_mut().unwrap().words = "Ash".into());
+    app.update(cx, |a, cx| a.send(Verdict::Send, cx));
+    after_undo(cx);
+}
+
+fn until_toast(app: &Entity<DeskApp>, cx: &mut VisualTestContext, words: &str) {
+    until(cx, words, |cx| {
+        app.read_with(cx, |a, cx| {
+            let toast = a.frame.read(cx).toast.as_ref().map(|it| it.text.clone());
+            toast.is_some_and(|said| said.contains(words))
+        })
+    });
+}
+
+/// One try of the app more, which the node has heard.
+fn next_try(node: &FakeNode, cx: &mut VisualTestContext) {
+    let before = node.state.lock().unwrap().lists;
+    until(cx, "the next try", |cx| {
+        later(cx);
+        node.state.lock().unwrap().lists > before
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+}
+
+/// A session asks for longer than a missing one is waited for, and then its
+/// tmux server stalls: that wait is counted on its own (ahjo-7wo3).
+#[gpui::test]
+fn a_server_that_stalls_after_a_long_question_is_waited_for(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-asks-then-stalls");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    {
+        let mut state = node.state.lock().unwrap();
+        state.asking = vec!["lamp-maker".into()];
+        state.on_alice = vec!["lamp-maker".into()];
+    }
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    until_toast(&app, cx, "is told once what it asks you is answered");
+    for _ in 0..ahjo_app_desk::tokens::TELL_TRIES {
+        next_try(&node, cx);
+    }
+    {
+        let mut state = node.state.lock().unwrap();
+        state.asking.clear();
+        state.is_partial = true;
+    }
+    next_try(&node, cx);
+    assert!(standing(&app, cx).is_none(), "{:?}", standing(&app, cx));
+    node.state.lock().unwrap().is_partial = false;
+    told(&node, cx, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The node is away as he answers here, as while it is started anew: the note
+/// waits for it, he hears so after some tries, and it is told in the end
+/// (ahjo-7wo3).
+#[gpui::test]
+fn a_note_waits_for_a_node_that_is_away(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-note-away");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    node.state.lock().unwrap().fails_lists = usize::MAX;
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    until_toast(&app, cx, "L1 · lamp-maker is told once the node answers");
+    assert!(standing(&app, cx).is_none(), "not at once");
+    let words = said_in_time(&app, cx);
+    let waits = "L1 is answered, but lamp-maker is not told yet: no list now";
+    assert!(words.starts_with(waits), "{words}");
+    // Closed, it is not said again.
+    click(cx, "status-close");
+    next_try(&node, cx);
+    assert!(standing(&app, cx).is_none());
+    assert!(node.sent().is_empty());
+    node.state.lock().unwrap().fails_lists = 0;
+    told(&node, cx, 1);
+    assert!(standing(&app, cx).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The agent that asked has quit, and its session is at a shell, which would
+/// run a note: it is told nothing, and he is offered a session that runs one,
+/// for an answer given elsewhere as for one sent from here (ahjo-umxu).
+#[gpui::test]
+fn a_note_never_goes_to_a_shell_an_agent_left(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-shell");
+    let server = Server::start(&dir, DESKS);
+    for title in ["Which wood?", "Which shade?"] {
+        server.post("lamps", None, from_the_maker(title, Some("$0")));
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["lamp-maker"], &projects);
+    node.state.lock().unwrap().shells = vec!["lamp-maker".into()];
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    let words = offered(&app, cx);
+    let quit = "L1 answered on ChatGPT, but lamp-maker runs no agent now";
+    assert!(words.starts_with(quit), "{words}");
+    assert_eq!(untold(&server), ["L1"], "not taken");
+    click(cx, "status-close");
+    settled(&app, cx, 1);
+
+    sends(&app, cx, "L2");
+    let words = offered(&app, cx);
+    let quit = "L2 sent, but lamp-maker runs no agent now";
+    assert!(words.starts_with(quit), "{words}");
+    click(cx, "status-action");
+    until(cx, "the launch", |_| node.launched().len() == 1);
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The session he is offered instead has quit its agent too before he presses:
+/// it is sent nothing, and he is offered what there is then (ahjo-umxu).
+#[gpui::test]
+fn a_session_offered_that_has_quit_since_is_sent_nothing(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-owner-shell");
+    let server = Server::start(&dir, DESKS);
+    for (title, session) in [
+        ("Which wood?", "lamp-maker"),
+        ("Which shade?", "shade-maker"),
+    ] {
+        let ask = Draft {
+            session: Some(session.into()),
+            ..titled(title)
+        };
+        server.post("lamps", None, ask);
+    }
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["shade-maker"], &projects);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    let words = offered(&app, cx);
+    assert!(words.contains("shade-maker works on"), "{words}");
+    node.state.lock().unwrap().shells = vec!["shade-maker".into()];
+    click(cx, "status-action");
+    until(cx, "a new offer", |cx| {
+        standing(&app, cx)
+            .is_some_and(|said| said.action.is_some() && said.text.contains("no session works on"))
+    });
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A node just started has not read what its sessions run: that is not taken
+/// for an agent that has quit (ahjo-umxu).
+#[gpui::test]
+fn a_session_the_node_has_not_read_is_waited_for(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-unread");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$0")));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    node.state.lock().unwrap().is_unread = true;
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    sends(&app, cx, "L1");
+    until_toast(&app, cx, "is told once the node can list all its sessions");
+    assert!(standing(&app, cx).is_none());
+    node.state.lock().unwrap().is_unread = false;
+    told(&node, cx, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Another session bears the name of the one that asked: it is told nothing,
 /// and he is offered where the answer can go (ahjo-gno1).
 #[gpui::test]

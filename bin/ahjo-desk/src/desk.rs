@@ -734,6 +734,14 @@ pub async fn tell(node: String, session: String, note: String) -> Result<(), Err
     Ok(())
 }
 
+/// A session that was to be sent to runs no agent any more.
+pub const NO_AGENT: &str = "no_agent";
+
+/// Whether `e` says that the node was away, and that nothing reached it.
+pub fn is_unsent(e: &Error) -> bool {
+    is_away(e) && !may_have_arrived(e)
+}
+
 /// Whether a note that failed with `e` may be in its session all the same.
 pub fn may_have_arrived(e: &Error) -> bool {
     [MAYBE_SENT, "not_submitted"].contains(&e.code.as_str())
@@ -748,15 +756,19 @@ pub struct Running {
     pub name: String,
     /// It asks him something, which an Enter would answer.
     pub asks: bool,
+    /// An agent that the node knows runs in it. In a shell, as its agent
+    /// leaves one behind, a note would run as a command.
+    pub runs_agent: bool,
 }
 
 /// The sessions running on a node.
 #[derive(Debug, Default)]
 pub struct Live {
     pub sessions: Vec<Running>,
-    /// A tmux server there could not be listed: a session that is not among
-    /// these may run all the same. What the node last knew of that server's
-    /// sessions is left out, as nothing reaches them now.
+    /// A tmux server there could not be listed, or the node, just started, has
+    /// not read yet what a session runs: one that is not among these may run
+    /// all the same. What the node last knew of that server's sessions is left
+    /// out, as nothing reaches them now.
     pub is_partial: bool,
 }
 
@@ -776,8 +788,10 @@ impl Live {
         found.next().is_none().then_some(first)
     }
 
-    pub fn names(&self) -> Vec<String> {
-        self.sessions.iter().map(|it| it.name.clone()).collect()
+    /// The names of the sessions that run an agent.
+    pub fn agents(&self) -> Vec<String> {
+        let agents = self.sessions.iter().filter(|it| it.runs_agent);
+        agents.map(|it| it.name.clone()).collect()
     }
 }
 
@@ -794,21 +808,26 @@ pub async fn live(node: String) -> Result<Live, Error> {
     let unlisted: Vec<&serde_json::Value> = unlisted.into_iter().flatten().collect();
     // The node's own server has no user, in both lists.
     let is_away = |s: &serde_json::Value| unlisted.iter().any(|it| it["user"] == s["user"]);
+    let runs_agent = |s: &serde_json::Value| s["harness"] != "none";
+    // It says both once it has read the session.
+    let is_unread = |s: &serde_json::Value| !runs_agent(s) && s["created"].is_null();
     let running = |s: &serde_json::Value| {
         Some(Running {
             id: s["id"].as_str()?.to_owned(),
             created: s["created"].as_i64().unwrap_or_default(),
             name: s["name"].as_str()?.to_owned(),
             asks: s["state"] == "needs-input",
+            runs_agent: runs_agent(s),
         })
     };
     let sessions = listed["sessions"].as_array();
+    let sessions: Vec<&serde_json::Value> = sessions.into_iter().flatten().collect();
     Ok(Live {
-        sessions: (sessions.into_iter().flatten())
-            .filter(|s| !is_away(s))
+        is_partial: !unlisted.is_empty() || sessions.iter().any(|s| is_unread(s)),
+        sessions: (sessions.into_iter())
+            .filter(|s| !is_away(s) && !is_unread(s))
             .filter_map(running)
             .collect(),
-        is_partial: !unlisted.is_empty(),
     })
 }
 

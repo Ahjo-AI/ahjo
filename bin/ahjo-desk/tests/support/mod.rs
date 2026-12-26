@@ -504,6 +504,10 @@ pub struct NodeState {
     pub asking: Vec<String>,
     /// Its list has not seen yet that they ask.
     pub hides_asking: bool,
+    /// Sessions whose agent has quit: what is sent to one its shell runs.
+    pub shells: Vec<String>,
+    /// It has not read yet what its sessions run, as just after its start.
+    pub is_unread: bool,
     /// It takes a send and its answer is lost.
     pub loses_answers: bool,
     /// How many of the next launches fail.
@@ -650,8 +654,13 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         "session_list" => {
             let listed = |(i, name): (usize, &String)| {
                 let is_seen = s.asking.contains(name) && !s.hides_asking;
+                let is_shell = s.is_unread || s.shells.contains(name);
                 let mut session = json!({"id": format!("${i}"), "name": name, "created": 7,
+                    "harness": if is_shell { "none" } else { "claude-code" },
                     "state": if is_seen { "needs-input" } else { "idle" }});
+                if s.is_unread {
+                    session["created"] = Value::Null;
+                }
                 if s.on_alice.contains(name) {
                     session["user"] = json!("alice");
                 }

@@ -120,6 +120,8 @@ pub struct Outgoing {
     /// What follows answers the desks have, under way: their sessions told,
     /// a closed work's sessions ended.
     following: usize,
+    /// Those of them that are a note to a session.
+    notes: usize,
     /// He is leaving, once what is on its way is done.
     leaving: Option<Leaving>,
 }
@@ -136,8 +138,30 @@ pub(crate) enum Leave {
 struct Leaving {
     how: Leave,
     window: AnyWindowHandle,
-    /// When what says so was said.
+    /// What says so, and when it was said.
+    words: &'static str,
     said: SystemTime,
+}
+
+impl Leave {
+    /// What he hears when he leaves and something of his is not finished: the
+    /// desk has all of it, and `only_notes` to sessions wait, or not.
+    fn words(self, only_notes: bool) -> &'static str {
+        match (self, only_notes) {
+            (Leave::Close, false) => {
+                "Finishing with your last answers, then closing. Close again to leave without them."
+            }
+            (Leave::Restart, false) => {
+                "Finishing with your last answers, then restarting. Restart again to leave without them."
+            }
+            (Leave::Close, true) => {
+                "The desk has your answers. Closing once their sessions are told. Close again to leave now, and they are not told."
+            }
+            (Leave::Restart, true) => {
+                "The desk has your answers. Restarting once their sessions are told. Restart again to leave now, and they are not told."
+            }
+        }
+    }
 }
 
 impl Outgoing {
@@ -154,6 +178,12 @@ impl Outgoing {
             || !self.posting.is_empty()
             || !self.line.is_empty()
             || self.following > 0
+    }
+
+    /// The desks have all of his, and notes to sessions are still to go.
+    fn has_only_notes(&self) -> bool {
+        let is_sent = self.undoable.is_none() && self.posting.is_empty() && self.line.is_empty();
+        is_sent && self.notes > 0 && self.following == self.notes
     }
 
     /// His last answer can still be taken back.
@@ -419,17 +449,12 @@ impl DeskApp {
             return true;
         }
         self.stays(cx);
-        let said = Status::lasting(match how {
-            Leave::Close => {
-                "Finishing with your last answers, then closing. Close again to leave without them."
-            }
-            Leave::Restart => {
-                "Finishing with your last answers, then restarting. Restart again to leave without them."
-            }
-        });
+        let words = how.words(self.has_only_notes());
+        let said = Status::lasting(words);
         self.outgoing.leaving = Some(Leaving {
             how,
             window: window.window_handle(),
+            words,
             said: said.at,
         });
         self.frame.update(cx, |f, cx| f.report(said, cx));
@@ -448,9 +473,17 @@ impl DeskApp {
     /// Something he did here is not finished: an answer, a check of his
     /// work, or an answer handed to another session.
     fn is_busy(&self) -> bool {
-        // A desk he turned off says no more of its checks.
-        let checks = (self.checking.keys()).any(|key| self.desks[key.0].shown);
-        self.outgoing.is_busy() || checks || !self.handing.is_empty()
+        self.outgoing.is_busy() || self.is_checked() || !self.handing.is_empty()
+    }
+
+    /// A check of his work runs. A desk he turned off says no more of its own.
+    fn is_checked(&self) -> bool {
+        (self.checking.keys()).any(|key| self.desks[key.0].shown)
+    }
+
+    /// All that is not finished are notes to sessions: the desk has the rest.
+    fn has_only_notes(&self) -> bool {
+        self.outgoing.has_only_notes() && !self.is_checked() && self.handing.is_empty()
     }
 
     /// He does not leave after all: something wants him here.
@@ -466,7 +499,7 @@ impl DeskApp {
     /// Leaves as he asked, now that nothing of his is to be done.
     pub(crate) fn leave_when_done(&mut self, cx: &mut Context<Self>) {
         if self.is_busy() {
-            return;
+            return self.say_leaving(cx);
         }
         let Some(leaving) = self.outgoing.leaving.take() else {
             return;
@@ -482,6 +515,35 @@ impl DeskApp {
                     Leave::Restart => updates.update(cx, |u, cx| u.restart(window, cx)),
                 });
         });
+    }
+
+    /// Says what he leaves without now, when that has changed since he heard.
+    fn say_leaving(&mut self, cx: &mut Context<Self>) {
+        let only_notes = self.has_only_notes();
+        let Some(leaving) = &mut self.outgoing.leaving else {
+            return;
+        };
+        let words = leaving.how.words(only_notes);
+        // What was said after it stands.
+        let shown = self.frame.read(cx).status_shown().map(|said| said.at);
+        if words == leaving.words || shown != Some(leaving.said) {
+            return;
+        }
+        let said = Status::lasting(words);
+        (leaving.words, leaving.said) = (words, said.at);
+        self.frame.update(cx, |f, cx| f.report(said, cx));
+    }
+
+    /// A note to a session begins.
+    pub(crate) fn note_begins(&mut self) {
+        self.outgoing.notes += 1;
+        self.follows();
+    }
+
+    /// It ended, as [`Self::followed`].
+    pub(crate) fn note_ended(&mut self, well: bool, cx: &mut Context<Self>) {
+        self.outgoing.notes -= 1;
+        self.followed(well, cx);
     }
 
     /// Something that follows an answer begins.
