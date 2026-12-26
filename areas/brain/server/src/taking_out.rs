@@ -50,6 +50,8 @@ pub struct Noted {
     pub backup: Option<PathBuf>,
     /// Which file the search index was when the user was asked.
     pub index: String,
+    /// Whether that index was another before, which may still be somewhere.
+    pub had_other_index: bool,
     /// The pages that came to name its files when its own was not at its path
     /// any more: one may be that page, by another name.
     pub renamed: Vec<String>,
@@ -169,51 +171,23 @@ impl TakingOut {
         engine::remains(&self.places, original, stay)
     }
 
-    /// The original that `name` means. Nothing is changed.
+    /// The original that `name` means, also one that only the backup may hold.
+    /// Nothing is changed.
     pub fn find(&self, name: &str) -> Result<Found, Error> {
         let found = engine::find(&self.places, name)?;
-        match found.is_stored {
-            true => Ok(found),
-            false => Err(self.not_stored(&found)),
+        let is_anywhere =
+            found.original.page.is_some() || !found.files.is_empty() || self.program.is_some();
+        if is_anywhere {
+            return Ok(found);
         }
-    }
-
-    /// With how to take it out of the backup, which may be all that holds it.
-    fn not_stored(&self, found: &Found) -> Error {
-        let hashes = &found.original.hashes;
-        let mut message = format!(
-            "the original {}… is not in the folder of originals, {}",
-            &hashes[0][..12],
-            self.places.sources.display()
+        let message = format!(
+            "the original {}… is not in the folder of originals, {}, and no program that takes \
+             files out of a backup is named ({})",
+            found.original.name,
+            self.places.sources.display(),
+            self.setting
         );
-        let is_stored =
-            |hash: &String| (found.files.iter()).any(|(name, _)| name.starts_with(hash.as_str()));
-        let mut left = (hashes.iter())
-            .filter(|hash| !is_stored(hash) && !found.stay.contains_key(*hash))
-            .map(String::as_str)
-            .peekable();
-        if left.peek().is_some() {
-            message.push_str(&match &self.program {
-                Some(program) => {
-                    let begin = [program, Path::new("--sources"), &self.places.sources];
-                    let words: Vec<String> = (begin.iter())
-                        .map(|word| shell_word(&word.display().to_string()))
-                        .chain(left.map(str::to_owned))
-                        .collect();
-                    format!(
-                        "\nIf only the backup holds it, this takes it out there for good, and does \
-                         not ask first:\n  {}",
-                        words.join(" ")
-                    )
-                }
-                None => format!(
-                    "\nWhether a backup holds it cannot be told: no program that takes files out \
-                     of one is named ({})",
-                    self.setting
-                ),
-            });
-        }
-        Error::new("refused", message)
+        Err(Error::new("refused", message))
     }
 
     /// Writes down what is done next, before it is done.
@@ -264,6 +238,7 @@ impl TakingOut {
             return Ok(());
         }
         noted.index = now;
+        noted.had_other_index = true;
         self.note(noted)?;
         let message = format!(
             "the search index in {} was made anew since this began. If the earlier one was moved \
@@ -282,16 +257,14 @@ impl TakingOut {
     }
 
     /// Has the instance's program take these files out of the backup, and
-    /// gives what it says of that: nobody here can look into the backup.
+    /// gives what it says beside that: nobody here can look into the backup,
+    /// so it has to say of each file that it is gone.
     pub fn empty_backup(&self, noted: &Noted) -> Result<String, Error> {
-        let failed = |why: String| {
-            let message = format!("the backup may still hold it: {why}");
-            Error::new("backup_failed", message)
-        };
+        let failed = |why: String| Error::new("backup_failed", why);
         let Some(program) = &self.program else {
             let was = (noted.backup.iter()).map(|was| format!(", which was {}", was.display()));
             return Err(failed(format!(
-                "its program is not named any more. Set {}{}",
+                "the backup's program is not named any more. Set {}{}",
                 self.setting,
                 was.collect::<String>()
             )));
@@ -303,25 +276,36 @@ impl TakingOut {
             .args(&noted.gone)
             .stdin(Stdio::null())
             .output()
-            .map_err(|error| failed(format!("its program {name} did not run: {error}")))?;
-        let [said, faults] =
-            [&ended.stdout, &ended.stderr].map(|said| String::from_utf8_lossy(said));
-        let (said, faults) = (said.trim(), faults.trim());
-        match (ended.status.success(), said.is_empty()) {
-            (true, false) => Ok(said.to_owned()),
-            (true, true) => Err(failed(format!(
-                "its program {name} ended without saying what it did"
-            ))),
-            (false, _) => {
-                let all = [said, faults].join("\n");
-                Err(failed(format!(
-                    "its program {name} failed ({}) and says:\n{}",
-                    ended.status,
-                    indented(all.trim())
-                )))
-            }
-        }
+            .map_err(|error| failed(format!("the backup's program {name} did not run: {error}")))?;
+        let out = String::from_utf8_lossy(&ended.stdout);
+        let told = |hash: &str| (out.lines()).any(|line| gone_in(line) == Some(hash));
+        let said = |text: &str| -> String {
+            let words = text.lines().filter(|line| {
+                // Its own words for the backup would be read as of the brain.
+                gone_in(line).is_none() && line.trim() != "Nothing was changed."
+            });
+            words.collect::<Vec<_>>().join("\n").trim().to_owned()
+        };
+        let why = match ended.status.success() {
+            false => format!("failed ({})", ended.status),
+            true => match noted.gone.iter().find(|hash| !told(hash)) {
+                None => return Ok(said(&out)),
+                Some(hash) => format!("did not say that {hash} is gone"),
+            },
+        };
+        let all = [said(&out), said(&String::from_utf8_lossy(&ended.stderr))].join("\n");
+        let says = match all.trim() {
+            "" => String::new(),
+            all => format!(", and says:\n{}", indented(all)),
+        };
+        Err(failed(format!("the backup's program {name} {why}{says}")))
     }
+}
+
+/// The hash in a line by which the backup's program says that a file is gone.
+fn gone_in(line: &str) -> Option<&str> {
+    let hash = line.trim_end().strip_prefix("gone ")?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
 }
 
 /// Each line two spaces in, as what belongs to the line before.
@@ -329,15 +313,6 @@ pub fn indented(text: &str) -> String {
     (text.lines().map(|line| format!("  {line}")))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// `word` as a shell reads it back whole.
-fn shell_word(word: &str) -> String {
-    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "/._-+:@%".contains(letter);
-    match word.chars().all(is_plain) {
-        true => word.to_owned(),
-        false => format!("'{}'", word.replace('\'', r"'\''")),
-    }
 }
 
 fn noted(note: &Path) -> Result<Option<Noted>, String> {

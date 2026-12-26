@@ -294,7 +294,8 @@ pub fn which(folder: &Path) -> Result<String, Error> {
     Ok(which)
 }
 
-const NOT_THERE: &str = "it is not there";
+const NOT_THERE: &str = "it is not there. Start Ahjo Brain again, which \
+     makes a new one";
 
 /// Refuses while the index in `folder` is of a server that leaves remains of
 /// what it deletes, or that keeps it otherwise than this build.

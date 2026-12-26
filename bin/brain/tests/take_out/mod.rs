@@ -26,10 +26,14 @@ for hash; do
     [ -e "$0.begun" ] || [ ! -e "$file" ] || { echo "$hash is still in the store" >&2; exit 1; }
   done
 done
-[ ! -e "$0.fails" ] || { : > "$0.begun"; echo no net >&2; exit 3; }
+[ ! -e "$0.fails" ] || { : > "$0.begun"; echo no net >&2; echo "Nothing was changed." >&2; exit 3; }
 rm -f "$0.begun"
 [ ! -e "$0.brings" ] || cp "$0.brings" "$(cat "$0.to")"
-[ -e "$0.silent" ] || echo 'The backup no longer holds it.'
+[ ! -e "$0.dry" ] || { echo 'Dry run. Nothing was changed.'; exit 0; }
+echo 'The backup no longer holds it.'
+for hash; do
+  grep -qs "$hash" "$0.forgets" || echo "gone $hash"
+done
 "#;
 const POINTS: &[&str] = &[
     "noted", "page", "aside", "removed", "files", "index", "backup",
@@ -267,7 +271,7 @@ fn an_original_goes_from_everywhere_and_nothing_else_does() {
         done,
         &[
             "Its page is deleted.",
-            "Its files are deleted.",
+            "None of its files is in the folder of originals any more.",
             "The search index holds nothing of it.",
             "The backup's program says: The backup no longer holds it.",
             "Taken out: letter.",
@@ -281,6 +285,8 @@ fn an_original_goes_from_everywhere_and_nothing_else_does() {
         !said.contains("plain.md") && !said.contains("tide.md"),
         "{said}"
     );
+    // What the program says to this command alone is not shown.
+    assert!(!said.contains("gone 9"), "{said}");
     // Words for a person who has never seen Git.
     for word in ["Git", "hash", "history", "commit", "push", "unlinked"] {
         assert!(!said.contains(word), "{word}: {said}");
@@ -333,11 +339,14 @@ fn a_backup_that_could_not_be_emptied_is_told_until_it_is() {
     holds(
         &said,
         &[
-            "no net",
-            "the backup may still hold it",
-            "This is not finished",
+            "It is gone from the brain, and the backup may still hold it. This is not finished.\n",
+            "  no net\nRun brain take-out letter again",
         ],
     );
+    // What is done comes first, and nothing says that nothing is.
+    let at = |words: &str| said.find(words).unwrap();
+    assert!(at("gone from the brain") < at("no net"), "{said}");
+    assert!(!said.contains("Nothing was changed"), "{said}");
     assert!(!said.contains("Taken out"), "{said}");
     let status = made.home.json(&["status"]);
     holds(
@@ -427,31 +436,28 @@ fn a_file_stays_while_another_page_names_it() {
     assert_eq!(made.files(), before);
     assert!(made.asked().contains(BLOB_HASH));
 
-    // No page is left that names it, and it is not in the store.
+    // No page is left that names it, and it is not in the store: the backup
+    // may hold it all the same.
     let asked = made.asked();
+    let (said, code) = made.run(BLOB_HASH, &BLOB_HASH[..12], None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(
+        &said,
+        &["which is not here any more", "The backup's program says"],
+    );
+    assert_eq!(made.files(), before);
+    let more = made.asked().strip_prefix(&asked).unwrap().to_owned();
+    assert!(more.ends_with(&format!(" {BLOB_HASH}\n")) && more.lines().count() == 1);
+    // Without a program there is nowhere to look.
+    let set = std::fs::read_to_string(made.home.file()).unwrap();
+    let end = set.find("[brain.backup]").unwrap();
+    std::fs::write(made.home.file(), &set[..end]).unwrap();
     let (said, code) = made.run(BLOB_HASH, &BLOB_HASH[..12], None);
     assert_eq!(code, Some(1), "{said}");
     holds(
         &said,
         &["is not in the folder of originals", "Nothing was changed"],
     );
-    // The backup may hold it all the same: how it goes there, word by word.
-    let ends = |end: &str| format!("{}{end}", made.home.dir.path().display());
-    let command = format!(
-        "\n  {} --sources {} {BLOB_HASH}\n",
-        ends("/empty-backup"),
-        ends("/sources")
-    );
-    holds(&said, &[&command]);
-    assert_eq!(
-        (made.files(), made.asked()),
-        (before.clone(), asked.clone())
-    );
-    let done = std::process::Command::new("sh")
-        .args(["-c", command.trim()])
-        .output();
-    assert!(done.unwrap().status.success());
-    assert_eq!(made.asked().lines().count(), asked.lines().count() + 1);
     assert!(before.keys().any(|path| path.contains(OTHER_HASH)));
 }
 
@@ -779,15 +785,57 @@ fn a_backup_that_is_owed_stays_so_when_its_setting_goes() {
 }
 
 #[test]
-fn a_program_that_says_nothing_has_not_emptied_the_backup() {
+fn an_original_that_only_the_backup_holds_goes_in_one_run() {
     let made = Made::new(&[]);
-    std::fs::write(made.beside("silent"), "").unwrap();
+    std::fs::remove_file(made.stored(BLOB_HASH, "txt")).unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(0), "{said}");
+    holds(&said, &["which is not here any more", "Taken out: letter."]);
+    assert!(made.asked().contains(BLOB_HASH) && made.asked().contains(TEXT_HASH));
+    assert!(!made.page("evidence/letter.md").exists());
+    assert!(!made.stored(TEXT_HASH, "md").exists());
+    assert!(made.stored(OTHER_HASH, "txt").exists());
+    made.assert_nothing_waits();
+
+    // A folder with nothing that the pages name may be the wrong one.
+    let made = Made::new(&[]);
+    for (hash, kind) in [(BLOB_HASH, "txt"), (TEXT_HASH, "md"), (OTHER_HASH, "txt")] {
+        std::fs::remove_file(made.stored(hash, kind)).unwrap();
+    }
     let (said, code) = made.run("letter", "letter", None);
     assert_eq!(code, Some(1), "{said}");
-    holds(&said, &["without saying what it did", "not finished"]);
-    assert!(!said.contains("Taken out"), "{said}");
-    std::fs::remove_file(made.beside("silent")).unwrap();
-    assert_eq!(made.run("letter", "", None).1, Some(0));
+    holds(
+        &said,
+        &["may name the wrong folder", "Nothing was changed."],
+    );
+    assert!(made.page("evidence/letter.md").exists() && made.asked().is_empty());
+}
+
+#[test]
+fn a_program_that_does_not_say_of_each_file_that_it_is_gone_has_not_ended_the_work() {
+    for (end, hash) in [("dry", BLOB_HASH), ("forgets", TEXT_HASH)] {
+        let made = Made::new(&[]);
+        std::fs::write(made.beside(end), hash).unwrap();
+        let (said, code) = made.run("letter", "letter", None);
+        assert_eq!(code, Some(1), "{said}");
+        let why = format!("did not say that {hash} is gone");
+        holds(&said, &["gone from the brain", &why, "not finished"]);
+        assert!(!said.contains("Taken out"), "{said}");
+        std::fs::remove_file(made.beside(end)).unwrap();
+        assert_eq!(made.run("letter", "", None).1, Some(0));
+    }
+}
+
+#[test]
+fn an_index_that_was_moved_before_the_first_run_is_told_with_what_to_do() {
+    let made = Made::new(&[]);
+    let before = made.files();
+    let data = made.home.config().join("data");
+    std::fs::rename(data.join("index"), data.join("away")).unwrap();
+    let (said, code) = made.run("letter", "letter", None);
+    assert_eq!(code, Some(1), "{said}");
+    holds(&said, &["Start Ahjo Brain again", "Nothing was changed."]);
+    assert_eq!((made.files(), made.asked()), (before, String::new()));
 }
 
 #[test]
@@ -848,9 +896,13 @@ fn an_index_that_the_server_made_anew_is_not_taken_for_the_one_that_was_moved() 
         &["was made anew", "delete it yourself", "not finished"],
     );
     assert!(!said.contains("Taken out"), "{said}");
-    std::fs::remove_dir_all(data.join("away")).unwrap();
     let (said, code) = made.run("letter", "", None);
     assert_eq!(code, Some(0), "{said}");
+    let (_, remains) = said.split_once("What remains elsewhere:").unwrap();
+    holds(
+        remains,
+        &["The earlier search index still holds words of it, if"],
+    );
 }
 
 #[test]

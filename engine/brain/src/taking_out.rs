@@ -80,9 +80,6 @@ pub struct Found {
     /// The files that are there, by their names in the store, with their
     /// sizes.
     pub files: Vec<(String, u64)>,
-    /// Whether the original itself, whose hash is the first, is there. If not,
-    /// the settings may name another folder than the one it is in.
-    pub is_stored: bool,
     /// The hashes that other pages name, with those pages: they stay.
     pub stay: BTreeMap<String, Vec<String>>,
 }
@@ -109,10 +106,9 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
     };
     let Some(path) = path else {
         let hashes = vec![hash];
-        let files = present(places, &hashes)?;
+        let files = present(places, &hashes, &naming)?;
         let (quoted, uncompared) = quoting(places, &hashes, None)?;
         return Ok(Found {
-            is_stored: is_stored(&files, &hashes),
             files,
             original: Original {
                 name: hashes[0][..SHORT].to_owned(),
@@ -148,10 +144,9 @@ pub fn find(places: &Places, name: &str) -> Result<Found, Error> {
         .chain((now.pages.edges_to(&page.slug).into_iter()).map(|edge| edge.from.path.clone()))
         .collect();
     linked.remove(&path);
-    let files = present(places, &hashes)?;
+    let files = present(places, &hashes, &naming)?;
     let (quoted, uncompared) = quoting(places, &hashes, Some(&path))?;
     Ok(Found {
-        is_stored: is_stored(&files, &hashes),
         files,
         original: Original {
             name: page.slug.clone(),
@@ -530,12 +525,15 @@ fn each_page(root: &Path, mut read: impl FnMut(&str, &str)) -> Result<(), Error>
     Ok(())
 }
 
-fn is_stored(files: &[(String, u64)], hashes: &[String]) -> bool {
-    files.iter().any(|(name, _)| name.starts_with(&hashes[0]))
-}
-
 /// The files that are there.
-fn present(places: &Places, hashes: &[String]) -> Result<Vec<(String, u64)>, Error> {
+///
+/// With none, the backup alone may hold them, or the settings name another
+/// folder than theirs: refuses when that has nothing else that pages name.
+fn present(
+    places: &Places,
+    hashes: &[String],
+    naming: &BTreeMap<String, Vec<String>>,
+) -> Result<Vec<(String, u64)>, Error> {
     let sources = &places.sources;
     let mut files = Vec::new();
     for hash in hashes {
@@ -545,6 +543,24 @@ fn present(places: &Places, hashes: &[String]) -> Result<Vec<(String, u64)>, Err
             let size = file.metadata().map_or(0, |found| found.len());
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             files.push((name.into_owned(), size));
+        }
+    }
+    if files.is_empty() {
+        let mut others = (naming.keys())
+            .filter(|hash| !hashes.contains(hash))
+            .peekable();
+        let is_theirs = sources.join("sha256").is_dir()
+            && (others.peek().is_none()
+                || others.any(|hash| {
+                    sources::of_hash(sources, hash).is_ok_and(|found| !found.is_empty())
+                }));
+        if !is_theirs {
+            return Err(refused(format!(
+                "the original {}… is not in the folder of originals, {}, and nothing else is there \
+                 that the pages name, so the settings may name the wrong folder",
+                &hashes[0][..SHORT],
+                sources.display()
+            )));
         }
     }
     Ok(files)

@@ -137,10 +137,10 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
     }
     say(&before(&found, work))?;
     if !is_agreed(&found.original.name)? {
-        say("Nothing was changed.")?;
-        if let Some(left) = &left {
-            say(&not_finished(left))?;
-        }
+        say(&match &left {
+            Some(left) => format!("{} {}", so_far(left), to_finish(left)),
+            None => "Nothing was changed.".to_owned(),
+        })?;
         return Ok(None);
     }
     let mut original = found.original;
@@ -149,6 +149,7 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
     let is_begun = left.is_some();
     let mut backup = work.backup().map(ToOwned::to_owned);
     let mut index = work.index()?;
+    let mut had_other_index = false;
     if let Some(left) = left {
         for hash in left.original.hashes {
             if !original.hashes.contains(&hash) {
@@ -159,6 +160,7 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
         gone = left.gone;
         backup = backup.or(left.backup);
         index = left.index;
+        had_other_index = left.had_other_index;
     }
     let noted = Noted {
         step: match original.page {
@@ -172,6 +174,7 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
         is_begun,
         backup,
         index,
+        had_other_index,
         renamed: Vec::new(),
     };
     work.note(&noted)?;
@@ -179,26 +182,24 @@ fn ask(work: &TakingOut, name: &str, left: Option<Noted>) -> Result<Option<Noted
     Ok(Some(noted))
 }
 
-fn not_finished(noted: &Noted) -> String {
-    let name = &noted.original.name;
-    format!(
-        "{}. This is not finished. Run brain take-out {name} again to finish it; brain status \
-         says so until then.",
-        noted.so_far()
-    )
+fn so_far(noted: &Noted) -> String {
+    format!("{}. This is not finished.", noted.so_far())
 }
 
-/// What went wrong, with what is done and left, if anything is.
+fn to_finish(noted: &Noted) -> String {
+    let name = &noted.original.name;
+    format!("Run brain take-out {name} again to finish it; brain status says so until then.")
+}
+
+/// What went wrong, after what is done and left, if anything is.
 fn unfinished(work: &TakingOut, failed: Failed) -> Failed {
-    let end = match work.noted() {
+    let why = &failed.message;
+    let message = match work.noted() {
         Ok(None) => return failed,
-        Ok(Some(noted)) => not_finished(&noted),
-        Err(_) => "This is not finished.".to_owned(),
+        Ok(Some(noted)) => format!("{}\n{why}\n{}", so_far(&noted), to_finish(&noted)),
+        Err(_) => format!("This is not finished.\n{why}"),
     };
-    Failed {
-        message: format!("{}\n{end}", failed.message),
-        ..failed
-    }
+    Failed { message, ..failed }
 }
 
 /// Does what is left, from the step that is noted.
@@ -230,8 +231,8 @@ async fn finish(brain: &Instance, work: &TakingOut, mut noted: Noted) -> Result<
         .collect();
     if !deleted.is_empty() {
         say(match stay.is_empty() {
-            true => "Its files are deleted.",
-            false => "Its other files are deleted.",
+            true => "None of its files is in the folder of originals any more.",
+            false => "None of its other files is in the folder of originals any more.",
         })?;
     }
     at("files");
@@ -304,6 +305,7 @@ fn empty_backup(
         failed
     })?;
     match said.contains('\n') {
+        _ if said.is_empty() => say("The backup's program says that its files are gone from it."),
         true => say(&format!("The backup's program says:\n{}", indented(&said))),
         false => say(&format!("The backup's program says: {said}")),
     }
@@ -406,7 +408,7 @@ fn before(found: &Found, work: &TakingOut) -> String {
             })
             .collect();
         if files.is_empty() {
-            files.push(format!("{}…, which is not there any more", short(hash)));
+            files.push(format!("{}…, which is not here any more", short(hash)));
         }
         match found.stay.get(hash) {
             None => going.extend(files),
@@ -475,6 +477,13 @@ fn after(work: &TakingOut, noted: &Noted, is_all: bool) -> String {
     }));
     lines.push("  Other pages, now or in older versions, may say what was in it.".to_owned());
     lines.push("  A model or a chat may have read it.".to_owned());
+    if noted.had_other_index {
+        lines.push(
+            "  The earlier search index still holds words of it, if it was moved or copied and is \
+             not deleted."
+                .to_owned(),
+        );
+    }
     if noted.backup.is_none() {
         lines.push("  Any backup of the brain's originals still holds it.".to_owned());
     }
