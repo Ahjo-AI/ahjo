@@ -277,7 +277,7 @@ impl Files {
                 matches: vec![],
                 truncated: false,
             },
-            (false, near) => self.index.find(&self.roots, query, near),
+            (false, near) => (self.index).find(&self.roots, query, near, |p| self.shown(p)),
         }
     }
     /// The files changed most recently under the roots, or with a folder

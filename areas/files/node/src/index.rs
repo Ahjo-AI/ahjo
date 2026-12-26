@@ -87,8 +87,15 @@ impl Index {
     /// first, and those whose name holds the words before the rest. It
     /// looks under every root, and under `near` when the roots' walk leaves
     /// that folder out. It says that there is none only from a walk begun
-    /// after it was asked, so a file just written is not missed.
-    pub fn find(self: &Arc<Self>, roots: &Roots, query: &str, near: Option<&Path>) -> Matches {
+    /// after it was asked, so a file just written is not missed. A file that
+    /// is not `shown` to the asker is none to it.
+    pub fn find(
+        self: &Arc<Self>,
+        roots: &Roots,
+        query: &str,
+        near: Option<&Path>,
+        shown: impl Fn(&Path) -> bool,
+    ) -> Matches {
         let Some(words) = words(query) else {
             return nothing();
         };
@@ -99,12 +106,14 @@ impl Index {
             _ => Vec::new(),
         };
         let among = |items: &[Item]| {
-            find_in(
+            let mut found = find_in(
                 beside.iter().chain(items.iter()),
                 &words,
                 near,
                 linked(roots),
-            )
+            );
+            found.matches.retain(|m| shown(Path::new(&m.path)));
+            found
         };
         let found = among(&items);
         if !found.matches.is_empty() {
@@ -699,7 +708,7 @@ mod tests {
         };
         // Before the index is kept, and from it.
         assert!(beside(&index, "read").is_empty());
-        let all = index.find(&roots, "read", Some(&here)).matches;
+        let all = index.find(&roots, "read", Some(&here), |_| true).matches;
         assert_eq!(all[0].name, "read.md");
         assert!(beside(&index, "read").is_empty());
         assert_eq!(beside(&index, "realm"), ["realm.txt"]);
@@ -713,7 +722,7 @@ mod tests {
         let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
         let index = Arc::new(Index::default());
         let found = |query: &str| {
-            let found = index.find(&roots, query, None).matches;
+            let found = index.find(&roots, query, None, |_| true).matches;
             found.into_iter().map(|m| m.name).collect::<Vec<_>>()
         };
         let walked = || index.built.lock().unwrap().as_ref().unwrap().began;
@@ -722,6 +731,25 @@ mod tests {
         std::fs::write(root.join("plan.txt"), "x").unwrap();
         assert_eq!(found("plan"), ["plan.txt"]);
         assert!(walked() > first);
+    }
+
+    /// To a chat a withheld file is not there: a find that has only such
+    /// looks again as an empty one does (ahjo-eeg4, from its review).
+    #[test]
+    fn a_find_of_only_what_is_not_shown_looks_again() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root");
+        std::fs::write(root.join("plan-withheld.md"), "x").unwrap();
+        let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
+        let index = Arc::new(Index::default());
+        let found = || {
+            let found = index.find(&roots, "plan", None, |p| !p.ends_with("plan-withheld.md"));
+            let names = found.matches.into_iter().map(|m| m.name);
+            names.collect::<Vec<_>>()
+        };
+        assert!(found().is_empty());
+        std::fs::write(root.join("plan.txt"), "x").unwrap();
+        assert_eq!(found(), ["plan.txt"]);
     }
 
     /// Lowered, this capital is a byte shorter than as written.
@@ -780,7 +808,7 @@ mod tests {
         let recent = index.recent(&roots, RECENT);
         assert_eq!(recent.len(), 1);
         assert!(recent[0].path.ends_with("/src/a.rs"));
-        let found = index.find(&roots, "a.rs", None);
+        let found = index.find(&roots, "a.rs", None, |_| true);
         assert_eq!(found.matches.len(), 1);
         assert_eq!(found.matches[0].name, "a.rs");
     }
@@ -805,11 +833,11 @@ mod tests {
             names
         };
         assert_eq!(
-            names(index.find(&roots, "55-", None)),
+            names(index.find(&roots, "55-", None, |_| true)),
             ["55-link.txt", "55-target.txt"]
         );
         assert_eq!(
-            names(index.find(&roots, "55-link.txt", None)),
+            names(index.find(&roots, "55-link.txt", None, |_| true)),
             ["55-link.txt"]
         );
         assert_eq!(
@@ -839,7 +867,7 @@ mod tests {
         let names = |near: Option<&Path>, q: &str| -> Vec<String> {
             let root = root.to_str().unwrap();
             index
-                .find(&roots, q, near)
+                .find(&roots, q, near, |_| true)
                 .matches
                 .into_iter()
                 .map(|m| m.path[root.len()..].replace('\\', "/"))
