@@ -95,8 +95,9 @@ pub(super) const READY_QUIET: Duration = Duration::from_millis(800);
 pub(super) const HARNESS_STARTS: Duration = Duration::from_secs(5);
 
 /// How long a send waits to see a pane whose screen is not read yet, as one
-/// nobody followed. Then it goes in unseen.
-pub(super) const SCREEN_WAIT: Duration = Duration::from_secs(5);
+/// nobody followed. Then it goes in unseen. It is well within the 5 s a
+/// scheduled prompt has before it is withdrawn.
+pub(super) const SCREEN_WAIT: Duration = Duration::from_secs(3);
 
 /// How long someone typing for a harness that has gone must stop before what
 /// they type is for its shell: time to be told, and to stop.

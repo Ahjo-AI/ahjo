@@ -14,7 +14,9 @@
 //! cancel`); their composers carry the same marks, so there the menu's
 //! shape and its footer decide. Codex's questions and forms carry a heading
 //! of their own (`Question 1/2 (2 unanswered)`), and some take words rather
-//! than an option, so there the heading and the footer decide.
+//! than an option, so there the heading and the footer decide. A message
+//! that starts `1. ` is drawn as a marked option is; the composer below it
+//! tells it from one.
 
 mod choices;
 pub mod harness;
@@ -43,7 +45,10 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
         return Some(form_asks(&form, &rows, &heads));
     }
     let bottom = rows.len().saturating_sub(MARK_WITHIN);
-    let numbered = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i]));
+    let numbered = (bottom..rows.len())
+        .rev()
+        .find(|&i| marked_option(rows[i]))
+        .filter(|_| !is_above_composer(&drawn));
     let menu = unnumbered_menu(&drawn)
         .filter(|menu| numbered.is_none() || is_below_numbered(&drawn, menu));
     let Some(marked) = numbered.filter(|_| menu.is_none()) else {
@@ -61,12 +66,7 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
         .iter()
         .filter_map(|row| option_text(row))
         .any(|text| text.starts_with("Yes") || text.starts_with("No"));
-    let footer = rows[marked..].iter().any(|row| {
-        let row = row.to_lowercase();
-        row.contains("esc to cancel")
-            || row.contains("enter to confirm")
-            || (row.contains("enter") && row.contains("esc"))
-    });
+    let footer = rows[marked..].iter().any(|row| menu_footer(row));
     if !answers && !footer {
         return None;
     }
@@ -217,6 +217,43 @@ fn is_below_numbered(rows: &[&str], menu: &Menu) -> bool {
     !rows[menu.first..]
         .iter()
         .any(|row| marked_option(unframe(row)))
+}
+
+/// Whether a composer is drawn below the lowest marked numbered row of
+/// `rows`, which is then a message already sent, or one quoted: a harness
+/// draws no composer under a menu that has the keys. A composer is a mark in
+/// the first column, a boxed one (Grok's), or two rules around text that no
+/// mark starts (Pi's). With a menu's footer or, between rules, an option
+/// below that, the screen does not tell, and the row counts as a menu's.
+fn is_above_composer(rows: &[&str]) -> bool {
+    let Some(marked) = rows.iter().rposition(|row| marked_option(unframe(row))) else {
+        return false;
+    };
+    let below = &rows[marked + 1..];
+    let rule = |row: &&str| row.starts_with('─') && row.ends_with('─');
+    let footer = |rows: &[&str]| rows.iter().any(|row| menu_footer(row));
+    (0..below.len()).any(|i| {
+        let after = &below[i + 1..];
+        let boxed = below[i].trim_start().starts_with(['│', '┃', '║'])
+            && unframe(below[i]).starts_with(['❯', '›']);
+        if boxed || below[i].starts_with(['❯', '›']) {
+            return !footer(after);
+        }
+        if !rule(&below[i]) || !after.iter().any(rule) {
+            return false;
+        }
+        // Antigravity's own footer says `esc to cancel` while it works.
+        after[0].starts_with('>')
+            || !footer(after) && !after.iter().any(|row| option_text(row.trim()).is_some())
+    })
+}
+
+/// Whether a row says how to choose from a numbered menu, or leave it.
+fn menu_footer(row: &str) -> bool {
+    let row = row.to_lowercase();
+    row.contains("esc to cancel")
+        || row.contains("enter to confirm")
+        || (row.contains("enter") && row.contains("esc"))
 }
 
 /// The marks a chosen option may carry over this footer of a menu whose
@@ -376,6 +413,119 @@ mod tests {
             fixture("claude-permission.txt").as_deref(),
             Some("Do you want to proceed?")
         );
+    }
+
+    /// A recorded screen's rows, without their colours.
+    fn plain(name: &str) -> Vec<String> {
+        let bare = |row: &str| {
+            let mut parts = row.split("\x1b[");
+            let first = parts.next().unwrap_or_default().to_owned();
+            parts.fold(first, |row, part| {
+                row + part
+                    .split_once(|c: char| c.is_ascii_alphabetic())
+                    .map_or("", |p| p.1)
+            })
+        };
+        text(name).lines().map(bare).collect()
+    }
+
+    /// ahjo-s06v: a message that starts `1. `, or a menu quoted, over the
+    /// composer read as an open question, and held every send back.
+    #[test]
+    fn a_numbered_message_above_the_composer_does_not_ask() {
+        let mut screens: Vec<(&str, Vec<String>)> = [
+            "claude-working.txt",
+            "claude-agents.txt",
+            "codex-working.txt",
+            "codex-background-wait.txt",
+            "antigravity-idle.txt",
+            "antigravity-working.txt",
+            "freehand-idle.txt",
+            "freehand-working.txt",
+        ]
+        .map(|name| (name, plain(name)))
+        .into();
+        // Made up, as those `harness` reads: none of these two is recorded.
+        for (name, screen) in [
+            (
+                "grok",
+                "╭box\n│ ❯\n╰ Grok 4.7 (low) · always-approve\nShift+Tab:mode │ Ctrl+x:shortcuts",
+            ),
+            (
+                "grok minimal",
+                "❯\nGrok 4.7 (low) · always-approve · 20k / 256k (8%) · ctrl+o transcript",
+            ),
+            ("pi", "────────\n\n────────\n/work"),
+            ("pi typed", "────────\n user text\n────────\n/work"),
+        ] {
+            screens.push((name, screen.lines().map(str::to_owned).collect()));
+        }
+        for (name, screen) in screens {
+            let composer = (screen.iter())
+                .rposition(|row| unframe(row).starts_with(['❯', '›', '>']))
+                .unwrap_or(1);
+            let edged = composer > 0 && screen[composer - 1].starts_with(['─', '╭']);
+            let (above, below) = screen.split_at(composer - usize::from(edged));
+            for mark in ["❯", "›"] {
+                for said in [
+                    vec!["1. Yes"],
+                    vec!["1. No", "", "● Understood."],
+                    vec!["1. Yes", "  2. No, leave it", "  3. No"],
+                ] {
+                    let mut rows: Vec<&str> = above.iter().map(String::as_str).collect();
+                    let first = format!("{mark} {}", said[0]);
+                    rows.push(&first);
+                    rows.extend(&said[1..]);
+                    rows.extend(below.iter().map(String::as_str));
+                    assert_eq!(waiting(rows.iter().copied()), None, "{name}: {rows:#?}");
+                }
+            }
+        }
+    }
+
+    /// The other way round: every recorded question asks.
+    #[test]
+    fn every_recorded_question_asks() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/waiting");
+        let quiet = [
+            "-idle",
+            "-fresh",
+            "-working",
+            "-typed",
+            "-thinking",
+            "-agents",
+            "-wait",
+        ];
+        let others = ["top.txt", "vim.txt", "shell.txt", "man-page.txt"];
+        let mut asked = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let name = file.unwrap().file_name().into_string().unwrap();
+            let Some(stem) = name.strip_suffix(".txt") else {
+                continue;
+            };
+            let asks = !others.contains(&&*name) && !quiet.iter().any(|end| stem.ends_with(end));
+            let rows = plain(&name);
+            let shown = waiting(rows.iter().map(String::as_str));
+            assert_eq!(shown.is_some(), asks, "{name}: {shown:?}");
+            asked += usize::from(asks);
+        }
+        assert!(asked > 20, "{asked}");
+    }
+
+    /// Where the screen does not tell, a menu it is.
+    #[test]
+    fn a_menu_with_rules_or_a_box_below_its_options_still_asks() {
+        let rule = "────────";
+        let menu = ["Proceed?", "❯ 1. Yes", "  2. No"];
+        for below in [
+            vec![rule, "  3. Chat about this", rule, "/work"],
+            vec![rule, "  Chat about this", rule, "Esc to cancel"],
+            vec![rule, "  Chat about this", "", "Esc to cancel"],
+            vec!["│ ❯ npm start │", "Enter to select · Esc to cancel"],
+        ] {
+            let rows = menu.into_iter().chain(below.iter().copied());
+            assert_eq!(waiting(rows).as_deref(), Some("Proceed?"), "{below:?}");
+        }
     }
 
     /// Claude Code 2.1.337 asks to trust a folder with options that carry

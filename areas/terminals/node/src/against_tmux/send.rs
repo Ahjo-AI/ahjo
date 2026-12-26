@@ -264,6 +264,51 @@ async fn a_send_with_enter_never_answers_what_a_harness_asks() {
     }
 }
 
+/// A numbered message in the history, over the composer, holds nothing back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_goes_in_under_a_numbered_message_already_sent() {
+    for (fixture, first) in [
+        ("claude-working.txt", "❯ 1. No"),
+        ("codex-working.txt", "› 1. Yes"),
+        ("antigravity-idle.txt", "❯ 1. No"),
+    ] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let recorded = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../engine/term/tests/fixtures/waiting")
+            .join(fixture);
+        let recorded = std::fs::read_to_string(recorded).unwrap();
+        let mut rows: Vec<&str> = recorded.lines().collect();
+        let composer = (rows.iter())
+            .rposition(|row| row.contains(['❯', '›']) || row.contains("m>"))
+            .unwrap();
+        rows.splice(composer - 1..composer - 1, [first, "", "● Understood."]);
+        let screen = scratch_file(&server, "answered-screen");
+        std::fs::write(&screen, rows.join("\n")).unwrap();
+        let file = scratch_file(&server, "answered");
+        // Joined to a folder, a full path stands for itself.
+        asking_session(&server, screen.to_str().unwrap(), "", &file);
+        eventually("the program to read", || {
+            let command = server.display("agent", "#{pane_current_command}");
+            (command == "cat" && file.exists()).then_some(())
+        })
+        .await;
+        let engine = Engine::start(server.socket());
+        let pane = unread_pane(&engine).await;
+        let sent = engine.deliver(pane, "carry on".into(), true).await.unwrap();
+        sent.await.expect(fixture);
+        eventually("the text and its Enter", || {
+            (std::fs::read_to_string(&file).ok()? == "carry on^M").then_some(())
+        })
+        .await;
+        for file in [screen, file] {
+            let _ = std::fs::remove_file(file);
+        }
+        engine.stop().await;
+    }
+}
+
 /// The same for a question that is drawn once the text is in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_after_the_paste_gets_no_enter() {
