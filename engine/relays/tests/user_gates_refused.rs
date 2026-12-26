@@ -5,7 +5,9 @@
 #[allow(dead_code)]
 mod run_support;
 use ahjo_relay_engine::{AdmissionFailure, Coordinator, LabExecutor, RunSettings, Store};
-use ahjo_relay_model::{GateKind, GateUpdate, Precondition, RelayChange, ResumeRequest, RunStart};
+use ahjo_relay_model::{
+    GateKind, GateState, GateUpdate, Precondition, RelayChange, ResumeRequest, RunStart,
+};
 use run_support::Scratch;
 use std::collections::BTreeMap;
 
@@ -363,7 +365,12 @@ fn a_run_an_older_node_left_at_a_user_gate_says_why_it_does_not_go_on() {
     assert_eq!(run.status, "blocked");
     assert_eq!(run.block_code, "invalid_gate_kind");
     assert!(!run.resume_allowed);
-    // It is blocked at the gate, which no longer waits for the user.
+    // It is blocked at the gate, which no longer waits for the user and has
+    // no answer.
+    let gates = c.gates(&id).unwrap();
+    assert_eq!(gates.len(), 1);
+    assert_eq!(gates[0].gate, "gate_review");
+    assert!(matches!(gates[0].state, GateState::NotReached));
     let blocked = run.events.iter().find(|e| e.kind == "run_blocked").unwrap();
     assert_eq!(blocked.gate_id, "gate_review");
     assert!(!run.events.iter().any(|e| e.kind == "gate_verdict"));
