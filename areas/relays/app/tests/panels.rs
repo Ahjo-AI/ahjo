@@ -15,6 +15,55 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+/// The run open in the side panel stays there when the node cannot read it,
+/// or cannot list its runs, and the panel says so in its place.
+#[gpui::test]
+fn the_relays_keep_an_open_run_that_could_not_be_read(cx: &mut TestAppContext) {
+    let running = start(true);
+    let id = running.run.clone().unwrap();
+    let place = format!("run/{}/{id}", running.id);
+    let runs = (running.settings.parent().unwrap()).join("relays/runs");
+    std::fs::write(runs.join(format!("{id}.ndjson")), "not a run\n").unwrap();
+    let (shell, cx) = restarted_at(cx, &running, &place);
+    until(cx, "why the run is not shown", |cx| {
+        has(cx, "relays-panel-unread")
+    });
+    assert_eq!(left_now(&shell, cx).remove(0).1.as_ref(), Some(&place));
+}
+
+#[gpui::test]
+fn the_relays_keep_an_open_run_when_none_could_be_listed(cx: &mut TestAppContext) {
+    let running = start(true);
+    let place = format!("run/{}/{}", running.id, running.run.clone().unwrap());
+    let runs = (running.settings.parent().unwrap()).join("relays/runs");
+    std::fs::rename(&runs, runs.with_file_name("aside")).unwrap();
+    std::fs::write(&runs, "").unwrap();
+    let (shell, cx) = restarted_at(cx, &running, &place);
+    until(cx, "why the run is not shown", |cx| {
+        has(cx, "relays-panel-unread")
+    });
+    assert_eq!(left_now(&shell, cx).remove(0).1.as_ref(), Some(&place));
+}
+
+/// The app started again with the Relays panel left at `place`.
+fn restarted_at<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<Fixture>,
+    place: &str,
+) -> (
+    gpui::Entity<ahjo_app_shell::Shell>,
+    &'a mut VisualTestContext,
+) {
+    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
+    ahjo_testkit::app::left_open(running.settings.parent().unwrap(), vec![tab], 0);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (url, settings) = (running.url.clone(), running.settings.clone());
+    cx.add_window_view(move |window, cx| {
+        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
+        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
+    })
+}
 fn lab(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_relays::build_with_executor(setup, Some(Box::new(ahjo_relay_engine::LabExecutor)))
 }
@@ -251,7 +300,7 @@ fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
     let retitle = |cx: &mut VisualTestContext, title: &str| {
         click(cx, "relay-card-fmn_fix");
         until(cx, "the step's panel", |cx| {
-            has(cx, "step-title") && !has(cx, "input-start")
+            has(cx, "step-title") && !has(cx, "run-input-0")
         });
         click(cx, "step-title");
         cx.simulate_keystrokes("ctrl-a");
@@ -260,7 +309,7 @@ fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
     retitle(cx, "Repair");
     click(cx, "canvas-start-inp_bug");
     until(cx, "the input's panel in its place", |cx| {
-        has(cx, "input-start")
+        has(cx, "run-input-0")
     });
     assert!(saved(&running, r#"title = "Repair""#));
     // Undo works on the open card, which stays.
@@ -465,32 +514,48 @@ fn an_ends_panel_says_how_a_run_ends_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_inputs_panel_starts_a_run(cx: &mut TestAppContext) {
+fn an_inputs_panel_says_what_a_run_takes(cx: &mut TestAppContext) {
     let running = start(false);
+    // The card also gives an output, with a long explanation.
+    let takes = r#"inputs = [{ name = "report", kind = "text", required = true }]"#;
+    let gives = r#"outputs = [{ name = "change", kind = "text", required = false, from = "fmn_fix:port_out", description = "What was changed and why, the files it touches, how it was tried and what was left for later, so that the next person need not ask." }]"#;
+    let relay = RELAY.replace(takes, &format!("{takes}\n{gives}"));
+    std::fs::write(&running.relay, relay).unwrap();
     let cx = open(cx, &running);
     open_relay(cx, &running);
     // The ▶ starts a run; the names under it open the card's panel.
     click(cx, "canvas-start-inp_bug");
-    until(cx, "the input's panel", |cx| has(cx, "input-start"));
+    until(cx, "the input's panel", |cx| has(cx, "run-input-0"));
     // What a run takes is the card's own: one more, named and saved.
     assert!(has(cx, "run-input-0") && !has(cx, "run-input-1"));
     click(cx, "add-input");
     until(cx, "a blank input", |cx| has(cx, "input-name-1"));
     click(cx, "input-name-1");
     cx.simulate_input("severity");
+    // A long explanation wraps: its field grows with it.
+    let tall = |cx: &mut VisualTestContext| bounds(cx, "input-about-1").unwrap().size.height;
+    let one_line = tall(cx);
+    let output = bounds(cx, "output-about-0").unwrap().size.height;
+    assert!(output > one_line * 2., "so does one already written");
+    click(cx, "input-about-1");
+    cx.simulate_input(&"how much it hurts whoever meets it, ".repeat(6));
+    cx.run_until_parked();
+    assert!(tall(cx) > one_line * 2., "it is read whole");
+    click(cx, "input-optional-1");
     click(cx, "step-save");
     until(cx, "the input saved", |_| {
-        std::fs::read_to_string(&running.relay)
-            .unwrap()
-            .contains(r#"name = "severity""#)
+        let relay = std::fs::read_to_string(&running.relay).unwrap();
+        relay
+            .split_once(r#"name = "severity""#)
+            .is_some_and(|(_, rest)| {
+                rest.contains("how much it hurts") && !rest.contains("required = true")
+            })
     });
     // A notification, the default, is the only way to ask about a gate
     // he decides: no choice is offered.
     click(cx, "canvas-start-inp_bug");
-    until(cx, "the panel again", |cx| has(cx, "input-start"));
+    until(cx, "the panel again", |cx| has(cx, "run-input-0"));
     assert!(!has(cx, "channel-session"));
-    click(cx, "input-start");
-    until(cx, "the start form", |cx| has(cx, "run-start-actions"));
 }
 
 #[gpui::test]
@@ -597,18 +662,37 @@ fn left_now(
 fn after_a_restart_the_relays_are_at_the_view_they_had(cx: &mut TestAppContext) {
     let running = start(true);
     let place = format!("run/{}/{}", running.id, running.run.clone().unwrap());
-    let tab = json!({ "page": "relays", "name": "relays-panel", "place": place });
-    let dir = running.settings.parent().unwrap();
-    ahjo_testkit::app::left_open(dir, vec![tab], 0);
-    cx.executor().allow_parking();
-    cx.update(ahjo_app_shell::prepare);
-    let (url, settings) = (running.url.clone(), running.settings.clone());
-    let (shell, cx) = cx.add_window_view(move |window, cx| {
-        let pages = &[ahjo_relays_app::build as ahjo_app_kit::Build];
-        ahjo_app_shell::start(pages, Some(url), Some(settings), window, cx)
-    });
+    let (shell, cx) = restarted_at(cx, &running, &place);
     until(cx, "the run in the panel", |cx| {
         let tab = left_now(&shell, cx).remove(0);
         tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.as_ref() == Some(&place)
+    });
+}
+
+/// A run deleted while the app was closed is not waited for: the panel is at
+/// the list once the node's runs are listed, also while another cannot be
+/// read.
+#[gpui::test]
+fn after_a_restart_the_relays_leave_a_run_that_is_gone(cx: &mut TestAppContext) {
+    leaves_a_gone_run(cx, false);
+}
+
+#[gpui::test]
+fn a_run_that_is_gone_is_left_beside_one_that_cannot_be_read(cx: &mut TestAppContext) {
+    leaves_a_gone_run(cx, true);
+}
+
+fn leaves_a_gone_run(cx: &mut TestAppContext, other_is_torn: bool) {
+    let running = start(true);
+    if other_is_torn {
+        let id = running.run.clone().unwrap();
+        let runs = (running.settings.parent().unwrap()).join("relays/runs");
+        std::fs::write(runs.join(format!("{id}.ndjson")), "not a run\n").unwrap();
+    }
+    let place = format!("run/{}/gone", running.id);
+    let (shell, cx) = restarted_at(cx, &running, &place);
+    until(cx, "the panel at the list", |cx| {
+        let tab = left_now(&shell, cx).remove(0);
+        tab.0 != ahjo_testkit::app::LEFT_TAB && tab.1.is_none()
     });
 }

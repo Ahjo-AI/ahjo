@@ -40,6 +40,7 @@ mod said;
 mod search;
 mod signs;
 mod sources;
+pub mod taking_out;
 mod tend;
 mod vectors;
 mod watch;
@@ -352,15 +353,15 @@ impl Brain {
         // What is due is in the journal, also what settling found.
         self.remote.push();
 
-        let mut told = |text: String, paths: Vec<String>| {
-            checked.warnings.push(Finding { paths, text });
+        let mut told = |finding: Finding| {
+            checked.warnings.push(finding);
         };
         if let Some(settled) = settled {
-            told(settled, Vec::new());
+            told(Finding::plain(Vec::new(), settled));
         }
         for path in repositories {
             let text = format!("{path} is a Git repository of its own, and was not committed");
-            told(text, vec![path]);
+            told(Finding::plain(vec![path], text));
         }
         let outside = outside.and_then(|files| match files.is_empty() {
             true => Ok(Vec::new()),
@@ -370,18 +371,22 @@ impl Brain {
             Ok(mut found) => {
                 let more = found.len().saturating_sub(TOLD);
                 found.truncate(TOLD);
-                for Finding { paths, text } in found {
-                    told(format!("committed with Git, unchecked: {text}"), paths);
+                const UNCHECKED: &str = "committed with Git, unchecked";
+                for mut finding in found {
+                    finding.text = format!("{UNCHECKED}: {}", finding.text);
+                    let unread = finding.unread.take();
+                    finding.unread = unread.map(|text| format!("{UNCHECKED}: {text}"));
+                    told(finding);
                 }
                 if more > 0 {
                     let text = format!("and {more} more like it, which brain check lists");
-                    told(text, Vec::new());
+                    told(Finding::plain(Vec::new(), text));
                 }
             }
             Err(error) => {
                 let why = error.message;
                 let text = format!("what was committed with Git could not be checked: {why}");
-                told(text, Vec::new());
+                told(Finding::plain(Vec::new(), text));
             }
         }
         let (commit, files) = match made {
@@ -550,6 +555,13 @@ impl Brain {
                 return Err(unreadable(&page, "keeps changing; try again"));
             }
         }
+    }
+
+    /// The paths of the pages that `name` may mean.
+    pub fn paths(&self, name: &str) -> Result<Vec<String>, Error> {
+        let now = self.folder.now()?;
+        let pages = now.pages.meant(name).into_iter();
+        Ok(pages.map(|page| page.path.clone()).collect())
     }
 
     /// The page `name` means: a slug, a path, a title or an alias.

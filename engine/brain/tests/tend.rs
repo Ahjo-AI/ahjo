@@ -1041,3 +1041,20 @@ fn an_agent_is_given_what_it_has_not_seen() {
     // A commit that is gone from the history: only the inbox.
     assert_eq!(given(Some((&"1".repeat(40), None))), ["inbox/new.md"]);
 }
+
+/// ahjo-j856: it was read as a link that ran on to the next link's `]]`, and
+/// the page was refused.
+#[test]
+fn a_page_with_a_link_left_open_is_saved() {
+    let made = Made::of(&[("notes/tides.md", "---\nkind: note\n---\n# Tides\n")]);
+    let page = |last: &str| {
+        format!("---\nkind: note\n---\n# Moon\n\nA [[ left open.\n\nIt pulls the [[{last}]].\n")
+    };
+    made.put("notes/moon.md", &page("tides"));
+    made.commit();
+    // The link after it is still one.
+    made.put("notes/moon.md", &page("nowhere"));
+    let problems = made.brain.check(None).unwrap().problems;
+    let problems: Vec<&str> = problems.iter().map(|found| found.text.as_str()).collect();
+    assert_eq!(problems, ["broken link [[nowhere]] in notes/moon.md"]);
+}

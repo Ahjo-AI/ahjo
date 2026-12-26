@@ -126,12 +126,19 @@ impl Vectors {
             held: HashMap::new(),
         };
         // As little of each as will do: a large brain has a million.
-        let whose = |at, record: &[u8; RECORD]| {
-            Part::read(record).map(|part| (part.page, part.at, at, part.of, part.stamp))
+        let whose = |at, record: &[u8; RECORD]| match Part::read(record) {
+            Some(part) => Some(Ok((part.page, part.at, at, part.of, part.stamp))),
+            // What an earlier build left of a page that is gone.
+            None => (record.iter().any(|byte| *byte != 0)).then_some(Err(at)),
         };
         let mut parts = Vec::with_capacity(many);
         for found in all.each(whose)? {
-            parts.extend(found.into_iter().flatten());
+            for one in found.into_iter().flatten() {
+                match one {
+                    Ok(part) => parts.push(part),
+                    Err(at) => write_at(&all.file, &[0; RECORD], place(at))?,
+                }
+            }
         }
         parts.sort_unstable_by_key(|(page, place, at, ..)| (*page, *place, *at));
         for parts in parts.chunk_by(|a, b| a.0 == b.0) {
@@ -232,7 +239,8 @@ impl Vectors {
         for at in held.records {
             self.pages[at as usize] = 0;
             self.free.push(at);
-            write_at(&self.file, &[0; HEAD], place(at))?;
+            // All of it: a vector says much of the text it was made from.
+            write_at(&self.file, &[0; RECORD], place(at))?;
         }
         Ok(())
     }
@@ -322,6 +330,27 @@ impl Vectors {
 }
 
 /// Where a record is: after the first, which says what made the file.
+/// Whether a record of the file at `path` is of `page`; none when there is no
+/// file. What was written to it is on the disk once this returns.
+pub fn holds(path: &Path, page: Key) -> io::Result<bool> {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    file.sync_all()?;
+    let mut records = io::BufReader::with_capacity(BLOCK * RECORD, file);
+    let mut record = [0; RECORD];
+    loop {
+        match io::Read::read_exact(&mut records, &mut record) {
+            Ok(()) if record[..16] == page.to_le_bytes() => return Ok(true),
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn place(at: u32) -> u64 {
     (u64::from(at) + 1) * RECORD as u64
 }
@@ -385,10 +414,23 @@ mod tests {
         all.put(ash, 7, &parts(&[3])).unwrap();
         all.put(elm, 7, &parts(&[4])).unwrap();
         all.put(oak, 8, &parts(&[1, 5, 6])).unwrap();
+        assert!(holds(&file, elm).unwrap());
         all.forget(elm).unwrap();
-
+        // Nothing of its vector is left, nor of one an earlier build freed.
+        assert!(!holds(&file, elm).unwrap());
+        let has = |of| {
+            let vector: Vec<u8> = vector(of).iter().map(|one| one.cast_unsigned()).collect();
+            let bytes = std::fs::read(&file).unwrap();
+            bytes.windows(SIZE).any(|some| some == vector)
+        };
+        assert!(has(3) && !has(4));
+        let freed = all.free[0];
+        write_at(&all.file, &[4; SIZE], place(freed) + HEAD as u64).unwrap();
         let length = std::fs::metadata(&file).unwrap().len();
         let mut all = Vectors::open(&file).unwrap();
+        let mut record = [1; RECORD];
+        read_at(&all.file, &mut record, place(freed)).unwrap();
+        assert_eq!(record, [0; RECORD]);
         assert!(all.is_held(oak, 8) && all.is_held(ash, 7));
         assert!(!all.is_held(oak, 7) && !all.is_held(elm, 7));
         assert_eq!(all.of(oak).unwrap().len(), 3);

@@ -29,7 +29,7 @@ use serde_json::json;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::agent_events::{Answer, Event, Kind};
-use crate::commands::{ANSWER, Ctx, find, portion, target, visible};
+use crate::commands::{ANSWER, Ctx, find, known, portion, target, visible};
 use crate::launch::{Launch, SHELL, check_name};
 use crate::projects;
 
@@ -354,6 +354,16 @@ fn asks(look: &Look, session: &str) -> Option<String> {
         false => String::new(),
     };
     Some(format!("{question} {offered}{answer}"))
+}
+
+/// What `session show` says beside the look: first that the look is an old
+/// one, when the session's server could not be listed, then what it asks.
+fn shown_says(unlisted: Option<String>, asks: Option<String>) -> Option<String> {
+    let old = unlisted.map(|server| {
+        format!("{server}: this is of the session as it was then, and it may have ended since.")
+    });
+    let said: Vec<_> = old.into_iter().chain(asks).collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// The details shared by each answer about a session's agent.
@@ -875,7 +885,7 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
     let wait = args.wait.unwrap_or_default().min(MAX_WAIT);
     let lines = args.lines.map_or(TAIL, |lines| lines.get());
     let wanted = args.session;
-    let Ok(info) = find(&ctx, &wanted) else {
+    let Some(info) = known(&ctx, &wanted)? else {
         return Ok(SessionShown {
             node: ctx.node.clone(),
             say: Some(format!(
@@ -927,11 +937,16 @@ pub async fn show(ctx: Arc<Ctx>, args: SessionShow) -> Result<SessionShown> {
         detail.answer = shown_answer(&info, answer, detail.screen.as_deref());
     }
     let answer = answer.map(|answer| answer.map(|_| ()));
+    let mut unlisted = ctx.hub.unlisted().into_iter();
+    let unlisted = unlisted.find(|server| server.user == info.user);
     Ok(SessionShown {
         node: ctx.node.clone(),
         above: history.and_then(|history| above(&info.name, &now, lines, history, answer)),
         detail: Some(detail),
-        say: asks(&now, &info.name),
+        say: shown_says(
+            unlisted.map(|server| server.to_string()),
+            asks(&now, &info.name),
+        ),
         name: Some(info.name.clone()),
         session: info.id,
         state: now.state,
@@ -1001,14 +1016,14 @@ pub async fn wait(ctx: Arc<Ctx>, args: SessionWait) -> Result<SessionsWaited> {
     let seconds = args.seconds.unwrap_or(WAIT_DEFAULT).min(MAX_WAIT);
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut changes = ctx.hub.watch();
-    let mut now = waited(&ctx, &args.session).await;
+    let mut now = waited(&ctx, &args.session).await?;
     let mut cursor = cursor_of(&now);
     while args.since.as_ref() == Some(&cursor) {
         tokio::select! {
             changed = changes.changed() => if changed.is_err() { break },
             () = sleep_until(deadline) => break,
         }
-        now = waited(&ctx, &args.session).await;
+        now = waited(&ctx, &args.session).await?;
         cursor = cursor_of(&now);
     }
     Ok(SessionsWaited {
@@ -1020,20 +1035,24 @@ pub async fn wait(ctx: Arc<Ctx>, args: SessionWait) -> Result<SessionsWaited> {
     })
 }
 
-/// Where each session asked for is now; every session when none are.
-async fn waited(ctx: &Ctx, wanted: &[String]) -> Vec<SessionWaited> {
+/// Where each session asked for is now; every session when none are. Refused,
+/// as [`known`] does, when it is not known whether one of them is there.
+async fn waited(ctx: &Ctx, wanted: &[String]) -> Result<Vec<SessionWaited>> {
     let sessions = ctx.hub.sessions();
     let mut reports = ctx.hub.events(&sessions);
-    let chosen: Vec<Result<&SessionInfo, &String>> = if wanted.is_empty() {
-        sessions.iter().map(Ok).collect()
+    let chosen: Vec<Result<SessionInfo, &String>> = if wanted.is_empty() {
+        sessions.iter().cloned().map(Ok).collect()
     } else {
         (wanted.iter())
             .map(|w| {
-                (sessions.iter())
-                    .find(|s| &s.id == w || &s.name == w)
-                    .ok_or(w)
+                let listed = sessions.iter().find(|s| &s.id == w || &s.name == w);
+                let one = match listed {
+                    Some(session) => Some(session.clone()),
+                    None => known(ctx, w)?,
+                };
+                Ok(one.ok_or(w))
             })
-            .collect()
+            .collect::<Result<_>>()?
     };
     let mut out = Vec::with_capacity(chosen.len());
     for one in chosen {
@@ -1051,7 +1070,7 @@ async fn waited(ctx: &Ctx, wanted: &[String]) -> Vec<SessionWaited> {
         // never starts reading a session's output.
         let pane = ctx.hub.active_pane(&info.id).await.ok();
         let text = pane.and_then(|pane| ctx.hub.text(pane));
-        let (state, _, _) = observe(ctx, info, pane, session_harness(info), text);
+        let (state, _, _) = observe(ctx, &info, pane, session_harness(&info), text);
         out.push(SessionWaited {
             session: info.id.clone(),
             name: Some(info.name.clone()),
@@ -1062,7 +1081,7 @@ async fn waited(ctx: &Ctx, wanted: &[String]) -> Vec<SessionWaited> {
             }),
         });
     }
-    out
+    Ok(out)
 }
 
 /// What a wait compares: each session, its name, state and report.
@@ -1241,6 +1260,19 @@ mod tests {
         assert_eq!(wrote(false, 3), None, "it drew the end of the answer");
         assert!(wrote(false, 60).unwrap().contains("wrote again"));
         assert!(wrote(true, 0).is_some(), "it writes now");
+    }
+
+    #[test]
+    fn an_old_look_is_marked_before_what_the_session_asked() {
+        let asks = || Some("It asks: \"Go on?\".".to_owned());
+        let both = shown_says(Some("no list".into()), asks()).unwrap();
+        assert!(both.starts_with("no list: this is of the session as it was then"));
+        assert!(
+            both.ends_with("ended since. It asks: \"Go on?\"."),
+            "{both}"
+        );
+        assert_eq!(shown_says(None, asks()), asks());
+        assert_eq!(shown_says(None, None), None);
     }
 
     #[test]

@@ -139,12 +139,17 @@ impl KeptPanels {
             // A panel has a content once.
             let mut has: Vec<(&str, &str)> = Vec::new();
             let parts = panel.parts.iter().map(|part| {
-                let tabs = part.tabs.iter().filter(|tab| {
+                let mut shown = part.shown;
+                let tabs = part.tabs.iter().enumerate().filter(|(at, tab)| {
                     let is_new = !has.contains(&(&tab.page, &tab.name));
                     has.push((&tab.page, &tab.name));
+                    // Those after one left out each move a place forward.
+                    if !is_new && *at < part.shown {
+                        shown -= 1;
+                    }
                     is_new
                 });
-                let tabs = tabs.map(|tab| {
+                let tabs = tabs.map(|(_, tab)| {
                     let content = tab.waiting(pages, cx);
                     let same = made.iter().find(|c| c.name == content.name).cloned();
                     let content = same.unwrap_or_else(|| {
@@ -153,9 +158,14 @@ impl KeptPanels {
                     });
                     (content, !tab.preview)
                 });
-                (part.share, part.shown, tabs.collect::<Vec<_>>())
+                let tabs = tabs.collect::<Vec<_>>();
+                (part.share, shown, tabs)
             });
-            (panel.name.clone(), panel.last, parts.collect::<Vec<_>>())
+            let parts = parts.collect::<Vec<_>>();
+            // A part left with no tab does not come back either.
+            let before = parts.iter().take(panel.last);
+            let last = before.filter(|(_, _, tabs)| !tabs.is_empty()).count();
+            (panel.name.clone(), last, parts)
         });
         panels.put_back(all.collect(), self.last, self.is_open);
         panels
@@ -266,5 +276,50 @@ impl Render for Waiting {
             .size_full()
             .child(pane::empty(theme(cx), words, None))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file edited by hand can hold a content twice in a panel. It comes
+    /// back once, and the tab and the part in front stay the ones they were.
+    #[gpui::test]
+    fn a_tab_left_out_moves_no_other_to_the_front(cx: &mut gpui::TestAppContext) {
+        let tab = |name: &str| KeptTab {
+            page: "files".into(),
+            name: name.into(),
+            ..KeptTab::default()
+        };
+        let part = |shown, names: &[&str]| KeptPart {
+            share: 0.25,
+            shown,
+            tabs: names.iter().map(|name| tab(name)).collect(),
+        };
+        let panels = |last, parts| KeptPanels {
+            is_open: true,
+            all: vec![KeptPanel {
+                name: "Panel".into(),
+                last,
+                parts,
+            }],
+            ..KeptPanels::default()
+        };
+        let twice = vec![
+            part(0, &["a"]),
+            part(0, &["a"]),
+            part(1, &["a", "b", "c"]),
+            part(0, &["d"]),
+        ];
+        let back = cx.update(|cx| {
+            let back = panels(2, twice).put_back(&["files"], cx);
+            KeptPanels::of(&back, cx).unwrap()
+        });
+        let panel = &back.all[0];
+        let shown: Vec<(usize, usize)> =
+            (panel.parts.iter().map(|p| (p.shown, p.tabs.len()))).collect();
+        assert_eq!(shown, [(0, 1), (0, 2), (0, 1)]);
+        assert_eq!(panel.last, 1);
     }
 }
