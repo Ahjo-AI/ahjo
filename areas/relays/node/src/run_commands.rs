@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_node_kit::{Command, Effect, mcp};
-use ahjo_relay_engine::{WaitUntil, gate_commands, resume_commands};
+use ahjo_relay_engine::{RunsHeld, WaitUntil, gate_commands, resume_commands};
 use ahjo_relays_contract::{
-    ResumeRequest, RunProjection, RunSendBack, RunSummary, UserPick, UserVerdict, plain_reason,
-    run_commands::*,
+    ResumeRequest, RunProjection, RunSendBack, RunSummary, UnreadRun, UserPick, UserVerdict,
+    plain_reason, run_commands::*,
 };
 
 use crate::{
@@ -22,9 +22,10 @@ pub fn commands(m: &Relays) -> Vec<Command> {
     let wait_on = m.clone();
     vec![
         command(m, Reads, |m, args: RunList| {
-            let mut runs = m.coordinator.list(args.relay.as_deref(), false)?;
-            runs.retain(|run| in_window(run, args.from, args.until));
-            page(m.node.clone(), runs, &args)
+            let mut held = m.coordinator.summaries(args.relay.as_deref(), false)?;
+            held.runs
+                .retain(|run| in_window(run, args.from, args.until));
+            page(m.node.clone(), held, &args)
         }),
         command(m, Reads, show),
         Command::for_request(Reads, move |args: RunWait| wait(wait_on.clone(), args)),
@@ -479,11 +480,26 @@ const CHAT_PAGE: usize = 20;
 const CHAT_BYTES: usize = 6_000;
 /// How much of an output's value a chat gets, in characters.
 const CHAT_VALUE: usize = 160;
+/// How many of the runs that could not be read a chat gets by name.
+const CHAT_UNREAD: usize = 5;
 
-/// The page of `runs`, the oldest first, that `args` asks for.
-fn page(node: String, mut runs: Vec<RunSummary>, args: &RunList) -> Result<RunsListed, Error> {
+/// The page of the runs, the oldest first, that `args` asks for, with every
+/// run that could not be read.
+fn page(node: String, held: RunsHeld<RunSummary>, args: &RunList) -> Result<RunsListed, Error> {
+    let mut runs = held.runs;
     let total = runs.len();
     let is_summary = mcp::summary(args.full);
+    let more_unread = match is_summary {
+        true => held.unread.len().saturating_sub(CHAT_UNREAD),
+        false => 0,
+    };
+    let named = held.unread.len() - more_unread;
+    let unread = held.unread.into_iter().take(named);
+    let unread = unread.map(|(run_id, error)| UnreadRun {
+        run_id,
+        why: error.message,
+    });
+    let unread = unread.collect();
     let limit = match args.limit {
         Some(0) => return Err(bad("limit is how many runs a page holds: at least 1")),
         Some(limit) => Some(limit as usize),
@@ -493,6 +509,7 @@ fn page(node: String, mut runs: Vec<RunSummary>, args: &RunList) -> Result<RunsL
         return Ok(RunsListed {
             node,
             runs,
+            unread,
             total,
             next_cursor: None,
             shortened: None,
@@ -527,12 +544,14 @@ fn page(node: String, mut runs: Vec<RunSummary>, args: &RunList) -> Result<RunsL
     let left_out = [
         (is_summary && left > 0)
             .then(|| format!("{left} older runs: next_cursor as cursor, or limit")),
+        (more_unread > 0).then(|| format!("{more_unread} more runs that could not be read: full")),
         is_cut.then(|| "the ends of long outputs and their picks: full, or run_show".to_owned()),
     ];
     Ok(RunsListed {
         node,
         next_cursor: next.map(|run| run.run_id.clone()),
         runs,
+        unread,
         total,
         shortened: mcp::shortened(left_out.into_iter().flatten()),
     })

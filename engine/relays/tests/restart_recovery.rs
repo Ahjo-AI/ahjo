@@ -628,3 +628,206 @@ fn a_run_an_older_node_stopped_waits_for_the_user() {
     assert_eq!(node.ledger_text(&id), before);
     node.wait_until_told(&c, &id);
 }
+
+/// A run Ahjo cannot take up at its start is that run's fault alone: it is
+/// named with why, its files stay as they are, and the others go on
+/// (ahjo-dt1l).
+#[test]
+fn a_run_that_cannot_be_taken_up_stops_neither_the_start_nor_the_others() {
+    let node = Node::new();
+    let c = node.start();
+    let id = node.start_run(&c);
+    node.stop(c, &id);
+    let runs = node.root.0.join("runs");
+    let file = |id: &str, end: &str| runs.join(format!("{id}.{end}"));
+    let whole = node.ledger_text(&id);
+    // The run as a crash leaves it: going, with no word of the stop.
+    let going: String = whole
+        .lines()
+        .take_while(|line| !line.contains("\"seat_cleanup\"") && !line.contains("\"run_blocked\""))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let copy = |bad: &str, ledger: &str| {
+        std::fs::write(file(bad, "ndjson"), ledger.replace(&id, bad)).unwrap();
+        for end in ["snapshot.toml", "bindings.toml"] {
+            std::fs::copy(file(&id, end), file(bad, end)).unwrap();
+        }
+    };
+    copy("run_torn", &whole[..whole.len() - 9]);
+    copy("run_unended", whole.trim_end());
+    copy("run_unfrozen", &going);
+    std::fs::remove_file(file("run_unfrozen", "snapshot.toml")).unwrap();
+    copy("run_unbound", &going);
+    std::fs::write(
+        file("run_unbound", "bindings.toml"),
+        "schema = \"private\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir(file("run_folder", "ndjson")).unwrap();
+    // No run could have this name, so it is no run.
+    std::fs::write(runs.join("a note.ndjson"), "{\"schema\":4}\n").unwrap();
+    let held = || -> BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file() && !path.to_string_lossy().contains(&id))
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect()
+    };
+    let before = held();
+
+    let c = node.start();
+    node.agent.finished.store(true, Ordering::Release);
+    let run = node.settle(&c, &id);
+    node.assert_built_once(&id, &run);
+    let unread: BTreeMap<_, _> = c.read_all().unwrap().unread.into_iter().collect();
+    assert_eq!(
+        unread.keys().collect::<Vec<_>>(),
+        [
+            "run_folder",
+            "run_torn",
+            "run_unbound",
+            "run_unended",
+            "run_unfrozen"
+        ]
+    );
+    for (id, why) in [
+        ("run_torn", "run_torn.ndjson, line "),
+        ("run_torn", ": cut off before its end. Repair it, or move"),
+        (
+            "run_unended",
+            ": cut off before its end. Repair it, or move",
+        ),
+        (
+            "run_unfrozen",
+            "run_unfrozen.snapshot.toml: could not be opened",
+        ),
+        (
+            "run_unbound",
+            "run_unbound.bindings.toml: not what Ahjo can read",
+        ),
+        ("run_folder", "run_folder.ndjson: not a file. Move"),
+    ] {
+        let said = &unread[id].message;
+        assert!(said.contains(why), "{said}");
+        assert!(said.ends_with(", then restart the node"), "{said}");
+        assert!(!said.contains("private"), "{said}");
+        assert!(!said.contains(runs.to_str().unwrap()), "{said}");
+    }
+    // Nothing goes on with a run that was set aside, nor writes to it.
+    assert!(c.abort("run_unfrozen", "user", "").is_err());
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(held(), before);
+    drop(c);
+
+    // A run put right is taken up by the next start.
+    std::fs::copy(
+        file(&id, "snapshot.toml"),
+        file("run_unfrozen", "snapshot.toml"),
+    )
+    .unwrap();
+    let c = node.start();
+    assert!(c.run("run_unfrozen").is_ok());
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// Runs that cannot be listed as Ahjo starts were not taken up, so none is
+/// read or started until a start lists them; Ahjo itself starts
+/// (ahjo-dt1l).
+#[test]
+fn a_run_folder_that_cannot_be_listed_does_not_stop_the_start() {
+    let node = Node::new();
+    let c = node.start();
+    let id = node.start_run(&c);
+    node.stop(c, &id);
+    let runs = node.root.0.join("runs");
+    let aside = node.root.0.join("aside");
+    std::fs::rename(&runs, &aside).unwrap();
+    // A file where the folder belongs cannot be listed, for any user.
+    std::fs::write(&runs, "").unwrap();
+    // Nor can these, which only blocked runs of an older build need.
+    let attempts = node.root.0.join("folder-attempts");
+    let _ = std::fs::remove_dir_all(&attempts);
+    std::fs::write(&attempts, "").unwrap();
+
+    let c = node.start();
+    std::fs::remove_file(&runs).unwrap();
+    std::fs::rename(&aside, &runs).unwrap();
+    let before = node.ledger_text(&id);
+    for why in [
+        c.read_all().map(|_| ()).unwrap_err().message,
+        c.run(&id).map(|_| ()).unwrap_err().message,
+        c.start_relay(RunStart {
+            relay: "hello".into(),
+            input_card_id: "inp_hello".into(),
+            expected_rev: 1,
+            cwd: node.folder.to_string_lossy().into_owned(),
+            inputs: BTreeMap::from([("brief".into(), "hello".into())]),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .to_string(),
+    ] {
+        assert!(why.contains("runs could not be listed"), "{why}");
+        assert!(!why.contains(runs.to_str().unwrap()), "{why}");
+    }
+    assert_eq!(node.ledger_text(&id), before);
+    assert_eq!(
+        std::fs::read_dir(&runs).unwrap().count(),
+        3,
+        "a run was started"
+    );
+    drop(c);
+    std::fs::remove_file(&attempts).unwrap();
+
+    let c = node.start();
+    node.agent.finished.store(true, Ordering::Release);
+    assert_eq!(node.settle(&c, &id).status, "succeeded");
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// A client that lost the answer to its start sends it again, and by then the
+/// node has started anew beside the run's torn file: the work is not sent out
+/// a second time (ahjo-vdko).
+#[test]
+fn a_start_repeated_after_its_run_was_torn_sends_no_work_again() {
+    let node = Node::new();
+    let start = || RunStart {
+        relay: "hello".into(),
+        input_card_id: "inp_hello".into(),
+        expected_rev: 1,
+        cwd: node.folder.to_string_lossy().into_owned(),
+        inputs: BTreeMap::from([("brief".into(), "hello".into())]),
+        request_id: "req-1".into(),
+        ..Default::default()
+    };
+    let c = node.start();
+    let id = c.start_relay(start()).unwrap();
+    node.until(&id, "the step's seat to be dispatched", |events| {
+        events.iter().any(|e| e.kind == "seat_dispatch")
+    });
+    node.stop(c, &id);
+    let runs = node.root.0.join("runs");
+    let whole = node.ledger_text(&id);
+    std::fs::write(runs.join(format!("{id}.ndjson")), &whole[..whole.len() - 9]).unwrap();
+
+    let c = node.start();
+    assert!(c.run(&id).is_err());
+    assert_eq!(c.start_relay(start()).unwrap(), id);
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    let ledgers = std::fs::read_dir(&runs)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".ndjson")
+        })
+        .count();
+    assert_eq!(ledgers, 1);
+    assert_eq!(node.agent.dispatched.load(Ordering::SeqCst), 1);
+}

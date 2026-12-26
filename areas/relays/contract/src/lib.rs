@@ -144,7 +144,7 @@ pub enum RunsRead {
 }
 
 /// A run its node has but could not read.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UnreadRun {
     pub run_id: String,
     pub why: String,

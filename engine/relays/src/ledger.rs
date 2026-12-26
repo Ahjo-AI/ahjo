@@ -1,11 +1,14 @@
 //! Durable, validated run event ledgers.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use crate::fault::{Fault, Kind};
+
 const RUN_EVENT_MAX_BYTES: usize = 1 << 20;
 
 /// The run ledger's format, written on its first event; a ledger without a
@@ -111,7 +114,9 @@ impl Ledger {
 
     pub fn read(&self) -> Result<Vec<RunEvent>, crate::Error> {
         (|| -> io::Result<Vec<RunEvent>> {
-            let mut file = OpenOptions::new().read(true).open(&self.path)?;
+            let mut file = crate::fault::is_file(&self.path)
+                .and_then(|()| File::open(&self.path))
+                .map_err(|error| unopened(&self.path, &self.run_id, &error))?;
             file.lock_shared()?;
             read_file(&mut file, &self.run_id)
         })()
@@ -225,19 +230,20 @@ pub(crate) fn readable(schema: u64) -> Result<(), crate::Error> {
 
 pub fn validate(events: &[RunEvent], run_id: &str) -> Result<(), crate::Error> {
     readable(events.first().map_or(0, |first| first.schema))?;
-    (|| -> io::Result<()> {
-        if events
-            .first()
-            .is_none_or(|event| event.kind != "run_started")
-        {
-            return Err(invalid("first event must be run_started"));
-        }
-        for (i, event) in events.iter().enumerate() {
-            validate_event(event, run_id, i as u64 + 1)?;
-        }
-        Ok(())
-    })()
-    .map_err(crate::error::io)
+    in_order(events, run_id).map_err(|(_, error)| crate::error::io(error))
+}
+/// The line of the first event that does not belong there, with why.
+fn in_order(events: &[RunEvent], run_id: &str) -> Result<(), (usize, io::Error)> {
+    if events
+        .first()
+        .is_none_or(|event| event.kind != "run_started")
+    {
+        return Err((1, invalid("first event must be run_started")));
+    }
+    for (i, event) in events.iter().enumerate() {
+        validate_event(event, run_id, i as u64 + 1).map_err(|error| (i + 1, error))?;
+    }
+    Ok(())
 }
 fn validate_event(event: &RunEvent, run_id: &str, seq: u64) -> io::Result<()> {
     if event.run_id != run_id
@@ -261,18 +267,85 @@ fn read_file(file: &mut File, run_id: &str) -> io::Result<Vec<RunEvent>> {
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    if !bytes.ends_with(b"\n") {
-        return Err(invalid("incomplete ledger line"));
+    parse(&bytes, run_id).map_err(|fault| invalid(&fault.said(run_id, "ndjson", false)))
+}
+/// The events of a run's ledger, or what is wrong with it first.
+pub(crate) fn parse(bytes: &[u8], run_id: &str) -> Result<Vec<RunEvent>, Fault> {
+    let at = |line, kind| Fault {
+        place: (line, 0),
+        kind,
+    };
+    if let Some(fault) = Fault::cut(bytes) {
+        return Err(fault);
     }
-    let mut events = Vec::new();
-    for line in bytes[..bytes.len() - 1].split(|byte| *byte == b'\n') {
+    let mut events: Vec<RunEvent> = Vec::new();
+    for (i, line) in bytes[..bytes.len() - 1]
+        .split(|byte| *byte == b'\n')
+        .enumerate()
+    {
         if line.len() > RUN_EVENT_MAX_BYTES {
-            return Err(invalid("run event exceeds byte limit"));
+            return Err(at(i + 1, Kind::TooLong));
         }
-        events.push(serde_json::from_slice(line).map_err(|err| invalid(&err.to_string()))?);
+        events.push(serde_json::from_slice(line).map_err(|error| Fault::json(i + 1, &error))?);
     }
-    validate(&events, run_id).map_err(crate::error::to_io)?;
+    if readable(events[0].schema).is_err() {
+        return Err(at(1, Kind::Newer));
+    }
+    in_order(&events, run_id).map_err(|(line, _)| at(line, Kind::Event))?;
     Ok(events)
+}
+/// The error of a ledger that could not be opened; it keeps its kind, by
+/// which a run that is gone is told from one that is there.
+pub(crate) fn unopened(path: &Path, run_id: &str, error: &io::Error) -> io::Error {
+    let said = Fault::unreadable(path, error).said(run_id, "ndjson", false);
+    io::Error::new(error.kind(), said)
+}
+/// Whose start made a run, by its first event alone, whatever became of the
+/// others.
+pub(crate) enum MadeWith {
+    /// The client key of that start; empty for one without.
+    Key(String),
+    /// The first event was never whole. A start writes and syncs it before
+    /// it sends out any work, so the run did nothing.
+    Nothing,
+    /// The first event is there and cannot be understood.
+    Unknown(Fault),
+}
+pub(crate) fn made_with(path: &Path) -> MadeWith {
+    let mut first = Vec::new();
+    let read = crate::fault::is_file(path)
+        .and_then(|()| File::open(path))
+        .and_then(|file| {
+            BufReader::new(file.take(RUN_EVENT_MAX_BYTES as u64 + 1)).read_until(b'\n', &mut first)
+        });
+    if let Err(error) = read {
+        return MadeWith::Unknown(Fault::unreadable(path, &error));
+    }
+    let at = |kind| {
+        MadeWith::Unknown(Fault {
+            place: (1, 0),
+            kind,
+        })
+    };
+    if first.len() > RUN_EVENT_MAX_BYTES {
+        return at(Kind::TooLong);
+    }
+    if !first.ends_with(b"\n") {
+        return MadeWith::Nothing;
+    }
+    let first: Value = match serde_json::from_slice(&first) {
+        Ok(first) => first,
+        Err(error) => return MadeWith::Unknown(Fault::json(1, &error)),
+    };
+    let Some(data) = first.get("data").and_then(Value::as_object) else {
+        return at(Kind::Event);
+    };
+    // A ledger its node could not upgrade may still have the old name.
+    match data.get("request_id").or_else(|| data.get("requestId")) {
+        None => MadeWith::Key(String::new()),
+        Some(Value::String(key)) => MadeWith::Key(key.clone()),
+        Some(_) => at(Kind::Field),
+    }
 }
 fn write_event(file: &mut File, event: &RunEvent) -> io::Result<()> {
     let mut line = serde_json::to_vec(event)?;
