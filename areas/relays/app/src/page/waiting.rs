@@ -51,8 +51,11 @@ pub(super) struct Refusal {
     words: String,
     /// It is said once, however often it was refused.
     times: usize,
-    /// The change, where a later one can make up for it.
-    change: Option<Waiting>,
+    /// The changes said so that a later one can still make up for: two cards
+    /// of one name are said in the same words.
+    changes: Vec<Waiting>,
+    /// One of them nothing makes up for.
+    is_kept: bool,
     /// The relay it was on, once another is open.
     relay: Option<String>,
 }
@@ -161,17 +164,19 @@ impl RelaysPage {
         match said.find(|r| r.words == words && r.relay.is_none()) {
             Some(refusal) => {
                 refusal.times += 1;
-                // Two cards of one name are said in the same words: saving
-                // the one leaves the other undone.
-                refusal.change = match (refusal.change.take(), change) {
-                    (Some(first), Some(again)) if again.makes_up_for(&first) => Some(again),
-                    _ => None,
-                };
+                match change {
+                    Some(again) => {
+                        (refusal.changes).retain(|first| !again.makes_up_for(first));
+                        refusal.changes.push(again);
+                    }
+                    None => refusal.is_kept = true,
+                }
             }
             None => self.refused.push(Refusal {
                 words,
                 times: 1,
-                change,
+                is_kept: change.is_none(),
+                changes: change.into_iter().collect(),
                 relay: None,
             }),
         }
@@ -179,8 +184,9 @@ impl RelaysPage {
     /// `saved` is saved now: that it once was not is past.
     pub(super) fn forget_refused(&mut self, saved: Option<&Waiting>) {
         if let Some(saved) = saved {
-            self.refused.retain(|refusal| {
-                (refusal.change.as_ref()).is_none_or(|change| !saved.makes_up_for(change))
+            self.refused.retain_mut(|refusal| {
+                (refusal.changes).retain(|change| !saved.makes_up_for(change));
+                refusal.is_kept || !refusal.changes.is_empty()
             });
         }
     }
@@ -202,7 +208,7 @@ impl RelaysPage {
         }
         let title = title.or(left.map(|(_, slug)| slug)).unwrap_or_default();
         for refusal in &mut self.refused {
-            refusal.change = None;
+            refusal.is_kept = true;
             refusal.relay.get_or_insert_with(|| title.clone());
         }
     }

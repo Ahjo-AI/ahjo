@@ -1028,6 +1028,23 @@ fn a_move_refused_three_times_is_said_once(cx: &mut TestAppContext) {
 /// again and saved leaves the other's move said (ahjo-zmo5, from its review).
 #[gpui::test]
 fn a_refusal_stays_said_while_another_card_of_the_name_is_not_saved(cx: &mut TestAppContext) {
+    let cx = move_again_of_two_alike(&["relay-card-fmn_work"], cx);
+    assert!(cx.debug_bounds("relays-error").is_some());
+}
+
+/// Both moved again and saved, nothing is left undone.
+#[gpui::test]
+fn a_refusal_goes_once_both_cards_of_the_name_are_saved(cx: &mut TestAppContext) {
+    let cx = move_again_of_two_alike(&["relay-card-fmn_work", "relay-card-end_done"], cx);
+    assert!(cx.debug_bounds("relays-error").is_none());
+}
+
+/// Moves two cards of one name, both refused, then moves `again` while the
+/// wire's save is held, and has all of it saved.
+fn move_again_of_two_alike<'a>(
+    again: &[&'static str],
+    cx: &'a mut TestAppContext,
+) -> &'a mut VisualTestContext {
     let slow = Arc::new(Slow::default());
     let running = start_slow(&slow);
     let file = slow.file.get().unwrap();
@@ -1054,14 +1071,16 @@ fn a_refusal_stays_said_while_another_card_of_the_name_is_not_saved(cx: &mut Tes
     let said = first_words(cx);
     assert!(said.contains("(2 times)"), "{said}");
     // During that save, so that what was refused is not past for the change.
-    let work = middle(cx, "relay-card-fmn_work");
-    drag(cx, work, (0., 30.));
+    for card in again {
+        let at = middle(cx, card);
+        drag(cx, at, (0., 30.));
+    }
     slow.refuses_places.store(false, Ordering::SeqCst);
     slow.holds_edits.store(false, Ordering::SeqCst);
-    until(cx, "the one is saved", |cx| {
-        slow.waiting.load(Ordering::SeqCst) == 4 && all_saved(&shell, cx)
+    until(cx, "what was moved again is saved", |cx| {
+        slow.waiting.load(Ordering::SeqCst) == 3 + again.len() && all_saved(&shell, cx)
     });
-    assert!(cx.debug_bounds("relays-error").is_some());
+    cx
 }
 
 /// Has the move of Work refused while the wire taken off after it is still
