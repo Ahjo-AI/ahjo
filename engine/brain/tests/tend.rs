@@ -1058,3 +1058,34 @@ fn a_page_with_a_link_left_open_is_saved() {
     let problems: Vec<&str> = problems.iter().map(|found| found.text.as_str()).collect();
     assert_eq!(problems, ["broken link [[nowhere]] in notes/moon.md"]);
 }
+
+/// It reads as text, so its page loses a link without a word. The page is
+/// saved all the same.
+#[test]
+fn a_link_broken_over_lines_is_warned_of() {
+    let policy = "[collections.notes]\n[collections.records]\nrecords = true\n[kinds.note]\n";
+    let tides = "---\nkind: note\n---\n# Tides\n";
+    let made = Made::of(&[("brain.toml", policy), ("notes/tides.md", tides)]);
+    let page = "---\nkind: note\n---\n# Moon\n\nIt pulls the [[tides|seas\nand lakes]].\n";
+    let warned = |paths: Option<&[String]>| -> Vec<String> {
+        let checked = made.brain.check(paths).unwrap();
+        assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+        let warnings = checked.warnings.into_iter();
+        warnings.map(|found| found.text).collect()
+    };
+    let told = |path: &str| {
+        [format!(
+            "{path}: body line 3 has a link broken over lines; write it on one line"
+        )]
+    };
+    made.put("notes/moon.md", page);
+    made.commit();
+    assert_eq!(warned(None), told("notes/moon.md"));
+    // A Record is told of when it is written, and left as it is after.
+    let record = "records/old.md";
+    made.put(record, page);
+    fs::remove_file(made.root().join("notes/moon.md")).unwrap();
+    assert_eq!(warned(Some(&[record.to_owned()])), told(record));
+    made.commit();
+    assert!(warned(None).is_empty());
+}
