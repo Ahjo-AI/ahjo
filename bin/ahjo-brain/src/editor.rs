@@ -465,17 +465,8 @@ impl Editor {
 
     /// How it stands, in a few words.
     pub fn status(&self, cx: &App) -> SharedString {
-        match self.lock {
-            // Typed in before it was a record.
-            Some(Lock::Record) if self.unsaved(cx) => {
-                return match self.can_keep {
-                    true => "A record now. Your text is kept here.",
-                    false => "A record now. Your text is not kept.",
-                }
-                .into();
-            }
-            Some(lock) => return lock.says().into(),
-            None => {}
+        if let Some(lock) = self.lock {
+            return lock.says().into();
         }
         let is_all = matches!(self.stand, Stand::Fine) && !self.written(cx);
         if let Some(others) = self.others().filter(|_| is_all && self.is_saved) {
@@ -1514,7 +1505,7 @@ impl Editor {
             ];
             return self.over_words(words.into(), acts, t);
         }
-        let words = format!("This page is a record now, which is not typed in. {kept}.");
+        let words = format!("This is a record now. {kept}.");
         let ask = act("ask-discard", "Discard my text…", |me, cx| {
             me.asks_to_discard(true, cx)
         });

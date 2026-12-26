@@ -1341,8 +1341,8 @@ fn what_was_typed_in_a_page_that_is_a_record_now_is_kept(cx: &mut TestAppContext
     let ed = reading_in(&app, cx);
     ed.read_with(cx, |ed, cx| {
         assert!(ed.text(cx).contains("Mine."));
-        assert!(ed.status(cx).contains("kept"), "{}", ed.status(cx));
     });
+    shown(cx, "ask-discard");
     // Nor by putting the two together: it is not offered.
     assert!(cx.debug_bounds("show-both").is_none());
     assert!(cx.debug_bounds("both").is_none());
@@ -1389,8 +1389,8 @@ fn a_page_that_becomes_a_record_while_it_is_typed_in_is_not_written(cx: &mut Tes
     cx.simulate_input("More.");
     ed.read_with(cx, |ed, cx| {
         assert!(ed.text(cx).ends_with("six. Mine.\n"), "{}", ed.text(cx));
-        assert!(ed.status(cx).contains("kept"), "{}", ed.status(cx));
     });
+    shown(cx, "ask-discard");
     turns_to(&app, "sea/kelp.md", cx);
     until_saved(&app, cx);
     assert_eq!(made.committed(path), record);

@@ -1453,12 +1453,7 @@ impl BrainApp {
             EditorEvent::Saved | EditorEvent::NotSaved => {
                 me.told(&ed, *ev == EditorEvent::Saved, cx)
             }
-            EditorEvent::Discarded => me.frame.update(cx, |f, cx| {
-                // What may be said is that its text is kept.
-                if let Some(at) = f.status_shown().map(|said| said.at) {
-                    f.withdraw(at, cx);
-                }
-            }),
+            EditorEvent::Discarded => me.discarded(&ed, cx),
             EditorEvent::Leave if me.note.as_ref() == Some(&ed) => me.leave_note(cx),
             EditorEvent::Leave => me.leave_field = true,
             EditorEvent::Follow(to) => me.follow(&ed, to, cx),
@@ -1582,10 +1577,7 @@ impl BrainApp {
         let page = (data.corpus.by_path(&draft.path)).map(|p| &data.corpus.pages[p]);
         let title = page.map_or(String::new(), |page| page.title.clone());
         if page.is_some_and(|page| page.is_record && !page.is_waiting) {
-            let words = format!(
-                "{title} is a record now, which is not typed in. Your text is kept: open the page."
-            );
-            return self.fail(words, cx);
+            return self.fail(kept_of_record(&title), cx);
         }
         // Whether it is one is known once the whole brain is read.
         if page.is_none() && self.news.partial.is_some() {
@@ -1606,6 +1598,22 @@ impl BrainApp {
         let reader = Some(self.reader.clone());
         let ed = self.editor(data, opened, paper, page, reader, cx);
         self.leave(ed, cx);
+    }
+
+    /// What was typed in the record of `ed` is gone: it is said no more that
+    /// it is kept.
+    fn discarded(&mut self, ed: &Entity<Editor>, cx: &mut Context<Self>) {
+        let corpus = self.data.as_ref().map(|data| &data.corpus);
+        let page = corpus.and_then(|it| Some(&it.pages[it.by_path(ed.read(cx).path())?]));
+        let Some(words) = page.map(|page| kept_of_record(&page.title)) else {
+            return;
+        };
+        self.frame.update(cx, |f, cx| {
+            let said = f.status_shown().filter(|said| said.text == words);
+            if let Some(at) = said.map(|said| said.at) {
+                f.withdraw(at, cx);
+            }
+        });
     }
 
     /// Leaves a page: what was typed in it goes to the brain.
@@ -3254,6 +3262,11 @@ fn window_bounds(cx: &App) -> gpui::Bounds<gpui::Pixels> {
 /// everywhere else but are what he just wrote.
 fn lists_as_written(page: &corpus::Page) -> bool {
     !page.is_record || page.kind == front::KIND
+}
+
+/// What is said at the start of text typed in a page before it was a record.
+fn kept_of_record(title: &str) -> String {
+    format!("{title} is a record now, which is not typed in. Your text is kept: open the page.")
 }
 
 #[cfg(test)]
