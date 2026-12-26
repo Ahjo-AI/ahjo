@@ -237,3 +237,187 @@ fn an_ask_that_says_nothing_compares_side_by_side(cx: &mut gpui::TestAppContext)
     assert_eq!(app.read_with(cx, |a, _| a.compare_mode()), Compare::Side);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The compared picture `media` is seen at `p` of the panel; the marks set
+/// there say so.
+fn assert_all_marks_land(
+    app: &gpui::Entity<ahjo_app_desk::app::DeskApp>,
+    cx: &mut gpui::VisualTestContext,
+    p: gpui::Point<gpui::Pixels>,
+    media: &str,
+) {
+    let before = app.read_with(cx, |a, _| a.marks().len());
+    for row in [
+        "menu-label-Keep this",
+        "menu-label-Note here",
+        "menu-label-Note on the whole of it",
+    ] {
+        right_click(cx, p);
+        click(cx, row);
+        // The note it opened is put away, so that it covers nothing.
+        app.update(cx, |a, cx| a.select_mark(None, false, cx));
+    }
+    let away = p + gpui::point(gpui::px(30.), gpui::px(24.));
+    app.update(cx, |a, cx| a.set_tool(ahjo_app_desk::marks::Tool::Box, cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_down(p, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(away, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+    app.update(cx, |a, cx| {
+        a.set_tool(ahjo_app_desk::marks::Tool::Look, cx);
+        a.select_mark(None, false, cx);
+    });
+    cx.run_until_parked();
+    let set: Vec<(String, Option<String>)> = app.read_with(cx, |a, _| {
+        let new = a.marks().into_iter().skip(before);
+        new.map(|m| (m.kind, m.media)).collect()
+    });
+    assert_eq!(set.len(), 4, "a stamp, a pin, a note and a box: {set:?}");
+    for (kind, on) in set {
+        assert_eq!(on.as_deref(), Some(media), "the {kind}");
+    }
+}
+
+/// Opens an ask's two takes compared in `mode`.
+fn compared<'a>(
+    name: &str,
+    mode: Compare,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<ahjo_app_desk::app::DeskApp>,
+    &'a mut gpui::VisualTestContext,
+    std::path::PathBuf,
+) {
+    let desk = FakeDesk::start(vec![two_takes("AH6", None)]);
+    let dir = scratch(name);
+    let (app, cx) = open(&desk, &dir, cx);
+    app.update(cx, |a, cx| a.set_compare(mode, cx));
+    until(cx, "both pictures", |cx| {
+        app.read_with(cx, |a, _| a.compared() == 2)
+    });
+    cx.run_until_parked();
+    (app, cx, dir)
+}
+
+/// A mark is stored on the picture it was set on (ahjo-3q86): swiping, the
+/// one that side of the line.
+#[gpui::test]
+fn swiping_a_mark_belongs_to_the_picture_on_its_side_of_the_line(cx: &mut gpui::TestAppContext) {
+    let (app, cx, dir) = compared("mark-swipe", Compare::Swipe, cx);
+    let right = on_picture(&app, cx, [0.7, 0.4]);
+    let left = on_picture(&app, cx, [0.2, 0.4]);
+    assert_all_marks_land(&app, cx, right, "m2");
+    assert_all_marks_land(&app, cx, left, "m1");
+    // A box that begins left of the line stays that picture's across it.
+    app.update(cx, |a, cx| {
+        a.edit_marks(|m| m.clear());
+        a.set_tool(ahjo_app_desk::marks::Tool::Box, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_down(left, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(right, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let marks = app.read_with(cx, |a, _| a.marks());
+    assert_eq!(marks[0].media.as_deref(), Some("m1"));
+    assert!((marks[0].points[1][0] - 0.7).abs() < 0.02, "{marks:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Fading, a mark is the picture's that shows more.
+#[gpui::test]
+fn fading_a_mark_belongs_to_the_picture_that_shows_more(cx: &mut gpui::TestAppContext) {
+    let (app, cx, dir) = compared("mark-fade", Compare::Fade, cx);
+    let at = on_picture(&app, cx, [0.4, 0.4]);
+    for (fade, media) in [(0.8, "m2"), (0.2, "m1")] {
+        app.update(cx, |a, cx| {
+            a.view.fade = fade;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_all_marks_land(&app, cx, at, media);
+        app.update(cx, |a, cx| {
+            a.edit_marks(|m| m.clear());
+            a.note(cx);
+        });
+        let noted = app.read_with(cx, |a, _| a.marks()[0].media.clone());
+        assert_eq!(noted.as_deref(), Some(media), "N notes the same picture");
+        // Its card is put away, so that it covers nothing of the next.
+        app.update(cx, |a, cx| a.select_mark(None, false, cx));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Side by side, a mark is the picture's in whose panel it is set.
+#[gpui::test]
+fn side_by_side_each_panel_takes_its_own_marks(cx: &mut gpui::TestAppContext) {
+    let (app, cx, dir) = compared("mark-side", Compare::Side, cx);
+    let ui = cx.update(|w, _| w.ui_scale());
+    let rooms = app.read_with(cx, |a, _| a.drawn_at.borrow().clone());
+    for (room, media) in rooms.iter().zip(["m1", "m2"]) {
+        let b = room.expect("drawn");
+        assert_all_marks_land(&app, cx, b.center().map(|v| v * ui), media);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One of the two does not decode: the other stands beside it, and the window
+/// comes to rest. Its panel told no room once, and the columns then changed
+/// with every frame without end.
+#[gpui::test]
+fn one_picture_that_fails_leaves_the_other_beside_it(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![two_takes("AH6", Some("side"))]);
+    let broken = b"no picture".to_vec();
+    (desk.state.lock().unwrap().files).insert("m2".into(), broken);
+    let dir = scratch("one-fails");
+    let (app, cx) = open(&desk, &dir, cx);
+    app.update(cx, |a, cx| a.set_compare(Compare::Side, cx));
+    until(cx, "the first picture", |cx| {
+        app.read_with(cx, |a, _| a.picture_shown())
+    });
+    cx.run_until_parked();
+    let rooms = app.read_with(cx, |a, _| a.rooms.borrow().clone());
+    assert_eq!(rooms.len(), 2);
+    assert!(
+        rooms.iter().all(|r| r.size.width > gpui::px(0.)),
+        "{rooms:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Opening a mark of the picture drawn over the front one leaves the two
+/// where they are and brings the mark in sight.
+#[gpui::test]
+fn a_mark_of_the_compared_picture_opens_without_swapping_the_two(cx: &mut gpui::TestAppContext) {
+    let (app, cx, dir) = compared("mark-open", Compare::Swipe, cx);
+    let right = on_picture(&app, cx, [0.7, 0.4]);
+    right_click(cx, right);
+    click(cx, "menu-label-Keep this");
+    cx.simulate_click(right, Modifiers::none());
+    cx.run_until_parked();
+    let id = app.read_with(cx, |a, _| a.marks()[0].id.clone());
+    let now = app.read_with(cx, |a, _| (a.view.item, a.view.split, a.selected.clone()));
+    assert_eq!(now, (0, 0.5, Some(id.clone())), "a click on it opens it");
+    assert!(cx.debug_bounds("note-card").is_some(), "its note beside it");
+    // Hidden by the line, or by the fade, it is uncovered.
+    app.update(cx, |a, cx| {
+        a.select_mark(None, false, cx);
+        a.view.split = 0.95;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    app.update(cx, |a, cx| a.open_mark(&id, cx));
+    let (item, split) = app.read_with(cx, |a, _| (a.view.item, a.view.split));
+    assert!(item == 0 && split < 0.7, "{item} {split}");
+    app.update(cx, |a, cx| {
+        a.set_compare(Compare::Fade, cx);
+        a.view.fade = 0.;
+    });
+    cx.run_until_parked();
+    app.update(cx, |a, cx| a.open_mark(&id, cx));
+    assert_eq!(
+        app.read_with(cx, |a, _| (a.view.item, a.view.fade)),
+        (0, 1.)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

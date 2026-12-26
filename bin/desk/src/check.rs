@@ -218,5 +218,5 @@ async fn read<T: DeserializeOwned>(
     };
     // The ask holds words another agent wrote, and it needs no tool to read
     // them.
-    agent.ask(prompt, schema, None).await
+    (agent.ask(prompt, schema, None).await).map_err(|failed| failed.why)
 }

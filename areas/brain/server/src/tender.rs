@@ -120,7 +120,7 @@ impl Tender {
         let answer: Answer = Handle::current().block_on(async {
             tokio::select! {
                 answer = agent.ask(&prompt, &schema, Some(&self.tools)) => {
-                    answer.map_err(|why| Error::new("agent_failed", why))
+                    answer.map_err(|failed| Error::new("agent_failed", failed.why))
                 }
                 () = stopped => Err(Error::new("stopped", "the server stopped before it ended")),
             }

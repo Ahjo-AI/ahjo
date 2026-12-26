@@ -4,7 +4,7 @@
 
 use crate::shell::Shell;
 use ahjo_app_kit::frame;
-use ahjo_app_kit::hub::{Edge, SideOn};
+use ahjo_app_kit::hub::{Edge, Hub, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
@@ -14,7 +14,10 @@ use ahjo_app_kit::theme::{self, Theme, size, theme};
 use ahjo_app_kit::widgets::kit::{GripEdge, Phase};
 use ahjo_app_kit::widgets::{boundary, kit};
 use ahjo_app_kit::zoom::Zoom;
-use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Entity, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*,
+    px,
+};
 use std::rc::Rc;
 
 /// The padding of the words at the bar's right end (Keys, a link that is
@@ -414,7 +417,12 @@ impl Shell {
             // Put away, the column is a narrow edge: a press anywhere on it
             // opens it, and each section draws its narrow form in it
             // (`Host::side_open` says which to draw).
-            let edge = self.hub.clone();
+            let opens = |hub: Entity<Hub>| {
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                    hub.update(cx, |h, cx| h.set_side_open(true, cx));
+                }
+            };
             return Some(
                 column
                     .id("side-shut")
@@ -422,13 +430,13 @@ impl Shell {
                     .items_center()
                     .pt(px(8.))
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        edge.update(cx, |h, cx| h.set_side_open(true, cx));
-                    })
+                    .on_click(opens(self.hub.clone()))
                     .child(
-                        // The edge's press opens it; the button says so.
+                        // It says that the edge opens, and opens it from
+                        // the keyboard; a click on it goes no further.
                         kit::button(t, "side-open", "›", kit::Kind::Quiet)
                             .debug_selector(|| "side-open".into())
+                            .on_click(opens(self.hub.clone()))
                             .tooltip(kit::tip(keys_file::with_hint(
                                 "Show sessions",
                                 "sessions.panel",
@@ -802,6 +810,12 @@ impl Render for Shell {
             .text_size(px(size::TEXT))
             .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::zoom_key))
+            .on_key_down(cx.listener(|s, e, window, cx| {
+                let frame = s.hub.read(cx).frame.clone();
+                if frame::tab_key(&frame, e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(Self::hears_presses(cx))
             .child(self.render_tab_bar(window, cx))
             .child(

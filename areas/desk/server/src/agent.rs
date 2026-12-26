@@ -773,11 +773,16 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
     };
     let ask = store.answer_for_user(&desk, &ask.id, seen, answer)?;
     // Only the Desk app types into a session.
-    let session = (ask.now.posted.session.as_deref()).unwrap_or("that asked");
-    let told = format!(
-        "Not told: nothing was typed into the session {session}. It learns of this answer when it \
-         next looks at the desk, or now if it waits there"
-    );
+    let told = match ask.now.posted.session.as_deref() {
+        Some(session) => format!(
+            "Not told yet: the Desk app tells the session {session}, within moments when it is \
+             open, else when it is next opened. The session also learns of this answer when it \
+             looks at the desk, or now if it waits there"
+        ),
+        None => "Not told: the ask names no session. Whoever asked learns of this answer when \
+                 they next look at the desk, or now if they wait there"
+            .into(),
+    };
     Ok(Recorded {
         desk: name,
         title: ask.now.posted.title.clone(),

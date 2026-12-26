@@ -131,6 +131,20 @@ pub const REST_VEIL_AT: (f32, f32) = (0.14, 0.4);
 /// Under this width the stage at rest drops its painting first: a sliver
 /// of a painting is not a place.
 pub const REST_MIN: f32 = 480.;
+/// Narrower than this share of its height, the stage at rest moves by the
+/// clip made for a narrow room: midway between the two shapes they are made
+/// at (`worlds/README.md`).
+pub const REST_NARROW: f32 = 0.68;
+/// How long the moving stage takes to come up over the still.
+pub const REST_RISE_S: f64 = 2.;
+/// How long the moving stage goes on unseen before it stops.
+pub const REST_UNSEEN_S: f64 = 0.5;
+/// How long after it stopped its frames are let go, all but the one shown.
+pub const REST_KEPT_S: u64 = 60;
+/// How long until a clip that did not come is asked for again.
+pub const REST_AGAIN_S: u64 = 300;
+/// Frames of it kept: those decoded ahead, the one shown and a few to spare.
+pub const REST_FRAMES: usize = VIDEO_AHEAD + 4;
 /// The head over each desk's asks when the list is by project, and the
 /// world's painting at the head of the answer, with its name.
 pub const GROUP_HEAD: f32 = 52.;
@@ -188,6 +202,9 @@ pub fn kept(pan: f32, size: f32, room: f32) -> f32 {
 
 /// Room around the surface's pictures.
 pub const STAGE_PAD: f32 = 16.;
+/// How long until a node that did not answer is asked again to tell the
+/// sessions of answers given elsewhere.
+pub const TELL_AGAIN_MS: u64 = 60_000;
 /// How long a notice stays.
 pub const TOAST_MS: u64 = 3200;
 /// How long an answer that says nothing of its own (answered elsewhere)
@@ -258,8 +275,13 @@ pub const REPLY_CARD: f32 = 340.;
 pub const REPLY_CHAR: f32 = 9.;
 pub const REPLY_LINE: f32 = 24.;
 pub const REPLY_CARD_FRAME: f32 = 72.;
+/// How much of the accent lies over the place a dragged file would take.
+pub const DROP_LIT: f32 = 0.16;
 /// Fading, the bar that says how far the other picture shows.
 pub const FADE_BAR: f32 = 240.;
+/// How far past a mark the line between two swiped pictures goes to bring
+/// it in sight, as a share of the panel's width.
+pub const UNCOVER: f32 = 0.1;
 /// The count of asks waiting on a rail tile's corner, ring included.
 pub const COUNT: f32 = 20.;
 pub const COUNT_TEXT: f32 = 11.;

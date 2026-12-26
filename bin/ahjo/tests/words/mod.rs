@@ -412,6 +412,11 @@ const ALLOWED: &[Allowed] = &[
         why: "Antigravity's own words, which its transcript is read for",
     },
     Allowed {
+        source: "kit/node-kit/src/agent.rs",
+        phrase: "hit your usage limit",
+        why: "Codex's own words when the quota is used up, which its log is read for",
+    },
+    Allowed {
         source: "bin/ahjo-desk/",
         phrase: "round",
         why: "Desk puts the user's questions in rounds, the shared glossary's Round",

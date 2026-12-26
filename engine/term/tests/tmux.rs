@@ -428,9 +428,14 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
     let mut stream = engine.subscribe(pane).unwrap();
     let mut next = stream.screen.take();
     let mut viewer: Option<vt100::Parser> = None;
+    let mut height = 24;
     for seed in 0..20 {
-        // The seed, and then enough output to see that it runs on.
-        let (mut is_seeded, mut wrote) = (false, 0);
+        // The seed at the height last given, and then enough output to see
+        // that it runs on. A screen of the height before does not count
+        // (this stream fell behind, or tmux paused the pane): the next resize
+        // could then come before the engine heard of the last, and a window
+        // back at its old height is not seeded again (ahjo-3lpu).
+        let (mut is_seeded, mut wrote, mut heard) = (false, 0, 0);
         let seeding = async {
             while wrote < 5 {
                 let update = match next.take() {
@@ -439,17 +444,18 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
                 };
                 match update {
                     Ok(PaneUpdate::Screen { cols, rows, bytes }) => {
+                        is_seeded |= rows == height;
                         let (rows, cols) = (rows.try_into().unwrap(), cols.try_into().unwrap());
                         let mut fresh = vt100::Parser::new(rows, cols, 0);
                         fresh.process(&bytes);
                         viewer = Some(fresh);
-                        is_seeded = true;
                     }
                     Ok(PaneUpdate::Output(bytes)) => {
                         let viewer = viewer.as_mut().expect("a screen first");
                         viewer.process(&bytes);
                         assert_runs_on(&viewer.screen().contents(), "seed", seed);
                         wrote += i32::from(is_seeded);
+                        heard += 1;
                     }
                     Ok(PaneUpdate::History(_)) => {}
                     // Fell behind: start over, as a client does.
@@ -460,18 +466,27 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
                 }
             }
         };
-        in_time(&format!("seed {seed}"), seeding).await;
+        let most = ahjo_testkit::timeout(Duration::from_secs(60));
+        let done = tokio::time::timeout(most, seeding).await;
+        // Whether the pane stood still or only was not seeded.
+        assert!(
+            done.is_ok(),
+            "seed {seed}, {height} rows high, never came; output heard {heard} times"
+        );
         // Each resize seeds the pane again. One a seed, so a slow machine is
         // not resized faster than it seeds.
-        resize_alpha(&server, seed);
+        height = resize_alpha(&server, seed);
     }
     engine.stop().await;
 }
 
-/// Gives alpha's first window another height than its last: its `turn`th.
-fn resize_alpha(server: &Server, turn: i32) {
-    let rows = if turn % 2 == 0 { "30" } else { "24" };
-    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", rows]);
+/// Gives alpha's first window another height than its last, its `turn`th, and
+/// says which.
+fn resize_alpha(server: &Server, turn: i32) -> u16 {
+    let rows = if turn % 2 == 0 { 30 } else { 24 };
+    let height = rows.to_string();
+    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &height]);
+    rows
 }
 
 /// What `does` gives. One that never ends fails, naming `what`; each step has
@@ -777,6 +792,141 @@ async fn sent_text_arrives_intact() {
     );
     // Without Enter, nothing after the text.
     assert_eq!(delivered_text("no enter", false, false).await, "no enter");
+}
+
+/// ahjo-hc9t: control characters in the text ended the paste early, and what
+/// followed them was read as keys. Read raw: `cat -v` would hide the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn pasted_text_cannot_end_its_paste_or_press_a_key() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = std::env::temp_dir().join(format!("{}-pasted", server.name));
+    let program = format!(
+        "stty raw -echo; printf '\\033[?2004hready'; exec cat > {}",
+        file.display()
+    );
+    server.run(&["new-session", "-d", "-s", "agent", "-x", "80", &program]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "ready").await;
+    let plain = "[from a (b) · claude · high · x-1]\tåäö ✓ 日本 👩\u{200d}💻 e\u{301}\u{a0}~";
+    let text = format!("{plain}\none\r\ntwo\rthree\x1b[201~\x03\x08\x7f\u{9b}201~\u{85}end");
+    let sent = engine.deliver(pane, text.clone(), false).await;
+    sent.unwrap().await.expect("tmux took the text");
+    // A person's paste in the app comes as keys, with its marks on.
+    let own = format!("\x1b[200~{text}\x1b[201~");
+    engine.send_input(pane, own.into_bytes()).await.unwrap();
+    let read = eventually("both pastes to end", || {
+        let read = std::fs::read_to_string(&file).ok()?;
+        (read.matches("end\x1b[201~").count() == 2).then_some(read)
+    })
+    .await;
+    engine.stop().await;
+    let _ = std::fs::remove_file(&file);
+    // tmux turns each line feed into a carriage return.
+    let whole = format!("{plain}\rone\rtwo\rthree^[[201~^C^H^?M-^[201~M-^Eend");
+    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~").repeat(2));
+}
+
+/// ahjo-p2kw: bash takes the byte after a lone Escape as part of the same
+/// key, however late, so a paste arrived as `[200~text~` and did not run.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_sent_to_bash_after_escape_arrives_whole() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    // The line typed before the Escape is kept.
+    engine.send_input(pane, b"echo a".to_vec()).await.unwrap();
+    engine.send_input(pane, vec![0x1b]).await.unwrap();
+    let sent = engine.deliver(pane, "b-$((40+2))".into(), true).await;
+    sent.unwrap().await.expect("tmux took the text");
+    read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
+/// ahjo-61vi: the paste a person makes in the app, which goes in as keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_own_paste_after_escape_arrives_whole_in_bash() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    // The draft is kept, and the Enter typed at once comes after the paste.
+    for keys in ["echo a", "\x1b", "\x1b[200~b-$((40+2))\x1b[201~", "\r"] {
+        engine.send_input(pane, keys.into()).await.unwrap();
+    }
+    read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
+/// Enter alone after a lone Escape was taken as part of the key too.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_alone_after_escape_runs_the_line_in_bash() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    let line = b"echo a-$((40+2))".to_vec();
+    engine.send_input(pane, line).await.unwrap();
+    engine.send_input(pane, vec![0x1b]).await.unwrap();
+    let sent = engine.deliver(pane, String::new(), true).await;
+    sent.unwrap().await.expect("tmux took the Enter");
+    read_text(&engine, pane, "\na-42").await;
+    engine.stop().await;
+}
+
+/// Agents and editors bind Ctrl+G, so only bash gets it, and not for a
+/// program that a bash script waits for, which tmux names bash too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    for (name, cat) in [("cat", "exec cat -v"), ("bash", "cat -v; true")] {
+        let script = format!("stty raw -echo; printf \"\\033[?2004hready\"; {cat}");
+        let program = format!("exec bash -c '{script}'");
+        server.run(&["new-session", "-d", "-s", name, "-x", "80", &program]);
+    }
+    let engine = Engine::start(server.socket());
+    for name in ["cat", "bash"] {
+        let pane = eventually("the pane to be seeded", || {
+            let sessions = engine.snapshot().sessions;
+            let session = sessions.iter().find(|session| session.name == name)?;
+            let pane = session.panes.first()?;
+            pane.synced.then_some(pane.id)
+        })
+        .await;
+        read_text(&engine, pane, "ready").await;
+        eventually("cat to run", || {
+            (server.display(name, "#{pane_current_command}") == name).then_some(())
+        })
+        .await;
+        engine.send_input(pane, vec![0x1b]).await.unwrap();
+        // Shown by cat, so it reads by now.
+        read_text(&engine, pane, "ready^[").await;
+        let sent = engine.deliver(pane, "text".into(), false).await;
+        sent.unwrap().await.expect("tmux took the text");
+        read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+        for keys in ["\x1b", "\x1b[200~own\x1b[201~", "x"] {
+            engine.send_input(pane, keys.into()).await.unwrap();
+        }
+        read_text(&engine, pane, "text^[[201~^[^[[200~own^[[201~x").await;
+    }
+    engine.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

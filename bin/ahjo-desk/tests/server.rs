@@ -14,12 +14,13 @@ use std::time::Duration;
 use ahjo_app_desk::answer::Verdict;
 use ahjo_app_desk::app::{DeskApp, Pic, Reach};
 use ahjo_app_desk::desk::{self, Place, Unread};
-use ahjo_app_desk::model::{Mark, Stamp};
+use ahjo_app_desk::marks::Tool;
+use ahjo_app_desk::model::{Compare, Mark, Stamp};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::link::http;
 use ahjo_desk_contract::{
-    AskCreate, AskShow, Copied, Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion,
-    MEDIA_PATH, Status, Tmux, TypedCommand,
+    self as wire, AskAnswer, AskCreate, AskShow, Copied, Draft, DraftChoice, DraftDoc, DraftMedia,
+    DraftQuestion, MEDIA_PATH, Status, Tmux, TypedCommand, UntoldList,
 };
 use ahjo_node_kit::product::{DESK, Instance};
 use gpui::{Entity, VisualTestContext};
@@ -530,5 +531,393 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut gpui
         })
     });
     assert_eq!(status(&app, cx), None, "said once");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// He answers `id` in `via`, not in a Desk app.
+fn answer_in(server: &Server, id: &str, via: &str) {
+    server.call(&AskAnswer {
+        desk: Some("lamps".into()),
+        id: id.into(),
+        round: 1,
+        revision: None,
+        verdict: wire::Verdict::Marks,
+        options: vec![],
+        comment: "Oak".into(),
+        answers: BTreeMap::new(),
+        attachments: vec![],
+        via: Some(via.into()),
+    });
+}
+
+/// Whether the Desk has asked the desk for every telling there is, and is
+/// done with them.
+fn settled(app: &Entity<DeskApp>, cx: &mut VisualTestContext, answered: usize) {
+    until(cx, "the answers read and told", |cx| {
+        app.read_with(cx, |a, _| {
+            let asks = a.desks.iter().flat_map(|d| &d.asks);
+            asks.filter(|ask| ask.answer.is_some()).count() == answered
+                && !a.tells()
+                && !a.outgoing.is_busy()
+        })
+    });
+}
+
+/// Has each of two Desks read its asks. What was last read of a desk is kept
+/// once for a process, and a Desk is one: here, where two share it, the read of
+/// one can keep the change from the other.
+fn each_reads(apps: [&Entity<DeskApp>; 2], cx: &mut VisualTestContext) {
+    for app in apps {
+        app.update(cx, |a, cx| a.refresh_all(cx));
+    }
+}
+
+/// The session that asked is told of an answer he gave on the browser page
+/// or in a chat, once, whichever of two open Desks does it and however often
+/// they start; and as before of one he sends from the Desk (ahjo-gno1).
+#[gpui::test]
+fn a_session_is_told_once_of_an_answer_given_elsewhere(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-elsewhere");
+    let other = scratch("server-elsewhere-2");
+    let server = Server::start(&dir, DESKS);
+    for title in ["Page", "Chat", "Here", "Closed app", "Waits"] {
+        let ask = Draft {
+            session: Some("lamp-maker".into()),
+            ..titled(title)
+        };
+        server.post("lamps", None, ask);
+    }
+    // Another session, which asked nothing.
+    let node = FakeNode::start(&["lamp-maker", "bystander"], &[]);
+    {
+        let (one, cx) = open(&server, Some(&node), &dir, cx);
+        let (two, cx) = open(&server, Some(&node), &other, cx);
+        for app in [&one, &two] {
+            until(cx, "the asks", |cx| {
+                app.read_with(cx, |a, _| a.queue().len() == 5)
+            });
+        }
+        answer_in(&server, "L1", "the browser page");
+        until(cx, "the page's answer told", |_| node.sent().len() == 1);
+        answer_in(&server, "L2", "ChatGPT");
+        until(cx, "the chat's answer told", |_| node.sent().len() == 2);
+        show(&one, cx, "L3");
+        one.update(cx, |a, cx| {
+            a.draft_mut().unwrap().words = "Ash".into();
+            a.send(Verdict::Send, cx);
+        });
+        until(cx, "the Desk's own told", |_| node.sent().len() == 3);
+        each_reads([&one, &two], cx);
+        settled(&one, cx, 3);
+        settled(&two, cx, 3);
+        for app in [one, two] {
+            // As when it is closed: it tells nobody any more.
+            app.update(cx, |a, _| a.config.tell_session = false);
+        }
+    }
+    // Answered while no Desk is open.
+    answer_in(&server, "L4", "ChatGPT");
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    until(cx, "told once opened", |_| node.sent().len() == 4);
+    settled(&app, cx, 4);
+    let sent = node.sent();
+    let told: Vec<(&str, bool)> = [
+        "L1 on the browser page (",
+        "L2 on ChatGPT (",
+        "L3 (",
+        "L4 on ChatGPT (",
+    ]
+    .into_iter()
+    .map(|words| {
+        (
+            words,
+            sent.iter().filter(|(_, text)| text.contains(words)).count() == 1,
+        )
+    })
+    .collect();
+    assert!(
+        sent.len() == 4 && told.iter().all(|(_, once)| *once),
+        "{told:?} {sent:?}"
+    );
+    assert!(sent.iter().all(|(to, _)| to == "lamp-maker"), "{sent:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// While the node is away nothing is taken, so that nothing is lost: it is
+/// told once the node answers.
+#[gpui::test]
+fn an_answer_given_elsewhere_waits_for_the_node(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-node-away");
+    let server = Server::start(&dir, DESKS);
+    let ask = Draft {
+        session: Some("lamp-maker".into()),
+        ..titled("Which wood?")
+    };
+    server.post("lamps", None, ask);
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let away = FakeNode {
+        url: "http://127.0.0.1:1".into(),
+        state: node.state.clone(),
+    };
+    let (app, cx) = open(&server, Some(&away), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    until(cx, "that the node is away", |cx| {
+        app.read_with(cx, |a, _| a.tells())
+    });
+    assert_eq!(untold(&server), ["L1"]);
+    app.update(cx, |a, _| a.config.node = node.url.clone());
+    until(cx, "it told", |cx| {
+        let again = Duration::from_millis(ahjo_app_desk::tokens::TELL_AGAIN_MS);
+        cx.executor().advance_clock(again);
+        node.sent().len() == 1
+    });
+    assert!(untold(&server).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The lamps' asks whose sessions are still to be told.
+fn untold(server: &Server) -> Vec<String> {
+    let listed = server.call(&UntoldList {
+        desk: Some("lamps".into()),
+    });
+    listed.asks.into_iter().map(|ask| ask.id).collect()
+}
+
+/// An ask of the session named `lamp-maker`, which the tmux session `id` was.
+fn from_the_maker(title: &str, id: Option<&str>) -> Draft {
+    Draft {
+        session: Some("lamp-maker".into()),
+        tmux: id.map(|id| Tmux {
+            socket: "/tmp/tmux".into(),
+            id: id.into(),
+            created: 7,
+            pane: "%1".into(),
+        }),
+        ..titled(title)
+    }
+}
+
+/// The failure's words, once it offers where an answer can go instead.
+fn offered(app: &Entity<DeskApp>, cx: &mut VisualTestContext) -> String {
+    let mut words = String::new();
+    until(cx, "the offer", |cx| {
+        let said = app.read_with(cx, |a, cx| a.frame.read(cx).status_shown().cloned());
+        let said = said.filter(|said| said.action.is_some());
+        words = said.map(|said| said.text).unwrap_or_default();
+        !words.is_empty()
+    });
+    words
+}
+
+/// Answered in the browser, which is then the window in front: its session is
+/// told all the same, and the Desk behind reads no asks for it (ahjo-gno1).
+#[gpui::test]
+fn a_session_is_told_while_the_desk_is_behind_another_window(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-behind");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    settled(&app, cx, 0);
+    put_behind(cx);
+    for (id, count) in [("L1", 1), ("L2", 2)] {
+        if id == "L2" {
+            server.post("lamps", None, from_the_maker("Which shade?", None));
+        }
+        answer_in(&server, id, "the browser page");
+        until(cx, "it told", |_| node.sent().len() == count);
+    }
+    let has_read = app.read_with(cx, |a, _| {
+        let mut asks = a.desks.iter().flat_map(|d| &d.asks);
+        asks.any(|ask| ask.id == "L2")
+    });
+    assert!(!has_read, "the asks as they were read in front");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A Desk whose node lacks the session leaves the telling to the one whose
+/// node has it, and offers him another session; his press after the other
+/// told it sends nothing (ahjo-gno1).
+#[gpui::test]
+fn a_desk_without_the_session_leaves_it_to_the_one_that_has_it(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-lacks");
+    let other = scratch("server-has");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", None));
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let lacks = FakeNode::start(&["bystander"], &projects);
+    let has = FakeNode::start(&["lamp-maker"], &projects);
+    let away = FakeNode {
+        url: "http://127.0.0.1:1".into(),
+        state: has.state.clone(),
+    };
+    let (two, cx) = open(&server, Some(&away), &other, cx);
+    let (one, cx) = open(&server, Some(&lacks), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    each_reads([&one, &two], cx);
+    let words = offered(&one, cx);
+    let gone = "L1 answered on ChatGPT, but lamp-maker is not on this node";
+    assert!(words.starts_with(gone), "{words}");
+    assert_eq!(untold(&server), ["L1"], "not taken");
+
+    two.update(cx, |a, _| a.config.node = has.url.clone());
+    until(cx, "the other telling it", |cx| {
+        let again = Duration::from_millis(ahjo_app_desk::tokens::TELL_AGAIN_MS);
+        cx.executor().advance_clock(again);
+        has.sent().len() == 1
+    });
+    assert!(untold(&server).is_empty());
+    click(cx, "status-action");
+    until(cx, "that it was told meanwhile", |cx| {
+        one.read_with(cx, |a, cx| {
+            let toast = a.frame.read(cx).toast.as_ref().map(|it| it.text.clone());
+            toast.is_some_and(|words| words.contains("told meanwhile"))
+        })
+    });
+    assert!(lacks.sent().is_empty() && lacks.launched().is_empty());
+    assert_eq!(has.sent().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+/// Another session bears the name of the one that asked: it is told nothing,
+/// and he is offered where the answer can go (ahjo-gno1).
+#[gpui::test]
+fn another_session_of_the_same_name_is_not_told(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-namesake");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, from_the_maker("Which wood?", Some("$9")));
+    let projects = [("/work/lamps", "lamps", "lamps")];
+    let node = FakeNode::start(&["lamp-maker"], &projects);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    answer_in(&server, "L1", "ChatGPT");
+    let words = offered(&app, cx);
+    assert!(words.contains("lamp-maker is not on this node"), "{words}");
+    settled(&app, cx, 1);
+    assert!(node.sent().is_empty(), "{:?}", node.sent());
+    assert_eq!(untold(&server), ["L1"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An answer that comes while another is being told is told too, without
+/// waiting for a later change (ahjo-gno1).
+#[gpui::test]
+fn an_answer_that_comes_while_another_is_told_is_told_too(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-while-telling");
+    let server = Server::start(&dir, DESKS);
+    for title in ["Which wood?", "Which shade?", "Which oil?"] {
+        server.post("lamps", None, from_the_maker(title, Some("$0")));
+    }
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    settled(&app, cx, 0);
+    let before = {
+        let mut state = node.state.lock().unwrap();
+        state.holds_lists = true;
+        state.lists
+    };
+    answer_in(&server, "L1", "ChatGPT");
+    until(cx, "the node asked what runs", |_| {
+        node.state.lock().unwrap().lists > before
+    });
+    answer_in(&server, "L2", "ChatGPT");
+    until(cx, "both answers read", |cx| {
+        app.read_with(cx, |a, _| a.queue().len() == 1)
+    });
+    node.state.lock().unwrap().holds_lists = false;
+    until(cx, "both told", |_| node.sent().len() == 2);
+    settled(&app, cx, 2);
+    assert!(untold(&server).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Drops the file at `path` on what `selector` names.
+fn drop_on(cx: &mut VisualTestContext, selector: &'static str, path: &Path) {
+    let position = centre(cx, selector);
+    let paths = gpui::ExternalPaths(std::iter::once(path.to_owned()).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+}
+
+/// What is seen in the middle of the place `selector` names: whose place it
+/// is, and how wide his picture there is, if it is one of his.
+fn seen(
+    app: &Entity<DeskApp>,
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> (String, Option<f32>) {
+    cx.run_until_parked();
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    app.read_with(cx, |a, _| {
+        let on = a.facing(Some(at)).expect("a picture");
+        (on.item.media.id.clone(), on.his.then_some(on.natural.0))
+    })
+}
+
+/// A picture file dropped on either of two compared pictures is compared in
+/// its place, however they are compared, and goes with the answer
+/// (ahjo-6368).
+#[gpui::test]
+fn a_picture_dropped_on_a_compared_one_stands_in_its_place(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server-stand-in");
+    let server = Server::start(&dir, DESKS);
+    let shown = Draft {
+        media: vec![server.picture("oak.png"), server.picture("ash.png")],
+        ..titled("Which wood?")
+    };
+    server.post("lamps", None, shown);
+    let (app, cx) = open(&server, None, &dir, cx);
+    until(cx, "the ask", |cx| {
+        app.read_with(cx, |a, _| a.queue().len() == 1)
+    });
+    show(&app, cx, "L1");
+    let mut width = 40;
+    for mode in [Compare::Swipe, Compare::Fade, Compare::Side] {
+        app.update(cx, |a, cx| a.set_compare(mode, cx));
+        for (place, media, fade) in [("drop-m1", "m1", 0.2), ("drop-m2", "m2", 0.8)] {
+            app.update(cx, |a, cx| {
+                a.view.fade = fade;
+                cx.notify();
+            });
+            until(cx, "both pictures", |cx| {
+                app.read_with(cx, |a, _| a.compared() == 2)
+            });
+            let before = seen(&app, cx, place);
+            assert_eq!(before.0, media, "{mode:?}");
+            width += 1;
+            let file = dir.join(format!("mine-{width}.png"));
+            image::RgbImage::new(width, 30).save(&file).unwrap();
+            drop_on(cx, place, &file);
+            let now = (media.to_owned(), Some(width as f32));
+            until(cx, "his picture in its place", |cx| {
+                app.read_with(cx, |a, _| a.compared() == 2) && seen(&app, cx, place) == now
+            });
+        }
+    }
+    let draft = app.read_with(cx, |a, _| a.draft());
+    assert_eq!(draft.attachments.len(), 2, "one a place: {draft:?}");
+
+    // The agent never showed them, so they take no marks.
+    app.update(cx, |a, cx| a.set_tool(Tool::Pin, cx));
+    click(cx, "drop-m2");
+    app.update(cx, |a, cx| a.set_tool(Tool::Look, cx));
+    assert!(app.read_with(cx, |a, _| a.marks().is_empty()));
+
+    // One is taken out again, and the agent's stands there as before.
+    let at = centre(cx, "drop-m1");
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    click(cx, "menu-label-Take your picture out");
+    assert_eq!(seen(&app, cx, "drop-m1"), ("m1".into(), None));
+
+    app.update(cx, |a, cx| a.send(Verdict::Send, cx));
+    after_undo(cx);
+    until(cx, "the answer", |_| {
+        server.ask("lamps", "L1").now.status == Status::Answered
+    });
+    let answer = server.ask("lamps", "L1").now.answer.unwrap();
+    assert_eq!(answer.attachments.len(), 1);
+    assert!(answer.attachments[0].name.ends_with(".png"));
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -577,3 +577,60 @@ async fn an_ending_asked_before_a_restart_ends_no_session_from_after_it() {
     })
     .await;
 }
+
+/// ahjo-ri66: a follower that ended by an error or was aborted dropped its
+/// client. tmux had a line for it that nobody would read, so it kept the
+/// client, and the server did not exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_dropped_before_its_answer_leaves_tmux() {
+    use tokio::io::AsyncWriteExt;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 80, 24);
+    let mut client = server.socket().attach("alpha").await.unwrap();
+    eventually("the client", || (server.clients().len() == 1).then_some(())).await;
+    client.writer.write_all(b"list-keys\n").await.unwrap();
+    client.writer.flush().await.unwrap();
+    drop(client);
+    eventually("the client to leave", || {
+        server.clients().is_empty().then_some(())
+    })
+    .await;
+}
+
+/// ahjo-ri66: with nobody else on the session, the client tmux kept also
+/// stopped the program whose output it had been getting, at its next long
+/// output.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_writes_on_after_its_only_client_was_dropped() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 80, 24);
+    let go = server.socket_path().with_file_name("go");
+    let writes = format!(
+        "until [ -e '{}' ]; do echo waiting; sleep 0.05; done; \
+         yes 0123456789 | head -c 1000000; echo all written; exec sleep 120",
+        go.display()
+    );
+    server.run(&["respawn-pane", "-k", "-t", "alpha", &writes]);
+    let mut client = server.socket().attach("alpha").await.unwrap();
+    let mut line = Vec::new();
+    while !line.starts_with(b"%output") && !line.starts_with(b"%extended-output") {
+        line.clear();
+        let read = client.reader.read_until(b'\n', &mut line).await.unwrap();
+        assert_ne!(read, 0, "tmux let the client go");
+    }
+    client.writer.write_all(b"list-keys\n").await.unwrap();
+    client.writer.flush().await.unwrap();
+    drop(client);
+    std::fs::write(&go, "").unwrap();
+    eventually("the program to write it all", || {
+        capture(&server, "alpha")
+            .contains("all written")
+            .then_some(())
+    })
+    .await;
+}

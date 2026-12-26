@@ -33,11 +33,13 @@ assert.equal(current().revision, 5);
 // An answer is said to be saved once the desk has said so, and else keeps its words.
 nodes['#reply'] = {...node(), value: 'my words'};
 said.length = 0;
-let answered;
-call = command => command === 'ask_answer' ? new Promise((done, failed) => answered = failed) : Promise.reject(Error('away'));
+let answered, given;
+call = (command, asked) => command === 'ask_answer' ? new Promise((done, failed) => { given = asked; answered = failed; }) : Promise.reject(Error('away'));
 const sending = answer('accept');
 await turns();
 assert.same(said, []);
+// The desk knows by this that the session that asked is still to be told.
+assert.equal(given.via, 'the browser page');
 answered(Error('the desk is away'));
 await sending;
 assert.same(said, ['Not saved: the desk is away']);

@@ -3,7 +3,9 @@
 
 use serde_json::{Value, json};
 
-use super::ask::{answer_with, ends_after, never_answers, serve_with, told};
+use super::ask::{
+    CLAUDE_USED_UP, answer_with, ends_after, installs, never_answers, serve, serve_with, told,
+};
 use super::{Home, holds, in_git};
 
 const SPAN: [&str; 6] = [
@@ -177,6 +179,31 @@ fn a_statement_stands_only_on_words_that_its_page_had_at_that_end_of_the_days() 
     );
 }
 
+/// A page deleted in the days is gone, though another was moved to its path.
+#[test]
+fn a_deleted_page_is_not_the_one_that_has_its_path_now() {
+    let home = in_git(&[]);
+    let (sail, crane) = ("knowledge/boats/sail.md", "knowledge/boats/crane.md");
+    home.write(sail, &page("Sail", "The sail is made of hemp."));
+    home.write(crane, &page("Crane", "The crane lifts nine tons."));
+    home.commit_at("2031-01-10T12:00:00Z", "Before");
+    home.git(&["rm", "-q", sail]);
+    home.commit_at("2031-02-03T12:00:00Z", "No sail");
+    home.git(&["mv", crane, sail]);
+    home.commit_at("2031-02-10T12:00:00Z", "The crane in its place");
+    let was = json!({"statement": "The sail is hemp.", "page": 1,
+        "quote": "The sail is made of hemp."});
+    let answer = json!({"changed": [{"was": was, "now": null}], "new": []});
+    let _serving = serve_with(&home, &answer_with_no_tool(&answer), "");
+    let summed = home.call("span_sum_up", &json!({"span": span()}));
+    let was = &summed["changed"][0]["was"];
+    assert_eq!(
+        (&was["path"], &was["is_there"]),
+        (&json!(sail), &json!(false)),
+        "{summed}"
+    );
+}
+
 /// What an agent prints that used no tool.
 fn answer_with_no_tool(answer: &Value) -> String {
     let said = answer_with(answer);
@@ -223,12 +250,22 @@ fn nothing_to_say_a_failure_and_no_agent_are_told_apart() {
     std::fs::remove_file(&program).unwrap();
     let (_, err, code) = sum_up();
     assert_eq!(code, 1);
-    holds(
-        &err,
-        &["is not on the brain's machine", "or use brain days"],
-    );
+    holds(&err, &["which is not installed there", "or use brain days"]);
     let refused = home.refusal("span_sum_up", &json!({"span": span()}));
     assert_eq!(refused, "no_agent");
+}
+
+#[test]
+fn codex_sums_up_while_the_limit_of_claude_is_used_up() {
+    let home = changed();
+    installs(&home, "claude", CLAUDE_USED_UP);
+    let nothing = json!({"changed": [], "new": []});
+    installs(&home, "codex", &format!("echo '{nothing}' > answer.json"));
+    let _serving = serve(&home);
+    let (out, err, code) = home.run(&[&["sum-up"], &SPAN[..]].concat());
+    assert_eq!((err.as_str(), code), ("", 1), "{out}");
+    holds(&out, &["There is nothing to say of these days."]);
+    assert!(!told(&home, "claude").is_empty() && !told(&home, "codex").is_empty());
 }
 
 #[test]

@@ -49,6 +49,29 @@ pub struct Tools {
     pub url: String,
 }
 
+/// Why an agent gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    /// For whoever asked. It may have the agent's own words.
+    pub why: String,
+    /// For the server's log: nothing that was asked, read or answered.
+    pub logged: String,
+    /// It met a limit of the user's plan, or one it did not name, so another
+    /// agent may do.
+    pub at_limit: bool,
+}
+
+impl Failed {
+    /// One whose reason has nothing of the question in it.
+    fn plain(why: String) -> Failed {
+        Failed {
+            logged: why.clone(),
+            why,
+            at_limit: false,
+        }
+    }
+}
+
 /// What Codex could use beside the tools it is given. Its defaults, and not
 /// the user's settings, count in such a run, so each is turned off by name.
 /// `apps` are the connectors of the user's ChatGPT account, which reach past
@@ -102,23 +125,24 @@ impl Agent {
         prompt: &str,
         schema: &Value,
         tools: Option<&Tools>,
-    ) -> Result<T, String> {
+    ) -> Result<T, Failed> {
         let folder = tempfile::Builder::new()
             .prefix("ahjo-agent-")
             .tempdir()
-            .map_err(|error| format!("no folder for the agent: {error}"))?;
+            .map_err(|error| Failed::plain(format!("no folder for the agent: {error}")))?;
         let folder = folder.path();
         let name = self.kind.program();
         let mut command = match self.kind {
             Kind::Claude => self.claude(schema, tools),
-            Kind::Codex => self.codex(schema, tools, folder)?,
+            Kind::Codex => self.codex(schema, tools, folder).map_err(Failed::plain)?,
         };
         command.current_dir(folder);
         let Ran {
             status,
             said,
             complained,
-        } = program::run(command, name, prompt.as_bytes(), self.within).await?;
+        } = (program::run(command, name, prompt.as_bytes(), self.within).await)
+            .map_err(Failed::plain)?;
         let log = Log::read(&said, tools);
         // Claude Code tells its model whose account it is and has no setting
         // against it. Where the agent read the address too, it may say it.
@@ -131,9 +155,26 @@ impl Agent {
             None => text.to_owned(),
         };
         if let Some(other) = log.other {
-            return Err(format!(
-                "{name} used {other}, which it was not given, so its answer is not used"
-            ));
+            return Err(Failed {
+                why: format!(
+                    "{name} used {other}, which it was not given, so its answer is not used"
+                ),
+                logged: format!("{name} used a tool that it was not given"),
+                at_limit: false,
+            });
+        }
+        if let Some(limit) = log.limit.filter(|_| !status.success()) {
+            let limit = match limit {
+                Limit::UsedUp => format!("the limit of {name} is used up"),
+                Limit::Met => format!("{name} met a limit"),
+            };
+            let own = withheld(&log.reason.unwrap_or_default());
+            let own: String = own.chars().take(300).collect();
+            return Err(Failed {
+                why: format!("{limit}: {own}"),
+                logged: limit,
+                at_limit: true,
+            });
         }
         let answer = match self.kind {
             Kind::Claude => log.answer,
@@ -142,10 +183,10 @@ impl Agent {
                 .and_then(|text| serde_json::from_slice(&text).ok()),
         };
         if let Some(tools) = tools.filter(|_| status.success() && !log.used) {
-            return Err(format!(
+            return Err(Failed::plain(format!(
                 "{name} read nothing with the tools of {}, so its answer is not used",
                 tools.name
-            ));
+            )));
         }
         answer
             .filter(|_| status.success())
@@ -162,7 +203,12 @@ impl Agent {
                 let lines: Vec<&str> = said.trim().lines().collect();
                 let last = lines[lines.len().saturating_sub(3)..].join(" | ");
                 let last: String = withheld(&last).chars().take(600).collect();
-                format!("{name} gave no answer ({status}): {last}")
+                let failed = format!("{name} gave no answer ({status})");
+                Failed {
+                    why: format!("{failed}: {last}"),
+                    logged: failed,
+                    at_limit: false,
+                }
             })
     }
 
@@ -243,13 +289,24 @@ impl Agent {
     }
 }
 
+/// A limit that ended a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    /// That of the user's plan, by the program's own word.
+    UsedUp,
+    /// One it did not name: that of the plan, or of requests in a short time.
+    Met,
+}
+
 /// What an agent's own log of a run, a JSON event a line, says of it.
 #[derive(Default)]
 struct Log {
     /// Claude's answer; Codex writes its own to a file.
     answer: Option<Value>,
-    /// What Claude ended with in words, such as why it could not answer.
+    /// What it ended with in words, such as why it could not answer.
     reason: Option<String>,
+    /// The limit it ended at.
+    limit: Option<Limit>,
     /// It used one of the tools it was given.
     used: bool,
     /// A tool it used and was not given: a release may bring one that
@@ -274,6 +331,21 @@ impl Log {
             match event["type"].as_str() {
                 Some("result") => {
                     let words = event["result"].as_str().filter(|words| !words.is_empty());
+                    read.reason = words.map(str::to_owned);
+                    // Releases before `api_error` have the status alone.
+                    let limit = match event["api_error"].as_str() {
+                        Some("usage_limit_reached") => Some(Limit::UsedUp),
+                        None if event["api_error_status"] == 429 => Some(Limit::Met),
+                        _ => None,
+                    };
+                    read.limit = limit.filter(|_| event["is_error"] == true);
+                }
+                Some("turn.failed") => {
+                    let words = event["error"]["message"].as_str();
+                    // Codex tells it in words alone.
+                    read.limit = words
+                        .filter(|words| words.contains("hit your usage limit"))
+                        .map(|_| Limit::UsedUp);
                     read.reason = words.map(str::to_owned);
                 }
                 Some("user") => read.read.push_str(line),
@@ -522,6 +594,36 @@ mod tests {
         assert!(has(&log.read, "g@h.i") && !has(&log.read, "a@b.c"));
     }
 
+    /// The events are those of Claude Code 2.1.358 and Codex 0.179.0, asked
+    /// of a server that refused them so.
+    #[test]
+    fn a_limit_that_is_used_up_is_told_from_other_failures() {
+        let limit = |event: Value| Log::read(event.to_string().as_bytes(), None).limit;
+        let claude = |status: u16, more: Value| {
+            let mut event = json!({"type": "result", "subtype": "success", "is_error": true,
+                "api_error_status": status, "result": "You've hit your limit"});
+            for (key, value) in more.as_object().unwrap() {
+                event[key] = value.clone();
+            }
+            event
+        };
+        let named = |name: &str| json!({"api_error": name});
+        let used_up = claude(429, named("usage_limit_reached"));
+        assert_eq!(limit(used_up), Some(Limit::UsedUp));
+        assert_eq!(limit(claude(429, json!({}))), Some(Limit::Met));
+        assert_eq!(limit(claude(429, named("something_else"))), None);
+        assert_eq!(limit(claude(401, json!({}))), None);
+        assert_eq!(limit(claude(429, json!({"is_error": false}))), None);
+        let codex = |message: &str| json!({"type": "turn.failed", "error": {"message": message}});
+        let used_up = codex("You\u{2019}ve hit your usage limit. Try again at 4:45 PM.");
+        assert_eq!(limit(used_up), Some(Limit::UsedUp));
+        assert_eq!(limit(codex("stream disconnected")), None);
+        // What an agent says is no word of its program.
+        let said = json!({"type": "agent_message", "text": "You have hit your usage limit"});
+        let said = json!({"type": "item.completed", "item": said});
+        assert_eq!(limit(said), None);
+    }
+
     #[test]
     fn an_answer_made_with_a_tool_that_was_not_given_is_known() {
         let brain = brain();
@@ -573,6 +675,7 @@ mod tests {
         let refused = json!({"type": "result", "result": "Not logged in"}).to_string();
         let log = Log::read(refused.as_bytes(), None);
         assert_eq!(log.reason.as_deref(), Some("Not logged in"));
+        assert_eq!(log.limit, None);
         let last = json!({"type": "result", "structured_output": {"a": 1}}).to_string();
         assert_eq!(
             Log::read(last.as_bytes(), None).answer,

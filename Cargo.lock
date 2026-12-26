@@ -787,6 +787,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "hex",
+ "jiff",
  "libc",
  "serde",
  "serde_json",
