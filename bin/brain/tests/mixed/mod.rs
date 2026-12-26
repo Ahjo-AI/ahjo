@@ -4,19 +4,16 @@
 //! nothing works out.
 #![cfg(unix)]
 
-mod stuck;
-
 use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
 use super::limits::made::{Dice, word};
 use super::{Home, limits, ran};
-use stuck::Heard;
 
 const WRITERS: usize = 20;
 const KILLS: usize = 8;
@@ -41,6 +38,16 @@ impl Drop for Ends<'_> {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
     }
+}
+
+/// What each writer heard last, or that it waits for an answer.
+type Heard = Mutex<BTreeMap<usize, String>>;
+
+/// Why nothing goes on: whether the writers wait or are refused, and what
+/// the server says (ahjo-avt4).
+fn told(home: &Home, heard: &Heard) -> String {
+    let server = std::fs::read_to_string(home.dir.path().join("server-said"));
+    format!("{:#?}\n{}", heard.lock().unwrap(), server.unwrap())
 }
 
 /// How long one waits who found the server away.
@@ -76,9 +83,10 @@ fn writes(home: &Home, who: usize, said: &Said, heard: &Heard, is_over: &AtomicB
         let args = ["write", &path, "-m", "a write", how, "--file", given];
         // One that failed may have been done all the same. Only what was
         // said to be done counts.
-        heard.asks(who);
+        let hears = |what: &str| heard.lock().unwrap().insert(who, what.into());
+        hears("waits");
         let (_, err, code) = home.run(&args);
-        heard.hears(who, code, &err);
+        hears(&format!("{code} {err}"));
         if code == 0 {
             said.lock()
                 .unwrap()
@@ -181,7 +189,6 @@ fn known(home: &Home) -> Vec<Value> {
 
 #[test]
 fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
-    let begun = Instant::now();
     let home = Home::new();
     limits::made::brain(&home.pages(), PAGES, 600);
     home.git(&["init", "-q", "-b", "main"]);
@@ -190,8 +197,18 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
     home.git(&["add", "-A"]);
     home.git(&["commit", "-q", "-m", "first"]);
 
+    // The index holds none of them for sure when they were written just
+    // before it read them, and the next server reads them all again. How fast
+    // the machine is must not say whether that is so here (ahjo-avt4).
+    for file in home.git(&["ls-files", "*.md"]).lines() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(home.pages().join(file));
+        file.unwrap().set_modified(SystemTime::now()).unwrap();
+    }
+
     let (said, is_over) = (Said::default(), AtomicBool::new(false));
-    let heard = Heard::of(WRITERS);
+    let heard = Heard::default();
     std::thread::scope(|all| {
         for who in 0..WRITERS {
             let (home, said, heard, is_over) = (&home, &said, &heard, &is_over);
@@ -201,44 +218,30 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         all.spawn(|| searches(&home, &is_over));
         let _ends = Ends(&is_over);
         let mut dice = Dice::new();
-        for kill in 0..KILLS {
+        for _ in 0..KILLS {
             let before = served(&said).0;
-            let mut serving = home.serve_at_once();
+            let serving = home.serve_at_once();
             // Killed at any moment of its work, once it does some.
             let started = Instant::now();
-            let mut sampled = 0;
             while served(&said).0 < before + 5 {
                 assert!(
                     started.elapsed() < super::PATIENCE,
-                    "server {kill} committed {} in {:?}:{}",
-                    served(&said).0 - before,
-                    started.elapsed(),
-                    stuck::told(&home, &mut serving, &heard)
+                    "too little is committed: {}",
+                    told(&home, &heard)
                 );
-                if started.elapsed().as_secs() >= 4 + 3 * sampled {
-                    sampled += 1;
-                    eprintln!("SAMPLE server {kill} {}", stuck::told(&home, &mut serving, &heard));
-                }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            eprintln!(
-                "TIMING server {kill}: 5 commits after {:?}, {:?} in all",
-                started.elapsed(),
-                begun.elapsed()
-            );
             std::thread::sleep(Duration::from_millis(dice.below(400) as u64));
             drop(serving);
-            let said = std::fs::read_to_string(home.dir.path().join("server-said")).unwrap();
-            said.lines().filter(|line| line.contains("PROBE")).for_each(|line| eprintln!("{kill} {line}"));
         }
         // The last one lives until each has had its turn.
-        let mut serving = home.serve_at_once();
+        let _serving = home.serve_at_once();
         let started = Instant::now();
         while served(&said).1 < WRITERS {
             assert!(
                 started.elapsed() < super::PATIENCE,
-                "some never committed:{}",
-                stuck::told(&home, &mut serving, &heard)
+                "some never committed: {}",
+                told(&home, &heard)
             );
             std::thread::sleep(Duration::from_millis(5));
         }
