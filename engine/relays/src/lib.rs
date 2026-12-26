@@ -49,6 +49,7 @@ mod ledger_migrate;
 mod limits;
 mod links;
 mod notifications;
+mod old_user_gates;
 mod output_refs;
 pub mod outputs;
 mod port_delivery;
@@ -96,7 +97,6 @@ mod store;
 mod stored_upgrade;
 mod turn_worktrees;
 mod unopened;
-mod user_replay;
 mod validate;
 
 mod workspaces;

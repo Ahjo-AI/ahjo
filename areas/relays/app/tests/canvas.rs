@@ -72,17 +72,6 @@ fn canvas_ports_drag_move_zoom_and_undo(cx: &mut TestAppContext) {
             && play.y <= canvas_bounds.origin.y + canvas_bounds.size.height,
         "input play must be within canvas: {play:?}, {canvas_bounds:?}"
     );
-    click(cx, "canvas-play-inp_other");
-    until(cx, "second input play opens its form", |cx| {
-        cx.debug_bounds("run-input-second").is_some()
-    });
-    assert!(cx.debug_bounds("run-input-brief").is_none());
-    click(cx, "run-cancel");
-    until(cx, "canvas reopened", |cx| {
-        cx.debug_bounds("relay-card-fmn_work").is_some()
-    });
-    click(cx, "canvas-fit");
-    cx.run_until_parked();
     let before = cx.debug_bounds("relay-card-fmn_work").unwrap();
     let output = cx.debug_bounds("relay-port-fmn_work:port_out").unwrap();
     assert!(

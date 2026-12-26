@@ -287,7 +287,7 @@ fn refused_at_gate(runs: &Path, id: &str, events: &[crate::RunEvent]) -> Option<
         return None;
     }
     let relay = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse).ok()?;
-    crate::authoring::refuse_resuming_user_gates(id, &relay).err()
+    crate::old_user_gates::refuse_resuming(id, &relay).err()
 }
 
 /// The block of a run `refused` so, at the gate it was left at.
@@ -296,7 +296,7 @@ fn block_at_gate(
     events: &[crate::RunEvent],
     mut data: serde_json::Map<String, serde_json::Value>,
 ) -> crate::RunEvent {
-    let gate = asked_gate(events).unwrap_or_default();
+    let gate = crate::old_user_gates::asked_gate(events).unwrap_or_default();
     data.insert("code".into(), refused.code.to_string().into());
     data.insert("reason".into(), refused.message.clone().into());
     data.insert("resume_allowed".into(), false.into());
@@ -311,30 +311,6 @@ fn block_at_gate(
         data,
         ..Default::default()
     }
-}
-
-/// The gate an older node asked the user at and got no answer, the one asked
-/// first when there are several. An answer to an earlier request is none.
-fn asked_gate(events: &[crate::RunEvent]) -> Option<String> {
-    let mut open: Vec<(&str, u64)> = Vec::new();
-    for event in events {
-        let gate = event.gate_id.as_str();
-        match event.kind.as_str() {
-            "gate_evaluating" => open.retain(|(asked, _)| *asked != gate),
-            "user_input_requested" => {
-                open.retain(|(asked, _)| *asked != gate);
-                open.push((gate, event.seq));
-            }
-            "user_verdict_recorded" => {
-                let of = (event.data.get("requested_seq")).and_then(|v| v.as_u64());
-                open.retain(|(asked, seq)| {
-                    *asked != gate || of.is_some_and(|of| of != 0 && of != *seq)
-                });
-            }
-            _ => {}
-        }
-    }
-    open.first().map(|(gate, _)| (*gate).to_owned())
 }
 
 fn interrupted_error(open: &[crate::RunEvent]) -> crate::RunEvent {
@@ -398,34 +374,4 @@ pub(crate) fn publication_error_code(detail: &str) -> &'static str {
 
 pub(crate) fn pending_capture(events: &[crate::RunEvent]) -> Option<serde_json::Value> {
     events.iter().rev().find(|event| event.kind == "output_capture_pending" && !crate::run_capture::discarded(events, event) && !events.iter().any(|output| matches!(output.kind.as_str(), "card_output" | "card_output_pending") && output.card_id == event.card_id && output.attempt == event.attempt)).map(|event| serde_json::json!({"step_id":event.card_id,"attempt":event.attempt,"output":event.data}))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_run_left_at_two_gates_is_at_the_one_asked_first() {
-        let at = |seq, kind: &str, gate: &str, of: u64| crate::RunEvent {
-            seq,
-            kind: kind.into(),
-            gate_id: gate.into(),
-            data: serde_json::Map::from_iter([("requested_seq".to_owned(), of.into())]),
-            ..Default::default()
-        };
-        let mut events = vec![
-            at(1, "user_input_requested", "one", 0),
-            at(2, "user_input_requested", "two", 0),
-        ];
-        assert_eq!(asked_gate(&events).as_deref(), Some("one"));
-        // Asked anew, the answer to the first request does not count.
-        events.push(at(3, "gate_evaluating", "one", 0));
-        assert_eq!(asked_gate(&events).as_deref(), Some("two"));
-        events.push(at(4, "user_verdict_recorded", "two", 2));
-        events.push(at(5, "user_input_requested", "one", 0));
-        events.push(at(6, "user_verdict_recorded", "one", 1));
-        assert_eq!(asked_gate(&events).as_deref(), Some("one"));
-        events.push(at(7, "user_verdict_recorded", "one", 5));
-        assert_eq!(asked_gate(&events), None);
-    }
 }

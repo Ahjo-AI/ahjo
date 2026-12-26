@@ -274,8 +274,8 @@ before it is sent.
     how many fit across and holds from 2 outputs to 50; a click opens one
     large beside the critic's words about it
     (`/srv/data/ahjo-desk/evidence/ahjo-k8fg/design/mock/page.html`).
-  - The Relays panel, beside any page, follows runs and starts them; Open on
-    Relays goes deeper (desk AH150).
+  - The Relays panel, beside any page, follows runs; Open on Relays goes
+    deeper. An agent starts a run; the app has no Start.
 - **Operations**: everything the machine does on its own, on one calendar: the
   prompts it sends and the host's timers, past and coming, each kind told by
   its shape and each state by its colour. Relay runs are not here: a relay is

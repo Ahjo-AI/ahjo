@@ -2,6 +2,7 @@
 //! places it is now (Archon's `stepsRunState.ts`, ported as it is), and
 //! the run bar's words for them.
 
+use ahjo_relays_contract::old_user_gates;
 use ahjo_relays_contract::{PublicEvent as RunEvent, RunProjection as Run};
 use std::collections::{HashMap, HashSet};
 
@@ -227,8 +228,8 @@ pub fn project(events: &[RunEvent]) -> Projection {
             }
             "card_waiting" => p.set(node, CardState::Waiting, seq),
             // An older node asked the user here; nobody answers any more.
-            "user_input_requested" => p.set(node, CardState::Blocked, seq),
-            "user_verdict_recorded" => {
+            old_user_gates::ASKED => p.set(node, CardState::Blocked, seq),
+            old_user_gates::ANSWERED => {
                 if blocked {
                     answered_blocked.push(node.to_string());
                 } else {
@@ -488,7 +489,7 @@ mod tests {
     use super::*;
 
     fn test_run(status: &str) -> Run {
-        serde_json::from_value(serde_json::json!({"run_id":"r", "status":status, "final":false, "resume_allowed":false, "epoch":1, "relay_slug":"m", "relay_id":"m", "relay_rev":1, "input_card_id":"i", "issue":"", "cwd":"", "repository":"", "base":"", "context_paths":[], "inputs":[], "outputs":[], "event_count":0, "started_by":"", "started_at":"", "updated_at":"", "ended_by":"", "waiting_gates":[], "events":[]})).unwrap()
+        serde_json::from_value(serde_json::json!({"run_id":"r", "status":status, "final":false, "resume_allowed":false, "epoch":1, "relay_slug":"m", "relay_id":"m", "relay_rev":1, "input_card_id":"i", "issue":"", "cwd":"", "repository":"", "base":"", "context_paths":[], "inputs":[], "outputs":[], "event_count":0, "started_by":"", "started_at":"", "updated_at":"", "ended_by":"", "events":[]})).unwrap()
     }
 
     fn ev(seq: u64, kind: &str, node: &str) -> RunEvent {

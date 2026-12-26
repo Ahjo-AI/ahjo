@@ -318,11 +318,6 @@ impl RelaysPage {
             let _ = this.update(cx, |page, cx| {
                 if page.generation == generation {
                     page.repositories = listed.ok().map(|listed| listed.repositories);
-                    // The start form offers them too.
-                    let repositories = page.repositories.clone();
-                    page.run
-                        .start
-                        .update(cx, |form, cx| form.set_repositories(repositories, cx));
                     cx.notify();
                 }
             });

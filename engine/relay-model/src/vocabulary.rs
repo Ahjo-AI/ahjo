@@ -69,6 +69,7 @@ relay_enum! {
     pub enum GateKind {
         Code => "code",
         Judge => "judge",
+        // Only in older relays: see `crate::old_user_gates`.
         User => "user",
     }
 }
@@ -107,6 +108,7 @@ impl PortKind {
 }
 
 relay_enum! {
+    /// How an older run asked the user: see [`crate::old_user_gates`].
     #[derive(Default)]
     pub enum UserChannel {
         #[default] Unset => "",

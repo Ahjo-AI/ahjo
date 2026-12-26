@@ -279,7 +279,7 @@ fn evidence_links_and_attempt_images(cx: &mut TestAppContext) {
     assert!(number.right() <= name.right() && more.right() <= px(1000.));
     click(cx, "run-more");
     until(cx, "the folded actions", |cx| {
-        cx.debug_bounds("menu-label-Run again").is_some()
+        cx.debug_bounds("menu-label-Send to session").is_some()
     });
     cx.simulate_keystrokes("escape");
     cx.simulate_resize(wide);

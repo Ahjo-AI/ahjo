@@ -72,7 +72,6 @@ fn projection_sanitizes_private_data_and_waits_at_no_gate() {
     let projected = ahjo_relay_engine::project_run(&ledger.read().unwrap(), "run_test").unwrap();
     // Nobody is asked at a gate any more (ahjo-athh).
     assert_eq!(projected.status, "running");
-    assert!(projected.waiting_gates.is_empty());
     let json = serde_json::to_string(&projected).unwrap();
     assert!(!json.contains("secret prompt"));
     assert!(!json.contains("/private"));
@@ -81,7 +80,6 @@ fn projection_sanitizes_private_data_and_waits_at_no_gate() {
     let projected = ahjo_relay_engine::project_run(&ledger.read().unwrap(), "run_test").unwrap();
     assert!(projected.r#final);
     assert_eq!(projected.status, "canceled");
-    assert!(projected.waiting_gates.is_empty());
     std::fs::remove_file(path).unwrap();
 }
 

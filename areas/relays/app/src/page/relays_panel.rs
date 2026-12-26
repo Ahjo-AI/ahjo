@@ -1,18 +1,15 @@
 //! The Relays panel (Ctrl+Shift+R), beside any page: the runs going now,
-//! then every relay; a relay with Start and its runs, newest first; a run
+//! then every relay; a relay with its runs, newest first; a run
 //! with its steps in the order it meets them, what came out, and Open on
-//! Relays, which shows that same run on the Relays page (desk AH141, AH150).
+//! Relays, which shows that same run on the Relays page (desk AH141).
 //!
 //! It reads the page's store, so it shows what the page already hears from
 //! every node and asks the node nothing to draw the list. Only a run opened
 //! here reads its relay as the run froze it, once, for its steps' order.
-//! Starting here uses the start form the page uses, for the relay chosen
-//! here, so the page's open relay, its edits and its own start form are
-//! never touched. Back goes to the view the user came from; putting the
+//! Back goes to the view the user came from; putting the
 //! panel away keeps the view, so reopening shows the run being followed.
 
 use super::run_summary::{RunSummary, run_title, state_colour};
-use super::start_form::{StartAsk, StartAt, StartEvent, StartForm, StartFrom};
 use super::*;
 use crate::store::panel::{self as model, StepLine, Trail, View};
 use crate::store::run_state::{self, CardState};
@@ -73,15 +70,8 @@ pub(super) struct RelaysPanel {
     input_whole: bool,
     /// Frozen relays asked for and not yet answered.
     asking: std::collections::HashSet<(String, String)>,
-    /// The runs started here that their node has not told of yet. Any other
-    /// run that is not among a node's runs, once those are read, is gone.
-    unheard: std::collections::HashSet<(String, String)>,
     /// A resume asked and not yet answered, by run.
     resuming: Option<String>,
-    /// The panel's own start form: a start here never touches the page's.
-    start: Entity<StartForm>,
-    /// A relay being read for its start form.
-    reading_start: bool,
     /// A redraw is due within the second for a running run's clock.
     ticking: bool,
     host: Host,
@@ -101,29 +91,6 @@ impl RelaysPanel {
         })
         .detach();
         cx.observe(page, |_, _, cx| cx.notify()).detach();
-        let host_kept = host.clone();
-        let start = cx.new(|cx| StartForm::new(host, cx));
-        cx.subscribe_in(
-            &start,
-            window,
-            |panel, form, event: &StartEvent, window, cx| {
-                if let StartEvent::Started { node, run } = event {
-                    // The form is done with, as on the page; the new run opens
-                    // here, to follow it.
-                    form.update(cx, |form, cx| form.close(cx));
-                    panel.unheard.insert((node.clone(), run.clone()));
-                    panel.open(
-                        View::Run {
-                            node: node.clone(),
-                            run: run.clone(),
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            },
-        )
-        .detach();
         Self {
             page: page.downgrade(),
             trail: Trail::default(),
@@ -132,13 +99,10 @@ impl RelaysPanel {
             lit: Highlight::new(),
             frozen: Default::default(),
             input_whole: false,
-            unheard: Default::default(),
             asking: Default::default(),
             resuming: None,
-            start,
-            reading_start: false,
             ticking: false,
-            host: host_kept,
+            host,
             error: None,
         }
     }
@@ -168,8 +132,6 @@ impl RelaysPanel {
         self.lit.set(None);
         // Every view asks again for what failed before: its draw reads it.
         self.frozen.forget_failed(None);
-        // A start answered after the panel was put away moves its view, not
-        // the keyboard.
         if self.showing(cx) {
             window.focus(&self.entry_focus(cx), cx);
         }
@@ -470,7 +432,6 @@ impl RelaysPanel {
                 }),
             )
             .keeps(&self.focus);
-        let (node_s, slug_s) = (node.to_owned(), slug.to_owned());
         let mut body = div().flex().flex_col().pb(px(size::ROW_INSET)).child(
             div()
                 .flex()
@@ -478,17 +439,6 @@ impl RelaysPanel {
                 .gap(px(size::HEAD_GAP))
                 .px(px(size::ROW_PAD))
                 .py(px(size::ROW_INSET))
-                .child(
-                    kit::button(t, "relays-panel-start", "Start", Kind::Primary)
-                        .debug_selector(|| "relays-panel-start".into())
-                        .on_popup_click(popup::to_page(cx.entity().downgrade(), {
-                            let (node, slug) = (node_s.clone(), slug_s.clone());
-                            move |panel, spot, _, cx| {
-                                panel.start(node.clone(), slug.clone(), None, spot, cx)
-                            }
-                        })),
-                )
-                .child(div().flex_1())
                 .child(self.open_on_relays(t, node, slug, None, cx)),
         );
         if let Some(error) = &self.error {
@@ -612,28 +562,7 @@ impl RelaysPanel {
             body = body.child(unread_line(t, 0, why));
         }
         // Where it stands, how long, and the way deeper.
-        let mut acts = div().flex().items_center().gap(px(size::HEAD_GAP));
-        if run.status == "failed" || run.status == "canceled" {
-            let (n, s) = (node.to_owned(), run.relay_slug.clone());
-            let again = (
-                run.input_card_id.clone(),
-                run.inputs
-                    .iter()
-                    .map(|value| (value.name.clone(), value.value.clone()))
-                    .collect::<Vec<_>>(),
-            );
-            acts = acts.child(
-                kit::button(t, "relays-panel-again", "Run again", Kind::Quiet)
-                    .debug_selector(|| "relays-panel-again".into())
-                    .on_popup_click(popup::to_page(
-                        cx.entity().downgrade(),
-                        move |panel, spot, _, cx| {
-                            panel.start(n.clone(), s.clone(), Some(again.clone()), spot, cx)
-                        },
-                    )),
-            );
-        }
-        acts = acts.child(self.open_on_relays(t, node, &run.relay_slug, Some(id), cx));
+        let acts = self.open_on_relays(t, node, &run.relay_slug, Some(id), cx);
         body = body.child(
             div()
                 .flex()
@@ -919,123 +848,6 @@ impl RelaysPanel {
         cx.notify();
     }
 
-    /// Start pressed on relay `slug`, or Run again with a run's input card
-    /// and values: the relay is read as it stands on its node, then the
-    /// panel's start form opens against what was pressed.
-    fn start(
-        &mut self,
-        node: String,
-        slug: String,
-        again: Option<(String, Vec<(String, String)>)>,
-        spot: Spot,
-        cx: &mut Context<Self>,
-    ) {
-        // A second press while the relay is read, or while a start's
-        // outcome is unknown, starts nothing more.
-        if self.reading_start || self.start.read(cx).uncertain() {
-            return;
-        }
-        // An open form with something typed in it is not replaced.
-        if self.start.read(cx).unsaved(cx).is_some() {
-            self.start.update(cx, |form, cx| {
-                form.say("Start or cancel this first.".into(), cx)
-            });
-            return;
-        }
-        let Some(page) = self.page.upgrade() else {
-            return;
-        };
-        self.reading_start = true;
-        self.error = None;
-        let host = page.read(cx).host.clone();
-        let reading = super::read_definition(&host, NodeId(node.clone()), slug.clone(), cx);
-        let listing = host.call(
-            NodeId(node.clone()),
-            ahjo_relays_contract::commands::RelayRepositories {},
-            cx,
-        );
-        let weak_page = self.page.clone();
-        cx.spawn(async move |this, cx| {
-            let read = reading.await;
-            let repositories = listing.await.ok().map(|l| l.repositories);
-            let _ = this.update(cx, |panel, cx| {
-                panel.reading_start = false;
-                // Put away meanwhile: the form would open where the panel
-                // was and take the keyboard from the page.
-                if !panel.showing(cx) {
-                    return;
-                }
-                let definition = match read {
-                    Ok(definition) => definition,
-                    Err(error) => {
-                        panel.error = Some(error.message);
-                        cx.notify();
-                        return;
-                    }
-                };
-                let inputs = &definition.relay.input_cards;
-                let card = again
-                    .as_ref()
-                    .map(|(card, _)| card)
-                    .filter(|card| inputs.iter().any(|c| &c.id == *card))
-                    .or(inputs.first().map(|c| &c.id))
-                    .cloned();
-                let Some(card) = card else {
-                    panel.error = Some("This relay has no input card.".into());
-                    cx.notify();
-                    return;
-                };
-                let runs = weak_page
-                    .upgrade()
-                    .and_then(|page| {
-                        let feed = page.read(cx).state.nodes.get(&node)?;
-                        Some(feed.runs.values().cloned().collect())
-                    })
-                    .unwrap_or_default();
-                // The relay's version as the page hears it now, so a
-                // change made while the form is open is caught.
-                let (rev_page, rev_node, rev_slug) =
-                    (weak_page.clone(), node.clone(), slug.clone());
-                let rev_read = definition.relay.rev;
-                let ask = StartAsk {
-                    node,
-                    slug,
-                    relay: definition.relay,
-                    etag: definition.etag,
-                    from: StartFrom::Input(card),
-                    runs,
-                    repositories,
-                    rev_now: std::rc::Rc::new(move |cx| {
-                        let page = rev_page.upgrade()?;
-                        let feed = page.read(cx).state.nodes.get(&rev_node)?;
-                        feed.relays
-                            .as_ref()?
-                            .iter()
-                            .find(|l| l.slug == rev_slug)?
-                            .rev
-                            // A list behind the relay as read is not a
-                            // change; one ahead of it is.
-                            .map(|rev| rev.max(rev_read))
-                    }),
-                };
-                panel.start.update(cx, |form, cx| {
-                    // An open form, empty or answered, gives way to this one
-                    // where it was pressed.
-                    if form.unsaved(cx).is_none() {
-                        form.close(cx);
-                    }
-                    form.prepare(ask, StartAt::Spot(spot), cx);
-                    if let Some((_, values)) = &again {
-                        form.fill(values, "", cx);
-                    }
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// What the header says: the find over the list, else the view's title.
     fn head_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
@@ -1142,9 +954,6 @@ impl Render for RelaysPanel {
                 let feed = store.nodes.get(node);
                 feed.is_some_and(|feed| feed.has_run(run))
             };
-            let trail = &self.trail;
-            self.unheard
-                .retain(|(node, run)| trail.holds_run(node, run) && !is_here(node, run));
             self.trail.keep(|v| match v {
                 View::List => true,
                 View::Relay { node, slug } => store
@@ -1154,9 +963,7 @@ impl Render for RelaysPanel {
                     .is_none_or(|r| r.iter().any(|l| &l.slug == slug)),
                 View::Run { node, run } => {
                     let is_read = store.nodes.get(node).is_some_and(|f| f.runs_read);
-                    !is_read
-                        || is_here(node, run)
-                        || self.unheard.contains(&(node.clone(), run.clone()))
+                    !is_read || is_here(node, run)
                 }
             });
         }

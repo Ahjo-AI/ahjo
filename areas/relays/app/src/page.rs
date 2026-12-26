@@ -21,13 +21,12 @@ mod run_summary;
 mod run_timeline;
 mod run_view;
 mod staffing;
-mod start_form;
 mod step_columns;
 mod text_panel;
 mod validation;
 mod waiting;
 use crate::store::{Frame, Store, canvas as board, undo};
-use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
+use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
 use ahjo_app_kit::{
     Host, Page,
     theme::{size, theme},
@@ -49,7 +48,6 @@ use gpui::{
 };
 
 const PAD: f32 = 12.;
-const START_FORM_MAX: f32 = 680.;
 const TAB_GAP: f32 = 6.;
 const EDGE: f32 = 2.;
 /// How long after the last keystroke the drawer applies an edit.
@@ -162,8 +160,6 @@ pub struct RelaysPage {
     comments_etag: Option<String>,
     comment_saving: bool,
     wanted: Option<Wanted>,
-    /// A run output on its way into the start form of the relay opening.
-    carry: Option<(String, String)>,
     /// A step to inspect in the run shown once its board is read: an attempt
     /// link pressed on a board not yet open.
     pub(super) inspect_when_read: Option<String>,
@@ -173,9 +169,6 @@ pub struct RelaysPage {
     new_step: Option<(board::Kind, Option<String>)>,
     /// The write under way wires a card just added: one Undo takes both.
     wires_new: bool,
-    /// The user asked to run this relay while it could not: what it
-    /// still lacks now reads as a problem rather than as a to-do.
-    run_tried: bool,
     /// The card or a run's step whose panel this very click on the page
     /// closed: a step it adds comes after that card, and the way back to a
     /// run it leaves remembers that step.
@@ -306,7 +299,7 @@ impl RelaysPage {
         crate::store::prices::Prices::read(&kept)
     }
     pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let run = run::RunUi::new(host.clone(), cx);
+        let run = run::RunUi::new(cx);
         let prices = Self::prices_kept(&host, cx);
         let page = Self {
             prices,
@@ -378,7 +371,6 @@ impl RelaysPage {
             comments_etag: None,
             comment_saving: false,
             wanted: None,
-            carry: None,
             inspect_when_read: None,
             reveal_card: None,
             flow_focus: None,
@@ -386,7 +378,6 @@ impl RelaysPage {
             flow_places: Default::default(),
             new_step: None,
             wires_new: false,
-            run_tried: false,
             card_left: None,
             waiting: Default::default(),
             in_flight: None,
@@ -688,10 +679,7 @@ impl RelaysPage {
         if self.comment_saving {
             return Some("Saving a comment".into());
         }
-        if self.comment_draft.read(cx).text != self.comment_base {
-            return Some("Comment draft".into());
-        }
-        self.run_unsaved(cx)
+        (self.comment_draft.read(cx).text != self.comment_base).then(|| "Comment draft".into())
     }
     /// The fields every card shares, in the order a snapshot keeps them.
     fn card_fields(&self) -> [Entity<TextField>; 22] {
@@ -800,12 +788,7 @@ impl RelaysPage {
     }
     /// Whether the page may leave what it shows; when not, it says why.
     fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.start_uncertain(cx) {
-            let words = "The start outcome is unknown. Retry it before leaving.";
-            self.run
-                .start
-                .update(cx, |form, cx| form.say(words.into(), cx));
-        } else if self.unsaved(cx).is_some() {
+        if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft before leaving it.".into());
         } else if self.run.busy {
             self.state.error = Some(
@@ -829,7 +812,6 @@ impl RelaysPage {
             self.canvas = canvas::View::default();
             self.board_drag.let_go(cx);
             self.flow_focus = None;
-            self.run_tried = false;
             self.todo_open = false;
             self.refused.clear();
         }
@@ -841,7 +823,7 @@ impl RelaysPage {
         self.state.selected = Some((node.clone(), slug.clone()));
         self.agents = None;
         self.read_agents(node.clone(), cx);
-        // Read now, so a form that offers them does not reflow as it opens.
+        // Read now, so a step that offers them does not reflow as it opens.
         self.read_repositories(node.clone(), cx);
         self.state.relay = None;
         self.state.relay_etag = None;
@@ -896,9 +878,6 @@ impl RelaysPage {
                         page.state.relay = Some(v.relay);
                         if let Some(step) = page.inspect_when_read.take() {
                             page.open_run_card(&step, cx);
-                        }
-                        if let Some((value, folder)) = page.carry.take() {
-                            page.start_with(&value, &folder, cx);
                         }
                     }
                     Err(error) => page.state.unread.relay = Some(error.message),
@@ -1071,8 +1050,6 @@ impl RelaysPage {
                 EditKind::Input,
                 c.title.clone(),
                 c.goal.clone(),
-                // How a run asks the user is chosen on the panel and
-                // saved as chosen; no field holds it.
                 String::new(),
                 Default::default(),
             )
@@ -1960,17 +1937,6 @@ impl RelaysPage {
                         )),
                 )
             })
-            .when(matches!(ed.kind, EditKind::Step), |d| {
-                let id = ed.id.clone();
-                d.child(left(
-                    kit::button(&t, "run-step", "Run this step", Kind::Quiet).on_popup_click(
-                        popup::to_page(cx.entity().downgrade(), move |p, spot, _, cx| {
-                            p.run.start_at = Some(spot);
-                            p.prepare_step_run(id.clone(), cx)
-                        }),
-                    ),
-                ))
-            })
             .when(matches!(ed.kind, EditKind::Step), |mut d| {
                 if let Some((node, slug)) = &self.state.selected
                     && let Some(feed) = self.state.nodes.get(node)
@@ -2227,11 +2193,6 @@ impl RelaysPage {
                     .child(kit::label(&t, "Links"))
                     .child(div().child(self.links.clone()))
             })
-            .children(
-                matches!(ed.kind, EditKind::Input)
-                    .then(|| self.input_channel_part(&t, &ed.id, cx))
-                    .flatten(),
-            )
             .when(
                 matches!(ed.kind, EditKind::Step) && self.editor_more,
                 |mut d| {
@@ -2791,7 +2752,7 @@ impl Page for RelaysPage {
     fn chords(&self, _: &gpui::App) -> Vec<ahjo_app_kit::chords::Chord> {
         let me = self.me.clone();
         // R for relays, as J is the journal: the Relays panel beside any
-        // page, or put away (desk AH150).
+        // page, or put away (desk AH141).
         vec![
             ahjo_app_kit::chords::Chord::new(
                 "Relays beside, or hide the panel",
@@ -2870,7 +2831,6 @@ impl Page for RelaysPage {
         if state.is_none() {
             self.state.nodes.remove(node.as_str());
             self.seen_run_snapshots.remove(node.as_str());
-            self.sync_start_runs(node.as_str(), cx);
             cx.notify();
         }
     }
@@ -2893,7 +2853,6 @@ impl Page for RelaysPage {
             self.report_new_asks(node, runs, window, cx);
         }
         self.state.apply_frame(node.as_str(), frame);
-        self.sync_start_runs(node.as_str(), cx);
         self.resolve_wanted(cx);
         if kind == ahjo_relays_contract::RUNS_SNAPSHOT {
             self.sync_run(cx);

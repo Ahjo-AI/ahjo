@@ -2,7 +2,7 @@
 //! ends; a wire says the two cards it joins, each one click away, and can
 //! be taken off the board.
 use super::*;
-use ahjo_relays_contract::{EndOutcome, EndUpdate, InputCardUpdate, UserChannel};
+use ahjo_relays_contract::{EndOutcome, EndUpdate};
 use gpui::SharedString;
 
 /// How a run that reaches an end ends, as the panel offers it.
@@ -12,62 +12,7 @@ const OUTCOMES: [(EndOutcome, &str); 3] = [
     (EndOutcome::Rejected, "Rejected"),
 ];
 
-/// How a run asks the user, as an input's panel offers it.
-const CHANNELS: [(UserChannel, &str); 2] = [
-    (UserChannel::Notify, "A notification"),
-    (UserChannel::Session, "Its session"),
-];
-
 impl RelaysPage {
-    /// How a run started here asks the user. A notification is the
-    /// only way that serves a gate they decide, and the default, so the
-    /// choice shows only on a card set to its session, to set it back.
-    pub(super) fn input_channel_part(
-        &self,
-        t: &ahjo_app_kit::theme::Theme,
-        input: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let card = (self.state.relay.as_ref()?.input_cards.iter()).find(|c| c.id == input)?;
-        let chosen = card.user_channel;
-        if chosen != UserChannel::Session {
-            return None;
-        }
-        let mut chips = div().flex().gap(px(TAB_GAP));
-        for (channel, word) in CHANNELS {
-            let id = input.to_owned();
-            chips = chips.child(
-                kit::button(
-                    t,
-                    SharedString::from(format!("channel-{}", channel.as_str())),
-                    word,
-                    if chosen == channel {
-                        Kind::Plain
-                    } else {
-                        Kind::Quiet
-                    },
-                )
-                .debug_selector(move || format!("channel-{}", channel.as_str()))
-                .on_click(cx.listener(move |p, _, _, cx| {
-                    let patch = RelayChange::UpdateInputCard(InputCardUpdate {
-                        id: id.clone(),
-                        user_channel: Some(channel),
-                        ..Default::default()
-                    });
-                    p.write_board(patch, WriteMode::Edit, cx);
-                })),
-            );
-        }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(TAB_GAP))
-                .child(kit::label(t, "A run asks you through"))
-                .child(chips),
-        )
-    }
-
     /// Done or rejected, chosen here and saved as chosen.
     pub(super) fn end_outcome_part(
         &self,

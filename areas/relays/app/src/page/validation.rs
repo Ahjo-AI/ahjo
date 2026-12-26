@@ -68,19 +68,13 @@ impl RelaysPage {
         )
     }
     /// What the relay still lacks, below the canvas so it never covers a
-    /// card: one plain line per thing to do, gone once it is done. In red
-    /// once a run was asked for and could not start.
+    /// card: one plain line per thing to do, gone once it is done.
     pub(super) fn todo_band(&self, t: &ahjo_app_kit::theme::Theme, relay: &Relay) -> Option<Div> {
         let lines = self.todo(relay);
         if lines.is_empty() {
             return None;
         }
-        let color = if self.run_tried { t.error } else { t.text };
-        let heading = format!(
-            "{} {} before it can run",
-            lines.len(),
-            if self.run_tried { "to fix" } else { "to do" }
-        );
+        let heading = format!("{} to do before it can run", lines.len());
         // A long list scrolls inside a few lines' height, so the board
         // above keeps its room.
         let mut list = pane::scroll("canvas-findings-list")
@@ -90,7 +84,7 @@ impl RelaysPage {
             let shown = format!("validation-display-{line}");
             let mut row = div()
                 .debug_selector(move || shown.clone())
-                .text_color(color)
+                .text_color(t.text)
                 .child(line);
             for finding in found {
                 let selector =
@@ -111,29 +105,21 @@ impl RelaysPage {
                 .border_t_1()
                 .border_color(t.divider)
                 .bg(t.surface)
-                .child(
-                    div()
-                        .text_color(if self.run_tried { t.error } else { t.text2 })
-                        .child(heading),
-                )
+                .child(div().text_color(t.text2).child(heading))
                 .child(list),
         )
     }
-    pub(super) fn relay_input_runnable(&self, input: &str) -> bool {
+    /// Whether a run of the relay as saved could start.
+    pub(super) fn relay_run_ready(&self) -> bool {
         if self.writing || self.is_showing_run() {
             return false;
         }
         let Some(key) = self.validation_key() else {
             return false;
         };
-        if !self
-            .state
-            .relay
-            .as_ref()
-            .is_some_and(|m| m.input_cards.iter().any(|card| card.id == input))
-        {
+        let Some(input) = (self.state.relay.as_ref()).and_then(|m| m.input_cards.first()) else {
             return false;
-        }
+        };
         if self
             .state
             .nodes
@@ -145,14 +131,7 @@ impl RelaysPage {
         {
             return false;
         }
-        self.validation.runnable(&key, input)
-    }
-    pub(super) fn relay_run_ready(&self) -> bool {
-        self.state
-            .relay
-            .as_ref()
-            .and_then(|m| m.input_cards.first())
-            .is_some_and(|input| self.relay_input_runnable(&input.id))
+        self.validation.runnable(&key, &input.id)
     }
     pub(super) fn validation_complete(&self) -> bool {
         self.validation_key()

@@ -9,6 +9,7 @@ use ahjo_app_kit::popup::{self, OpensPopupOnClick};
 use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::widgets::pane::{self, Col};
 use ahjo_app_kit::{Host, ask::Ask};
+use ahjo_relays_contract::old_user_gates;
 use ahjo_relays_contract::{Relay, RunOutput, RunProjection};
 use ahjo_relays_contract::{
     ResumeMode,
@@ -32,9 +33,6 @@ pub(super) enum RunAct {
     Send,
     /// The run on its relay's canvas, or back to the table of its steps.
     Graph,
-    /// Start another relay from what this run made.
-    Next,
-    Again,
     Land,
 }
 
@@ -43,8 +41,6 @@ impl RunAct {
         match self {
             RunAct::Send => "run-send",
             RunAct::Graph => "run-graph",
-            RunAct::Next => "run-next",
-            RunAct::Again => "run-again",
             RunAct::Land => "run-land",
         }
     }
@@ -54,8 +50,6 @@ impl RunAct {
             RunAct::Send => "Send to session",
             RunAct::Graph if graph => "Steps",
             RunAct::Graph => "Graph",
-            RunAct::Next => "Start next",
-            RunAct::Again => "Run again",
             RunAct::Land => "Land",
         }
     }
@@ -65,8 +59,6 @@ impl RunAct {
             RunAct::Send => "Send it to a session",
             RunAct::Graph if graph => "The run as a table of its steps",
             RunAct::Graph => "The run on its relay's canvas, each card in its step's state",
-            RunAct::Next => "Start another relay from what this run made",
-            RunAct::Again => "Start this relay again with the same inputs",
             RunAct::Land => "Merge the run's branch into its repository",
         }
     }
@@ -116,11 +108,8 @@ impl RelaysPage {
     }
 
     /// The run shown, as the detail's head and body; `None` while no run is
-    /// chosen or the start form stands in for one.
+    /// chosen.
     pub(super) fn run_detail(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<(Div, Div)> {
-        if self.run.starting {
-            return None;
-        }
         self.run.selected.as_ref()?;
         let Some(run) = self.selected_run().cloned() else {
             return Some((
@@ -254,18 +243,8 @@ impl RelaysPage {
         let name = title.clone();
         let board = (node.to_owned(), run.relay_slug.clone());
         let mut acts = vec![RunAct::Send, RunAct::Graph];
-        if run.r#final {
-            if primary_output(run).is_some() {
-                acts.push(RunAct::Next);
-            }
-            if self.state.relay.is_some()
-                && self.state.selected.as_ref().map(|(_, slug)| slug) == Some(&run.relay_slug)
-            {
-                acts.push(RunAct::Again);
-            }
-            if !run.repository.is_empty() {
-                acts.push(RunAct::Land);
-            }
+        if run.r#final && !run.repository.is_empty() {
+            acts.push(RunAct::Land);
         }
         let graph = self.run.graph;
         let shown = acts
@@ -275,16 +254,8 @@ impl RelaysPage {
                 let shown = pane::act(t, id, act.label(graph))
                     .debug_selector(move || id.into())
                     .tooltip(kit::tip(act.tip(graph)));
-                let shown = match act {
-                    RunAct::Next => shown.on_popup_click(
-                        self.host
-                            .menu_from(cx.entity().downgrade(), |page, _, cx| page.next_rows(cx)),
-                    ),
-                    _ => shown.on_popup_click(popup::to_page(
-                        cx.entity().downgrade(),
-                        move |page, spot, _, cx| page.run_act(act, spot, cx),
-                    )),
-                };
+                let shown =
+                    shown.on_click(cx.listener(move |page, _, _, cx| page.run_act(act, cx)));
                 (act, shown)
             })
             .collect();
@@ -331,16 +302,12 @@ impl RelaysPage {
                     .tooltip(kit::tip("What can be done with this run"))
                     .on_popup_click(self.host.menu_from(
                         cx.entity().downgrade(),
-                        move |page, spot, cx| {
+                        move |_, _, cx| {
                             let me = cx.entity().downgrade();
-                            let next = page.next_rows(cx);
                             let row = |act: RunAct| {
-                                if act == RunAct::Next {
-                                    return MenuRow::sub(act.label(graph), None, next.clone());
-                                }
-                                let (me, spot) = (me.clone(), spot);
+                                let me = me.clone();
                                 MenuRow::new(act.label(graph), move |_, cx| {
-                                    let _ = me.update(cx, |page, cx| page.run_act(act, spot, cx));
+                                    let _ = me.update(cx, |page, cx| page.run_act(act, cx));
                                 })
                             };
                             let folded = fold.menu(row, vec![]);
@@ -355,9 +322,8 @@ impl RelaysPage {
             )
     }
 
-    /// What an action of the run's head does, pressed there or in its menu;
-    /// what it opens stands at `spot`. Start next is a menu of its own.
-    fn run_act(&mut self, act: RunAct, spot: ahjo_app_kit::popup::Spot, cx: &mut Context<Self>) {
+    /// What an action of the run's head does, pressed there or in its menu.
+    fn run_act(&mut self, act: RunAct, cx: &mut Context<Self>) {
         let Some(run) = self.selected_run().cloned() else {
             return;
         };
@@ -372,60 +338,8 @@ impl RelaysPage {
                 self.show_graph(cx);
                 cx.notify();
             }
-            RunAct::Next => {}
-            RunAct::Again => {
-                let inputs: Vec<(String, String)> = run
-                    .inputs
-                    .iter()
-                    .map(|value| (value.name.clone(), value.value.clone()))
-                    .collect();
-                self.run.start_at = Some(spot);
-                self.run_again(&run.input_card_id, &inputs, cx);
-            }
             RunAct::Land => self.run_command(|run| RunLand { run, force: false }, cx),
         }
-    }
-
-    /// The relays the run shown can hand what it made to.
-    fn next_rows(&self, cx: &mut Context<Self>) -> Vec<MenuRow> {
-        let (Some((node, _)), Some(run)) = (&self.state.selected, self.selected_run()) else {
-            return Vec::new();
-        };
-        let Some(value) = primary_output(run) else {
-            return Vec::new();
-        };
-        self.next_menu(node, &value, &run.cwd, cx)
-    }
-
-    /// The relays this node can start, each taking `value` as its first
-    /// input and `folder` as where it works.
-    fn next_menu(
-        &self,
-        node: &str,
-        value: &str,
-        folder: &str,
-        cx: &mut Context<Self>,
-    ) -> Vec<MenuRow> {
-        let page = cx.entity().downgrade();
-        crate::store::navigator::groups(&self.state)
-            .into_iter()
-            .filter(|group| group.node == node && group.steps > 0)
-            .map(|group| {
-                let (page, node, slug) = (page.clone(), group.node.clone(), group.slug.clone());
-                let (value, folder) = (value.to_owned(), folder.to_owned());
-                MenuRow::new(group.title, move |_, cx| {
-                    let _ = page.update(cx, |p, cx| {
-                        p.use_output(
-                            node.clone(),
-                            slug.clone(),
-                            value.clone(),
-                            folder.clone(),
-                            cx,
-                        )
-                    });
-                })
-            })
-            .collect()
     }
 
     /// Where the run stands and where it spent its time.
@@ -903,7 +817,7 @@ impl RelaysPage {
             // A gate's answer, and the words given with it.
             if let Some(event) = run.events.iter().rfind(|e| {
                 e.gate_id == step.id
-                    && matches!(e.kind.as_str(), "user_verdict_recorded" | "gate_verdict")
+                    && matches!(e.kind.as_str(), old_user_gates::ANSWERED | "gate_verdict")
                     && !e.verdict.is_empty()
             }) {
                 let word = match event.verdict.as_str() {
@@ -917,7 +831,7 @@ impl RelaysPage {
                     run.events
                         .iter()
                         .rfind(|e| {
-                            e.kind == "user_verdict_recorded"
+                            e.kind == old_user_gates::ANSWERED
                                 && e.gate_id == step.id
                                 && e.seq <= event.seq
                         })
@@ -1406,17 +1320,6 @@ fn without_name(reason: &str, name: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
-}
-
-/// The value a next relay starts from: the run's first file, else its
-/// first text.
-fn primary_output(run: &RunProjection) -> Option<String> {
-    run.outputs
-        .iter()
-        .find(|o| matches!(o.kind.as_str(), "file" | "folder"))
-        .or_else(|| run.outputs.first())
-        .map(|o| o.value.clone())
-        .filter(|v| !v.is_empty())
 }
 
 pub(super) fn state_word(state: Option<run_state::CardState>) -> &'static str {

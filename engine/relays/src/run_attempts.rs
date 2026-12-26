@@ -8,6 +8,7 @@
 //! attempt's artifact directory listing; a file output carries its path,
 //! read through Files.
 use crate::RunEvent;
+use ahjo_relay_model::old_user_gates::{ANSWERED, ASKED, asked_seq};
 use ahjo_relay_model::{
     AttemptCommand, AttemptInput, AttemptOutput, AttemptPick, AttemptSeat, AttemptTokens,
     AttemptVerdict, EvidenceItem, EvidenceText, ModelTokens, Relay, RunAttempts, StepAttempt,
@@ -512,7 +513,7 @@ impl Walk<'_> {
     }
 
     fn user_answer(&mut self, event: &RunEvent) {
-        let requested = event.data.get("requested_seq").and_then(Value::as_u64);
+        let requested = asked_seq(&event.data);
         let Some(at) = requested.and_then(|seq| self.asked.get(&seq)).cloned() else {
             return;
         };
@@ -551,8 +552,8 @@ impl Walk<'_> {
             return;
         }
         let waiting = self.open.get(&event.gate_id).map(|(at, _)| at.clone());
-        let at = match event.data.get("requested_seq").and_then(Value::as_u64) {
-            Some(seq) if seq > 0 => self.asked.get(&seq).cloned(),
+        let at = match asked_seq(&event.data) {
+            Some(seq) => self.asked.get(&seq).cloned(),
             _ => waiting.clone(),
         };
         let Some(at) = at else {
@@ -707,13 +708,13 @@ pub fn project_attempts(
                 "card_started" => walk.started(event),
                 "card_output" => walk.output(event),
                 "gate_evaluating" => walk.evaluating(event, status.r#final),
-                "user_input_requested" => {
+                ASKED => {
                     if let Some((at, asked)) = walk.open.get_mut(&event.gate_id) {
                         *asked = true;
                         walk.asked.insert(event.seq, at.clone());
                     }
                 }
-                "user_verdict_recorded" => walk.user_answer(event),
+                ANSWERED => walk.user_answer(event),
                 "pick_started" => walk.pick_started(event),
                 "gate_verdict" => walk.gate_verdict(event),
                 "run_blocked" | "run_failed" | "run_canceled" => walk.stopped(event),

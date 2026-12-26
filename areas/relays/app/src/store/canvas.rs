@@ -19,7 +19,7 @@ pub const STEP_H: f32 = 62.;
 pub const CREW_ROW: f32 = 22.;
 /// The row a run's state takes on a step.
 pub const RUN_ROW: f32 = 22.;
-/// The start: a round play control.
+/// The start: a round mark.
 pub const START: f32 = 36.;
 /// The room under the start for what a run takes and the relay's cap.
 pub const START_WORDS: f32 = 60.;

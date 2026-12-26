@@ -1,5 +1,6 @@
 //! Durable, validated run event ledgers.
 
+use ahjo_relay_model::old_user_gates::ANSWERED;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -166,11 +167,7 @@ impl Ledger {
             if last_lifecycle.kind == "run_blocked" {
                 if !matches!(
                     event.kind.as_str(),
-                    "run_resumed"
-                        | "run_canceled"
-                        | "run_failed"
-                        | "seat_cleanup"
-                        | "user_verdict_recorded"
+                    "run_resumed" | "run_canceled" | "run_failed" | "seat_cleanup" | ANSWERED
                 ) {
                     return Err(invalid("run epoch is blocked"));
                 }
