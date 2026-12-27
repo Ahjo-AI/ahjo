@@ -15,9 +15,11 @@
 //!   `AHJO_BRAIN_CONFIG` names the file. The first start after the move
 //!   carries over the old `ahjo-brain/settings.json`. Until a theme is
 //!   chosen here, the one chosen in Ahjo Swarm is drawn.
+//! - `--profile <name>` is a second Brain beside the main one ([`Launch`]).
 
 use crate::brain::Remote;
 use ahjo_app_kit::Error;
+use ahjo_app_kit::profile::{self, Profile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +27,60 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1).cloned())
+}
+
+/// Brain as its profiles name it: `brain-profiles/<name>/brain.json`,
+/// `ahjo-brain-<name>`.
+pub const APP: profile::App = profile::App {
+    id: "brain",
+    title: "Ahjo Brain",
+};
+
+/// Which Brain this launch opens, and where it keeps what is its own.
+pub struct Launch {
+    pub profile: Profile,
+    /// None when it keeps nothing.
+    pub settings: Option<PathBuf>,
+    /// A profile's is a folder of its own in the main one's.
+    pub cache: Option<PathBuf>,
+    pub notice: Option<Error>,
+}
+
+impl Launch {
+    /// The command line `args`, with the main Brain's settings and what was
+    /// said of finding them in `main`, and its cache at `cache`. A
+    /// `--profile` that names none keeps nothing and says so, so that it
+    /// never writes to the main Brain's files.
+    pub fn read_in(
+        args: &[String],
+        main: (Option<PathBuf>, Option<Error>),
+        cache: Option<PathBuf>,
+    ) -> Self {
+        let asked = args.iter().any(|a| a == "--profile");
+        let given = arg(args, "--profile").filter(|name| !name.starts_with("--"));
+        let name = asked.then(|| given.unwrap_or_default());
+        let (settings, notice) = main;
+        match name.map(|n| Profile::named(&n)).transpose() {
+            Ok(named) => {
+                let profile = named.unwrap_or(Profile::Main);
+                Launch {
+                    settings: settings.map(|main| profile.settings(&APP, &main)),
+                    cache: cache.map(|main| match &profile {
+                        Profile::Main => main,
+                        Profile::Named(name) => main.join("profiles").join(name),
+                    }),
+                    profile,
+                    notice,
+                }
+            }
+            Err(e) => Launch {
+                profile: Profile::Main,
+                settings: None,
+                cache: None,
+                notice: Some(e),
+            },
+        }
+    }
 }
 
 /// Where what was read of a brain is kept.
@@ -37,10 +93,12 @@ pub fn cache() -> Option<PathBuf> {
 /// The other machine asked for: `--from <node url>`, else `BRAIN_FROM`,
 /// else the settings' `from`, named by its host: `rig` for
 /// `http://rig.tail1.ts.net:7300`. Kept in the settings, it holds however
-/// the app is started, from a shortcut or a taskbar pin of the bare exe.
-pub fn asked_from(args: &[String], settings: &Settings) -> Option<Remote> {
+/// the app is started, from a shortcut or a taskbar pin of the bare exe. A
+/// profile does not take `BRAIN_FROM`, which is the same for every window.
+pub fn asked_from(args: &[String], settings: &Settings, profile: &Profile) -> Option<Remote> {
+    let shared = || std::env::var("BRAIN_FROM").ok();
     let url = arg(args, "--from")
-        .or_else(|| std::env::var("BRAIN_FROM").ok())
+        .or_else(|| (*profile == Profile::Main).then(shared).flatten())
         .or_else(|| settings.from.clone())?;
     Some(Remote {
         name: host_name(&url),
@@ -218,6 +276,39 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_keeps_its_own_settings_and_cache() {
+        let read = |words: &[&str]| {
+            let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let main = (Some(PathBuf::from("c/brain.json")), None);
+            Launch::read_in(&args, main, Some("k".into()))
+        };
+        let main = read(&["ahjo-brain", "--search", "x"]);
+        assert_eq!(main.profile, Profile::Main);
+        assert_eq!(main.settings, Some("c/brain.json".into()));
+        assert_eq!(main.cache, Some("k".into()));
+
+        let side = read(&["ahjo-brain", "--profile", "side"]);
+        assert_eq!(side.profile, Profile::Named("side".into()));
+        assert_eq!(
+            side.settings,
+            Some("c/brain-profiles/side/brain.json".into())
+        );
+        assert_eq!(side.cache, Some("k/profiles/side".into()));
+        assert_eq!(side.profile.app_identity(&APP), "io.ahjo.brain.side");
+        assert_eq!(side.profile.title(&APP), "Ahjo Brain · side");
+
+        for bad in [
+            &["--profile"][..],
+            &["--profile", "../x"],
+            &["--profile", "--open"],
+        ] {
+            let refused = read(bad);
+            assert_eq!((refused.settings, refused.cache), (None, None), "{bad:?}");
+            assert_eq!(refused.notice.unwrap().code, "profile_unnamed");
+        }
+    }
+
+    #[test]
     fn another_machine_is_named_by_its_host() {
         assert_eq!(host_name("http://rig.tail1.ts.net:7300"), "rig");
         assert_eq!(host_name("http://100.64.0.2:7300"), "100.64.0.2");
@@ -232,14 +323,21 @@ mod tests {
         };
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         if std::env::var_os("BRAIN_FROM").is_none() {
-            let bare = asked_from(&args(&["ahjo-brain"]), &kept).unwrap();
+            let bare = asked_from(&args(&["ahjo-brain"]), &kept, &Profile::Main).unwrap();
             assert_eq!(
                 (bare.name.as_str(), bare.url.as_str()),
                 ("rig", "http://rig.tail1.ts.net:7300")
             );
-            assert!(asked_from(&args(&["ahjo-brain"]), &Settings::default()).is_none());
+            assert!(
+                asked_from(&args(&["ahjo-brain"]), &Settings::default(), &Profile::Main).is_none()
+            );
         }
-        let asked = asked_from(&args(&["ahjo-brain", "--from", "http://box:7300"]), &kept).unwrap();
+        let asked = asked_from(
+            &args(&["ahjo-brain", "--from", "http://box:7300"]),
+            &kept,
+            &Profile::Main,
+        )
+        .unwrap();
         assert_eq!(asked.url, "http://box:7300");
     }
 

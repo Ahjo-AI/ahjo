@@ -60,7 +60,7 @@ pub fn run() {
     ahjo_app_kit::screen::require("ahjo-desk");
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Which Desk this is comes first: its log, settings, drafts, size and
-    // window are all its own (`desk::Profile`).
+    // window are all its own (`Profile`).
     let launch = desk::Launch::read(&args);
     let settings = launch.settings.clone();
     ahjo_app_kit::app_log::install(
@@ -69,7 +69,7 @@ pub fn run() {
     );
     let loaded = desk::load(&launch);
     let profile = launch.profile;
-    let title = profile.title(&loaded.config);
+    let title = desk::title(&loaded.config, &profile);
     let icon = settings
         .as_ref()
         .and_then(|p| desk::icon_path(&loaded.config, p));
@@ -97,7 +97,7 @@ pub fn run() {
                 .or(unknown);
             cx.set_global(theme);
             field::bind_keys(cx);
-            let app_identity = profile.app_identity();
+            let app_identity = profile.app_identity(&desk::APP);
             cx.set_app_identity(&app_identity, &title);
             let opened = cx.open_window(
                 WindowOptions {
@@ -106,7 +106,7 @@ pub fn run() {
                         title: Some(title.clone().into()),
                         ..Default::default()
                     }),
-                    app_id: Some(profile.app_id()),
+                    app_id: Some(profile.app_id(&desk::APP)),
                     window_min_size: Some(size(px(tokens::WINDOW_MIN.0), px(tokens::WINDOW_MIN.1))),
                     ..Default::default()
                 },

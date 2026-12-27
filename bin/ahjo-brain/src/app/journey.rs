@@ -45,6 +45,7 @@ pub(super) fn open<'a>(
         field::bind_keys(cx);
     });
     let start = Start {
+        profile: ahjo_app_kit::profile::Profile::Main,
         brain: made.at(&[at]),
         cache: Some(made.cache()),
         node: at.to_owned(),

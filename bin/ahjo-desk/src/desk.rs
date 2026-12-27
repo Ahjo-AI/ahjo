@@ -17,6 +17,7 @@ use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
 use ahjo_app_kit::link::server::{MAYBE_SENT, Product, is_away};
 pub use ahjo_app_kit::link::server::{off, runtime};
+use ahjo_app_kit::profile::{App, Profile};
 use ahjo_app_kit::settings_file::SettingsFile;
 use ahjo_desk_contract::{Discussion, StoredRef};
 use serde::{Deserialize, Serialize};
@@ -113,7 +114,7 @@ pub struct Config {
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub aside: std::collections::BTreeSet<String>,
     /// The window's title, read at the start; empty, the profile's own
-    /// (`Profile::title`).
+    /// ([`title`]).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
     /// An `.ico` file the window shows as its icon on Windows, read at the
@@ -322,92 +323,17 @@ pub fn write_size(path: &std::path::Path, size: u16) -> Result<(), Error> {
     write_drafts(path, &json(&Kept { size: Some(size) }))
 }
 
-/// Which Desk window this is. The main one keeps `desk.json`; a profile,
-/// named at the start by `--profile <name>`, is a second Desk window for a
-/// desk kept to the side: its own settings, drafts, size and log in
-/// `desk-profiles/<name>/` beside `desk.json`, its own title, and its own
-/// app id, so the taskbar shows it apart from the main Desk. A Windows
-/// shortcut names it on its command line, where it cannot set a variable.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Profile {
-    Main,
-    Named(String),
-}
+/// The Desk as its profiles name it: `desk-profiles/<name>/desk.json`, `ahjo-desk-<name>`.
+pub const APP: App = App {
+    id: "desk",
+    title: "Ahjo Desk",
+};
 
-impl Profile {
-    /// The profile `name` names: lowercase letters, digits and `-`, so it
-    /// is the same folder and app id on every system, and no name Windows
-    /// keeps for a device (`con`, `nul`, `com1`), which is no folder there.
-    pub fn named(name: &str) -> Result<Self, Error> {
-        let device = ["con", "prn", "aux", "nul"].contains(&name)
-            || (name.len() == 4
-                && (name.starts_with("com") || name.starts_with("lpt"))
-                && name.ends_with(|c: char| ('1'..='9').contains(&c)));
-        let fits = !name.is_empty()
-            && name.len() <= 40
-            && !device
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        if fits {
-            Ok(Self::Named(name.to_string()))
-        } else {
-            Err(Error::new(
-                "profile_unnamed",
-                format!(
-                    "--profile {name:?} names no profile: up to 40 lowercase letters, \
-                     digits and -, not a device name such as con or nul. Nothing is \
-                     kept until it is started with one"
-                ),
-            ))
-        }
-    }
-
-    /// Its settings file, given the main Desk's at `main`.
-    pub fn settings(&self, main: &std::path::Path) -> PathBuf {
-        match self {
-            Self::Main => main.to_path_buf(),
-            Self::Named(name) => main
-                .with_file_name("desk-profiles")
-                .join(name)
-                .join("desk.json"),
-        }
-    }
-
-    /// The id the system groups its windows by (X11 and Wayland).
-    pub fn app_id(&self) -> String {
-        match self {
-            Self::Main => "ahjo-desk".into(),
-            Self::Named(name) => format!("ahjo-desk-{name}"),
-        }
-    }
-
-    /// The id Windows groups its windows by in the taskbar (AppUserModelID).
-    pub fn app_identity(&self) -> String {
-        match self {
-            Self::Main => "io.ahjo.desk".into(),
-            Self::Named(name) => format!("io.ahjo.desk.{name}"),
-        }
-    }
-
-    /// What a pin of a profile's window on the Windows taskbar runs: this
-    /// program with `--profile <name>`, so the pin is the profile, not the
-    /// main Desk. None for the main Desk, whose pin is the program bare.
-    pub fn relaunch(&self) -> Option<String> {
-        let Self::Named(name) = self else {
-            return None;
-        };
-        let exe = std::env::current_exe().ok()?;
-        Some(format!("\"{}\" --profile {name}", exe.display()))
-    }
-
-    /// The window's title: as its settings name it, else its own.
-    pub fn title(&self, config: &Config) -> String {
-        match (config.title.trim(), self) {
-            ("", Self::Main) => "Ahjo Desk".into(),
-            ("", Self::Named(name)) => format!("Ahjo Desk · {name}"),
-            (title, _) => title.into(),
-        }
+/// The window's title: as its settings name it, else its profile's.
+pub fn title(config: &Config, profile: &Profile) -> String {
+    match config.title.trim() {
+        "" => profile.title(&APP),
+        title => title.into(),
     }
 }
 
@@ -473,7 +399,7 @@ impl Launch {
         };
         match read() {
             Ok((profile, given)) => Launch {
-                settings: main.map(|m| profile.settings(&m)),
+                settings: main.map(|m| profile.settings(&APP, &m)),
                 profile,
                 given,
                 refused: None,
@@ -1796,9 +1722,9 @@ mod profile_tests {
         assert_eq!(path, main);
         assert_eq!(drafts_path(path), main.with_file_name("desk-drafts.json"));
         assert_eq!(size_path(path), main.with_file_name("desk-size.json"));
-        assert_eq!(profile.title(&loaded.config), "Ahjo Desk");
-        assert_eq!(profile.app_id(), "ahjo-desk");
-        assert_eq!(profile.app_identity(), "io.ahjo.desk");
+        assert_eq!(title(&loaded.config, &profile), "Ahjo Desk");
+        assert_eq!(profile.app_id(&APP), "ahjo-desk");
+        assert_eq!(profile.app_identity(&APP), "io.ahjo.desk");
         assert_eq!(urls(&loaded.places), ["http://h:1"]);
         assert!(loaded.notice.is_none());
     }
@@ -1818,9 +1744,9 @@ mod profile_tests {
         let path = loaded.config.path().unwrap().to_path_buf();
         assert_eq!(path, side.join("desk.json"));
         assert_eq!(urls(&loaded.places), ["http://h:2"], "only its own desk");
-        assert_eq!(profile.title(&loaded.config), "Side desk");
-        assert_eq!(profile.app_id(), "ahjo-desk-side");
-        assert_eq!(profile.app_identity(), "io.ahjo.desk.side");
+        assert_eq!(title(&loaded.config, &profile), "Side desk");
+        assert_eq!(profile.app_id(&APP), "ahjo-desk-side");
+        assert_eq!(profile.app_identity(&APP), "io.ahjo.desk.side");
         assert_eq!(
             icon_path(&loaded.config, &path),
             Some(side.join("side.ico"))
@@ -1839,7 +1765,7 @@ mod profile_tests {
         let other_path = loaded.config.path().unwrap();
         assert_ne!(drafts_path(other_path), drafts_path(&path));
         assert_ne!(size_path(other_path), size_path(&path));
-        assert_eq!(other.title(&loaded.config), "Ahjo Desk · other");
+        assert_eq!(title(&loaded.config, &other), "Ahjo Desk · other");
         assert!(
             loaded.places.is_empty(),
             "a profile never written has no desks"

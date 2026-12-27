@@ -30,11 +30,13 @@ use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::pointer;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
+use ahjo_app_kit::profile::Profile;
 use ahjo_app_kit::settings_file::{self, KeepsSettings, SettingsFile};
 use ahjo_app_kit::theme::{Direction, FAMILY, Theme, alpha, art, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::theme_picker::{self, Picker};
 use ahjo_app_kit::widgets::{kit, pane};
+use ahjo_app_kit::window_identity;
 use ahjo_app_kit::zoom::{self, Zoom};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -217,6 +219,8 @@ pub struct Start {
     pub brain: Brain,
     /// Where what is read is kept.
     pub cache: Option<PathBuf>,
+    /// Which Brain window this is.
+    pub profile: Profile,
     /// The node Ahjo Swarm on this machine is set to.
     pub node: String,
     /// The app's settings, and why their file did not read.
@@ -3075,19 +3079,39 @@ fn snippet_text(snippet: &str, summary: &str, hue: Hsla, t: &Theme) -> gpui::Sty
 
 pub fn open_window(start: Start, cx: &mut App) {
     let bounds = window_bounds(cx);
+    let title = start.profile.title(&source::APP);
+    let app_id = start.profile.app_id(&source::APP);
+    let app_identity = start.profile.app_identity(&source::APP);
+    // A profile's window stands apart in the taskbar, and a pin of it starts
+    // the profile again. The main one is the program's own.
+    let relaunch = start.profile.relaunch();
+    if relaunch.is_some() {
+        cx.set_app_identity(&app_identity, &title);
+    }
     let opened = cx.open_window(
         gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Ahjo Brain".into()),
+                title: Some(title.clone().into()),
                 ..Default::default()
             }),
-            app_id: Some("ahjo-brain".into()),
+            app_id: Some(app_id),
             ..Default::default()
         },
         |window, cx| {
             // The app's zoom chosen in Ahjo Swarm.
             window.set_ui_scale(ahjo_app_kit::theme::chosen_scale(), cx);
+            let mut start = start;
+            if let Some(command) = &relaunch {
+                let relaunch = window_identity::Relaunch {
+                    app_identity: &app_identity,
+                    command,
+                    name: &title,
+                    icon: None,
+                };
+                let unpinned = window_identity::set_relaunch(window, &relaunch).err();
+                start.settings.1 = start.settings.1.take().or(unpinned);
+            }
             cx.new(|cx| BrainApp::new(start, window, cx))
         },
     );

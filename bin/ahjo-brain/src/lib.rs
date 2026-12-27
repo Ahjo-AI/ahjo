@@ -26,7 +26,7 @@ use app::{Bench, Start};
 use gpui::App;
 use std::borrow::Cow;
 
-const USAGE: &str = "ahjo-brain [--from <the url of another machine's Ahjo Brain or node>] [--theme <theme, as app.json names it>] [--search <words>] [--open <page>] [--bench <seconds>] [--where]";
+const USAGE: &str = "ahjo-brain [--profile <name>] [--from <the url of another machine's Ahjo Brain or node>] [--theme <theme, as app.json names it>] [--search <words>] [--open <page>] [--bench <seconds>] [--where]";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -41,7 +41,13 @@ pub fn run() {
         println!("{USAGE}");
         return;
     }
-    let (path, moved) = source::settings_path_moved();
+    let main = source::settings_path_moved();
+    let source::Launch {
+        profile,
+        settings: path,
+        cache,
+        notice: moved,
+    } = source::Launch::read_in(&args, main, source::cache());
     if args.iter().any(|a| a == "--where") {
         // Read only: a file that does not read is left where it is.
         let settings = path
@@ -49,7 +55,10 @@ pub fn run() {
             .and_then(|p| settings_file::read::<source::Settings>(p).ok().flatten())
             .map(|(s, _)| s)
             .unwrap_or_default();
-        std::process::exit(tell_where(source::asked_from(&args, &settings)));
+        std::process::exit(tell_where(
+            source::asked_from(&args, &settings, &profile),
+            cache.as_deref(),
+        ));
     }
     let bench = value(&args, "--bench").map(|s| match s.parse::<f32>() {
         Ok(s) => Bench::new(s, launched),
@@ -77,13 +86,14 @@ pub fn run() {
     let notice = moved.or(notice);
     // The theme: as asked, else as chosen here, else as chosen in Ahjo Swarm.
     let direction = flag.or_else(|| Direction::from_key(&settings.theme));
-    let (cache, node) = (source::cache(), swarm::node());
+    let node = swarm::node();
     // Named as Swarm names it, when Swarm knows it.
-    let from = source::asked_from(&args, &settings).map(|asked| {
+    let from = source::asked_from(&args, &settings, &profile).map(|asked| {
         let mut known = swarm::nodes().into_iter();
         known.find(|it| it.url == asked.url).unwrap_or(asked)
     });
     let start = Start {
+        profile,
         brain: brain::Brain::new(from, &node, cache.as_deref()),
         cache,
         node,
@@ -116,9 +126,8 @@ pub fn run() {
 
 /// `--where`: where this launch finds the brain and keeps what it read, and
 /// how long reading it all takes from here, without a window.
-fn tell_where(from: Option<brain::Remote>) -> i32 {
-    let cache = source::cache();
-    let brain = brain::Brain::new(from, &swarm::node(), cache.as_deref());
+fn tell_where(from: Option<brain::Remote>, cache: Option<&std::path::Path>) -> i32 {
+    let brain = brain::Brain::new(from, &swarm::node(), cache);
     match brain.folder() {
         Some(folder) => println!("cache:  {}", folder.display()),
         None => println!("cache:  none"),
