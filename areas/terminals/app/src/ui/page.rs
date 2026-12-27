@@ -827,7 +827,7 @@ impl Terminals {
                 self.read_quota(true, cx);
             }
         }
-        self.nodes = self.host.known_nodes(cx);
+        self.know_nodes(cx);
         for n in self.fleet.link(node.as_str(), state, first.as_deref()) {
             self.notice(node.as_str(), n, window, cx);
         }
@@ -909,6 +909,12 @@ impl Terminals {
         if let Err(e) = self.host.publish(list, cx) {
             self.report(&e.message, true, None);
         }
+    }
+
+    /// Takes the nodes as the settings hold them now: read as it draws too,
+    /// since one renamed in Settings sends no news of it.
+    pub(super) fn know_nodes(&mut self, cx: &App) {
+        self.nodes = self.host.known_nodes(cx);
     }
 
     /// What a node the app remembers is called on screen.
@@ -3128,6 +3134,7 @@ impl Page for Terminals {
 
 impl Render for Terminals {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.know_nodes(cx);
         self.see_in_front(window, cx);
         // An empty window's keys are its launcher's: the terminal would drop
         // them, having no session to type into.

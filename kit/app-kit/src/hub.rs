@@ -365,9 +365,8 @@ impl Hub {
                     let number =
                         ahjo_core::versions::of(&self.versions, &h.version).map(|v| v.number);
                     let to = format!(
-                        "{} ({}), {}",
-                        h.device,
-                        h.environment,
+                        "{}, {}",
+                        self.node_called(self.fleet.here()),
                         ahjo_core::versions::build_name(number, &h.version)
                     );
                     // Connected as asked: nothing to say, unless it follows

@@ -43,7 +43,10 @@ impl Render for ProcessesPage {
             let id = node.id.as_str();
             let mut part = div().flex().flex_col().gap(px(size::LABEL_BOTTOM));
             if several {
-                part = part.child(kit::device_label(&t, &node.device, &node.environment));
+                part = part.child(kit::node_label(&t, &node.name).debug_selector({
+                    let selector = format!("processes-node:{}", node.name);
+                    move || selector
+                }));
             }
             let Some(n) = self.processes.nodes.get(id) else {
                 body = body.child(part.child(pane::empty(&t, "Reading the processes…", None)));

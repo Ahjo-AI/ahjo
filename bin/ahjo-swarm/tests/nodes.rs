@@ -100,6 +100,15 @@ fn swarm_shows_every_node_that_is_on(cx: &mut TestAppContext) {
         })
     });
 
+    // Named, it is called that at once wherever it shows, and stands after
+    // the app's own.
+    until(cx, "its name over its sessions", |cx| {
+        bounds(cx, "rail-node:Second").is_some()
+    });
+    let [own, second] = [&one, &two]
+        .map(|node| bounds(cx, &format!("node-{}", node.id())).expect("its sessions' head"));
+    assert!(own.top() < second.top(), "the app's own node first");
+
     // Its things stand beside the first one's.
     show(&shell, "relays", cx);
     until(cx, "both nodes' relays", |cx| {
@@ -350,6 +359,19 @@ fn every_page_shows_both_nodes_and_acts_on_the_right_one(cx: &mut TestAppContext
             bounds(cx, &service).is_some()
         });
     }
+
+    // Renamed, both are told apart by their names here.
+    show(&shell, "settings", cx);
+    for (i, name) in ["Reading", "Writing"].into_iter().enumerate() {
+        type_in(cx, &format!("node-{i}-name"), name);
+        cx.simulate_keystrokes("enter");
+    }
+    show(&shell, "processes", cx);
+    until(cx, "each node by its name", |cx| {
+        ["Reading", "Writing"]
+            .iter()
+            .all(|name| bounds(cx, &format!("processes-node:{name}")).is_some())
+    });
 
     // Issues: a project of each.
     show(&shell, "issue", cx);

@@ -47,6 +47,7 @@ impl Render for Rail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.page
             .update(cx, |p, cx| {
+                p.know_nodes(cx);
                 // Acting here is looking at the page, as inside it.
                 div()
                     .size_full()
@@ -374,6 +375,10 @@ impl Terminals {
             .child(
                 div()
                     .id(gpui::SharedString::from(format!("node-name-{}", n.node)))
+                    .debug_selector({
+                        let selector = format!("rail-node:{}", n.label);
+                        move || selector
+                    })
                     .flex_1()
                     .min_w(px(size::NODE_NAME_MIN))
                     .overflow_hidden()

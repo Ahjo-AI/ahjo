@@ -37,7 +37,8 @@ pub fn visible_in_search(node: &NodeRows, query: &str) -> bool {
 }
 
 /// Every remembered node, by device: the first node's device first, then
-/// the others by name; environments by name. A node not heard from now
+/// the others by name; in a device the first node first, then by
+/// environment. A node not heard from now
 /// shows the sessions it listed last (`kept`).
 pub fn devices<'a>(
     nodes: &BTreeMap<String, KnownNode>,
@@ -87,7 +88,10 @@ pub fn devices<'a>(
             .cmp(&(Some(&a.device) == home.as_ref(), &b.device))
     });
     for d in &mut out {
-        d.nodes.sort_by(|a, b| a.environment.cmp(&b.environment));
+        d.nodes.sort_by(|a, b| {
+            let place = |n: &NodeRows| (Some(n.node.as_str()) != here, n.environment.clone());
+            place(a).cmp(&place(b))
+        });
     }
     out
 }
@@ -182,6 +186,18 @@ mod tests {
                 .iter()
                 .all(|n| !n.live && n.sessions[0].node == n.node)
         );
+    }
+
+    #[test]
+    fn the_first_node_leads_its_device() {
+        let (nodes, kept) = fleet(&[
+            ("a", "rig", "windows", &[]),
+            ("b", "rig", "wsl", &[]),
+            ("c", "rig", "wsl", &[]),
+        ]);
+        let d = devices(&nodes, &kept, Some("c"), |_| (true, None));
+        let order: Vec<&str> = d[0].nodes.iter().map(|n| n.node.as_str()).collect();
+        assert_eq!(order, ["c", "a", "b"]);
     }
 
     #[test]

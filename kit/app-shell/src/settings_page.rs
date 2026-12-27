@@ -19,7 +19,7 @@ use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::page::Meta;
 use ahjo_app_kit::popup::{Opener, OpensPopup, Spot};
-use ahjo_app_kit::settings::DEFAULT_NODE;
+use ahjo_app_kit::settings::{DEFAULT_NODE, label};
 use ahjo_app_kit::text::fuzzy;
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
@@ -353,9 +353,8 @@ impl SettingsPage {
         let node = hub.fleet.here().hello.as_ref().map(|h| {
             let number = ahjo_core::versions::of(&hub.versions, &h.version).map(|v| v.number);
             format!(
-                "The node on {} · {} runs {}.",
-                h.device,
-                h.environment,
+                "The node {} runs {}.",
+                label(&hub.settings.nodes, &h.node),
                 ahjo_core::versions::build_name(number, &h.version)
             )
         });
@@ -1105,7 +1104,9 @@ impl Render for SettingsPage {
                 .unwrap_or_default();
             let title = match self.chosen {
                 Group::Node => match &self.hub.read(cx).fleet.here().hello {
-                    Some(h) => format!("Node on {} · {}", h.device, h.environment),
+                    Some(h) => {
+                        format!("Node {}", label(&self.hub.read(cx).settings.nodes, &h.node))
+                    }
                     None => name,
                 },
                 _ => name,
