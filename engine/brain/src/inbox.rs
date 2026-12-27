@@ -40,8 +40,7 @@ pub struct Document {
 pub struct By {
     /// The name of a chat outside this machine.
     pub chat: Option<String>,
-    /// The label of an agent's session, such as `lead ($3) · claude-code`, or
-    /// less of it for one that may be private.
+    /// The label of an agent's session, such as `lead ($3) · claude-code`.
     pub agent: Option<String>,
 }
 
