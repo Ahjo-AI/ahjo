@@ -625,7 +625,9 @@ fn a_command_is_killed_also_where_the_crash_fell_as_an_output_was_kept() {
     let block = events.iter().find(|e| e.kind == "run_blocked").unwrap();
     assert_eq!(block.data["command_group_killed"], true);
     assert_eq!(block.data["pending_output"]["step_id"], "stp_two");
-    assert_eq!(block.data["blocked_card_id"], "stp_run");
+    // The two start at once; it names the one whose command started first.
+    let first = events.iter().find(|e| e.kind == "command_started").unwrap();
+    assert_eq!(block.data["blocked_card_id"], first.card_id.as_str());
     std::thread::sleep(Duration::from_millis(200));
     assert!(recovered.run(&id).unwrap().needs_you());
     assert_eq!(started(&node.events(&crashed, &id)).len(), 2);
