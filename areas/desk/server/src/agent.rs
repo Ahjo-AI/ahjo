@@ -4,8 +4,7 @@
 //! what a chat writes is recorded as the chat's (`ahjo_node_kit::mcp::chat`):
 //! its comments under its own name, and the user's answer as given on it. A
 //! chat takes no answer to what it cannot show the user, ends no work and
-//! changes no answer there is. `[desk] chats_answer = false` leaves out the
-//! tool that answers: chats then read and comment.
+//! changes no answer there is.
 
 use std::collections::BTreeMap;
 
@@ -35,10 +34,8 @@ const WORDS: usize = 4_000;
 
 const INSTRUCTIONS: &str = "Ahjo Desk: what the user's agents ask the user to decide. ask_list \
     gives the asks that wait, ask_search finds one by its words, ask_show gives what is needed to \
-    answer one, and ask_read a round in words. ask_comment says something in your own name.";
-
-const ANSWERING: &str = " ask_answer records an answer the user gave you: only what the user said, \
-    never your own guess.";
+    answer one, and ask_read a round in words. ask_comment says something in your own name. \
+    ask_answer records an answer the user gave you: only what the user said, never your own guess.";
 
 /// List the desk's open questions, the asks waiting for the user to decide, newest first, on every
 /// desk; completion notices, which say how work came out, are among them. status lists others.
@@ -300,20 +297,16 @@ ahjo_core::typed_commands! {
 }
 
 pub(crate) fn tools(desk: &Desk) -> AgentTools {
-    let mut instructions = INSTRUCTIONS.to_owned();
-    let mut tools = vec![
+    let tools = vec![
         desk.tool(Effect::Reads, list),
         desk.tool(Effect::Reads, search),
         desk.tool(Effect::Reads, show),
         desk.tool(Effect::Reads, read),
         desk.tool(Effect::Writes, say),
+        desk.tool(Effect::Writes, give),
     ];
-    if desk.settings.chats_answer {
-        instructions += ANSWERING;
-        tools.push(desk.tool(Effect::Writes, give));
-    }
     AgentTools {
-        instructions,
+        instructions: INSTRUCTIONS.to_owned(),
         tools,
         renamed: &[],
     }
@@ -439,11 +432,7 @@ fn found(
 }
 
 /// Why no chat answers `ask` as it stands, if none does.
-fn refused(settings: &Settings, ask: &Ask) -> Option<String> {
-    if !settings.chats_answer {
-        let why = "Chats read and comment here: the user answers on the Desk itself";
-        return Some(why.into());
-    }
+fn refused(ask: &Ask) -> Option<String> {
     let over = check_is_open(ask).err();
     over.map(|error| error.message)
         .or_else(|| only_in_the_app(ask))
@@ -585,7 +574,7 @@ fn show(store: &Store, settings: &Settings, asked: Show) -> Result<Shown, Error>
         }
     });
     let pictures: Vec<String> = pictures.collect();
-    let refused = refused(settings, &ask);
+    let refused = refused(&ask);
     let mut more = Vec::new();
     if let Some(doc) = &posted.doc {
         more.push(format!(

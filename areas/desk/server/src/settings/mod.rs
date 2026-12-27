@@ -28,8 +28,6 @@ pub struct Settings {
     pub media: Option<PathBuf>,
     pub check: Checks,
     pub backup: Option<BackupSection>,
-    /// Whether a chat may submit the user's answers (`agent.rs`).
-    pub chats_answer: bool,
     desks: BTreeMap<String, DeskSection>,
 }
 
@@ -114,7 +112,6 @@ impl Default for Settings {
             media: None,
             check: Checks::default(),
             backup: None,
-            chats_answer: true,
             desks: BTreeMap::new(),
         }
     }

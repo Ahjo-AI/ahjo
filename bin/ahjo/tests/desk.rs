@@ -657,29 +657,6 @@ async fn rec_is_for_the_recommended_option_alone() {
     assert!(said.contains("took the recommendation, B. Oak"), "{said}");
 }
 
-/// One setting leaves the answering out: chats then read and comment.
-#[tokio::test(flavor = "multi_thread")]
-async fn chats_answer_false_leaves_reading_and_comments() {
-    let desks = DESKS.replace("[desk]\n", "[desk]\nchats_answer = false\n");
-    let Some(desk) = Desk::of("ahjo-desk-comment", &desks, "").await else {
-        return;
-    };
-    desk.post("lamps", None, gate()).await;
-    let query = json!({ "query": "desk answer" });
-    let found = desk.call(CHATGPT, "command_search", query).await.unwrap();
-    assert!(!found.to_string().contains("ask_answer"), "{found}");
-    let shown = desk.read("ask_show", json!({ "id": "L1" })).await.unwrap();
-    assert!(shown.get("verdicts").is_none(), "{shown}");
-    assert!(shown["refused"].as_str().unwrap().contains("comment"));
-    let answer = json!({ "id": "L1", "round": 1, "revision": shown["revision"],
-        "verdict": "pick", "options": ["Oak"] });
-    desk.change("ask_answer", answer).await.unwrap_err();
-    let said = json!({ "id": "L1", "text": "Oak is sold out" });
-    desk.change("ask_comment", said).await.unwrap();
-    let kept = desk.kept("lamps", "L1").await.now;
-    assert!(kept.answer.is_none() && kept.comments.len() == 1);
-}
-
 /// With the Desk in the connectors, no file tool of theirs opens what the
 /// Desk keeps, though a root holds it and the config serves it.
 #[tokio::test(flavor = "multi_thread")]
