@@ -4151,15 +4151,16 @@ async fn a_rollback_that_fails_says_what_each_is_and_leaves_newer_data_alone() {
     let old = machine.programs();
     let second = machine.builds("second", None, 2);
 
-    // The new Desk writes its records in format 2 (PRAGMA user_version, at
-    // byte 60 of the file) as it stops; the Brain's restart fails.
+    // The new Desk writes its records in a format no build here knows (PRAGMA
+    // user_version, at byte 60 of the file) as it stops; the Brain's restart
+    // fails.
     let records = machine
         .dir
         .join("home/.local/share/ahjo/desk/main/desk.sqlite");
     std::fs::write(
         machine.dir.join("systemd/ahjo-desk-main.service.on-stop"),
         format!(
-            "printf '\\000\\000\\000\\002' | dd of='{}' bs=1 seek=60 count=4 conv=notrunc 2>/dev/null\n",
+            "printf '\\001\\000\\000\\000' | dd of='{}' bs=1 seek=60 count=4 conv=notrunc 2>/dev/null\n",
             records.display()
         ),
     )
@@ -4187,7 +4188,7 @@ async fn a_rollback_that_fails_says_what_each_is_and_leaves_newer_data_alone() {
         std::fs::read_to_string(machine.dir.join("systemd/ahjo-desk-main.service.log")).unwrap();
     assert!(log.contains("(newer_data)"), "{log}");
     let bytes = std::fs::read(&records).unwrap();
-    assert_eq!(bytes[60..64], [0, 0, 0, 2]);
+    assert_eq!(bytes[60..64], [1, 0, 0, 0]);
     let desk = ahjo_node_kit::NodeClient::new(Some(&format!("http://{desk_at}/"))).unwrap();
     let asked = desk.request(axum::http::Method::GET, "/api/health", None, None);
     assert!(asked.await.is_err(), "the old desk serves the newer data");
