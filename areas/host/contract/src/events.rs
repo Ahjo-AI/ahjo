@@ -29,9 +29,7 @@ pub const EVENTS_MOST: usize = 5000;
 /// and its `source`. A restart that systemd logs in several lines is one
 /// event. Read from those sources when asked, so it reaches only as far
 /// back as each keeps: `sources` says, for each, the oldest time it holds
-/// when that is less than 90 days ago, or why it could not be read. A
-/// private workspace's unit is named with its state and never with what it
-/// logged or a path.
+/// when that is less than 90 days ago, or why it could not be read.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EventList {
@@ -98,10 +96,6 @@ pub struct MachineEvent {
     pub text: String,
     /// The whole of what the source says of it, in sentences.
     pub detail: String,
-    /// The unit or job is a private workspace's (or that could not be
-    /// told): `text` and `detail` give only its name and state.
-    #[serde(default)]
-    pub is_private: bool,
 }
 
 /// What kind of thing happened.

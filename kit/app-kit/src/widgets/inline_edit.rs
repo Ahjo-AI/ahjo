@@ -181,11 +181,11 @@ mod tests {
         let edit = tab.read_with(cx, |tab, _| tab.0.clone());
         cx.update(|window, cx| edit.update(cx, |e, cx| e.start("Sessions", window, cx)));
         cx.run_until_parked();
-        cx.simulate_input("Tavern");
+        cx.simulate_input("Garden");
         cx.run_until_parked();
         edit.read_with(cx, |e, cx| {
             assert!(e.is_editing());
-            assert_eq!(e.text(cx), "Tavern");
+            assert_eq!(e.text(cx), "Garden");
             let field = e.field.read(cx);
             let bounds = field.bounds().unwrap();
             let caret = field.caret().unwrap();

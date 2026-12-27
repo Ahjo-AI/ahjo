@@ -507,6 +507,15 @@ impl Reader {
     }
 }
 
+/// What is said of a page beside its subject. A page may name no kind.
+fn about(kind: &str, updated: Option<i32>, words: u32, today: i32) -> Vec<String> {
+    let kind = Some(kind.to_owned()).filter(|kind| !kind.is_empty());
+    let updated = updated.map(|day| format!("updated {}", age(day, today)));
+    let minutes = (words as f32 / 220.).ceil().max(1.) as u32;
+    let length = Some(format!("{minutes} min read"));
+    [kind, updated, length].into_iter().flatten().collect()
+}
+
 impl Render for Reader {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
@@ -519,13 +528,8 @@ impl Render for Reader {
         let page = &data.corpus.pages[p];
         let hue = data.hues[page.subject];
         let k = self.k();
-        let mut meta = vec![data.corpus.subjects[page.subject].name.clone()];
-        meta.push(page.kind.clone());
-        if let Some(u) = page.updated {
-            meta.push(format!("updated {}", age(u, data.today)));
-        }
-        let minutes = (page.words as f32 / 220.).ceil().max(1.) as u32;
-        meta.push(format!("{minutes} min read"));
+        let subject = data.corpus.subjects[page.subject].name.clone();
+        let about = about(&page.kind, page.updated, page.words, data.today);
         let look = self.look(&t);
         self.document.update(cx, |d, cx| d.set_look(look, cx));
         let is_read = matches!(self.read, Some(Ok(())));
@@ -550,9 +554,9 @@ impl Render for Reader {
                     .child(
                         div()
                             .text_color(crate::tokens::words(&t, hue))
-                            .child(meta[0].clone()),
+                            .child(subject),
                     )
-                    .children(meta[1..].iter().map(|m| div().child(format!("· {m}")))),
+                    .children(about.iter().map(|m| div().child(format!("· {m}")))),
             )
             .when(!has_title, |d| {
                 d.child(
@@ -637,6 +641,15 @@ mod tests {
         assert_eq!(since(0, 185 * m), "3 h ago");
         assert_eq!(since(0, 30 * 60 * m), "yesterday");
         assert_eq!(since(10 * m, 3 * 24 * 60 * m), "2 days ago");
+    }
+
+    #[test]
+    fn a_page_says_nothing_in_place_of_what_it_lacks() {
+        assert_eq!(about("", None, 9, 100), ["1 min read"]);
+        assert_eq!(
+            about("note", Some(100), 221, 100),
+            ["note", "updated today", "2 min read"]
+        );
     }
 
     #[test]

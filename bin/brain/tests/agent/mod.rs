@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -57,7 +57,12 @@ impl Agent {
     }
 
     fn starts(home: &Home, args: &[&str]) -> Agent {
-        let mut child = (home.command(args))
+        Agent::of(home.command(args))
+    }
+
+    /// The client that `command` is.
+    pub(super) fn of(mut command: Command) -> Agent {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -297,10 +302,18 @@ fn an_agent_searches_reads_and_writes() {
     for old in [&made["version"], &made["revision"]] {
         let (code, said) = agent.refused("brain_write_page", write(json!({"base": old}), &more));
         assert_eq!(code, "page_changed");
-        holds(&said, &[edited["version"].as_str().unwrap()]);
+        holds(&said, &["whole"]);
+        assert!(
+            !said.contains(edited["version"].as_str().unwrap()),
+            "{said}"
+        );
     }
-    let (code, _) = agent.refused("brain_write_page", write(json!({}), &more));
+    let (code, said) = agent.refused("brain_write_page", write(json!({}), &more));
     assert_eq!(code, "base_required");
+    assert!(
+        !said.contains(edited["version"].as_str().unwrap()),
+        "{said}"
+    );
     for both in [
         json!({"new": true, "replace": true}),
         json!({"base": "", "replace": true}),
@@ -328,6 +341,70 @@ fn an_agent_searches_reads_and_writes() {
     assert_eq!(undone["version"], made["version"]);
     let again = agent.calls("brain_write_page", write(json!({"replace": true}), &text));
     assert_eq!(again["committed"], false);
+}
+
+#[test]
+fn a_section_is_read_alone_by_the_name_a_search_gave_it() {
+    let home = in_git(GOOD);
+    let long = "Ä line of it.\n".repeat(8000);
+    let text = format!(
+        "{NOTE}\n## At night\n\nTwo hands stand the dog watch.\n\n## Long\n\n{long}\n## Twice\n\n## Twice\n"
+    );
+    home.write("knowledge/boats/watch.md", &text);
+    home.commit_at("2031-02-03T12:00:00Z", "Of the watch");
+    let _serving = home.serve();
+    let mut agent = Agent::at(&home);
+    let found = agent.calls("brain_search", json!({"query": "dog watch"}));
+    let found = &found["results"][0];
+    assert_eq!(
+        (&found["section"], &found["changed_on"]),
+        (&json!("At night"), &json!("2031-02-03"))
+    );
+
+    let mut show = |more: Value| {
+        let mut asked = json!({"slug": "watch"});
+        (asked.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+        agent.calls("brain_show", asked)
+    };
+    let of = text.chars().count();
+    let at = |part: &str| text[..text.find(part).unwrap()].chars().count();
+    let night = show(json!({"section": found["section"]}));
+    let is = "## At night\n\nTwo hands stand the dog watch.\n\n";
+    assert_eq!(night["content"], is);
+    assert_eq!(
+        night["section"],
+        json!({"name": "At night", "offset": at("## At night"), "characters": is.len(), "of": of})
+    );
+    assert_eq!(night["truncated"], false);
+    assert!(night.get("version").is_none(), "{night}");
+    let mark = night["part_of"].clone();
+    assert!(mark.is_string(), "{night}");
+    // One too long for an answer goes on in the page.
+    let cut = show(json!({"section": "Long"}));
+    assert_eq!(cut["truncated"], true);
+    let on = show(json!({"offset": cut["next_offset"]}));
+    let words = |part: &Value| part["content"].as_str().unwrap().to_owned();
+    let rest = &text[text.find("## Long").unwrap()..];
+    assert_eq!(words(&cut) + &words(&on), rest);
+    let then = home.git(&["rev-parse", "HEAD"]);
+    let then = show(json!({"section": "At night", "revision": then.trim()}));
+    assert_eq!(then["content"], is);
+
+    for (name, why) in [("Twice", "has 2 sections"), ("Noon", "has no section")] {
+        let (code, said) = agent.refused("brain_show", json!({"slug": "watch", "section": name}));
+        assert_eq!(code, "section_unclear");
+        let night = format!("At night  (offset {})", at("## At night"));
+        holds(&said, &[why, &night, "Twice  (offset"]);
+    }
+    // Nothing said of a part writes it back over the whole page.
+    let write = json!({
+        "path": "knowledge/boats/watch.md", "content": is, "message": "x", "base": mark,
+    });
+    let (code, said) = agent.refused("brain_write_page", write);
+    assert_eq!(code, "bad_request");
+    holds(&said, &["part_of", "whole"]);
+    let both = json!({"slug": "watch", "section": "Long", "offset": 0});
+    assert_eq!(agent.refused("brain_show", both).0, "bad_request");
 }
 
 #[test]
@@ -699,6 +776,7 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     };
     let short = asks("brain_search", json!({"query": "boats", "limit": 1}));
     assert!(short["results"][0].get("path").is_none(), "{short}");
+    assert!(short["results"][0]["changed_on"].is_string(), "{short}");
     holds(
         short["shortened"].as_str().unwrap(),
         &["cursor", "limit", "full", "expires"],
@@ -708,6 +786,17 @@ fn a_chat_gets_a_summary_and_is_told_what_gives_the_rest() {
     assert!(rest.get("next_cursor").is_none(), "{rest}");
     let paged = [slugs(&short), slugs(&rest)].concat();
     assert_eq!(paged[..slugs(&every).len()], slugs(&every));
+
+    // A section is a part too, however short.
+    home.write(CARE, &format!("{NOTE}\n## Tar\n\nWarm it.\n\n## Oil\n"));
+    let tar = asks("brain_show", json!({"slug": "boat-care", "section": "Tar"}));
+    assert_eq!(tar["content"], "## Tar\n\nWarm it.\n\n");
+    assert!(tar.get("version").is_none(), "{tar}");
+    assert!(tar["part_of"].is_string(), "{tar}");
+    holds(
+        tar["shortened"].as_str().unwrap(),
+        &["full without section"],
+    );
 }
 
 /// A cursor goes on in its own search alone, and what changed before it since

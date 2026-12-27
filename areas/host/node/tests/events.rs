@@ -1,7 +1,7 @@
 //! `event_list` through a testkit node, against fake `journalctl`,
-//! `systemctl` and `git` the test writes, a setup folder and a private
-//! workspace planted in the test's own folder: no real journal, systemd
-//! or repository is read.
+//! `systemctl` and `git` the test writes, a setup folder
+//! planted in the test's own folder: no real journal, systemd or repository
+//! is read.
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
@@ -152,7 +152,7 @@ fn line(cursor: &str, at: u64, id: &str, unit: &str, run: &str, more: Value) -> 
 struct Machine {
     dir: PathBuf,
     fakes: PathBuf,
-    hideaway: PathBuf,
+    garden: PathBuf,
     now: u64,
 }
 
@@ -179,35 +179,30 @@ impl Machine {
     }
 }
 
-/// The fakes, the setup folder and the private workspace, in `dir`.
+/// The fakes, the setup folder and a project's folder, in `dir`.
 fn machine(dir: &Path) -> Machine {
     let fakes = dir.join("fakes");
     let setup = dir.join("host-setup");
-    let hideaway = dir.join("hideaway");
-    for d in [&fakes, &setup.join(".git"), &hideaway] {
+    let garden = dir.join("garden");
+    for d in [&fakes, &setup.join(".git"), &garden] {
         std::fs::create_dir_all(d).unwrap();
     }
     let m = Machine {
         dir: dir.to_owned(),
         fakes,
-        hideaway,
+        garden,
         now: now_ms(),
     };
     write_script(&m.fakes.join("journalctl"), JOURNALCTL);
     write_script(&m.fakes.join("systemctl"), SYSTEMCTL);
     write_script(&m.fakes.join("git"), GIT);
-    std::fs::write(
-        dir.join("private-workspaces.json"),
-        json!({"roots": [{"path": m.hideaway}]}).to_string(),
-    )
-    .unwrap();
     let files = json!(
         [
             "web.service",
             "backup.timer",
             "backup.service",
             "quiet.service",
-            "desk@hideaway.service"
+            "desk@garden.service"
         ]
         .iter()
         .map(|n| json!({"unit_file": n, "state": "enabled", "preset": null}))
@@ -227,29 +222,23 @@ fn machine(dir: &Path) -> Machine {
         unit("backup.timer", "Triggers=backup.service\n"),
     );
     m.write("user/backup.service", unit("backup.service", ""));
-    // Private by a path in what systemd says of it.
     m.write(
         "user/quiet.service",
         unit(
             "quiet.service",
-            &format!("WorkingDirectory={}/desk\n", m.hideaway.display()),
+            &format!("WorkingDirectory={}/desk\n", m.garden.display()),
         ),
     );
-    // Private by its name.
-    m.write(
-        "user/desk@hideaway.service",
-        unit("desk@hideaway.service", ""),
-    );
-    // Asked by an alias whose own name says nothing: private by the
-    // unit's other name.
+    m.write("user/desk@garden.service", unit("desk@garden.service", ""));
+    // Asked by an alias.
     m.write(
         "user/sync.service",
-        "Id=hideaway-sync.service\nNames=hideaway-sync.service sync.service\n\
-         FragmentPath=/etc/systemd/user/hideaway-sync.service\n",
+        "Id=garden-sync.service\nNames=garden-sync.service sync.service\n\
+         FragmentPath=/etc/systemd/user/garden-sync.service\n",
     );
 
     let now = m.now;
-    let secret = format!("cannot open {}/notes.txt", m.hideaway.display());
+    let said = format!("cannot open {}/notes.txt", m.garden.display());
     let journal = [
         // Before the window: never read.
         line(
@@ -314,9 +303,9 @@ fn machine(dir: &Path) -> Machine {
             "c7",
             now - 12 * HOUR,
             FAILED,
-            "desk@hideaway.service",
+            "desk@garden.service",
             "e",
-            json!({"UNIT_RESULT": "exit-code", "MESSAGE": secret}),
+            json!({"UNIT_RESULT": "exit-code", "MESSAGE": said}),
         ),
         line(
             "c8",
@@ -324,7 +313,7 @@ fn machine(dir: &Path) -> Machine {
             RESTART,
             "quiet.service",
             "f",
-            json!({"N_RESTARTS": "4", "MESSAGE": secret}),
+            json!({"N_RESTARTS": "4", "MESSAGE": said}),
         ),
         // A program of the user's that logs a line as if systemd did:
         // not systemd's, never read.
@@ -345,14 +334,14 @@ fn machine(dir: &Path) -> Machine {
             "h",
             json!({"UNIT_RESULT": "oom-kill"}),
         ),
-        // An alias of a private workspace's unit.
+        // An alias's.
         line(
             "c12",
             now - 9 * HOUR,
             FAILED,
             "sync.service",
             "s",
-            json!({"UNIT_RESULT": "exit-code", "MESSAGE": secret}),
+            json!({"UNIT_RESULT": "exit-code", "MESSAGE": said}),
         ),
         // A terminal pane's scope: no scope is a unit's failure.
         line(
@@ -367,13 +356,12 @@ fn machine(dir: &Path) -> Machine {
     m.write("user.journal", journal.join("\n") + "\n");
     m.boots(40 * DAY);
 
-    // boot.toml's history: made with web.service, then a private desk
+    // boot.toml's history: made with web.service, then a desk
     // added and a unit gone, then a desk renamed, quiet.service added
-    // (private by where systemd says it works) and web.service no longer
-    // started at boot.
+    // and web.service no longer started at boot.
     let user = me();
     let secs = |ms: u64| ms / 1000;
-    let hidden_source = format!("{}/desk@.service", m.hideaway.display());
+    let garden_source = format!("{}/desk@.service", m.garden.display());
     let log = format!(
         "\u{1e}c3333333 {t3}\n\ndiff --git a/boot.toml b/boot.toml\n@@ -1,4 +1,5 @@\n [{user}]\n\
          -\"web.service\" = {{ source = \"units/web.service\", boot = true }}\n\
@@ -381,12 +369,12 @@ fn machine(dir: &Path) -> Machine {
          +\"quiet.service\" = {{ source = \"units/quiet.service\" }}\n\
          -\"desk@one.service\" = {{ source = \"/srv/desk/desk@.service\", boot = true }}\n\
          +\"desk@two.service\" = {{ source = \"/srv/desk/desk@.service\", boot = true }}\n \
-         \"desk@hideaway.service\" = {{ source = \"{hidden_source}\", boot = true }}\n\
+         \"desk@garden.service\" = {{ source = \"{garden_source}\", boot = true }}\n\
          \u{1e}c2222222 {t2}\n\ndiff --git a/boot.toml b/boot.toml\n@@ -1,4 +1,4 @@\n [{user}]\n \
          \"web.service\" = {{ source = \"units/web.service\", boot = true }}\n \
          \"desk@one.service\" = {{ source = \"/srv/desk/desk@.service\", boot = true }}\n\
          -\"gone.service\" = {{ source = \"units/gone.service\" }}\n\
-         +\"desk@hideaway.service\" = {{ source = \"{hidden_source}\", boot = true }}\n\
+         +\"desk@garden.service\" = {{ source = \"{garden_source}\", boot = true }}\n\
          \u{1e}c1111111 {t1}\n\ndiff --git a/boot.toml b/boot.toml\n@@ -0,0 +1,4 @@\n+[{user}]\n\
          +\"web.service\" = {{ source = \"units/web.service\", boot = true }}\n\
          +\"desk@one.service\" = {{ source = \"/srv/desk/desk@.service\", boot = true }}\n\
@@ -415,10 +403,9 @@ fn machine(dir: &Path) -> Machine {
 
 async fn start(m: &Machine) -> Node {
     let config = format!(
-        "[host]\nsetup = {:?}\nboot_check = {:?}\nprivate_workspaces = {:?}\n",
+        "[host]\nsetup = {:?}\nboot_check = {:?}\n",
         m.dir.join("host-setup").display().to_string(),
         m.dir.join("boot-check.txt").display().to_string(),
-        m.dir.join("private-workspaces.json").display().to_string(),
     );
     Node::start_in(m.dir.clone(), &[ahjo_host::LISTING], &config)
         .await
@@ -482,8 +469,8 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
             (
                 K::Failure,
                 S::SystemdJournal,
-                Some("desk@hideaway.service"),
-                "hideaway desk failed"
+                Some("desk@garden.service"),
+                "garden desk failed"
             ),
             (
                 K::Failure,
@@ -518,8 +505,8 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
             (
                 K::Added,
                 S::SetupHistory,
-                Some("desk@hideaway.service"),
-                "hideaway desk added to the host's setup"
+                Some("desk@garden.service"),
+                "garden desk added to the host's setup"
             ),
             (
                 K::Removed,
@@ -570,38 +557,18 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
     let backup = listed.events.iter().find(|e| e.id == "journal:c6").unwrap();
     assert_eq!(backup.process.as_deref(), Some("user/backup.timer"));
 
-    // A private workspace's unit, by name or by path: its name and state,
-    // never what it logged or a path.
-    let hidden = m.hideaway.display().to_string();
-    for id in [
-        "journal:c7",
-        "journal:c8",
-        "journal:c12",
-        "setup:c2222222:user/desk@hideaway.service",
-        "setup:c3333333:user/quiet.service",
-    ] {
-        let e = listed
-            .events
-            .iter()
-            .find(|e| e.id == *id)
-            .unwrap_or_else(|| panic!("{id}"));
-        assert!(e.is_private, "{id}");
-        assert_eq!(e.owner, None, "{id}");
-        for words in [&e.text, &e.detail] {
-            assert!(
-                !words.contains("cannot open")
-                    && !words.contains(&hidden)
-                    && !words.contains("said"),
-                "{id}: {words}"
-            );
-        }
+    // What systemd said of a failure is told whole, an alias's too.
+    let garden = m.garden.display().to_string();
+    for id in ["journal:c7", "journal:c8", "journal:c12"] {
+        let e = listed.events.iter().find(|e| e.id == *id).unwrap();
+        let said = format!("cannot open {garden}/notes.txt");
+        assert!(e.detail.contains(&said), "{id}: {}", e.detail);
     }
     let web = listed
         .events
         .iter()
         .find(|e| e.id == "setup:c1111111:user/web.service")
         .unwrap();
-    assert!(!web.is_private);
     assert!(web.detail.contains("units/web.service"), "{}", web.detail);
     assert_eq!(web.owner.as_deref(), Some("host-setup"));
     let changed = listed
@@ -632,18 +599,6 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
         calls.contains("user --output=json") && calls.contains("_SYSTEMD_USER_UNIT=init.scope"),
         "{calls}"
     );
-    // systemctl is told where the names it is asked whether private
-    // begin.
-    let shown = std::fs::read_to_string(m.fakes.join("systemctl.calls")).unwrap();
-    let asked: Vec<_> = shown
-        .lines()
-        .filter(|l| l.contains("--property=Id,Names,"))
-        .collect();
-    assert!(!asked.is_empty(), "{shown}");
-    for show in asked {
-        assert!(show.contains(" -- "), "{show}");
-    }
-
     // What each source reaches: the user's journal from its oldest boot,
     // 40 days back; the system's could not be read and says so.
     let source = |s: MachineEventSource| listed.sources.iter().find(|r| r.source == s).unwrap();
@@ -768,12 +723,11 @@ async fn a_source_holding_90_days_names_no_oldest_time() {
     }
 }
 
-/// A unit systemd cannot find any more says nothing that tells it apart
-/// from a private workspace's: its events are told as private.
+/// The failure of a unit systemd cannot find any more is told as it was
+/// logged.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_unit_systemd_cannot_find_is_told_as_private() {
+async fn a_unit_systemd_cannot_find_still_tells_its_failure() {
     let m = machine(&ahjo_testkit::fresh_dir("host-events-not-found"));
-    let secret = format!("cannot open {}/notes.txt", m.hideaway.display());
     let journal = std::fs::read_to_string(m.fakes.join("user.journal")).unwrap()
         + &line(
             "c20",
@@ -781,7 +735,7 @@ async fn a_unit_systemd_cannot_find_is_told_as_private() {
             FAILED,
             "vanished.service",
             "v",
-            json!({"UNIT_RESULT": "exit-code", "MESSAGE": secret}),
+            json!({"UNIT_RESULT": "exit-code"}),
         )
         + "\n";
     m.write("user.journal", journal);
@@ -792,45 +746,8 @@ async fn a_unit_systemd_cannot_find_is_told_as_private() {
         .iter()
         .find(|e| e.id == "journal:c20")
         .expect("the vanished unit's failure");
-    assert!(e.is_private, "{e:?}");
     assert_eq!(e.owner, None);
-    assert!(!e.detail.contains("cannot open"), "{e:?}");
-    let web = listed.events.iter().find(|e| e.id == "journal:c6").unwrap();
-    assert!(
-        !web.is_private,
-        "a unit systemd finds is told by what it says"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn without_the_private_list_every_unit_is_told_as_private() {
-    let m = machine(&ahjo_testkit::fresh_dir("host-events-no-list"));
-    std::fs::remove_file(m.dir.join("private-workspaces.json")).unwrap();
-    let node = start(&m).await;
-    let listed = list(
-        &node,
-        json!({"kinds": ["failure", "restart", "added", "removed", "changed"]}),
-    )
-    .await;
-    assert!(!listed.events.is_empty());
-    for e in &listed.events {
-        assert!(e.is_private, "{e:?}");
-        assert!(
-            !e.detail.contains("said") && !e.detail.contains("units/"),
-            "{e:?}"
-        );
-    }
-    // Nor does the boot check's finding name its path.
-    let software = list(&node, json!({"kinds": ["software"]})).await;
-    let found = software
-        .events
-        .iter()
-        .find(|e| e.text == "wsl.conf differs")
-        .expect("the boot check's finding");
-    assert_eq!(
-        found.detail,
-        "The boot check found: file wsl.conf: differs from [private]"
-    );
+    assert!(e.detail.contains("vanished.service: said c20"), "{e:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

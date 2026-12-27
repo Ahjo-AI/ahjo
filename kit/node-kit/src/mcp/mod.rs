@@ -164,6 +164,8 @@ pub async fn blocking<R: Send + 'static>(
     let files = connector_files();
     let set = connector_set();
     let chat = chat();
+    let sender = crate::from::sender();
+    let work = move || crate::from::sync_scope(sender, work);
     let no_read = !may_read();
     tokio::task::spawn_blocking(move || {
         let work = || NO_READ.sync_scope(no_read, work);
@@ -597,7 +599,8 @@ impl Mcp {
         let (Some(_), Some(args)) = (&self.door, args) else {
             return;
         };
-        // The shared connector record must not keep private workspaces' payloads.
+        // The shared connector record keeps no payload of a set with files of
+        // its own.
         if self
             .sets
             .iter()

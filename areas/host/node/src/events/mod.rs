@@ -14,9 +14,7 @@
 //!   ([`findings`]).
 //!
 //! The journal is only ever read by message id and time, never scanned
-//! whole. A private workspace's unit or job is named with its state alone:
-//! no line it logged, no command and no path, and when the list of private
-//! workspaces does not read, every unit is taken as one.
+//! whole.
 
 mod findings;
 mod journal;
@@ -37,7 +35,6 @@ use ahjo_host_contract::{
 use ahjo_node_kit::mcp;
 
 use crate::host::processes::Processes;
-use crate::meter::hours::PrivateList;
 
 /// What a chat gets when it names no limit: this many events at most, in
 /// about this many bytes. The usual 200 took 85 KB (ahjo-90yz).
@@ -49,7 +46,6 @@ pub struct Events {
     pub processes: Arc<Processes>,
     /// Host's records (`[host] records`), where the node keeps them.
     pub records: Option<PathBuf>,
-    pub private: PrivateList,
     pub software: Arc<crate::software::Software>,
 }
 
@@ -145,7 +141,7 @@ impl Events {
             journal::read(window, units, boots),
             async {
                 match changes {
-                    true => Some(setup::read(self.processes.setup(), &self.private, window).await),
+                    true => Some(setup::read(self.processes.setup(), window).await),
                     false => None,
                 }
             },
@@ -153,11 +149,10 @@ impl Events {
                 if !wants(K::Job) {
                     return None;
                 }
-                let (records, private) = (self.records.clone(), self.private.clone());
-                let read = tokio::task::spawn_blocking(move || {
-                    records::read(records.as_deref(), &private, window)
-                })
-                .await;
+                let records = self.records.clone();
+                let read =
+                    tokio::task::spawn_blocking(move || records::read(records.as_deref(), window))
+                        .await;
                 Some(read.unwrap_or_else(|e| {
                     Read::not_read(
                         MachineEventSource::JobRecords,
@@ -172,11 +167,8 @@ impl Events {
                 }
             },
         );
-        let journal = journal.into_events(&self.processes, &rows).await;
-        let setup = match setup {
-            Some(s) => Some(s.into_events(&self.processes, &rows).await),
-            None => None,
-        };
+        let journal = journal.into_events(&rows);
+        let setup = setup.map(|s| s.into_events(&rows));
         let mut events = Vec::new();
         let mut sources = Vec::new();
         for read in journal

@@ -43,7 +43,7 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
         "agy-account",
         &format!(
             "[ \"$*\" = 'list --json' ] || exit 4\necho '{}'",
-            r#"{"accounts":[{"name":"main","left":60,"reset":"2099-01-08T11:00:00Z","at":100},{"name":"kept","left":0,"reset":"2099-01-08T11:00:00Z","at":100,"for":"tavern"},{"name":"two","left":20,"reset":"2099-01-07T11:00:00Z","at":90}]}"#
+            r#"{"accounts":[{"name":"main","left":60,"reset":"2099-01-08T11:00:00Z","at":100},{"name":"kept","left":0,"reset":"2099-01-08T11:00:00Z","at":100,"for":"garden"},{"name":"two","left":20,"reset":"2099-01-07T11:00:00Z","at":90}]}"#
         ),
     );
     program(
@@ -89,7 +89,7 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
     assert_eq!(h[1]["five_hours"], json!({"left": 100.0}));
     // agy: the accounts it counts, not the one kept for another use.
     assert_eq!(h[2]["week"]["left"], 40.0, "{quotas}");
-    assert_eq!(h[2]["accounts"][1]["kept_for"], "tavern");
+    assert_eq!(h[2]["accounts"][1]["kept_for"], "garden");
     assert_eq!(h[2]["read_at"], 90);
     assert_eq!(h[3]["harness"], "grok");
     assert_eq!(h[3]["week"]["left"], 75.0, "{quotas}");

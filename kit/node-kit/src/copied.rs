@@ -1,7 +1,7 @@
 //! Which folders a folder stands for. One that holds copies of another says
 //! so in a file, its mark, so a session working in a copy is known for the
 //! folder it is about: a relay run's step works in a copy of the run's
-//! folder, which must stay private where that folder is (ahjo-fhkc).
+//! folder (ahjo-fhkc).
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -150,9 +150,9 @@ mod tests {
         let root = root("ahjo-copied-late");
         let (first, second) = (make(root.join("first")), make(root.join("second")));
         mark(&second, &first.join("work")).unwrap();
-        mark(&first, Path::new("/private")).unwrap();
+        mark(&first, Path::new("/first")).unwrap();
         let found = origins(&second.join("work")).unwrap();
-        assert_eq!(found.last().unwrap(), Path::new("/private"));
+        assert_eq!(found.last().unwrap(), Path::new("/first"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -196,7 +196,8 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A worktree whose main checkout is gone may have been a private one's.
+    /// Which folder a worktree stands for is not known once its main checkout
+    /// is gone.
     #[test]
     fn a_worktree_whose_main_checkout_is_gone_is_an_error() {
         let root = root("ahjo-copied-orphan");

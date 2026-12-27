@@ -13,7 +13,6 @@ use ahjo_brain_contract::pages::{
 };
 use ahjo_brain_engine::{
     Brain, Document, NotReady, POLICY_FILE, Page, Results, Search as Asked, Shown, Sorts, Unread,
-    signed,
 };
 use ahjo_core::Error;
 use ahjo_node_kit::mcp::Renamed;
@@ -21,7 +20,7 @@ use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Server, wire};
+use crate::{Server, by, changed_on, one_section, wire};
 
 /// How many results a tool gives when not told, and at most.
 const RESULTS: usize = 12;
@@ -135,6 +134,8 @@ struct Show {
     revision: Option<String>,
     /// Where to go on, as next_offset gives it.
     offset: Option<usize>,
+    /// Only the section of this name, as brain_search gives it.
+    section: Option<String>,
     /// Maximum characters: 100000, for a chat 6000.
     limit: Option<usize>,
     /// In full.
@@ -322,6 +323,9 @@ struct FoundLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     section: Option<String>,
     snippet: String,
+    /// The day the page last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed_on: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -337,6 +341,9 @@ struct SearchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<String>,
     snippet: String,
+    /// The day the page last changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_on: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -349,6 +356,9 @@ struct PageRead {
     /// Names the page as it is now: pass it to brain_write_page as base.
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// The part of the page that content is, where a section was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<PagePart>,
     /// What a part is of, in place of the version: another one on the next part says that the page
     /// changed in between, so read it again from the start. brain_write_page takes none as base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +370,16 @@ struct PageRead {
     /// What this summary leaves out, and what gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shortened: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PagePart {
+    name: String,
+    /// Where it begins in the page.
+    offset: usize,
+    characters: usize,
+    /// The length of the whole page in characters.
+    of: usize,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -548,7 +568,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 let request = PageEdit {
                     page: asked.slug,
                     edits: asked.edits,
-                    message: signed(&asked.message, by().as_deref()),
+                    message: asked.message,
                     local: false,
                 };
                 let done = crate::edit(brain, request).and_then(|done| {
@@ -590,7 +610,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 let request = PageWrite {
                     path: asked.path,
                     text: asked.content,
-                    message: signed(&asked.message, by().as_deref()),
+                    message: asked.message,
                     base: asked.base.filter(|_| !is_first),
                     new,
                     replace: asked.replace == Some(true),
@@ -598,7 +618,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 };
                 let did = if request.new { "Created" } else { "Updated" };
                 let done = crate::write(brain, request);
-                written(done.map_err(|error| unnamed(error, &path))?, &path, did)
+                written(done?, &path, did)
             }),
             server.reads(|brain, asked: PageHistory| {
                 let limit = limit(asked.limit, RESULTS)?;
@@ -617,9 +637,7 @@ pub fn tools(server: &Server) -> AgentTools {
             server.runs(writes, |brain, asked: ProposeContext| {
                 let text = said("text", &asked.text)?;
                 let origin = asked.provenance.as_deref();
-                let chat = by();
-                let done =
-                    brain.propose(first_sentence(text), text, text, origin, chat.as_deref())?;
+                let done = brain.propose(first_sentence(text), text, text, origin, &by())?;
                 filed(wire::written(brain, done), None)
             }),
             server.runs(writes, |brain, asked: RecordContextGap| {
@@ -631,8 +649,8 @@ pub fn tools(server: &Server) -> AgentTools {
                     said("missing", &asked.missing)?
                 );
                 let summary = format!("Missing context: {subject}");
-                let (title, chat) = (format!("Gap: {subject}"), by());
-                let done = brain.propose(&title, &summary, &body, None, chat.as_deref())?;
+                let title = format!("Gap: {subject}");
+                let done = brain.propose(&title, &summary, &body, None, &by())?;
                 filed(wire::written(brain, done), None)
             }),
             server.runs(writes, |brain, asked: IngestSource| {
@@ -650,31 +668,6 @@ pub fn tools(server: &Server) -> AgentTools {
         ],
         renamed: RENAMED,
     }
-}
-
-/// The chat a call is by: the name of its token, or what Swarm says of a call
-/// it passes on. None is an agent of the user's own.
-fn by() -> Option<String> {
-    mcp::connector_set().or_else(mcp::chat)
-}
-
-/// `error`, which refused to write over the page at `path`, without the page's
-/// version when a chat asked: one that has read a part, and is told the
-/// version, could write the part back over the whole page.
-fn unnamed(error: Error, path: &str) -> Error {
-    if !mcp::summary(None) {
-        return error;
-    }
-    let why = match error.code.as_str() {
-        "base_required" | "page_exists" => "exists",
-        "page_changed" => "has changed since the version you gave",
-        _ => return error,
-    };
-    let message = format!(
-        "{path} {why}. Read it with brain_show and full, and write with the version that gives \
-         as base; brain_edit_page changes a few words without it"
-    );
-    Error::new(error.code, message)
 }
 
 /// All that one who may not read hears of an edit that was not made. Were it
@@ -743,7 +736,7 @@ fn ask_context(server: &Server) -> Command {
                     let question = question.clone();
                     async move { asker.answer(brain, &question).await }
                 };
-                let key = (by(), key);
+                let key = (by().chat, key);
                 let answer = keyed.ask(key, &question, work).await?;
                 Ok(answer.map_or_else(
                     || AskAnswer {
@@ -1006,6 +999,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         (cursor.as_ref()).is_some_and(|c| c.before != Cursor::new(start, search, &found).before);
     let next = Cursor::new(start + limit, search, &found);
     let (found, truncated) = first(found.into_iter().skip(start).collect(), limit);
+    let changed_on = changed_on(brain, &found);
     let mut told: Vec<String> = (renamed.iter())
         .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
         .collect();
@@ -1045,7 +1039,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
                  snippets: full",
         ),
     ];
-    let result = |found: ahjo_brain_engine::Found| match is_summary {
+    let result = |(found, changed_on): (ahjo_brain_engine::Found, _)| match is_summary {
         true => Found::Line(FoundLine {
             id: found.page.slug.clone(),
             title: found.page.title.clone(),
@@ -1056,6 +1050,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
             weak: found.is_weak,
             section: found.section,
             snippet: mcp::cut(&found.excerpt, CHAT_LINE),
+            changed_on,
         }),
         false => Found::Full(SearchResult {
             id: found.page.slug.clone(),
@@ -1065,10 +1060,11 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
             term_coverage: found.coverage,
             section: found.section,
             snippet: found.excerpt,
+            changed_on,
         }),
     };
     Ok(SearchResults {
-        results: found.into_iter().map(result).collect(),
+        results: (found.into_iter().zip(changed_on)).map(result).collect(),
         truncated,
         next_cursor: truncated.then(|| next.to_string()),
         has_match,
@@ -1078,7 +1074,9 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
 }
 
 fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
-    let offset = asked.offset.unwrap_or(0);
+    if asked.offset.is_some() && asked.section.is_some() {
+        return Err(bad("pass offset or section, not both".into()));
+    }
     let is_summary = mcp::summary(asked.full);
     let is_chats = is_summary || mcp::summary(None);
     let most = match asked.limit {
@@ -1087,9 +1085,21 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
         Some(most @ 1..=MOST_LETTERS) => most,
         Some(_) => return Err(bad(format!("limit is from 1 to {MOST_LETTERS}"))),
     };
-    let read = |now: Option<PageNow>, revision, version, text: &str| {
-        let length = text.chars().count();
-        if offset > 0 && offset >= length {
+    let read = |now: Option<PageNow>, revision, version, text: &str| -> Result<PageRead, Error> {
+        let letters = |text: &str| text.chars().count();
+        let length = letters(text);
+        let part = (asked.section.as_deref())
+            .map(|name| one_section(text, name, |before| format!("offset {}", letters(before))))
+            .transpose()?;
+        // A section is read as if the page ended with it.
+        let (offset, within) = match &part {
+            Some(part) => (
+                letters(&text[..part.at]),
+                &text[..part.at + part.text.len()],
+            ),
+            None => (asked.offset.unwrap_or(0), text),
+        };
+        if part.is_none() && offset > 0 && offset >= length {
             return Err(bad(format!(
                 "there is nothing more: the page has {length} characters, and offset {offset} is \
                  at or past its end"
@@ -1099,6 +1109,12 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
             now,
             revision,
             version,
+            section: part.as_ref().map(|part| PagePart {
+                name: part.name.to_owned(),
+                offset,
+                characters: letters(part.text),
+                of: length,
+            }),
             part_of: None,
             content: String::new(),
             truncated: false,
@@ -1106,29 +1122,38 @@ fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
             shortened: None,
         };
         let mut less_said = Vec::new();
-        if is_summary && let Some(now) = &mut read.now {
-            shorten(now, offset, &mut less_said);
+        if let Some(now) = &mut read.now {
+            if is_summary {
+                shorten(now, offset, &mut less_said);
+            }
+            // The rest of the page names them.
+            if part.is_some() {
+                now.related_truncated |= !now.related.is_empty();
+                now.related.clear();
+            }
         }
         let mut most = most;
         if is_summary && asked.limit.is_none() {
             let bytes = CHAT_BYTES.saturating_sub(mcp::size(&read));
-            let fits = letters_in(&text[letter(text, offset)..], bytes);
+            let fits = letters_in(&within[letter(within, offset)..], bytes);
             most = most.min(fits.max(LEAST_LETTERS));
         }
         let cut;
         (read.content, read.next_offset, cut) = match is_chats {
-            true => chat_window(text, offset, most),
+            true => chat_window(within, offset, most),
             false => {
-                let (part, next) = window(text, offset, most);
+                let (part, next) = window(within, offset, most);
                 (part, next, CutBlock::default())
             }
         };
         read.truncated = read.next_offset.is_some();
         let mut left_out = Vec::new();
-        if is_chats && (read.truncated || offset > 0) {
+        if part.is_some() || (is_chats && (read.truncated || offset > 0)) {
             read.version = None;
             read.part_of = Some(part_of(text));
-            left_out.push(rest(&read, offset, length));
+        }
+        if is_chats && read.part_of.is_some() {
+            left_out.push(rest(&read, offset, letters(within), length));
             left_out.extend(cut.told());
         }
         left_out.extend(less_said);
@@ -1163,9 +1188,14 @@ fn is_part(base: &str) -> bool {
     base.trim().starts_with(PART)
 }
 
-/// Which part of a page of `length` letters `read` is, and what gives the rest.
-fn rest(read: &PageRead, offset: usize, length: usize) -> String {
-    let end = read.next_offset.unwrap_or(length);
+/// Which part of a page of `length` letters `read` is, whose text it had to
+/// `end`, and what gives the rest.
+fn rest(read: &PageRead, offset: usize, end: usize, length: usize) -> String {
+    let end = read.next_offset.unwrap_or(end);
+    let part = match read.section {
+        Some(_) => "section",
+        None => "offset",
+    };
     let next = match read.next_offset {
         Some(_) => "next_offset as offset, or ",
         None => "",
@@ -1179,9 +1209,9 @@ fn rest(read: &PageRead, offset: usize, length: usize) -> String {
         ),
     };
     let whole = if length <= LETTERS {
-        format!("{next}full without offset{version}")
+        format!("{next}full without {part}{version}")
     } else if length <= MOST_LETTERS {
-        format!("{next}limit {length} without offset{version}")
+        format!("{next}limit {length} without {part}{version}")
     } else if next.is_empty() {
         "the parts before".to_owned()
     } else {

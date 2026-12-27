@@ -685,7 +685,6 @@ mod tests {
             scope: HostTimerScope::User,
             state: None,
             transient: false,
-            is_private: false,
             service: unit.replace(".timer", ".service"),
             description: unit.into(),
             triggers: vec!["OnCalendar=hourly".into()],

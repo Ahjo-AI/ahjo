@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::resume_unwind;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 
 use ahjo_core::Error;
@@ -113,6 +113,8 @@ pub struct Commit {
     pub day: String,
     /// Whose Git made it.
     pub author: String,
+    /// The label of the agent's session that says it made it.
+    pub agent: Option<String>,
     /// Who else it says it is by.
     pub co_authors: Vec<String>,
     pub message: String,
@@ -167,12 +169,119 @@ struct Change {
     commit: String,
     seconds: i64,
     author: String,
+    agent: Option<String>,
     co_authors: Vec<String>,
     message: String,
     touched: Vec<Touched>,
 }
 
+/// When each file was last changed, as far as Git was read.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LastChanges {
+    upto: Option<String>,
+    /// In seconds since 1970, and before that whether the commit was not one
+    /// that put the brain in another order: such a one counts only for a file
+    /// that has no other.
+    of: HashMap<String, (bool, i64)>,
+}
+
+impl LastChanges {
+    /// Reads the commits up to `head` that were not read yet.
+    fn read(&mut self, repo: &Repo, head: String) -> Result<(), Error> {
+        if self.upto.as_ref() == Some(&head) {
+            return Ok(());
+        }
+        // Commits that were taken back count no more.
+        let was = (self.upto.take()).filter(|was| repo.is_in(was, &head).unwrap_or(false));
+        if was.is_none() {
+            self.of.clear();
+        }
+        let asked = was.map_or_else(|| head.clone(), |was| format!("{was}..{head}"));
+        let mut git = repo.git();
+        git.args(["log", "-z", "--name-only", "--no-renames", "--full-history"])
+            .args(["--format=%x01%ct%x00", &asked, "--"]);
+        let said = out(git.arg(place(repo)))?;
+        for change in said.split(|byte| *byte == 1).skip(1) {
+            let mut parts = (change.split(|byte| *byte == 0)).map(|part| {
+                String::from_utf8_lossy(part)
+                    .trim_start_matches('\n')
+                    .to_owned()
+            });
+            let seconds = (parts.next().and_then(|seconds| seconds.parse().ok()))
+                .ok_or_else(|| failed("git gave no time for a commit"))?;
+            let pages: Vec<String> = parts
+                .filter_map(|path| Some(path.strip_prefix(&repo.prefix)?.to_owned()))
+                .filter(|path| path.ends_with(".md"))
+                .collect();
+            let is_own = pages.len() <= REORDERED;
+            for path in pages {
+                let last = self.of.entry(path).or_default();
+                *last = (*last).max((is_own, seconds));
+            }
+        }
+        self.upto = Some(head);
+        Ok(())
+    }
+}
+
+/// The last changes as far as they were read. A long history takes most of a
+/// second, and only the first calls wait for that.
+#[derive(Default)]
+pub(crate) struct Changed {
+    read: Mutex<Option<Arc<LastChanges>>>,
+    /// Held by the one that reads.
+    reading: Mutex<()>,
+}
+
+impl Changed {
+    /// Those up to `head`, or, while another call reads, up to where it began.
+    fn upto(&self, repo: &Repo, head: String) -> Result<Arc<LastChanges>, Error> {
+        let known = || lock(&self.read).clone();
+        let is_new = |last: &Arc<LastChanges>| last.upto.as_ref() == Some(&head);
+        let before = known();
+        if let Some(last) = before.clone().filter(is_new) {
+            return Ok(last);
+        }
+        let _reading = match (self.reading.try_lock(), before) {
+            (Ok(reading), _) => reading,
+            (Err(TryLockError::Poisoned(broken)), _) => broken.into_inner(),
+            (Err(TryLockError::WouldBlock), Some(last)) => return Ok(last),
+            (Err(TryLockError::WouldBlock), None) => lock(&self.reading),
+        };
+        // Read meanwhile by the one waited for.
+        let last = known();
+        if let Some(last) = last.clone().filter(is_new) {
+            return Ok(last);
+        }
+        let mut last = last.map_or_else(LastChanges::default, |last| (*last).clone());
+        last.read(repo, head)?;
+        let last = Arc::new(last);
+        *lock(&self.read) = Some(last.clone());
+        Ok(last)
+    }
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Brain {
+    /// The day of the last commit that changed each of the pages at `paths`,
+    /// such as 2031-02-03, in UTC. None for one that is not committed. What was
+    /// committed while another call reads that may not count yet.
+    pub fn changed_on(&self, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        let head = match Repo::of(&self.folder.root)? {
+            Some(repo) => repo.commit("HEAD")?.map(|head| (repo, head)),
+            None => None,
+        };
+        let Some((repo, head)) = head else {
+            return Ok(vec![None; paths.len()]);
+        };
+        let last = self.changed.upto(&repo, head)?;
+        let day = |path: &&str| Some(time(last.of.get(*path)?.1)[..10].to_owned());
+        Ok(paths.iter().map(day).collect())
+    }
+
     /// The pages that were worked on, day by day. Reads all that Git holds.
     pub fn worked(&self) -> Result<Worked, Error> {
         let Some(repo) = history_of(self)? else {
@@ -294,6 +403,7 @@ impl Brain {
                 time: time(change.seconds),
                 day: asked.day(change.seconds).to_string(),
                 author: change.author.clone(),
+                agent: change.agent.clone(),
                 co_authors: change.co_authors.clone(),
                 message: change.message.clone(),
             })
@@ -490,8 +600,10 @@ fn history_of(brain: &Brain) -> Result<Option<Repo>, Error> {
     Ok(repo.commit("HEAD")?.map(|_| repo))
 }
 
-/// A commit as `git log` is to say it, before the files it touched.
+/// A commit as `git log` is to say it, before the files it touched. The first
+/// trailer is [`crate::inbox::AGENT`].
 const FORMAT: &str = "--format=%x01%H%x00%ct%x00%an%x00\
+    %(trailers:key=Ahjo-Agent,valueonly,separator=%x02)%x00\
     %(trailers:key=Co-Authored-By,valueonly,separator=%x02)%x00%s%x00";
 
 /// The commits that `asked` names, the newest first, each on a line.
@@ -550,7 +662,11 @@ fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
         let seconds = next()
             .parse()
             .map_err(|_| failed(format!("git gave no time for the commit {commit}")))?;
-        let (author, co_authors, message) = (next(), next(), next());
+        let (author, agent, co_authors, message) = (next(), next(), next(), next());
+        // Who hands on another's message has its own below that one's.
+        let agent = (agent.split('\u{2}').next_back())
+            .map(|label| label.trim().to_owned())
+            .filter(|label| !label.is_empty());
         // Each is a name and an address.
         let co_authors = (co_authors.split('\u{2}'))
             .map(|one| one.split('<').next().unwrap_or_default().trim().to_owned())
@@ -589,6 +705,7 @@ fn touched_by(repo: &Repo, commits: Vec<u8>) -> Result<Vec<Change>, Error> {
             commit,
             seconds,
             author,
+            agent,
             co_authors: co_authors.collect(),
             message,
             touched,
@@ -788,4 +905,53 @@ fn time(seconds: i64) -> String {
     Timestamp::from_second(seconds)
         .unwrap_or_default()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::*;
+
+    fn commit(at: &Path, name: &str) -> String {
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            git.args(["-c", "user.name=R", "-c", "user.email=r@example.invalid"]);
+            let done = git.arg("-C").arg(at).args(args).output().unwrap();
+            assert!(done.status.success(), "{args:?}: {done:?}");
+            String::from_utf8(done.stdout).unwrap().trim().to_owned()
+        };
+        std::fs::write(at.join(name), "# One\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", name]);
+        git(&["rev-parse", "HEAD"])
+    }
+
+    /// Only one that has nothing to answer from waits for another's reading.
+    #[test]
+    fn a_call_does_not_wait_while_another_reads_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = commit(dir.path(), "keel.md");
+        let repo = Repo::of(dir.path()).unwrap().unwrap();
+        let changed = Changed::default();
+        let names = |last: Arc<LastChanges>| {
+            let mut names: Vec<String> = last.of.keys().cloned().collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(changed.upto(&repo, first).unwrap()), ["keel.md"]);
+        let second = commit(dir.path(), "mast.md");
+        let reading = lock(&changed.reading);
+        let (told, tells) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| told.send(names(changed.upto(&repo, second.clone()).unwrap())));
+            let meanwhile = tells.recv_timeout(std::time::Duration::from_secs(20));
+            drop(reading);
+            assert_eq!(meanwhile.expect("it waited"), ["keel.md"]);
+        });
+        let after = changed.upto(&repo, second).unwrap();
+        assert_eq!(names(after), ["keel.md", "mast.md"]);
+    }
 }

@@ -17,7 +17,7 @@ use std::time::Duration;
 use ahjo_admission::estimate::{ESTIMATOR, ESTIMATOR_VERSION, Ended, Kind};
 use ahjo_admission::{CardNeed, Needs};
 use ahjo_host_contract::claims::{AppliedFrom, FigureFrom, GpuNeed};
-use ahjo_host_contract::record::{Measured, PRIVATE_FOLDER};
+use ahjo_host_contract::record::Measured;
 use serde::{Deserialize, Serialize};
 
 use super::program::runs_anything;
@@ -212,14 +212,13 @@ impl Admission {
     }
 }
 
-/// A job's project and program; none unless both are known, as a private
-/// workspace's project never is, and the program is one that tells what the
+/// A job's project and program; none unless both are known and the program is one that tells what the
 /// job holds.
 pub(super) fn kind_of(
     folder: &Measured<String>,
     program: &Measured<String>,
 ) -> Option<(String, String)> {
-    let folder = folder.value().filter(|folder| *folder != PRIVATE_FOLDER)?;
+    let folder = folder.value()?;
     let program = program.value().filter(|name| !runs_anything(name))?;
     Some((project_of(folder), program.clone()))
 }

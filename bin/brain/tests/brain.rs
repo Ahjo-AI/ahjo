@@ -172,6 +172,19 @@ impl Home {
         serde_json::from_str(&out).unwrap_or_else(|_| panic!("{args:?}: {out}{err}"))
     }
 
+    /// As [`Home::command`], run by an agent in the tmux session `lead`.
+    #[cfg(unix)]
+    fn by_an_agent(&self, args: &[&str]) -> Command {
+        use std::os::unix::fs::PermissionsExt;
+        let tmux = self.dir.path().join("tmux");
+        let said = "lead\\t$3\\tcodex\\n";
+        std::fs::write(&tmux, format!("#!/bin/sh\nprintf '{said}'\n")).unwrap();
+        std::fs::set_permissions(&tmux, PermissionsExt::from_mode(0o755)).unwrap();
+        let mut command = self.command(args);
+        (command.env("AHJO_TMUX", tmux)).envs([("TMUX", "/none,1,0"), ("TMUX_PANE", "%1")]);
+        command
+    }
+
     /// What `check` says, a line each, with its exit code.
     fn check(&self, args: &[&str]) -> (Vec<String>, i32) {
         let (out, err, code) = self.run(&[&["check"], args].concat());
@@ -819,6 +832,54 @@ fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     assert_eq!(home.run(&["entity", "--type", "--json"]).2, 2);
     let version = concat!("brain ", env!("CARGO_PKG_VERSION"));
     assert!(home.brain(&["--version"]).starts_with(version));
+}
+
+#[test]
+fn a_section_that_a_search_named_is_shown_alone() {
+    let home = in_git(GOOD);
+    let text = format!(
+        "{NOTE}\nSee [[hull]]. {}\n\n## At night\n\nTwo hands stand the dog watch.\n\n\
+         <!-- expires: 2099-01-01 -->\nRing twice.\n\n## Twice\n\n## Twice\n",
+        "The river was calm all day. ".repeat(4000)
+    );
+    home.write("knowledge/boats/watch.md", &text);
+    home.write("knowledge/boats/oakum.md", NOTE);
+    home.commit_at("2031-02-03T12:00:00Z", "Of the watch");
+    let _serving = home.serve();
+    holds(
+        &home.brain(&["search", "dog", "watch"]),
+        &["\n    Last changed 2031-02-03\n    Section: At night\n"],
+    );
+    holds(
+        &home.brain(&["search", "dog", "watch", "--brief"]),
+        &[" (changed 2031-02-03)\n"],
+    );
+    let shown = home.brain(&["show", "watch", "--section", "At night"]);
+    let of = text.chars().count();
+    holds(
+        &shown,
+        &[
+            "section \"At night\", from line 9: ",
+            &format!(" of the page's {of} characters\n\n## At night\n\nTwo hands"),
+            "\n[until 2099-01-01]\nRing twice.\n",
+        ],
+    );
+    for left_out in ["hull", "Twice", "\nversion "] {
+        assert!(!shown.contains(left_out), "{left_out} in:\n{shown}");
+    }
+    for (name, why) in [("Twice", "has 2 sections"), ("Noon", "has no section")] {
+        let (out, err, code) = home.run(&["show", "watch", "--section", name]);
+        assert_eq!((out.as_str(), code), ("", 1));
+        holds(
+            &err,
+            &[
+                why,
+                "\nAt night  (line 9)\nTwice  (line 16)\nTwice  (line 18)\n",
+            ],
+        );
+    }
+    let (_, err, _) = home.run(&["show", "oakum", "--section", "Noon"]);
+    holds(&err, &["the page has no section \"Noon\", nor any other"]);
 }
 
 #[test]

@@ -402,9 +402,7 @@ fn shown_answer(
     })
 }
 
-/// The whole last answer of the session's agent, or why there is none. A chat
-/// gets none of a session in a private workspace, or of one that cannot be
-/// told not to be: asked at each call, as the list and the folder change.
+/// The whole last answer of the session's agent, or why there is none.
 /// An agent that `asks` is within a turn, and what is kept is of one before.
 pub(crate) async fn kept_answer(
     ctx: &Ctx,
@@ -418,9 +416,6 @@ pub(crate) async fn kept_answer(
         "no whole answer of it is kept (this node keeps one from the agent's own notice, until \
          its next turn or a restart of the node)",
     )?;
-    if ahjo_node_kit::mcp::summary(None) && ctx.hub.is_private_now(&info.id).await.unwrap_or(true) {
-        return Err("this node gives a chat no whole answer of it");
-    }
     Ok(answer)
 }
 

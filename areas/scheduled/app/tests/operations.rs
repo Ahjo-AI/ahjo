@@ -195,13 +195,7 @@ fn start() -> Served<Fixture> {
                 "updatedAt":"2026-06-27T14:00:00Z"}"#,
         )
         .unwrap();
-        // No workspace is private: the list names none.
-        let lists = ahjo_testkit::fresh_dir("operations-private");
-        let private = lists.join("private-workspaces.json");
-        std::fs::write(&private, r#"{"roots": []}"#).unwrap();
-        let config = format!(
-            "[scheduled]\ndir = {prompts:?}\n[host]\nsetup = \"\"\nprivate_workspaces = {private:?}\n"
-        );
+        let config = format!("[scheduled]\ndir = {prompts:?}\n[host]\nsetup = \"\"\n");
         let node = Node::start(AREAS, &config).await.expect("a node");
         let fakes = fake_systemd(node.dir());
         // SAFETY: set before the node runs any program; this test process
@@ -209,7 +203,6 @@ fn start() -> Served<Fixture> {
         unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
         Started::new(node, Fixture { fakes }).then(move || {
             let _ = std::fs::remove_dir_all(prompts);
-            let _ = std::fs::remove_dir_all(lists);
         })
     })
 }

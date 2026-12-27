@@ -237,7 +237,12 @@ fn start_areas(
             tmux.new_session("beta", 100, 30);
             if bash {
                 for session in ["alpha", "beta"] {
-                    tmux.run(&["respawn-pane", "-k", "-t", session, "env PS1='$ ' /bin/bash --noprofile --norc -i"]);
+                    tmux.run(&["respawn-pane", "-k", "-t", session, "env PS1='ready> ' /bin/bash --noprofile --norc -i"]);
+                    // Readline enables bracketed paste before drawing this
+                    // prompt. Only tmux sees that happen, before node start.
+                    ahjo_testkit::tmux::eventually("bash prompt", || {
+                        tmux.run(&["capture-pane", "-p", "-t", session]).contains("ready>").then_some(())
+                    }).await;
                 }
             }
             let dir = ahjo_testkit::fresh_dir("flags-ui");
@@ -5813,6 +5818,40 @@ fn files_dropped_on_send_are_attached_and_reach_the_session(cx: &mut TestAppCont
     );
     let _ = std::fs::remove_dir_all(computer);
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// ahjo-88tt.25, ahjo-61vi: the node attached after bash enabled
+/// bracketed paste. The clipboard and surrounding keys stay on one draft.
+fn paste_at_existing_prompt(cx: &mut TestAppContext, escape: bool) {
+    let Some(running) = start_config("late-paste", false, false, false, true) else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "late-paste", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let body = page.read_with(cx, |p, _| p.geo.borrow()[0].body.unwrap());
+    cx.simulate_click(body.center(), Modifiers::none());
+    cx.simulate_input("echo ");
+    if escape {
+        cx.simulate_keystrokes("escape");
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\necho two".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    cx.simulate_input("-last");
+    until(cx, "the key after the paste", |_| {
+        alpha_screen(&running).contains("-last")
+    });
+    assert_eq!(alpha_screen(&running), "ready> echo one\necho two-last");
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+#[gpui::test]
+fn a_paste_between_keys_stays_whole_after_late_attach(cx: &mut TestAppContext) {
+    paste_at_existing_prompt(cx, false);
+}
+
+#[gpui::test]
+fn a_paste_after_escape_stays_whole_after_late_attach(cx: &mut TestAppContext) {
+    paste_at_existing_prompt(cx, true);
 }
 
 /// A paste of more than five lines in a session's terminal is a message

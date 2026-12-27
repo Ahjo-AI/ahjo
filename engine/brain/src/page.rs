@@ -1,6 +1,7 @@
 //! One page: what its file says of it.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -200,9 +201,50 @@ fn stored(fields: &Fields) -> Option<String> {
     (is_kept && !hash.is_empty() && (said.is_empty() || said == hash)).then(|| name.to_owned())
 }
 
+/// A part of a page's file, as [`section`] finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Section<'a> {
+    pub name: &'a str,
+    /// Its heading and all that is under it.
+    pub text: &'a str,
+    /// Where it begins in the file, in bytes.
+    pub at: usize,
+}
+
+/// The one section called `name`, as a search names it, in the file `text`.
+/// Where not exactly one is, all there are.
+pub fn section<'a>(text: &'a str, name: &str) -> Result<Section<'a>, Vec<Section<'a>>> {
+    let split = split(text);
+    let before = split.front.len();
+    let all: Vec<Section> = (places(split.body).into_iter())
+        .map(|(name, at)| Section {
+            name,
+            text: &split.body[at.clone()],
+            at: before + at.start,
+        })
+        .collect();
+    let mut named = all.iter().filter(|section| section.name == name.trim());
+    match (named.next(), named.next()) {
+        (Some(one), None) => Ok(*one),
+        _ => Err(all),
+    }
+}
+
 /// The sections of `body` under a heading of the second level, each with its
 /// heading: a page's main parts. A heading inside code is an example.
 pub(crate) fn sections(body: &str) -> Vec<(&str, &str)> {
+    (places(body).into_iter())
+        .map(|(name, at)| (name, &body[at]))
+        .collect()
+}
+
+/// Whether a `line` that starts with backticks has its code in itself, such as
+/// "```let x```", and so opens no block.
+pub(crate) fn is_inline(line: &str) -> bool {
+    line.starts_with('`') && line.trim_start_matches('`').contains('`')
+}
+
+fn places(body: &str) -> Vec<(&str, Range<usize>)> {
     static HEADING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^ {0,3}(#{1,2})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$").unwrap());
     let (mut found, mut open) = (Vec::new(), None::<(&str, usize)>);
@@ -213,7 +255,8 @@ pub(crate) fn sections(body: &str) -> Vec<(&str, &str)> {
         let mark = &bare[..bare.len() - bare.trim_start_matches(['`', '~']).len()];
         let is_mark = said.len() - bare.len() < 4
             && mark.len() >= 3
-            && mark.bytes().all(|byte| byte == mark.as_bytes()[0]);
+            && mark.bytes().all(|byte| byte == mark.as_bytes()[0])
+            && !is_inline(bare);
         match fence {
             Some(opened) => {
                 if is_mark && mark.starts_with(opened) && bare == mark {
@@ -224,9 +267,9 @@ pub(crate) fn sections(body: &str) -> Vec<(&str, &str)> {
             None => {
                 if let Some(heading) = HEADING.captures(said) {
                     if let Some((name, from)) = open.take() {
-                        found.push((name, &body[from..at]));
+                        found.push((name, from..at));
                     }
-                    let name = heading.get(2).map_or("", |name| name.as_str());
+                    let name = heading.get(2).map_or("", |name| name.as_str().trim());
                     open = (heading[1].len() == 2 && !name.is_empty()).then_some((name, at));
                 }
             }
@@ -234,7 +277,7 @@ pub(crate) fn sections(body: &str) -> Vec<(&str, &str)> {
         at += line.len();
     }
     if let Some((name, from)) = open {
-        found.push((name, &body[from..]));
+        found.push((name, from..body.len()));
     }
     found
 }
@@ -309,6 +352,34 @@ mod tests {
                 ("Two", "## Two ##\nc\n"),
             ]
         );
+    }
+
+    #[test]
+    fn a_line_with_its_code_in_itself_opens_no_block() {
+        let body = "```let x```\n## One\na\n```rust\n## Not\n```\n## Two\nb\n";
+        let names: Vec<&str> = sections(body).iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["One", "Two"]);
+    }
+
+    #[test]
+    fn a_section_is_found_whatever_space_is_around_its_name() {
+        let text = "# T\n## \u{a0}One\u{a0}\na\n## \u{a0}Two\u{a0} ##\nb\n";
+        for name in ["One", "\u{a0}One", "Two"] {
+            assert_eq!(section(text, name).unwrap().name, name.trim(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_section_is_found_by_its_name_where_only_one_has_it() {
+        let text = "---\nkind: note\n---\n# Pä\n## One\na\n## Two\nb\n## Two\nc\n";
+        let one = section(text, " One ").unwrap();
+        assert_eq!((one.name, one.text), ("One", "## One\na\n"));
+        assert_eq!(&text[one.at..one.at + one.text.len()], one.text);
+        for name in ["Two", "Three", "one"] {
+            let all = section(text, name).unwrap_err();
+            let names: Vec<&str> = all.iter().map(|one| one.name).collect();
+            assert_eq!(names, ["One", "Two", "Two"], "{name}");
+        }
     }
 
     #[test]

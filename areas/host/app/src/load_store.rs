@@ -143,12 +143,6 @@ impl NodeLoad {
                 failure: true,
             });
         }
-        if let Some(why) = &shown.heavy_unnamed {
-            notes.push(Note {
-                words: why.clone(),
-                failure: false,
-            });
-        }
         notes
     }
 }
@@ -518,7 +512,6 @@ mod tests {
             restarts,
             restarts_unread: None,
             up: vec![],
-            heavy_unnamed: None,
             hours_held: None,
             minutes: None,
         }

@@ -10,6 +10,8 @@ use ahjo_brain_contract::pages::{
     PageNew, PagePull, PageVersionShow, PageWrite, PageWritten, Settling, SignJudge, SignList,
     SourceAdd, StatusShow, TendingJob, TendingRun, TendingShow, TextEdit, WriteSettle,
 };
+use ahjo_core::TypedCommand;
+use ahjo_node_kit::from::Session;
 use ahjo_node_kit::product::{Args, Instance};
 use serde::Serialize;
 use serde_json::json;
@@ -64,6 +66,13 @@ fn done(
     })
 }
 
+/// Has the server make a change, whose commit then names the agent that this
+/// command ran for, where it ran for one.
+async fn change<C: TypedCommand>(brain: &Instance, request: &C) -> Result<C::Output, Failed> {
+    let from = Session::here().await;
+    Ok(brain.call_from(request, from.as_ref()).await?)
+}
+
 /// Whichever command made it, a commit is told of as one.
 fn committed(brain: &Instance, commit: Option<&str>, files: &[String]) {
     if commit.is_some() {
@@ -98,7 +107,7 @@ pub async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
         local: is_local(),
     };
     let brain = meant(None)?;
-    let answer = brain.call(&request).await?;
+    let answer = change(&brain, &request).await?;
     committed(&brain, answer.commit.as_deref(), &answer.files);
     let problems = answer.problems.iter().map(|problem| problem.text.as_str());
     let refused = "commit; fix and commit again (nothing was committed)";
@@ -137,7 +146,7 @@ pub async fn page(words: &[String]) -> Result<ExitCode, Failed> {
         local: is_local(),
     };
     let brain = meant(None)?;
-    let answer = brain.call(&request).await?;
+    let answer = change(&brain, &request).await?;
     written(&brain, &args, &answer, "wrote")
 }
 
@@ -165,7 +174,7 @@ pub async fn edit(words: &[String]) -> Result<ExitCode, Failed> {
         local: is_local(),
     };
     let brain = meant(None)?;
-    let answer = brain.call(&request).await?;
+    let answer = change(&brain, &request).await?;
     written(&brain, &args, &answer, "edited")
 }
 
@@ -179,7 +188,7 @@ pub async fn delete(words: &[String]) -> Result<ExitCode, Failed> {
         local: is_local(),
     };
     let brain = meant(None)?;
-    let answer = brain.call(&request).await?;
+    let answer = change(&brain, &request).await?;
     written(&brain, &args, &answer, "deleted")
 }
 
@@ -194,7 +203,7 @@ pub async fn move_page(words: &[String]) -> Result<ExitCode, Failed> {
         local: is_local(),
     };
     let brain = meant(None)?;
-    let answer = brain.call(&request).await?;
+    let answer = change(&brain, &request).await?;
     written(&brain, &args, &answer, "moved to")
 }
 

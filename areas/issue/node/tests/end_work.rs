@@ -214,9 +214,6 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     ahjo_testkit::beads::store(&folder, "es");
     // A listed project whose folder was deleted: it stops nothing.
     let deleted = dir.join("deleted");
-    // A list that is named and cannot be read hides every session.
-    let private = dir.join("private.json");
-    std::fs::write(&private, r#"{"roots": []}"#).unwrap();
     let launch = dir.join("launch.conf");
     std::fs::write(
         &launch,
@@ -228,11 +225,10 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     )
     .unwrap();
     let config = format!(
-        "[terminals]\nsocket = {:?}\nlaunch = {:?}\nprivate_workspaces = {:?}\n\
+        "[terminals]\nsocket = {:?}\nlaunch = {:?}\n\
          [issue]\nprojects = [\"beads {}\", \"beads {}\"]\n",
         tmux.socket_path(),
         launch,
-        private,
         folder.display(),
         deleted.display()
     );

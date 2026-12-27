@@ -27,7 +27,6 @@ use super::{
     run::{Env, output},
     version,
 };
-use crate::host::processes::private::{Private, Unreal};
 
 /// How long the login shell has to say its `PATH`.
 const LOGIN: Duration = Duration::from_secs(10);
@@ -40,19 +39,9 @@ const MARK: &str = "<<ahjo-path>>";
 /// The `PATH` the user's login shell sets: their shell (`SHELL`, else
 /// their account's, else `/bin/sh`) run as a login, interactive shell, as
 /// a terminal starts it, in an environment holding only their home and
-/// name. When that fails the node's own `PATH` is used, and said. A
-/// folder in a private one, or a link into one, is left out of either.
-pub(crate) async fn login(private: &Private) -> SoftwarePath {
-    if let Some(why) = private.unread() {
-        return SoftwarePath {
-            dirs: vec![],
-            is_login: false,
-            not_read: Some(format!(
-                "the list of private workspaces did not read ({why}), so no folder is searched"
-            )),
-        };
-    }
-    let shell = login_shell(private);
+/// name. When that fails the node's own `PATH` is used, and said.
+pub(crate) async fn login() -> SoftwarePath {
+    let shell = login_shell();
     let mut c = tokio::process::Command::new(&shell);
     c.args([
         "-l",
@@ -70,40 +59,31 @@ pub(crate) async fn login(private: &Private) -> SoftwarePath {
         }
     }
     let what = format!("the login shell {}", shell.display());
-    // The PATH is read whole, as a private folder in it would hide the
-    // rest of its line; its private folders are left out below, and a
-    // failure's words are hidden here.
-    let said = match output(c, &what, LOGIN, &Private::none()).await {
-        Ok(mut ran) => {
-            // Hidden before a failure is cut short, so no root shows cut.
-            ran.stderr = private.scrub(&ran.stderr);
-            ran.stdout
-                .split(MARK)
-                .nth(1)
-                .map(str::to_owned)
-                .ok_or_else(|| ran.failure(&format!("{what} did not say its PATH")))
-        }
+    let said = match output(c, &what, LOGIN).await {
+        Ok(ran) => ran
+            .stdout
+            .split(MARK)
+            .nth(1)
+            .map(str::to_owned)
+            .ok_or_else(|| ran.failure(&format!("{what} did not say its PATH"))),
         Err(e) => Err(e),
     };
     match said {
         Ok(path) => SoftwarePath {
-            dirs: dirs(&path, private),
+            dirs: dirs(&path),
             is_login: true,
             not_read: None,
         },
         Err(reason) => SoftwarePath {
-            dirs: dirs(&std::env::var("PATH").unwrap_or_default(), private),
+            dirs: dirs(&std::env::var("PATH").unwrap_or_default()),
             is_login: false,
-            not_read: Some(format!(
-                "{}; the node's own PATH is used",
-                private.scrub(&reason)
-            )),
+            not_read: Some(format!("{reason}; the node's own PATH is used")),
         },
     }
 }
 
-fn login_shell(private: &Private) -> PathBuf {
-    let usable = |shell: &PathBuf| shell.is_absolute() && private.real(shell).is_ok();
+fn login_shell() -> PathBuf {
+    let usable = |shell: &PathBuf| shell.is_absolute() && shell.exists();
     std::env::var_os("SHELL")
         .map(PathBuf::from)
         .filter(usable)
@@ -125,13 +105,11 @@ fn account_shell() -> Option<PathBuf> {
 }
 
 /// A `PATH`'s folders, in order, each once; a relative one is left out, as
-/// it names wherever the program happens to run, and so is a private one
-/// or a link into one.
-fn dirs(path: &str, private: &Private) -> Vec<String> {
+/// it names wherever the program happens to run.
+fn dirs(path: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     path.split(':')
         .filter(|dir| dir.starts_with('/'))
-        .filter(|dir| private.real(Path::new(dir)) != Err(Unreal::Private))
         .filter(|dir| seen.insert(dir.to_string()))
         .map(str::to_owned)
         .collect()
@@ -154,12 +132,12 @@ pub(crate) struct Copy {
 
 /// Every command on `dirs`, by name, with its copies in `PATH` order; a
 /// copy that is the same file as an earlier one (`/bin` is `/usr/bin`) is
-/// left out, and so is one that links into a private folder.
-pub(crate) async fn copies(dirs: Vec<String>, private: Private) -> BTreeMap<String, Vec<Copy>> {
+/// left out.
+pub(crate) async fn copies(dirs: Vec<String>) -> BTreeMap<String, Vec<Copy>> {
     tokio::task::spawn_blocking(move || {
         let mut copies: BTreeMap<String, Vec<Copy>> = BTreeMap::new();
         for dir in dirs {
-            let Ok(real) = private.real(Path::new(&dir)) else {
+            let Ok(real) = std::fs::canonicalize(&dir) else {
                 continue;
             };
             let Ok(entries) = std::fs::read_dir(&real) else {
@@ -167,7 +145,7 @@ pub(crate) async fn copies(dirs: Vec<String>, private: Private) -> BTreeMap<Stri
             };
             for entry in entries.flatten() {
                 let on_path = Path::new(&dir).join(entry.file_name());
-                let Ok(file) = private.real(&on_path) else {
+                let Ok(file) = std::fs::canonicalize(&on_path) else {
                     continue;
                 };
                 if !runnable(&file) {
@@ -209,14 +187,7 @@ pub(crate) async fn judge(
         .collect();
     let said = join_all(asked.iter().map(|(name, _, copy, flag)| async move {
         let what = format!("{name} {flag}");
-        match output(
-            env.command(&copy.on_path, &[flag]),
-            &what,
-            VERSION,
-            env.private(),
-        )
-        .await
-        {
+        match output(env.command(&copy.on_path, &[flag]), &what, VERSION).await {
             Ok(ran) if ran.code == Some(0) => {
                 let answer = if ran.stdout.trim().is_empty() {
                     &ran.stderr
@@ -372,14 +343,7 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> Packages {
     args.extend(&paths);
     // dpkg-query exits 1 when one of them is no package's, and still
     // names the packages of the rest.
-    let owners = match output(
-        env.command(&dpkg, &args),
-        "dpkg-query -S",
-        VERSION,
-        env.private(),
-    )
-    .await
-    {
+    let owners = match output(env.command(&dpkg, &args), "dpkg-query -S", VERSION).await {
         Ok(ran) if matches!(ran.code, Some(0 | 1)) => ran,
         Ok(ran) => return failed(ran.failure("dpkg-query -S")),
         Err(e) => return failed(e),
@@ -409,14 +373,7 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> Packages {
         "${binary:Package} ${source:Package} ${Version}\\n",
     ];
     args.extend(&packages);
-    let listed = match output(
-        env.command(&dpkg, &args),
-        "dpkg-query -W",
-        VERSION,
-        env.private(),
-    )
-    .await
-    {
+    let listed = match output(env.command(&dpkg, &args), "dpkg-query -W", VERSION).await {
         Ok(ran) if matches!(ran.code, Some(0 | 1)) => ran,
         Ok(ran) => return failed(ran.failure("dpkg-query -W")),
         Err(e) => return failed(e),
@@ -460,12 +417,8 @@ mod tests {
 
     #[test]
     fn a_path_keeps_each_absolute_folder_once() {
-        let dir = ahjo_testkit::fresh_dir("software-path-dirs");
-        let list = dir.join("private-workspaces.json");
-        std::fs::write(&list, r#"{"roots": []}"#).unwrap();
-        let private = Private::read(Some(&list), None);
         assert_eq!(
-            dirs("/a:.:/b::/a:bin:/c", &private),
+            dirs("/a:.:/b::/a:bin:/c"),
             ["/a", "/b", "/c"].map(String::from)
         );
     }

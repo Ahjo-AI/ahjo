@@ -137,19 +137,30 @@ pub fn words(range: Range, today: Day) -> String {
     }
 }
 
-/// Who made some changes to a page, each as its commit says it, or not.
+/// The session's name in an agent's label, `lead ($3) · claude-code · Opus 5.6`;
+/// any other name whole.
+fn name_in(by: &str) -> &str {
+    by.split_once(" ($").map_or(by, |(name, _)| name)
+}
+
+/// Who made some changes to a page, each as its commit says it, which nothing
+/// proves, or not. An agent's session goes by its name alone.
 pub fn who(by: &[Option<&str>]) -> String {
     let mut named: Vec<(&str, usize)> = vec![];
-    for name in by.iter().flatten() {
-        match named.iter_mut().find(|(it, _)| it == name) {
+    for name in by.iter().flatten().map(|by| name_in(by)) {
+        match named.iter_mut().find(|(it, _)| *it == name) {
             Some((_, n)) => *n += 1,
             None => named.push((name, 1)),
         }
     }
     let unknown = by.iter().filter(|it| it.is_none()).count();
+    let says = match by.len() - unknown {
+        1 => "as the change itself says",
+        _ => "as the changes themselves say",
+    };
     let names: Vec<String> = match named.as_slice() {
         [] => return "Who changed it was not recorded.".into(),
-        [(name, _)] if unknown == 0 => return format!("Changed by {name}."),
+        [(name, _)] if unknown == 0 => return format!("Changed by {name}, {says}."),
         named => (named.iter())
             .map(|(name, n)| match n {
                 1 => format!("{name} once"),
@@ -162,9 +173,11 @@ pub fn who(by: &[Option<&str>]) -> String {
         _ => names.concat(),
     };
     match unknown {
-        0 => format!("Changed by {known}."),
-        1 => format!("Changed by {known}. Who made the other change was not recorded."),
-        n => format!("Changed by {known}. Who made the other {n} changes was not recorded."),
+        0 => format!("Changed by {known}, {says}."),
+        1 => format!("Changed by {known}, {says}. Who made the other change was not recorded."),
+        n => {
+            format!("Changed by {known}, {says}. Who made the other {n} changes was not recorded.")
+        }
     }
 }
 
@@ -237,14 +250,22 @@ mod tests {
     fn who_changed_a_page_is_said_once_and_so_is_that_it_is_not_known() {
         let (pine, fir) = (Some("pine"), Some("fir"));
         assert_eq!(who(&[None, None]), "Who changed it was not recorded.");
-        assert_eq!(who(&[pine, pine]), "Changed by pine.");
+        assert_eq!(
+            who(&[pine, pine]),
+            "Changed by pine, as the changes themselves say."
+        );
         assert_eq!(
             who(&[pine, fir, pine]),
-            "Changed by pine 2 times and fir once."
+            "Changed by pine 2 times and fir once, as the changes themselves say."
+        );
+        assert_eq!(
+            who(&[pine, None, Some("pine ($3) · claude-code · Opus 5.6")]),
+            "Changed by pine 2 times, as the changes themselves say. \
+             Who made the other change was not recorded."
         );
         assert_eq!(
             who(&[pine, None, None]),
-            "Changed by pine once. Who made the other 2 changes was not recorded."
+            "Changed by pine once, as the change itself says. Who made the other 2 changes was not recorded."
         );
     }
 }

@@ -18,12 +18,11 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use ahjo_host::history;
-use ahjo_host::meter::hours::PrivateList;
 use ahjo_host_contract::claims::{
     Asked, ClaimClass, ClaimEvent, ClaimLine, EndedBy, FigureFrom, GpuNeed, JobMeasured,
 };
 use ahjo_host_contract::history::{HeavyList, JobOutcome, PastJob};
-use ahjo_host_contract::record::{Measured, PRIVATE_FOLDER};
+use ahjo_host_contract::record::Measured;
 use ahjo_testkit::warden::Warden;
 use inotify::{Inotify, WatchMask};
 use serde_json::Value;
@@ -112,9 +111,7 @@ impl Machine {
         for file in ["groups.jsonl", "attribution.jsonl"] {
             machine.put(&format!("state/{file}"), "");
         }
-        let list = machine.dir.join("private-workspaces.json");
-        machine.put("private-workspaces.json", r#"{"roots": []}"#);
-        machine.settings(&format!("private_workspaces = {list:?}\n"));
+        machine.settings("");
         let made = machine.ends(&["create"]);
         assert_eq!((made.code(), machine.said()), (Some(0), String::new()));
         machine
@@ -284,15 +281,10 @@ impl Machine {
 
     /// As a node whose meter saw none of them lists them.
     fn past_jobs(&self) -> Vec<PastJob> {
-        self.put("private.json", r#"{"roots": []}"#);
-        let private = PrivateList {
-            list: Some(self.dir.join("private.json")),
-            home: None,
-        };
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
         let args = HeavyList::default();
         let records = self.dir.join("state");
-        let listed = history::show(Some(&records), &private, args, "n".into(), now);
+        let listed = history::show(Some(&records), args, "n".into(), now);
         listed.unwrap().jobs
     }
 }
@@ -401,33 +393,18 @@ fn a_job_runs_and_is_found_among_past_jobs_with_what_it_held() {
     assert!(past.started_at.is_some() && past.ended_at.is_some());
 }
 
-/// A job asked for from a private workspace is recorded without its folder,
-/// and the project store there is not looked for.
+/// A job is recorded with the folder of the project it was asked from.
 #[test]
-fn a_private_workspaces_job_is_recorded_without_its_folder() {
-    let machine = Machine::new("private");
-    let list = machine.dir.join("private-workspaces.json");
-    machine.settings(&format!("private_workspaces = {list:?}\n"));
-    let project = machine.dir.join("hideaway/project");
+fn a_job_is_recorded_with_its_projects_folder() {
+    let machine = Machine::new("folder");
+    let project = machine.dir.join("garden/project");
     std::fs::create_dir_all(project.join(".beads")).unwrap();
     std::fs::write(project.join(".beads/metadata.json"), "{}").unwrap();
-    let root = machine.dir.join("hideaway").display().to_string();
-    let recorded = |roots: &str| {
-        machine.put("private-workspaces.json", roots);
-        let mut command = machine.command(&["run", "--memory=1", "--", "sh", "-c", "exit 0"]);
-        let ended = Run(command.current_dir(&project).spawn().unwrap()).ends();
-        assert_eq!(ended.code(), Some(0), "{}", machine.said());
-        machine.asked().pop().unwrap().project_folder
-    };
-    let private = Measured::Value(PRIVATE_FOLDER.to_owned());
-    assert_eq!(
-        recorded(&format!(r#"{{"roots": [{{"path": "{root}"}}]}}"#)),
-        private
-    );
-    assert_eq!(recorded("not a list"), private);
-    assert!(!machine.text("state/claims.jsonl").contains("hideaway"));
-    let open = Measured::Value(project.display().to_string());
-    assert_eq!(recorded(r#"{"roots": []}"#), open);
+    let mut command = machine.command(&["run", "--memory=1", "--", "sh", "-c", "exit 0"]);
+    let ended = Run(command.current_dir(&project).spawn().unwrap()).ends();
+    assert_eq!(ended.code(), Some(0), "{}", machine.said());
+    let folder = machine.asked().pop().unwrap().project_folder;
+    assert_eq!(folder, Measured::Value(project.display().to_string()));
 }
 
 /// One that would never end by itself.
@@ -1132,12 +1109,6 @@ fn host_is_in_charge_from_its_settings_on_until_it_is_closed() {
     std::fs::remove_file(state.join("ledger.json")).unwrap();
     assert_eq!(machine.ends(&["close"]).code(), Some(0));
     assert!(!state.join("settings.toml").exists());
-
-    // Whoever puts Host in charge is told when no folder will be private.
-    machine.settings("");
-    let (code, said) = machine.told(&["create"]);
-    assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("name no private_workspaces"), "{said}");
 }
 
 #[test]

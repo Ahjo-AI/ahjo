@@ -62,14 +62,14 @@ use commits::{Made, Turn};
 pub use expiry::Part;
 use folder::{Folder, Moment};
 use follow::Follower;
-pub use inbox::{Document, signed, signer};
+pub use inbox::{By, Document, signer};
 use index::Index;
 pub use instructions::{Act, Given, Instruction, Proposal, Standing, one_line};
 use meaning::Meaning;
 pub use meaning::NotReady;
 use memory::Busy;
 use model::Model;
-pub use page::Page;
+pub use page::{Page, Section, section};
 use pages::Edge;
 pub use past::{Commit, Day, Days, Filed, Recent, Span, Spanned, Then, Worked};
 pub use policy::FILE as POLICY_FILE;
@@ -95,6 +95,7 @@ pub struct Brain {
     meaning: Option<Meaning>,
     /// Pushes what is committed, until dropped.
     remote: Remote,
+    changed: past::Changed,
     signs: Mutex<signs::Cache>,
 }
 
@@ -279,6 +280,7 @@ impl Brain {
             follower,
             meaning,
             remote: Remote::start(&places.pages),
+            changed: past::Changed::default(),
             signs: Mutex::default(),
         })
     }

@@ -11,7 +11,7 @@
 //! is Host's records' to tell ([`super::records`]), which know whose it
 //! is, and the rest are a terminal's or a command's, which come and go.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ahjo_host_contract::{
     Process, ProcessManager,
@@ -20,7 +20,7 @@ use ahjo_host_contract::{
 use serde::Deserialize;
 
 use super::{Read, Window, row_of, span, whose};
-use crate::host::processes::{Processes, name_of, private::Private};
+use crate::host::processes::name_of;
 use crate::host::units::{
     self, Manager,
     journal::{journal_line, message},
@@ -117,7 +117,7 @@ struct Occurrence {
 }
 
 /// What the journal gave, before the units are matched to the process
-/// list and told private or not.
+/// list.
 pub(super) struct Journal {
     window: Window,
     units: bool,
@@ -280,7 +280,7 @@ impl Journal {
     /// The events: each run that went wrong, named by its process list's
     /// row where it has one, and the boots; with how far back each
     /// source reaches.
-    pub(super) async fn into_events(self, processes: &Processes, rows: &[Process]) -> Vec<Read> {
+    pub(super) fn into_events(self, rows: &[Process]) -> Vec<Read> {
         let mut reads = Vec::new();
         let oldest = |scope: Scope| {
             self.lists
@@ -290,22 +290,13 @@ impl Journal {
                 .and_then(|list| list.iter().map(|b| b.first_entry / 1000).min())
         };
         if self.units {
-            // What systemd said of a public unit can still name a private
-            // workspace: those words are hidden.
-            let hidden = processes.hidden_in_logs().await;
             let mut events = Vec::new();
             let mut not_read = Vec::new();
             let mut reaches = Vec::new();
             for (scope, read) in &self.occurrences {
                 match read {
                     Ok(runs) => {
-                        let names: BTreeSet<&str> = runs.iter().map(|o| o.unit.as_str()).collect();
-                        let names: Vec<&str> = names.into_iter().collect();
-                        let private = processes.private_units(&scope.manager(), &names).await;
-                        events.extend(runs.iter().map(|o| {
-                            let is_private = private.as_ref().map_or(true, |p| p.contains(&o.unit));
-                            event(*scope, o, rows, is_private, &hidden)
-                        }));
+                        events.extend(runs.iter().map(|o| event(*scope, o, rows)));
                         // Each journal reaches as far as its own list of
                         // boots goes back.
                         match oldest(*scope) {
@@ -318,9 +309,6 @@ impl Journal {
                     }
                     Err(e) => not_read.push(format!("{}: {e}", scope.word())),
                 }
-            }
-            if !events.is_empty() {
-                not_read.extend(hidden.sessions_unread());
             }
             reads.push(Read {
                 events,
@@ -389,7 +377,6 @@ impl Journal {
                     owner: None,
                     text: format!("The machine started (boot {short})"),
                     detail: format!("The machine started: boot {id}. {lasted}"),
-                    is_private: false,
                 }
             })
             .collect();
@@ -404,17 +391,8 @@ impl Journal {
     }
 }
 
-/// The event for one run that went wrong. A private workspace's unit is
-/// named with its state, and nothing it or systemd logged of it; what
-/// systemd logged of another says nothing of a private workspace
-/// ([`Private::scrub_log`]).
-fn event(
-    scope: Scope,
-    o: &Occurrence,
-    rows: &[Process],
-    is_private: bool,
-    hidden: &Private,
-) -> MachineEvent {
+/// The event for one run that went wrong.
+fn event(scope: Scope, o: &Occurrence, rows: &[Process]) -> MachineEvent {
     let manager = scope.process_manager();
     let row = row_of(rows, &manager, &o.unit);
     let name = row.map_or_else(|| name_of(&o.unit), |r| r.name.clone());
@@ -428,42 +406,31 @@ fn event(
         _ => "failed",
     };
     let of = format!("{} of {} systemd", o.unit, whose(&manager));
-    let (text, detail) = match is_private {
-        true => (
-            format!("{name} {state}"),
-            format!(
-                "{of} {state}. It is a private workspace's unit (or that could not be told): \
-                 what it logged is not shown."
-            ),
-        ),
-        false => {
-            // The row names the result only where it says more than that
-            // the run failed; the detail tells how it ended.
-            let text = match (o.failed, o.restarted, telling(o.result.as_deref())) {
-                (true, true, Some(word)) => format!("{name} failed ({word}) and was restarted"),
-                (true, true, None) => format!("{name} failed and was restarted"),
-                (_, true, _) => format!("{name} {state}"),
-                (_, _, Some(word)) => format!("{name} failed: {word}"),
-                _ => format!("{name} failed"),
-            };
-            let count = o
-                .restarts
-                .map(|n| format!(" It was restart {n} in a row."))
-                .unwrap_or_default();
-            // How it ended, said once and plainly; systemd's own lines
-            // only where they add to that.
-            let how = plain(o).map(|how| format!(" {how}.")).unwrap_or_default();
-            let rest: Vec<String> = (o.said.iter())
-                .filter(|l| !routine(l))
-                .map(|l| hidden.scrub_log(l))
-                .collect();
-            let said = match rest.is_empty() {
-                true => String::new(),
-                false => format!(" systemd also said: {}", rest.join(" ")),
-            };
-            (text, format!("{of} {state}.{how}{count}{said}"))
-        }
+    // The row names the result only where it says more than that the run
+    // failed; the detail tells how it ended.
+    let text = match (o.failed, o.restarted, telling(o.result.as_deref())) {
+        (true, true, Some(word)) => format!("{name} failed ({word}) and was restarted"),
+        (true, true, None) => format!("{name} failed and was restarted"),
+        (_, true, _) => format!("{name} {state}"),
+        (_, _, Some(word)) => format!("{name} failed: {word}"),
+        _ => format!("{name} failed"),
     };
+    let count = o
+        .restarts
+        .map(|n| format!(" It was restart {n} in a row."))
+        .unwrap_or_default();
+    // How it ended, said once and plainly; systemd's own lines only where
+    // they add to that.
+    let how = plain(o).map(|how| format!(" {how}.")).unwrap_or_default();
+    let rest: Vec<&str> = (o.said.iter())
+        .map(String::as_str)
+        .filter(|l| !routine(l))
+        .collect();
+    let said = match rest.is_empty() {
+        true => String::new(),
+        false => format!(" systemd also said: {}", rest.join(" ")),
+    };
+    let detail = format!("{of} {state}.{how}{count}{said}");
     MachineEvent {
         id: format!("journal:{}", o.cursor),
         source: MachineEventSource::SystemdJournal,
@@ -472,12 +439,9 @@ fn event(
         unit: Some(o.unit.clone()),
         manager: Some(manager.clone()),
         process: row.map(|r| r.id.clone()),
-        // A private workspace's unit is told by its name and state alone,
-        // as the setup's history and the records tell theirs.
-        owner: row.and_then(|r| r.owner.clone()).filter(|_| !is_private),
+        owner: row.and_then(|r| r.owner.clone()),
         text,
         detail,
-        is_private,
     }
 }
 
@@ -603,39 +567,33 @@ mod tests {
     }
 
     #[test]
-    fn a_private_units_event_names_no_owner() {
+    fn a_units_event_names_its_owner_and_what_systemd_said() {
         let row: Process = serde_json::from_value(json!({
-            "id": "user/desk@hideaway.service",
+            "id": "user/desk@garden.service",
             "manager": "user",
-            "unit": "desk@hideaway.service",
-            "name": "hideaway desk",
+            "unit": "desk@garden.service",
+            "name": "garden desk",
             "kind": "service",
-            "owner": "hideaway-project",
+            "owner": "garden-project",
             "state": "failed",
             "controllable": true,
         }))
         .unwrap();
         let o = Occurrence {
-            unit: "desk@hideaway.service".into(),
+            unit: "desk@garden.service".into(),
             cursor: "c1".into(),
             failed: true,
-            said: vec!["desk@hideaway.service: cannot open /hideaway/notes".into()],
+            said: vec!["desk@garden.service: cannot open /garden/notes".into()],
             ..Occurrence::default()
         };
         let rows = [row];
-        let hidden = Private::of_roots(vec!["/hideaway".into()]);
-        let told = event(Scope::User, &o, &rows, true, &hidden);
-        assert_eq!(told.owner, None);
-        assert!(!told.detail.contains("cannot open"), "{}", told.detail);
-        // The same unit, were it not private, is told with its owner, and
-        // what systemd said of it names no private workspace.
-        let open = event(Scope::User, &o, &rows, false, &hidden);
-        assert_eq!(open.owner.as_deref(), Some("hideaway-project"));
+        let told = event(Scope::User, &o, &rows);
+        assert_eq!(told.owner.as_deref(), Some("garden-project"));
         assert!(
-            open.detail
-                .ends_with("systemd also said: [private] cannot open [private]"),
+            told.detail
+                .ends_with("systemd also said: desk@garden.service: cannot open /garden/notes"),
             "{}",
-            open.detail
+            told.detail
         );
     }
 

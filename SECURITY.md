@@ -97,7 +97,10 @@ Chats that reach the brain through Ahjo Swarm's connectors' door use Swarm's
 rules and no tokens, as before. Swarm tells the server which chat a call is
 for, and a write has that name in its commit. The server's own address asks
 for no token, so any program that reaches it can give such a name; the name
-says who wrote and allows nothing.
+says who wrote and allows nothing. A change that an agent on this machine makes
+is saved with its session's name, the program it runs in and its model. Any
+program here can give a name: it proves nothing and allows nothing. It is sent
+to the brain's copy on GitHub with the saved change.
 
 ## What a remote client can run
 
@@ -129,41 +132,6 @@ says who wrote and allows nothing.
   timer's job now. These commands never stop or restart a unit that holds
   terminal sessions or runs the node, and never act on the system's or
   other users' units.
-- **A private workspace's logs are not read.** A private workspace's unit
-  shows by its name, state and its own description, with no path in it
-  and no project as its owner, and names no path it watches; a transient
-  one's description, which is the command it was started with, is not
-  said. With no list set, no unit is private. While a list that is set
-  cannot be read, no description names a path, no transient unit's is
-  said, and every unit is treated as private.
-  Nothing under a private root is looked at to find a unit's or a job's
-  project. `service_read` refuses (code `private`) the log of a unit it
-  recognises as a private workspace's on Context Citadel's list: by its
-  name, or by a path in its unit file, folders, environment, sandbox
-  paths or commands, and a unit systemd cannot find counts as one. While the list cannot be read
-  it refuses every unit's log. Another unit's log lines say `[private]`
-  for a path under a private root (whole, to its quote or the line's end,
-  also as `~/…` or `~user/…`) and for a word holding a root's folder name
-  in any case, escape or punctuation (`"Retreat\x2dGrok"`, `retreats`), and
-  so do the systemd lines `event_list` adds to another unit's event.
-  `event_list` tells such a unit's events,
-  and a private workspace's heavy or GPU job's, by name and state only,
-  never with a line it logged, a command or a path, and while the list
-  cannot be read it tells every unit and job that way. `timer_list` shows
-  a private workspace's timer, or one starting its service, by name, state,
-  description and run times only, never its command or a path, and while
-  the list cannot be read it shows every timer that way. `heavy_show` gives
-  heavy jobs as counts and durations only, so a private workspace's
-  jobs show as numbers among the rest. `heavy_list` lists heavy and GPU
-  jobs one by one with their project, program and session. A job in a
-  private workspace, in a folder above one or in a folder that is not known
-  tells its times and sizes only, and so does every job while the list, or
-  the record of which folders jobs ran in, cannot be read. No session is
-  named, by name or id, that the meter saw under a name holding a private
-  root's folder name as a word. What is heavy on the machine
-  (`host_show`, the Machine page) gives no working folder for a process
-  in a private workspace, nor for any while the list cannot be read. An
-  error about the list names only its file, never a root.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client may ask
@@ -241,7 +209,7 @@ tests are in `kit/node-kit/tests/areas.rs`.
   again, with a line of its own. A call that a stopping node or a crash in the
   command cuts off leaves no line.
   Only a set the node's own config names is left out, since its calls can
-  hold a private workspace's words.
+  hold what only that connector may read.
 - **A new client is told.** The door tells apart clients by their set, the
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, raises a notice: this is

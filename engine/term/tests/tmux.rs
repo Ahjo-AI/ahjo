@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ahjo_term::engine::{Engine, PaneUpdate, Sent};
+use ahjo_term::engine::{Engine, PaneUpdate, Sent, Typed, Typist, Untaken};
 use ahjo_term::search::Target;
 use ahjo_testkit::tmux::*;
 
@@ -186,20 +186,15 @@ async fn holds_every_pane_and_matches_tmux() {
         "Enter",
     ]);
     server.run(&["send-keys", "-t", "beta", "seq 1 40", "Enter"]);
-    for session in ["alpha", "beta"] {
+    // The two also match before the shell has printed anything.
+    for (session, printed) in [("alpha", "after seeding"), ("beta", "\n40\n")] {
         eventually(&format!("{session} to match capture-pane"), || {
             let ours = normalise(&pane_text(&engine, session)?);
             let theirs = normalise(&capture(&server, session));
-            (ours == theirs).then_some(())
+            (ours == theirs && ours.contains(printed)).then_some(())
         })
         .await;
     }
-    assert!(
-        pane_text(&engine, "alpha")
-            .unwrap()
-            .contains("after seeding")
-    );
-    assert!(pane_text(&engine, "beta").unwrap().contains("40"));
 
     // Sessions come and go without a restart.
     server.new_session("gamma", 90, 20);
@@ -794,6 +789,14 @@ async fn sent_text_arrives_intact() {
     assert_eq!(delivered_text("no enter", false, false).await, "no enter");
 }
 
+async fn paste(engine: &Engine, pane: u32, text: &str) {
+    let (untaken, _rx) = tokio::sync::mpsc::unbounded_channel();
+    engine
+        .type_input(pane, Typed::Paste(text.into()), Typist { pane, untaken })
+        .await
+        .unwrap();
+}
+
 /// ahjo-hc9t: control characters in the text ended the paste early, and what
 /// followed them was read as keys. Read raw: `cat -v` would hide the change.
 #[tokio::test(flavor = "multi_thread")]
@@ -814,9 +817,7 @@ async fn pasted_text_cannot_end_its_paste_or_press_a_key() {
     let text = format!("{plain}\none\r\ntwo\rthree\x1b[201~\x03\x08\x7f\u{9b}201~\u{85}end");
     let sent = engine.deliver(pane, text.clone(), false).await;
     sent.unwrap().await.expect("tmux took the text");
-    // A person's paste in the app comes as keys, with its marks on.
-    let own = format!("\x1b[200~{text}\x1b[201~");
-    engine.send_input(pane, own.into_bytes()).await.unwrap();
+    paste(&engine, pane, &text).await;
     let read = eventually("both pastes to end", || {
         let read = std::fs::read_to_string(&file).ok()?;
         (read.matches("end\x1b[201~").count() == 2).then_some(read)
@@ -850,23 +851,56 @@ async fn text_sent_to_bash_after_escape_arrives_whole() {
     engine.stop().await;
 }
 
-/// ahjo-61vi: the paste a person makes in the app, which goes in as keys.
+/// A pane in copy mode takes no paste: whoever pasted hears of it, and the
+/// next one lands once the mode is left.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_users_own_paste_after_escape_arrives_whole_in_bash() {
+async fn a_paste_that_a_tmux_mode_keeps_out_is_told() {
     let Some(server) = Server::start() else {
         return;
     };
-    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
-    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let program = "stty raw -echo; printf ready; exec cat";
+    server.run(&["new-session", "-d", "-s", "modes", "-x", "80", program]);
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
-    read_text(&engine, pane, "$ ").await;
-    // The draft is kept, and the Enter typed at once comes after the paste.
-    for keys in ["echo a", "\x1b", "\x1b[200~b-$((40+2))\x1b[201~", "\r"] {
-        engine.send_input(pane, keys.into()).await.unwrap();
-    }
-    read_text(&engine, pane, "\nab-42").await;
+    read_text(&engine, pane, "ready").await;
+    server.run(&["copy-mode", "-t", "modes"]);
+    let (untaken, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let by = Typist { pane, untaken };
+    let kept_out = Typed::Paste("lost".into());
+    engine.type_input(pane, kept_out, by.clone()).await.unwrap();
+    assert_eq!(told.recv().await, Some((pane, Untaken::Refused)));
+    server.run(&["send-keys", "-t", "modes", "-X", "cancel"]);
+    let taken = Typed::Paste("landed".into());
+    engine.type_input(pane, taken, by).await.unwrap();
+    read_text(&engine, pane, "readylanded").await;
+    assert!(told.try_recv().is_err());
     engine.stop().await;
+}
+
+/// Without bracketed paste the program gets plain terminal line endings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_reader_gets_the_users_paste_without_marks() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = server.dir().join("plain");
+    let program = format!(
+        "stty raw -echo; printf 'ready'; exec cat > {}",
+        file.display()
+    );
+    server.run(&["new-session", "-d", "-s", "plain", &program]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "ready").await;
+    paste(&engine, pane, "a\r\nb\nc\x03").await;
+    engine.send_input(pane, b"!".to_vec()).await.unwrap();
+    let read = eventually("the key after the paste", || {
+        let read = std::fs::read(&file).ok()?;
+        read.ends_with(b"!").then_some(read)
+    })
+    .await;
+    engine.stop().await;
+    assert_eq!(read, b"a\rb\rc^C!");
 }
 
 /// Enter alone after a lone Escape was taken as part of the key too.
@@ -921,9 +955,9 @@ async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
         let sent = engine.deliver(pane, "text".into(), false).await;
         sent.unwrap().await.expect("tmux took the text");
         read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
-        for keys in ["\x1b", "\x1b[200~own\x1b[201~", "x"] {
-            engine.send_input(pane, keys.into()).await.unwrap();
-        }
+        engine.send_input(pane, vec![0x1b]).await.unwrap();
+        paste(&engine, pane, "own").await;
+        engine.send_input(pane, b"x".to_vec()).await.unwrap();
         read_text(&engine, pane, "text^[[201~^[^[[200~own^[[201~x").await;
     }
     engine.stop().await;

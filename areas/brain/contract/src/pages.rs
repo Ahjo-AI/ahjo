@@ -34,6 +34,8 @@ pub const BASE_REQUIRED: &str = "base_required";
 pub const PAGE_EXISTS: &str = "page_exists";
 /// Somebody's uncommitted change is in the way.
 pub const PAGE_EDITED: &str = "page_edited";
+/// Not exactly one section of the page has that name.
+pub const SECTION_UNCLEAR: &str = "section_unclear";
 /// A text to replace is not in the page exactly once.
 pub const EDIT_UNCLEAR: &str = "edit_unclear";
 /// An interrupted write has files that nobody has settled.
@@ -55,6 +57,9 @@ pub const UNKNOWN_VERSION: &str = "unknown_version";
 pub struct PageShow {
     /// Its slug, its path in the brain, its title or an alias.
     pub page: String,
+    /// Only the section of this name, as a search gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 /// Find pages by word, the best first. A misspelt word finds the nearest ones.
@@ -602,6 +607,10 @@ pub struct FoundPage {
     pub coverage: f64,
     /// The slugs of pages that say they replace it.
     pub superseded_by: Vec<String>,
+    /// The day of the last commit that changed it, such as 2031-02-03. None
+    /// where Git has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_on: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -638,7 +647,7 @@ pub struct PageShown {
     pub page: PageLine,
     /// Its file, on the machine the brain is on.
     pub file: String,
-    /// The whole file as it is.
+    /// The whole file as it is, or the section asked for.
     pub text: String,
     /// How many lines its frontmatter is, which the text begins with.
     #[serde(default)]
@@ -663,6 +672,20 @@ pub struct PageShown {
     pub links: Vec<LinkedPage>,
     /// Pages whose text links to it, but for those it links to itself.
     pub linked_from: Vec<PageLine>,
+    /// What part of the page the text is, where a section was asked for. The
+    /// answer then has no version, and not what the page names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<ShownSection>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ShownSection {
+    pub name: String,
+    /// The line of the file it begins at, from 0.
+    pub line: usize,
+    /// How many characters it has, of how many in the whole file.
+    pub letters: usize,
+    pub of: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -994,9 +1017,10 @@ pub struct SpannedCommit {
     /// Whose Git made it. The user's own also makes the commits of agents
     /// and chats.
     pub author: String,
-    /// The chat that signed it, or the co-authors it names. None when the
-    /// commit does not say, so whether the user or an agent made the change
-    /// is not known.
+    /// Who the commit says made the change, which nothing proves: the chat
+    /// that signed it, the agent's session, or the co-authors it names. None
+    /// when the commit does not say, so whether the user or an agent made the
+    /// change is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     pub message: String,

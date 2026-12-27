@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use ahjo_host::history;
-use ahjo_host::meter::hours::{self, PrivateList};
+use ahjo_host::meter::hours;
 use ahjo_host_contract::claims::{GpuNeed, WaitReason};
 use ahjo_host_contract::history::{HeavyList, HeavyListed, JobOutcome, PastJob};
 use ahjo_host_contract::record::Measured;
@@ -19,24 +19,15 @@ const GIB: u64 = 1 << 30;
 
 struct Records {
     dir: PathBuf,
-    private: PrivateList,
 }
 
 impl Records {
     fn new(label: &str) -> Records {
         let dir = ahjo_testkit::fresh_dir(label);
-        let list = dir.join("private.json");
-        std::fs::write(&list, r#"{"roots": [{"path": "/w/secret"}]}"#).unwrap();
         for file in ["claims.jsonl", "groups.jsonl", "attribution.jsonl"] {
             std::fs::write(dir.join(file), "").unwrap();
         }
-        Records {
-            dir,
-            private: PrivateList {
-                list: Some(list),
-                home: None,
-            },
-        }
+        Records { dir }
     }
 
     fn add(&self, file: &str, line: Value) {
@@ -151,7 +142,7 @@ impl Records {
     }
 
     fn show(&self, args: HeavyList) -> HeavyListed {
-        history::show(Some(&self.dir), &self.private, args, "n".into(), NOW).unwrap()
+        history::show(Some(&self.dir), args, "n".into(), NOW).unwrap()
     }
 }
 
@@ -291,63 +282,6 @@ fn a_job_the_meter_no_longer_finds_does_not_run_for_good() {
 }
 
 #[test]
-fn a_private_job_tells_times_and_sizes_only() {
-    let r = Records::new("history-private");
-    let at = NOW - HOUR;
-    let not_known = json!({"not_measured": "gone"});
-    for (n, folder) in [json!("/w/secret/plan"), not_known].into_iter().enumerate() {
-        let (claim, unit) = (format!("p{n}"), format!("heavy-p{n}.scope"));
-        r.asked(&claim, at, "heavy", folder);
-        r.granted(&claim, at + 5, Some(&unit));
-        r.appeared(&unit, at + 6, "secret-session");
-        r.sample(&unit, at + 2000, 10 * MIB, 10 * MIB);
-    }
-    let shown = r.show(HeavyList::default());
-    for claim in ["p0", "p1"] {
-        let p = job(&shown, claim);
-        assert!(p.withheld);
-        assert_eq!(p.held_at_least, Measured::Value(10 * MIB));
-        let text = serde_json::to_string(p).unwrap();
-        for word in ["secret", "plan", "cargo", "key-p", "claude"] {
-            assert!(!text.contains(word), "{word}: {text}");
-        }
-    }
-    // Asking for a private session or project finds nothing, so an empty
-    // answer does not confirm it either.
-    for args in [
-        HeavyList {
-            session: Some("secret-session".into()),
-            ..Default::default()
-        },
-        HeavyList {
-            session: Some("key-p0".into()),
-            ..Default::default()
-        },
-        HeavyList {
-            project: Some("plan".into()),
-            ..Default::default()
-        },
-    ] {
-        assert!(r.show(args).jobs.is_empty());
-    }
-}
-
-#[test]
-fn while_the_private_list_does_not_read_no_job_is_named() {
-    let mut r = Records::new("history-unread");
-    r.private.list = Some(r.dir.join("missing.json"));
-    r.asked("a", NOW - HOUR, "heavy", json!("/w/ahjo"));
-    let shown = r.show(HeavyList::default());
-    assert!(shown.unnamed.is_some());
-    let a = job(&shown, "a");
-    assert!(a.withheld);
-    assert_eq!(
-        (&a.project, &a.program, &a.harness_session),
-        (&None, &None, &None)
-    );
-}
-
-#[test]
 fn the_span_the_project_the_session_and_the_limit_choose_the_jobs() {
     let r = Records::new("history-choose");
     r.asked("old", NOW - 30 * HOUR, "heavy", json!("/w/ahjo"));
@@ -425,7 +359,7 @@ fn the_span_the_project_the_session_and_the_limit_choose_the_jobs() {
             ..all()
         },
     ] {
-        assert!(history::show(Some(&r.dir), &r.private, bad, "n".into(), NOW).is_err());
+        assert!(history::show(Some(&r.dir), bad, "n".into(), NOW).is_err());
     }
 }
 
@@ -456,50 +390,15 @@ fn a_gpu_job_is_named_and_measured_by_the_heavy_job_it_ran_through() {
     assert_eq!(heavy.within.as_deref(), Some("gpu"));
 }
 
+/// Hours of records hold jobs whose folder was once left out, by a word in
+/// its place: they read as they stand.
 #[test]
-fn a_job_the_meter_saw_in_a_private_folder_is_not_named_by_its_claim() {
-    let r = Records::new("history-attributed");
-    let at = NOW - HOUR;
-    // The claim's folder is the nearest project above the private one.
-    r.asked("above", at, "heavy", json!("/w"));
-    r.asked("seen", at + 1, "heavy", json!("/w/ahjo"));
-    r.granted("seen", at + 5, Some("heavy-s.scope"));
-    r.appeared_in("heavy-s.scope", at + 6, "lead", "/w/secret");
-    r.asked_within("inside", at + 7, "heavy", json!("/w/ahjo"), Some("seen"));
-    r.granted("inside", at + 8, Some("heavy-i.scope"));
-    r.appeared("heavy-i.scope", at + 9, "desk-secret");
+fn a_job_recorded_by_a_word_in_its_folders_place_still_reads() {
+    let r = Records::new("history-old-folder");
+    r.asked("a", NOW - HOUR, "heavy", json!("private workspace"));
     let shown = r.show(HeavyList::default());
-    for claim in ["above", "seen"] {
-        let job = job(&shown, claim);
-        assert!(job.withheld, "{claim}");
-        assert_eq!((&job.project, &job.session), (&None, &None), "{claim}");
-    }
-    // A public job may be named, but not what ties it to the private one.
-    let inside = job(&shown, "inside");
-    assert_eq!(inside.project.as_deref(), Some("ahjo"));
-    assert_eq!((&inside.within, &inside.session), (&None, &None));
-    assert_eq!(inside.harness_session, None);
-}
-
-#[test]
-fn a_job_recorded_without_its_private_folder_is_not_named() {
-    let r = Records::new("history-private-folder");
-    let at = NOW - HOUR;
-    let private = ahjo_host_contract::record::PRIVATE_FOLDER;
-    // By its claim, and by what the meter saw though the claim named one.
-    r.asked("a", at, "heavy", json!(private));
-    r.granted("a", at, Some("heavy-a.scope"));
-    r.appeared_in("heavy-a.scope", at, "lead", private);
-    r.asked("b", at, "heavy", json!("/w/ahjo"));
-    r.granted("b", at, Some("heavy-b.scope"));
-    r.appeared_in("heavy-b.scope", at, "lead", private);
-    let shown = r.show(HeavyList::default());
-    for claim in ["a", "b"] {
-        let job = serde_json::to_string(job(&shown, claim)).unwrap();
-        for word in ["cargo", "lead", "ahjo", private] {
-            assert!(!job.contains(word), "{word} in {job}");
-        }
-    }
+    let project = job(&shown, "a").project.as_deref();
+    assert_eq!(project, Some("private workspace"));
 }
 
 #[test]
@@ -536,7 +435,7 @@ fn only_the_days_the_listed_jobs_ran_in_are_read() {
 fn a_refused_job_is_named_by_another_of_its_session() {
     let r = Records::new("history-session");
     let at = NOW - HOUR;
-    for (session, name) in [("a", "lead"), ("b", "desk-secret")] {
+    for (session, name) in [("a", "lead"), ("b", "desk")] {
         let unit = format!("heavy-{session}.scope");
         let (seen, refused) = (format!("{session}.seen"), format!("{session}.refused"));
         r.asked(&seen, at, "heavy", json!("/w/ahjo"));
@@ -557,21 +456,18 @@ fn a_refused_job_is_named_by_another_of_its_session() {
     };
     assert_eq!(of("lead").jobs.len(), 2);
     assert_eq!(of("key-a").jobs.len(), 2);
-    // A session under a private name is told by neither its name nor its
-    // id, on any of its jobs.
-    assert!(of("desk-secret").jobs.is_empty());
-    assert!(of("key-b").jobs.is_empty());
+    assert_eq!(of("desk").jobs.len(), 2);
+    assert_eq!(of("key-b").jobs.len(), 2);
 }
 
 #[test]
-fn without_the_attribution_no_job_is_named() {
+fn without_the_attribution_a_job_is_named_by_its_claim() {
     let r = Records::new("history-no-attribution");
     std::fs::remove_file(r.dir.join("attribution.jsonl")).unwrap();
     r.asked("a", NOW - HOUR, "heavy", json!("/w/ahjo"));
     let shown = r.show(HeavyList::default());
-    assert!(job(&shown, "a").withheld);
+    assert_eq!(job(&shown, "a").project.as_deref(), Some("ahjo"));
     assert!(shown.not_read.iter().any(|why| why.contains("attribution")));
-    assert!(shown.unnamed.is_some());
 }
 
 /// Host's claims stand beside the others: measured by the scope `granted`

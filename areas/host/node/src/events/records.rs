@@ -5,7 +5,6 @@
 //! for memory; a GPU job is a claim of gpu-lock's, or of Host's with the graphics card,
 //! released with a nonzero exit. A job of Host's without the card that only
 //! exits so is not told: a build with a red test is no event of the machine's.
-//! A job under a private workspace is told as one, never by its folder or program.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -20,20 +19,18 @@ use ahjo_host_contract::{
 
 use super::{Read, Window};
 use crate::heavy::unread_claims;
-use crate::meter::hours::{HEAVY_JOB, PRIVATE_JOB, PrivateList};
+use crate::meter::hours::{HEAVY_JOB, job_name};
 use crate::meter::{host_unit, is_job};
 
-/// What a job is told by, and whether that hides it.
+/// What a job is told by.
 struct Named {
     name: String,
     program: Option<String>,
     owner: Option<String>,
-    is_private: bool,
 }
 
 /// How a job of `kind` (`heavy`, `GPU`) named `name` is called at the
-/// start of a sentence: `Heavy job ahjo`, `Private heavy job` (a private
-/// workspace's), or `A heavy job` when nothing names it.
+/// start of a sentence: `Heavy job ahjo`, or `A heavy job` when nothing names it.
 fn called(kind: &str, name: &str) -> String {
     let within = match kind {
         "Heavy" => "heavy",
@@ -41,25 +38,23 @@ fn called(kind: &str, name: &str) -> String {
     };
     match name {
         HEAVY_JOB => format!("A {within} job"),
-        PRIVATE_JOB => format!("Private {within} job"),
         _ => format!("{kind} job {name}"),
     }
 }
 
 /// Reads the jobs in `window` from the records in `dir`. It reads files
 /// line by line and blocks: call it off the async threads.
-pub(super) fn read(dir: Option<&Path>, list: &PrivateList, window: Window) -> Read {
+pub(super) fn read(dir: Option<&Path>, window: Window) -> Read {
     let source = MachineEventSource::JobRecords;
     let Some(dir) = dir else {
         return Read::not_read(source, "this node keeps no records ([host] records)");
     };
-    let privacy = crate::meter::hours::Privacy::read(list);
     let mut not_read = Vec::new();
     let mut events = Vec::new();
     let mut starts = Vec::new();
     let groups = dir.join("groups.jsonl");
     let mut told = HashSet::new();
-    match heavy(dir, &privacy, window) {
+    match heavy(dir, window) {
         Ok(found) => {
             for (unit, event) in found {
                 told.insert(unit);
@@ -70,7 +65,7 @@ pub(super) fn read(dir: Option<&Path>, list: &PrivateList, window: Window) -> Re
         Err(e) => not_read.push(format!("groups.jsonl: {e}")),
     }
     let claims = dir.join("claims.jsonl");
-    match gpu(&claims, &privacy, window, &told) {
+    match gpu(&claims, window, &told) {
         Ok((found, unread)) => {
             events.extend(found);
             not_read.extend(unread_claims(unread));
@@ -131,19 +126,12 @@ fn first_at(file: &Path) -> Option<u64> {
     at_of(&first)
 }
 
-fn named(
-    privacy: &crate::meter::hours::Privacy,
-    folder: Option<&str>,
-    program: Option<&str>,
-) -> Named {
-    let name = privacy.job_name(folder, program);
-    let is_private = privacy.unread().is_some() || folder.is_some_and(|f| !privacy.may_name(f));
-    let owner = (!is_private && folder.is_some() && name != HEAVY_JOB).then(|| name.clone());
+fn named(folder: Option<&str>, program: Option<&str>) -> Named {
+    let name = job_name(folder, program);
     Named {
-        program: (!is_private).then(|| program.map(str::to_owned)).flatten(),
+        owner: (folder.is_some() && name != HEAVY_JOB).then(|| name.clone()),
+        program: program.map(str::to_owned),
         name,
-        owner,
-        is_private,
     }
 }
 
@@ -156,11 +144,7 @@ fn for_memory(end: &GroupEnding) -> bool {
 }
 
 /// The heavy jobs that failed or were stopped for memory, each with its unit.
-fn heavy(
-    dir: &Path,
-    privacy: &crate::meter::hours::Privacy,
-    window: Window,
-) -> std::io::Result<Vec<(String, MachineEvent)>> {
+fn heavy(dir: &Path, window: Window) -> std::io::Result<Vec<(String, MachineEvent)>> {
     let mut jobs: HashMap<String, GroupAppeared> = HashMap::new();
     let mut ended: Vec<GroupEnded> = Vec::new();
     // Only a heavy job's appearing and a bad ending in the window are
@@ -216,7 +200,6 @@ fn heavy(
         .map(|(e, appeared, at)| {
             let a = who.get(&e.group);
             let job = named(
-                privacy,
                 a.and_then(|a| a.project_folder.value()).map(String::as_str),
                 a.and_then(|a| a.program.value()).map(String::as_str),
             );
@@ -233,51 +216,35 @@ fn heavy(
                     None => format!("{} failed", called("Heavy", &job.name)),
                 },
             };
-            let detail = match job.is_private {
-                true => format!(
-                    "A heavy job in a private workspace (or one that could not be told) {}.",
-                    if for_memory {
-                        "was stopped for memory"
-                    } else {
-                        "failed"
-                    }
+            let program = job
+                .program
+                .as_deref()
+                .map(|p| format!(" running {p}"))
+                .unwrap_or_default();
+            let kills = match (end.kernel_oom_kills, end.oomd_killed) {
+                (0, None | Some(0)) => String::new(),
+                (kernel, oomd) => format!(
+                    " The kernel's OOM killer killed {kernel} of its processes{}.",
+                    oomd.filter(|n| *n > 0)
+                        .map(|n| format!(" and systemd-oomd {n}"))
+                        .unwrap_or_default()
                 ),
-                false => {
-                    let program = job
-                        .program
-                        .as_deref()
-                        .map(|p| format!(" running {p}"))
-                        .unwrap_or_default();
-                    let kills = match (end.kernel_oom_kills, end.oomd_killed) {
-                        (0, None | Some(0)) => String::new(),
-                        (kernel, oomd) => format!(
-                            " The kernel's OOM killer killed {kernel} of its processes{}.",
-                            oomd.filter(|n| *n > 0)
-                                .map(|n| format!(" and systemd-oomd {n}"))
-                                .unwrap_or_default()
-                        ),
-                    };
-                    format!(
-                        "{}{program} ({unit}) ended with systemd's result {result}.{kills}",
-                        called("Heavy", &job.name)
-                    )
-                }
             };
-            // A private job's scope is not named either: it is the only
-            // tie between its event and the job's other records.
-            let shown = !job.is_private;
+            let detail = format!(
+                "{}{program} ({unit}) ended with systemd's result {result}.{kills}",
+                called("Heavy", &job.name)
+            );
             let event = MachineEvent {
                 id: format!("group:{}", e.group),
                 source: MachineEventSource::JobRecords,
                 at,
                 kind: MachineEventKind::Job,
-                unit: shown.then(|| unit.clone()),
-                manager: (shown && appeared.uid == Some(own)).then_some(ProcessManager::User),
+                unit: Some(unit.clone()),
+                manager: (appeared.uid == Some(own)).then_some(ProcessManager::User),
                 process: None,
                 owner: job.owner,
                 text,
                 detail,
-                is_private: job.is_private,
             };
             (unit.clone(), event)
         })
@@ -288,7 +255,6 @@ fn heavy(
 /// Host's in a unit already `told`.
 fn gpu(
     claims: &Path,
-    privacy: &crate::meter::hours::Privacy,
     window: Window,
     told: &HashSet<String>,
 ) -> std::io::Result<(Vec<MachineEvent>, usize)> {
@@ -349,26 +315,29 @@ fn gpu(
                 return None;
             }
             let job = named(
-                privacy,
-                asked.as_ref().and_then(|a| a.project_folder.value()).map(String::as_str),
-                asked.as_ref().and_then(|a| a.program.value()).map(String::as_str),
+                asked
+                    .as_ref()
+                    .and_then(|a| a.project_folder.value())
+                    .map(String::as_str),
+                asked
+                    .as_ref()
+                    .and_then(|a| a.program.value())
+                    .map(String::as_str),
             );
             let signal = if exit > 128 {
                 format!(" (signal {})", exit - 128)
             } else {
                 String::new()
             };
-            let detail = match job.is_private {
-                true => format!(
-                    "A GPU job in a private workspace (or one that could not be told) ended with exit {exit}{signal}."
-                ),
-                false => format!(
-                    "{}{} ended with exit {exit}{signal}, as {} recorded it.",
-                    called("GPU", &job.name),
-                    job.program.as_deref().map(|p| format!(" running {p}")).unwrap_or_default(),
-                    if is_hosts { "Host" } else { "gpu-lock" }
-                ),
-            };
+            let detail = format!(
+                "{}{} ended with exit {exit}{signal}, as {} recorded it.",
+                called("GPU", &job.name),
+                job.program
+                    .as_deref()
+                    .map(|p| format!(" running {p}"))
+                    .unwrap_or_default(),
+                if is_hosts { "Host" } else { "gpu-lock" }
+            );
             Some(MachineEvent {
                 id: format!("claim:{claim}"),
                 source: MachineEventSource::JobRecords,
@@ -385,7 +354,6 @@ fn gpu(
                     false => format!("{} failed", called("GPU", &job.name)),
                 },
                 detail,
-                is_private: job.is_private,
             })
         })
         .collect();
@@ -422,14 +390,11 @@ mod tests {
         .to_string()
     }
 
-    /// Records in a folder of the test's own, with a private root in it.
-    fn records(label: &str) -> (PathBuf, PrivateList, String) {
+    /// Records in a folder of the test's own.
+    fn records(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ahjo-events-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let hideaway = dir.join("hideaway").display().to_string();
-        let list = dir.join("private-workspaces.json");
-        std::fs::write(&list, json!({"roots": [{"path": hideaway}]}).to_string()).unwrap();
         let groups = [
             json!({"event": "started", "v": 1, "at": 500, "node": "n", "build": "b",
                    "boot_id": "x", "gap_from": null, "continuing": []})
@@ -442,13 +407,17 @@ mod tests {
                 "heavy-d.scope",
                 &format!("{SLICE}/heavy-d.scope"),
             ),
-            appeared("g-hidden", "host-e.scope", &format!("{HOSTS}/host-e.scope")),
+            appeared(
+                "g-host-oom",
+                "host-e.scope",
+                &format!("{HOSTS}/host-e.scope"),
+            ),
             appeared("g-service", "web.service", "user.slice/web.service"),
             ended("g-oom", 2000, "oom-kill", false, 1),
             ended("g-fail", 3000, "exit-code", false, 0),
             ended("g-ok", 4000, "success", false, 0),
             ended("g-stopped", 5000, "signal", true, 0),
-            ended("g-hidden", 6000, "oom-kill", false, 2),
+            ended("g-host-oom", 6000, "oom-kill", false, 2),
             // Not a heavy job's.
             ended("g-service", 7000, "exit-code", false, 0),
         ];
@@ -456,27 +425,23 @@ mod tests {
         let who = [
             attributed("g-oom", "/srv/ahjo", "cargo"),
             attributed("g-fail", "/srv/korpi", "python3"),
-            attributed("g-hidden", &format!("{hideaway}/book"), "secret-tool"),
+            attributed("g-host-oom", "/srv/garden", "python3"),
         ];
         std::fs::write(dir.join("attribution.jsonl"), who.join("\n") + "\n").unwrap();
         let sample = include_str!("../../../contract/tests/claims-sample.jsonl");
         std::fs::write(dir.join("claims.jsonl"), sample).unwrap();
-        let private = PrivateList {
-            list: Some(list),
-            home: None,
-        };
-        (dir, private, hideaway)
+        dir
     }
 
     #[test]
     fn heavy_jobs_that_failed_or_ran_out_of_memory_are_told_once_each() {
-        let (dir, private, hideaway) = records("heavy");
+        let dir = records("heavy");
         let window = Window {
             from: 0,
             until: 1_900_000_000_000,
             now: 1_000_000,
         };
-        let read = read(Some(&dir), &private, window);
+        let read = read(Some(&dir), window);
         assert_eq!(read.source.not_read, None);
         // The later of groups.jsonl's start and claims.jsonl's.
         let claims_began =
@@ -485,14 +450,7 @@ mod tests {
         let seen: Vec<_> = read
             .events
             .iter()
-            .map(|e| {
-                (
-                    e.id.as_str(),
-                    e.text.as_str(),
-                    e.owner.as_deref(),
-                    e.is_private,
-                )
-            })
+            .map(|e| (e.id.as_str(), e.text.as_str(), e.owner.as_deref()))
             .collect();
         assert_eq!(
             &seen[..3],
@@ -500,32 +458,18 @@ mod tests {
                 (
                     "group:g-oom",
                     "Heavy job ahjo was stopped for memory",
-                    Some("ahjo"),
-                    false
+                    Some("ahjo")
                 ),
+                ("group:g-fail", "Heavy job korpi failed", Some("korpi")),
                 (
-                    "group:g-fail",
-                    "Heavy job korpi failed",
-                    Some("korpi"),
-                    false
-                ),
-                (
-                    "group:g-hidden",
-                    "Private heavy job was stopped for memory",
-                    None,
-                    true
+                    "group:g-host-oom",
+                    "Heavy job garden was stopped for memory",
+                    Some("garden")
                 ),
             ]
         );
-        let hidden = &read.events[2];
-        // A private job's scope is not named; another's is.
-        assert_eq!(
-            (hidden.unit.as_deref(), hidden.manager.as_ref()),
-            (None, None)
-        );
         assert_eq!(read.events[0].unit.as_deref(), Some("heavy-a.scope"));
         assert_eq!(read.events[1].unit.as_deref(), Some("host-b.scope"));
-        assert!(!hidden.detail.contains("secret-tool") && !hidden.detail.contains(&hideaway));
         assert!(
             read.events[0].detail.contains("cargo"),
             "{}",
@@ -557,13 +501,13 @@ mod tests {
     /// without the card that only exits badly is not told.
     #[test]
     fn hosts_failed_gpu_jobs_are_told_once_and_unread_claims_are_counted() {
-        let (dir, private, _) = records("host");
+        let dir = records("host");
         let window = Window {
             from: 0,
             until: 1_900_000_000_000,
             now: 1_000_000,
         };
-        let before = read(Some(&dir), &private, window).events.len();
+        let before = read(Some(&dir), window).events.len();
         let claims = dir.join("claims.jsonl");
         let mut text = std::fs::read_to_string(&claims).unwrap();
         let sample = include_str!("../../../contract/tests/claims-sample.jsonl");
@@ -572,7 +516,7 @@ mod tests {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .find(|line| line["event"] == "asked" && line["by"] == "gpu_lock")
             .unwrap();
-        // `e` is the hidden job whose group told a stop for memory.
+        // `e` is the job whose group told a stop for memory.
         for (claim, has_card) in [("card", true), ("plain", false), ("e", true)] {
             let mut asked = like.clone();
             asked["claim"] = claim.into();
@@ -586,7 +530,7 @@ mod tests {
         }
         text += "\n{\"event\":\"released\",\"v\":1,\"bo\n";
         std::fs::write(&claims, text).unwrap();
-        let read = read(Some(&dir), &private, window);
+        let read = read(Some(&dir), window);
         assert_eq!(read.events.len(), before + 1);
         let event = read.events.last().unwrap();
         assert_eq!(
@@ -598,41 +542,6 @@ mod tests {
             read.source.not_read.as_deref(),
             Some("claims.jsonl: 1 line could not be read")
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// It may be one inside, of which no more was found.
-    #[test]
-    fn a_job_in_a_folder_above_a_private_one_names_neither_itself_nor_its_program() {
-        let (dir, private, _) = records("above");
-        let privacy = crate::meter::hours::Privacy::read(&private);
-        let above = named(&privacy, dir.to_str(), Some("secret-tool"));
-        assert_eq!((above.name.as_str(), above.is_private), (HEAVY_JOB, true));
-        assert_eq!((above.program, above.owner), (None, None));
-        let beside = named(&privacy, Some("/srv/ahjo"), Some("cargo"));
-        assert_eq!((beside.name.as_str(), beside.is_private), ("ahjo", false));
-        assert_eq!(beside.program.as_deref(), Some("cargo"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn without_the_private_list_no_job_is_named() {
-        let (dir, mut private, _) = records("unlisted");
-        private.list = Some(dir.join("missing.json"));
-        let window = Window {
-            from: 0,
-            until: 1_900_000_000_000,
-            now: 1_000_000,
-        };
-        let read = read(Some(&dir), &private, window);
-        assert!(!read.events.is_empty());
-        for e in &read.events {
-            assert!(e.is_private && e.owner.is_none(), "{e:?}");
-            assert!(
-                !e.detail.contains("cargo") && !e.text.contains("ahjo"),
-                "{e:?}"
-            );
-        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

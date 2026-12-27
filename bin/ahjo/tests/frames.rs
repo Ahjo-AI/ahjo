@@ -67,7 +67,6 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         }),
         issue: Some("bead:n:/srv/a#a-1".into()),
         dedicated: true,
-        private: Some(false),
         silent: true,
         active: Some(true),
         last: Some(1500),
@@ -287,6 +286,10 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         (
             "input",
             terminals::encode_up(&terminals::Up::Input(7, b"ls\r".to_vec())),
+        ),
+        (
+            "paste",
+            terminals::encode_up(&terminals::Up::Paste(7, "one\ntwo".into())),
         ),
         (
             "claim",

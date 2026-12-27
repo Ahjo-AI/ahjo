@@ -5,7 +5,7 @@
 use super::node_mark;
 use super::page::{Act, Geo, PEEK_SLOT, Terminals};
 use super::surface::NameAt;
-use crate::remote::SharedScreen;
+use crate::remote::{Remote, SharedScreen};
 use crate::remotes::PaneAt;
 use crate::store::layout::{self, Axis, Side as Edge, Split};
 use crate::store::send;
@@ -1989,13 +1989,24 @@ impl Terminals {
             self.hold(bytes, cx);
             return;
         };
+        self.input_to(pane, cx, |client, id| client.input(id, bytes));
+    }
+
+    fn input_to(
+        &mut self,
+        pane: PaneAt,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&mut Remote, u32),
+    ) {
         if let Some(s) = self.fleet.screen(&pane.node, pane.pane) {
             s.lock().term.selection = None;
         }
         if self.active_slot(cx) != PEEK_SLOT {
             self.uses_session(&pane, cx);
         }
-        self.fleet.input(&pane.node, pane.pane, bytes);
+        if let Some(client) = self.fleet.get_mut(&pane.node) {
+            send(client, pane.pane);
+        }
         self.flush(cx);
         if let Some(k) = self.slot_key(self.active_slot(cx)) {
             self.answered(&k, cx);
@@ -2145,26 +2156,21 @@ impl Terminals {
             return;
         };
         if self.holds_typing(cx) {
-            // Whether its program will take lines as one paste is not known
-            // yet; as typed keys, each line break would submit.
+            // Until the program is there a line break might submit.
             let line = text.trim_end_matches(['\n', '\r']);
             if line.contains(['\n', '\r']) {
                 let why = "The session is still starting; paste again once it is there.";
                 self.report(why, true, None);
                 self.flush(cx);
             } else {
-                self.send_input(line.as_bytes(), cx);
+                self.hold_paste(line, cx);
             }
             return;
         }
         let Some(pane) = self.focused_pane(cx) else {
             return;
         };
-        let bracketed = self
-            .fleet
-            .screen(&pane.node, pane.pane)
-            .is_some_and(|s| s.lock().mode().contains(TermMode::BRACKETED_PASTE));
-        self.send_input(&keys::paste(&text, bracketed), cx);
+        self.input_to(pane, cx, |client, id| client.paste(id, text));
     }
 
     fn selected_text(&self, i: usize) -> Option<String> {

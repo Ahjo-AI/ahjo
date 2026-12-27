@@ -18,8 +18,8 @@ use crate::place::Place;
 /// holds says whether `me` holds it. A pane whose screen asks the user
 /// something has the question. A session on another Unix user's tmux
 /// server names the user. A session whose agent reported has its last
-/// report (`crate::agent_events`). `place` tells its project and whether it
-/// is in a private workspace ([`crate::hub::Hub::place`]).
+/// report (`crate::agent_events`). `place` tells its project
+/// ([`crate::hub::Hub::place`]).
 ///
 /// The number of other clients is left out until it was counted after
 /// `since`, when `me` connected. Its app sizes a session that nobody else is
@@ -39,7 +39,6 @@ pub fn sessions(
             let cwd = facts.filter(|f| !f.path.is_empty()).map(|f| f.path.clone());
             let place = place(session);
             Session {
-                private: Some(place.private),
                 launch_folder: place.launch_folder,
                 project: place.project,
                 issue: facts.and_then(|f| f.issue.clone()),
@@ -245,23 +244,19 @@ mod tests {
             since,
             |session| match &session.facts {
                 Some(facts) => Place {
-                    private: false,
                     launch_folder: Some(facts.launch_folder.clone()),
                     project: Some(ahjo_terminals_contract::SessionProject {
                         folder: "/srv/app".into(),
                         name: "App".into(),
                     }),
                 },
-                None => Place {
-                    private: true,
-                    ..Place::default()
-                },
+                None => Place::default(),
             },
         );
         assert_eq!(frame[0], SESSIONS);
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
-            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","launch_folder":"/srv/app","project":{"folder":"/srv/app","name":"App"},"issue":"bead:n:/srv/app#app-1","dedicated":true,"created":1755600000,"private":false,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
+            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","launch_folder":"/srv/app","project":{"folder":"/srv/app","name":"App"},"issue":"bead:n:/srv/app#app-1","dedicated":true,"created":1755600000,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"active":false}]"#
         );
     }
 
@@ -288,7 +283,7 @@ mod tests {
         });
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
-            r#"[{"id":"$0","name":"a","panes":[],"private":false,"silent":true,"active":false}]"#
+            r#"[{"id":"$0","name":"a","panes":[],"silent":true,"active":false}]"#
         );
     }
 
@@ -317,11 +312,11 @@ mod tests {
         };
         assert_eq!(
             json(7),
-            r#"[{"id":"$0","name":"a","panes":[],"seat":"mine","private":false,"active":false}]"#
+            r#"[{"id":"$0","name":"a","panes":[],"seat":"mine","active":false}]"#
         );
         assert_eq!(
             json(8),
-            r#"[{"id":"$0","name":"a","panes":[],"seat":"other","private":false,"active":false}]"#
+            r#"[{"id":"$0","name":"a","panes":[],"seat":"other","active":false}]"#
         );
     }
 }

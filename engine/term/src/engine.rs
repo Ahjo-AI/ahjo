@@ -49,8 +49,8 @@ mod delivery;
 use answering::Answering;
 pub use answering::Unanswered;
 pub use delivery::{
-    Asked, Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, SCREEN_WAIT, Typist,
-    Untaken,
+    Asked, Delivering, HarnessGone, NotReady, NotSubmitted, PaneInputBlocked, SCREEN_WAIT, Typed,
+    Typist, Untaken,
 };
 use delivery::{Deliveries, Delivery, Left, Readiness, Withheld};
 
@@ -946,7 +946,7 @@ impl Engine {
     pub async fn send_input(&self, pane: PaneId, data: Vec<u8>) -> Result<()> {
         self.input(delivery::Input {
             pane,
-            data,
+            data: Typed::Keys(data),
             by: None,
         })
         .await
@@ -957,10 +957,10 @@ impl Engine {
     /// keys a silent server has no room for, with what `by` types there until
     /// it pauses: were the rest taken once the server answers, a line without
     /// its middle would be run.
-    pub async fn type_input(&self, pane: PaneId, data: Vec<u8>, by: Typist) -> Result<()> {
+    pub async fn type_input(&self, pane: PaneId, data: Typed, by: Typist) -> Result<()> {
         let now = tokio::time::Instant::now();
         if let Some(refused) = self.shared.state.lock().unwrap().refused.get_mut(&pane)
-            && refused.takes(&by, delivery::is_ctrl_c(&data), now)
+            && refused.takes(&by, data.is_ctrl_c(), now)
         {
             return Ok(());
         }
@@ -3779,7 +3779,10 @@ mod tests {
     fn queued(queue: &mut mpsc::Receiver<Request>) -> Vec<String> {
         std::iter::from_fn(|| queue.try_recv().ok())
             .map(|request| match request {
-                Request::Input(input) => String::from_utf8(input.data).unwrap(),
+                Request::Input(input) => match input.data {
+                    Typed::Keys(keys) => String::from_utf8(keys).unwrap(),
+                    Typed::Paste(text) => text,
+                },
                 Request::Release => "release".to_owned(),
                 Request::Claim { cols, .. } => format!("claim {cols}"),
                 _ => "other".to_owned(),
@@ -3797,7 +3800,7 @@ mod tests {
         let by = Typist { pane: 107, untaken };
         let types = async |keys: &str| {
             engine
-                .type_input(7, keys.as_bytes().to_vec(), by.clone())
+                .type_input(7, Typed::Keys(keys.as_bytes().to_vec()), by.clone())
                 .await
         };
         for _ in 0..64 {
@@ -3816,7 +3819,10 @@ mod tests {
         // Another client's keys are its own.
         let (untaken, mut other_told) = mpsc::unbounded_channel();
         let other = Typist { pane: 7, untaken };
-        engine.type_input(7, b"d".to_vec(), other).await.unwrap();
+        engine
+            .type_input(7, Typed::Keys(b"d".to_vec()), other)
+            .await
+            .unwrap();
         assert_eq!(queued(&mut queue), ["d"]);
         assert!(told.try_recv().is_err() && other_told.try_recv().is_err());
 

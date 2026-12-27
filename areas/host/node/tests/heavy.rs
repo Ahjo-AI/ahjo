@@ -19,7 +19,7 @@ const BOOTED: u64 = NOW - 10 * DAY;
 const SLICE: &str = "user.slice/user-1000.slice/user@1000.service/heavyjobs.slice";
 const HOSTS: &str = "user.slice/user-1000.slice/user@1000.service/hostjobs.slice";
 /// What a claim carries that must never reach the answer.
-const PRIVATE: [&str; 5] = [
+const UNTOLD: [&str; 5] = [
     "/home/u/secret-project",
     "secret-program",
     "%77",
@@ -87,9 +87,9 @@ impl Records {
         self.add(
             "claims.jsonl",
             json!({"event": "asked", "v": 1, "boot_id": boot, "claim": claim, "at": at, "lost": 0,
-                   "by": by, "how": "run", "pid": pid, "program": PRIVATE[1],
-                   "user": {"uid": 1000, "name": PRIVATE[4]}, "project_folder": PRIVATE[0],
-                   "session": {"tmux_pane": PRIVATE[2], "harness": "claude-code", "key": PRIVATE[3]},
+                   "by": by, "how": "run", "pid": pid, "program": UNTOLD[1],
+                   "user": {"uid": 1000, "name": UNTOLD[4]}, "project_folder": UNTOLD[0],
+                   "session": {"tmux_pane": UNTOLD[2], "harness": "claude-code", "key": UNTOLD[3]},
                    "within": null, "priority": null,
                    "declared": {"wsl_memory": 1, "windows_memory": null, "gpu": null},
                    "applied": {"wsl_memory": 1, "windows_memory": 0, "gpu": null},
@@ -286,7 +286,7 @@ fn the_jobs_are_counted_and_their_waits_measured() {
     // Nothing of a claim's but its times crosses: no command, folder,
     // session or user.
     let reply = serde_json::to_string(&shown).unwrap();
-    for word in PRIVATE {
+    for word in UNTOLD {
         assert!(!reply.contains(word), "{word} in {reply}");
     }
 }

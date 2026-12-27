@@ -25,13 +25,12 @@ const FRESH: Duration = Duration::from_secs(10);
 
 /// How long a read waits for one of the same folder that began before it. A
 /// disk that does not answer holds up each such caller this long, and its
-/// sessions stay private.
+/// sessions show no project.
 const ANOTHERS: Duration = Duration::from_secs(5);
 
 /// Where a session stands, as the sessions list says it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Place {
-    pub private: bool,
     /// The folder it was started in, while known.
     pub launch_folder: Option<String>,
     pub project: Option<SessionProject>,
@@ -40,21 +39,8 @@ pub struct Place {
 /// What a folder is on disk, as last read.
 #[derive(Clone, PartialEq)]
 struct Read {
-    /// The paths it goes by ([`ways`]). A folder that has gone keeps those
-    /// it had, so it stays private if it was; for one gone before it was
-    /// ever read they are not known.
+    /// The paths it goes by ([`ways`]); a folder that has gone has none.
     ways: Vec<PathBuf>,
-    gone: bool,
-    /// Why it is not known what the folder stands for: it may be a private
-    /// one.
-    unknown: Option<String>,
-}
-
-/// What [`Places::of`] tells of a folder.
-pub struct Found {
-    /// The paths it goes by; `None` when it may go by others not known.
-    pub ways: Option<Vec<PathBuf>>,
-    pub project: Option<SessionProject>,
 }
 
 #[derive(Default)]
@@ -85,12 +71,12 @@ impl Places {
         }
     }
 
-    /// The paths the `folder` of `session` goes by, and the project holding
-    /// it among those the last walk found; `None` until it has been read. A
+    /// The project holding the `folder` of `session` among those the last
+    /// walk found; `None` in none, and until the folder has been read. A
     /// session asked about for the first time has the projects walked
     /// behind the answer: its project may be new. One made around a running
     /// session shows after the next walk anyone asks for.
-    pub fn of(self: &Arc<Self>, session: &str, folder: &str) -> Option<Found> {
+    pub fn project(self: &Arc<Self>, session: &str, folder: &str) -> Option<SessionProject> {
         let (read, fresh, asked) = {
             let mut folders = self.folders.lock().unwrap();
             let asked = *(folders.asked.entry(session.to_owned())).or_insert_with(Instant::now);
@@ -103,18 +89,12 @@ impl Places {
             tokio::spawn(async move { places.read(vec![folder]).await });
         }
         self.projects.walked_since(asked);
-        let read = read?;
-        let project = match read.gone {
-            true => None,
-            false => holding(&read.ways, &self.projects.known()),
-        };
-        let ways = read.unknown.is_none().then_some(read.ways);
-        Some(Found { ways, project })
+        holding(&read?.ways, &self.projects.known())
     }
 
-    /// Reads those of `folders` not read lately, so [`Self::of`] can answer.
+    /// Reads those of `folders` not read lately, so [`Self::project`] can answer.
     /// One never read that another caller is reading now is waited for:
-    /// until then its session would count as private.
+    /// until then its session has no project.
     pub async fn read(self: &Arc<Self>, mut folders: Vec<String>) {
         let mut landed = self.landed.subscribe();
         let mut anothers = Vec::new();
@@ -149,24 +129,12 @@ impl Places {
         let reading = tokio::task::spawn_blocking(move || {
             let mut changed = false;
             for folder in folders {
-                let mut now = ways(Path::new(&folder));
+                let now = ways(Path::new(&folder));
                 let mut known = places.folders.lock().unwrap();
                 known.reading.remove(&folder);
-                let before = known.read.get(&folder).map(|(_, read)| read.clone());
-                if now.gone {
-                    now = Read {
-                        gone: true,
-                        ..before.clone().unwrap_or(now)
-                    };
-                }
-                if before.as_ref() != Some(&now) {
+                let before = known.read.get(&folder).map(|(_, read)| read);
+                if before != Some(&now) {
                     changed = true;
-                    // Not which folder: it may be a private one.
-                    if let Some(why) = &now.unknown {
-                        eprintln!(
-                            "ahjo: a session counts as private: which folder its own stands for is not known: {why}"
-                        );
-                    }
                 }
                 known.read.insert(folder, (Instant::now(), now));
                 drop(known);
@@ -202,11 +170,7 @@ fn holding(ways: &[PathBuf], projects: &[ProjectSummary]) -> Option<SessionProje
 fn ways(folder: &Path) -> Read {
     let real = match folder.canonicalize() {
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Read {
-                ways: Vec::new(),
-                gone: true,
-                unknown: Some("it was gone before it was read".into()),
-            };
+            return Read { ways: Vec::new() };
         }
         // Windows resolves to a `\\?\` path, which no project is written as.
         Ok(real) if cfg!(unix) => real,
@@ -214,22 +178,15 @@ fn ways(folder: &Path) -> Read {
         // which project it is in.
         _ => folder.to_path_buf(),
     };
-    let (mut ways, unknown) = match copied::origins(&real) {
-        Ok(ways) => (ways, None),
-        Err(error) => {
-            let main = checkout::in_main(&real);
-            let ways = std::iter::once(real).chain(main).collect();
-            (ways, Some(error.to_string()))
-        }
-    };
+    // Where a mark does not read, its own path and its checkout's still say.
+    let mut ways = copied::origins(&real).unwrap_or_else(|_| {
+        let main = checkout::in_main(&real);
+        std::iter::once(real).chain(main).collect()
+    });
     ways.reverse();
     ways.push(folder.to_path_buf());
     ways.dedup();
-    Read {
-        ways,
-        gone: false,
-        unknown,
-    }
+    Read { ways }
 }
 
 #[cfg(test)]
@@ -251,7 +208,7 @@ mod tests {
     }
 
     /// The app's list starts a read and does not wait for it; a command that
-    /// asks meanwhile must not take the session for a private one.
+    /// asks meanwhile must not say the session is in no project.
     #[tokio::test]
     async fn a_folder_another_caller_is_reading_is_waited_for_only_while_it_was_never_read() {
         let dir = ahjo_testkit::fresh_dir("ahjo-place-reading");
@@ -272,10 +229,9 @@ mod tests {
         let mut asked = std::pin::pin!(places.read(vec![folder.clone()]));
         let answered = asked.as_mut().now_or_never();
         assert!(answered.is_none(), "it waits for the other read");
-        assert!(places.of("$0", &folder).is_none());
         places.read_now(vec![folder.clone()]).await;
         asked.await;
-        assert!(places.of("$0", &folder).is_some());
+        assert!(places.folders.lock().unwrap().read.contains_key(&folder));
 
         // Read before, it answers by that while it is read again.
         let long_ago = Instant::now().checked_sub(FRESH).unwrap();
@@ -290,33 +246,6 @@ mod tests {
         assert!(being_read());
         let answered = places.read(vec![folder.clone()]).now_or_never();
         assert!(answered.is_some(), "it does not wait");
-    }
-
-    /// A folder gone before the node read it may have been a private one's
-    /// copy or worktree; one read before keeps what it was (ahjo-cq1t).
-    #[tokio::test]
-    async fn a_folder_gone_before_it_was_read_is_not_known_and_one_gone_since_is() {
-        let dir = ahjo_testkit::fresh_dir("ahjo-place-gone");
-        let launcher = Launcher::load(dir.join("launch.conf")).unwrap();
-        let projects = Arc::new(Projects::new(Arc::new(launcher), "bd".into(), None));
-        let places = Arc::new(Places::new(projects));
-        let folder = |name: &str| dir.join(name).display().to_string();
-        std::fs::create_dir(dir.join("read")).unwrap();
-        std::fs::write(dir.join("file"), "").unwrap();
-        let (read, gone, under_a_file) = (folder("read"), folder("gone"), folder("file/gone"));
-
-        places.read_now(vec![read.clone()]).await;
-        std::fs::remove_dir(dir.join("read")).unwrap();
-        // Read twice: a second look at a gone folder teaches nothing.
-        for _ in 0..2 {
-            let all = vec![read.clone(), gone.clone(), under_a_file.clone()];
-            places.read_now(all).await;
-            for unknown in [&gone, &under_a_file] {
-                assert!(places.of("$0", unknown).unwrap().ways.is_none());
-            }
-            let ways = places.of("$1", &read).unwrap().ways.unwrap();
-            assert!(ways.contains(&PathBuf::from(&read)));
-        }
     }
 
     #[test]

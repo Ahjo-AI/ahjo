@@ -448,12 +448,12 @@ impl Ops {
             (None, None) => State::Coming,
         };
         // A name systemd made up (`run-u12`) says nothing: the timer's
-        // description, the command it was made for, says more, unless it
-        // is a private workspace's. A name somebody gave it stands, as the
+        // description, the command it was made for, says more.
+        // A name somebody gave it stands, as the
         // Processes page has it.
         let unit = t.unit.strip_suffix(".timer").unwrap_or(&t.unit);
         let made_up = t.transient && is_systemds_name(unit);
-        let name = match made_up && !t.is_private && !t.description.is_empty() {
+        let name = match made_up && !t.description.is_empty() {
             true => t.description.clone(),
             false => unit.to_string(),
         };
@@ -714,7 +714,6 @@ mod tests {
             scope: HostTimerScope::System,
             state: None,
             transient: false,
-            is_private: false,
             service: "landmass-backup.service".into(),
             description: "Back up the machine".into(),
             triggers: vec!["OnCalendar=*-*-* 05:30:00".into()],
@@ -1091,14 +1090,11 @@ mod tests {
         made.transient = true;
         made.description = "/usr/bin/brain-reindex --all".into();
         made.state = Some(ProcessState::Waiting);
-        let mut hidden = made.clone();
-        hidden.unit = "run-u2.timer".into();
-        hidden.is_private = true;
         let mut named = made.clone();
         named.unit = "run-read.timer".into();
         let ops = Ops::gather(
             &Read {
-                timers: vec![("n", &failed), ("n", &made), ("n", &hidden), ("n", &named)],
+                timers: vec![("n", &failed), ("n", &made), ("n", &named)],
                 ..Read::default()
             },
             window(),
@@ -1119,7 +1115,6 @@ mod tests {
                     "/usr/bin/brain-reindex --all",
                     State::Coming
                 ),
-                ("run-u2.timer", "run-u2", State::Coming),
             ]
         );
     }

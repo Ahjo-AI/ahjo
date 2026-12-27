@@ -14,10 +14,8 @@
 //!
 //! What is listed is what Processes lists as timers, read through the
 //! same reader ([`super::processes::Processes::timers`]): the host's own,
-//! transient ones too, each with the state Processes gives it. A private
-//! workspace's timer, or one starting a private workspace's service, says
-//! its name, state, description and when it ran, never its command or a
-//! path; when that cannot be told, none says them. Read only when asked.
+//! transient ones too, each with the state Processes gives it. Read only
+//! when asked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -26,11 +24,10 @@ use ahjo_host_contract::{
     HostTimer, HostTimerActivation, HostTimerDay, HostTimerResult, HostTimerScope, LISTED_A_DAY,
     Process, ProcessManager, ProcessState,
 };
-use ahjo_node_kit::private::PrivateRoots;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::processes::{Processes, private};
+use super::processes::Processes;
 use super::units::{self, Manager, journal::message};
 
 /// How many calendar times one `systemd-analyze` call asks for: one more
@@ -73,12 +70,8 @@ pub async fn list(
         })
         .collect();
     let window = Window { from, until, zone };
-    let of = |m: ProcessManager| -> Vec<(&Process, bool)> {
-        rows.iter()
-            .filter(|(p, _)| p.manager == m)
-            .map(|(p, private)| (p, *private))
-            .collect()
-    };
+    let of =
+        |m: ProcessManager| -> Vec<&Process> { rows.iter().filter(|p| p.manager == m).collect() };
     let (user, system) = tokio::join!(
         scope(HostTimerScope::User, of(ProcessManager::User), &window),
         scope(HostTimerScope::System, of(ProcessManager::System), &window),
@@ -155,7 +148,7 @@ impl Window<'_> {
 /// One manager's timers, as the reader found them.
 async fn scope(
     scope: HostTimerScope,
-    rows: Vec<(&Process, bool)>,
+    rows: Vec<&Process>,
     window: &Window<'_>,
 ) -> Result<(Vec<HostTimer>, Vec<String>), String> {
     let (from, until) = (window.from, window.until);
@@ -170,13 +163,10 @@ async fn scope(
     )
     .await?;
     let listed = listed_timers(&listed)?;
-    let services: Vec<&str> = rows
-        .iter()
-        .filter_map(|(p, _)| p.starts.as_deref())
-        .collect();
+    let services: Vec<&str> = rows.iter().filter_map(|p| p.starts.as_deref()).collect();
     let names: Vec<&str> = rows
         .iter()
-        .map(|(p, _)| p.unit.as_str())
+        .map(|p| p.unit.as_str())
         .chain(services.iter().copied())
         .collect();
     // The services' type and command lines, and whether each timer is
@@ -200,7 +190,7 @@ async fn scope(
             .find(|t| t.unit == p.unit)
             .map_or((None, None), |t| (t.next, t.last))
     };
-    let comings = rows.iter().map(|(p, _)| {
+    let comings = rows.iter().map(|p| {
         let calendars: Vec<String> = p
             .triggers
             .iter()
@@ -213,12 +203,12 @@ async fn scope(
     let unread = rows
         .iter()
         .zip(&comings)
-        .filter_map(|((p, _), c)| Some(format!("{}: {}", p.unit, c.error.as_ref()?)))
+        .filter_map(|(p, c)| Some(format!("{}: {}", p.unit, c.error.as_ref()?)))
         .collect();
     let timers = rows
         .into_iter()
         .zip(comings)
-        .map(|((p, is_private), coming)| {
+        .map(|(p, coming)| {
             let service = p.starts.clone().unwrap_or_default();
             let (next, last) = next_last(p);
             let (past, journal_error) = match &journal {
@@ -252,25 +242,19 @@ async fn scope(
             let days = days(past, coming.days, window);
             let commands = shown
                 .iter()
-                .find(|u| u.id == service && !is_private)
+                .find(|u| u.id == service)
                 .map(|u| u.commands.clone())
                 .unwrap_or_default();
-            // A private workspace's says no path, its root's or not.
-            let mut triggers = p.triggers.clone();
-            if is_private {
-                private::hide_paths(&mut triggers, &PrivateRoots::default());
-            }
             let transient = shown.iter().any(|u| u.id == p.unit && u.transient);
             HostTimer {
                 unit: p.unit.clone(),
                 scope,
                 state: Some(p.state),
                 transient,
-                is_private,
                 service,
                 description: p.description.clone(),
                 commands,
-                triggers,
+                triggers: p.triggers.clone(),
                 next,
                 last,
                 days,

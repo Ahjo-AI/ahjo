@@ -17,11 +17,6 @@
 //!   Host's reserved.
 //! - `boot_check`: the boot check's report the software reading shows;
 //!   not named, there is none.
-//! - `private_workspaces`: the shared list of private workspaces, whose
-//!   units' logs are never read and whose heavy jobs the load never names
-//!   by folder (as the terminals area's key of the same name). Not named,
-//!   no workspace is private; named but missing or unreadable, every unit
-//!   and job is treated as private.
 //! - `heavy_state`: heavy's `state` folder, from which the meter tells a
 //!   job heavy admitted and what it reserved; not named, it tells none.
 //! - `gpu_claims`: gpu-lock's claims file, from which the meter tells a
@@ -66,7 +61,6 @@ struct Section {
     records: Option<PathBuf>,
     #[cfg_attr(not(unix), allow(dead_code))]
     boot_check: Option<PathBuf>,
-    private_workspaces: Option<PathBuf>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     heavy_state: Option<PathBuf>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -118,20 +112,10 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         .as_ref()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| setup.config.path(p));
-    let private_list = section
-        .private_workspaces
-        .as_ref()
-        .map(|p| setup.config.path(p));
-    #[cfg(target_os = "linux")]
-    let private = meter::hours::PrivateList {
-        list: private_list.clone(),
-        home: setup.home.clone(),
-    };
     #[cfg(target_os = "linux")]
     let meter = section.records.as_ref().map(|records| {
         let mut settings =
             meter::Settings::of_this_machine(setup.config.path(records), setup.node.id.to_string());
-        settings.private = private.clone();
         settings.sources.heavy_state = section.heavy_state.as_ref().map(|p| setup.config.path(p));
         settings.sources.gpu_claims = section.gpu_claims.as_ref().map(|p| setup.config.path(p));
         meter::Meter::start(settings, setup.events.clone())
@@ -155,14 +139,11 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         journalctl: meter::journalctl(),
         hour: meter.as_ref().map(meter::Meter::hour),
         held: meter.as_ref().map(meter::Meter::held),
-        private,
     });
     #[cfg(not(target_os = "linux"))]
     let (readings, windows) = (None, host::WindowsNow::default());
     let processes = Arc::new(
         host::processes::Processes::new(processes_setup, setup.events.clone())
-            .with_private(private_list.clone(), setup.home.clone())
-            .with_provided(setup.provided.clone())
             // Tests give a cgroup tree of their own, as they give
             // systemctl on the PATH.
             .with_cgroups(
@@ -174,14 +155,11 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     let software = Arc::new(software::Software::new(
         section.boot_check.as_ref().map(|p| setup.config.path(p)),
         setup.node.id.to_string(),
-        private_list.clone(),
-        setup.home.clone(),
     ));
     #[cfg(target_os = "linux")]
     let machine_events = Arc::new(events::Events {
         processes: processes.clone(),
         records: section.records.as_ref().map(|r| setup.config.path(r)),
-        private: load.private.clone(),
         software: software.clone(),
     });
     #[cfg(target_os = "linux")]
@@ -196,7 +174,6 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
             setup.events.clone(),
             readings,
             windows,
-            processes.private_list(),
         )),
         #[cfg(target_os = "linux")]
         _meter: meter,
@@ -284,7 +261,7 @@ impl Area for HostArea {
                     async move {
                         let now = host::units::now_ms();
                         tokio::task::spawn_blocking(move || {
-                            history::show(load.records.as_deref(), &load.private, args, node, now)
+                            history::show(load.records.as_deref(), args, node, now)
                         })
                         .await
                         .map_err(|e| {

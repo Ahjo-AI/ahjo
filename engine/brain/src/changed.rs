@@ -580,6 +580,7 @@ mod tests {
             day: String::new(),
             author: String::new(),
             co_authors: Vec::new(),
+            agent: None,
             message: String::new(),
         });
         Span {

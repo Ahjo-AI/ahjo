@@ -344,14 +344,9 @@ mod tests {
     #[test]
     fn the_hours_stay_in_time_order() {
         let dir = ahjo_testkit::fresh_dir("meter-store-hours");
-        let (worked, _) = super::super::hours::work_out(
-            &dir,
-            &Default::default(),
-            0,
-            4 * super::super::hours::HOUR_MS,
-            false,
-        )
-        .unwrap();
+        let (worked, _) =
+            super::super::hours::work_out(&dir, 0, 4 * super::super::hours::HOUR_MS, false)
+                .unwrap();
         {
             let mut store = Store::open(&dir).unwrap();
             assert!(store.hour(&worked[1]).unwrap());
@@ -370,14 +365,9 @@ mod tests {
     #[test]
     fn a_broken_line_does_not_hide_the_hours_after_it() {
         let dir = ahjo_testkit::fresh_dir("meter-store-broken");
-        let (worked, _) = super::super::hours::work_out(
-            &dir,
-            &Default::default(),
-            0,
-            3 * super::super::hours::HOUR_MS,
-            false,
-        )
-        .unwrap();
+        let (worked, _) =
+            super::super::hours::work_out(&dir, 0, 3 * super::super::hours::HOUR_MS, false)
+                .unwrap();
         let line = |h: &HourLoad| serde_json::to_vec(h).unwrap();
         let mut bytes = line(&worked[0]);
         bytes.extend(b"\n{\"hour\":\"\xc3");

@@ -53,11 +53,11 @@ use ahjo_brain_contract::pages::{
     PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync,
     PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
     PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
-    STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow, SpanSummed, StatusShow,
-    TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN, UNKNOWN_VERSION,
-    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    SECTION_UNCLEAR, STAGED_OTHERWISE, Settling, SignJudge, SignList, SourceAdd, SpanShow,
+    SpanSummed, StatusShow, TendingRun, TendingShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_SIGN,
+    UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
-use ahjo_brain_engine::{Brain, From, Message, Settle};
+use ahjo_brain_engine::{Brain, By, Found, From, Message, Section, Settle, section};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_node_kit::product::chat_names;
 use ahjo_node_kit::{AgentTools, Area, BoxFuture, Built, Command, Effect, Listing, Setup, mcp};
@@ -118,6 +118,9 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         setup.dir.join("tending.json"),
     ));
     let mut tasks = tokio::task::JoinSet::new();
+    // A long history takes most of a second, which the first search would wait.
+    let read = brain.clone();
+    tasks.spawn_blocking(move || drop(read.changed_on(&[])));
     tasks.spawn(gardener.clone().keep_tending());
     Built::now(Server {
         judged: Arc::new(signs::Judged::new(setup.dir.join("signs.json"))),
@@ -161,12 +164,24 @@ impl Area for Server {
 
     fn commands(&self) -> Vec<Command> {
         vec![
-            self.reads(|brain, asked: PageShow| Ok(wire::shown(brain.show(&asked.page)?))),
+            self.reads(|brain, asked: PageShow| {
+                let shown = brain.show(&asked.page)?;
+                let Some(name) = asked.section else {
+                    return Ok(wire::shown(shown));
+                };
+                let text = shown.text.clone();
+                let part = one_section(&text, &name, |before| {
+                    format!("line {}", before.lines().count() + 1)
+                })?;
+                Ok(wire::shown_section(shown, part))
+            }),
             self.reads(|brain, asked: PageSearch| {
                 if !(1..=100).contains(&asked.limit.unwrap_or(1)) {
                     return Err(Error::new("bad_request", "limit is from 1 to 100"));
                 }
-                Ok(wire::found(brain.search(&wire::search(asked))?))
+                let results = brain.search(&wire::search(asked))?;
+                let changed_on = changed_on(brain, &results.found);
+                Ok(wire::found(results, changed_on))
             }),
             self.asks(|asked: QuestionAsk| asked.question),
             self.reads(|brain, asked: PageSync| {
@@ -217,7 +232,8 @@ impl Area for Server {
                     }
                     (false, true) => return Err(unnamed(brain)),
                 };
-                let done = brain.commit(message(&asked.message, asked.local), paths)?;
+                let text = by().signs(&asked.message);
+                let done = brain.commit(message(&text, asked.local), paths)?;
                 Ok(PagesCommitted {
                     commit: done.commit,
                     files: done.files,
@@ -229,12 +245,14 @@ impl Area for Server {
             self.runs(Effect::Writes, write),
             self.runs(Effect::Writes, edit),
             self.runs(Effect::Writes, |brain, asked: PageDelete| {
-                let message = message(&asked.message, asked.local);
+                let text = by().signs(&asked.message);
+                let message = message(&text, asked.local);
                 let done = brain.delete(&asked.page, message, asked.base.as_deref())?;
                 Ok(wire::written(brain, done))
             }),
             self.runs(Effect::Writes, |brain, asked: PageMove| {
-                let (message, base) = (message(&asked.message, asked.local), asked.base.as_deref());
+                let text = by().signs(&asked.message);
+                let (message, base) = (message(&text, asked.local), asked.base.as_deref());
                 let done = brain.move_page(&asked.page, &asked.to, message, base)?;
                 Ok(wire::written(brain, done))
             }),
@@ -507,7 +525,8 @@ fn write(brain: &Brain, asked: PageWrite) -> Result<PageWritten, Error> {
             return Err(Error::new("bad_request", message));
         }
     };
-    let message = message(&asked.message, asked.local);
+    let text = by().signs(&asked.message);
+    let message = message(&text, asked.local);
     let done = brain.write(&asked.path, &asked.text, message, from)?;
     Ok(wire::written(brain, done))
 }
@@ -516,7 +535,8 @@ fn edit(brain: &Brain, asked: PageEdit) -> Result<PageWritten, Error> {
     let edits: Vec<_> = (asked.edits.into_iter())
         .map(|edit| (edit.old_text, edit.new_text))
         .collect();
-    let message = message(&asked.message, asked.local);
+    let text = by().signs(&asked.message);
+    let message = message(&text, asked.local);
     let done = brain.edit(&asked.page, &edits, message)?;
     Ok(wire::written(brain, done))
 }
@@ -527,6 +547,52 @@ fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {
         path,
         was_there,
     }
+}
+
+/// Who the current call is by: the chat of its token, the one Swarm says it
+/// passes on, or the agent's session that the call says it is from.
+fn by() -> By {
+    let chat = mcp::connector_set().or_else(mcp::chat);
+    let agent = match chat {
+        Some(_) => None,
+        None => ahjo_node_kit::from::sender().map(|session| session.label()),
+    };
+    By { chat, agent }
+}
+
+/// The section of `text` called `name`. Where not exactly one is, the refusal
+/// lists those there are, each with what `place` says of the text before it.
+fn one_section<'a>(
+    text: &'a str,
+    name: &str,
+    place: impl Fn(&str) -> String,
+) -> Result<Section<'a>, Error> {
+    let all = match section(text, name) {
+        Ok(one) => return Ok(one),
+        Err(all) => all,
+    };
+    let named = all.iter().filter(|one| one.name == name.trim()).count();
+    let has = match named {
+        0 => format!("the page has no section \"{name}\""),
+        named => format!("the page has {named} sections \"{name}\""),
+    };
+    let mut message = match all.len() {
+        0 => format!("{has}, nor any other"),
+        _ => format!("{has}; those it has:"),
+    };
+    for one in all.iter().take(LISTED) {
+        message.push_str(&format!("\n{}  ({})", one.name, place(&text[..one.at])));
+    }
+    if all.len() > LISTED {
+        message.push_str(&format!("\nand {} more", all.len() - LISTED));
+    }
+    Err(Error::new(SECTION_UNCLEAR, message))
+}
+
+/// When each page found was last changed. A search answers without it too.
+fn changed_on(brain: &Brain, found: &[Found]) -> Vec<Option<String>> {
+    let paths: Vec<&str> = found.iter().map(|one| one.page.path.as_str()).collect();
+    (brain.changed_on(&paths)).unwrap_or_else(|_| vec![None; paths.len()])
 }
 
 fn message(text: &str, is_local: bool) -> Message<'_> {
@@ -553,7 +619,7 @@ fn unnamed(brain: &Brain) -> Error {
     Error::new("bad_request", message)
 }
 
-/// How many changed files a refusal names.
+/// How many changed files, or sections, a refusal names.
 const LISTED: usize = 50;
 
 /// Settles what an interrupted commit left in the brain at `places`, with no
@@ -568,8 +634,10 @@ fn status(error: &Error) -> Option<StatusCode> {
             StatusCode::NOT_FOUND
         }
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
-        | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
-        | "merge_conflict" | "tending" | NO_AGENT | JUDGED_UNREADABLE => StatusCode::CONFLICT,
+        | EDIT_UNCLEAR | SECTION_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote"
+        | "pull_refused" | "merge_conflict" | "tending" | NO_AGENT | JUDGED_UNREADABLE => {
+            StatusCode::CONFLICT
+        }
         "no_inbox" => StatusCode::CONFLICT,
         "no_source" => StatusCode::NOT_FOUND,
         CHECK_REFUSED => StatusCode::UNPROCESSABLE_ENTITY,

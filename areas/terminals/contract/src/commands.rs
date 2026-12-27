@@ -353,13 +353,13 @@ pub struct SessionSummary {
     pub state: SessionState,
     pub panes: Vec<PaneSummary>,
     pub report: Option<SessionReport>,
-    /// The folder it was started in; left out for a session in a private workspace.
+    /// The folder it was started in, while known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_folder: Option<String>,
-    /// The project holding that folder; left out in no project, in a private workspace, and until the node has found its projects.
+    /// The project holding that folder; left out in no project and until the node has found its projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::SessionProject>,
-    /// The issue it works on, by its canonical reference; left out in a private workspace.
+    /// The issue it works on, by its canonical reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
     /// It was started for that issue alone.
@@ -827,11 +827,6 @@ pub struct ProjectsListed {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SessionWindowsListed {
     pub windows: Vec<TerminalWindow>,
-    /// Whether the session is in a private workspace, by the folders its
-    /// panes are in as asked, not as last listed. `None` from a node too
-    /// old to say, which a reader takes as private.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private: Option<bool>,
 }
 
 ahjo_core::typed_commands! {

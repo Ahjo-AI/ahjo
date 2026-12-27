@@ -7,8 +7,7 @@
 //! reach, on Refresh, and after an action until it settles; nothing reads
 //! on a timer. Beside them stand the machine's events ([`events`]), read
 //! at the same times; an event's card reads the last lines its service
-//! logged, never a private workspace's: its units show by name, state and
-//! description alone.
+//! logged.
 
 mod events;
 mod store;

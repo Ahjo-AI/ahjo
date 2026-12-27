@@ -507,7 +507,7 @@ impl ScheduledPage {
 
     /// Reads the last lines of the failure the card just opened is about
     /// ([`failure_of`]), by its activation's own id: a later start's lines
-    /// are never taken for it. A private workspace's is not asked for.
+    /// are never taken for it.
     fn read_failure(&mut self, cx: &mut Context<Self>) {
         self.failure = None;
         let Some(key) = self.chosen.clone().filter(|k| k.kind == Kind::Timer) else {
@@ -516,7 +516,7 @@ impl ScheduledPage {
         let Some(timer) = self.readings.timer(&key.node, &key.id) else {
             return;
         };
-        let Some(failed) = failure_of(timer, self.pressed).filter(|_| !timer.is_private) else {
+        let Some(failed) = failure_of(timer, self.pressed) else {
             return;
         };
         let start = failed.start;

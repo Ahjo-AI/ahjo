@@ -17,8 +17,7 @@ use crate::record::Measured;
 
 /// List past jobs that asked heavy, gpu-lock or Host for room, newest first: the
 /// project, program and session that asked, how long each waited and why,
-/// what it declared, what it held and touched, and how it ended. A
-/// private workspace's job tells its times and sizes only. Read from
+/// what it declared, what it held and touched, and how it ended. Read from
 /// Host's records; a service that asks for no room is not listed.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -48,11 +47,6 @@ pub struct HeavyListed {
     /// job before it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_from: Option<u64>,
-    /// Why no job is named: the list of private workspaces, or the record
-    /// of which folders jobs ran in, could not be read, so each tells its
-    /// times and sizes only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unnamed: Option<String>,
     /// Which records could not be read, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_read: Vec<String>,
@@ -67,14 +61,10 @@ pub struct PastJob {
     /// The project folder's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Its project, program and session are not told: it ran in a private
-    /// workspace, or cannot be told from one that did.
-    pub withheld: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
     /// The session's name, where the meter saw this job or another of the
-    /// same session in the span run. None too, as `harness` and
-    /// `harness_session` are, when the name holds a private workspace's.
+    /// same session in the span run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

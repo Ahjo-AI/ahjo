@@ -33,7 +33,8 @@ usage:
                                           the pages that hold the words, best first; in one
                                           folder at the top, such as --notes, or in the archive;
                                           --brief: a line each, and what else is said on error output
-  brain show PAGE                         a page, what it names and what names it
+  brain show PAGE [--section NAME]        a page, what it names and what names it; or only the section
+                                          that brain search named, and how much of the page that is
   brain ask QUESTION                      the answer from the pages, each claim with the words of the
                                           page it rests on, or that the brain does not hold it. Your
                                           own Claude Code or Codex, where the server is, reads them
@@ -74,8 +75,8 @@ usage:
   brain days [PAGE] [--from DAY] [--to DAY] [--zone ZONE]
                                           the pages made, changed, moved and deleted between two days,
                                           both included: the last 30 when not said, in this machine's
-                                          time zone or in ZONE; with a page, its commits and who made
-                                          them, and with --json its text at the two ends
+                                          time zone or in ZONE; with a page, its commits and who each
+                                          says made it, and with --json its text at the two ends
   brain sum-up [--from DAY] [--to DAY] [--zone ZONE]
                                           what the changes of those days add up to: what they made
                                           untrue and what is new, each with the words of its page.
@@ -240,7 +241,15 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
             let flags = &["--pages", "--sources", "--index"];
             where_it_is(Args::read(words, &[flags, COMMON], 0..=0, "")?)
         }
-        "show" => show(Args::read(words, &[COMMON], 1..=usize::MAX, a_page)?).await,
+        "show" => {
+            show(Args::read(
+                words,
+                &[&["--section="], COMMON],
+                1..=usize::MAX,
+                a_page,
+            )?)
+            .await
+        }
         "search" => search(words).await,
         "relations" => {
             let flags = &["--out", "--in", "--hops="];
@@ -402,8 +411,12 @@ fn no_page(args: &Args, name: &str) -> Result<ExitCode, Failed> {
 
 async fn show(args: Args) -> Result<ExitCode, Failed> {
     let page = args.named().join(" ");
+    let asked = PageShow {
+        page: page.clone(),
+        section: args.value("--section").map(str::to_owned),
+    };
     let brain = meant(None)?;
-    let answer = brain.call(&PageShow { page: page.clone() }).await;
+    let answer = brain.call(&asked).await;
     let is_unknown = matches!(&answer, Err(error) if error.code == UNKNOWN_PAGE);
     let found = match &answer {
         Ok(shown) => Some(1 + shown.others.len()),

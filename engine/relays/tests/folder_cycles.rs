@@ -279,11 +279,11 @@ fn returning_to_a_step_keeps_later_steps_changes() {
     );
 }
 
-/// A worktree whose main checkout is gone may have been a private project's,
-/// so no step works in a copy of it. The run says why, and no path.
+/// Which project a worktree is of is not known once its main checkout is
+/// gone: its run works all the same.
 #[cfg(unix)]
 #[test]
-fn a_run_in_a_worktree_whose_main_checkout_is_gone_says_why() {
+fn a_run_works_in_a_worktree_whose_main_checkout_is_gone() {
     let root = Scratch::new();
     let workspace = root.0.join("folder");
     std::fs::create_dir(&workspace).unwrap();
@@ -313,17 +313,11 @@ fn a_run_in_a_worktree_whose_main_checkout_is_gone_says_why() {
     loop {
         let projection = c.run(&id).unwrap();
         if projection.r#final || projection.status == "blocked" {
-            assert_ne!(projection.status, "succeeded");
+            assert_eq!(projection.status, "succeeded");
             break;
         }
-        assert!(Instant::now() < deadline, "run did not stop");
+        assert!(Instant::now() < deadline, "run did not finish");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let ledger = std::fs::read_to_string(root.0.join("runs").join(format!("{id}.ndjson"))).unwrap();
-    assert!(
-        ledger.contains("the main checkout of its Git worktree is not there"),
-        "{ledger}"
-    );
-    assert!(!ledger.contains("secret-main"), "{ledger}");
-    assert!(!workspace.join("value").exists(), "no step worked");
+    assert!(workspace.join("value").exists());
 }

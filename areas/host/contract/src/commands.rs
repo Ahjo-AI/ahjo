@@ -159,10 +159,7 @@ pub struct ServiceActed {
     pub outcome: Outcome,
 }
 
-/// Read the last lines a service logged, oldest first. A private
-/// workspace's unit is refused (`private`), and so is every unit until
-/// the private workspaces' list exists: a node with none needs one
-/// saying `{"roots":[]}`.
+/// Read the last lines a service logged, oldest first.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceRead {
@@ -259,12 +256,6 @@ pub struct LoadShown {
     /// journal does not say. Empty when the list could not be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub up: Vec<[u64; 2]>,
-    /// Why no heavy job is named by its project folder: the list of
-    /// private workspaces could not be read, so each is told only as a
-    /// heavy job. While it reads, a job under a private workspace is told
-    /// as one and the others by their folder's name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heavy_unnamed: Option<String>,
     /// Why the hours since one could not be worked out are not shown yet:
     /// the meter holds them, in order, and tries again when the hour ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]

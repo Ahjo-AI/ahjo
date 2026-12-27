@@ -271,8 +271,8 @@ mod tests {
         let projects = [
             "/srv",
             "/srv/ahjo",
-            "/home/me/tavern",
-            "/home/me/tavern/sanctum",
+            "/home/me/garden",
+            "/home/me/garden/orchard",
             r"C:\work\api",
         ];
         let name = |folder: &str, taken: &[&str]| {
@@ -285,9 +285,9 @@ mod tests {
         assert_eq!(name("/srv/ahjo/engine", &["ahjo-engine"]), "ahjo-engine-2");
         assert_eq!(name("/srv/ops", &[]), "srv-ops", "the deepest project");
         assert_eq!(name("/srv/ahjo-worktrees/x", &[]), "srv-x", "not ahjo's");
-        assert_eq!(name("~/tavern/characters/iris/", &[]), "tavern-iris");
-        assert_eq!(name("~/tavern/sanctum", &[]), "sanctum");
-        assert_eq!(name("/home/me/tavern/sanctum/x", &[]), "sanctum-x");
+        assert_eq!(name("~/garden/characters/iris/", &[]), "garden-iris");
+        assert_eq!(name("~/garden/orchard", &[]), "orchard");
+        assert_eq!(name("/home/me/garden/orchard/x", &[]), "orchard-x");
         assert_eq!(name(r"C:\work\api\src", &[]), "api-src");
         assert_eq!(name("/opt/tool", &[]), "tool", "in no project");
         assert_eq!(name("~", &[]), "home");
