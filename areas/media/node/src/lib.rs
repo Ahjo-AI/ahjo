@@ -831,7 +831,6 @@ fn main() {
                 instructions,
                 vocabulary: &[],
                 forward: &[],
-                changes: None,
                 mark: None,
                 renamed: &[],
                 clients: &[],

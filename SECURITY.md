@@ -112,8 +112,7 @@ to the brain's copy on GitHub with the saved change.
   destroy, but on 2026-12-15 neither ChatGPT nor Grok asked the user before
   calling it (ahjo-kxfr), so a client's confirmation cannot be counted on.
   A chat that reads an injected page could make any change; the mark below
-  and the record are what show it afterwards. A set can still limit
-  `command_change` to a list (`ToolSet::changes`); no connector's does. No
+  and the record are what show it afterwards. No
   set reaches the `brain_*` commands: the sets that forward the brain
   server's MCP tools list those instead, and `command_read` and
   `command_change` run those too, by that server's own word on what only

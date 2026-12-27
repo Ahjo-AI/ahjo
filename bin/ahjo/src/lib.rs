@@ -279,7 +279,6 @@ macro_rules! assistant {
             forward: FORWARDED,
             tools: CONNECTOR_TOOLS,
             unlisted: CONNECTOR_UNLISTED,
-            changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
             clients: CLIENTS,

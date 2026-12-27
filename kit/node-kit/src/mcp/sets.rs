@@ -62,12 +62,6 @@ pub struct ToolSet {
     pub vocabulary: Vocabulary,
     /// The areas whose own MCP servers the set forwards.
     pub forward: &'static [Forward],
-    /// The changes `command_change` runs, by command name, if the set names
-    /// it: `None` runs every change the set reaches, a list only those.
-    /// `command_search` finds the others without a tool to run them, and
-    /// `command_change` refuses them, so a chat reaches only the reviewed
-    /// list however it is asked.
-    pub changes: Option<&'static [&'static str]>,
     /// Marks the arguments of a call through the connectors' door before it
     /// runs, so what a chat sends an agent says where it came from: the
     /// binary decides which tool and which argument ([`Arrival`]).
@@ -291,24 +285,6 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                 )));
             }
         }
-        if let Some(changes) = set.changes {
-            if !set.tools.contains(&CHANGE) {
-                return Err(conflict(format!(
-                    "the tool set {} lists changes but has no {CHANGE}",
-                    set.name
-                )));
-            }
-            for change in changes {
-                let reached = crate::own::COMMANDS.contains(change)
-                    || (areas.iter()).any(|a| !set.leaves(a.name) && a.commands.contains(change));
-                if !reached {
-                    return Err(conflict(format!(
-                        "the tool set {} lets {CHANGE} run {change}, which none of its areas lists",
-                        set.name
-                    )));
-                }
-            }
-        }
         for Renamed { was, now, .. } in set.renamed {
             let taken = SET_TOOLS.contains(was)
                 || crate::own::COMMANDS.contains(was)
@@ -418,7 +394,6 @@ struct ChangeCommand {
 #[derive(Clone, Copy)]
 pub(super) struct Runs {
     change: bool,
-    changes: Option<&'static [&'static str]>,
     direct: &'static [&'static str],
 }
 
@@ -426,14 +401,8 @@ impl Runs {
     pub(super) fn of(set: &ToolSet) -> Runs {
         Runs {
             change: set.tools.contains(&CHANGE),
-            changes: set.changes,
             direct: set.tools,
         }
-    }
-
-    /// Whether `command_change` runs the change `name` here.
-    fn changes(self, name: &str) -> bool {
-        self.change && self.changes.is_none_or(|c| c.contains(&name))
     }
 
     /// The tool that runs `command` here, if any does: its own first.
@@ -442,7 +411,7 @@ impl Runs {
             Some(READ)
         } else if let Some(&own) = self.direct.iter().find(|&&t| t == command.name) {
             Some(own)
-        } else if self.changes(command.name) {
+        } else if self.change {
             Some(CHANGE)
         } else {
             None
@@ -454,7 +423,7 @@ impl Runs {
     fn with_forwarded(self, name: &str, effect: Effect) -> &str {
         if effect.reads() && self.direct.contains(&READ) {
             READ
-        } else if !effect.reads() && self.changes(name) {
+        } else if !effect.reads() && self.change {
             CHANGE
         } else {
             name
@@ -545,7 +514,7 @@ impl Relays {
     /// `effect`; else why not.
     pub(super) fn admits(&self, relay: &str, name: &str, effect: Effect) -> Result<(), Error> {
         let with = self.runs.with_forwarded(name, effect);
-        admits(relay, name, effect, self.runs, Some(with))
+        admits(relay, name, effect, Some(with))
     }
 
     /// Runs the tool of `upstream` that `args`, those of `relay`, name.
@@ -607,7 +576,7 @@ impl Relays {
             .find(|c| c.name == name)
             .ok_or_else(|| refusal(&self.closed, name).unwrap_or_else(|| unknown(name)))?;
         let with = self.runs.with(command);
-        admits(relay, name, command.effect, self.runs, with)?;
+        admits(relay, name, command.effect, with)?;
         let mut inner = Value::Object(args.arguments.unwrap_or_default());
         super::target(&self.node, &mut inner)?;
         let run = |args| (command.call)(args);
@@ -674,13 +643,7 @@ fn unknown(name: &str) -> Error {
 
 /// Whether `relay` runs `name`, which does `effect` and is run here with the
 /// tool `with`; else why not, and what to do.
-fn admits(
-    relay: &str,
-    name: &str,
-    effect: Effect,
-    runs: Runs,
-    with: Option<&str>,
-) -> Result<(), Error> {
+fn admits(relay: &str, name: &str, effect: Effect, with: Option<&str>) -> Result<(), Error> {
     let elsewhere = "hand the work to an agent with session_launch, or leave it to the user";
     match (relay == READ, effect.reads()) {
         (true, false) => {
@@ -699,15 +662,6 @@ fn admits(
                 },
             ))
         }
-        (false, false) if !runs.changes(name) => Err(Error::new(
-            "not_offered",
-            match with {
-                Some(tool) => format!("{name} has its own tool here: run it with {tool}"),
-                None => {
-                    format!("{name} is not among the changes this connector runs: {elsewhere}")
-                }
-            },
-        )),
         (false, true) => Err(Error::new(
             "read_only",
             format!("{name} only reads: run it with command_read, which needs no confirmation"),
@@ -1401,7 +1355,6 @@ mod tests {
 
     const ALL: Runs = Runs {
         change: true,
-        changes: None,
         direct: &[],
     };
 
