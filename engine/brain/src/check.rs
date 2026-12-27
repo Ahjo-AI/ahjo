@@ -26,21 +26,6 @@ pub struct Finding {
     pub paths: Vec<String>,
     /// All of it in a line, the page's path included.
     pub text: String,
-    /// The same for whoever wrote a page of `paths` and may read no other: it
-    /// names no other page and tells of no file of this machine. None where
-    /// nothing is left to say.
-    pub unread: Option<String>,
-}
-
-impl Finding {
-    /// One whose text tells nothing but what is wrong with its own pages.
-    pub fn plain(paths: Vec<String>, text: String) -> Finding {
-        Finding {
-            unread: Some(text.clone()),
-            paths,
-            text,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -67,24 +52,13 @@ struct Found {
 
 impl Found {
     fn at(&mut self, path: &str, text: impl std::fmt::Display) {
-        let text = format!("{path}: {text}");
-        self.add(Finding::plain(vec![path.to_owned()], text), Vec::new());
-    }
-
-    /// One that tells of more than the page at `path` ([`Finding::unread`]).
-    fn beyond(&mut self, path: &str, text: impl std::fmt::Display) {
-        let finding = Finding {
-            paths: vec![path.to_owned()],
-            text: format!("{path}: {text}"),
-            unread: None,
-        };
-        self.add(finding, Vec::new());
+        self.add(vec![path.to_owned()], Vec::new(), format!("{path}: {text}"));
     }
 
     /// `names` are the links it is about: deleting such a page counts as
     /// changing this.
-    fn add(&mut self, finding: Finding, names: Vec<String>) {
-        self.all.push((finding, names));
+    fn add(&mut self, paths: Vec<String>, names: Vec<String>, text: String) {
+        self.all.push((Finding { paths, text }, names));
     }
 }
 
@@ -112,7 +86,10 @@ impl Check<'_> {
             .map(|(finding, _)| finding)
             .collect();
         let mut warnings = self.warnings(&pages, scope.as_ref());
-        let first = |text| Finding::plain(vec![policy::FILE.to_owned()], text);
+        let first = |text| Finding {
+            paths: vec![policy::FILE.to_owned()],
+            text,
+        };
         if let Err(error) = retired_words(self.root, &self.policy.glossaries) {
             // Only search knows its words, so it stops nobody's commit.
             match scope.is_none() {
@@ -147,12 +124,8 @@ impl Check<'_> {
                 continue;
             }
             paths.sort();
-            let finding = Finding {
-                text: format!("duplicate slug {slug}: {}", paths.join(", ")),
-                unread: Some(format!("duplicate slug {slug}: another page has it")),
-                paths,
-            };
-            found.add(finding, Vec::new());
+            let text = format!("duplicate slug {slug}: {}", paths.join(", "));
+            found.add(paths, Vec::new(), text);
         }
         let facets: HashSet<String> = self.facets().into_iter().collect();
         for page in pages {
@@ -299,7 +272,7 @@ impl Check<'_> {
                 match self.pages.at(&entry).or_else(archived) {
                     None => {
                         let text = format!("{name}/{folder}/ has no {kind} page {folder}.md");
-                        found.add(Finding::plain(paths, text), Vec::new());
+                        found.add(paths, Vec::new(), text);
                     }
                     Some(page) if page.kind != *kind && page.fault.is_none() => found.at(
                         &page.path,
@@ -321,17 +294,11 @@ impl Check<'_> {
                 let Err(slugs) = self.pages.named(link) else {
                     continue;
                 };
-                let text = format!("broken link [[{link}]] in {}", page.path);
-                let paths = vec![page.path.clone()];
-                let finding = match slugs.is_empty() {
-                    true => Finding::plain(paths, text),
-                    false => Finding {
-                        paths,
-                        unread: Some(format!("{text}: {}", ambiguous_unread(&slugs))),
-                        text: format!("{text}: {}", ambiguous(&slugs)),
-                    },
-                };
-                found.add(finding, vec![link.clone()]);
+                let mut text = format!("broken link [[{link}]] in {}", page.path);
+                if !slugs.is_empty() {
+                    text.push_str(&format!(": {}", ambiguous(&slugs)));
+                }
+                found.add(vec![page.path.clone()], vec![link.clone()], text);
             }
         }
     }
@@ -341,31 +308,22 @@ impl Check<'_> {
         for edge in pages.iter().flat_map(|page| self.pages.edges_of(page)) {
             let (holder, name) = (&edge.from, edge.relation.name());
             let field = format!("{}: {name} [[{}]]", holder.path, edge.target);
-            let mut add = |text: String, unread: String| {
+            let mut wrong = |text: String| {
                 let names = std::iter::once(&edge.target).chain(&edge.to);
-                let finding = Finding {
-                    paths: vec![holder.path.clone()],
-                    text: format!("{field}{text}"),
-                    unread: Some(format!("{field}{unread}")),
-                };
-                found.add(finding, names.cloned().collect());
+                let names = names.cloned().collect();
+                found.add(vec![holder.path.clone()], names, format!("{field}{text}"));
             };
             let target = (edge.to.clone()).unwrap_or_else(|| edge.target.to_lowercase());
             if !seen.insert((holder.path.clone(), edge.relation, target)) {
-                let mut wrong = |text: String| add(text.clone(), text);
                 wrong(format!(" is named twice in {name}"));
             }
             let Some(target) = edge.to.as_ref().and_then(|to| self.pages.slug(to)) else {
                 match edge.candidates.as_slice() {
-                    [] => add(" names no page".into(), " names no page".into()),
-                    slugs => add(
-                        format!(" is {}", ambiguous(slugs)),
-                        format!(" is {}", ambiguous_unread(slugs)),
-                    ),
+                    [] => wrong(" names no page".into()),
+                    slugs => wrong(format!(" is {}", ambiguous(slugs))),
                 }
                 continue;
             };
-            let mut wrong = |text: String| add(text.clone(), text);
             if target.slug == holder.slug {
                 wrong(" names the page itself".into());
             } else if target.fault.is_none()
@@ -498,7 +456,7 @@ impl Check<'_> {
             if !others.is_empty() {
                 let others = others.join(", ");
                 let text = format!("declares a {entity} named \"{name}\", as does {others}");
-                found.beyond(&page.path, text);
+                found.at(&page.path, text);
             }
         }
     }
@@ -550,7 +508,7 @@ impl Check<'_> {
             }
         }
         for why in missing(body, &policy.host_links) {
-            found.beyond(&page.path, format!("links {why}"));
+            found.at(&page.path, format!("links {why}"));
         }
     }
 
@@ -611,11 +569,6 @@ fn unbacked(
         }
     }
     found
-}
-
-/// [`ambiguous`] for whoever may not read the brain ([`Finding::unread`]).
-fn ambiguous_unread(slugs: &[String]) -> String {
-    format!("an alias of {} pages; name one by slug", slugs.len())
 }
 
 fn ambiguous(slugs: &[String]) -> String {

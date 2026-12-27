@@ -65,9 +65,10 @@ the programs of this machine, so the route from the internet (a tunnel) must
 never lead to it.
 
 - **Every chat has its own token.** The user makes it with `brain connector
-  add`, sees it once, and says what it may do: read, ask, write, or several of
-  these. It ends after a year unless the user says otherwise. A call with no
-  token, a wrong one, an ended one or a revoked one gets the same refusal.
+  add`, sees it once, and says what it may do: read, ask, write (which is to
+  read and change), or several of these. It ends after a year unless the user
+  says otherwise. A call with no token, a wrong one, an ended one or a revoked
+  one gets the same refusal.
 - **Read is the whole brain, pages about the user included.** What a chat
   reads may leave the machine through it.
 - **Ask has the user's own coding agent answer from the pages.** It spends the

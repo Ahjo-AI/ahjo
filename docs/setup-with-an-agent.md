@@ -317,7 +317,8 @@ do; read it first.
    ```
 
 2. Make the chat's token. Name what it may do: `read`, `ask` (your own coding
-   agent answers it, on your quota), `write`, or several:
+   agent answers it, on your quota), `write` (read it and change it), or
+   several:
 
    ```sh
    brain connector add chatgpt --may read

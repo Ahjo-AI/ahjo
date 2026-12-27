@@ -16,7 +16,7 @@ pub enum May {
     Read,
     /// Have the user's own coding agent answer from it.
     Ask,
-    /// Change it.
+    /// Read all of it and change it.
     Write,
 }
 
@@ -29,6 +29,11 @@ impl May {
             May::Ask => "ask",
             May::Write => "write",
         }
+    }
+
+    /// Whether who may do this may do `needed`.
+    pub fn covers(self, needed: May) -> bool {
+        self == needed || (self, needed) == (May::Write, May::Read)
     }
 }
 

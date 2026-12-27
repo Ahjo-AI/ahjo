@@ -197,7 +197,7 @@ impl Brain {
                 "an edit has from 1 to {MOST_EDITS} replacements"
             )));
         }
-        // It changes nothing, so its answer would only tell what the page has.
+        // It would change nothing, whatever the page says.
         if let Some(at) = edits.iter().position(|(from, to)| from == to) {
             return Err(bad(format!(
                 "edit {}: its old and new text are the same",
@@ -386,8 +386,7 @@ impl Brain {
         if message.text.trim().is_empty() {
             return Err(bad("a commit needs a message"));
         }
-        // What Git would refuse is refused before the page is looked at:
-        // later it would tell that the page had what an edit replaces.
+        // What Git would refuse is refused before the page is looked at.
         if message.text.contains('\0') {
             return Err(bad("a commit's message cannot have a NUL character"));
         }

@@ -4,7 +4,7 @@
 //! the token of a connector, which the user makes with a command on the
 //! server's own address and may end at once. A connector is offered only the
 //! tools for what it may do: those that read, that ask the user's agent, or
-//! that write.
+//! that read and write.
 //!
 //! The data folder has the list, `connectors.json`, with each token's hash
 //! only, and the record of the calls, `connector-calls.jsonl`, which never
@@ -231,7 +231,9 @@ impl Chats {
         let mut offered = Vec::new();
         for area in &self.offered {
             let tools: Vec<Command> = (area.tools.iter())
-                .filter(|tool| needed(tool).is_some_and(|needed| may.contains(&needed)))
+                .filter(|tool| {
+                    needed(tool).is_some_and(|needed| may.iter().any(|may| may.covers(needed)))
+                })
                 .map(|tool| self.limits.clone().held(tool, status.clone()))
                 .collect();
             let mut instructions = area.instructions.clone();
@@ -626,8 +628,7 @@ impl Limits {
         let title = self.title;
         let whole = async move {
             let _turns = (own, turn, asks);
-            let may_read = status.kept.may.contains(&May::Read);
-            let run = |args| mcp::reading(may_read, (tool.call)(args));
+            let run = |args| (tool.call)(args);
             let answer = status.once.run(&tool, args, run).await;
             ended.outcome = match &answer {
                 Ok(_) => "ok".into(),
