@@ -20,8 +20,9 @@ pub struct Settings {
     pub peek_font: Option<u8>,
     /// Copy a selection to the clipboard as the mouse is released.
     pub copy_on_select: bool,
-    /// The project groups folded in the list, by
-    /// [`fold_key`](super::sessions::Group::fold_key).
+    /// The project groups and nodes folded in the list, by
+    /// [`fold_key`](super::sessions::Group::fold_key) and
+    /// [`node_fold_key`](super::sessions::node_fold_key).
     pub collapsed_groups: Vec<String>,
     pub recent_targets: Vec<String>,
     pub last_harness: Option<String>,

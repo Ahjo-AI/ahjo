@@ -1,123 +1,18 @@
-//! The node a terminal runs on, drawn as two different kinds of thing: the
-//! device is a solid plate in the device's colour, the environment a named
-//! strip with its own texture. The one component for it; its values are
-//! tokens in `theme::node_mark`.
+//! The name of the node a thing is on, where more than one node shows.
 
-use crate::theme::node_mark::{self, Texture};
-use crate::theme::{Theme, alpha, rgb, size};
-use gpui::{Bounds, Div, FontWeight, Hsla, PathBuilder, canvas, div, point, prelude::*, px};
+use crate::theme::{Theme, size};
+use gpui::{Div, FontWeight, div, prelude::*, px};
 
-/// The plate's fill and the ink on it. The device's colour is a deep one:
-/// on a light ground it stands as it is under white; on a dark ground it
-/// would sink into it, so there the plate is the same hue made bright and
-/// the ink is the ground, as on the primary button.
-fn plate_colours(t: &Theme, device: &str) -> (Hsla, Hsla) {
-    let deep = rgb(node_mark::device_colour(device));
-    if t.light {
-        return (deep, rgb(node_mark::PLATE_INK_LIGHT));
-    }
-    let bright = Hsla {
-        l: node_mark::PLATE_BRIGHT,
-        ..deep
-    };
-    (bright, t.bg)
-}
-
-/// The device plate: its name in capitals on its colour.
-pub fn plate(t: &Theme, device: &str) -> Div {
-    let (fill, ink) = plate_colours(t, device);
+/// A node by its name, cut where it would crowd what stands beside it.
+pub fn name(t: &Theme, label: String) -> Div {
     div()
         .flex_none()
-        .h(px(node_mark::PLATE_H))
-        .px(px(6.))
-        .flex()
-        .items_center()
-        .rounded(px(size::RADIUS_TAG))
-        .bg(fill)
-        .text_color(ink)
+        .max_w(px(size::NODE_NAME_MAX))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .text_size(px(size::SMALL))
-        .font_weight(FontWeight::BOLD)
-        .child(device.to_uppercase())
-}
-
-/// The environment strip: its word, then its texture.
-pub fn strip(t: &Theme, environment: &str, width: f32) -> Div {
-    let (word, texture) = node_mark::environment(environment);
-    let ink = alpha(t.text2, node_mark::TEXTURE_INK);
-    div()
-        .flex_none()
-        .h(px(node_mark::STRIP_H))
-        .pl(px(6.))
-        .pr(px(4.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .border_1()
-        .border_color(alpha(t.text2, node_mark::STRIP_EDGE))
-        .rounded(px(size::RADIUS_TAG))
-        .text_size(px(size::TINY))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.text2)
-        .child(word)
-        .child(
-            div()
-                .w(px(width))
-                .h(px(10.))
-                .child(texture_canvas(texture, ink)),
-        )
-}
-
-/// A device and its environment side by side: the passport.
-pub fn passport(t: &Theme, device: &str, environment: &str) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.))
-        .child(plate(t, device))
-        .child(strip(t, environment, 28.))
-}
-
-fn texture_canvas(texture: Texture, ink: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        ahjo_app_kit::widgets::boundary::paint(move |b: Bounds<gpui::Pixels>, _: (), window, _| {
-            let (x0, y0) = (b.origin.x, b.origin.y);
-            let (w, h) = (b.size.width, b.size.height);
-            match texture {
-                Texture::Hatch => {
-                    let mut x = px(0.);
-                    while x < w {
-                        let mut p = PathBuilder::stroke(px(1.));
-                        p.move_to(point(x0 + x, y0 + h));
-                        p.line_to(point(x0 + x + h * 0.6, y0));
-                        if let Ok(path) = p.build() {
-                            window.paint_path(path, ink);
-                        }
-                        x += px(4.);
-                    }
-                }
-                Texture::Rules => {
-                    for y in [h * 0.35, h * 0.65] {
-                        window.paint_quad(gpui::fill(
-                            Bounds::new(point(x0, y0 + y), gpui::size(w, px(1.))),
-                            ink,
-                        ));
-                    }
-                }
-                Texture::Dots => {
-                    let mut x = px(1.);
-                    while x < w {
-                        for y in [h * 0.3, h * 0.7] {
-                            window.paint_quad(gpui::fill(
-                                Bounds::new(point(x0 + x, y0 + y), gpui::size(px(1.5), px(1.5))),
-                                ink,
-                            ));
-                        }
-                        x += px(4.);
-                    }
-                }
-            }
-        }),
-    )
-    .size_full()
+        .child(label)
 }

@@ -1,5 +1,5 @@
-//! The rail's first two levels: each device, then each of its environments
-//! (one node each), with the sessions it listed. A node that does not answer
+//! The nodes the rail lists, those of one device together, each with the
+//! sessions it listed. A node that does not answer
 //! keeps its place and its last list, so nothing moves when it comes back.
 
 use super::settings::Kept;
@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq)]
 pub struct NodeRows {
     pub node: String,
+    /// What it is called on screen: [`label`].
+    pub label: String,
     pub environment: String,
     /// The node answers now.
     pub live: bool,
@@ -28,14 +30,36 @@ pub struct DeviceRows {
 /// sessions if it has listed them on this link.
 pub type Heard<'a> = (bool, Option<&'a [Session]>);
 
-/// Whether a device has anything to show for a search. With no search,
-/// retain empty and offline devices so their status remains visible.
-pub fn visible_in_search(device: &DeviceRows, query: &str) -> bool {
-    query.trim().is_empty()
-        || device
-            .nodes
-            .iter()
-            .any(|node| !super::sessions::search(&node.sessions, query).is_empty())
+/// Whether a node has anything to show for a search. With no search,
+/// retain empty and offline nodes so their status remains visible.
+pub fn visible_in_search(node: &NodeRows, query: &str) -> bool {
+    query.trim().is_empty() || !super::sessions::search(&node.sessions, query).is_empty()
+}
+
+/// What a remembered node is called: the name the user gave it, or else its
+/// device's, with its environment where the device has another node, and the
+/// start of its id where even that is the same.
+pub fn label(nodes: &BTreeMap<String, KnownNode>, node: &str) -> String {
+    let Some(known) = nodes.get(node) else {
+        return String::new();
+    };
+    if !known.name.is_empty() {
+        return known.name.clone();
+    }
+    let on_device = || nodes.values().filter(|n| n.device == known.device);
+    if on_device().count() < 2 {
+        return known.device.clone();
+    }
+    let label = format!("{} {}", known.device, known.environment);
+    if on_device()
+        .filter(|n| n.environment == known.environment)
+        .count()
+        < 2
+    {
+        return label;
+    }
+    let start: String = node.chars().take(4).collect();
+    format!("{label} {start}")
 }
 
 /// Every remembered node, by device: the serving node's device first, then
@@ -66,6 +90,7 @@ pub fn devices<'a>(
         };
         let rows = NodeRows {
             node: node.clone(),
+            label: label(nodes, node),
             environment: known.environment.clone(),
             live,
             sessions,
@@ -186,7 +211,25 @@ mod tests {
     }
 
     #[test]
-    fn search_hides_devices_without_matches_but_keeps_empty_devices_when_cleared() {
+    fn a_node_is_called_what_the_user_named_it_or_else_what_tells_it_apart() {
+        let (mut nodes, _) = fleet(&[
+            ("win", "rig", "windows", &[]),
+            ("wsl", "rig", "wsl", &[]),
+            ("vps", "vps", "linux", &[]),
+        ]);
+        assert_eq!(label(&nodes, "vps"), "vps");
+        assert_eq!(label(&nodes, "wsl"), "rig wsl");
+        nodes.get_mut("wsl").unwrap().name = "workshop".into();
+        assert_eq!(label(&nodes, "wsl"), "workshop");
+        assert_eq!(label(&nodes, "win"), "rig windows");
+
+        let (twins, _) = fleet(&[("3f2a77", "rig", "wsl", &[]), ("9c01de", "rig", "wsl", &[])]);
+        assert_eq!(label(&twins, "3f2a77"), "rig wsl 3f2a");
+        assert_eq!(label(&twins, "9c01de"), "rig wsl 9c01");
+    }
+
+    #[test]
+    fn search_hides_nodes_without_matches_but_keeps_empty_nodes_when_cleared() {
         let (nodes, kept) = fleet(&[
             ("win", "rig", "windows", &["pwsh"]),
             ("wsl", "rig", "wsl", &["claude-2"]),
@@ -197,12 +240,13 @@ mod tests {
         let visible = |query: &str| {
             devices
                 .iter()
-                .filter(|d| visible_in_search(d, query))
-                .map(|d| d.device.as_str())
+                .flat_map(|d| &d.nodes)
+                .filter(|n| visible_in_search(n, query))
+                .map(|n| n.node.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(visible("CLAUDE 2"), ["rig"]);
+        assert_eq!(visible("CLAUDE 2"), ["wsl"]);
         assert_eq!(visible("missing"), Vec::<&str>::new());
-        assert_eq!(visible("  "), ["empty", "rig", "vps"]);
+        assert_eq!(visible("  "), ["empty", "win", "wsl", "vps"]);
     }
 }

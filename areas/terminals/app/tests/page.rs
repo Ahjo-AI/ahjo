@@ -8960,6 +8960,77 @@ fn enter_in_the_rail_filter_peeks_at_the_row_its_arrows_chose(cx: &mut TestAppCo
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A click on a node's line folds its sessions away and is remembered; a
+/// search looks into the folded node, and a second click opens it.
+#[gpui::test]
+fn a_node_folds_its_sessions_away(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-node-fold") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "node-fold", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let rows = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| p.rail_shown.len());
+    until(cx, "the rows", |cx| rows(cx) > 0);
+    let all = rows(cx);
+    let node = page.read_with(cx, |p, _| p.rail_shown[0].node.clone());
+    // debug_bounds takes a selector that lives as long as the program.
+    let line: &'static str = Box::leak(format!("node-{node}").into_boxed_str());
+    let click = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(line).expect("the node's line").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+    };
+    click(cx);
+    until(cx, "the rows folded away", |cx| rows(cx) == 0);
+    let kept = page.read_with(cx, |p, _| p.settings.collapsed_groups.clone());
+    assert_eq!(kept, [format!("{node}::")]);
+
+    until(cx, "the fold in the settings file", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(300));
+        std::fs::read_to_string(&settings).is_ok_and(|text| text.contains(&kept[0]))
+    });
+
+    // What a session asks shows on the line it is folded under.
+    let beta = Key {
+        node: node.clone(),
+        user: String::new(),
+        name: "beta".into(),
+    };
+    let id = page.read_with(cx, |p, _| p.fleet.session(&beta).unwrap().id.clone());
+    let url = format!(
+        "{}/api/agent/event?session=%24{}&event=needs-input",
+        running.url,
+        &id[1..]
+    );
+    let asks: &'static str = Box::leak(format!("asks-{}", beta.text()).into_boxed_str());
+    assert!(cx.debug_bounds(asks).is_none());
+    ahjo_node_kit::hook::report(&[url, "{\"message\":\"May I?\"}".into()]);
+    until(cx, "the question on the folded line", |cx| {
+        cx.debug_bounds(asks).is_some()
+    });
+
+    let search = |cx: &mut VisualTestContext, words: &str| {
+        let words = words.to_string();
+        page.update(cx, |p, cx| {
+            p.rail_search.update(cx, |f, cx| {
+                f.text = words;
+                cx.notify();
+            });
+            cx.notify();
+        });
+    };
+    search(cx, "a");
+    until(cx, "a search to look inside", |cx| rows(cx) > 0);
+    click(cx);
+    let after = page.read_with(cx, |p, _| p.settings.collapsed_groups.clone());
+    assert_eq!(after, kept, "a click while searching folds nothing");
+    search(cx, "");
+    until(cx, "it folded again", |cx| rows(cx) == 0);
+
+    click(cx);
+    until(cx, "the rows back", |cx| rows(cx) == all);
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// At first contact, with no reading kept, Claude's number is in its row
 /// while agy still reads (ahjo-2ig7).
 #[gpui::test]

@@ -1,5 +1,5 @@
 //! The Sessions rail and Peek. The rail lists every session the node
-//! follows, by device and environment, then by project; it is
+//! follows, by node, then by project; it is
 //! this page's section of the side panel, so it shows on every page. On
 //! any page a click peeks, Ctrl+ and Shift+click pick rows to kill
 //! together, the menu does the rest; on this page a drag puts the session
@@ -7,7 +7,6 @@
 //! Peek is the session's terminal over the page shown, whichever it is,
 //! used as in a window, without sizing it.
 
-use super::node_mark;
 use super::page::{Act, PEEK_SLOT, Terminals};
 use super::session_acts::Gesture;
 use super::surface::NameAt;
@@ -135,7 +134,7 @@ impl Terminals {
         let mut list = pane::scroll("rail-list")
             .flex_1()
             .track_scroll(&self.rail_scroll)
-            .py(px(8.));
+            .pb(px(8.));
         // The app's link says why the serving node does not answer.
         let here = self.fleet.here_id().and_then(|n| self.fleet.get(n));
         let note = match here.map(|c| c.state) {
@@ -148,7 +147,7 @@ impl Terminals {
         let quiet = |text: String| {
             div()
                 .px(px(16.))
-                .pb(px(8.))
+                .py(px(8.))
                 .text_size(px(size::NOTE))
                 .text_color(t.dim)
                 .child(text)
@@ -168,31 +167,29 @@ impl Terminals {
             let s = (listed.iter()).find(|s| s.node == node && held.is(s) != Some(false))?;
             Some(Key::of(s).text())
         });
-        for d in &devices {
-            if !devices::visible_in_search(d, &query) {
-                continue;
-            }
+        let nodes = devices.iter().flat_map(|d| &d.nodes);
+        for (i, n) in nodes
+            .filter(|n| devices::visible_in_search(n, &query))
+            .enumerate()
+        {
+            let found = sessions::search(&n.sessions, &query);
+            shown += found.len();
+            // A search looks into a folded node too, and folds none.
+            let searching = !query.trim().is_empty();
+            let folded = !searching && self.node_folded(&n.node);
             let mut block = div()
                 .flex()
                 .flex_col()
-                .pb(px(6.))
-                .child(self.device_heading(&t, &d.device, d.live));
-            for n in &d.nodes {
-                let found = sessions::search(&n.sessions, &query);
-                if found.is_empty() && !query.trim().is_empty() {
-                    continue;
+                .when(i > 0, |d| d.border_t_1().border_color(t.divider))
+                .child(self.node_heading(&t, n, found.len(), folded, searching, cx));
+            for group in sessions::groups(&found).iter().filter(|_| !folded) {
+                if !self.collapsed(&group.fold_key(&n.node)) {
+                    self.rail_shown
+                        .extend(group.members.iter().map(|s| Key::of(s)));
                 }
-                shown += found.len();
-                block = block.child(self.environment_heading(&t, n, n.live || !d.live));
-                for group in sessions::groups(&found) {
-                    if !self.collapsed(&group.fold_key(&n.node)) {
-                        self.rail_shown
-                            .extend(group.members.iter().map(|s| Key::of(s)));
-                    }
-                    block = block.child(self.group(&t, &n.node, &group, n.live, cx));
-                }
+                block = block.child(self.group(&t, &n.node, group, n.live, cx));
             }
-            list = list.child(block.when(!d.live, |b| b.opacity(crate::theme::fade::DIMMED)));
+            list = list.child(block.when(!n.live, |b| b.opacity(crate::theme::fade::DIMMED)));
         }
         // A row chosen that is no longer drawn: the first is chosen again.
         if self
@@ -225,7 +222,7 @@ impl Terminals {
     }
 
     /// The devices the rail lists, each with its nodes and their sessions.
-    fn rail_devices(&self) -> Vec<devices::DeviceRows> {
+    pub(super) fn rail_devices(&self) -> Vec<devices::DeviceRows> {
         let fleet = &self.fleet;
         devices::devices(
             &self.nodes,
@@ -263,7 +260,7 @@ impl Terminals {
     }
 
     /// The rail put away, in the column's narrow edge: each session as a
-    /// square of its name's first letters, in the rail's order, with what
+    /// square of its name's first letters, in the rail's order, folded or not, with what
     /// it asks or last reported at its corner; a click acts as on its row.
     pub fn render_narrow_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // The quota rows are not drawn here, so none says the pointer left.
@@ -334,43 +331,73 @@ impl Terminals {
         list.into_any_element()
     }
 
-    /// A device: its plate, and "waiting" while none of it answers.
-    fn device_heading(&self, t: &Theme, device: &str, live: bool) -> AnyElement {
-        div()
-            .px(px(12.))
-            .pb(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(node_mark::plate(t, device))
-            .child(div().flex_1())
-            .child(waiting_word(t, !live))
-            .into_any_element()
-    }
-
-    /// An environment of a device; "waiting" when it alone is away, and
-    /// which of its tmux servers does not answer while one does not.
-    fn environment_heading(&self, t: &Theme, n: &devices::NodeRows, quiet: bool) -> AnyElement {
+    /// A node: its name and how many sessions it lists, which a click
+    /// folds. It says "waiting" while it is away, or which of its tmux
+    /// servers does not answer; folded, it still shows that a session asks.
+    fn node_heading(
+        &self,
+        t: &Theme,
+        n: &devices::NodeRows,
+        count: usize,
+        folded: bool,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let silent = sessions::silent_servers(&n.sessions).filter(|_| n.live);
         let word = match silent {
-            None => waiting_word(t, !quiet).into_any_element(),
-            Some((short, whole)) => no_answer_word(t, &n.node, short, whole),
+            None if n.live => None,
+            None => Some(waiting_word(t).into_any_element()),
+            Some((short, whole)) => Some(no_answer_word(t, &n.node, short, whole)),
         };
+        let asks = (n.sessions.iter())
+            .filter(|_| folded)
+            .find(|s| self.row_marks(s).0.is_some())
+            .map(|s| ask_mark(t, &Key::of(s)));
+        let key = sessions::node_fold_key(&n.node);
+        let selector = format!("node-{}", n.node);
         div()
-            .pl(px(22.))
-            .pr(px(12.))
-            .pb(px(2.))
+            .id(gpui::SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .h(px(size::NODE_ROW))
+            .px(px(12.))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .child(node_mark::strip(t, &n.environment, 60.))
-            .child(div().flex_1())
-            .child(word)
+            .gap(px(6.))
+            .when(!searching, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.bg(t.accent_soft()))
+                    .on_click(cx.listener(move |s, _, _, cx| s.fold(&key, cx)))
+            })
+            .child(fold_glyph(t, folded))
+            .child(
+                div()
+                    .id(gpui::SharedString::from(format!("node-name-{}", n.node)))
+                    .flex_1()
+                    .min_w(px(size::NODE_NAME_MIN))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(t.text)
+                    .child(n.label.clone())
+                    .tooltip(kit::tip(n.label.clone())),
+            )
+            .children(word)
+            .children(asks)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(size::SMALL))
+                    .text_color(t.dim)
+                    // Apart from "waiting", whose number it is not.
+                    .ml(px(8.))
+                    .child(count.to_string()),
+            )
             .into_any_element()
     }
 
     /// Has the rail draw `key`'s row: open, its filter emptied and the
-    /// row's group unfolded where they leave the row out.
+    /// row's group and node unfolded where they leave the row out.
     pub(super) fn show_row(&mut self, key: &Key, cx: &mut Context<Self>) {
         self.host.set_side_open(true, cx);
         if self.rail_shown.contains(key) {
@@ -380,6 +407,7 @@ impl Terminals {
         let folds: Vec<String> = (self.fleet.session(key).into_iter())
             .flat_map(|s| sessions::groups(&[s]))
             .map(|group| group.fold_key(&key.node))
+            .chain([sessions::node_fold_key(&key.node)])
             .collect();
         (self.settings.collapsed_groups).retain(|fold| !folds.contains(fold));
         self.save(cx);
@@ -388,6 +416,21 @@ impl Terminals {
     fn collapsed(&self, fold_key: &str) -> bool {
         let collapsed = &self.settings.collapsed_groups;
         collapsed.iter().any(|key| key == fold_key)
+    }
+
+    fn node_folded(&self, node: &str) -> bool {
+        self.collapsed(&sessions::node_fold_key(node))
+    }
+
+    /// Folds the group or node of `fold_key`, or opens it again.
+    fn fold(&mut self, fold_key: &str, cx: &mut Context<Self>) {
+        let list = &mut self.settings.collapsed_groups;
+        match list.iter().position(|key| key == fold_key) {
+            Some(i) => drop(list.remove(i)),
+            None => list.push(fold_key.to_owned()),
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     /// A project's sessions under its name, which a click folds.
@@ -406,8 +449,6 @@ impl Terminals {
             .id(gpui::SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .mx(px(size::ROW_INSET))
-            .border_t_1()
-            .border_color(t.divider)
             .px(px(12. - size::ROW_INSET))
             .hover(|d| d.bg(t.accent_soft()))
             .pt(px(size::LABEL_TOP))
@@ -416,31 +457,11 @@ impl Terminals {
             .items_center()
             .gap(px(6.))
             .cursor_pointer()
-            .child(
-                div()
-                    .w(px(10.))
-                    .text_size(px(size::FOLD_GLYPH))
-                    .text_color(t.dim)
-                    .child(if collapsed { "▶" } else { "▼" }),
-            )
-            // A group's name reads before its rows: the label in full
-            // colour, under a rule that starts the group.
-            .child(
-                kit::group_label(t, group.name.to_string())
-                    .flex_1()
-                    .text_color(t.text),
-            )
+            .child(fold_glyph(t, collapsed))
+            // Quieter than its node's name, which is in full colour.
+            .child(kit::group_label(t, group.name.to_string()).flex_1())
             .child(kit::count(t, group.members.len()))
-            .on_click(cx.listener(move |s, _, _, cx| {
-                let list = &mut s.settings.collapsed_groups;
-                if let Some(i) = list.iter().position(|x| *x == g) {
-                    list.remove(i);
-                } else {
-                    list.push(g.clone());
-                }
-                s.save(cx);
-                cx.notify();
-            }));
+            .on_click(cx.listener(move |s, _, _, cx| s.fold(&g, cx)));
         let mut items = div().flex().flex_col();
         if !collapsed {
             for s in &group.members {
@@ -486,7 +507,7 @@ impl Terminals {
             .group(group.clone())
             .debug_selector(move || selector)
             .when(anchor, |d| d.relative().child(self.pick_row.track()))
-            // The whole device is dimmed while it is away.
+            // The whole node is dimmed while it is away.
             .when(s.silent && live, |d| d.opacity(crate::theme::fade::DIMMED))
             .min_h(px(size::ROW))
             .mx(px(inset))
@@ -757,8 +778,7 @@ impl Terminals {
                 .then(|| "reading back".to_string()),
         };
         let device = self
-            .where_is(&key.node)
-            .map(|p| p.device.to_uppercase())
+            .node_called(&key.node)
             .unwrap_or_else(|| "the node".into());
         let (k2, k3, k4) = (key.clone(), key.clone(), key.clone());
         let header = div()
@@ -770,10 +790,7 @@ impl Terminals {
             .gap(px(12.))
             .border_b_1()
             .border_color(t.divider)
-            .children(
-                self.where_is(&key.node)
-                    .map(|p| node_mark::passport(&t, &p.device, &p.environment)),
-            )
+            .children(self.node_name(&key.node, &t))
             .child(
                 div()
                     .flex_1()
@@ -919,15 +936,23 @@ impl DragPreview {
     }
 }
 
-/// The quiet word an away device or environment carries. Its room is kept
-/// while it answers, so the plate does not move when it goes or comes back.
-fn waiting_word(t: &Theme, away: bool) -> gpui::Div {
+/// The quiet word an away node carries.
+fn waiting_word(t: &Theme) -> gpui::Div {
     div()
         .flex_none()
-        .when(!away, |d| d.opacity(0.))
         .text_size(px(size::TINY))
         .text_color(t.dim)
         .child("waiting")
+}
+
+/// The arrow of a line that folds what is under it.
+fn fold_glyph(t: &Theme, folded: bool) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(10.))
+        .text_size(px(size::FOLD_GLYPH))
+        .text_color(t.dim)
+        .child(if folded { "▶" } else { "▼" })
 }
 
 /// Which server does not answer, in the place of [`waiting_word`]: cut to

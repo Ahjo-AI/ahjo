@@ -1,4 +1,4 @@
-//! The launcher an empty window shows: where (device and environment),
+//! The launcher an empty window shows: where (which node),
 //! harness, folder, user, flags and name, then one button. Its rules live in
 //! `store::launch`; what the chosen node offers comes in its launcher frame.
 
@@ -537,7 +537,7 @@ impl Launcher {
             }
             self.pending = Some(name);
         } else {
-            let away = shell.read(cx).where_is(&node).map(|p| p.device);
+            let away = shell.read(cx).node_called(&node);
             self.problem = Some(match away {
                 Some(device) => format!("{device} is away; launch when it answers."),
                 None => "Not connected to the node.".into(),
@@ -548,7 +548,7 @@ impl Launcher {
 }
 
 impl Launcher {
-    /// The launcher's first row: every device and environment the app
+    /// The launcher's first row: every node the app
     /// knows, the one launched on marked, an away one dimmed and still.
     /// One node alone has nothing to choose, and no row.
     fn nodes(
@@ -577,12 +577,12 @@ impl Launcher {
                     .border_1()
                     .border_color(if chosen { t.accent } else { t.divider })
                     .when(chosen, |c| c.bg(t.accent_soft()))
-                    .child(node_mark::passport(&t, &d.device, &n.environment));
+                    .child(node_mark::name(&t, n.label.clone()));
                 row = row.child(if n.live {
                     chip.cursor_pointer()
                         .on_click(cx.listener(move |l, _, _, cx| l.point_at(&node, cx)))
                 } else {
-                    let why = format!("{} is away", d.device);
+                    let why = format!("{} is away", n.label);
                     chip.opacity(crate::theme::fade::DIMMED)
                         .tooltip(move |_, cx| cx.new(|_| kit::Tip(why.clone().into())).into())
                 });
@@ -601,7 +601,7 @@ impl Launcher {
     }
 }
 
-/// Every device and environment the app knows, as the rail orders them,
+/// Every node the app knows, as the rail orders them,
 /// each saying whether it answers now.
 fn where_rows(shell: &Terminals) -> Vec<devices::DeviceRows> {
     let fleet = &shell.fleet;
@@ -634,10 +634,7 @@ impl Render for Launcher {
         let conf = client.and_then(|c| c.launcher.clone());
         let waiting = conf.is_none().then(|| {
             let open = client.is_some_and(|c| c.state == LinkState::Open);
-            let device = target
-                .as_deref()
-                .and_then(|n| shell.where_is(n))
-                .map(|p| p.device);
+            let device = target.as_deref().and_then(|n| shell.node_called(n));
             match (open, device) {
                 (true, _) => "Waiting for the node's launcher…".to_string(),
                 (false, Some(d)) => format!("Waiting for {d}; it comes back by itself."),

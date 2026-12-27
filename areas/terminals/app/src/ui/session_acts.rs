@@ -198,8 +198,8 @@ impl Terminals {
     /// started it opens in Peek over the page that asked.
     pub fn launch_asked(&mut self, node: &str, folder: &str, issue: Option<LaunchIssue>, cx: &App) {
         let Some(c) = self.fleet.get(node) else {
-            let why = match self.where_is(node) {
-                Some(p) => format!("{} is away", p.device),
+            let why = match self.node_called(node) {
+                Some(name) => format!("{name} is away"),
                 None => "its node is not in the fleet".into(),
             };
             self.report(
@@ -454,8 +454,7 @@ impl Terminals {
     /// node, only now that the user asked (CHROTE never replays it).
     pub fn set_mouse(&mut self, node: &str, on: bool) {
         let device = self
-            .where_is(node)
-            .map(|p| p.device.to_uppercase())
+            .node_called(node)
             .unwrap_or_else(|| "the device".into());
         match self.fleet.mouse(node, on) {
             Some(id) => {

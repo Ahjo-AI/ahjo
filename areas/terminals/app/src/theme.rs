@@ -10,7 +10,13 @@ pub mod size {
     pub use ahjo_app_kit::theme::size::*;
 
     pub const STRIP: f32 = 44.;
-    /// A group's fold mark (▶ ▼) before its name.
+    /// A node's line in the sessions list, which folds its sessions.
+    pub const NODE_ROW: f32 = 32.;
+    /// The most a node's name takes beside a session's.
+    pub const NODE_NAME_MAX: f32 = 140.;
+    /// The least of its own line a node's name keeps beside other words.
+    pub const NODE_NAME_MIN: f32 = 72.;
+    /// A node's or group's fold mark (▶ ▼) before the name.
     pub const FOLD_GLYPH: f32 = 8.;
     /// A tab's name field while it is renamed in place.
     /// The least the Sessions tabs shrink to on a narrow bar: one tab and
@@ -106,57 +112,6 @@ pub mod size {
 pub mod fade {
     /// A device that went away: its windows and rows.
     pub const DIMMED: f32 = 0.5;
-}
-
-/// Devices and environments (the user's direction, 2026-11-08): a
-/// device is the frame, a solid plate in its own colour; an environment is
-/// the material inside, a named strip with its own texture. Change the
-/// treatment here and in `ui/node_mark.rs`, nowhere else.
-pub mod node_mark {
-    /// Plate colours, picked per device name.
-    pub const DEVICES: [u32; 6] = [0x3d5a80, 0x7a4f2e, 0x3f6b4a, 0x6a4a7d, 0x7d4a55, 0x2f6b6b];
-    /// How light a plate is on a dark ground, where its ink is the ground.
-    pub const PLATE_BRIGHT: f32 = 0.74;
-    /// The ink on a plate on a light ground.
-    pub const PLATE_INK_LIGHT: u32 = 0xffffff;
-    /// How much of the secondary text colour the strip's edge and its
-    /// texture take.
-    pub const STRIP_EDGE: f32 = 0.6;
-    pub const TEXTURE_INK: f32 = 0.8;
-    pub const PLATE_H: f32 = 18.;
-    pub const STRIP_H: f32 = 18.;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Texture {
-        /// WSL: diagonal hatching.
-        Hatch,
-        /// Windows: two horizontal rules.
-        Rules,
-        /// Linux and anything else: a dot grid.
-        Dots,
-    }
-
-    /// The environment's word and texture. `environment` is the hello's.
-    pub fn environment(environment: &str) -> (String, Texture) {
-        let e = environment.to_lowercase();
-        if e.contains("wsl") {
-            ("WSL".into(), Texture::Hatch)
-        } else if e.contains("windows") {
-            ("WINDOWS".into(), Texture::Rules)
-        } else if e.is_empty() {
-            ("HOST".into(), Texture::Dots)
-        } else {
-            (environment.to_uppercase(), Texture::Dots)
-        }
-    }
-
-    pub fn device_colour(device: &str) -> u32 {
-        let h = device
-            .to_lowercase()
-            .bytes()
-            .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-        DEVICES[h as usize % DEVICES.len()]
-    }
 }
 
 /// The colours of the harness marks that keep their own.

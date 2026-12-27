@@ -205,7 +205,7 @@ impl Terminals {
                 if sessions::waiting(s).is_some() {
                     kinds.push(WAITING);
                 }
-                let device = self.where_is(&s.node).map(|p| p.device).unwrap_or_default();
+                let device = self.node_called(&s.node).unwrap_or_default();
                 Choice {
                     id: key.text().into(),
                     label: s.name.clone(),
@@ -1297,9 +1297,7 @@ impl Terminals {
                 // Where it is, for a file copied from another node.
                 Attachment::OnNode(file) => (
                     file.name().to_string(),
-                    (self.where_is(file.node.as_str()))
-                        .map(|p| p.device)
-                        .unwrap_or_default(),
+                    (self.node_called(file.node.as_str())).unwrap_or_default(),
                 ),
             };
             list = list.child(

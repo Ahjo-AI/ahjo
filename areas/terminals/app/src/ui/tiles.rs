@@ -857,8 +857,7 @@ impl Terminals {
                 let node = self.window_node(i);
                 let device = node
                     .as_deref()
-                    .and_then(|n| self.where_is(n))
-                    .map(|p| p.device.to_uppercase())
+                    .and_then(|n| self.node_called(n))
                     .unwrap_or_else(|| "the node".into());
                 let since = node
                     .as_deref()
@@ -948,17 +947,19 @@ impl Terminals {
         Some(self.settings.workspace.shown(i)?.key.node.clone())
     }
 
-    /// The passport of the node window `i` shows a session of, when the
-    /// fleet has more than one node to tell apart.
-    fn passport_here(&self, i: usize, t: &Theme) -> Option<gpui::Div> {
-        if self.fleet.clients().len() < 2 {
-            return None;
-        }
-        let p = self.where_is(&self.window_node(i)?)?;
-        Some(node_mark::passport(t, &p.device, &p.environment))
+    /// The name of the node window `i` shows a session of.
+    fn node_name_here(&self, i: usize, t: &Theme) -> Option<gpui::Div> {
+        self.node_name(&self.window_node(i)?, t)
     }
 
-    /// A window's head: its device's passport, a tag for each session bound
+    /// The name of `node`, when there is more than one to tell apart.
+    pub(super) fn node_name(&self, node: &str, t: &Theme) -> Option<gpui::Div> {
+        let several = self.nodes.len() > 1;
+        let label = self.node_called(node).filter(|_| several)?;
+        Some(node_mark::name(t, label))
+    }
+
+    /// A window's head: its node's name, a tag for each session bound
     /// to it (and one for a new session being started), + to start one,
     /// then Send to session for the session on screen (Send in a narrow
     /// window, only in its menu in a very narrow one) and × to close it. A
@@ -1036,7 +1037,7 @@ impl Terminals {
             .child(self.heads[i].track())
             .id(("head", i))
             .debug_selector(move || format!("window-head-{i}"))
-            .children(self.passport_here(i, t))
+            .children(self.node_name_here(i, t))
             .child(tags)
             .child(div().flex_none().pb(px(3.)).child(add))
             .child(ends.ml_auto())

@@ -7,6 +7,7 @@ use super::launcher::Launcher;
 use super::surface::{self, NameAt, Naming, Surface};
 use crate::remote::Notice;
 use crate::remotes::{PaneAt, Remotes};
+use crate::store::devices;
 use crate::store::launch;
 use crate::store::layout::Side;
 use crate::store::sessions::{self, HeldBy, Key, Lost};
@@ -905,6 +906,11 @@ impl Terminals {
         if let Err(e) = self.host.publish(list, cx) {
             self.report(&e.message, true, None);
         }
+    }
+
+    /// What a node the app remembers is called on screen.
+    pub fn node_called(&self, node: &str) -> Option<String> {
+        (self.nodes.contains_key(node)).then(|| devices::label(&self.nodes, node))
     }
 
     /// Where a node is, as it said last.

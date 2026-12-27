@@ -135,6 +135,12 @@ impl Group<'_> {
     }
 }
 
+/// What the settings keep while a whole node is folded; no group's key,
+/// since a group has a folder or [`OTHER`].
+pub fn node_fold_key(node: &str) -> String {
+    format!("{node}::")
+}
+
 /// The group of sessions started in no project's folder.
 pub const OTHER: &str = "Other";
 

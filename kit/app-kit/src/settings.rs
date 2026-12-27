@@ -68,6 +68,9 @@ pub struct Settings {
 /// A node as the app last saw it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct KnownNode {
+    /// The user's own name for it, shown in place of what it reports.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub device: String,
     pub environment: String,
     /// When its link last went, Unix ms: an away device says since when.
