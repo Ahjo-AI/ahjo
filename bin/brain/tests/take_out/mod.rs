@@ -156,6 +156,19 @@ impl Made {
         found
     }
 
+    /// Moves the index to `away`. The server would make another at once in a
+    /// folder where it can, so one where it cannot takes its place.
+    fn move_the_index_away(&self) {
+        let data = self.home.config().join("data");
+        let [index, none] = ["index", "none"].map(|name| data.join(name));
+        std::fs::create_dir(&none).unwrap();
+        std::fs::set_permissions(&none, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::rename(&index, data.join("away")).unwrap();
+        while std::fs::rename(&none, &index).is_err() {
+            let _ = std::fs::remove_dir_all(&index);
+        }
+    }
+
     /// Puts the letter in the store once more, with a page that names it.
     fn put_in_again(&self) {
         std::fs::write(self.stored(BLOB_HASH, "txt"), BLOB).unwrap();
@@ -828,8 +841,7 @@ fn a_program_that_does_not_say_of_each_file_that_it_is_gone_has_not_ended_the_wo
 fn an_index_that_was_moved_before_the_first_run_is_told_with_what_to_do() {
     let made = Made::new(&[]);
     let before = made.files();
-    let data = made.home.config().join("data");
-    std::fs::rename(data.join("index"), data.join("away")).unwrap();
+    made.move_the_index_away();
     let (said, code) = made.run("letter", "letter", None);
     assert_eq!(code, Some(1), "{said}");
     holds(&said, &["Start Ahjo Brain again", "Nothing was changed."]);
@@ -841,15 +853,9 @@ fn an_index_that_is_not_where_it_should_be_leaves_the_work_unfinished() {
     let made = Made::new(&[]);
     let all = made.files();
     let data = made.home.config().join("data");
-    let [index, away, none] = ["index", "away", "none"].map(|name| data.join(name));
+    let [index, away] = ["index", "away"].map(|name| data.join(name));
     assert_eq!(made.run("letter", "letter", Some("page")).1, None);
-    // The server would make another at once in a folder where it can.
-    std::fs::create_dir(&none).unwrap();
-    std::fs::set_permissions(&none, std::fs::Permissions::from_mode(0o555)).unwrap();
-    std::fs::rename(&index, &away).unwrap();
-    while std::fs::rename(&none, &index).is_err() {
-        let _ = std::fs::remove_dir_all(&index);
-    }
+    made.move_the_index_away();
     let file = index.join("words.sqlite");
     for _ in 0..2 {
         let (said, code) = made.run("letter", "", None);
