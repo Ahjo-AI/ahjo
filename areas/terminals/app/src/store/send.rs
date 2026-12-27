@@ -122,10 +122,10 @@ pub fn session_reference(name: &str, named: Option<(&str, &str)>, node: &str) ->
 /// What the drawer says when a send to `name` did not simply arrive. An
 /// unknown outcome is not sent again from the drawer: the pane may hold it.
 /// `asks` is what the session asks, if it does.
-pub fn said(outcome: Outcome, name: &str, asks: Option<&str>) -> Option<String> {
+pub fn said(outcome: Outcome, name: &str, enter: bool, asks: Option<&str>) -> Option<String> {
     match outcome {
         Outcome::Delivered => None,
-        Outcome::Failed if asks.is_some() => {
+        Outcome::Failed if enter && asks.is_some() => {
             let asks = asks.filter(|asks| !asks.is_empty());
             let asks = asks.map_or("something".to_owned(), |asks| format!("“{asks}”"));
             Some(format!(
@@ -388,15 +388,19 @@ mod tests {
 
     #[test]
     fn each_outcome_says_what_to_do_and_unknown_says_look_first() {
-        assert_eq!(said(Outcome::Delivered, "alpha", None), None);
+        assert_eq!(said(Outcome::Delivered, "alpha", true, None), None);
         assert!(
-            said(Outcome::Failed, "alpha", None)
+            said(Outcome::Failed, "alpha", true, None)
                 .unwrap()
                 .contains("unchanged")
         );
-        let asked = said(Outcome::Failed, "alpha", Some("Proceed?")).unwrap();
+        let asked = said(Outcome::Failed, "alpha", true, Some("Proceed?")).unwrap();
         assert!(asked.contains("asks “Proceed?”"), "{asked}");
-        let unknown = said(Outcome::Unknown, "alpha", None).unwrap();
+        assert_eq!(
+            said(Outcome::Failed, "alpha", false, Some("Proceed?")),
+            said(Outcome::Failed, "alpha", false, None)
+        );
+        let unknown = said(Outcome::Unknown, "alpha", true, None).unwrap();
         assert!(unknown.contains("Look at the pane"), "{unknown}");
     }
 
