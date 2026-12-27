@@ -189,10 +189,7 @@ to the brain's copy on GitHub with the saved change.
   the summary get none. Codex works in a folder that has the
   user's login and nothing else of theirs, and which is its home folder too.
   It still offers its model a few tools of its own, which there find nothing
-  to read and nowhere to write. Claude Code tells its model the address of the
-  account; it is taken out of the answer unless what it was given had it, or a
-  page that the agent read without searching for it. An answer is not used when its
-  log shows any other tool, or a step that Ahjo does not know
+  to read and nowhere to write. An answer is not used when its log shows any other tool, or a step that Ahjo does not know
   (`kit/node-kit/src/agent.rs`). Claude Code and Codex turn their own tools
   off when Ahjo asks, so a new version of either may bring a tool that Ahjo
   does not turn off yet.

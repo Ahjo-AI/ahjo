@@ -133,20 +133,7 @@ fn a_brain_that_does_not_hold_it_says_so_and_a_failure_is_told_apart() {
     let said = "The brain does not hold this.\n\nNot in the brain: anything about sails\n";
     assert_eq!((out.as_str(), err.as_str(), code), (said, "", 1));
 
-    // The account's address, which Claude Code tells its model.
-    let account = json!({"oauthAccount": {"emailAddress": "robin@example.invalid"}});
-    std::fs::write(home.dir.path().join(".claude.json"), account.to_string()).unwrap();
     let script = home.dir.path().join(".local/bin/claude");
-    let names = answers(&[], "who Robin@example.invalid is");
-    std::fs::write(&script, format!("#!/bin/sh\ncat > /dev/null\n{names}\n")).unwrap();
-    let (out, _, _) = home.run(&["ask", "Who am I?"]);
-    holds(
-        &out,
-        &["Not in the brain: who [account address withheld] is"],
-    );
-    let (out, _, _) = home.run(&["ask", "Who is robin@example.invalid?"]);
-    holds(&out, &["who Robin@example.invalid is"]);
-
     let unread = "echo '{\"structured_output\": {\"claims\": [], \"missing\": \"\"}}'";
     let other =
         "echo '{\"message\": {\"content\": [{\"type\": \"tool_use\", \"name\": \"Read\"}]}}'";

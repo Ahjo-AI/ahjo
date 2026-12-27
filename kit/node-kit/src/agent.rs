@@ -144,16 +144,6 @@ impl Agent {
         } = (program::run(command, name, prompt.as_bytes(), self.within).await)
             .map_err(Failed::plain)?;
         let log = Log::read(&said, tools);
-        // Claude Code tells its model whose account it is and has no setting
-        // against it. Where the agent read the address too, it may say it.
-        let email = (self.kind == Kind::Claude).then(account_email).flatten();
-        // An address that it sent to a tool may only have come back.
-        let is_read = |email: &String| has(&log.read, email) && !has(&log.sent, email);
-        let email = email.filter(|email| !has(prompt, email) && !is_read(email));
-        let withheld = |text: &str| match &email {
-            Some(email) => withhold(text, email),
-            None => text.to_owned(),
-        };
         if let Some(other) = log.other {
             return Err(Failed {
                 why: format!(
@@ -168,7 +158,7 @@ impl Agent {
                 Limit::UsedUp => format!("the limit of {name} is used up"),
                 Limit::Met => format!("{name} met a limit"),
             };
-            let own = withheld(&log.reason.unwrap_or_default());
+            let own = log.reason.unwrap_or_default();
             let own: String = own.chars().take(300).collect();
             return Err(Failed {
                 why: format!("{limit}: {own}"),
@@ -190,10 +180,7 @@ impl Agent {
         }
         answer
             .filter(|_| status.success())
-            .and_then(|mut answer| {
-                each_text(&mut answer, &|text| *text = withheld(text));
-                serde_json::from_value(answer).ok()
-            })
+            .and_then(|answer| serde_json::from_value(answer).ok())
             .ok_or_else(|| {
                 let said = match log.reason {
                     Some(reason) => [complained, reason.into_bytes()].concat(),
@@ -202,7 +189,7 @@ impl Agent {
                 let said = String::from_utf8_lossy(&said);
                 let lines: Vec<&str> = said.trim().lines().collect();
                 let last = lines[lines.len().saturating_sub(3)..].join(" | ");
-                let last: String = withheld(&last).chars().take(600).collect();
+                let last: String = last.chars().take(600).collect();
                 let failed = format!("{name} gave no answer ({status})");
                 Failed {
                     why: format!("{failed}: {last}"),
@@ -312,10 +299,6 @@ struct Log {
     /// A tool it used and was not given: a release may bring one that
     /// nothing here turns off.
     other: Option<String>,
-    /// What its tools gave Claude to read, as the log has it.
-    read: String,
-    /// What Claude gave its tools.
-    sent: String,
 }
 
 impl Log {
@@ -348,8 +331,6 @@ impl Log {
                         .map(|_| Limit::UsedUp);
                     read.reason = words.map(str::to_owned);
                 }
-                Some("user") => read.read.push_str(line),
-                Some("assistant") => read.sent.push_str(&calls_in(&event)),
                 _ => {}
             }
             let parts = event["message"]["content"].as_array();
@@ -363,13 +344,6 @@ impl Log {
         }
         read
     }
-}
-
-/// What Claude gave its tools in `event`.
-fn calls_in(event: &Value) -> String {
-    let parts = event["message"]["content"].as_array();
-    let calls = (parts.into_iter().flatten()).filter(|part| part["type"] == "tool_use");
-    calls.map(|call| call["input"].to_string()).collect()
 }
 
 /// The MCP server of a tool call in either agent's log, empty for a tool of
@@ -399,17 +373,6 @@ fn call(part: &Value) -> Option<(String, String)> {
     }
 }
 
-/// The email address of the account Claude Code is signed in with.
-fn account_email() -> Option<String> {
-    let folder = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(home)?;
-    let text = std::fs::read(folder.join(".claude.json")).ok()?;
-    let all: Value = serde_json::from_slice(&text).ok()?;
-    let email = all["oauthAccount"]["emailAddress"].as_str()?;
-    Some(email.to_owned()).filter(|email| !email.is_empty())
-}
-
 /// The user's home folder.
 fn home() -> Option<PathBuf> {
     HOMES.iter().find_map(std::env::var_os).map(PathBuf::from)
@@ -436,30 +399,6 @@ fn lend(own: &Path, folder: &Path) -> Result<PathBuf, String> {
     (std::fs::create_dir(&home).and_then(|()| CODEX_LENT.iter().try_for_each(link)))
         .map_err(|error| format!("Codex cannot be lent its login: {error}"))?;
     Ok(home)
-}
-
-fn has(text: &str, email: &str) -> bool {
-    text.to_ascii_lowercase()
-        .contains(&email.to_ascii_lowercase())
-}
-
-/// `text` without the address `email`.
-fn withhold(text: &str, email: &str) -> String {
-    let (mut text, email) = (text.to_owned(), email.to_ascii_lowercase());
-    // Lower case of the same length, so that places in it are the text's.
-    while let Some(at) = text.to_ascii_lowercase().find(&email) {
-        text.replace_range(at..at + email.len(), "[account address withheld]");
-    }
-    text
-}
-
-fn each_text(value: &mut Value, does: &impl Fn(&mut String)) {
-    match value {
-        Value::String(text) => does(text),
-        Value::Array(all) => all.iter_mut().for_each(|one| each_text(one, does)),
-        Value::Object(all) => all.values_mut().for_each(|one| each_text(one, does)),
-        _ => {}
-    }
 }
 
 /// Whether the agent's program is on this machine.
@@ -581,17 +520,6 @@ mod tests {
             "renewed"
         );
         assert!(own.join("auth.lock").exists());
-    }
-
-    #[test]
-    fn what_claude_gave_a_tool_is_told_from_what_it_read() {
-        let call =
-            json!({"type": "tool_use", "name": "mcp__brain__show", "input": {"page": "a@b.c"}});
-        let said = json!({"type": "assistant", "message": {"content": [call, {"type": "text", "text": "d@e.f"}]}});
-        let back = json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "g@h.i"}]}});
-        let log = Log::read(format!("{said}\n{back}").as_bytes(), Some(&brain()));
-        assert!(has(&log.sent, "A@b.c") && !has(&log.sent, "d@e.f"));
-        assert!(has(&log.read, "g@h.i") && !has(&log.read, "a@b.c"));
     }
 
     /// The events are those of Claude Code 2.1.358 and Codex 0.179.0, asked
