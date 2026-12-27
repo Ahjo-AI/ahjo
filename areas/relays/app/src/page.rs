@@ -2831,6 +2831,11 @@ impl Page for RelaysPage {
         if state.is_none() {
             self.state.nodes.remove(node.as_str());
             self.seen_run_snapshots.remove(node.as_str());
+            if (self.state.selected.as_ref()).is_some_and(|(n, _)| n == node.as_str()) {
+                self.leaving = None;
+                self.close_relay(cx);
+            }
+            self.manage_leaves(node, cx);
             cx.notify();
         }
     }

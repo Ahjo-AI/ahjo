@@ -217,7 +217,7 @@ impl Launcher {
 
     /// The node a launch goes to now.
     pub fn node(&self, shell: &Terminals) -> Option<String> {
-        launch::launch_node(self.picked.as_deref(), shell.fleet.here_id(), |n| {
+        launch::launch_node(self.picked.as_deref(), shell.fleet.first(), |n| {
             shell.fleet.get(n).is_some()
         })
     }

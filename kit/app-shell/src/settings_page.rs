@@ -116,7 +116,8 @@ impl Page for SettingsPage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if state == Some(LinkState::Open) {
+        // One gone from the settings may have been the first, whose this is.
+        if matches!(state, Some(LinkState::Open) | None) {
             if self.shown {
                 self.read_node_config(cx);
             }
@@ -647,7 +648,13 @@ impl SettingsPage {
     /// Keeps a new value ([`kept::keep`]).
     fn write(&mut self, owner: Owner, key: &'static str, value: Value, cx: &mut Context<Self>) {
         let value = if owner == Owner::App && key == "node" {
+            let listed = |node: &String| self.hub.read(cx).settings.others.contains(node);
             match node_address(value.as_str().unwrap_or_default()) {
+                Ok(node) if listed(&node) => {
+                    let why = format!("{node} is listed already.");
+                    self.host.report(Status::failure(why), cx);
+                    return;
+                }
                 Ok(node) => Value::from(node),
                 // What is kept and dialled stays; what was typed stays to
                 // be put right.

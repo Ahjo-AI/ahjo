@@ -136,6 +136,10 @@ impl AgentsPage {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |page, cx| {
+                // It may have gone from the settings meanwhile.
+                if page.host.link(&node, cx).is_none() {
+                    return;
+                }
                 match result {
                     Ok(list) => {
                         let first = list.agents.first().map(|a| a.id.clone());
@@ -337,6 +341,10 @@ impl AgentsPage {
                 match result {
                     Ok(_) => {
                         page.editing = false;
+                        if page.host.link(&node, cx).is_none() {
+                            cx.notify();
+                            return;
+                        }
                         page.read_list(node.clone(), cx);
                         page.select(node, id, cx);
                     }

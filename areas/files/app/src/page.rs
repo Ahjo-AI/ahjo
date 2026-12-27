@@ -570,11 +570,11 @@ impl Page for FilesPage {
         if state != Some(LinkState::Open) {
             if self.tree.node == node.as_str() {
                 self.tree.away = true;
-                // No longer followed: the list goes to a node that is.
-                if state.is_none()
-                    && let Some(first) = self.host.first(cx)
-                {
-                    self.on_node(first.as_str(), cx);
+            }
+            if state.is_none() {
+                self.leave_node(node.as_str(), cx);
+                for page in self.panel_tabs().into_iter().chain(self.split.clone()) {
+                    page.update(cx, |page, cx| page.leave_node(node.as_str(), cx));
                 }
             }
             if state.is_none()
@@ -1186,8 +1186,34 @@ impl FilesPage {
         };
         if self.tree.node.is_empty() {
             self.tree.node = node;
+        } else if self.panel_tab.is_none()
+            && self.split_of.is_none()
+            && self.host.link(&self.node(), cx).is_none()
+        {
+            // Kept from when the app still followed it.
+            self.on_node(&node, cx);
+            self.keep(cx);
+            return;
         }
         self.roots(cx);
+    }
+    /// The app follows `node` no more: its files close, their unsaved
+    /// changes kept for when it is back, and the list goes to a node that
+    /// is there.
+    fn leave_node(&mut self, node: &str, cx: &mut Context<Self>) {
+        self.stash(cx);
+        let its: Vec<store::tabs::Key> = (self.tabs.open.iter().map(|t| t.key.clone()))
+            .filter(|key| key.0 == node)
+            .collect();
+        for key in its {
+            self.close_now(key, cx);
+        }
+        if self.tree.node == node
+            && let Some(first) = self.host.first(cx)
+        {
+            self.on_node(first.as_str(), cx);
+            self.keep(cx);
+        }
     }
     fn roots(&mut self, cx: &mut Context<Self>) {
         let node = self.tree.node.clone();
@@ -3230,7 +3256,7 @@ impl FilesPage {
             k.file = self
                 .opened
                 .as_ref()
-                .filter(|_| !self.shown_newest)
+                .filter(|o| !self.shown_newest && o.key().0 == self.tree.node)
                 .map(|o| o.path.clone());
             k.tabs = self
                 .tabs

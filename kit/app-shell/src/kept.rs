@@ -78,7 +78,8 @@ pub(crate) fn keep(hub: &mut Hub, owner: Owner, key: &str, value: Value, cx: &mu
             let kept = &mut hub.settings;
             match key {
                 "node" => {
-                    kept.node = value.as_str().unwrap_or_default().into();
+                    let from = kept.node.clone();
+                    kept.readdress(&from, value.as_str().unwrap_or_default());
                     hub.connect(cx);
                 }
                 "theme" => {

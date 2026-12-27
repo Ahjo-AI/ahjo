@@ -70,6 +70,13 @@ impl Remotes {
         self.here.as_deref()
     }
 
+    /// The node something new starts on: the first that answers, else the
+    /// first one.
+    pub fn first(&self) -> Option<&str> {
+        let answering = self.list.iter().find(|c| c.state == LinkState::Open);
+        answering.map(|c| c.node.as_str()).or(self.here_id())
+    }
+
     pub fn clients(&self) -> &[Remote] {
         &self.list
     }

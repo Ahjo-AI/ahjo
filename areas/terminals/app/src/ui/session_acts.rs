@@ -130,7 +130,7 @@ impl Terminals {
             .and_then(|k| self.fleet.session(&k).cloned());
         let node = match &focused {
             Some(s) => s.node.clone(),
-            None => match self.fleet.here_id() {
+            None => match self.fleet.first() {
                 Some(here) => here.to_string(),
                 None => {
                     self.report("No shell: this device's node is not linked", true, None);

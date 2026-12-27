@@ -89,10 +89,20 @@ impl Client {
     /// Gives up on the link, saying why, until it is dialled anew.
     pub fn refuse(&mut self, why: String) {
         self.link = None;
-        self.remembered = None;
-        self.hello = None;
+        self.forget();
         self.state = LinkState::Refused;
         self.reason = Some(why);
+    }
+
+    /// Whether it was refused and nothing dials it.
+    pub fn is_given_up(&self) -> bool {
+        self.state == LinkState::Refused && self.link.is_none()
+    }
+
+    /// No longer known by the node that answered here before.
+    pub fn forget(&mut self) {
+        self.remembered = None;
+        self.hello = None;
     }
 
     pub fn link_id(&self) -> LinkId {
@@ -123,7 +133,8 @@ impl Client {
     }
 
     pub fn handle(&mut self, ev: Event) -> Vec<Notice> {
-        if ev.link() != self.link_id {
+        // What was still on its way when it was refused changes nothing.
+        if ev.link() != self.link_id || self.is_given_up() {
             return vec![];
         }
         match ev {

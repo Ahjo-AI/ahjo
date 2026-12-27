@@ -814,6 +814,10 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) {
         let first = self.host.here(cx).map(|n| n.0);
+        // Another may be the first now, whose quota this is.
+        if state.is_none() {
+            self.read_quota(true, cx);
+        }
         if state == Some(LinkState::Open) {
             self.finds_sessions(|key| key.node == node.as_str(), cx);
             // A look told while the link was down may not have arrived.

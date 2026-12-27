@@ -243,4 +243,29 @@ fn one_node_at_two_addresses_is_followed_once() {
     app.until("one refused", |app| app.live("a") && refused(app).is_some());
     let why = refused(&app).unwrap();
     assert!(why.contains("already connected"), "{why}");
+
+    // Without the one that is connected, the other is dialled again.
+    let left = (app.fleet.clients().iter())
+        .find(|c| c.state == LinkState::Refused)
+        .map(|c| c.base.clone());
+    app.fleet.follow(&[Dial {
+        address: left.unwrap(),
+        node: None,
+    }]);
+    app.until("the other live", |app| app.live("a"));
+}
+
+#[test]
+fn a_node_that_moved_is_reached_where_it_answers_now() {
+    let rt = Net::start().runtime().clone();
+    let (mut old, mut new) = (Fake::start(&rt, "a"), Fake::start(&rt, "a"));
+    new.stop();
+    let mut app = App::new(&[old.dial(), new.dial()]);
+    app.until("live at the first address", |app| app.live("a"));
+    old.stop();
+    app.until("lost", |app| app.state("a") == Some(LinkState::Lost));
+    new.restart();
+    app.until("live at the second", |app| app.live("a"));
+    let at = app.fleet.get("a").unwrap().base.clone();
+    assert_eq!(at, new.address.to_string());
 }

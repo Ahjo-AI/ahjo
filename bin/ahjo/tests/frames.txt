@@ -1,8 +1,6 @@
 protocol 30
 hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":30,"off":["relays"]}
 hello with a closed area	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":30,"closed":[{"area":"relays","why":"w"}]}
-nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":30,"state":"online","address":"100.64.0.1:7777"}]
-nodes on	\x1b\x01
 view shown	\xb0{"page":"sessions"}
 view done	\xb1\x04\x00\x00\x00{"ok":true,"view":{"page":"sessions"}}
 view do	\xb8\x04\x00\x00\x00{"do":"open","page":"sessions"}

@@ -58,6 +58,11 @@ embed-resource = "3"
 
 [dev-dependencies]
 ahjo-files = { path = "../../areas/files/node" }
+ahjo-host = { path = "../../areas/host/node" }
+ahjo-scheduled = { path = "../../areas/scheduled/node" }
+ahjo-terminals = { path = "../../areas/terminals/node" }
+anyhow = "1"
+jiff = "0.2"
 ahjo-harness = { path = "../../areas/harness/node" }
 ahjo-relays = { path = "../../areas/relays/node" }
 ahjo-issue = { path = "../../areas/issue/node" }

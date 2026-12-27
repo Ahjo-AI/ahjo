@@ -852,6 +852,14 @@ impl Terminals {
                 kit::note(&t, "Connecting…", None).into_any_element(),
                 &t,
             ),
+            TileState::Lost(_) if self.is_unfollowed(i) => {
+                let why = "This session's node is switched off or removed in Settings. \
+                           The session is kept, and shows here again when the node is on.";
+                let note = kit::note(&t, why, Some(t.dim))
+                    .debug_selector(|| "node-off".into())
+                    .into_any_element();
+                self.detached_body(None, note, &t)
+            }
             TileState::Lost(_) => {
                 let last = self.bound_pane_screen(i);
                 let node = self.window_node(i);
@@ -945,6 +953,12 @@ impl Terminals {
 
     fn window_node(&self, i: usize) -> Option<String> {
         Some(self.settings.workspace.shown(i)?.key.node.clone())
+    }
+
+    /// Whether the app no longer follows the node of the session window `i`
+    /// shows.
+    fn is_unfollowed(&self, i: usize) -> bool {
+        (self.window_node(i)).is_some_and(|node| self.fleet.get(&node).is_none())
     }
 
     /// The name of the node window `i` shows a session of.

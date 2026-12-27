@@ -818,7 +818,7 @@ impl Terminals {
         cx.notify();
     }
 
-    /// A file on a node, dragged from Files. An empty node is the serving
+    /// A file on a node, dragged from Files. An empty node is the first
     /// node's, named here so it compares with each target's.
     fn send_attach_node(&mut self, file: &NodeFile, cx: &mut Context<Self>) {
         let mut file = file.clone();

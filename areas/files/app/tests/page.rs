@@ -2389,9 +2389,16 @@ fn a_reload_keeps_the_tree_on_its_device(cx: &mut TestAppContext) {
     let root = ahjo_testkit::fresh_dir("files-reload");
     let running = start(root.clone());
     let settings = root.join("settings.json");
-    let saved = serde_json::json!({"files":{"tree":
-        {"node":"away-node","open":["/example/models"],"selected":"/example/models/m.glb"}
-    }});
+    let away = "http://127.0.0.1:9";
+    let saved = serde_json::json!({
+        "others": [away],
+        "nodes": {"away-node": {"device": "rig", "environment": "linux", "address": away}},
+        "files": {"tree": {
+            "node": "away-node",
+            "open": ["/example/models"],
+            "selected": "/example/models/m.glb"
+        }}
+    });
     std::fs::write(&settings, serde_json::to_vec(&saved).unwrap()).unwrap();
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
@@ -2410,6 +2417,28 @@ fn a_reload_keeps_the_tree_on_its_device(cx: &mut TestAppContext) {
     assert_eq!(kept.tree.node, "away-node");
     assert_eq!(kept.tree.open, ["/example/models"]);
     assert_eq!(kept.tree.selected.as_deref(), Some("/example/models/m.glb"));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Files was left on a node that is in the settings no more: it starts on
+/// one that is.
+#[gpui::test]
+fn a_list_kept_on_a_node_that_is_gone_starts_on_another(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-gone-node");
+    let running = start(root.clone());
+    let settings = root.join("settings.json");
+    let saved = serde_json::json!({"files": {"tree": {"node": "gone", "open": []}}});
+    std::fs::write(&settings, serde_json::to_vec(&saved).unwrap()).unwrap();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[ahjo_files_app::build], Some(url), Some(settings), w, cx)
+    });
+    until(cx, "the node that is there", |cx| {
+        kept(&shell, cx).tree.node == running.id
+    });
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

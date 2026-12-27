@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn reveals_use_named_node_or_serving_node_first() {
+    fn reveals_use_named_node_or_the_first_one() {
         let mut s = Store::default();
         let listed = |title: &str| {
             vec![RelayListing {

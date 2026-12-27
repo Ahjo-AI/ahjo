@@ -131,6 +131,10 @@ impl RelaysPage {
         if !self.can_leave(cx) || self.manage_is_open() {
             return;
         }
+        self.close_relay(cx);
+    }
+    /// Shows no relay.
+    pub(super) fn close_relay(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.reset_run(cx);
         self.navigator.back = None;

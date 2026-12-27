@@ -63,6 +63,10 @@ impl Fleet {
             return;
         }
         let mut before = std::mem::take(&mut self.clients);
+        let same = before
+            .iter()
+            .map(|c| &c.base)
+            .eq(dials.iter().map(|d| &d.address));
         for d in dials {
             if self.clients.iter().any(|c| c.base == d.address) {
                 continue;
@@ -80,12 +84,24 @@ impl Fleet {
             };
             self.clients.push(c);
         }
+        // The address a refused one was a second of may be gone now.
+        if !same {
+            self.dial_refused();
+        }
     }
 
     /// Dial every link now instead of waiting out the backoff.
     pub fn redial(&mut self) {
         for c in &mut self.clients {
             c.redial();
+        }
+        self.dial_refused();
+    }
+
+    fn dial_refused(&mut self) {
+        for c in self.clients.iter_mut().filter(|c| c.is_given_up()) {
+            let base = c.base.clone();
+            c.connect(&base, self.events.clone());
         }
     }
 
@@ -108,6 +124,14 @@ impl Fleet {
                 c.base
             ));
             return vec![];
+        }
+        // It moved here from an address where it answers no more.
+        if let Event::Opened(_, hello) = &ev {
+            for (i, c) in self.clients.iter_mut().enumerate() {
+                if i != at && c.node() == hello.node {
+                    c.forget();
+                }
+            }
         }
         let c = &mut self.clients[at];
         let notices = c.handle(ev);

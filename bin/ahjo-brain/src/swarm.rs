@@ -17,10 +17,11 @@ use std::time::Duration;
 /// The node the view command waits on answers within five seconds.
 const WAIT: Duration = Duration::from_secs(8);
 
-/// The node Ahjo Swarm on this device is set to.
+/// The first node Ahjo Swarm on this device follows.
 pub fn node() -> String {
     settings::swarm()
-        .map(|s| s.node)
+        .and_then(|s| s.dials().into_iter().next())
+        .map(|dial| dial.address)
         .unwrap_or_else(|| DEFAULT_NODE.to_string())
 }
 

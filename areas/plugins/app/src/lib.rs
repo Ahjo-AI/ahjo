@@ -94,8 +94,9 @@ impl Page for PluginsPage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The first node came back, perhaps with another config.
-        if state == Some(LinkState::Open) {
+        // The first node came back, perhaps with another config, or another
+        // is the first now.
+        if matches!(state, Some(LinkState::Open) | None) {
             self.panel.update(cx, |panel, cx| panel.read_plugins(cx));
         }
     }

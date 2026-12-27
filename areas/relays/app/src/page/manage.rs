@@ -638,6 +638,17 @@ impl RelaysPage {
             }
         }
     }
+    /// The app follows `node` no more: a form that makes something on it
+    /// makes it on the first node instead.
+    pub(super) fn manage_leaves(&mut self, node: &NodeId, cx: &gpui::App) {
+        if let Some(form) = self.manage.form.as_mut()
+            && !form.busy
+            && form.node == node.as_str()
+            && let Some(first) = self.host.first(cx)
+        {
+            form.node = first.0;
+        }
+    }
     /// The form did what it was for: it goes, its popup with it.
     fn end_manage(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.manage.form.take().and_then(|f| f.popup) {

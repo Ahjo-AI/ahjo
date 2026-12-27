@@ -158,6 +158,7 @@ impl NodesTable {
     fn keep(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         self.hub.update(cx, |hub, cx| {
             change(&mut hub.settings);
+            hub.settings.keep_one_on();
             hub.connect(cx);
             hub.save(cx);
         });
@@ -200,19 +201,7 @@ impl NodesTable {
         let Some(to) = self.read(typed, cx) else {
             return;
         };
-        self.keep(
-            |settings| {
-                if settings.off.remove(address) {
-                    settings.off.insert(to.clone());
-                }
-                for other in &mut settings.others {
-                    if other == address {
-                        other.clone_from(&to);
-                    }
-                }
-            },
-            cx,
-        );
+        self.keep(|settings| settings.readdress(address, &to), cx);
     }
 
     fn add(&mut self, cx: &mut Context<Self>) {

@@ -168,6 +168,30 @@ impl Settings {
         std::iter::once(&self.node).chain(&self.others)
     }
 
+    /// Puts `to` where the address `from` is: its switch and its node's
+    /// name stay.
+    pub fn readdress(&mut self, from: &str, to: &str) {
+        for address in std::iter::once(&mut self.node).chain(&mut self.others) {
+            if address == from {
+                *address = to.to_owned();
+            }
+        }
+        if self.off.remove(from) {
+            self.off.insert(to.to_owned());
+        }
+        for known in self.nodes.values_mut().filter(|k| k.address == from) {
+            known.address = to.to_owned();
+        }
+    }
+
+    /// Switches the first node on when no other is, as the app follows it
+    /// then.
+    pub fn keep_one_on(&mut self) {
+        if self.addresses().all(|a| self.off.contains(a)) {
+            self.off.remove(&self.node);
+        }
+    }
+
     /// The nodes to follow: every one that is switched on. The app always
     /// follows one, so with all of them off it is the first.
     pub fn dials(&self) -> Vec<Dial> {
@@ -300,6 +324,31 @@ mod tests {
         let text = r#"{"size": 120, "panels": {"all": 3}}"#;
         let read = Settings::parse(text).unwrap();
         assert_eq!((read.size, read.panels), (120, None));
+    }
+
+    #[test]
+    fn a_node_keeps_its_name_and_switch_at_a_new_address() {
+        let mut s = Settings {
+            node: "one".into(),
+            others: vec!["two".into()],
+            ..Default::default()
+        };
+        s.off.insert("two".into());
+        let known = KnownNode {
+            name: "workshop".into(),
+            address: "two".into(),
+            ..Default::default()
+        };
+        s.nodes.insert("n".into(), known);
+        s.readdress("two", "three");
+        assert_eq!(s.others, ["three"]);
+        assert_eq!(s.nodes["n"].address, "three");
+        assert!(s.off.contains("three") && !s.off.contains("two"));
+
+        // The app follows one always, and the settings say so.
+        s.off.insert("one".into());
+        s.keep_one_on();
+        assert!(!s.off.contains("one"));
     }
 
     #[test]

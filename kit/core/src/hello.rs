@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::frame::HELLO;
 use crate::json::push_string;
 
-/// The protocol version. Bump it with any change to the `/ws` frames.
+/// The protocol version. Bump it with any change to the `/ws` frames, but
+/// not to take out a kind that nothing sends any more.
 /// `bin/ahjo/tests/frames.rs` holds every frame kind's sample, encoded by
 /// its real encoder, against `bin/ahjo/tests/frames.txt`, taken at this
 /// version: a frame that changes while it stays fails there. After the bump,

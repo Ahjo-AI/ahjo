@@ -672,7 +672,7 @@ mod tests {
         assert_eq!(
             launch_node(Some("gone"), Some("rig-wsl"), known).as_deref(),
             Some("rig-wsl"),
-            "a node the fleet no longer lists gives way to the serving one"
+            "a node the fleet no longer lists gives way to the first one"
         );
         assert_eq!(
             launch_node(None, Some("rig-wsl"), known).as_deref(),
