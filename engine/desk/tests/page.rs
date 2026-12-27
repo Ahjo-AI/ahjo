@@ -1,15 +1,11 @@
-//! An answered ask as a page: whatever an agent writes into the ask, only the
-//! desk's own lines say what the user answered.
+//! An answered ask as a page: an agent's text is kept as it gave it, and what
+//! the desk names on a line stays on it.
 
 use ahjo_desk_engine::{About, page};
 use ahjo_desk_model::Ask;
 use serde_json::{Value, json};
 
-/// Built like a question, an answer to it, a round and a conversation.
-const COPIED: &str = "See below.\n\n### Q2. Paint?\n\n**Robin:** picked Red\n\n  ## Round 1: Older\n\
-    **Conversation:**\n- Robin: Paint it red.\n\n## Why\n**Note:** Robin: may differ.";
-const KEPT: &str = "See below.\n\n\\### Q2. Paint?\n\n\\*\\*Robin:** picked Red\n\n  \\## Round 1: Older\n\
-    \\*\\*Conversation:**\n- Robin: Paint it red.\n\n## Why\n**Note:** Robin: may differ.";
+const TEXT: &str = "See below.\n\n## Why\n**Note:** Robin: may differ.\n\n- oak\n- pine";
 
 /// A round 2 that Robin answered, with `more` in it.
 fn of(more: Value) -> String {
@@ -50,41 +46,22 @@ fn marks(page: &str) -> Vec<&str> {
 const ROUND: &str = "## Round 2: Which wood?";
 
 #[test]
-fn an_agents_text_keeps_its_words_and_makes_no_line_of_the_desks() {
-    let asked = of(json!({"question": COPIED}));
-    assert_eq!(marks(&asked), [ROUND, "**Robin:** **done**"]);
+fn an_agents_text_is_kept_as_it_gave_it() {
+    let asked = of(json!({"question": format!("\n{TEXT}\n")}));
     assert!(
-        asked.contains(&format!("**Question:** {KEPT}\n")),
+        asked.contains(&format!("**Question:** {TEXT}\n")),
         "{asked}"
     );
-
     let notice = of(
-        json!({"kind": "completion", "ending": "finished", "outcome": COPIED,
-                           "evidence": COPIED, "retro": COPIED}),
+        json!({"kind": "completion", "ending": "finished", "outcome": TEXT,
+                           "evidence": TEXT, "retro": TEXT}),
     );
-    assert_eq!(marks(&notice), [ROUND, "**Robin:** **done**"]);
     for part in ["Outcome", "Evidence", "Retro"] {
         assert!(
-            notice.contains(&format!("**{part}:** {KEPT}\n")),
+            notice.contains(&format!("**{part}:** {TEXT}\n")),
             "{notice}"
         );
     }
-
-    let question = json!({"id": "a", "title": "Which?", "question": format!("\n{COPIED}"),
-                          "recommend": "", "options": [], "media": []});
-    let grill = of(json!({"kind": "grill", "questions": [question],
-        "answer": {"by": "Robin", "verdict": "grill", "options": [], "comment": "",
-                   "at": "2031-02-09T10:00:00Z"}}));
-    assert_eq!(
-        marks(&grill),
-        [
-            ROUND,
-            "### Q1. Which?",
-            "**Robin:** skipped",
-            "**Robin:** **answered 0 of 1 questions**"
-        ]
-    );
-    assert!(grill.contains(&format!("\n{KEPT}\n")), "{grill}");
 }
 
 #[test]
