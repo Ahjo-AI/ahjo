@@ -201,13 +201,19 @@ impl<'a> At<'a> {
         Ok(self.now(self.call(&asked).await?))
     }
 
-    pub async fn answer(self, id: String, payload: serde_json::Value) -> Result<Ask, Error> {
+    pub async fn answer(
+        self,
+        id: String,
+        payload: serde_json::Value,
+        stored: i64,
+    ) -> Result<Ask, Error> {
         let (said, attachments) = said(payload)?;
         let asked = wire::AskAnswer {
             desk: self.desk(),
             id,
             round: said.round,
             revision: None,
+            stored,
             verdict: said.verdict,
             options: said.options,
             comment: said.comment,
@@ -230,12 +236,14 @@ impl<'a> At<'a> {
         id: String,
         payload: serde_json::Value,
         marks: &[model::Mark],
+        seen: i64,
     ) -> Result<Stored, Error> {
         let (said, attachments) = said(payload)?;
         let asked = wire::StoredSave {
             desk: self.desk(),
             id,
             round: said.round,
+            stored: seen,
             verdict: said.verdict,
             options: said.options,
             comment: said.comment,
@@ -383,12 +391,19 @@ pub async fn connect(server: &str, change: &ConnectionEdit) -> Result<(), Error>
 }
 
 /// Sends the stored answers `asks`, each to the agent that asked: each ask
-/// sent, with its desk's address, and those refused, with why.
+/// sent, with its desk's address, and those refused, with why. The desk
+/// keeps whom an app is `to_tell`.
 pub async fn send_stored(
     server: &str,
     asks: Vec<wire::StoredRef>,
+    to_tell: bool,
 ) -> Result<super::SentStored, Error> {
-    let done = call(server, &wire::StoredSend { asks, via: None }).await?;
+    let asked = wire::StoredSend {
+        asks,
+        via: None,
+        to_tell,
+    };
+    let done = call(server, &asked).await?;
     let url = |key: &str| format!("{server}/{key}");
     let now = |it: wire::SentAnswer| {
         let key = it.desk;

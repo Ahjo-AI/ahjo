@@ -463,6 +463,7 @@ fn a_hands_job_is_in_the_work_folder_and_only_done_answers_it() {
         desk: None,
         id: id.into(),
         round: 1,
+        stored: 0,
         revision: None,
         verdict,
         options: Vec::new(),

@@ -161,6 +161,7 @@ fn answer(desk: &str, id: &str, n: usize, comment: &str) -> AskAnswer {
         desk: Some(desk.into()),
         id: id.into(),
         round: 1,
+        stored: 0,
         revision: None,
         verdict: verdict(n),
         options: Vec::new(),

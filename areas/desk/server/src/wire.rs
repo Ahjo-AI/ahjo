@@ -71,11 +71,19 @@ pub(crate) fn answer(asked: wire::AskAnswer, user: &str) -> (Seen, DraftAnswer) 
         answers: asked.answers,
         attachments: asked.attachments,
     };
-    (seen(Some(asked.round), asked.revision), given)
+    let seen = Seen {
+        stored: asked.stored,
+        ..seen(Some(asked.round), asked.revision)
+    };
+    (seen, given)
 }
 
 pub(crate) fn seen(round: Option<i64>, revision: Option<i64>) -> Seen {
-    Seen { round, revision }
+    Seen {
+        round,
+        revision,
+        stored: 0,
+    }
 }
 
 pub(crate) fn end(how: wire::End, comment: String) -> End {

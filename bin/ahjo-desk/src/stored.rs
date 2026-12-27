@@ -21,10 +21,13 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_desk_contract::Discussion;
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Entity, Focusable, MouseButton, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Focusable, MouseButton,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use std::collections::{BTreeMap, HashSet};
+
+/// Another answer was stored on another device while he was writing one.
+const ELSEWHERE: &str = "Stored elsewhere since you began yours";
 
 /// The stored answers' group in the list.
 #[derive(Default)]
@@ -63,6 +66,7 @@ impl Stored {
             file_names: (answer.attachments.iter())
                 .filter_map(|it| Some((it.id.clone(), it.name.clone()?)))
                 .collect(),
+            on: self.change,
             ..Draft::default()
         };
         let mut grill = BTreeMap::new();
@@ -129,7 +133,7 @@ impl DeskApp {
         let mut all: Vec<(&str, Key)> = (self.on())
             .flat_map(|(d, desk)| desk.stored.iter().map(move |it| (d, it)))
             .map(|(d, it)| (it.answer.at.as_str(), (d, it.id.clone())))
-            .filter(|(_, key)| self.ask(key).is_some())
+            .filter(|(_, key)| self.ask(key).is_some() && !self.is_dropping(key))
             .collect();
         all.sort();
         all.into_iter().map(|(_, key)| key).collect()
@@ -154,6 +158,20 @@ impl DeskApp {
         let url = self.desks[d].place.url.clone();
         let before = self.draft();
         let old = std::mem::replace(&mut self.desks[d].stored, desk::stored(&url));
+        // One he wrote in and emptied again says nothing of its own.
+        let stored = &self.desks[d].stored;
+        self.drafts.retain(|at, draft| {
+            let is_empty = || {
+                let (at, on) = (draft.at, draft.on);
+                let empty = Draft {
+                    at,
+                    on,
+                    ..Draft::default()
+                };
+                on == 0 && *draft == empty
+            };
+            at.0 != url || !stored.iter().any(|it| it.id == at.1) || !is_empty()
+        });
         for was in old {
             let key: Key = (d, was.id.clone());
             let Some(ask) = self.ask(&key) else { continue };
@@ -201,6 +219,44 @@ impl DeskApp {
                     ..stored.draft(ask)
                 }
         })
+    }
+
+    /// He was writing an answer to the open ask `key` when another was stored
+    /// elsewhere.
+    fn is_stored_elsewhere(&self, key: &Key) -> bool {
+        let (Some(ask), Some(stored)) = (self.ask(key), self.stored(key)) else {
+            return false;
+        };
+        let (url, id) = self.at(key);
+        let draft = self.drafts.get(&(url, id, ask.round()));
+        ask.is_open() && draft.is_some_and(|draft| draft.on != stored.change)
+    }
+
+    /// Takes the stored answer to `key` in place of what he was writing.
+    fn use_stored(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let Some(round) = self.ask(key).map(Ask::round) else {
+            return;
+        };
+        let (url, id) = self.at(key);
+        let at = (url, id, round);
+        let Some(mine) = self.drafts.remove(&at) else {
+            return;
+        };
+        self.drafts_changed = true;
+        self.point_words(cx);
+        let me = cx.weak_entity();
+        let said = Status::new("What you were writing is put aside");
+        let said = said.action("Undo", move |_, cx| {
+            let (at, mine) = (at.clone(), mine.clone());
+            let _ = me.update(cx, |app, cx| {
+                app.drafts.insert(at, mine);
+                app.drafts_changed = true;
+                app.point_words(cx);
+                cx.notify();
+            });
+        });
+        self.frame.update(cx, |f, cx| f.report(said, cx));
+        cx.notify();
     }
 
     /// Which desk and ask `key` is, whatever becomes of the desks' order.
@@ -275,8 +331,10 @@ impl DeskApp {
         }
         self.follows();
         cx.notify();
+        // The desk keeps whom to tell: the word that they went may be lost.
+        let tells = self.config.tell_session;
         cx.spawn(async move |this, cx| {
-            let done = desk::off(async move { Ok(desk::send_stored(asked).await) }).await;
+            let done = desk::off(async move { Ok(desk::send_stored(asked, tells).await) }).await;
             let _ = this.update(cx, |app, cx| {
                 for it in &going {
                     app.group.going.remove(it);
@@ -303,8 +361,8 @@ impl DeskApp {
             self.desks[d].stored.retain(|it| it.id != now.id);
             self.drafts.remove(&(url, now.id.clone(), now.round()));
             self.drafts_changed = true;
-            self.take_now(d, now.clone());
-            self.tell(d, &now, cx);
+            self.take_now(d, now);
+            self.tell_elsewhere(d, cx);
         }
         let mut whys = vec![];
         for (url, id, why) in done.refused {
@@ -340,8 +398,8 @@ impl DeskApp {
         went_well
     }
 
-    /// Drops the answer stored for `key` without sending it.
-    pub fn drop_stored(&mut self, key: &Key, cx: &mut Context<Self>) {
+    /// Drops the answer stored for `key`, whose ask he dropped.
+    pub(crate) fn drop_stored(&mut self, key: &Key, cx: &mut Context<Self>) {
         let Some(change) = self.stored(key).map(|it| it.change) else {
             return;
         };
@@ -390,6 +448,8 @@ impl DeskApp {
                 cx.notify();
             }),
             cx.subscribe_in(&note, window, |app, _, e, window, cx| match e {
+                // Still down from picking the session.
+                FieldEvent::Submit | FieldEvent::SubmitAlt if app.is_held => {}
                 FieldEvent::Submit | FieldEvent::SubmitAlt => app.discuss(cx),
                 FieldEvent::Tab | FieldEvent::TabBack => {
                     if let Some(discuss) = &app.group.discuss {
@@ -425,6 +485,13 @@ impl DeskApp {
             });
         })
         .detach();
+    }
+
+    /// The note he is writing for a session, and what he searches it by.
+    pub fn discussing(&self, cx: &App) -> Option<(String, String)> {
+        let discuss = self.group.discuss.as_ref()?;
+        let query = discuss.sessions.read(cx).query.read(cx).text.clone();
+        Some((discuss.note.read(cx).text.clone(), query))
     }
 
     fn discuss_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -622,6 +689,11 @@ impl DeskApp {
             let on = self.group.ticked.contains(&named);
             let why = match (&stored.refused, self.is_changed_since(key)) {
                 (Some(why), _) => Some((why.clone(), t.error)),
+                // Its row says so already.
+                (None, true) if self.refusal(key.0, &ask).is_some() => None,
+                (None, true) if self.is_stored_elsewhere(key) => {
+                    Some((ELSEWHERE.to_owned(), t.needs))
+                }
                 (None, true) => Some(("Changed since you stored it".to_owned(), t.needs)),
                 (None, false) => None,
             };
@@ -738,26 +810,35 @@ impl DeskApp {
         )
     }
 
-    /// What he stored for the ask in front, when that takes no answer any
-    /// more: his words, to read and copy, and to drop.
-    pub(crate) fn stored_on_closed(
+    /// What he stored for the ask in front, to read and copy: when that takes
+    /// no answer any more, and when he was writing one as it was stored
+    /// elsewhere.
+    pub(crate) fn stored_beside(
         &mut self,
         t: &Theme,
         key: &Key,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (ask, stored) = (self.ask(key)?, self.stored(key)?);
-        if ask.is_open() {
+        let is_open = ask.is_open();
+        if is_open && !self.is_stored_elsewhere(key) {
             return None;
         }
         let said = stored.answered(ask);
-        let why = stored.refused.clone().unwrap_or_default();
+        let says = if is_open {
+            ELSEWHERE.to_owned()
+        } else {
+            format!(
+                "Stored, not sent. {}",
+                stored.refused.as_deref().unwrap_or_default()
+            )
+        };
         let words = stored.words(ask);
         let files = self.sent_pictures(t, key.0, &said, cx);
         let key = key.clone();
         Some(
             div()
-                .debug_selector(|| "stored-on-closed".into())
+                .debug_selector(|| "stored-beside".into())
                 .flex()
                 .flex_col()
                 .gap(px(GAP_SMALL))
@@ -768,12 +849,7 @@ impl DeskApp {
                         .gap(px(GAP_SMALL))
                         .text_size(px(META))
                         .text_color(t.text2)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(format!("Stored, not sent. {why}")),
-                        )
+                        .child(div().flex_1().min_w_0().child(says))
                         .child(
                             button(t, "copy-stored", "Copy your words", Kind::Quiet).on_click(
                                 move |_, _, cx| {
@@ -781,13 +857,19 @@ impl DeskApp {
                                 },
                             ),
                         )
-                        .child(
+                        .child(if is_open {
+                            button(t, "use-stored", "Use this one", Kind::Quiet)
+                                .debug_selector(|| "use-stored".into())
+                                .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                    app.use_stored(&key, cx)
+                                }))
+                        } else {
                             button(t, "drop-stored", "Drop", Kind::Quiet)
                                 .debug_selector(|| "drop-stored".into())
                                 .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                                    app.drop_stored(&key, cx)
-                                })),
-                        ),
+                                    app.unstore(&key, cx)
+                                }))
+                        }),
                 )
                 .child(self.said_turn(t, &said, files, cx))
                 .into_any_element(),

@@ -7,7 +7,7 @@ use ahjo_desk_contract::{
     SentAnswer, StoredDiscuss, StoredDiscussed, StoredDrop, StoredDropped, StoredList,
     StoredListed, StoredSave, StoredSend, StoredSent,
 };
-use ahjo_desk_engine::{Discussed, DraftAnswer, Store};
+use ahjo_desk_engine::{Discussed, DraftAnswer, Seen, Store};
 use ahjo_node_kit::{Command, Effect};
 use schemars::JsonSchema;
 
@@ -17,8 +17,8 @@ use crate::{Desk, blocking, media, status, wire};
 const ASKERS: usize = 12;
 
 impl Desk {
-    /// The command whose answer `run` works out from the records of every
-    /// desk.
+    /// The app's command whose answer `run` works out from the records of
+    /// every desk.
     fn of_all<C, F>(&self, effect: Effect, run: F) -> Command
     where
         C: TypedCommand<Output: JsonSchema> + JsonSchema + Send + 'static,
@@ -30,6 +30,7 @@ impl Desk {
             blocking(move || run(&store, asked))
         })
         .with_error_status(status)
+        .for_apps()
     }
 
     pub(crate) fn store_answer(&self) -> Command {
@@ -46,9 +47,13 @@ impl Desk {
             };
             let files = draft.attachments.iter();
             media::came(&media.copies, files, "attach it again")?;
-            let seen = wire::seen(Some(asked.round), None);
+            let seen = Seen {
+                stored: asked.stored,
+                ..wire::seen(Some(asked.round), None)
+            };
             store.store_answer(desk, &asked.id, seen, draft, asked.marks)
         })
+        .for_apps()
     }
 
     pub(crate) fn stored(&self) -> Command {
@@ -64,11 +69,12 @@ impl Desk {
                 },
             })
         })
+        .for_apps()
     }
 
     pub(crate) fn send_stored(&self) -> Command {
         self.of_all(Effect::Writes, |store, asked: StoredSend| {
-            let done = store.send_stored(&asked.asks, asked.via.as_deref())?;
+            let done = store.send_stored(&asked.asks, asked.via.as_deref(), asked.to_tell)?;
             let sent = done.sent.into_iter();
             Ok(StoredSent {
                 sent: sent.map(|(desk, ask)| SentAnswer { desk, ask }).collect(),

@@ -518,7 +518,7 @@ impl DeskApp {
         ];
         if self.stored(&key).is_some() {
             let its = key.clone();
-            let drop = act.run(move |app, cx| app.drop_stored(&its, cx));
+            let drop = act.run(move |app, cx| app.unstore(&its, cx));
             rows.push(MenuRow::new("Drop the stored answer", drop));
             rows.push(MenuRow::rule());
         }

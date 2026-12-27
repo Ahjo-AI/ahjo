@@ -51,6 +51,8 @@ pub struct Draft {
     /// Which of them stand in a compared picture's place until it is sent,
     /// by the media id of that picture.
     pub stand_ins: BTreeMap<String, String>,
+    /// The stored answer it was begun on, by its change; 0 for none.
+    pub on: i64,
 }
 
 impl Draft {
@@ -372,6 +374,7 @@ mod tests {
             attachments: vec!["pasted-1.png".into(), "file-a".into()],
             file_names: BTreeMap::from([("file-a".into(), "notes.txt".into())]),
             stand_ins: BTreeMap::from([("m1".into(), "file-a".into())]),
+            on: 7,
         };
         let desk = "http://127.0.0.1:8774".to_string();
         drafts.insert((desk.clone(), "AQ2".into(), 2), written.clone());

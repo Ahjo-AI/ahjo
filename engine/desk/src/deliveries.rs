@@ -56,7 +56,7 @@ pub(crate) fn queue(
         )
         .map_err(failed)?;
     }
-    queue_telling(db, key, ask, is_answer)?;
+    queue_telling_elsewhere(db, key, ask, is_answer)?;
     match is_answer && desk.tells_brain {
         true => queue_page(db, key, ask.revision),
         false => Ok(()),
@@ -66,16 +66,29 @@ pub(crate) fn queue(
 /// The session that asked is to be told of an answer given in a chat or on
 /// the browser page. The Desk app tells it of one it sends itself, and of an
 /// ask that has moved on there is nothing left to tell.
-fn queue_telling(db: &Connection, key: i64, ask: &Ask, is_answer: bool) -> Result<(), Error> {
+fn queue_telling_elsewhere(
+    db: &Connection,
+    key: i64,
+    ask: &Ask,
+    is_answer: bool,
+) -> Result<(), Error> {
     db.execute(
         "DELETE FROM delivery WHERE ask = ?1 AND target = ?2",
         params![key, SESSION],
     )
     .map_err(failed)?;
     let via = ask.now.answer.as_ref().and_then(|it| it.via.as_deref());
-    let session = ask.now.posted.session.as_deref().unwrap_or_default();
     let is_told_here = via.is_none_or(|via| via == COMMAND_LINE);
-    if !is_answer || is_told_here || session.is_empty() || ask.now.status != Status::Answered {
+    match is_answer && !is_told_here {
+        true => queue_telling(db, key, ask),
+        false => Ok(()),
+    }
+}
+
+/// A Desk app is to tell the session that asked of the answer, once.
+pub(crate) fn queue_telling(db: &Connection, key: i64, ask: &Ask) -> Result<(), Error> {
+    let session = ask.now.posted.session.as_deref().unwrap_or_default();
+    if session.is_empty() || ask.now.status != Status::Answered {
         return Ok(());
     }
     db.execute(

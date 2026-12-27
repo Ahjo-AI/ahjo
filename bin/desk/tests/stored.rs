@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use ahjo_desk_contract::{
     ATTACHED_PATH, AskShow, Copied, DeskWait, DiscussionDrop, DiscussionTake, Status, Stored,
     StoredDiscuss, StoredDrop, StoredList, StoredListed, StoredRef, StoredSave, StoredSend,
-    UntoldList, Verdict,
+    TypedCommand, UntoldList, UntoldTake, Verdict,
 };
 use home::{Home, http};
 
@@ -43,6 +43,7 @@ fn answer(id: &str, option: &str) -> StoredSave {
         desk: None,
         id: id.into(),
         round: 1,
+        stored: 0,
         verdict: Verdict::Pick,
         options: vec![option.into()],
         comment: "secretly".into(),
@@ -148,7 +149,12 @@ fn several_stored_answers_go_each_once_and_one_refused_stays() {
     home.desk(&["ask", "--round", "L2", "--title", "Which ash?"]);
     let send = |asks: Vec<StoredRef>| {
         let via = Some("the browser page".into());
-        home.call(&StoredSend { asks, via }).unwrap()
+        home.call(&StoredSend {
+            asks,
+            via,
+            to_tell: false,
+        })
+        .unwrap()
     };
     let done = send(shown.clone());
     let sent: Vec<&str> = done.sent.iter().map(|it| &*it.ask.id).collect();
@@ -285,12 +291,141 @@ fn thinking_goes_to_one_session_once_and_stays_stored() {
     home.call(&DiscussionDrop { id: lost.id }).unwrap();
     assert_eq!(take(lost.id), None);
     // Of an answer changed since, nothing is shared.
-    home.call(&answer("L2", "Oak")).unwrap();
+    let again = StoredSave {
+        stored: shown[1].change,
+        ..answer("L2", "Oak")
+    };
+    home.call(&again).unwrap();
     assert_eq!(discuss(shown.clone()).unwrap_err().code, "stored_changed");
     // Nor is what was not seen dropped.
     home.call(&StoredDrop { asks: shown }).unwrap();
     let left = listed(&home).stored;
     assert_eq!((left.len(), &*left[0].answer.options[0]), (1, "Oak"));
+}
+
+/// What happens to an answer between the asking and the telling is told as it
+/// then is, or not at all.
+#[test]
+fn a_discussion_that_waited_is_told_as_the_answers_then_stand() {
+    let home = lamps();
+    let _server = home.serve();
+    for id in ["L1", "L2", "L3"] {
+        ask(&home);
+        home.call(&answer(id, "Oak")).unwrap();
+    }
+    let shown = named(&listed(&home).stored);
+    let discuss = |asks: &[StoredRef]| {
+        let asked = StoredDiscuss {
+            asks: asks.to_vec(),
+            session: "carpenter".into(),
+            note: String::new(),
+            tells: false,
+        };
+        home.call(&asked).unwrap().discussion.id
+    };
+    let take = |id: i64| home.call(&DiscussionTake { id }).unwrap().text;
+    let waits = |home: &Home| home.call(&UntoldList { desk: None }).unwrap().discussions;
+    let (all, one) = (discuss(&shown), discuss(&shown[..1]));
+    // L1 is dropped, L2 stored anew and L3 sent.
+    let drop = StoredDrop {
+        asks: shown[..1].to_vec(),
+    };
+    home.call(&drop).unwrap();
+    let again = StoredSave {
+        stored: shown[1].change,
+        ..answer("L2", "Ash")
+    };
+    home.call(&again).unwrap();
+    let send = StoredSend {
+        asks: shown[2..].to_vec(),
+        via: None,
+        to_tell: false,
+    };
+    home.call(&send).unwrap();
+    assert_eq!(waits(&home).len(), 1, "nothing is left of the other");
+    assert_eq!(take(one), None);
+    let text = take(all).unwrap();
+    assert!(text.contains("thinking on L2]"), "{text}");
+    assert!(text.contains("Robin: picked Ash"), "{text}");
+    // Nor does an answer stored later take up a discussion that is over.
+    let last = named(&listed(&home).stored);
+    let gone = discuss(&last);
+    home.call(&StoredDrop { asks: last }).unwrap();
+    home.call(&answer("L2", "Oak")).unwrap();
+    assert_eq!((waits(&home).len(), take(gone)), (0, None));
+}
+
+/// A Desk app that sends may never hear that it did: the desk keeps who is
+/// still to be told.
+#[test]
+fn a_telling_waits_on_the_desk_for_the_app_that_takes_it() {
+    let home = lamps();
+    let _server = home.serve();
+    ask(&home);
+    home.call(&answer("L1", "Oak")).unwrap();
+    let send = StoredSend {
+        asks: named(&listed(&home).stored),
+        via: None,
+        to_tell: true,
+    };
+    assert_eq!(
+        home.call(&send).unwrap().sent[0]
+            .ask
+            .now
+            .answer
+            .as_ref()
+            .unwrap()
+            .via,
+        None
+    );
+    let again = home.call(&send).unwrap();
+    assert_eq!((again.sent.len(), again.refused.len()), (0, 0));
+    let take = || {
+        let asked = UntoldTake {
+            desk: None,
+            id: "L1".into(),
+            round: 1,
+        };
+        home.call(&asked).unwrap().ask.is_some()
+    };
+    assert_eq!([take(), take()], [true, false]);
+}
+
+/// An agent may have the whole of `/mcp`: what the user stored is not there.
+#[test]
+fn no_mcp_door_lists_or_runs_what_is_stored() {
+    let home = lamps();
+    let _server = home.serve();
+    let post = |method: &str, params: serde_json::Value| {
+        let body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method,
+            "params": params });
+        let body = body.to_string();
+        let request = format!(
+            "POST /mcp\nContent-Type: application/json\n\
+             Accept: application/json, text/event-stream\nContent-Length: {}",
+            body.len()
+        );
+        let page = http(&home, &request, body.as_bytes());
+        String::from_utf8(page.body).unwrap()
+    };
+    let listed = post("tools/list", serde_json::json!({}));
+    assert!(listed.contains("\"ask_show\""), "{listed}");
+    for name in [
+        StoredSave::NAME,
+        StoredList::NAME,
+        StoredSend::NAME,
+        StoredDrop::NAME,
+        StoredDiscuss::NAME,
+        DiscussionTake::NAME,
+        DiscussionDrop::NAME,
+    ] {
+        assert!(!listed.contains(&format!("\"{name}\"")), "{name}");
+        let ran = post(
+            "tools/call",
+            serde_json::json!({ "name": name, "arguments": {} }),
+        );
+        assert!(ran.to_lowercase().contains("unknown"), "{name}: {ran}");
+    }
 }
 
 #[test]

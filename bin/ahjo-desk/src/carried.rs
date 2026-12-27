@@ -159,4 +159,5 @@ pub(crate) fn take_in(answer: &mut Draft, words: String, before: Draft) {
         }
     }
     answer.file_names.extend(before.file_names);
+    answer.on = answer.on.max(before.on);
 }

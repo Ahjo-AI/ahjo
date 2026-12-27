@@ -411,6 +411,14 @@ pub struct DeskApp {
     /// The answers given elsewhere that this app took on to tell and could
     /// not, as `handed`: nobody else will.
     taken: std::collections::HashSet<DraftKey>,
+    /// The answers whose telling a desk still keeps, as last read: whoever
+    /// tells one takes it there first.
+    untold: std::collections::HashSet<DraftKey>,
+    /// The last key pressed, and when it last said so, until it is let go.
+    down: Option<(gpui::Keystroke, std::time::Instant)>,
+    /// The key that is now heard was heard before and not let go since: one
+    /// press answers one ask.
+    pub(crate) is_held: bool,
     /// The offer made last for an answer its desk still has to tell, and when.
     offer: Option<(DraftKey, SystemTime)>,
     /// What he has not read yet of the answers that did not reach their
@@ -536,6 +544,13 @@ impl DeskApp {
             window.defer(cx, move |window, cx| {
                 frame::settle(&frame, &closed, &focus, |_| focus.clone(), window, cx);
             });
+        })
+        .detach();
+        // Before a field takes its keys as actions, which do not say that a
+        // key is held; nor does X11.
+        let me = cx.weak_entity();
+        cx.intercept_keystrokes(move |e, _, cx| {
+            let _ = me.update(cx, |app, cx| app.press(&e.keystroke, cx));
         })
         .detach();
         let (words, _words) = Self::words_field(config.enter_sends, window, cx);
@@ -751,6 +766,9 @@ impl DeskApp {
             handing: Default::default(),
             handed: Default::default(),
             taken: Default::default(),
+            untold: Default::default(),
+            down: None,
+            is_held: false,
             offer: None,
             unread: Default::default(),
             ends: Default::default(),
@@ -2065,9 +2083,25 @@ impl DeskApp {
             FieldEvent::Changed => self.words_changed(cx),
             FieldEvent::Moved => self.follow_caret(cx),
             // Enter sends when he chose it (the field is then not prose).
-            FieldEvent::SubmitAlt | FieldEvent::Submit => self.send_or_close(cx),
+            FieldEvent::SubmitAlt | FieldEvent::Submit if !self.is_held => self.send_or_close(cx),
             _ => {}
         }
+    }
+
+    /// Notes whether the key heard now is one still held down. A key whose
+    /// letting go was not seen, as when the window lost the keyboard, counts
+    /// as let go once it is silent for longer than a held one is.
+    fn press(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let longest = Duration::from_millis(tokens::KEY_REPEATS_MS);
+        self.is_held = (self.down.as_ref())
+            .is_some_and(|(down, at)| down.key == key.key && now - *at < longest);
+        self.down = Some((key.clone(), now));
+    }
+
+    pub(crate) fn let_key_go(&mut self) {
+        self.down = None;
+        self.is_held = false;
     }
 
     /// His words' field: one line until he writes more, it grows with what
@@ -2214,7 +2248,7 @@ impl DeskApp {
                 self.select_mark(None, false, cx);
                 self.aim(if self.full { Aim::Surface } else { Aim::Words }, cx);
             }
-            FieldEvent::SubmitAlt => self.send(Verdict::Send, cx),
+            FieldEvent::SubmitAlt if !self.is_held => self.send(Verdict::Send, cx),
             _ => {}
         }
     }
@@ -2381,7 +2415,7 @@ impl DeskApp {
         }
     }
 
-    fn refresh(&mut self, d: usize, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, d: usize, cx: &mut Context<Self>) {
         if !self.desks[d].shown {
             return;
         }
@@ -2686,7 +2720,15 @@ impl DeskApp {
                     }
                     match got {
                         Ok(a) => {
-                            let answer = app.drafts.entry(draft.clone()).or_default();
+                            // One he stored and did not change is kept whole.
+                            let d = app.desks.iter().position(|d| d.place.url == draft.0);
+                            let stored = d.and_then(|d| {
+                                let key: Key = (d, draft.1.clone());
+                                let is_now = app.ask(&key)?.round() == draft.2;
+                                is_now.then(|| app.stored_draft(&key)).flatten()
+                            });
+                            let answer = (app.drafts.entry(draft.clone()))
+                                .or_insert_with(|| stored.unwrap_or_default());
                             let is_picture = a.name.is_none();
                             if let Some(name) = a.name {
                                 answer.file_names.insert(a.id.clone(), name);
@@ -3111,6 +3153,12 @@ impl DeskApp {
         let kept: std::collections::HashSet<String> = (untold.iter())
             .map(|it| desk::aside_line(base, &it.id, it.round))
             .collect();
+        self.untold.retain(|at| at.0 != base);
+        (self.untold).extend(
+            untold
+                .iter()
+                .map(|it| (base.to_owned(), it.id.clone(), it.round)),
+        );
         let of_desk = format!("{base} ");
         let before = self.config.aside.len();
         (self.config.aside).retain(|line| !line.starts_with(&of_desk) || kept.contains(line));
@@ -3415,6 +3463,8 @@ impl DeskApp {
         if self.handed.contains(&answer) || !self.handing.insert(key.clone()) {
             return;
         }
+        let is_elsewhere = ask.answer.as_ref().is_some_and(|it| it.via.is_some());
+        let is_kept = is_elsewhere || self.untold.contains(&answer);
         let node = self.config.node();
         let doing = match &to {
             Handing::Owner(owner) => format!("Sending {} to {owner}…", ask.id),
@@ -3431,10 +3481,9 @@ impl DeskApp {
         cx.spawn(async move |this, cx| {
             let id = ask.id.clone();
             let base = desk.url.clone();
-            // Of an answer given elsewhere the desk may keep the telling still:
+            // The desk may keep the telling still, as of one given elsewhere:
             // it is taken first, so that nobody else tells it too.
-            let is_elsewhere = ask.answer.as_ref().is_some_and(|it| it.via.is_some());
-            let taken = match is_elsewhere {
+            let taken = match is_kept {
                 true => desk::off(desk::take_telling(base.clone(), id.clone(), ask.round)).await,
                 false => Ok(Some(ask.clone())),
             };
@@ -4022,9 +4071,17 @@ impl DeskApp {
                     }
                     return;
                 }
-                "enter" if !self.typing(window, cx) => return self.send_or_close(cx),
+                "enter" if !self.typing(window, cx) => {
+                    if self.is_held {
+                        return;
+                    }
+                    return self.send_or_close(cx);
+                }
                 "s" if !m.shift => {
                     cx.stop_propagation();
+                    if self.is_held {
+                        return;
+                    }
                     return self.store(cx);
                 }
                 // Pasted anywhere, a picture goes with the answer and words

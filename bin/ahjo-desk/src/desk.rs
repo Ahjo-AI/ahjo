@@ -1278,10 +1278,20 @@ pub async fn save_marks(
     }
 }
 
-/// Answers an ask; the desk answers with the ask as it now is.
-pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Result<Ask, Error> {
+/// The desk's code for an answer that would take the place of a stored one he
+/// was not shown.
+pub const STORED_CHANGED: &str = "stored_changed";
+
+/// Answers an ask, in place of the stored answer he has `seen`, by its change;
+/// the desk answers with the ask as it now is.
+pub async fn answer(
+    base: String,
+    id: String,
+    payload: serde_json::Value,
+    seen: i64,
+) -> Result<Ask, Error> {
     match At::of(&base) {
-        Some(at) => at.answer(id, payload).await,
+        Some(at) => at.answer(id, payload, seen).await,
         None => before::answer(base, id, payload).await,
     }
 }
@@ -1321,15 +1331,17 @@ pub fn stored(base: &str) -> Vec<Stored> {
     At::of(base).map(At::stored).unwrap_or_default()
 }
 
-/// Stores an answer without sending it, in place of the one stored before.
+/// Stores an answer without sending it, in place of the stored one he has
+/// `seen`, by its change.
 pub async fn store_answer(
     base: String,
     id: String,
     payload: serde_json::Value,
     marks: &[crate::model::Mark],
+    seen: i64,
 ) -> Result<Stored, Error> {
     match At::of(&base) {
-        Some(at) => at.store_answer(id, payload, marks).await,
+        Some(at) => at.store_answer(id, payload, marks, seen).await,
         None => Err(Error::new("cannot_store", "this desk stores no answers")),
     }
 }
@@ -1350,12 +1362,13 @@ fn by_server(asked: &[Shown]) -> BTreeMap<String, Vec<StoredRef>> {
     all
 }
 
-/// Sends the stored answers `asked`, each to the agent that asked. What a
+/// Sends the stored answers `asked`, each to the agent that asked, whose
+/// session an app is `to_tell` ([`untold`]). What a
 /// server that does not answer has stays stored, with why.
-pub async fn send_stored(asked: Vec<Shown>) -> SentStored {
+pub async fn send_stored(asked: Vec<Shown>, to_tell: bool) -> SentStored {
     let mut all = SentStored::default();
     for (server, asks) in by_server(&asked) {
-        match ahjo::send_stored(&server, asks.clone()).await {
+        match ahjo::send_stored(&server, asks.clone(), to_tell).await {
             Ok(done) => {
                 all.sent.extend(done.sent);
                 all.refused.extend(done.refused);

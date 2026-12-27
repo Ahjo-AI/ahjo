@@ -16,7 +16,9 @@ const ORDER = {grill: 0, decide: 1, look: 2, do: 3, hands: 4, completion: 5};
 // asks: the list, a short line each; ask: the open one, whole; files: what goes with each answer.
 const state = {asks: [], change: 0, ask: null, files: new Map(), id: null, round: 1, archive: false, work: false, selected: null, marks: [], dirty: false, saving: null, pending: null, changing: false, stale: false, base: '[]',
   // stored: the answers kept on the desk and not sent, by ask; ticked: those chosen among them; clean: the open ask as nothing was written on it here.
-  stored: new Map(), storedChange: -1, ticked: new Set(), clean: ''};
+  stored: new Map(), storedChange: -1, ticked: new Set(), clean: '',
+  // from: the stored answer the open one was begun on, by its change; closing, dropping: the notices closed and the stored answers dropped here that the desk has not heard of; posting: how many of those are on their way.
+  from: 0, closing: new Set(), dropping: new Map(), posting: 0};
 let noticeTimer, viewer = null;
 
 function notify(message, persistent = false) {
@@ -44,7 +46,7 @@ async function refusal(response) {
 // The page changed under this open one: load again, keeping the draft, so new kinds of asks show as they are.
 // While there are files to send or a send in flight it waits.
 function outdated(served) {
-  if (!served || served === BUILD || state.saving || state.sending || [...state.files.values()].some(files => files.some(it => it.file))) return false;
+  if (!served || served === BUILD || isUnsafe() || state.sending || [...state.files.values()].some(files => files.some(it => it.file))) return false;
   if (state.id) saveDraft();
   location.reload();
   return true;
@@ -64,7 +66,7 @@ const askOf = a => ({...roundOf(a), history: (a.history || []).map(roundOf)});
 const sentMarks = (marks, a) => moved(marks, a?.doc?.text, charsOf);
 
 const num = id => Number(String(id).replace(/^\D+/, ''));
-const isWaiting = a => a.status === 'open' && !state.stored.has(a.id);
+const isWaiting = a => a.status === 'open' && !state.stored.has(a.id) && !state.closing.has(a.id);
 const current = () => state.ask?.id === state.id ? state.ask : null;
 function visible() {
   return state.asks.filter(a => state.archive ? a.status !== 'open' : isWaiting(a))
@@ -143,14 +145,15 @@ async function readStored() {
   const {stored, change} = await call('stored_list');
   if (change < state.storedChange) return;
   state.storedChange = change;
-  state.stored = new Map(stored.map(it => [it.id, it]));
+  state.stored = new Map(stored.filter(it => state.dropping.get(it.id) !== it.change).map(it => [it.id, it]));
   storedChanged();
 }
-// The open ask shows what is stored for it now, unless something else was written on it here.
+// The open ask shows what is stored for it now, beside what was written on it here.
 function storedChanged() {
   for (const id of state.ticked) if (!state.stored.has(id)) state.ticked.delete(id);
   const a = current();
   if (a && !state.sending && !viewer && (state.stored.get(a.id)?.change || 0) !== state.from && content() === state.clean) showAsk(a, false);
+  else if (a) renderStoredOn(a);
   renderInbox();
 }
 // What a stored answer says, in a line.
@@ -180,7 +183,7 @@ function chosen() {
   if (state.sharing) return [];
   if (state.id) saveDraft();
   const asks = storedAsks().filter(a => state.ticked.has(a.id));
-  const written = asks.filter(a => localStorage.getItem(draftKey(a.id, a.round))).map(a => a.id);
+  const written = asks.filter(a => readDraft(draftKey(a.id, a.round))).map(a => a.id);
   if (!written.length) return asks.map(a => refTo(a.id));
   notify(`You changed your answer to ${written.join(', ')} since you stored it. Store it again first.`, true);
   return [];
@@ -214,11 +217,37 @@ function forgetStored(id) {
   state.stored.delete(id);
   state.ticked.delete(id);
 }
-async function dropStored(id) {
-  try {
-    await onStored('stored_drop', {asks: [refTo(id)]});
-    await readStored();
-  } catch (e) { notify('Not dropped: ' + e.message, true); }
+function dropStored(id) {
+  const it = state.stored.get(id), asks = [refTo(id)];
+  const back = () => {
+    state.dropping.delete(id);
+    if (!state.stored.has(id)) state.stored.set(id, it);
+    storedChanged();
+    readStored().catch(() => {});
+  };
+  offerUndo('Stored answer dropped.', async () => {
+    try {
+      await onStored('stored_drop', {asks});
+      await readStored().catch(() => {});
+      state.dropping.delete(id);
+    } catch (e) { back(); notify('Not dropped: ' + e.message, true); }
+  }, back);
+  state.dropping.set(id, it.change);
+  forgetStored(id);
+  storedChanged();
+}
+// The stored answer takes the place of what was being written.
+function useStored(a) {
+  saveDraft();
+  const key = draftKey(), draft = readDraft(key), had = state.files.get(key);
+  offerUndo('What you were writing is put aside.', () => {}, () => {
+    if (draft) keepDraft(key, draft);
+    if (had) state.files.set(key, had);
+    if (isShown(key)) showAsk(current(), false);
+  });
+  dropDraft(key);
+  state.files.delete(key);
+  showAsk(a, false);
 }
 function closeDiscuss() { $('#discuss').hidden = true; }
 // The page cannot see what runs, so it offers the sessions that asked here; a Desk app tells the one chosen.
@@ -245,6 +274,32 @@ async function openDiscuss() {
   };
   $('select', form).focus();
 }
+
+// ---- Undo: what says nothing of its own waits a moment before the desk hears of it, as in the app ----
+const UNDO_MS = 6000;
+let undoable = null;
+function offerUndo(says, go, back) {
+  letGo();
+  undoable = {go, back, timer: setTimeout(letGo, UNDO_MS)};
+  $('#undo-says').textContent = says;
+  $('#undo').hidden = false;
+}
+function takeUndo() {
+  const it = undoable;
+  undoable = null;
+  clearTimeout(it?.timer);
+  $('#undo').hidden = true;
+  return it;
+}
+async function letGo() {
+  const it = takeUndo();
+  if (!it) return;
+  state.posting++;
+  try { await it.go(); } finally { state.posting--; }
+}
+function undo() { takeUndo()?.back(); }
+// Leaving the page now would lose something.
+const isUnsafe = () => !!(state.saving || state.posting || undoable || unkept.size);
 
 // ---- Work: what the agents are doing, from the project's Beads ----
 const ago = at => { const h = (Date.now() - new Date(at)) / 36e5; return !at ? '' : h < 1 ? 'just now' : h < 24 ? Math.round(h) + ' h ago' : Math.round(h / 24) + ' d ago'; };
@@ -287,18 +342,60 @@ const givenOn = answer => answer?.via ? ` (on ${answer.via})` : '';
 const draftKey = (id = state.id, round = state.round) => 'ahjo-desk-draft-' + DESK + '-' + id + '-r' + (round || 1);
 // What is written on the open ask, to know whether it is more than what the desk has.
 const content = (text = $('#reply')?.value || '') => JSON.stringify([text, state.selected, state.marks, state.grill, files().map(f => f.name)]);
-function saveDraft() {
+// Drafts the browser would not keep: only this open page has them.
+const unkept = new Map();
+function readDraft(key) {
+  try { return JSON.parse(unkept.get(key) ?? localStorage.getItem(key) ?? 'null'); } catch { return null; }
+}
+function keepDraft(key, draft) {
+  const text = JSON.stringify(draft);
   try {
-    if (content() === state.clean && !isSaving()) return localStorage.removeItem(draftKey());
-    localStorage.setItem(draftKey(), JSON.stringify({text: $('#reply')?.value || '', selected: state.selected, marks: state.marks, base: state.base, dirty: state.dirty || isSaving(), grill: state.grill}));
-  } catch {}
+    localStorage.setItem(key, text);
+    unkept.delete(key);
+  } catch {
+    if (!unkept.size) notify('This browser cannot keep your draft. Send or store it before you leave the page.', true);
+    unkept.set(key, text);
+  }
+}
+function dropDraft(key) {
+  unkept.delete(key);
+  try { localStorage.removeItem(key); } catch {}
+}
+function saveDraft() {
+  if (content() === state.clean && !isSaving()) return dropDraft(draftKey());
+  keepDraft(draftKey(), {text: $('#reply')?.value || '', selected: state.selected, marks: state.marks, base: state.base, dirty: state.dirty || isSaving(), grill: state.grill, from: state.from});
 }
 // The draft of a round that is no longer the one shown.
 function editDraft(key, edit) {
-  try {
-    const draft = JSON.parse(localStorage.getItem(key) || 'null');
-    if (draft) { edit(draft); localStorage.setItem(key, JSON.stringify(draft)); }
-  } catch {}
+  const draft = readDraft(key);
+  if (draft) { edit(draft); keepDraft(key, draft); }
+}
+// The marks of a draft that the desk does not have.
+function unsentMarks(draft) {
+  if (!draft?.dirty) return [];
+  const had = new Set(JSON.parse(draft.base || '[]').map(m => JSON.stringify(m)));
+  return (draft.marks || []).filter(m => !had.has(JSON.stringify(m)));
+}
+// What was written on earlier rounds of `a` and never sent, as words of the answer to this one: what was picked and marked was on what those rounds showed. The drafts stay until that answer has gone, so that their marks are still drawn there.
+function carryDrafts(a, stored) {
+  const words = [];
+  let isOnStored = false;
+  for (const r of a.status === 'open' ? a.history || [] : []) {
+    const key = draftKey(a.id, r.round), draft = readDraft(key), had = state.files.get(key) || [];
+    const isNew = f => f.file && !files().includes(f);
+    if (had.some(isNew)) { files().push(...had.filter(isNew)); words.push(''); }
+    state.files.delete(key);
+    if (!draft || draft.carried) continue;
+    const marks = unsentMarks(draft).map(m => `Round ${r.round || 1}, ${markSays(m, r, true)}`);
+    words.push(...[draft.text, ...Object.values(draft.grill || {}).map(g => g.comment), marks.join('\n')].filter(it => it?.trim()));
+    if (stored && draft.from === stored.change) isOnStored = true;
+    keepDraft(key, {...draft, carried: true});
+  }
+  return {words: words.filter(Boolean), isAny: words.length > 0, isOnStored};
+}
+// The answer to `a` has gone, and what was written on its earlier rounds with it.
+function dropDrafts(id, round) {
+  for (let r = round; r > 0; r--) if (r === round || readDraft(draftKey(id, r))?.carried) dropDraft(draftKey(id, r));
 }
 const isShown = key => !!state.id && draftKey() === key;
 const isSaving = () => !!state.saving && isShown(state.saving);
@@ -334,12 +431,15 @@ function take(a) {
   if (!before || a.id !== before.id || a.revision < before.revision) return;
   const isNew = (a.round || 1) !== state.round;
   if (isNew) {
+    // What is being written at a mark is part of it.
+    if (state.pending) saveNote();
+    const pen = ($('#pen')?.value || '').trim();
+    if (paper.writing && pen && pen !== paper.writing.text) savePen();
     saveDraft();
     state.dirty = false;
     state.pending = null;
     if (viewer) closeViewer();
-    showAsk(a, false);
-    notify('A new round arrived for this ask.');
+    if (!showAsk(a, false)) notify('A new round arrived for this ask.');
     return;
   }
   state.ask = a;
@@ -383,6 +483,7 @@ async function openAsk(id, focus = true) {
   if (current()?.id === id && current().revision > a.revision) a = current();
   showAsk(a, focus);
 }
+// Whether it took in what was written on an earlier round.
 function showAsk(a, focus) {
   state.id = a.id;
   state.ask = a;
@@ -397,16 +498,25 @@ function showAsk(a, focus) {
   state.stale = false;
   Object.assign(paper, {passage: null, writing: null, changes: true, sig: ''});
   document.body.classList.remove('writing');
-  const text = fromStored(a);
+  let text = fromStored(a);
   state.clean = content(text);
-  let draft;
-  try { draft = JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch {}
+  const draft = readDraft(draftKey());
   if (draft) {
+    text = draft.text || '';
+    state.from = draft.from || 0;
     if (draft.selected !== undefined && a.status === 'open') state.selected = draft.selected;
     if (draft.grill && a.status === 'open') state.grill = draft.grill;
     if (draft.dirty) { state.marks = draft.marks || []; state.base = draft.base || state.base; state.dirty = true; }
   }
-  renderDetail(a, draft ? draft.text || '' : text);
+  const late = carryDrafts(a, state.stored.get(a.id));
+  if (late.isAny) text = [late.isOnStored && !draft ? '' : text, ...late.words].filter(words => words.trim()).join('\n\n');
+  renderDetail(a, text);
+  if (late.isAny) {
+    saveDraft();
+    notify('What you had written on the round before is now in your answer to this one, not sent.', true);
+  }
+  // Nothing of its own was written: it follows what is stored.
+  if (content() === state.clean) state.from = state.stored.get(a.id)?.change || 0;
   renderInbox();
   history.replaceState(null, '', '#' + a.id);
   if (focus) {
@@ -414,6 +524,7 @@ function showAsk(a, focus) {
     window.scrollTo(0, 0);
     $('#detail').scrollTop = 0;
   }
+  return late.isAny;
 }
 // Puts what is stored for `a` in the answer, and returns its words. A later round takes only its words and files: what was picked and marked was on the round before.
 function fromStored(a) {
@@ -435,9 +546,17 @@ const storedWords = it => [it.answer.comment, ...Object.values(it.answer.answers
 function storedHTML(a) {
   const it = state.stored.get(a.id);
   if (!it) return '';
+  const isElsewhere = a.status === 'open' && a.id === state.id && it.change !== state.from;
   const picks = [...(it.answer.options || []), ...Object.values(it.answer.answers || {}).map(g => g.pick)].filter(Boolean).join(', ');
-  const says = a.status === 'open' ? '' : [picks, storedWords(it)].filter(Boolean).map(words => `<p>${esc(words)}</p>`).join('');
-  return `<div class="stored-on"><b>Stored, not sent</b> <button id="drop-stored" class="link">Drop</button>${it.refused ? `<p class="why-not">${esc(it.refused)}</p>` : ''}${says}</div>`;
+  const says = a.status === 'open' && !isElsewhere ? '' : [picks, storedWords(it)].filter(Boolean).map(words => `<p>${esc(words)}</p>`).join('');
+  return `<div class="stored-on"><b>${isElsewhere ? 'Stored elsewhere since you began yours' : 'Stored, not sent'}</b> ${isElsewhere ? '<button id="use-stored" class="link">Use this one</button>' : '<button id="drop-stored" class="link">Drop</button>'}${it.refused ? `<p class="why-not">${esc(it.refused)}</p>` : ''}${says}</div>`;
+}
+
+// Without drawing what is being written again.
+function renderStoredOn(a) {
+  $('#stored-on').innerHTML = storedHTML(a);
+  $('#drop-stored')?.addEventListener('click', () => dropStored(a.id));
+  $('#use-stored')?.addEventListener('click', () => useStored(a));
 }
 
 function renderEmpty() {
@@ -473,7 +592,7 @@ function renderDetail(a, text = '') {
   ${a.question && a.question !== a.title ? `<p class="question">${esc(a.question)}</p>` : ''}
   ${a.recommend ? `<p class="rec"><b>The agent recommends</b>${esc(a.recommend)}</p>` : ''}
   ${answered && !doc ? `<div class="answered"><b>${esc(answerLine(a) + givenOn(a.answer))}</b>${a.answer?.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}${cameHTML(a)}</div>` : ''}
-  ${storedHTML(a)}
+  <div id="stored-on"></div>
   ${doc ? paperShell(a, text) : ''}
   ${a.kind === 'hands' ? `<div id="hands">${handsHTML(a)}</div>` : ''}
   ${a.kind === 'completion' ? `<p class="question outcome">${esc(a.outcome)}</p>` : ''}
@@ -762,7 +881,7 @@ function bindDetail() {
   grow($('#reply'));
   $$('[data-pick]').forEach(b => b.onclick = () => choose(b.dataset.pick));
   $$('[data-view]').forEach(b => b.onclick = () => openViewer(b.dataset.view));
-  $('#drop-stored')?.addEventListener('click', () => dropStored(state.id));
+  renderStoredOn(current());
   $('#comment').onclick = comment;
   $('#copy-export').onclick = copyExport;
   // Pictures side by side: swipe or scroll them, or click the pager or the arrows.
@@ -803,14 +922,26 @@ function step(d) {
   if (next) openAsk(next.id);
 }
 
+// What a mark on round `r` says, in a line; with `where`, for whoever does not see it drawn.
+function markSays(m, r, where = false) {
+  const name = isTextMark(m) ? MARK_NAME[m.kind] : m.kind === 'stamp' ? STAMP_NAME[m.stamp] || m.kind : m.kind;
+  if (isTextMark(m)) {
+    const quote = m.quote || (r.doc?.text || '').slice(m.start, m.end);
+    return `${name}: “${where ? quote : clip(quote, 140)}”${m.text ? (m.kind === 'rewrite' ? ' → ' : ' · ') + m.text : ''}`;
+  }
+  const on = mediaList(r).find(it => it.id === m.media), [x, y] = m.points?.[0] || [];
+  const at = where && y !== undefined ? `, ${Math.round(x * 100)}% from the left and ${Math.round(y * 100)}% from the top` : '';
+  return `${on?.path ? on.path.split('/').pop() : m.media} · ${name}${m.time !== undefined ? ' at ' + time(m.time) : ''}${at}${m.text ? ': ' + m.text : ''}`;
+}
 function roundHistory(a) {
   return (a.history || []).slice().reverse().map(r => {
+    const mine = unsentMarks(readDraft(draftKey(a.id, r.round)));
     const media = mediaList(r).map(m => {
       const u = mediaURL(m, r.round, a.id);
-      const marks = (r.marks || []).filter(mark => mark.media === m.id);
-      return mediaKind(m) === 'image' ? `<div class="old-shot"><img loading="lazy" src="${esc(u)}" alt=""><svg viewBox="0 0 1000 1000" preserveAspectRatio="none">${marks.map(mark => svgMark(mark, 1, imageMarks(r.marks || []))).join('')}</svg></div>` : `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(m.path)}</a>`;
+      const marks = [...(r.marks || []), ...mine].filter(mark => mark.media === m.id);
+      return mediaKind(m) === 'image' ? `<div class="old-shot"><img loading="lazy" src="${esc(u)}" alt=""><svg viewBox="0 0 1000 1000" preserveAspectRatio="none">${marks.map(mark => svgMark(mark, 1, imageMarks([...(r.marks || []), ...mine]))).join('')}</svg></div>` : `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(m.path)}</a>`;
     }).join('');
-    return `<details class="round-history"><summary>Round ${r.round || 1} · ${esc(r.title)} · ${esc(r.status)}</summary><p class="question">${esc(r.question || r.title)}</p>${r.recommend ? `<p class="quiet">Recommended: ${esc(r.recommend)}</p>` : ''}${(r.options || []).map(o => `<p class="quiet">${esc(o.name)}: ${esc(o.why)}</p>`).join('')}${media}${r.answer ? `<div class="answered"><b>${esc(verdictWord(r, r.answer.verdict))} ${esc((r.answer.options || []).join(', ') + givenOn(r.answer))}</b><p>${esc(r.answer.comment)}</p></div>` : ''}${r.doc ? `<p class="quiet">${esc(r.doc.name)}, as posted in round ${r.round || 1}</p>` : ''}${(r.marks || []).map(m => isTextMark(m) ? `<p class="quiet">${esc(MARK_NAME[m.kind])}: “${esc(clip(m.quote || '', 140))}”${m.text ? (m.kind === 'rewrite' ? ' → ' : ' · ') + esc(m.text) : ''}</p>` : `<p class="quiet">${esc(m.media)} · ${esc(m.kind)}${m.time !== undefined ? ' at ' + time(m.time) : ''}: ${esc(m.text)}</p>`).join('')}${(r.comments || []).map(c => `<div class="comment"><b>${esc(speaker(c))}</b><p>${esc(c.text)}</p></div>`).join('')}</details>`;
+    return `<details class="round-history"><summary>Round ${r.round || 1} · ${esc(r.title)} · ${esc(r.status)}</summary><p class="question">${esc(r.question || r.title)}</p>${r.recommend ? `<p class="quiet">Recommended: ${esc(r.recommend)}</p>` : ''}${(r.options || []).map(o => `<p class="quiet">${esc(o.name)}: ${esc(o.why)}</p>`).join('')}${media}${r.answer ? `<div class="answered"><b>${esc(verdictWord(r, r.answer.verdict))} ${esc((r.answer.options || []).join(', ') + givenOn(r.answer))}</b><p>${esc(r.answer.comment)}</p></div>` : ''}${r.doc ? `<p class="quiet">${esc(r.doc.name)}, as posted in round ${r.round || 1}</p>` : ''}${(r.marks || []).map(m => `<p class="quiet">${esc(markSays(m, r))}</p>`).join('')}${mine.map(m => `<p class="quiet">Not sent · ${esc(markSays(m, r))}</p>`).join('')}${(r.comments || []).map(c => `<div class="comment"><b>${esc(speaker(c))}</b><p>${esc(c.text)}</p></div>`).join('')}</details>`;
   }).join('');
 }
 
@@ -828,6 +959,7 @@ async function answer(verdict, isStored = false) {
   if (verdict === 'grill' && !a.questions.some(grillDone) && !written()) { notify('Answer a question, mark something or write a word first.'); return; }
   if (verdict === 'marks' && !written()) { notify('Mark something or write a word first.'); return; }
   if (state.pending) saveNote();
+  if (verdict === 'close work') return closeWork(a, comment);
   const order = visible().map(a => a.id);
   const list = files(), options = verdict === 'pick' ? [state.selected] : [];
   const answers = verdict === 'grill' ? Object.fromEntries(a.questions.filter(grillDone).map(q => [q.id, state.grill[q.id]])) : {};
@@ -837,7 +969,7 @@ async function answer(verdict, isStored = false) {
   try {
     // Marks saved on the ask are for its agent to see: stored ones stay with the answer.
     if (!isStored) await persistMarks();
-    const attachments = await sendFiles(list), said = {id, round, verdict, options, comment, answers, attachments};
+    const attachments = await sendFiles(list), said = {id, round, verdict, options, comment, answers, attachments, stored: state.stored.get(id)?.change || 0};
     if (isStored) state.stored.set(id, await call('stored_save', {...said, marks: sentMarks(state.marks, a)}));
     else {
       await call('ask_answer', {...said, via: HERE});
@@ -847,13 +979,15 @@ async function answer(verdict, isStored = false) {
     state.sending = false;
     notify((isStored ? 'Not stored: ' : 'Not saved: ') + e.message, true);
     if (isShown(key)) { $('.ask').inert = false; renderFiles(); renderDock(); }
+    // What was stored elsewhere is shown beside what is written here.
+    if (e.code === 'stored_changed') readStored().catch(() => {});
     refresh().catch(() => {});
     return;
   }
   state.sending = false;
-  localStorage.removeItem(key);
+  dropDrafts(id, round);
   state.files.delete(key);
-  notify(isStored ? 'Stored.' : verdict === 'close work' ? 'Saved. The work is closed.' : a.session
+  notify(isStored ? 'Stored.' : a.session
     ? 'Saved. The Desk app tells the session that asked, now or when it is next opened.'
     : 'Saved. The agent sees it when it next looks at the desk.');
   const at = order.indexOf(id);
@@ -865,6 +999,29 @@ async function answer(verdict, isStored = false) {
   const next = visible().find(a => order.indexOf(a.id) > at) || visible()[0];
   if (state.archive) await openAsk(id);
   else await openNext(next);
+}
+// Closes the work a notice tells of once that can no longer be undone. One the desk refuses waits again, with all that was written on it.
+async function closeWork(a, comment) {
+  const id = a.id, round = state.round, key = draftKey(), list = files(), base = JSON.parse(state.base);
+  const marks = state.dirty ? structuredClone(state.marks) : null;
+  const order = visible().map(a => a.id);
+  const back = () => { state.closing.delete(id); renderInbox(); };
+  offerUndo('Work closed.', async () => {
+    try {
+      if (marks) await markAsk(a, marks, base);
+      const attachments = await sendFiles(list);
+      await call('ask_answer', {id, round, verdict: 'close work', options: [], comment, answers: {}, attachments, via: HERE});
+      dropDrafts(id, round);
+      state.files.delete(key);
+      await refresh().catch(() => { state.asks = state.asks.map(a => a.id === id ? {...a, status: 'answered'} : a); });
+    } catch (e) { notify(`${id} is not closed: ${e.message}`, true); }
+    back();
+  }, () => { back(); openAsk(id); });
+  saveDraft();
+  state.closing.add(id);
+  state.id = null;
+  renderInbox();
+  await openNext(visible().find(a => order.indexOf(a.id) > order.indexOf(id)) || visible()[0]);
 }
 async function openNext(next) {
   if (next) return openAsk(next.id);
@@ -968,8 +1125,8 @@ function merged(base, there, here) {
     ...here.filter(m => !now.has(m.id) && isMine(m))];
 }
 // Saves the marks of the round that is shown. Until an answer or a comment goes with them they are only in its draft, as its words are: on the ask its agent would see them.
-async function markAsk(id, marks) {
-  const a = current(), round = state.round, base = JSON.parse(state.base);
+async function markAsk(a, marks, base) {
+  const id = a.id, round = a.round || 1;
   for (let revision = a.revision, tries = 0; ; tries++) {
     try {
       return askOf(await call('ask_mark', {id, round, revision, marks: sentMarks(marks, a)}));
@@ -994,7 +1151,7 @@ async function persistMarks() {
   state.dirty = false;
   markPromise = (async () => {
     try {
-      const saved = await markAsk(state.id, marks);
+      const saved = await markAsk(current(), marks, JSON.parse(state.base));
       const base = JSON.stringify(saved.marks);
       state.saving = null;
       if (isShown(key)) {
@@ -1937,25 +2094,21 @@ function paperSelection() {
   }, 250);
 }
 
-// ---- Startup ----
-function tab(view) {
-  state.archive = view === 'archive';
-  state.work = view === 'work';
-  ['open', 'archive', 'work'].forEach(v => $('#' + v + '-tab').classList.toggle('on', v === view));
-  renderInbox();
-}
-$('#open-tab').onclick = () => tab('open');
-$('#archive-tab').onclick = () => tab('archive');
-$('#work-tab').onclick = () => tab('work');
-document.addEventListener('keydown', e => {
+// ---- Keys ----
+function pressed(e) {
   if (e.key === 'Escape') { if (viewer) closeViewer(); else if (paper.passage || paper.writing) closeTray(); return; }
+  const isTyping = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+  // One press answers one ask: a key held down does nothing more, also on a button.
+  const isHeld = e.repeat && (e.key === 'Enter' || /^[1-9]$/.test(e.key));
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
     // Never the browser's own, which saves the page as a file.
-    if (e.key.toLowerCase() === 's') { e.preventDefault(); if (!viewer) store(); return; }
+    if (e.key.toLowerCase() === 's') { e.preventDefault(); if (!viewer && !e.repeat) store(); return; }
     // The way to answer that says what was written; a notice is closed.
-    if (e.key === 'Enter' && !viewer && current() && !e.target.closest?.('#discuss')) { e.preventDefault(); ($('#just') || $('#go'))?.click(); return; }
+    if (e.key === 'Enter' && !viewer && current() && !e.target.closest?.('#discuss')) { e.preventDefault(); if (!isHeld) ($('#just') || $('#go'))?.click(); return; }
+    if (e.key.toLowerCase() === 'z' && undoable && !isTyping) { e.preventDefault(); undo(); return; }
   }
-  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  if (isTyping) return;
+  if (isHeld) { e.preventDefault(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (paper.passage && !paper.writing && !viewer) {
     const tool = {t: 'tick', x: 'strike', r: 'rewrite', n: 'note'}[e.key.toLowerCase()];
@@ -1978,7 +2131,20 @@ document.addEventListener('keydown', e => {
   if (/^[1-9]$/.test(key)) { const o = current().options?.[Number(key) - 1]; if (o) choose(o.name); }
   if (key === 'enter') $('#go')?.click();
   if (key === 'n') { e.preventDefault(); $('#reply').focus(); }
-});
+}
+
+// ---- Startup ----
+function tab(view) {
+  state.archive = view === 'archive';
+  state.work = view === 'work';
+  ['open', 'archive', 'work'].forEach(v => $('#' + v + '-tab').classList.toggle('on', v === view));
+  renderInbox();
+}
+$('#open-tab').onclick = () => tab('open');
+$('#archive-tab').onclick = () => tab('archive');
+$('#work-tab').onclick = () => tab('work');
+document.addEventListener('keydown', pressed);
+$('#undo button').onclick = undo;
 window.addEventListener('popstate', () => { if (viewer) closeViewer(true); });
 document.addEventListener('selectionchange', paperSelection);
 window.visualViewport?.addEventListener('resize', () => followViewport(true));
@@ -1986,7 +2152,9 @@ window.visualViewport?.addEventListener('scroll', () => followViewport(false));
 document.addEventListener('mouseup', paperMouseUp);
 window.addEventListener('beforeunload', e => {
   if (state.id) saveDraft();
-  if (state.saving) { e.preventDefault(); e.returnValue = ''; }
+  // What waited out its undo goes now, and has until the question is answered.
+  letGo();
+  if (isUnsafe()) { e.preventDefault(); e.returnValue = ''; }
 });
 window.addEventListener('resize', () => { if (viewer) fitViewer(); renderMarks(); });
 window.addEventListener('hashchange', () => {

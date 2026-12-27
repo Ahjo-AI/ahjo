@@ -757,6 +757,7 @@ fn a_grilling_round_is_answered_question_by_question() {
             id: "Q1".into(),
             round: 1,
             revision: None,
+            stored: 0,
             verdict,
             options: Vec::new(),
             comment: String::new(),

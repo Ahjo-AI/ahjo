@@ -28,6 +28,7 @@ fn answer(attachments: Vec<Copied>) -> AskAnswer {
         desk: None,
         id: "L1".into(),
         round: 1,
+        stored: 0,
         revision: None,
         verdict: Verdict::Marks,
         options: Vec::new(),

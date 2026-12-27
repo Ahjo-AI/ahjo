@@ -201,6 +201,8 @@ pub struct Command {
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `command_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
+    /// No tool on any MCP server ([`Command::for_apps`]).
+    pub(crate) for_apps: bool,
     /// What a cancel of a call with these arguments does
     /// ([`Command::on_cancel`]).
     pub(crate) cancelled: Option<Arc<dyn Fn(Value) + Send + Sync>>,
@@ -274,6 +276,7 @@ impl Command {
             understands: Arc::new(move |args| understood::<Input>(args, &known)),
             error_status: |_| None,
             unsearched: false,
+            for_apps: false,
             cancelled: None,
         }
     }
@@ -312,6 +315,13 @@ impl Command {
     /// which an agent does not ask for. It stays a tool and a verb.
     pub fn unsearched(mut self) -> Self {
         self.unsearched = true;
+        self
+    }
+
+    /// Keeps it for the user's apps, which call it at `/api/call`: no MCP
+    /// server lists it or runs it, so no agent meets it among its tools.
+    pub fn for_apps(mut self) -> Self {
+        self.for_apps = true;
         self
     }
 

@@ -189,6 +189,7 @@ impl Render for DeskApp {
                     cx.stop_propagation();
                 }
             }))
+            .capture_key_up(cx.listener(|app, _, _, _| app.let_key_go()))
             .on_key_down(cx.listener(|app, e, window, cx| app.on_key(e, window, cx)))
             .size_full()
             .bg(t.bg)
@@ -1229,7 +1230,7 @@ impl DeskApp {
         }
         let open = ask.is_open();
         let pics = self.sent_pictures(t, at, ask, cx);
-        let stored = (key.as_ref()).and_then(|key| self.stored_on_closed(t, key, cx));
+        let stored = (key.as_ref()).and_then(|key| self.stored_beside(t, key, cx));
         rounds.push(
             round()
                 // Room for the grip under the last question's field.

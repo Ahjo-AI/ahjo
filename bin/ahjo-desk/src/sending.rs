@@ -38,6 +38,8 @@ enum Way {
     Dropped,
     /// Close work, and the sessions he was shown it would end.
     Closed(Vec<String>),
+    /// No answer at all: the one he had stored is dropped.
+    Unstored,
 }
 
 impl Way {
@@ -52,6 +54,7 @@ impl Way {
             Way::Stored => "Stored",
             Way::Elsewhere => "Answered elsewhere",
             Way::Dropped => "Dropped",
+            Way::Unstored => "Stored answer dropped",
             Way::Closed(_) => "Closed",
         }
     }
@@ -69,7 +72,7 @@ impl Way {
         match self {
             Way::Sent | Way::Elsewhere => "Not sent",
             Way::Stored => "Not stored",
-            Way::Dropped => "Not dropped",
+            Way::Dropped | Way::Unstored => "Not dropped",
             Way::Closed(_) => "Not closed",
         }
     }
@@ -81,6 +84,8 @@ struct Answer {
     draft: DraftKey,
     revision: u64,
     marks: Vec<model::Mark>,
+    /// The stored answer he was shown, by its change; 0 for none.
+    stored: i64,
     /// His marks differ from the desk's, so they go first.
     changed: bool,
     payload: serde_json::Value,
@@ -91,6 +96,7 @@ struct Answer {
 enum Now {
     Ask(Box<Ask>),
     Stored(Box<desk::Stored>),
+    Unstored,
 }
 
 enum Stage {
@@ -124,6 +130,8 @@ pub struct Outgoing {
     line: VecDeque<Answer>,
     /// One at a time to each desk.
     posting: Vec<DraftKey>,
+    /// The asks whose stored answers are among them, to be dropped.
+    drops: Vec<Key>,
     /// Why the desk did not take an answer, until he sends it again.
     refused: HashMap<DraftKey, String>,
     latest: Option<Latest>,
@@ -210,6 +218,7 @@ impl DeskApp {
         };
         let answer = Answer {
             changed: draft.marks.as_ref().is_some_and(|m| *m != ask.marks),
+            stored: self.stored(&key).map_or(0, |it| it.change),
             key,
             draft: at,
             revision: ask.revision,
@@ -234,6 +243,7 @@ impl DeskApp {
         let draft = self.draft();
         let answer = Answer {
             changed: false,
+            stored: 0,
             key,
             draft: at,
             revision: ask.revision,
@@ -244,6 +254,39 @@ impl DeskApp {
         self.put_away(answer, &ask, &draft, cx);
     }
 
+    /// Drops the answer stored for `key` without sending it: his words go
+    /// with it, so it can be undone first.
+    pub fn unstore(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let (Some(ask), Some(stored)) = (self.ask(key).cloned(), self.stored(key)) else {
+            return;
+        };
+        let at = (
+            self.desks[key.0].place.url.clone(),
+            ask.id.clone(),
+            ask.round(),
+        );
+        if self.outgoing.has(&at) {
+            return;
+        }
+        let (change, draft) = (stored.change, stored.draft(&ask));
+        let answer = Answer {
+            changed: false,
+            stored: change,
+            key: key.clone(),
+            draft: at,
+            revision: ask.revision,
+            marks: vec![],
+            payload: serde_json::Value::Null,
+            way: Way::Unstored,
+        };
+        self.put_away(answer, &ask, &draft, cx);
+    }
+
+    /// The stored answer to `key` is being dropped, or can still be kept.
+    pub(crate) fn is_dropping(&self, key: &Key) -> bool {
+        self.outgoing.drops.contains(key)
+    }
+
     /// The ask in front, when it takes an answer.
     fn answerable(&self) -> Option<(Key, Ask, DraftKey)> {
         let (key, ask) = (self.current.clone()?, self.current_ask()?.clone());
@@ -251,8 +294,8 @@ impl DeskApp {
         (ask.is_open() && !self.outgoing.has(&at)).then_some((key, ask, at))
     }
 
-    /// Puts the ask in front away with `answer`, and opens the one after it
-    /// in the list, or else the one before.
+    /// Puts an ask away with `answer`, and, when it is in front, opens the one
+    /// after it in the list, or else the one before.
     fn put_away(&mut self, answer: Answer, ask: &Ask, draft: &Draft, cx: &mut Context<Self>) {
         if let Some(at) = self.unready.take() {
             self.frame.update(cx, |f, cx| f.withdraw(at, cx));
@@ -264,6 +307,10 @@ impl DeskApp {
         };
         let next = beside(self.queue()).or_else(|| beside(self.stored_asks()));
         let next = next.or_else(|| self.queue().into_iter().find(|k| *k != answer.key));
+        let in_front = self.current.as_ref() == Some(&answer.key);
+        if answer.way == Way::Unstored {
+            self.outgoing.drops.push(answer.key.clone());
+        }
         // Answering on before the undo ran out lets the waiting one go.
         self.let_go();
         let gesture = self.gesture_from_here(cx);
@@ -292,9 +339,11 @@ impl DeskApp {
         } else {
             self.outgoing.line.push_back(answer);
         }
-        self.open(next, cx);
+        if in_front {
+            self.open(next, cx);
+        }
         let card = if undoable { Card::Down } else { Card::Thrown };
-        self.begin(gesture, true, card);
+        self.begin(gesture, in_front, card);
         self.post_next(cx);
     }
 
@@ -351,6 +400,7 @@ impl DeskApp {
             return;
         };
         self.stays(cx);
+        self.outgoing.drops.retain(|key| *key != answer.key);
         let gesture = self.gesture_from_here(cx);
         self.outgoing.latest = None;
         self.list = List::Waiting;
@@ -387,11 +437,13 @@ impl DeskApp {
             draft,
             revision,
             marks,
+            stored,
             changed,
             payload,
             way,
         } = answer;
-        let (dropping, storing) = (way == Way::Dropped, way == Way::Stored);
+        let dropping = way == Way::Dropped;
+        let (storing, unstoring) = (way == Way::Stored, way == Way::Unstored);
         cx.spawn(async move |this, cx| {
             let sent = desk::off(async move {
                 if dropping {
@@ -401,15 +453,19 @@ impl DeskApp {
                         .map(Box::new)
                         .map(Now::Ask);
                 }
+                if unstoring {
+                    let shown = vec![(base, id, stored)];
+                    return desk::drop_stored(shown).await.map(|()| Now::Unstored);
+                }
                 if storing {
-                    let stored = desk::store_answer(base, id, payload, &marks).await;
-                    return stored.map(Box::new).map(Now::Stored);
+                    let now = desk::store_answer(base, id, payload, &marks, stored).await;
+                    return now.map(Box::new).map(Now::Stored);
                 }
                 if changed {
                     let (base, id) = (base.clone(), id.clone());
                     desk::save_marks(base, id, round, &marks, revision).await?;
                 }
-                desk::answer(base, id, payload)
+                desk::answer(base, id, payload, stored)
                     .await
                     .map(Box::new)
                     .map(Now::Ask)
@@ -427,6 +483,7 @@ impl DeskApp {
                 match sent {
                     Ok(Now::Ask(now)) => app.answered_on_desk(&key, &draft, way, *now, cx),
                     Ok(Now::Stored(now)) => app.stored_on_desk(&key, &draft, *now, cx),
+                    Ok(Now::Unstored) => app.dropped_on_desk(&key, &draft, stored, cx),
                     Err(e) => app.refused_by_desk(&key, &draft, &way, e, cx),
                 }
                 // Its round may have ended meanwhile.
@@ -572,7 +629,7 @@ impl DeskApp {
             // A dropped ask wakes nobody: no note to its session.
             Way::Dropped => self.drop_stored(key, cx),
             Way::Closed(shown) => self.end_work(key.clone(), shown, cx),
-            Way::Sent | Way::Elsewhere | Way::Stored => {
+            Way::Sent | Way::Elsewhere | Way::Stored | Way::Unstored => {
                 self.desks[key.0].stored.retain(|it| it.id != key.1);
                 if let Some(ask) = self.ask(key).cloned() {
                     self.tell(key.0, &ask, cx);
@@ -595,6 +652,30 @@ impl DeskApp {
         self.has_arrived(draft, cx);
     }
 
+    /// The desk dropped the answer he had stored, the one of that `change`:
+    /// its ask, if it is open, waits for him again.
+    fn dropped_on_desk(
+        &mut self,
+        key: &Key,
+        draft: &DraftKey,
+        change: i64,
+        cx: &mut Context<Self>,
+    ) {
+        self.outgoing.drops.retain(|it| it != key);
+        let opened = self.stored_draft(key);
+        let its = &mut self.desks[key.0].stored;
+        its.retain(|it| it.id != key.1 || it.change != change);
+        self.is_there(draft, cx);
+        // Opened and left as it was, it says nothing of its own.
+        if self.drafts.get(draft).is_some_and(|it| {
+            let at = it.at;
+            opened.is_some_and(|opened| *it == Draft { at, ..opened })
+        }) {
+            self.drafts.remove(draft);
+            self.drafts_changed = true;
+        }
+    }
+
     /// The ask as desk `d` has it now. A later read may already show the next
     /// round.
     pub(crate) fn take_now(&mut self, d: usize, now: Ask) {
@@ -607,9 +688,14 @@ impl DeskApp {
 
     /// The desk has the answer drafted as `draft`.
     fn has_arrived(&mut self, draft: &DraftKey, cx: &mut Context<Self>) {
-        self.outgoing.posting.retain(|at| at != draft);
         self.drafts.remove(draft);
         self.drafts_changed = true;
+        self.is_there(draft, cx);
+    }
+
+    /// What was on its way as `draft` is done.
+    fn is_there(&mut self, draft: &DraftKey, cx: &mut Context<Self>) {
+        self.outgoing.posting.retain(|at| at != draft);
         if let Some(latest) = &mut self.outgoing.latest
             && latest.draft == *draft
         {
@@ -637,6 +723,11 @@ impl DeskApp {
     ) {
         let gesture = self.gesture_from_here(cx);
         self.outgoing.posting.retain(|at| at != draft);
+        self.outgoing.drops.retain(|it| it != key);
+        if e.code == desk::STORED_CHANGED {
+            // What was stored is shown beside what he wrote.
+            self.refresh(key.0, cx);
+        }
         self.stays(cx);
         self.outgoing
             .latest

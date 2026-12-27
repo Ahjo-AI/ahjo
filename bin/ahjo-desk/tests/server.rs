@@ -576,6 +576,7 @@ fn answered(id: &str, via: &str) -> AskAnswer {
         desk: Some("lamps".into()),
         id: id.into(),
         round: 1,
+        stored: 0,
         revision: None,
         verdict: wire::Verdict::Marks,
         options: vec![],

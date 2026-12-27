@@ -221,6 +221,9 @@ pub const TOAST_MS: u64 = 3200;
 /// How long an answer that says nothing of its own (answered elsewhere)
 /// waits for an undo before it is posted.
 pub const UNDO_MS: u64 = 6000;
+/// The longest a key held down is silent between two of its repeats: the wait
+/// before the first is the longest, up to 660 ms on X11.
+pub const KEY_REPEATS_MS: u64 = 1000;
 /// How often the ring round Undo's time is drawn again as it runs out.
 pub const UNDO_STEP_MS: u64 = 100;
 

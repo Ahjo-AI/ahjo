@@ -388,6 +388,10 @@ pub struct Text {
     pub text: String,
 }
 
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
 /// Record the user's own answer to an ask, sent from what the user answers in. An agent never answers for the user.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -400,6 +404,9 @@ pub struct AskAnswer {
     /// The change the user was shown: refused when anything happened to the ask since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<i64>,
+    /// The stored answer the user was shown, by its `change`; left out, none. This one takes its place, and is refused when another is stored.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stored: i64,
     pub verdict: Verdict,
     /// The names of the options picked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

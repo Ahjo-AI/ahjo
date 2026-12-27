@@ -19,6 +19,9 @@ pub struct StoredSave {
     pub id: String,
     /// The round the user was shown. An older round than the ask's current one is refused.
     pub round: i64,
+    /// The stored answer the user was shown, by its `change`; left out, none. Another one is not overwritten.
+    #[serde(default, skip_serializing_if = "crate::is_zero")]
+    pub stored: i64,
     pub verdict: Verdict,
     /// The names of the options picked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -66,6 +69,9 @@ pub struct StoredSend {
     /// As an answer's `via`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// A Desk app is to tell each session that asked, once it has taken the telling with `untold_take`. So it is with a `via` anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_tell: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

@@ -734,6 +734,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             id,
             round,
             revision: None,
+            stored: 0,
             verdict,
             options,
             comment: args.value("--comment").unwrap_or_default().to_owned(),

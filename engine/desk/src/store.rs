@@ -221,7 +221,8 @@ impl Store {
     }
 
     /// Records the user's answer to an ask's current round. One given before
-    /// stays recorded, and this one stands.
+    /// stays recorded, and this one stands. It takes the place of the stored
+    /// one they were shown.
     pub fn answer(
         &self,
         desk: &str,
@@ -237,6 +238,9 @@ impl Store {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
             seen.check(&ask)?;
             let ask = send(tx, *desk_id, desk, key, ask, draft, None)?;
+            if is_the_users {
+                stored::check_seen(tx, key, id, seen)?;
+            }
             let was_stored = is_the_users && stored::forget(tx, key)?;
             Ok((ask, was_stored))
         })?;

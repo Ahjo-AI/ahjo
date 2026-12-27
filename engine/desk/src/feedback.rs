@@ -23,6 +23,8 @@ const FILES: usize = 20;
 pub struct Seen {
     pub round: Option<i64>,
     pub revision: Option<i64>,
+    /// The stored answer, by its change; 0 for none.
+    pub stored: i64,
 }
 
 #[derive(Clone, Debug)]

@@ -12,6 +12,8 @@ call = async (command, asked) => {
   if (command === 'ask_show') return structuredClone(asks[asked.id]);
   if (command === 'stored_list') return {stored: structuredClone(stored), change};
   if (command === 'stored_save') {
+    const was = stored.find(it => it.id === asked.id);
+    if (was && was.change !== asked.stored) throw Object.assign(Error('stored elsewhere since'), {code: 'stored_changed'});
     const it = {desk: 'lamps', id: asked.id, round: asked.round, change: ++change, marks: asked.marks, answer: {verdict: asked.verdict, options: asked.options, comment: asked.comment, answers: asked.answers, attachments: []}};
     stored = [...stored.filter(was => was.id !== it.id), it];
     return structuredClone(it);
@@ -55,7 +57,21 @@ assert.equal(nodes['#reply'].value, 'It bends well, and is light');
 state.ticked = new Set(['L1']);
 await sendTicked();
 assert.equal(did('stored_send').length, 0);
+// It is shown beside it, and either can be chosen.
+assert.match(storedHTML(state.ask), /Stored elsewhere.*use-stored.*Something else/);
+elsewhere('Yet another');
 await store();
+assert.equal(stored[0].answer.comment, 'Yet another');
+assert.same([state.id, nodes['#reply'].value], ['L1', 'It bends well, and is light']);
+await turns();
+assert.match(storedHTML(state.ask), /Yet another/);
+useStored(state.ask);
+assert.equal(nodes['#reply'].value, 'Yet another');
+assert.ok(!storedHTML(state.ask).includes('use-stored'));
+undo();
+assert.equal(nodes['#reply'].value, 'It bends well, and is light');
+await store();
+assert.equal(stored[0].answer.comment, 'It bends well, and is light');
 
 // Several go at once: one the desk refuses stays, with why.
 await openAsk('L2');

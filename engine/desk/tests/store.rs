@@ -47,6 +47,7 @@ fn round(round: i64) -> Seen {
     Seen {
         round: Some(round),
         revision: None,
+        stored: 0,
     }
 }
 
@@ -58,6 +59,7 @@ fn all(_desk: &str, _bead: &str) -> bool {
 const ANY: Seen = Seen {
     round: None,
     revision: None,
+    stored: 0,
 };
 
 fn pick(option: &str) -> DraftAnswer {
@@ -667,13 +669,28 @@ fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let ask = store.post("lamps", draft("Which wood?"), None).unwrap();
-    let put = |option: &str| {
-        store
-            .store_answer("lamps", "L1", saw(&ask), pick(option), Vec::new())
-            .unwrap()
+    let put = |option: &str, stored: i64| {
+        let seen = Seen {
+            stored,
+            ..saw(&ask)
+        };
+        store.store_answer("lamps", "L1", seen, pick(option), Vec::new())
     };
-    let first = put("Oak");
-    let second = put("Ash");
+    let first = put("Oak", 0).unwrap();
+    // Pressed again when only the word of it was lost.
+    assert_eq!(put("Oak", 0).unwrap(), first);
+    let second = put("Ash", first.change).unwrap();
+    // Whoever has not seen the second neither overwrites it nor sends in its
+    // place.
+    for seen in [0, first.change] {
+        assert_eq!(put("Oak", seen).unwrap_err().code, "stored_changed");
+        let seen = Seen {
+            stored: seen,
+            ..saw(&ask)
+        };
+        let refused = store.answer("lamps", "L1", seen, pick("Oak")).unwrap_err();
+        assert_eq!(refused.code, "stored_changed");
+    }
     assert_eq!(
         store.stored("lamps").unwrap(),
         std::slice::from_ref(&second)
@@ -684,13 +701,17 @@ fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
         id: it.id.clone(),
         change: it.change,
     };
-    let done = store.send_stored(&[of(&first)], None).unwrap();
+    let done = store.send_stored(&[of(&first)], None, false).unwrap();
     assert_eq!((done.sent.len(), done.refused.len()), (0, 1));
     assert_eq!(store.change("lamps").unwrap(), ask.revision);
 
-    store.answer("lamps", "L1", saw(&ask), pick("Oak")).unwrap();
+    let seen = Seen {
+        stored: second.change,
+        ..saw(&ask)
+    };
+    store.answer("lamps", "L1", seen, pick("Oak")).unwrap();
     assert!(store.stored("lamps").unwrap().is_empty());
-    let done = store.send_stored(&[of(&second)], None).unwrap();
+    let done = store.send_stored(&[of(&second)], None, false).unwrap();
     assert_eq!((done.sent.len(), done.refused.len()), (0, 0));
     let refused = store.store_answer("lamps", "L1", saw(&ask), pick("Oak"), Vec::new());
     assert_eq!(refused.unwrap_err().code, "not_open");

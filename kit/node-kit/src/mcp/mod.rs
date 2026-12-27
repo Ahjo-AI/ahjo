@@ -268,7 +268,8 @@ pub(crate) struct Mcp {
     /// their own ([`Mcp::unkeyed`]).
     once: Option<std::sync::Arc<once::Once>>,
     groups: Vec<Group>,
-    /// Commands that are no tool on any server here ([`Mcp::untooled`]).
+    /// Commands that are no tool on any server here ([`Mcp::untooled`],
+    /// [`Command::for_apps`]).
     untooled: Vec<Command>,
     sets: Vec<Set>,
     /// Areas the config turned off, named when a client asks for one.
@@ -290,13 +291,21 @@ impl Mcp {
     pub(crate) fn new(
         server: Server,
         node: NodeId,
-        groups: Vec<Group>,
+        mut groups: Vec<Group>,
         off: Vec<&'static str>,
         closed: &[Closed],
         sets: &[ToolSet],
         told: &crate::config::NodeSection,
     ) -> Mcp {
         let once = std::sync::Arc::new(once::Once::default());
+        let mut untooled = Vec::new();
+        for group in &mut groups {
+            let (apart, tools) =
+                (std::mem::take(&mut group.commands).into_iter()).partition(|it| it.for_apps);
+            group.commands = tools;
+            let apart: Vec<Command> = apart;
+            untooled.extend(apart);
+        }
         let sets = sets
             .iter()
             .map(|set| {
@@ -366,7 +375,7 @@ impl Mcp {
             node,
             once: Some(once),
             groups,
-            untooled: Vec::new(),
+            untooled,
             sets,
             off,
             closed: closed.into(),
@@ -517,7 +526,7 @@ impl Mcp {
     /// Takes `commands` for the command line and the app alone: no agent is
     /// offered them as tools, so none is talked into one by what it reads.
     pub(crate) fn untooled(mut self, commands: Vec<Command>) -> Mcp {
-        self.untooled = commands;
+        self.untooled.extend(commands);
         self
     }
 

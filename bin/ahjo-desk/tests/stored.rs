@@ -6,7 +6,10 @@ mod home;
 mod support;
 
 use ahjo_app_desk::app::DeskApp;
-use ahjo_desk_contract::{AskEnd, Draft, End, Status, StoredDiscuss, StoredList, StoredRef};
+use ahjo_desk_contract::{
+    AskEnd, Draft, End, Status, StoredDiscuss, StoredList, StoredRef, StoredSave, StoredSend,
+    Verdict,
+};
 use gpui::{Entity, VisualTestContext};
 use home::{Server, open, show, titled};
 use support::*;
@@ -38,7 +41,7 @@ fn store(app: &Entity<DeskApp>, cx: &mut VisualTestContext, id: &str, words: &st
     });
     show(app, cx, id);
     cx.simulate_input(words);
-    cx.simulate_keystrokes("ctrl-s");
+    press(cx, "ctrl-s");
     until(cx, "it to be stored", |cx| {
         stored(app, cx).contains(&id.into())
     });
@@ -71,6 +74,56 @@ fn on_the_desk(server: &Server) -> Vec<(String, String)> {
     listed.stored.into_iter().map(its).collect()
 }
 
+/// The change of the one answer stored on the desk.
+fn stored_change(server: &Server) -> i64 {
+    let listed = server.call(&StoredList {
+        desk: Some("lamps".into()),
+        askers: false,
+    });
+    listed.stored[0].change
+}
+
+/// Another device, which has seen the stored answer `seen`, stores `words`
+/// for L1.
+fn store_elsewhere(server: &Server, words: &str, seen: i64) {
+    server.call(&StoredSave {
+        desk: Some("lamps".into()),
+        id: "L1".into(),
+        round: 1,
+        stored: seen,
+        verdict: Verdict::Marks,
+        options: vec![],
+        comment: words.into(),
+        answers: Default::default(),
+        attachments: vec![],
+        marks: vec![],
+    });
+}
+
+/// Back at L1, which the desk refused, the answer stored elsewhere is shown.
+fn until_the_others(app: &Entity<DeskApp>, cx: &mut VisualTestContext) {
+    until(cx, "the refusal", |cx| {
+        let second = std::time::Duration::from_secs(1);
+        cx.executor().advance_clock(second);
+        app.read_with(cx, |a, _| {
+            let mut keys = a.queue().into_iter().chain(a.stored_asks());
+            let its = keys.find(|key| key.1 == "L1");
+            its.is_some_and(|key| a.refusal(key.0, a.ask(&key).unwrap()).is_some())
+        })
+    });
+    until(cx, "it among the stored", |cx| stored(app, cx) == ["L1"]);
+    open_stored(app, cx, "L1");
+    until(cx, "the other's", |cx| {
+        cx.debug_bounds("use-stored").is_some()
+    });
+}
+
+fn undo_runs_out(cx: &mut VisualTestContext) {
+    let undo = std::time::Duration::from_millis(ahjo_app_desk::tokens::UNDO_MS + 200);
+    cx.executor().advance_clock(undo);
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn a_stored_answer_is_told_to_nobody_and_opens_on_every_device(cx: &mut gpui::TestAppContext) {
     let (dir, other) = (scratch("stored"), scratch("stored-2"));
@@ -94,7 +147,7 @@ fn a_stored_answer_is_told_to_nobody_and_opens_on_every_device(cx: &mut gpui::Te
     open_stored(&two, cx, "L1");
     assert_eq!(words(&two, cx), "Oak");
     cx.simulate_input(", or ash");
-    cx.simulate_keystrokes("ctrl-s");
+    press(cx, "ctrl-s");
     until(cx, "the new words", |_| {
         on_the_desk(&server) == [("L1".into(), "Oak, or ash".into())]
     });
@@ -166,11 +219,11 @@ fn discussing_tells_one_session_and_leaves_the_answers_stored(cx: &mut gpui::Tes
     until(cx, "the sessions", |_| node.state.lock().unwrap().lists > 0);
     until(cx, "their rows", |cx| {
         cx.run_until_parked();
-        cx.debug_bounds("discuss-bystander").is_some() || cx.debug_bounds("discuss-go").is_some()
+        cx.debug_bounds("discuss-$1").is_some() || cx.debug_bounds("discuss-go").is_some()
     });
     cx.simulate_input("bystander");
     until(cx, "it to be told", |cx| {
-        cx.simulate_keystrokes("enter");
+        press(cx, "enter");
         !node.sent().is_empty()
     });
     let sent = node.sent();
@@ -222,9 +275,157 @@ fn words_stored_for_an_ask_since_withdrawn_are_shown_until_dropped(cx: &mut gpui
     app.update(cx, |a, cx| a.refresh_all(cx));
     until(cx, "why", |cx| cx.debug_bounds("stored-why").is_some());
     open_stored(&app, cx, "L1");
-    assert!(cx.debug_bounds("stored-on-closed").is_some());
+    assert!(cx.debug_bounds("stored-beside").is_some());
     click(cx, "drop-stored");
-    until(cx, "it to be gone", |cx| stored(&app, cx).is_empty());
+    assert!(stored(&app, cx).is_empty(), "it is out of the list");
+    click(cx, "undo");
+    assert_eq!(stored(&app, cx), ["L1"], "and back in it");
+    open_stored(&app, cx, "L1");
+    click(cx, "drop-stored");
+    undo_runs_out(cx);
+    until(cx, "it to be gone", |_| on_the_desk(&server).is_empty());
     assert!(on_the_desk(&server).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn what_was_stored_elsewhere_since_is_shown_before_it_is_replaced(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-since");
+    let server = asked(&dir, &["Which wood?", "Which wick?"]);
+    let (one, cx) = open(&server, None, &dir, cx);
+    until(cx, "the asks", |cx| {
+        one.read_with(cx, |a, _| a.queue().len() == 2)
+    });
+    // This one has not read that when it stores.
+    store_elsewhere(&server, "Oak", 0);
+    show(&one, cx, "L1");
+    cx.simulate_input("Ash");
+    press(cx, "ctrl-s");
+    until_the_others(&one, cx);
+    let oak = [("L1".into(), "Oak".into())];
+    assert_eq!(on_the_desk(&server), oak);
+    assert_eq!(words(&one, cx), "Ash", "what he typed is kept");
+
+    click(cx, "use-stored");
+    assert_eq!(words(&one, cx), "Oak");
+    assert!(cx.debug_bounds("use-stored").is_none());
+    cx.simulate_input(", or ash");
+    press(cx, "ctrl-s");
+    until(cx, "his", |_| {
+        on_the_desk(&server) == [("L1".into(), "Oak, or ash".into())]
+    });
+
+    // Nor when it sends.
+    open_stored(&one, cx, "L1");
+    cx.simulate_input(", or elm");
+    let change = stored_change(&server);
+    store_elsewhere(&server, "Beech", change);
+    press(cx, "ctrl-enter");
+    until_the_others(&one, cx);
+    assert_eq!(server.ask("lamps", "L1").now.status, Status::Open);
+    assert_eq!(words(&one, cx), "Oak, or ash, or elm");
+    // He has seen it now, and sends his own all the same.
+    press(cx, "ctrl-enter");
+    until(cx, "it to go", |_| on_the_desk(&server).is_empty());
+    let said = server.ask("lamps", "L1").now.answer.unwrap().comment;
+    assert_eq!(said, "Oak, or ash, or elm");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn one_sent_whose_reply_was_lost_is_told_once(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-lost");
+    let server = asked(&dir, &["Which wood?", "Which wick?"]);
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    store(&app, cx, "L1", "Oak");
+    // The desk took it, and the app never heard so.
+    server.call(&StoredSend {
+        asks: vec![StoredRef {
+            desk: "lamps".into(),
+            id: "L1".into(),
+            change: stored_change(&server),
+        }],
+        via: None,
+        to_tell: true,
+    });
+    click(cx, "tick-L1");
+    click(cx, "send-ticked");
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    until(cx, "its session to be told", |cx| {
+        cx.run_until_parked();
+        !node.sent().is_empty()
+    });
+    for _ in 0..3 {
+        app.update(cx, |a, cx| a.refresh_all(cx));
+        undo_runs_out(cx);
+    }
+    assert_eq!(node.sent().len(), 1, "{:?}", node.sent());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_key_held_down_answers_one_ask(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-held");
+    let server = asked(&dir, &["Which wood?", "Which wick?", "Which shade?"]);
+    let node = FakeNode::start(&["lamp-maker"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    until(cx, "the asks", |cx| {
+        app.read_with(cx, |a, _| a.queue().len() == 3)
+    });
+    for (id, words) in [("L2", "Flat"), ("L3", "Green"), ("L1", "Oak")] {
+        show(&app, cx, id);
+        cx.simulate_input(words);
+    }
+    for _ in 0..4 {
+        cx.simulate_keystrokes("ctrl-s");
+    }
+    until(cx, "one to be stored", |cx| stored(&app, cx) == ["L1"]);
+    for _ in 0..4 {
+        cx.simulate_keystrokes("ctrl-s");
+    }
+    press(cx, "ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(on_the_desk(&server).len(), 1);
+    for _ in 0..4 {
+        cx.simulate_keystrokes("ctrl-enter");
+    }
+    until(cx, "one to be sent", |_| node.sent().len() == 1);
+    cx.simulate_keystrokes("ctrl-enter");
+    undo_runs_out(cx);
+    assert_eq!(node.sent().len(), 1);
+    press(cx, "ctrl-enter");
+    until(cx, "a second press to send the next", |_| {
+        node.sent().len() == 2
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn picking_the_session_puts_the_cursor_in_the_note(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("stored-note");
+    let server = asked(&dir, &["Which wood?", "Which wick?"]);
+    let node = FakeNode::start(&["lamp-maker", "bystander"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    store(&app, cx, "L1", "Oak");
+    click(cx, "tick-L1");
+    for by_key in [true, false] {
+        click(cx, "discuss-with");
+        until(cx, "the sessions", |cx| {
+            cx.debug_bounds("discuss-$1").is_some()
+        });
+        if by_key {
+            cx.simulate_input("byst");
+            press(cx, "enter");
+        } else {
+            click(cx, "discuss-$1");
+        }
+        cx.simulate_input("Too dark?");
+        let (note, query) = app.read_with(cx, |a, cx| a.discussing(cx).unwrap());
+        assert_eq!(note, "Too dark?", "by key: {by_key}");
+        assert!(!query.contains("dark"), "{query}");
+        press(cx, "escape");
+    }
+    assert!(node.sent().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

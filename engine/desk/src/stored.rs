@@ -10,6 +10,7 @@ use ahjo_desk_model::{Answer, Ask, Copied, Discussion, Mark, Stored, StoredRef, 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
+use crate::deliveries::queue_telling;
 use crate::draft::{TEXT, bad, check_session, text};
 use crate::feedback::{DraftAnswer, Seen, check_is_open};
 use crate::store::{Desk, Store, content, failed, now, read, send};
@@ -75,8 +76,8 @@ impl Held {
 
 impl Store {
     /// Stores the user's answer to an open ask, with all the marks that go
-    /// with it, in place of the one stored before. Only one that could be
-    /// sent is taken.
+    /// with it, in place of the one they were shown stored. Only one that
+    /// could be sent is taken.
     pub fn store_answer(
         &self,
         desk: &str,
@@ -97,10 +98,17 @@ impl Store {
             }
             let answer = draft.checked_with(&mut ask, Some(marks))?;
             let marks = std::mem::take(&mut ask.now.marks);
-            forget(tx, key)?;
+            let held = content(&Held { answer, marks })?;
+            // Stored before, and only the word of it was lost.
+            if let Some(row) = row_of(tx, key)?
+                && (row.round, &row.content) == (ask.now.round, &held)
+            {
+                return shown(tx, *desk_id, desk, id, &row);
+            }
+            check_seen(tx, key, id, seen)?;
             tx.execute(
-                "INSERT INTO answer (ask, round, at, content) VALUES (?1, ?2, ?3, ?4)",
-                params![key, ask.now.round, now(), content(&Held { answer, marks })?],
+                "INSERT OR REPLACE INTO answer (ask, round, at, content) VALUES (?1, ?2, ?3, ?4)",
+                params![key, ask.now.round, now(), held],
             )
             .map_err(failed)?;
             let row = row_of(tx, key)?.ok_or_else(|| failed("a stored answer is not there"))?;
@@ -134,8 +142,14 @@ impl Store {
     }
 
     /// Sends these stored answers, each to its own ask, as given in `via`.
-    /// One that cannot be sent stays stored, and the others go.
-    pub fn send_stored(&self, asked: &[StoredRef], via: Option<&str>) -> Result<SentStored, Error> {
+    /// One that cannot be sent stays stored, and the others go. A Desk app is
+    /// `to_tell` the sessions that asked, as it always is with a `via`.
+    pub fn send_stored(
+        &self,
+        asked: &[StoredRef],
+        via: Option<&str>,
+        to_tell: bool,
+    ) -> Result<SentStored, Error> {
         let done = self.write(|tx| {
             let mut done = SentStored::default();
             let mut bundle = None;
@@ -163,6 +177,9 @@ impl Store {
                 }
                 let draft = held.draft(via.map(str::to_owned));
                 let ask = send(tx, *desk_id, desk, key, ask, draft, Some(held.marks))?;
+                if to_tell && via.is_none() {
+                    queue_telling(tx, key, &ask)?;
+                }
                 let bundle = match bundle {
                     Some(bundle) => bundle,
                     None => *bundle.insert(new_bundle(tx, "send", "", None)?),
@@ -185,11 +202,9 @@ impl Store {
             for it in once(asked) {
                 let (desk_id, desk) = self.desk(&it.desk)?;
                 let (key, _) = read(tx, *desk_id, desk, &it.id)?;
-                tx.execute(
-                    "DELETE FROM answer WHERE ask = ?1 AND id = ?2",
-                    [key, it.change],
-                )
-                .map_err(failed)?;
+                if row_of(tx, key)?.is_some_and(|row| row.id == it.change) {
+                    forget(tx, key)?;
+                }
             }
             Ok(())
         })?;
@@ -265,7 +280,8 @@ impl Store {
     }
 
     /// What to tell the session of a discussion, when whoever asks is the one
-    /// to tell it: the first who asks is, and nobody after.
+    /// to tell it: the first who asks is, and nobody after. Each answer goes as
+    /// it is stored now, and one no longer stored is left out.
     pub fn take_discussion(&self, id: i64) -> Result<Option<Discussed>, Error> {
         let taken = self.write(|tx| self.take_up(tx, id))?;
         self.stored_changed();
@@ -285,6 +301,14 @@ impl Store {
         let Some((session, note)) = its else {
             return Ok(None);
         };
+        // Stored again since, its new words are what is shared.
+        tx.execute(
+            "UPDATE bundle_round SET (round, content) = \
+             (SELECT round, content FROM answer WHERE answer.ask = bundle_round.ask) \
+             WHERE bundle = ?1",
+            [id],
+        )
+        .map_err(failed)?;
         let mut found = tx
             .prepare(
                 "SELECT desk, number, bundle, ask, round, '', content FROM bundle_round \
@@ -337,10 +361,40 @@ impl Store {
     }
 }
 
-/// Drops the stored answer to an ask; whether there was one.
+/// Refuses what would take the place of a stored answer to the ask `id` that
+/// whoever writes has not `seen`.
+pub(crate) fn check_seen(tx: &Transaction, ask: i64, id: &str, seen: Seen) -> Result<(), Error> {
+    match row_of(tx, ask)? {
+        Some(row) if row.id != seen.stored => Err(changed(format!(
+            "Another answer to {id} was stored elsewhere since"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Drops the stored answer to an ask, also from what a session is still to be
+/// told; whether there was one.
 pub(crate) fn forget(tx: &Transaction, ask: i64) -> Result<bool, Error> {
     let gone = tx.execute("DELETE FROM answer WHERE ask = ?1", [ask]);
-    gone.map(|gone| gone > 0).map_err(failed)
+    let gone = gone.map_err(failed)? > 0;
+    let untold = "purpose = 'discuss' AND sent_at IS NULL";
+    tx.execute(
+        &format!(
+            "DELETE FROM bundle_round WHERE ask = ?1 AND bundle IN \
+             (SELECT id FROM bundle WHERE {untold})"
+        ),
+        [ask],
+    )
+    .and_then(|_| {
+        tx.execute(
+            &format!(
+                "DELETE FROM bundle WHERE {untold} AND id NOT IN (SELECT bundle FROM bundle_round)"
+            ),
+            [],
+        )
+    })
+    .map_err(failed)?;
+    Ok(gone)
 }
 
 /// The files that came with stored answers and with those that were shared,

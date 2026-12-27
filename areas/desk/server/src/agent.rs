@@ -703,7 +703,7 @@ fn say(store: &Store, settings: &Settings, asked: Say) -> Result<Said, Error> {
     };
     let seen = Seen {
         round: asked.round,
-        revision: None,
+        ..Seen::default()
     };
     let ask = store.comment(&desk, &ask.id, seen, said)?;
     Ok(Said {
@@ -770,6 +770,7 @@ fn give(store: &Store, settings: &Settings, asked: Give) -> Result<Recorded, Err
     let seen = Seen {
         round: Some(asked.round),
         revision: Some(asked.revision),
+        ..Seen::default()
     };
     let ask = store.answer_for_user(&desk, &ask.id, seen, answer)?;
     // Only the Desk app types into a session.
