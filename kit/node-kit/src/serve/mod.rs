@@ -225,11 +225,12 @@ pub async fn start_with_config_commit(
         .await
         .with_context(|| format!("listening on {listen}"))?;
     let connectors = match &section.connectors {
-        Some(door) => Some(
+        Some(door) => Some((
             TcpListener::bind(&door.listen)
                 .await
                 .with_context(|| format!("listening for connectors on {}", door.listen))?,
-        ),
+            door.on_new_client.as_ref().map(|p| config.path(p)),
+        )),
         None => None,
     };
     let address = listener.local_addr()?;
@@ -283,10 +284,10 @@ pub async fn start_with_config_commit(
         format!("Ahjo {} started on {here}", crate::VERSION),
     );
     let door = match &connectors {
-        Some(_) => Some(
-            crate::mcp::Door::open(&dir, node.id.as_str()).with_context(|| {
-                format!("opening the connectors' door's record in {}", dir.display())
-            })?,
+        Some((_, on_new_client)) => Some(
+            crate::mcp::Door::open(&dir, node.id.as_str(), on_new_client.clone()).with_context(
+                || format!("opening the connectors' door's record in {}", dir.display()),
+            )?,
         ),
         None => None,
     };
@@ -328,7 +329,7 @@ pub async fn start_with_config_commit(
         ))
         .layer(middleware::from_fn_with_state(named, crate::product::meant))
         .layer(middleware::from_fn_with_state(trust.clone(), trust::guard));
-    let door = connectors.map(|listener| {
+    let door = connectors.map(|(listener, _)| {
         let routes = mcp
             .clone()
             .connector_routes()

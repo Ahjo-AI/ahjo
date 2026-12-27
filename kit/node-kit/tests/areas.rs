@@ -2420,6 +2420,79 @@ async fn the_connectors_door_records_each_call_and_each_new_client() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// The command `on_new_client` names is run once for each client the door has
+/// not seen before, told who it is; one that fails holds up no call and is
+/// not run again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_client_runs_the_named_command_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("node");
+    let ran = scratch.path().join("ran");
+    let command = scratch.path().join("look");
+    // It fails each time.
+    let script = format!(
+        "#!/bin/sh\necho \"$(cat)\" >> '{}'\nexit 1\n",
+        ran.display()
+    );
+    std::fs::write(&command, script).unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = format!(
+        "[node]\nconnectors = {{ listen = \"127.0.0.1:0\", on_new_client = \"{}\" }}\n",
+        command.display()
+    );
+    let start = || start_in(dir.clone(), &[CLOCK_LISTED], &[DOOR], &config);
+    let read = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": { "name": "clock_read", "arguments": {} } });
+    let told = async |count: usize| -> Vec<Value> {
+        let lines = || std::fs::read_to_string(&ran).unwrap_or_default();
+        for _ in 0..100 {
+            if lines().lines().count() >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // Long enough for a wrong further run to have come.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        (lines().lines())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+
+    let node = start().await.unwrap();
+    let door = node.connectors.expect("the door is open");
+    let by_user = "pine/1.0\r\nCf-Access-Authenticated-User-Email: ada@example.com";
+    for agent in [by_user, by_user] {
+        let (status, body) = post_as(door, "/mcp/door", Some(agent), read.clone()).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let first = told(1).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    let calls = dir.join("connector-calls.jsonl");
+    let at = first[0]["at"].as_str().unwrap();
+    assert!(at.parse::<jiff::Timestamp>().is_ok(), "{at}");
+    assert_eq!(
+        first[0],
+        json!({ "kind": "new_client", "set": "door", "client": "pine",
+                "user": "ada@example.com", "at": at, "calls": calls })
+    );
+    post_as(door, "/mcp/door", Some("oak/2"), read.clone()).await;
+    let both = told(2).await;
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(
+        (&both[1]["client"], &both[1]["user"]),
+        (&json!("oak"), &Value::Null)
+    );
+    node.stop().await.unwrap();
+
+    let node = start().await.unwrap();
+    let door = node.connectors.expect("the door is open");
+    post_as(door, "/mcp/door", Some(by_user), read).await;
+    assert_eq!(told(2).await, both, "known over a restart");
+    node.stop().await.unwrap();
+}
+
 /// A call through the connectors' door whose chat leaves before the answer
 /// goes on to its end and is recorded once, like one whose chat stays: a
 /// change with a key, one without, and a read.

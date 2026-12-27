@@ -49,7 +49,7 @@ pub struct NodeSection {
     /// reaches it: `http://rig.tail1.ts.net:18782`.
     pub desk: Option<String>,
     /// The door the remote connectors' tunnels reach, serving only the tool
-    /// sets: `{ listen = "127.0.0.1:7320" }`.
+    /// sets: `{ listen = "127.0.0.1:7320", on_new_client = "..." }`.
     pub connectors: Option<Connectors>,
     /// Additional sets served only through the connectors’ door.
     pub connector_sets: Vec<ConnectorSet>,
@@ -102,6 +102,13 @@ pub struct Connectors {
     /// `addr:port`, on loopback: what the tunnels reach. Every call through
     /// it, but a configured set's, is recorded in the node's dir.
     pub listen: String,
+    /// Run once for each client never seen before, beside its first message,
+    /// with one JSON object on stdin: `{kind: "new_client", set, client,
+    /// user, at, calls}`, where `client` is the product its User-Agent names,
+    /// `user` the Cloudflare Access user or null, and `calls` the path of the
+    /// record of calls. It has two minutes, and what it leaves running ends
+    /// with it. One that fails is said in the node's log and not run again.
+    pub on_new_client: Option<PathBuf>,
 }
 
 impl NodeSection {

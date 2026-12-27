@@ -6,13 +6,15 @@
 //! A client never seen through the door before (its set, the product its
 //! User-Agent names, and the Cloudflare Access user when the tunnel says it)
 //! is kept in `connector-clients` on its first message of any kind, and said
-//! in the node's log. Nothing here is mailed to the user: a call that could
-//! not be recorded is said in the node's log too.
+//! in the node's log; the command `on_new_client` names, if any, is run for it
+//! once, beside the call. Nothing here is mailed to the user: a call that
+//! could not be recorded is said in the node's log too.
 
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
@@ -22,6 +24,9 @@ use super::rpc::Caller;
 /// The longest text of one argument the record keeps: a brief or a page
 /// whole, a large file's content cut.
 const KEPT: usize = 64 << 10;
+
+/// The longest the command run for a new client may take.
+const ON_NEW_CLIENT_LASTS: Duration = Duration::from_secs(120);
 
 /// The shape of a line in the record, raised when a field changes meaning
 /// or goes; a new field leaves it. Fields (ahjo-8zt8.6): `v`;
@@ -48,13 +53,19 @@ pub(crate) struct Door {
     node: String,
     calls: PathBuf,
     clients: PathBuf,
+    /// Run for each new client.
+    on_new_client: Option<PathBuf>,
     seen: Mutex<HashSet<String>>,
 }
 
 impl Door {
     /// The door of the node whose dir is `dir`, with the clients it has
     /// seen before.
-    pub(crate) fn open(dir: &Path, node: &str) -> std::io::Result<Door> {
+    pub(crate) fn open(
+        dir: &Path,
+        node: &str,
+        on_new_client: Option<PathBuf>,
+    ) -> std::io::Result<Door> {
         let clients = dir.join(CLIENTS);
         let seen: HashSet<String> = match std::fs::read_to_string(&clients) {
             Ok(text) => text.lines().map(str::to_owned).collect(),
@@ -65,12 +76,14 @@ impl Door {
             node: node.to_owned(),
             calls: dir.join(CALLS),
             clients,
+            on_new_client,
             seen: Mutex::new(seen),
         })
     }
 
     /// A message came through the door to `set` with `headers`: its client is
-    /// kept, and said in the node's log, if it is one never seen before.
+    /// kept, said in the node's log and given to the command for new ones, if
+    /// it is one never seen before. Called within the runtime.
     pub(super) fn arrived(&self, set: &str, headers: &HeaderMap) {
         let client = client(set, headers);
         {
@@ -87,6 +100,22 @@ impl Door {
             );
         }
         eprintln!("ahjo: a new connector client: {client}");
+        if let Some(command) = self.on_new_client.clone() {
+            let user = header(headers, "cf-access-authenticated-user-email");
+            let new = json!({
+                "kind": "new_client",
+                "set": set,
+                "client": product_of(header(headers, "user-agent").unwrap_or("-")),
+                "user": user,
+                "at": jiff::Timestamp::now().to_string(),
+                "calls": self.calls,
+            });
+            tokio::spawn(async move {
+                if let Err(why) = run(&command, &new).await {
+                    eprintln!("ahjo: the command for a new connector client failed: {why}");
+                }
+            });
+        }
     }
 
     /// `caller` ran `tool`, which `changes` something or only reads, with the
@@ -212,21 +241,15 @@ pub(crate) fn call_id() -> String {
 /// the country: ChatGPT calls from servers in many (2026-12-07: BE, NZ,
 /// PL in a day), and each would be kept as new.
 fn client(set: &str, headers: &HeaderMap) -> String {
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or("-")
-            .to_owned()
-    };
-    let agent = header("user-agent");
-    let product = product_of(&agent);
-    format!(
-        "set={set} agent={product} user={}",
-        header("cf-access-authenticated-user-email"),
-    )
+    let product = product_of(header(headers, "user-agent").unwrap_or("-"));
+    let user = header(headers, "cf-access-authenticated-user-email").unwrap_or("-");
+    format!("set={set} agent={product} user={user}")
+}
+
+/// What the header `name` says, if anything.
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let said = headers.get(name)?.to_str().ok()?.trim();
+    (!said.is_empty()).then_some(said)
 }
 
 /// The product a User-Agent names, without its version: `openai-mcp` of
@@ -257,6 +280,24 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     (&file).write_all(text.as_bytes())
+}
+
+/// Runs `command` with `new` on its stdin: an error unless it ended well.
+async fn run(command: &Path, new: &Value) -> Result<(), String> {
+    let name = command.display().to_string();
+    let ran = crate::program::run(
+        tokio::process::Command::new(command),
+        &name,
+        new.to_string().as_bytes(),
+        ON_NEW_CLIENT_LASTS,
+    )
+    .await?;
+    // What it says of itself is for the node's log.
+    eprint!("{}", String::from_utf8_lossy(&ran.complained));
+    match ran.status.success() {
+        true => Ok(()),
+        false => Err(format!("{name} ended with {}", ran.status)),
+    }
 }
 
 /// The arguments as the record keeps them: whole, but for a text longer
