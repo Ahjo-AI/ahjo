@@ -21,7 +21,7 @@ pub use down::{
 /// 0x17, 0x18, 0x1e, 0x1f, 0x25 and 0x2b were a session's launch, kill,
 /// seen, rename, their answer and the mouse, which are commands now
 /// ([`commands`]); they stay the area's, unused.
-pub const KINDS: Kinds = &[0x01..=0x02, 0x10..=0x1a, 0x1e..=0x29, 0x2b..=0x2c];
+pub const KINDS: Kinds = &[0x01..=0x02, 0x10..=0x1a, 0x1e..=0x29, 0x2b..=0x2d];
 
 /// A harness option reported by its help output.
 #[derive(
@@ -76,6 +76,7 @@ macro_rules! bail {
 pub const SUBSCRIBE: u8 = 0x10;
 pub const UNSUBSCRIBE: u8 = 0x11;
 pub const INPUT: u8 = 0x12;
+pub const PASTE: u8 = 0x2d;
 pub const CLAIM: u8 = 0x13;
 pub const RELEASE: u8 = 0x14;
 pub const SEND: u8 = 0x15;
@@ -119,6 +120,8 @@ pub enum Up {
     Subscribe(PaneId),
     Unsubscribe(PaneId),
     Input(PaneId, Vec<u8>),
+    /// Clipboard text in the key stream. The pane chooses bracketing.
+    Paste(PaneId, String),
     /// Take the sizing seat for the pane's session at this grid (cols, rows).
     Claim(PaneId, u16, u16),
     Release(PaneId),
@@ -182,6 +185,10 @@ pub fn decode_up(frame: &[u8]) -> Result<Up, Error> {
         SUBSCRIBE => Up::Subscribe(pane),
         UNSUBSCRIBE => Up::Unsubscribe(pane),
         INPUT => Up::Input(pane, body.to_vec()),
+        PASTE => Up::Paste(
+            pane,
+            String::from_utf8(body.to_vec()).map_err(|_| bad("paste is not UTF-8"))?,
+        ),
         CLAIM if body.len() == 4 => Up::Claim(
             pane,
             u16::from_le_bytes([body[0], body[1]]),
@@ -232,6 +239,7 @@ pub fn encode_up(up: &Up) -> Vec<u8> {
         Up::Subscribe(pane) => (SUBSCRIBE, *pane, &[]),
         Up::Unsubscribe(pane) => (UNSUBSCRIBE, *pane, &[]),
         Up::Input(pane, data) => (INPUT, *pane, data),
+        Up::Paste(pane, text) => (PASTE, *pane, text.as_bytes()),
         Up::Claim(pane, cols, rows) => {
             body_bytes = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
             (CLAIM, *pane, &body_bytes)
@@ -402,6 +410,7 @@ mod tests {
             SUBSCRIBE,
             UNSUBSCRIBE,
             INPUT,
+            PASTE,
             CLAIM,
             RELEASE,
             SEND,
@@ -435,6 +444,7 @@ mod tests {
             Up::Unsubscribe(70000),
             Up::Input(3, b"ls\r".to_vec()),
             Up::Input(3, vec![]),
+            Up::Paste(3, "å\r\n二".into()),
             Up::Claim(4, 200, 50),
             Up::Release(4),
             Up::Send {

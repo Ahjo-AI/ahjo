@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_node_kit::{BoxFuture, Channel, Client};
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{PaneUpdate, Untaken};
+use ahjo_term::engine::{PaneUpdate, Typed, Untaken};
 use ahjo_term::search::Target;
 use ahjo_terminals_contract::{self as contract, Up};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -186,8 +186,19 @@ impl Terminal {
                 }
             }
             Up::Input(pane, data) => {
-                if let Err(error) = hub.type_input(pane, data, self.untaken.0.clone()).await {
+                if let Err(error) = hub
+                    .type_input(pane, Typed::Keys(data), self.untaken.0.clone())
+                    .await
+                {
                     eprintln!("ahjo: input to %{pane}: {error:#}");
+                }
+            }
+            Up::Paste(pane, text) => {
+                if let Err(error) = hub
+                    .type_input(pane, Typed::Paste(text), self.untaken.0.clone())
+                    .await
+                {
+                    eprintln!("ahjo: paste to %{pane}: {error:#}");
                 }
             }
             Up::Claim(pane, cols, rows) => {

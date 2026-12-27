@@ -17,6 +17,13 @@ pub fn command_line(command: &str, flags: &str) -> String {
     }
 }
 
+/// Input waiting for a pane, in the order it came.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HeldInput {
+    Keys(Vec<u8>),
+    Paste(String),
+}
+
 /// Keys typed for a session a launch has asked for, before it takes them.
 pub struct HeldKeys {
     /// A shell was launched, not an agent: it takes the keys themselves.
@@ -26,7 +33,9 @@ pub struct HeldKeys {
     text: String,
     /// A shell's keys; for an agent, those typed after the words that were
     /// sent, which follow them or go nowhere with them.
-    pub rest: Vec<u8>,
+    pub rest: Vec<HeldInput>,
+    /// The editable line after the last Enter includes clipboard text.
+    pasted: bool,
 }
 
 impl HeldKeys {
@@ -35,24 +44,42 @@ impl HeldKeys {
             shell,
             text: String::new(),
             rest: vec![],
+            pasted: false,
         }
     }
 
-    /// Holds one key, or a pasted line. True for a Ctrl+C typed once the
+    /// Before an agent starts, its first message is still being edited.
+    /// A shell or an agent with that message on its way takes each paste
+    /// in turn among the keys.
+    pub fn paste(&mut self, line: &str, sent: bool) {
+        if self.shell || sent {
+            self.rest.push(HeldInput::Paste(line.into()));
+        } else {
+            self.text.push_str(line);
+            self.pasted = true;
+        }
+    }
+
+    /// Holds one key. True for a Ctrl+C typed once the
     /// words are `sent`: the node must hear it, to give them up.
     pub fn hold(&mut self, bytes: &[u8], sent: bool) -> bool {
         let stops = sent && bytes == b"\x03";
         if stops {
             self.rest.clear();
-        } else if self.shell {
+        } else if self.shell || sent {
             // Enter first of all is the launch pressed twice.
-            if !(self.rest.is_empty() && bytes == b"\r") {
-                self.rest.extend_from_slice(bytes);
+            if self.shell && self.rest.is_empty() && bytes == b"\r" {
+                return false;
             }
-        } else if sent {
-            self.rest.extend_from_slice(bytes);
+            match self.rest.last_mut() {
+                Some(HeldInput::Keys(keys)) => keys.extend_from_slice(bytes),
+                _ => self.rest.push(HeldInput::Keys(bytes.into())),
+            }
         } else {
             type_into(&mut self.text, bytes);
+            if bytes == b"\r" || self.text.is_empty() {
+                self.pasted = false;
+            }
         }
         stops
     }
@@ -64,7 +91,13 @@ impl HeldKeys {
         let text = std::mem::take(&mut self.text);
         let (words, enter) = match text.rsplit_once('\r') {
             Some((lines, rest)) => {
-                self.rest = rest.into();
+                if !rest.is_empty() {
+                    self.rest.push(if self.pasted {
+                        HeldInput::Paste(rest.into())
+                    } else {
+                        HeldInput::Keys(rest.into())
+                    });
+                }
                 let lines = lines.trim_end_matches(['\r', '\n']);
                 (lines.replace('\r', "\n"), true)
             }
@@ -910,6 +943,30 @@ mod tests {
         assert_eq!(typed(&[b"one", b"\r", b"two", b"\x03", b"x"]), "x");
     }
 
+    #[test]
+    fn held_pastes_keep_their_controls_out_of_keys() {
+        for shell in [true, false] {
+            let mut held = HeldKeys::new(shell);
+            held.hold(b"a", !shell);
+            held.paste("\x03", !shell);
+            held.hold(b"b", !shell);
+            assert_eq!(
+                held.rest,
+                [
+                    HeldInput::Keys(vec![b'a']),
+                    HeldInput::Paste("\x03".into()),
+                    HeldInput::Keys(vec![b'b']),
+                ]
+            );
+        }
+        let mut agent = HeldKeys::new(false);
+        agent.hold(b"a", false);
+        agent.hold(b"\r", false);
+        agent.paste("\x03", false);
+        assert_eq!(agent.send(), Some(("a".into(), true)));
+        assert_eq!(agent.rest, [HeldInput::Paste("\x03".into())]);
+    }
+
     /// ahjo-6h05: what goes to the agent, and what follows it as keys.
     #[test]
     fn held_keys_are_sent_as_words_and_the_line_after_them() {
@@ -922,19 +979,19 @@ mod tests {
         assert_eq!(held(false, &[b"a"]).send(), Some(("a".into(), false)));
         let mut agent = held(false, &[b"a", b"\r", b"b", b"\r", b"c"]);
         assert_eq!(agent.send(), Some(("a\nb".into(), true)));
-        assert_eq!(agent.rest, b"c");
+        assert_eq!(agent.rest, [HeldInput::Keys(b"c".to_vec())]);
         // A line break that is no Enter sends nothing by itself.
         let mut half = held(false, &[b"a", b"\x1b\r", b"b"]);
         assert_eq!(half.send(), Some(("a\nb".into(), false)));
         let mut two = held(false, &[b"a", b"\n", b"b", b"\r", b"c", b"\n", b"d"]);
         assert_eq!(two.send(), Some(("a\nb".into(), true)));
-        assert_eq!(two.rest, b"c\nd");
+        assert_eq!(two.rest, [HeldInput::Keys(b"c\nd".to_vec())]);
         assert!(!agent.hold(b"\t", true));
-        assert_eq!(agent.rest, b"c\t");
+        assert_eq!(agent.rest, [HeldInput::Keys(b"c\t".to_vec())]);
         assert!(agent.hold(b"\x03", true), "the node hears it");
         assert!(agent.rest.is_empty(), "the line it takes back is not typed");
         let shell = held(true, &[b"\r", b"a", b"\t", b"\x1b[D", b"\r"]);
-        assert_eq!(shell.rest, b"a\t\x1b[D\r");
+        assert_eq!(shell.rest, [HeldInput::Keys(b"a\t\x1b[D\r".to_vec())]);
     }
 
     #[test]

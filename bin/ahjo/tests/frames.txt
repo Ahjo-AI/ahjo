@@ -1,7 +1,7 @@
-protocol 29
-hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":29,"off":["relays"]}
-hello with a closed area	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":29,"closed":[{"area":"relays","why":"w"}]}
-nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":29,"state":"online","address":"100.64.0.1:7777"}]
+protocol 30
+hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":30,"off":["relays"]}
+hello with a closed area	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":30,"closed":[{"area":"relays","why":"w"}]}
+nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":30,"state":"online","address":"100.64.0.1:7777"}]
 nodes on	\x1b\x01
 view shown	\xb0{"page":"sessions"}
 view done	\xb1\x04\x00\x00\x00{"ok":true,"view":{"page":"sessions"}}
@@ -9,6 +9,7 @@ view do	\xb8\x04\x00\x00\x00{"do":"open","page":"sessions"}
 subscribe	\x10\x07\x00\x00\x00
 unsubscribe	\x11\x07\x00\x00\x00
 input	\x12\x07\x00\x00\x00ls\x0d
+paste	-\x07\x00\x00\x00one\x0atwo
 claim	\x13\x07\x00\x00\x00\xc8\x002\x00
 release	\x14\x07\x00\x00\x00
 send	\x15\x07\x00\x00\x00\x0b\x00\x00\x00\x01go

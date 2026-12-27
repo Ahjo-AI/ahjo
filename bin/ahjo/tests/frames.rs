@@ -289,6 +289,10 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             terminals::encode_up(&terminals::Up::Input(7, b"ls\r".to_vec())),
         ),
         (
+            "paste",
+            terminals::encode_up(&terminals::Up::Paste(7, "one\ntwo".into())),
+        ),
+        (
             "claim",
             terminals::encode_up(&terminals::Up::Claim(7, 200, 50)),
         ),

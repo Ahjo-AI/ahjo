@@ -134,11 +134,23 @@ impl Typist {
     }
 }
 
-/// Keys for a pane. `by` is none for a command's, which has already
+/// A paste keeps its place among keys until tmux can put it in whole.
+pub enum Typed {
+    Keys(Vec<u8>),
+    Paste(String),
+}
+
+impl Typed {
+    pub(super) fn is_ctrl_c(&self) -> bool {
+        matches!(self, Self::Keys(keys) if keys == &[0x03])
+    }
+}
+
+/// Input for a pane. `by` is none for a command's, which has already
 /// answered that they were sent.
 pub(super) struct Input {
     pub pane: PaneId,
-    pub data: Vec<u8>,
+    pub data: Typed,
     pub by: Option<Typist>,
 }
 
@@ -287,23 +299,6 @@ fn shown(text: &str) -> String {
         }
     }
     shown
-}
-
-/// Keys with the inside of a paste [`shown`], if they are one: a paste a
-/// person makes in the app comes with its marks on, and looks the same in the
-/// pane as one that a command sends.
-fn shown_paste(keys: Vec<u8>) -> Vec<u8> {
-    let text = (keys.strip_prefix(b"\x1b[200~"))
-        .and_then(|rest| rest.strip_suffix(b"\x1b[201~"))
-        .and_then(|text| std::str::from_utf8(text).ok());
-    match text {
-        // As keys, a line ends with the Enter that tmux makes of a line feed.
-        Some(text) => {
-            let text = shown(text).replace('\n', "\r");
-            format!("\x1b[200~{text}\x1b[201~").into_bytes()
-        }
-        None => keys,
-    }
 }
 
 /// The letter that stands for a control character after `^`.
@@ -601,8 +596,6 @@ enum Phase {
 struct Current {
     pane: PaneId,
     text: String,
-    /// A paste a person made, sent as it is in place of a text and Enter.
-    keys: Option<Vec<u8>>,
     enter: bool,
     /// It waits, or waited, for its pane to get ready, from then on.
     waited: Option<Instant>,
@@ -648,7 +641,7 @@ impl Current {
         }
     }
 
-    /// Sends the keys, the text, or the Enter of an empty one. After a lone
+    /// Sends the text, or just Enter for an empty one. After a lone
     /// Escape it first asks what reads the pane.
     fn begin(
         &mut self,
@@ -690,9 +683,7 @@ impl Current {
             send(out, pending, end_escape(pane), step);
         }
         let enter = format!("send-keys -t %{pane} Enter");
-        let (command, step) = if let Some(keys) = &self.keys {
-            (control::send_keys_hex(pane, keys), Step::Submit)
-        } else if has_pane_modes {
+        let (command, step) = if has_pane_modes {
             (guarded_input(pane, None, &enter), Step::Guard)
         } else {
             (enter, Step::Submit)
@@ -747,11 +738,6 @@ enum Queued {
     Delivery(Delivery),
     /// Keys typed into a pane, held so they keep their place.
     Input(Input),
-}
-
-/// Whether these keys are the Ctrl+C that gives up what was typed.
-pub(super) fn is_ctrl_c(data: &[u8]) -> bool {
-    data == [0x03]
 }
 
 /// A pane some of whose keys went nowhere, as its harness has gone or its
@@ -872,27 +858,17 @@ impl Deliveries {
     pub fn input(
         &mut self,
         session: &str,
-        mut input: Input,
+        input: Input,
         now: Instant,
         out: &mut String,
         pending: &mut VecDeque<Pending>,
     ) {
-        input.data = shown_paste(input.data);
         let pane = input.pane;
-        let is_ctrl_c = is_ctrl_c(&input.data);
+        let is_ctrl_c = input.data.is_ctrl_c();
         if let Some(by) = &input.by
             && let Some(left) = self.left.as_mut().filter(|left| left.pane == pane)
             && left.takes(by, is_ctrl_c, now)
         {
-            return;
-        }
-        if self.current.is_none() && self.queue.is_empty() {
-            if self.pastes_after_escape(pane, &input.data) {
-                self.queue.push_back(Queued::Input(input));
-                self.start_next(session, out, pending);
-                return;
-            }
-            self.send_keys(pane, &input.data, out, pending);
             return;
         }
         // A launch's own command line is not given up: its caller would
@@ -914,15 +890,10 @@ impl Deliveries {
         if stops {
             let current = self.current.take().expect("a delivery in flight");
             let _ = current.done.send(Heard::NotReady);
+        }
+        if self.current.is_none() {
             self.start_next(session, out, pending);
         }
-    }
-
-    /// Whether these keys are a paste that a lone Escape would garble in
-    /// bash. It takes a turn as a delivery does, since what reads the pane
-    /// is asked first.
-    fn pastes_after_escape(&self, pane: PaneId, data: &[u8]) -> bool {
-        self.has_pane_modes && self.escaped.contains(&pane) && data.starts_with(b"\x1b[200~")
     }
 
     fn send_keys(
@@ -1250,18 +1221,28 @@ impl Deliveries {
 
     fn start_next(&mut self, session: &str, out: &mut String, pending: &mut VecDeque<Pending>) {
         while let Some(next) = self.queue.pop_front() {
-            // Nobody waits for keys, but a waiter dropped here withdraws them.
-            let mut _waiter = None;
-            let (delivery, keys) = match next {
-                Queued::Delivery(delivery) => (delivery, None),
-                Queued::Input(Input { pane, data, .. })
-                    if self.pastes_after_escape(pane, &data) =>
-                {
-                    let (delivery, waiter) = Delivery::new(pane, String::new(), true, None);
-                    _waiter = Some(waiter);
-                    (delivery, Some(data))
+            // Keep the receipt until the paste starts. Dropping it earlier
+            // would withdraw the paste before its turn.
+            let _receipt;
+            let delivery = match next {
+                Queued::Delivery(delivery) => delivery,
+                Queued::Input(Input {
+                    pane,
+                    data: Typed::Paste(text),
+                    ..
+                }) => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let delivery;
+                    (delivery, _receipt) = Delivery::new(pane, text, false, None);
+                    delivery
                 }
-                Queued::Input(Input { pane, data, .. }) => {
+                Queued::Input(Input {
+                    pane,
+                    data: Typed::Keys(data),
+                    ..
+                }) => {
                     self.send_keys(pane, &data, out, pending);
                     continue;
                 }
@@ -1293,7 +1274,6 @@ impl Deliveries {
             let mut current = Current {
                 pane,
                 text,
-                keys,
                 enter,
                 waited: None,
                 looks,
@@ -1584,28 +1564,6 @@ mod tests {
         assert!(out.contains("send-keys -t %4 -H 03"), "it goes on: {out}");
     }
 
-    /// A paste that comes in pieces after an Escape: the first piece waits to
-    /// hear what reads the pane, and the others wait behind it.
-    #[test]
-    fn a_paste_in_pieces_after_escape_keeps_its_order() {
-        let mut deliveries = Deliveries::new(true, Start::default());
-        let mut out = String::new();
-        let mut pending = VecDeque::new();
-        for piece in ["\x1b", "\x1b[200~a", "b", "x"] {
-            let piece = keys(4, piece.into(), None);
-            deliveries.input("$1", piece, Instant::now(), &mut out, &mut pending);
-        }
-        let escape = control::send_keys_hex(4, b"\x1b");
-        assert_eq!(out, format!("{escape}\n{}\n", pid_command(4)));
-        out.clear();
-        // No such process, so no shell reads.
-        let pid = ["none".to_string()];
-        deliveries.replied("$1", Step::Escaped, true, &pid, &mut out, &mut pending);
-        deliveries.replied("$1", Step::Submit, true, &[], &mut out, &mut pending);
-        let sent = [&b"\x1b[200~a"[..], b"b", b"x"].map(|piece| control::send_keys_hex(4, piece));
-        assert_eq!(out, sent.join("\n") + "\n");
-    }
-
     /// Review: keys typed while a paste settled reached the pane before its
     /// Enter and were submitted with the text. They wait their turn now,
     /// and keys typed before the next delivery go before it.
@@ -1888,7 +1846,11 @@ mod tests {
 
     fn keys(pane: PaneId, data: Vec<u8>, by: Option<&Typist>) -> Input {
         let by = by.cloned();
-        Input { pane, data, by }
+        Input {
+            pane,
+            data: Typed::Keys(data),
+            by,
+        }
     }
 
     /// ahjo-z6xf: what was typed at another client while a text waited for
