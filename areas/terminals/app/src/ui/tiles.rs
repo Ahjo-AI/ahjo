@@ -948,15 +948,16 @@ impl Terminals {
     }
 
     /// The name of the node window `i` shows a session of.
-    fn node_name_here(&self, i: usize, t: &Theme) -> Option<gpui::Div> {
-        self.node_name(&self.window_node(i)?, t)
+    fn node_name_here(&self, i: usize, t: &Theme) -> Option<AnyElement> {
+        self.node_name(&self.window_node(i)?, &format!("window-{i}"), t)
     }
 
-    /// The name of `node`, when there is more than one to tell apart.
-    pub(super) fn node_name(&self, node: &str, t: &Theme) -> Option<gpui::Div> {
+    /// The name of `node`, drawn at `place`, when there is more than one to
+    /// tell apart.
+    pub(super) fn node_name(&self, node: &str, place: &str, t: &Theme) -> Option<AnyElement> {
         let several = self.nodes.len() > 1;
         let label = self.node_called(node).filter(|_| several)?;
-        Some(node_mark::name(t, label))
+        Some(node_mark::beside(t, place, label).into_any_element())
     }
 
     /// A window's head: its node's name, a tag for each session bound

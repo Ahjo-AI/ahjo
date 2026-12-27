@@ -435,7 +435,7 @@ impl Terminals {
                             .items_center()
                             .gap(px(6.))
                             .bg(t.raised)
-                            .children(self.node_name(&s.node, &t))
+                            .children(self.node_name(&s.node, &key.text(), &t))
                             .when(waiting.is_some(), |d| d.child(kit::waiting_dot(&t)))
                             .when(i == self.overview_cursor, |d| {
                                 d.child(div().text_color(t.accent).child("›"))

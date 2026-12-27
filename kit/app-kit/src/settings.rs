@@ -254,6 +254,7 @@ mod tests {
             KnownNode {
                 device: "rig".into(),
                 environment: "wsl".into(),
+                name: "workshop".into(),
                 ..Default::default()
             },
         );

@@ -790,7 +790,7 @@ impl Terminals {
             .gap(px(12.))
             .border_b_1()
             .border_color(t.divider)
-            .children(self.node_name(&key.node, &t))
+            .children(self.node_name(&key.node, "peek", &t))
             .child(
                 div()
                     .flex_1()
