@@ -76,7 +76,7 @@ main{overflow:auto;min-height:0;position:relative}
 .row img{width:62px;height:62px;object-fit:cover;object-position:top;flex:none;background:#0006;border:var(--frame);border-radius:calc(var(--radius) - 2px)}
 /* Stored answers, under what waits */
 #stored-pane{flex:none;display:flex;flex-direction:column;max-height:50%;min-height:0;border-top:var(--rule);padding:8px 8px max(10px,env(safe-area-inset-bottom))}
-#stored{display:flex;flex-direction:column;min-height:0}
+#stored{display:contents}
 .stored-head{display:flex;gap:12px;align-items:center;padding:4px 10px;color:var(--muted)}
 .stored-head b{font-family:var(--display);text-transform:var(--display-case);letter-spacing:var(--display-track);color:var(--title);font-weight:700}
 #stored input{width:19px;height:19px;flex:none;margin:0;accent-color:var(--accent)}
@@ -84,6 +84,8 @@ main{overflow:auto;min-height:0;position:relative}
 .stored-row{display:flex;gap:4px;align-items:center;padding-left:10px;border-bottom:var(--rule)}
 .stored-row>div{flex:1;min-width:0}.stored-row .row{border-bottom:0}
 .why-not{margin:0 12px 10px;color:var(--k-decide);font-size:14px}
+/* The form opens above the buttons, so no button comes to stand where another was. */
+.stored-acts{order:1}
 .stored-acts,#discuss{display:flex;flex-wrap:wrap;gap:8px;padding:10px 8px 2px}
 .stored-acts button,#discuss button{height:42px;padding:0 14px;border-radius:var(--radius);font-weight:700;font-size:16px}
 #stored-pane .primary{background:var(--go);color:var(--go-ink);border:var(--go-border)}

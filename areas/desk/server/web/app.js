@@ -196,6 +196,7 @@ async function sendTicked() {
     for (const {ask} of sent) forgetStored(ask.id);
     for (const it of refused) if (state.stored.has(it.id)) state.stored.get(it.id).refused = it.why;
     state.ticked.clear();
+    closeDiscuss();
     const went = sent.length === 1 ? '1 answer sent. ' : sent.length ? sent.length + ' answers sent. ' : '';
     notify(went + refused.map(it => `Not sent: ${it.why.includes(it.id) ? '' : it.id + ': '}${it.why}.`).join(' '), refused.length > 0);
     const isGone = sent.some(it => it.ask.id === state.id);
@@ -1608,7 +1609,7 @@ function renderPaper(force = false) {
   }
   const marks = textMarks().length;
   const status = $('#paper-status');
-  if (status) status.textContent = marks ? `${marks} mark${marks > 1 ? 's' : ''} · ${isSaving() ? 'saving…' : state.dirty ? 'not saved yet' : 'saved'}` : 'Tap a sentence to mark it.';
+  if (status) status.textContent = marks ? `${marks} mark${marks > 1 ? 's' : ''} · ${isSaving() ? 'saving…' : state.dirty ? 'not sent yet' : 'saved'}` : 'Tap a sentence to mark it.';
   inkPaper();
   renderTray();
 }
@@ -1948,10 +1949,11 @@ $('#archive-tab').onclick = () => tab('archive');
 $('#work-tab').onclick = () => tab('work');
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (viewer) closeViewer(); else if (paper.passage || paper.writing) closeTray(); return; }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !viewer && current()) {
-    if (e.key.toLowerCase() === 's') { e.preventDefault(); store(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+    // Never the browser's own, which saves the page as a file.
+    if (e.key.toLowerCase() === 's') { e.preventDefault(); if (!viewer) store(); return; }
     // The way to answer that says what was written; a notice is closed.
-    if (e.key === 'Enter' && !e.target.closest?.('#discuss')) { e.preventDefault(); ($('#just') || $('#go'))?.click(); return; }
+    if (e.key === 'Enter' && !viewer && current() && !e.target.closest?.('#discuss')) { e.preventDefault(); ($('#just') || $('#go'))?.click(); return; }
   }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
