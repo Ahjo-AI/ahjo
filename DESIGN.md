@@ -308,6 +308,11 @@ before it is sent.
   reply never move between asks: an ask with nothing to look at shows its
   world's painting where the pictures go. A smaller window drops that spare
   painting first, and the user can resize the columns.
+- The user can store an answer and move on, and nobody hears of it. Stored
+  answers stand in a group of their own under what waits, over all desks and
+  out of its count. There the user sends several at once, or discusses them
+  with one session as thinking, and they stay stored. One that cannot be
+  sent stays and says why.
 - When the Desk, not the user, chooses the ask in front (after Send, Drop
   or Undo), it shows where that ask came from (AH144). In 0.3 seconds the
   ask's row in the list opens into the middle, over a column that stays

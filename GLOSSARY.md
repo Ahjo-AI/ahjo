@@ -96,6 +96,18 @@ _Avoid_: session stem, handoff (for these)
 What needs the user across sessions, relay runs, scheduled prompts and
 issues, in one read: `attention_show` (`ahjo attention show`).
 
+## Desk
+
+**Stored answer**:
+An answer the user keeps on the desk without sending it. Until they send or
+discuss it no agent sees it, and to every agent the ask is open. Storing
+again overwrites it.
+_Avoid_: draft (what is typed on one device and not stored)
+
+**Discuss**:
+To share stored answers with one session as the user's thinking. They stay
+stored, and nothing is decided or started.
+
 ## Brain
 
 **Inbox**:

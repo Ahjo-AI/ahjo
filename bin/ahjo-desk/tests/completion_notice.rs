@@ -38,9 +38,9 @@ fn read(app: &Entity<DeskApp>, cx: &mut VisualTestContext) {
     });
 }
 
-/// Presses Close work and lets its undo run out.
-fn close(desk: &FakeDesk, cx: &mut VisualTestContext) {
-    click(cx, "close-work");
+/// Has `press` close the work and lets its undo run out.
+fn close(desk: &FakeDesk, cx: &mut VisualTestContext, press: impl Fn(&mut VisualTestContext)) {
+    press(cx);
     assert!(answers(desk).is_empty(), "it waits out its undo");
     cx.executor()
         .advance_clock(Duration::from_millis(ahjo_app_desk::tokens::UNDO_MS + 100));
@@ -86,10 +86,7 @@ fn close_work_keeps_his_words_and_ends_the_sessions_shown(cx: &mut gpui::TestApp
     });
 
     cx.simulate_input("Good hut.");
-    cx.simulate_keystrokes("ctrl-enter");
-    cx.run_until_parked();
-    assert!(answers(&desk).is_empty(), "no key chooses for him");
-    close(&desk, cx);
+    close(&desk, cx, |cx| cx.simulate_keystrokes("ctrl-enter"));
     until(cx, "the sessions to be ended", |_| ended(&node) == 1);
     assert_eq!(answers(&desk)[0]["verdict"], "close work");
     assert_eq!(answers(&desk)[0]["comment"], "Good hut.");
@@ -102,6 +99,24 @@ fn close_work_keeps_his_words_and_ends_the_sessions_shown(cx: &mut gpui::TestApp
             toast.is_some_and(|t| t.contains("ended hut-lead"))
         })
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Enter in his words, when he has it send.
+#[gpui::test]
+fn enter_closes_a_notice_where_it_sends(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![notice("AH7", "finished")]);
+    let node = FakeNode::start(&[], &[]);
+    let dir = scratch("notice-enter");
+    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    read(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |a, cx| a.toggle_enter_sends(window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Good hut.");
+    close(&desk, cx, |cx| cx.simulate_keystrokes("enter"));
+    assert_eq!(answers(&desk)[0]["comment"], "Good hut.");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -132,7 +147,7 @@ fn a_session_he_was_not_shown_is_ended_only_when_he_says(cx: &mut gpui::TestAppC
     let (app, cx) = open_told(&desk, &node, &dir, cx);
     read(&app, cx);
     work(&node, &[("hut-lead", ""), ("hut-late", "")]);
-    close(&desk, cx);
+    close(&desk, cx, |cx| click(cx, "close-work"));
     let words = failure(&app, cx);
     assert!(
         words.contains("hut-late") && !words.contains("hut-lead"),
@@ -157,7 +172,7 @@ fn a_node_that_cannot_read_ends_nothing_and_the_notice_stays_closed(cx: &mut gpu
     app.read_with(cx, |a, _| {
         assert!(matches!(a.ends(), Some(Ends::Failed(w)) if w.contains("relay runs")));
     });
-    close(&desk, cx);
+    close(&desk, cx, |cx| click(cx, "close-work"));
     let words = failure(&app, cx);
     assert!(words.starts_with("AH7 is closed, but"), "{words}");
     app.read_with(cx, |a, _| {

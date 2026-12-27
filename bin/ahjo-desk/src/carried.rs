@@ -135,7 +135,7 @@ impl DeskApp {
 }
 
 /// All he wrote in `draft`: on the ask, on each question and at each mark.
-fn written(draft: &Draft) -> String {
+pub(crate) fn written(draft: &Draft) -> String {
     let said = draft.grill.values().map(|said| &said.words);
     let marks = draft.marks.iter().flatten().map(|mark| &mark.text);
     let all = std::iter::once(&draft.words).chain(said).chain(marks);
@@ -147,7 +147,7 @@ fn written(draft: &Draft) -> String {
 
 /// Puts what he wrote and attached before into `answer`, after what is
 /// already there.
-fn take_in(answer: &mut Draft, words: String, before: Draft) {
+pub(crate) fn take_in(answer: &mut Draft, words: String, before: Draft) {
     if answer.words.trim().is_empty() {
         answer.words = words;
     } else if !words.is_empty() {

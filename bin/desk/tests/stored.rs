@@ -231,13 +231,15 @@ fn thinking_goes_to_one_session_once_and_stays_stored() {
     with_file.attachments = vec![plan.clone()];
     home.call(&with_file).unwrap();
     home.call(&answer("L2", "Ash")).unwrap();
-    let discuss = |asks: Vec<StoredRef>| {
+    let start = |asks: Vec<StoredRef>, tells: bool| {
         home.call(&StoredDiscuss {
             asks,
             session: "carpenter".into(),
             note: "Do these fit?".into(),
+            tells,
         })
     };
+    let discuss = |asks| start(asks, false).map(|it| it.discussion);
     let shown = named(&listed(&home).stored);
     let made = discuss(shown.clone()).unwrap();
     let take = |id: i64| home.call(&DiscussionTake { id }).unwrap().text;
@@ -272,6 +274,11 @@ fn thinking_goes_to_one_session_once_and_stays_stored() {
         assert_eq!((ask.now.status, ask.now.answer), (Status::Open, None));
     }
     assert_eq!(read(&home, "beads/lamps-1/comments"), "");
+
+    // An app that tells the session itself is given the text at once, alone.
+    let told = start(shown.clone(), true).unwrap();
+    assert_eq!(told.text, Some(text));
+    assert_eq!(take(told.discussion.id), None);
 
     // One that could not be told is no longer to be.
     let lost = discuss(shown.clone()).unwrap();

@@ -77,6 +77,8 @@ pub fn reached<'a>(each: impl Iterator<Item = &'a Reach>) -> Reached {
 pub struct DeskState {
     pub place: Place,
     pub asks: Vec<Ask>,
+    /// The answers he stored on it and has not sent.
+    pub stored: Vec<desk::Stored>,
     pub reach: Reach,
     /// What its asks wear, once the desk has said; none for a desk that
     /// declares no world.
@@ -120,6 +122,7 @@ impl DeskState {
     pub fn new(place: Place) -> Self {
         DeskState {
             asks: vec![],
+            stored: vec![],
             reach: Reach::Loading,
             world: None,
             world_asked: false,
@@ -433,6 +436,8 @@ pub struct DeskApp {
     app_wheel: Rc<Cell<ahjo_app_kit::zoom::Wheel>>,
     /// His answers on their way to the desk.
     pub outgoing: crate::sending::Outgoing,
+    /// The answers he stored, as their group in the list has them.
+    pub(crate) group: crate::stored::Group,
     /// When the status line said why an answer could not be sent as it
     /// stood: the answer that goes takes it back.
     pub(crate) unready: Option<SystemTime>,
@@ -661,9 +666,10 @@ impl DeskApp {
             if kept.is_empty() {
                 desks.push(DeskState::new(place));
             }
-            for (place, asks) in kept {
+            for (place, asks, stored) in kept {
                 desks.push(DeskState {
                     asks,
+                    stored,
                     ..DeskState::new(place)
                 });
             }
@@ -759,6 +765,7 @@ impl DeskApp {
             app_size: (window.ui_scale() * 100.).round() as u16,
             app_wheel: Rc::default(),
             outgoing: Default::default(),
+            group: Default::default(),
             unready: None,
             gesture: None,
             places: Default::default(),
@@ -864,12 +871,28 @@ impl DeskApp {
         done.into_iter().map(|(a, d)| (d, a.id.clone())).collect()
     }
 
-    /// The asks the list on the left shows now.
-    pub fn listed(&self) -> Vec<Key> {
+    /// The asks the list on the left scrolls now.
+    pub fn rows(&self) -> Vec<Key> {
         match self.list {
             List::Waiting => self.queue(),
             List::Answered => self.answered(),
         }
+    }
+
+    /// The asks the list on the left shows now: those, and under what waits
+    /// the ones whose answers he stored.
+    pub fn listed(&self) -> Vec<Key> {
+        let mut listed = self.rows();
+        if self.list == List::Waiting {
+            listed.extend(self.stored_asks());
+        }
+        listed
+    }
+
+    /// The ask that opens by itself. One whose answer is stored waits for him
+    /// to open it.
+    pub(crate) fn first_listed(&self) -> Option<Key> {
+        self.rows().into_iter().next()
     }
 
     /// Shows one desk's asks alone, or, chosen again or with none, every
@@ -879,7 +902,7 @@ impl DeskApp {
         let listed = self.listed();
         if self.current.as_ref().is_none_or(|k| !listed.contains(k)) {
             self.chosen = false;
-            self.show(listed.first().cloned(), cx);
+            self.show(self.first_listed(), cx);
         }
         cx.notify();
     }
@@ -925,9 +948,12 @@ impl DeskApp {
             .count()
     }
 
-    /// His answer to `ask` on desk `d` has left the column: it is no longer
-    /// among those that wait.
+    /// His answer to `ask` on desk `d` has left the column, or is stored: it
+    /// is no longer among those that wait.
     fn is_put_away(&self, d: usize, ask: &Ask) -> bool {
+        if self.desks[d].stored.iter().any(|it| it.id == ask.id) {
+            return true;
+        }
         let desk = self.desks[d].place.url.clone();
         self.outgoing.has(&(desk, ask.id.clone(), ask.round()))
     }
@@ -947,8 +973,7 @@ impl DeskApp {
         }
         self.list = list;
         self.chosen = false;
-        let first = self.listed().first().cloned();
-        self.show(first, cx);
+        self.show(self.first_listed(), cx);
         self.aim(Aim::Words, cx);
     }
 
@@ -981,7 +1006,10 @@ impl DeskApp {
         self.draft_key()
             // One left on an ask since closed is no part of what was sent.
             .filter(|_| !self.read_only())
-            .and_then(|k| self.drafts.get(&k).cloned())
+            .and_then(|k| {
+                let stored = || self.stored_draft(self.current.as_ref()?);
+                self.drafts.get(&k).cloned().or_else(stored)
+            })
             .unwrap_or_default()
     }
 
@@ -990,8 +1018,10 @@ impl DeskApp {
             return None;
         }
         let k = self.draft_key()?;
+        // What he changes begins as it stands: as he stored it, if he did.
+        let now = self.draft();
         self.drafts_changed = true;
-        Some(self.drafts.entry(k).or_default())
+        Some(self.drafts.entry(k).or_insert(now))
     }
 
     /// Keeps the drafts on disk a moment after they change, so a window
@@ -1133,7 +1163,11 @@ impl DeskApp {
             .as_ref()
             .and_then(|k| queue.iter().position(|q| q == k))
         {
-            self.rail.scroll_to_item(i);
+            let rows = self.rows().len();
+            match i.checked_sub(rows) {
+                Some(stored) => self.group.scroll.scroll_to_item(stored),
+                None => self.rail.scroll_to_item(i),
+            }
         }
         let next = self
             .current
@@ -2008,6 +2042,18 @@ impl DeskApp {
 
     // ---- Answering ----
 
+    /// The key that sends an answer; on a notice, which asks for none, it
+    /// closes the work.
+    fn send_or_close(&mut self, cx: &mut Context<Self>) {
+        let closes = self.current_ask().is_some_and(Ask::is_notice);
+        let verdict = if closes {
+            Verdict::CloseWork
+        } else {
+            Verdict::Send
+        };
+        self.send(verdict, cx);
+    }
+
     fn on_words(
         &mut self,
         _: &Entity<TextField>,
@@ -2019,7 +2065,7 @@ impl DeskApp {
             FieldEvent::Changed => self.words_changed(cx),
             FieldEvent::Moved => self.follow_caret(cx),
             // Enter sends when he chose it (the field is then not prose).
-            FieldEvent::SubmitAlt | FieldEvent::Submit => self.send(Verdict::Send, cx),
+            FieldEvent::SubmitAlt | FieldEvent::Submit => self.send_or_close(cx),
             _ => {}
         }
     }
@@ -2367,6 +2413,7 @@ impl DeskApp {
                 match got {
                     Ok(asks) => {
                         app.desks[d].asks = asks;
+                        app.take_stored(d, cx);
                         if !matches!(app.desks[d].reach, Reach::Ok) {
                             app.ask_media_again();
                             app.read_connections_at(d, cx);
@@ -2398,7 +2445,7 @@ impl DeskApp {
                 // elsewhere (the phone) lets the next one in.
                 let listed = app.listed();
                 let gone = app.current.as_ref().is_some_and(|k| !listed.contains(k));
-                let first = listed.first().cloned();
+                let first = app.first_listed();
                 if app.current != first && (app.current.is_none() || gone || !app.chosen) {
                     // He did not choose the one that opens then.
                     let gesture = gone.then(|| app.gesture_from_here(cx)).flatten();
@@ -2849,11 +2896,11 @@ impl DeskApp {
     ) -> bool {
         // That a desk is away its list says. Nothing else asks this one again
         // before its next change.
-        let Ok(untold) = desk::off(desk::untold(base.clone())).await else {
+        let Ok((untold, discussions)) = desk::off(desk::untold(base.clone())).await else {
             return true;
         };
         let _ = this.update(cx, |app, cx| app.forget_told(&base, &untold, cx));
-        if untold.is_empty() {
+        if untold.is_empty() && discussions.is_empty() {
             return false;
         }
         let live = match desk::off(desk::live(node.clone())).await {
@@ -2872,6 +2919,9 @@ impl DeskApp {
             0
         };
         let (mut waits, mut homeless) = (false, vec![]);
+        for it in discussions {
+            waits |= Self::tell_thinking(this, &base, &node, it, &live, cx).await;
+        }
         for it in untold {
             let Some(asker) = live.asker(&it.session, it.tmux.as_ref()) else {
                 waits |= live.is_partial;
@@ -3198,7 +3248,7 @@ impl DeskApp {
     /// Says that an answer did not reach its session. Several stand one after
     /// the other, each until he closes it or takes its action: other words
     /// that take its place only put it off.
-    fn say(&mut self, mut status: Status, cx: &mut Context<Self>) {
+    pub(crate) fn say(&mut self, mut status: Status, cx: &mut Context<Self>) {
         let at = status.at;
         let me = cx.weak_entity();
         if let Some((label, run)) = status.action.take() {
@@ -3972,7 +4022,11 @@ impl DeskApp {
                     }
                     return;
                 }
-                "enter" if !self.typing(window, cx) => return self.send(Verdict::Send, cx),
+                "enter" if !self.typing(window, cx) => return self.send_or_close(cx),
+                "s" if !m.shift => {
+                    cx.stop_propagation();
+                    return self.store(cx);
+                }
                 // Pasted anywhere, a picture goes with the answer and words
                 // go into it.
                 "v" if !self.typing(window, cx) && !self.read_only() => {
@@ -4058,7 +4112,7 @@ impl DeskApp {
             "k" => self.step_ask(cursor::Step::By(-1), cx),
             "pagedown" | "pageup" | "home" | "end" => {
                 // The rail's children are its asks, one each.
-                let page = cursor::page_in(&self.rail, 0..self.listed().len());
+                let page = cursor::page_in(&self.rail, 0..self.rows().len());
                 if let Some(step) = cursor::Step::of_key(key, page) {
                     self.step_ask(step, cx);
                 }

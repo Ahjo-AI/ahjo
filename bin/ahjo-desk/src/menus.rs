@@ -516,6 +516,12 @@ impl DeskApp {
             copy_row("Copy its title", ask.title.clone()),
             MenuRow::rule(),
         ];
+        if self.stored(&key).is_some() {
+            let its = key.clone();
+            let drop = act.run(move |app, cx| app.drop_stored(&its, cx));
+            rows.push(MenuRow::new("Drop the stored answer", drop));
+            rows.push(MenuRow::rule());
+        }
         rows.extend(self.shown_rows(Some(key.0), cx));
         rows
     }

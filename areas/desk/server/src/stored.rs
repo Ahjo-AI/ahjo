@@ -4,8 +4,8 @@
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
     ATTACHED_PATH, DiscussionDrop, DiscussionDropped, DiscussionTake, DiscussionTaken, ReadBy,
-    SentAnswer, StoredDiscuss, StoredDrop, StoredDropped, StoredList, StoredListed, StoredSave,
-    StoredSend, StoredSent,
+    SentAnswer, StoredDiscuss, StoredDiscussed, StoredDrop, StoredDropped, StoredList,
+    StoredListed, StoredSave, StoredSend, StoredSent,
 };
 use ahjo_desk_engine::{Discussed, DraftAnswer, Store};
 use ahjo_node_kit::{Command, Effect};
@@ -85,8 +85,12 @@ impl Desk {
     }
 
     pub(crate) fn discuss(&self) -> Command {
-        self.of_all(Effect::Writes, |store, asked: StoredDiscuss| {
-            store.discuss(&asked.asks, &asked.session, &asked.note)
+        let (user, url) = (self.settings.user.clone(), self.url.clone());
+        self.of_all(Effect::Writes, move |store, asked: StoredDiscuss| {
+            let (discussion, taken) =
+                store.discuss(&asked.asks, &asked.session, &asked.note, asked.tells)?;
+            let text = taken.map(|it| message(&it, &user, &url));
+            Ok(StoredDiscussed { discussion, text })
         })
     }
 

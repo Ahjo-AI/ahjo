@@ -1,0 +1,800 @@
+//! The answers he stored and has not sent: in a group of their own under
+//! what waits, over all desks. There he ticks some and sends them, each as
+//! an answer sent at once goes, or shares them with one session to discuss
+//! them. The desk keeps them: none is an agent's to see before that.
+
+use crate::answer::{Draft, Gist, Said, UNCLEAR};
+use crate::app::{DeskApp, Key, List};
+use crate::carried;
+use crate::desk::{self, Live, Running, Shown, Stored};
+use crate::menus::Target;
+use crate::model::{Ask, Choice, Form};
+use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
+use crate::views::button;
+use ahjo_app_kit::Error;
+use ahjo_app_kit::frame::Status;
+use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick, Popup, PopupId, Spot};
+use ahjo_app_kit::theme::{Theme, theme};
+use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
+use ahjo_app_kit::widgets::finder::{self, Finder, FinderEvent, Lead};
+use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::pane;
+use ahjo_desk_contract::Discussion;
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, Context, Entity, Focusable, MouseButton, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use std::collections::{BTreeMap, HashSet};
+
+/// The stored answers' group in the list.
+#[derive(Default)]
+pub struct Group {
+    /// The ones he ticked, by their desk's address and their ask.
+    ticked: HashSet<(String, String)>,
+    /// Those on their way: they are neither ticked nor sent again.
+    going: HashSet<(String, String)>,
+    pub(crate) scroll: gpui::ScrollHandle,
+    discuss: Option<Discuss>,
+}
+
+/// The popup he picks a session in, to discuss what he ticked.
+struct Discuss {
+    asked: Vec<Shown>,
+    /// The sessions running, once the node has said.
+    live: Option<Result<Live, Error>>,
+    /// The one he picked, by its id on the node.
+    picked: Option<SharedString>,
+    sessions: Entity<Finder>,
+    note: Entity<TextField>,
+    popup: PopupId,
+    _heard: [Subscription; 2],
+}
+
+impl Stored {
+    /// The answer as he would have it in front of him in `ask`, as it is now:
+    /// whole on the round it was for. A later round takes in only its words and
+    /// files, since what he picked and marked was on what the old one showed.
+    pub(crate) fn draft(&self, ask: &Ask) -> Draft {
+        let at = |options: &[Choice], name: &str| options.iter().position(|it| it.name == name);
+        let answer = &self.answer;
+        let mut draft = Draft {
+            words: answer.comment.clone(),
+            attachments: answer.attachments.iter().map(|it| it.id.clone()).collect(),
+            file_names: (answer.attachments.iter())
+                .filter_map(|it| Some((it.id.clone(), it.name.clone()?)))
+                .collect(),
+            ..Draft::default()
+        };
+        let mut grill = BTreeMap::new();
+        for (id, said) in &answer.answers {
+            let options = ask.questions.iter().find(|q| q.id == *id);
+            let options = options.map_or(&[][..], |q| &q.options);
+            let rest = said.comment.strip_prefix(UNCLEAR);
+            let said = Said {
+                pick: said.pick.as_deref().and_then(|name| at(options, name)),
+                words: rest.unwrap_or(&said.comment).trim().to_owned(),
+                rec: said.rec,
+                unclear: rest.is_some(),
+            };
+            grill.insert(id.clone(), said);
+        }
+        draft.grill = grill;
+        if self.round == ask.round() {
+            let picked = answer.options.first();
+            draft.pick = picked.and_then(|name| at(&ask.options, name));
+            draft.marks = (self.marks != ask.marks).then(|| self.marks.clone());
+            return draft;
+        }
+        draft.marks = Some(self.marks.clone());
+        let mut carried = Draft::default();
+        carried::take_in(&mut carried, carried::written(&draft), draft);
+        carried
+    }
+
+    /// What its row says of it.
+    pub(crate) fn gist(&self, ask: &Ask) -> Gist {
+        Gist::of_answer(&self.answer, &self.answered(ask))
+    }
+
+    /// All he wrote in it, to copy.
+    fn words(&self, ask: &Ask) -> String {
+        let mut draft = self.draft(&self.answered(ask));
+        draft.marks = Some(self.marks.clone());
+        carried::written(&draft)
+    }
+
+    /// The round of `ask` it is for, answered as stored, to show it as his
+    /// answers are shown.
+    fn answered(&self, ask: &Ask) -> Ask {
+        let rounds = ask.history.iter().chain([ask]);
+        let round = rounds.rev().find(|it| it.round() == self.round);
+        Ask {
+            answer: Some(self.answer.clone()),
+            marks: self.marks.clone(),
+            ..round.unwrap_or(ask).clone()
+        }
+    }
+}
+
+impl DeskApp {
+    /// What he stored for `ask` on desk `d`.
+    pub fn stored(&self, key: &Key) -> Option<&Stored> {
+        let desk = self.desks.get(key.0)?;
+        desk.stored.iter().find(|it| it.id == key.1)
+    }
+
+    /// The asks whose answers he stored, on every desk shown, the first stored
+    /// first.
+    pub fn stored_asks(&self) -> Vec<Key> {
+        let mut all: Vec<(&str, Key)> = (self.on())
+            .flat_map(|(d, desk)| desk.stored.iter().map(move |it| (d, it)))
+            .map(|(d, it)| (it.answer.at.as_str(), (d, it.id.clone())))
+            .filter(|(_, key)| self.ask(key).is_some())
+            .collect();
+        all.sort();
+        all.into_iter().map(|(_, key)| key).collect()
+    }
+
+    /// What he stored for the ask `key`, as an answer to its round now.
+    pub(crate) fn stored_draft(&self, key: &Key) -> Option<Draft> {
+        Some(self.stored(key)?.draft(self.ask(key)?))
+    }
+
+    /// Whether the ask in front takes an answer that is stored: a job for his
+    /// hands is done, and a notice closed, or they are sent back.
+    pub fn stores(&self, ask: &Ask) -> bool {
+        let desk = self.current.as_ref().and_then(|key| self.desks.get(key.0));
+        ask.is_open()
+            && matches!(ask.form(), Form::Open | Form::Grill)
+            && desk.is_some_and(|desk| desk::stores(&desk.place.url))
+    }
+
+    /// Takes the answers stored on desk `d` as they are now.
+    pub(crate) fn take_stored(&mut self, d: usize, cx: &mut Context<Self>) {
+        let url = self.desks[d].place.url.clone();
+        let before = self.draft();
+        let old = std::mem::replace(&mut self.desks[d].stored, desk::stored(&url));
+        for was in old {
+            let key: Key = (d, was.id.clone());
+            let Some(ask) = self.ask(&key) else { continue };
+            // One opened and left as it was follows what is stored since.
+            let at = (url.clone(), key.1, ask.round());
+            let is_as_stored = self.drafts.get(&at).is_some_and(|draft| {
+                let at = draft.at;
+                *draft
+                    == Draft {
+                        at,
+                        ..was.draft(ask)
+                    }
+            });
+            if is_as_stored {
+                self.drafts.remove(&at);
+                self.drafts_changed = true;
+            }
+        }
+        let desk = &self.desks[d];
+        let is_there =
+            |it: &(String, String)| it.0 != url || desk.stored.iter().any(|s| s.id == it.1);
+        self.group.ticked.retain(is_there);
+        if self.draft() != before {
+            self.point_words(cx);
+        }
+    }
+
+    /// He opened the stored answer to `key` and changed it, and neither stored
+    /// it again nor sent it.
+    fn is_changed_since(&self, key: &Key) -> bool {
+        let (Some(ask), Some(stored)) = (self.ask(key), self.stored(key)) else {
+            return false;
+        };
+        let at = (
+            self.desks[key.0].place.url.clone(),
+            key.1.clone(),
+            ask.round(),
+        );
+        let draft = self.drafts.get(&at);
+        draft.is_some_and(|draft| {
+            let at = draft.at;
+            *draft
+                != Draft {
+                    at,
+                    ..stored.draft(ask)
+                }
+        })
+    }
+
+    /// Which desk and ask `key` is, whatever becomes of the desks' order.
+    fn at(&self, key: &Key) -> (String, String) {
+        (self.desks[key.0].place.url.clone(), key.1.clone())
+    }
+
+    /// The ticked ones, in the list's order.
+    fn ticked(&self) -> Vec<Key> {
+        let mut all = self.stored_asks();
+        all.retain(|key| self.group.ticked.contains(&self.at(key)));
+        all
+    }
+
+    pub fn tick(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let named = self.at(key);
+        if !self.group.going.contains(&named) && !self.group.ticked.remove(&named) {
+            self.group.ticked.insert(named);
+        }
+        cx.notify();
+    }
+
+    fn tick_all(&mut self, cx: &mut Context<Self>) {
+        let all = self.stored_asks();
+        let all: HashSet<_> = (all.iter().map(|key| self.at(key)))
+            .filter(|it| !self.group.going.contains(it))
+            .collect();
+        self.group.ticked = if self.group.ticked == all {
+            HashSet::new()
+        } else {
+            all
+        };
+        cx.notify();
+    }
+
+    /// The ticked answers as he sees them, or why nothing can be done with
+    /// them yet.
+    fn chosen(&self) -> Result<Vec<Shown>, String> {
+        let ticked = self.ticked();
+        if ticked.is_empty() {
+            return Err("Tick the answers first".into());
+        }
+        let changed: Vec<&str> = (ticked.iter().filter(|key| self.is_changed_since(key)))
+            .map(|key| key.1.as_str())
+            .collect();
+        if !changed.is_empty() {
+            return Err(format!(
+                "You changed your answer to {} since you stored it. Store it again first",
+                changed.join(", ")
+            ));
+        }
+        let shown = |key: &Key| {
+            let (url, id) = self.at(key);
+            Some((url, id, self.stored(key)?.change))
+        };
+        Ok(ticked.iter().filter_map(shown).collect())
+    }
+
+    /// Sends the ticked answers, each to the agent that asked. One the desk
+    /// refuses stays, with why.
+    pub fn send_ticked(&mut self, cx: &mut Context<Self>) {
+        let asked = match self.chosen() {
+            Ok(asked) => asked,
+            Err(why) => return self.fail(why, cx),
+        };
+        let going: Vec<(String, String)> = (asked.iter())
+            .map(|(url, id, _)| (url.clone(), id.clone()))
+            .collect();
+        for it in &going {
+            self.group.ticked.remove(it);
+            self.group.going.insert(it.clone());
+        }
+        self.follows();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = desk::off(async move { Ok(desk::send_stored(asked).await) }).await;
+            let _ = this.update(cx, |app, cx| {
+                for it in &going {
+                    app.group.going.remove(it);
+                }
+                let went_well = match done {
+                    Ok(done) => app.stored_sent(done, cx),
+                    Err(e) => {
+                        app.fail(format!("Not sent · {}", e.message), cx);
+                        false
+                    }
+                };
+                app.followed(went_well, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What became of the answers he sent; whether all of them went.
+    fn stored_sent(&mut self, done: desk::SentStored, cx: &mut Context<Self>) -> bool {
+        let place = |app: &Self, url: &str| app.desks.iter().position(|it| it.place.url == url);
+        let count = done.sent.len();
+        for (url, now) in done.sent {
+            let Some(d) = place(self, &url) else { continue };
+            self.desks[d].stored.retain(|it| it.id != now.id);
+            self.drafts.remove(&(url, now.id.clone(), now.round()));
+            self.drafts_changed = true;
+            self.take_now(d, now.clone());
+            self.tell(d, &now, cx);
+        }
+        let mut whys = vec![];
+        for (url, id, why) in done.refused {
+            whys.push(format!("{id}: {why}"));
+            let its = place(self, &url).map(|d| &mut self.desks[d].stored);
+            if let Some(it) = its.into_iter().flatten().find(|it| it.id == id) {
+                it.refused = Some(why);
+            }
+        }
+        if count > 0 {
+            let answers = if count == 1 { "answer" } else { "answers" };
+            self.toast(format!("{count} {answers} sent"), cx);
+        }
+        let went_well = whys.is_empty();
+        if !went_well {
+            self.fail(format!("Not sent · {}", whys.join("\n")), cx);
+        }
+        // He may have had one of them in front.
+        let listed = self.listed();
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|key| !listed.contains(key))
+        {
+            self.open(self.first_listed(), cx);
+        }
+        cx.notify();
+        went_well
+    }
+
+    /// Drops the answer stored for `key` without sending it.
+    pub fn drop_stored(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let Some(change) = self.stored(key).map(|it| it.change) else {
+            return;
+        };
+        let (url, id) = self.at(key);
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let done = desk::off(desk::drop_stored(vec![(url, id, change)])).await;
+            let _ = this.update(cx, |app, cx| match done {
+                Ok(()) => {
+                    let its = &mut app.desks[key.0].stored;
+                    its.retain(|it| it.id != key.1 || it.change != change);
+                    let listed = app.listed();
+                    if app.current.as_ref() == Some(&key) {
+                        app.point_words(cx);
+                        if !listed.contains(&key) {
+                            app.open(app.first_listed(), cx);
+                        }
+                    }
+                    cx.notify();
+                }
+                Err(e) => app.fail(format!("Not dropped · {}", e.message), cx),
+            });
+        })
+        .detach();
+    }
+
+    // ---- Discuss with… ----
+
+    /// Opens the popup he picks a session in, from `spot`.
+    pub fn open_discuss(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = match self.chosen() {
+            Ok(asked) => asked,
+            Err(why) => return self.fail(why, cx),
+        };
+        let sessions = cx.new(|cx| Finder::new("discuss", "Which session?", cx));
+        let note = cx.new(|cx| TextField::new(cx, "A note, if you like"));
+        let heard = [
+            cx.subscribe_in(&sessions, window, |app, _, e, window, cx| {
+                let Some(discuss) = &mut app.group.discuss else {
+                    return;
+                };
+                if let FinderEvent::Take(id) = e {
+                    discuss.picked = Some(id.clone());
+                }
+                field::focus(&discuss.note.clone(), window, cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(&note, window, |app, _, e, window, cx| match e {
+                FieldEvent::Submit | FieldEvent::SubmitAlt => app.discuss(cx),
+                FieldEvent::Tab | FieldEvent::TabBack => {
+                    if let Some(discuss) = &app.group.discuss {
+                        finder::focus(&discuss.sessions.clone(), window, cx);
+                    }
+                }
+                _ => {}
+            }),
+        ];
+        let drawn = popup::drawn(&cx.entity(), |app, _, cx| app.discuss_form(cx), cx);
+        let focus = sessions.read(cx).query.read(cx).focus_handle(cx);
+        let popup = self.frame.update(cx, |frame, cx| {
+            frame.open_popup("discuss", Popup::beside(spot, drawn).focus(focus), cx)
+        });
+        finder::focus(&sessions, window, cx);
+        self.group.discuss = Some(Discuss {
+            asked,
+            live: None,
+            picked: None,
+            sessions,
+            note,
+            popup,
+            _heard: heard,
+        });
+        let node = self.config.node();
+        cx.spawn(async move |this, cx| {
+            let live = desk::off(desk::live(node)).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(discuss) = app.group.discuss.as_mut().filter(|it| it.popup == popup) {
+                    discuss.live = Some(live);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn discuss_form(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = theme(cx).clone();
+        let discuss = self.group.discuss.as_ref()?;
+        let picked = discuss.picked.clone();
+        let said = match &discuss.live {
+            None => Some(("Reading which sessions run…".to_owned(), t.dim)),
+            Some(Err(e)) => Some((e.message.clone(), t.error)),
+            Some(Ok(live)) if live.sessions.is_empty() => {
+                Some(("No session is running.".to_owned(), t.dim))
+            }
+            Some(Ok(_)) => None,
+        };
+        let running = |it: &Running| finder::Choice {
+            id: it.id.clone().into(),
+            label: it.name.clone(),
+            detail: it.asks.then(|| "asks you something".to_owned()),
+            lead: if it.asks { Lead::Waiting } else { Lead::None },
+            ..Default::default()
+        };
+        let live = discuss.live.as_ref().and_then(|live| live.as_ref().ok());
+        let choices: Vec<_> = live
+            .iter()
+            .flat_map(|it| &it.sessions)
+            .map(running)
+            .collect();
+        let name = live.and_then(|it| {
+            it.sessions
+                .iter()
+                .find(|it| Some(&*it.id) == picked.as_deref())
+        });
+        let label = name.map_or("Discuss".into(), |it| format!("Discuss with {}", it.name));
+        discuss.sessions.update(cx, |finder, _| {
+            finder.offer(None, choices, vec![], picked.clone().into_iter().collect());
+        });
+        let fields = div()
+            .flex()
+            .flex_col()
+            .gap(px(GAP_SMALL))
+            .p(px(GAP))
+            .child(discuss.sessions.clone())
+            .children(said.map(|(words, ink)| kit::note(&t, words, Some(ink))))
+            .child(discuss.note.clone());
+        let kind = if picked.is_some() {
+            Kind::Primary
+        } else {
+            Kind::Plain
+        };
+        let acts = div().flex().justify_end().p(px(GAP)).child(
+            button(&t, "discuss-go", label, kind)
+                .debug_selector(|| "discuss-go".into())
+                .tooltip(kit::tip(
+                    "They hear it as your thinking, not as decisions · Enter",
+                ))
+                .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.discuss(cx))),
+        );
+        let form = popup::form("discuss-fields", fields, acts);
+        Some(
+            form.w(px(tokens::DISCUSS_W))
+                .text_color(t.text)
+                .into_any_element(),
+        )
+    }
+
+    /// Tells the session he picked what he ticked and his note, as thinking.
+    fn discuss(&mut self, cx: &mut Context<Self>) {
+        let Some(discuss) = &self.group.discuss else {
+            return;
+        };
+        let live = discuss.live.as_ref().and_then(|live| live.as_ref().ok());
+        let picked = live.and_then(|live| {
+            let is_it = |it: &&Running| Some(&*it.id) == discuss.picked.as_deref();
+            live.sessions.iter().find(is_it).cloned()
+        });
+        let Some(to) = picked else {
+            return self.toast("Pick a session first", cx);
+        };
+        let (asked, popup) = (discuss.asked.clone(), discuss.popup);
+        let note = discuss.note.read(cx).text.trim().to_owned();
+        self.group.discuss = None;
+        self.frame
+            .update(cx, |frame, cx| frame.close_popup(popup, cx));
+        let (node, name) = (self.config.node(), to.name.clone());
+        self.follows();
+        cx.spawn(async move |this, cx| {
+            let told = desk::off(desk::discuss(node, to, asked, note)).await;
+            let _ = this.update(cx, |app, cx| {
+                app.followed(told.is_ok(), cx);
+                if told.is_ok() {
+                    app.group.ticked.clear();
+                }
+                app.thinking_told(&name, told, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Tells its session of a discussion begun on the browser page, if that
+    /// runs here; whether it is to be told later.
+    pub(crate) async fn tell_thinking(
+        this: &gpui::WeakEntity<Self>,
+        base: &str,
+        node: &str,
+        it: Discussion,
+        live: &Live,
+        cx: &mut gpui::AsyncApp,
+    ) -> bool {
+        let to = live.sessions.iter().find(|to| to.name == it.session);
+        // One that asks him something is told once that is answered.
+        if to.map_or(live.is_partial, |to| to.asks) {
+            return true;
+        }
+        let Ok(()) = this.update(cx, |app, _| app.follows()) else {
+            return false;
+        };
+        let base = base.to_owned();
+        let told = match to {
+            None => Err(Error::new("not_running", "it is not running")),
+            Some(to) => {
+                let (at, node, to) = (base.clone(), node.to_owned(), to.id.clone());
+                desk::off(async move {
+                    match desk::take_discussion(at, it.id).await? {
+                        Some(text) => desk::tell(node, to, text).await.map(|()| true),
+                        // Another app tells it.
+                        None => Ok(false),
+                    }
+                })
+                .await
+            }
+        };
+        if told.as_ref().is_err_and(|e| !desk::may_have_arrived(e))
+            && let Err(e) = desk::off(desk::drop_discussion(base, it.id)).await
+        {
+            log::warn!("a discussion that was not told stays recorded: {e}");
+        }
+        let _ = this.update(cx, |app, cx| {
+            app.followed(told.is_ok(), cx);
+            match told {
+                Ok(false) => {}
+                told => app.thinking_told(&it.session, told.map(drop), cx),
+            }
+        });
+        false
+    }
+
+    /// Whether the session `name` heard what he wants to discuss.
+    pub(crate) fn thinking_told(
+        &mut self,
+        name: &str,
+        told: Result<(), Error>,
+        cx: &mut Context<Self>,
+    ) {
+        match told {
+            Ok(()) => {
+                self.toast(format!("{name} told · your answers stay stored"), cx);
+            }
+            Err(e) => {
+                let is_told = match desk::may_have_arrived(&e) {
+                    true => "may not have been told",
+                    false => "was not told",
+                };
+                let words = format!("{name} {is_told} what you want to discuss: {}", e.message);
+                self.say(Status::failure(words), cx);
+            }
+        }
+    }
+
+    // ---- How they are drawn ----
+
+    /// The group of stored answers, under what waits.
+    pub(crate) fn stored_group(
+        &mut self,
+        t: &Theme,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.list != List::Waiting {
+            return None;
+        }
+        let all = self.stored_asks();
+        if all.is_empty() {
+            return None;
+        }
+        let ticked = self.ticked().len();
+        let is_going = |app: &Self, key: &Key| app.group.going.contains(&app.at(key));
+        let width = width - tokens::TICK_ROOM;
+        let mut rows = vec![];
+        for key in &all {
+            let (Some(ask), Some(stored)) = (self.ask(key).cloned(), self.stored(key).cloned())
+            else {
+                continue;
+            };
+            let (named, going) = (self.at(key), is_going(self, key));
+            let on = self.group.ticked.contains(&named);
+            let why = match (&stored.refused, self.is_changed_since(key)) {
+                (Some(why), _) => Some((why.clone(), t.error)),
+                (None, true) => Some(("Changed since you stored it".to_owned(), t.needs)),
+                (None, false) => None,
+            };
+            let lit = if self.current.as_ref() == Some(key) {
+                1.
+            } else {
+                0.
+            };
+            let face = self.theme_of(key.0, t);
+            let row = self
+                .ask_row(t, &face, key, &ask, (width, lit, 1.), cx)
+                .children(why.map(|(why, ink)| {
+                    div()
+                        .debug_selector(|| "stored-why".into())
+                        .text_size(px(CAP_TEXT))
+                        .text_color(ink)
+                        .child(why)
+                }));
+            let (ticks, opens) = (key.clone(), key.clone());
+            let id = format!("{}-{}", key.0, key.1);
+            let box_at = format!("tick-{}", key.1);
+            rows.push(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when(going, |d| d.opacity(tokens::GOING))
+                    .child(
+                        tick(t, SharedString::from(format!("tick-{id}")), on)
+                            .debug_selector(move || box_at.clone())
+                            .on_click(
+                                cx.listener(move |app, _: &ClickEvent, _, cx| app.tick(&ticks, cx)),
+                            ),
+                    )
+                    .child(
+                        row.id(SharedString::from(format!("stored-{id}")))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .on_popup(
+                                MouseButton::Right,
+                                DeskApp::on_right(Target::Ask(key.clone()), cx),
+                            )
+                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                app.open(Some(opens.clone()), cx)
+                            })),
+                    ),
+            );
+        }
+        let head = div()
+            .flex()
+            .items_center()
+            .child(
+                tick(t, "tick-all", ticked == all.len())
+                    .debug_selector(|| "tick-all".into())
+                    .tooltip(kit::tip("All of them"))
+                    .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.tick_all(cx))),
+            )
+            .child(kit::group_label(t, format!("Stored · {}", all.len())));
+        let ready = ticked > 0;
+        let acts = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(GAP_SMALL))
+            .pt(px(GAP_SMALL))
+            .child(
+                button(
+                    t,
+                    "send-ticked",
+                    "Send answers",
+                    if ready { Kind::Primary } else { Kind::Plain },
+                )
+                .debug_selector(|| "send-ticked".into())
+                .tooltip(kit::tip("Each to the agent that asked"))
+                .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.send_ticked(cx))),
+            )
+            .child(
+                button(t, "discuss-with", "Discuss with…", Kind::Plain)
+                    .debug_selector(|| "discuss-with".into())
+                    .tooltip(kit::tip(
+                        "One session hears them as your thinking, and they stay stored",
+                    ))
+                    .on_popup_click(popup::to_page(
+                        cx.entity().downgrade(),
+                        |app, spot, window, cx| app.open_discuss(spot, window, cx),
+                    )),
+            );
+        Some(
+            div()
+                .debug_selector(|| "stored-group".into())
+                .flex_none()
+                .max_h(gpui::relative(tokens::STORED_SHARE))
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(t.divider)
+                .p(px(tokens::LIST_PAD))
+                .text_size(px(META))
+                .child(head)
+                .child(
+                    pane::scroll("stored")
+                        .track_scroll(&self.group.scroll)
+                        .flex_initial()
+                        .gap(px(tokens::LIST_PAD / 2.))
+                        .children(rows),
+                )
+                .child(acts)
+                .into_any_element(),
+        )
+    }
+
+    /// What he stored for the ask in front, when that takes no answer any
+    /// more: his words, to read and copy, and to drop.
+    pub(crate) fn stored_on_closed(
+        &mut self,
+        t: &Theme,
+        key: &Key,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (ask, stored) = (self.ask(key)?, self.stored(key)?);
+        if ask.is_open() {
+            return None;
+        }
+        let said = stored.answered(ask);
+        let why = stored.refused.clone().unwrap_or_default();
+        let words = stored.words(ask);
+        let files = self.sent_pictures(t, key.0, &said, cx);
+        let key = key.clone();
+        Some(
+            div()
+                .debug_selector(|| "stored-on-closed".into())
+                .flex()
+                .flex_col()
+                .gap(px(GAP_SMALL))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(GAP_SMALL))
+                        .text_size(px(META))
+                        .text_color(t.text2)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(format!("Stored, not sent. {why}")),
+                        )
+                        .child(
+                            button(t, "copy-stored", "Copy your words", Kind::Quiet).on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(words.clone()))
+                                },
+                            ),
+                        )
+                        .child(
+                            button(t, "drop-stored", "Drop", Kind::Quiet)
+                                .debug_selector(|| "drop-stored".into())
+                                .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                    app.drop_stored(&key, cx)
+                                })),
+                        ),
+                )
+                .child(self.said_turn(t, &said, files, cx))
+                .into_any_element(),
+        )
+    }
+}
+
+/// The box that ticks a row, with room to press round it.
+fn tick(t: &Theme, id: impl Into<gpui::ElementId>, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(tokens::TICK_ROOM))
+        .py(px(GAP_SMALL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(kit::tick(t, on))
+}

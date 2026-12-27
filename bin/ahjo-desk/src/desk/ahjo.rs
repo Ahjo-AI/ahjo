@@ -19,11 +19,18 @@ use ahjo_desk_contract as wire;
 use ahjo_desk_contract::TypedCommand;
 use serde::{Deserialize, Serialize};
 
-use super::{DESK, Listed, Place, Unread, Untold, WorldGiven, json, same_place};
+use super::{DESK, Listed, Place, Stored, Unread, Untold, WorldGiven, json, same_place};
 use crate::model::{self, Ask};
 
-/// The last change seen of a desk, and the server's start it was seen under.
-pub type Seen = Option<(i64, String)>;
+/// The last changes seen of a desk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    change: i64,
+    /// The last to the answers stored there.
+    stored: i64,
+    /// The server's start they were seen under.
+    started: String,
+}
 
 /// A desk of a server: the server's address, and the desk's key.
 #[derive(Clone, Copy)]
@@ -57,7 +64,8 @@ impl<'a> At<'a> {
         call(self.server, request).await
     }
 
-    /// Every ask of the desk, with what changed since the last read.
+    /// Every ask of the desk, with what changed since the last read, and the
+    /// answers stored on it.
     pub async fn asks(self) -> Result<Vec<Ask>, Unread> {
         let url = self.url();
         let known = (read().get(&url)).map(|desk| (desk.change, desk.started.clone()));
@@ -67,6 +75,12 @@ impl<'a> At<'a> {
             after,
             started: started.clone(),
         };
+        let stored = wire::StoredList {
+            desk: self.desk(),
+            askers: false,
+        };
+        // Read first: one sent since is answered in what is read next.
+        let stored = self.call(&stored).await.map_err(Unread::from)?;
         let answer = self.call(&asked).await.map_err(Unread::from)?;
         let mut all = read();
         let desk = all.entry(url).or_default();
@@ -81,6 +95,9 @@ impl<'a> At<'a> {
         if desk.started == answer.started {
             desk.change = desk.change.max(answer.change);
             answer.asks.into_iter().for_each(|ask| desk.take(ask));
+            if desk.stored_change <= stored.change {
+                (desk.stored, desk.stored_change) = (stored.stored, stored.change);
+            }
         }
         Ok(desk.asks.values().map(shown).collect())
     }
@@ -173,8 +190,7 @@ impl<'a> At<'a> {
         marks: &[model::Mark],
         revision: u64,
     ) -> Result<Ask, Error> {
-        let marks = serde_json::to_value(marks).and_then(serde_json::from_value);
-        let marks = marks.map_err(|e| Error::new("bad_mark", format!("a mark: {e}")))?;
+        let marks = wire_marks(marks)?;
         let asked = wire::AskMark {
             desk: self.desk(),
             id,
@@ -186,14 +202,7 @@ impl<'a> At<'a> {
     }
 
     pub async fn answer(self, id: String, payload: serde_json::Value) -> Result<Ask, Error> {
-        let said: Said = serde_json::from_value(payload)
-            .map_err(|e| Error::new("bad_answer", format!("the answer: {e}")))?;
-        let attachments: Option<Vec<wire::Copied>> =
-            said.attachments.iter().map(|id| attached(id)).collect();
-        let attachments = attachments.ok_or_else(|| {
-            let why = "a file was attached on another desk server: remove it and attach it again";
-            Error::new("no_copy", why)
-        })?;
+        let (said, attachments) = said(payload)?;
         let asked = wire::AskAnswer {
             desk: self.desk(),
             id,
@@ -209,6 +218,48 @@ impl<'a> At<'a> {
         Ok(self.now(self.call(&asked).await?))
     }
 
+    /// The answers stored on the desk, as last read.
+    pub fn stored(self) -> Vec<Stored> {
+        let all = read();
+        let its = all.get(&self.url()).map(|desk| &desk.stored);
+        its.into_iter().flatten().map(kept_answer).collect()
+    }
+
+    pub async fn store_answer(
+        self,
+        id: String,
+        payload: serde_json::Value,
+        marks: &[model::Mark],
+    ) -> Result<Stored, Error> {
+        let (said, attachments) = said(payload)?;
+        let asked = wire::StoredSave {
+            desk: self.desk(),
+            id,
+            round: said.round,
+            verdict: said.verdict,
+            options: said.options,
+            comment: said.comment,
+            answers: said.answers,
+            attachments,
+            marks: wire_marks(marks)?,
+        };
+        let now = self.call(&asked).await?;
+        if let Some(desk) = read().get_mut(&self.url()) {
+            desk.stored.retain(|it| it.id != now.id);
+            desk.stored.push(now.clone());
+        }
+        Ok(kept_answer(&now))
+    }
+
+    /// The stored answer as he was shown it.
+    pub fn stored_ref(self, id: &str, change: i64) -> wire::StoredRef {
+        wire::StoredRef {
+            desk: self.key.to_owned(),
+            id: id.to_owned(),
+            change,
+        }
+    }
+
     pub async fn drop_ask(self, id: String, round: u32, comment: String) -> Result<Ask, Error> {
         let asked = wire::AskEnd {
             desk: self.desk(),
@@ -220,9 +271,9 @@ impl<'a> At<'a> {
         Ok(self.now(self.call(&asked).await?))
     }
 
-    /// The asks whose session is to be told of an answer given elsewhere;
-    /// none on a server from before it kept them.
-    pub async fn untold(self) -> Result<Vec<Untold>, Error> {
+    /// The asks whose session is to be told of an answer given elsewhere, and
+    /// the sessions to be told what he wants to discuss with them.
+    pub async fn untold(self) -> Result<(Vec<Untold>, Vec<wire::Discussion>), Error> {
         let asked = wire::UntoldList { desk: self.desk() };
         let line = |it: wire::Untold| Untold {
             id: it.id,
@@ -231,7 +282,8 @@ impl<'a> At<'a> {
             tmux: it.tmux.map(tmux),
         };
         let listed = self.call(&asked).await?;
-        Ok(listed.asks.into_iter().map(line).collect())
+        let asks = listed.asks.into_iter().map(line).collect();
+        Ok((asks, listed.discussions))
     }
 
     /// The ask, when this app is the one to tell its session of the answer.
@@ -244,23 +296,31 @@ impl<'a> At<'a> {
         Ok(self.call(&asked).await?.ask.map(|ask| self.now(ask)))
     }
 
-    /// The change last read, and the server's start it was read under.
-    pub fn last_read(self) -> Seen {
-        (read().get(&self.url())).map(|desk| (desk.change, desk.started.clone()))
+    /// The changes last read.
+    pub fn last_read(self) -> Option<Seen> {
+        (read().get(&self.url())).map(|desk| Seen {
+            change: desk.change,
+            stored: desk.stored_change,
+            started: desk.started.clone(),
+        })
     }
 
     /// Waits for a change after `seen`, which then holds it; whether there
     /// was one.
-    pub async fn changed(self, seen: &mut Seen) -> Result<bool, Error> {
-        let (after, started) = seen.clone().unzip();
+    pub async fn changed(self, seen: &mut Option<Seen>) -> Result<bool, Error> {
         let asked = wire::DeskWait {
             desk: self.desk(),
-            after,
-            started,
+            after: seen.as_ref().map(|seen| seen.change),
+            started: seen.as_ref().map(|seen| seen.started.clone()),
+            stored: Some(seen.as_ref().map_or(0, |seen| seen.stored)),
             seconds: None,
         };
         let now = self.call(&asked).await?;
-        let now = Some((now.change, now.started));
+        let now = Some(Seen {
+            change: now.change,
+            stored: now.stored.unwrap_or_default(),
+            started: now.started,
+        });
         Ok(std::mem::replace(seen, now.clone()) != now)
     }
 
@@ -320,6 +380,73 @@ pub async fn connections(server: &str) -> Result<Vec<ConnectionListed>, Error> {
 
 pub async fn connect(server: &str, change: &ConnectionEdit) -> Result<(), Error> {
     call(server, change).await.map(drop)
+}
+
+/// Sends the stored answers `asks`, each to the agent that asked: each ask
+/// sent, with its desk's address, and those refused, with why.
+pub async fn send_stored(
+    server: &str,
+    asks: Vec<wire::StoredRef>,
+) -> Result<super::SentStored, Error> {
+    let done = call(server, &wire::StoredSend { asks, via: None }).await?;
+    let url = |key: &str| format!("{server}/{key}");
+    let now = |it: wire::SentAnswer| {
+        let key = it.desk;
+        let at = At { server, key: &key };
+        (at.url(), at.now(it.ask))
+    };
+    Ok(super::SentStored {
+        sent: done.sent.into_iter().map(now).collect(),
+        refused: (done.refused.into_iter())
+            .map(|it| (url(&it.desk), it.id, it.why))
+            .collect(),
+    })
+}
+
+pub async fn drop_stored(server: &str, asks: Vec<wire::StoredRef>) -> Result<(), Error> {
+    call(server, &wire::StoredDrop { asks }).await.map(drop)
+}
+
+/// Shares the stored answers `asks` with `session`, which this app tells.
+pub async fn discuss(
+    server: &str,
+    asks: Vec<wire::StoredRef>,
+    session: &str,
+    note: &str,
+) -> Result<wire::StoredDiscussed, Error> {
+    let asked = wire::StoredDiscuss {
+        asks,
+        session: session.to_owned(),
+        note: note.to_owned(),
+        tells: true,
+    };
+    call(server, &asked).await
+}
+
+pub async fn take_discussion(server: &str, id: i64) -> Result<Option<String>, Error> {
+    Ok(call(server, &wire::DiscussionTake { id }).await?.text)
+}
+
+pub async fn drop_discussion(server: &str, id: i64) -> Result<(), Error> {
+    call(server, &wire::DiscussionDrop { id }).await.map(drop)
+}
+
+/// What he said, with the files that go with it.
+fn said(payload: serde_json::Value) -> Result<(Said, Vec<wire::Copied>), Error> {
+    let said: Said = serde_json::from_value(payload)
+        .map_err(|e| Error::new("bad_answer", format!("the answer: {e}")))?;
+    let attachments: Option<Vec<wire::Copied>> =
+        said.attachments.iter().map(|id| attached(id)).collect();
+    let attachments = attachments.ok_or_else(|| {
+        let why = "a file was attached on another desk server: remove it and attach it again";
+        Error::new("no_copy", why)
+    })?;
+    Ok((said, attachments))
+}
+
+fn wire_marks(marks: &[model::Mark]) -> Result<Vec<wire::Mark>, Error> {
+    let marks = serde_json::to_value(marks).and_then(serde_json::from_value);
+    marks.map_err(|e| Error::new("bad_mark", format!("a mark: {e}")))
 }
 
 /// What the app has said of an answer ([`crate::answer::payload`]).
@@ -399,6 +526,9 @@ struct Desk {
     change: i64,
     /// The server's start they were read under.
     started: String,
+    stored: Vec<wire::Stored>,
+    /// The last change to those.
+    stored_change: i64,
 }
 
 impl Desk {
@@ -425,7 +555,12 @@ struct Kept<A> {
     place: Place,
     change: i64,
     asks: A,
+    #[serde(default)]
+    stored: Vec<wire::Stored>,
 }
+
+/// A desk kept on disk: where it is, its asks and the answers stored on it.
+pub type KeptDesk = (Place, Vec<Ask>, Vec<Stored>);
 
 fn kept_at(folder: &Path, url: &str) -> PathBuf {
     let plain = |c: char| {
@@ -441,11 +576,11 @@ fn kept_at(folder: &Path, url: &str) -> PathBuf {
     ))
 }
 
-/// The change each kept file holds, and its server's start. Held while one is
+/// The changes each kept file holds, and its server's start. Held while one is
 /// written: of two that keep one desk, the later finds that the first did.
 /// Taken before [`read`].
-fn written() -> MutexGuard<'static, BTreeMap<PathBuf, (String, i64)>> {
-    static WRITTEN: Mutex<BTreeMap<PathBuf, (String, i64)>> = Mutex::new(BTreeMap::new());
+fn written() -> MutexGuard<'static, BTreeMap<PathBuf, (String, i64, i64)>> {
+    static WRITTEN: Mutex<BTreeMap<PathBuf, (String, i64, i64)>> = Mutex::new(BTreeMap::new());
     WRITTEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -459,7 +594,7 @@ pub fn keep(folder: &Path, place: &Place) -> Result<(), Error> {
         let Some(desk) = all.get(&place.url) else {
             return Ok(());
         };
-        let change = (desk.started.clone(), desk.change);
+        let change = (desk.started.clone(), desk.change, desk.stored_change);
         if written.get(&file) == Some(&change) {
             return Ok(());
         }
@@ -467,6 +602,7 @@ pub fn keep(folder: &Path, place: &Place) -> Result<(), Error> {
             place: place.clone(),
             change: desk.change,
             asks: desk.asks.values().collect::<Vec<_>>(),
+            stored: desk.stored.clone(),
         };
         (json(&kept), change)
     };
@@ -491,7 +627,7 @@ pub fn forget(folder: &Path, place: &Place) {
 
 /// The desks of `place` kept in `folder`: itself, or each of its server's
 /// when it names that.
-pub fn kept(folder: &Path, place: &Place) -> Vec<(Place, Vec<Ask>)> {
+pub fn kept(folder: &Path, place: &Place) -> Vec<KeptDesk> {
     let Ok(files) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -499,7 +635,7 @@ pub fn kept(folder: &Path, place: &Place) -> Vec<(Place, Vec<Ask>)> {
         Some(_) => same_place(url, &place.url),
         None => At::of(url).is_some_and(|at| same_place(at.server, &place.url)),
     };
-    let mut found: Vec<(Place, Vec<Ask>)> = files
+    let mut found: Vec<KeptDesk> = files
         .filter_map(|file| Some(file.ok()?.path()))
         .filter(|path| path.extension().is_some_and(|end| end == "json"))
         .filter_map(|path| {
@@ -512,7 +648,10 @@ pub fn kept(folder: &Path, place: &Place) -> Vec<(Place, Vec<Ask>)> {
                 .ok()
         })
         .filter(|kept| is_its(&kept.place.url))
-        .map(|kept| (kept.place, kept.asks.iter().map(shown).collect()))
+        .map(|kept| {
+            let stored = kept.stored.iter().map(kept_answer).collect();
+            (kept.place, kept.asks.iter().map(shown).collect(), stored)
+        })
         .collect();
     found.sort_by(|a, b| a.0.url.cmp(&b.0.url));
     found
@@ -672,6 +811,17 @@ fn is_picture(name: &str) -> bool {
 fn mark(it: &wire::Mark) -> model::Mark {
     let mark = serde_json::to_value(it).and_then(serde_json::from_value);
     mark.expect("a desk's mark reads as the app's")
+}
+
+fn kept_answer(it: &wire::Stored) -> Stored {
+    Stored {
+        id: it.id.clone(),
+        round: u32::try_from(it.round).unwrap_or(1),
+        change: it.change,
+        answer: answer(it.answer.clone()),
+        marks: it.marks.iter().map(mark).collect(),
+        refused: it.refused.clone(),
+    }
 }
 
 fn answer(it: wire::Answer) -> model::Answer {

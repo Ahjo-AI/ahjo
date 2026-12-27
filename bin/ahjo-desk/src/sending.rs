@@ -31,6 +31,8 @@ use std::time::{Duration, Instant, SystemTime};
 #[derive(Clone, Debug, PartialEq)]
 enum Way {
     Sent,
+    /// Kept on the desk, and nobody told.
+    Stored,
     Elsewhere,
     /// Unanswered: no answer goes, and no session is told.
     Dropped,
@@ -40,13 +42,14 @@ enum Way {
 
 impl Way {
     fn waits_out_undo(&self) -> bool {
-        *self != Way::Sent
+        !matches!(self, Way::Sent | Way::Stored)
     }
 
     /// What happened, once the desk has it.
     fn done(&self) -> &'static str {
         match self {
             Way::Sent => "Sent",
+            Way::Stored => "Stored",
             Way::Elsewhere => "Answered elsewhere",
             Way::Dropped => "Dropped",
             Way::Closed(_) => "Closed",
@@ -65,6 +68,7 @@ impl Way {
     fn refused(&self) -> &'static str {
         match self {
             Way::Sent | Way::Elsewhere => "Not sent",
+            Way::Stored => "Not stored",
             Way::Dropped => "Not dropped",
             Way::Closed(_) => "Not closed",
         }
@@ -81,6 +85,12 @@ struct Answer {
     changed: bool,
     payload: serde_json::Value,
     way: Way,
+}
+
+/// What the desk has once it took his answer.
+enum Now {
+    Ask(Ask),
+    Stored(desk::Stored),
 }
 
 enum Stage {
@@ -166,6 +176,22 @@ impl DeskApp {
     /// Sends his answer (his marks first when he changed them), and opens
     /// the next ask at once.
     pub fn send(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
+        let way = match verdict {
+            Verdict::Elsewhere => Way::Elsewhere,
+            Verdict::CloseWork => Way::Closed(self.ends().map(|e| e.shown()).unwrap_or_default()),
+            _ => Way::Sent,
+        };
+        self.give(verdict, way, cx);
+    }
+
+    /// Stores what Send answer would send, and opens the next ask at once.
+    pub fn store(&mut self, cx: &mut Context<Self>) {
+        if self.current_ask().is_some_and(|ask| self.stores(ask)) {
+            self.give(Verdict::Send, Way::Stored, cx);
+        }
+    }
+
+    fn give(&mut self, verdict: Verdict, way: Way, cx: &mut Context<Self>) {
         if self.uploading() > 0 {
             return self.fail("Wait for the files to finish uploading", cx);
         }
@@ -181,11 +207,6 @@ impl DeskApp {
                 self.unready = Some(why.at);
                 return self.frame.update(cx, |f, cx| f.report(why, cx));
             }
-        };
-        let way = match verdict {
-            Verdict::Elsewhere => Way::Elsewhere,
-            Verdict::CloseWork => Way::Closed(self.ends().map(|e| e.shown()).unwrap_or_default()),
-            _ => Way::Sent,
         };
         let answer = Answer {
             changed: draft.marks.as_ref().is_some_and(|m| *m != ask.marks),
@@ -236,12 +257,13 @@ impl DeskApp {
         if let Some(at) = self.unready.take() {
             self.frame.update(cx, |f, cx| f.withdraw(at, cx));
         }
-        let queue = self.queue();
-        let next = queue
-            .iter()
-            .position(|k| *k == answer.key)
-            .and_then(|i| queue.get(i + 1).or_else(|| queue.get(i.wrapping_sub(1))))
-            .cloned();
+        // Its neighbour among what waits, or among the stored ones.
+        let beside = |all: Vec<Key>| {
+            let i = all.iter().position(|k| *k == answer.key)?;
+            all.get(i + 1).or(all.get(i.wrapping_sub(1))).cloned()
+        };
+        let next = beside(self.queue()).or_else(|| beside(self.stored_asks()));
+        let next = next.or_else(|| self.queue().into_iter().find(|k| *k != answer.key));
         // Answering on before the undo ran out lets the waiting one go.
         self.let_go();
         let gesture = self.gesture_from_here(cx);
@@ -369,18 +391,22 @@ impl DeskApp {
             payload,
             way,
         } = answer;
-        let dropping = way == Way::Dropped;
+        let (dropping, storing) = (way == Way::Dropped, way == Way::Stored);
         cx.spawn(async move |this, cx| {
             let sent = desk::off(async move {
                 if dropping {
                     let words = payload.as_str().unwrap_or_default().to_string();
-                    return desk::drop_ask(base, id, round, words).await;
+                    return desk::drop_ask(base, id, round, words).await.map(Now::Ask);
+                }
+                if storing {
+                    let stored = desk::store_answer(base, id, payload, &marks).await;
+                    return stored.map(Now::Stored);
                 }
                 if changed {
                     let (base, id) = (base.clone(), id.clone());
                     desk::save_marks(base, id, round, &marks, revision).await?;
                 }
-                desk::answer(base, id, payload).await
+                desk::answer(base, id, payload).await.map(Now::Ask)
             })
             .await;
             // A row comes back only once the list is still, and he may send
@@ -393,7 +419,8 @@ impl DeskApp {
             }
             let _ = this.update(cx, |app, cx| {
                 match sent {
-                    Ok(now) => app.answered_on_desk(&key, &draft, way, now, cx),
+                    Ok(Now::Ask(now)) => app.answered_on_desk(&key, &draft, way, now, cx),
+                    Ok(Now::Stored(now)) => app.stored_on_desk(&key, &draft, now, cx),
                     Err(e) => app.refused_by_desk(&key, &draft, &way, e, cx),
                 }
                 // Its round may have ended meanwhile.
@@ -533,13 +560,48 @@ impl DeskApp {
         now: Ask,
         cx: &mut Context<Self>,
     ) {
-        self.outgoing.posting.retain(|at| at != draft);
-        // A later read may already show the next round.
-        if let Some(ask) = self.desks[key.0].asks.iter_mut().find(|a| a.id == now.id)
+        self.take_now(key.0, now);
+        self.has_arrived(draft, cx);
+        match way {
+            // A dropped ask wakes nobody: no note to its session.
+            Way::Dropped => self.drop_stored(key, cx),
+            Way::Closed(shown) => self.end_work(key.clone(), shown, cx),
+            Way::Sent | Way::Elsewhere | Way::Stored => {
+                self.desks[key.0].stored.retain(|it| it.id != key.1);
+                if let Some(ask) = self.ask(key).cloned() {
+                    self.tell(key.0, &ask, cx);
+                }
+            }
+        }
+    }
+
+    /// The desk stored his answer, and nobody is told.
+    fn stored_on_desk(
+        &mut self,
+        key: &Key,
+        draft: &DraftKey,
+        now: desk::Stored,
+        cx: &mut Context<Self>,
+    ) {
+        let stored = &mut self.desks[key.0].stored;
+        stored.retain(|it| it.id != now.id);
+        stored.push(now);
+        self.has_arrived(draft, cx);
+    }
+
+    /// The ask as desk `d` has it now. A later read may already show the next
+    /// round.
+    pub(crate) fn take_now(&mut self, d: usize, now: Ask) {
+        if let Some(ask) = self.desks[d].asks.iter_mut().find(|a| a.id == now.id)
             && ask.revision <= now.revision
         {
             *ask = now;
         }
+    }
+
+    /// The desk has the answer drafted as `draft`.
+    fn has_arrived(&mut self, draft: &DraftKey, cx: &mut Context<Self>) {
+        self.outgoing.posting.retain(|at| at != draft);
         self.drafts.remove(draft);
         self.drafts_changed = true;
         if let Some(latest) = &mut self.outgoing.latest
@@ -554,16 +616,6 @@ impl DeskApp {
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
-        }
-        match way {
-            // A dropped ask wakes nobody: no note to its session.
-            Way::Dropped => {}
-            Way::Closed(shown) => self.end_work(key.clone(), shown, cx),
-            Way::Sent | Way::Elsewhere => {
-                if let Some(ask) = self.ask(key).cloned() {
-                    self.tell(key.0, &ask, cx);
-                }
-            }
         }
     }
 
@@ -647,6 +699,10 @@ impl DeskApp {
         let latest = self.outgoing.latest.as_ref()?;
         let now = cx.background_executor().now();
         let is_sent = matches!(latest.stage, Stage::Sent { .. });
+        // A stored one stands among the stored.
+        if is_sent && latest.way == Way::Stored {
+            return None;
+        }
         let warm = if is_sent && cx.reduce_motion() {
             0.
         } else {
@@ -841,7 +897,7 @@ impl DeskApp {
     /// whose row does not say so.
     fn refusal_out_of_sight(&self) -> Option<(Key, String, String)> {
         let rows = if self.shows_waiting() {
-            self.queue()
+            self.listed()
         } else {
             vec![]
         };
@@ -876,6 +932,7 @@ impl Latest {
     fn way_now(&self) -> &'static str {
         match self.stage {
             Stage::Undo(_) => self.way.undoable(),
+            Stage::Sending if self.way == Way::Stored => "Storing",
             Stage::Sending => "Sending",
             Stage::Sent { .. } => self.way.done(),
         }

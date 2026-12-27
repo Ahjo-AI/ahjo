@@ -471,7 +471,7 @@ impl DeskApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let queue = self.listed();
+        let queue = self.rows();
         let answered_list = self.list == List::Answered;
         let by_project = !answered_list && self.config.order == crate::desk::Order::ByProject;
         // Each desk's theme, made once for all its rows.
@@ -592,6 +592,7 @@ impl DeskApp {
                         .children(fades(&self.rail, t.surface)),
                 ),
             )
+            .children(self.stored_group(t, width, cx))
             // What he answered last, under what waits.
             .children(
                 (!answered_list)
@@ -645,7 +646,7 @@ impl DeskApp {
     /// The row of `ask`, `k`, in its desk's theme `rt`: in a list `width`
     /// wide, lit as far as it is `on`, the one in front, this much of its
     /// `words` showing.
-    fn ask_row(
+    pub(crate) fn ask_row(
         &mut self,
         t: &Theme,
         rt: &Theme,
@@ -732,6 +733,7 @@ impl DeskApp {
                     .drafts
                     .get(&at)
                     .map(|d| Gist::of_draft(d, ask))
+                    .or_else(|| Some(self.stored(k)?.gist(ask)))
                     .unwrap_or_default();
                 (gist, short_age(&ask.created_at))
             }
@@ -1227,6 +1229,7 @@ impl DeskApp {
         }
         let open = ask.is_open();
         let pics = self.sent_pictures(t, at, ask, cx);
+        let stored = (key.as_ref()).and_then(|key| self.stored_on_closed(t, key, cx));
         rounds.push(
             round()
                 // Room for the grip under the last question's field.
@@ -1235,7 +1238,8 @@ impl DeskApp {
                 })
                 .child(self.agent_turn(t, ask, open, window, cx))
                 .children(ask.comments.iter().map(|c| self.comment_turn(t, c, cx)))
-                .children((!open).then(|| self.said_turn(t, ask, pics, cx))),
+                .children((!open).then(|| self.said_turn(t, ask, pics, cx)))
+                .children(stored),
         );
         let folded = self.config.fold_list;
         let said = world.is_none().then(|| self.sent_line(t, cx)).flatten();
@@ -1751,7 +1755,7 @@ impl DeskApp {
     // ---- His words ----
 
     /// His turn, its words copied by a right click.
-    fn said_turn(
+    pub(crate) fn said_turn(
         &self,
         t: &Theme,
         round: &Ask,
@@ -1953,7 +1957,7 @@ impl DeskApp {
     }
 
     /// The pictures that went with a sent answer, at a size to recognise.
-    fn sent_pictures(
+    pub(crate) fn sent_pictures(
         &mut self,
         t: &Theme,
         desk: usize,

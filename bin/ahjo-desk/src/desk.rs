@@ -18,7 +18,9 @@ use ahjo_app_kit::link::http;
 use ahjo_app_kit::link::server::{MAYBE_SENT, Product, is_away};
 pub use ahjo_app_kit::link::server::{off, runtime};
 use ahjo_app_kit::settings_file::SettingsFile;
+use ahjo_desk_contract::{Discussion, StoredRef};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1284,6 +1286,152 @@ pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Res
     }
 }
 
+/// An answer he stored on a desk and has not sent. No agent hears of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stored {
+    /// The ask.
+    pub id: String,
+    /// The round it answers.
+    pub round: u32,
+    /// Which storing this is: one stored again has another.
+    pub change: i64,
+    pub answer: Answer,
+    pub marks: Vec<crate::model::Mark>,
+    /// Why it cannot be sent as it is.
+    pub refused: Option<String>,
+}
+
+/// What became of stored answers that were to be sent.
+#[derive(Debug, Default)]
+pub struct SentStored {
+    /// Each desk's address, and the ask as it now is.
+    pub sent: Vec<(String, Ask)>,
+    /// The desk's address, the ask's id and why.
+    pub refused: Vec<(String, String, String)>,
+}
+
+/// Whether the desk at `base` stores answers: the program before Ahjo Desk's
+/// server does not.
+pub fn stores(base: &str) -> bool {
+    At::of(base).is_some()
+}
+
+/// The answers stored on the desk at `base`, as its last read had them.
+pub fn stored(base: &str) -> Vec<Stored> {
+    At::of(base).map(At::stored).unwrap_or_default()
+}
+
+/// Stores an answer without sending it, in place of the one stored before.
+pub async fn store_answer(
+    base: String,
+    id: String,
+    payload: serde_json::Value,
+    marks: &[crate::model::Mark],
+) -> Result<Stored, Error> {
+    match At::of(&base) {
+        Some(at) => at.store_answer(id, payload, marks).await,
+        None => Err(Error::new("cannot_store", "this desk stores no answers")),
+    }
+}
+
+/// Stored answers as he was shown them: the desk's address, the ask and the
+/// storing.
+pub type Shown = (String, String, i64);
+
+/// `asked` for each server they are on.
+fn by_server(asked: &[Shown]) -> BTreeMap<String, Vec<StoredRef>> {
+    let mut all: BTreeMap<String, Vec<StoredRef>> = BTreeMap::new();
+    for (base, id, change) in asked {
+        if let Some(at) = At::of(base) {
+            let its = all.entry(at.server.to_owned()).or_default();
+            its.push(at.stored_ref(id, *change));
+        }
+    }
+    all
+}
+
+/// Sends the stored answers `asked`, each to the agent that asked. What a
+/// server that does not answer has stays stored, with why.
+pub async fn send_stored(asked: Vec<Shown>) -> SentStored {
+    let mut all = SentStored::default();
+    for (server, asks) in by_server(&asked) {
+        match ahjo::send_stored(&server, asks.clone()).await {
+            Ok(done) => {
+                all.sent.extend(done.sent);
+                all.refused.extend(done.refused);
+            }
+            Err(e) => {
+                let why =
+                    |it: StoredRef| (format!("{server}/{}", it.desk), it.id, e.message.clone());
+                all.refused.extend(asks.into_iter().map(why));
+            }
+        }
+    }
+    all
+}
+
+/// Drops the stored answers `asked` without sending them.
+pub async fn drop_stored(asked: Vec<Shown>) -> Result<(), Error> {
+    for (server, asks) in by_server(&asked) {
+        ahjo::drop_stored(&server, asks).await?;
+    }
+    Ok(())
+}
+
+/// Tells the session `to` on `node` of the stored answers `asked` as his
+/// thinking, in one message. They stay stored, and one that could not be
+/// told is forgotten.
+pub async fn discuss(
+    node: String,
+    to: Running,
+    asked: Vec<Shown>,
+    note: String,
+) -> Result<(), Error> {
+    let (mut begun, mut texts) = (vec![], vec![]);
+    let mut told = Ok(());
+    for (server, asks) in by_server(&asked) {
+        match ahjo::discuss(&server, asks, &to.name, &note).await {
+            Ok(it) => {
+                begun.push((server, it.discussion.id));
+                texts.extend(it.text);
+            }
+            Err(e) => {
+                told = Err(e);
+                break;
+            }
+        }
+    }
+    if told.is_ok() {
+        told = tell(node, to.id, texts.join("\n\n")).await;
+    }
+    if told.as_ref().is_err_and(|e| !may_have_arrived(e)) {
+        for (server, id) in begun {
+            // It says only what was shared, which nothing waits for.
+            if let Err(e) = ahjo::drop_discussion(&server, id).await {
+                log::warn!("a discussion that was not told stays recorded: {e}");
+            }
+        }
+    }
+    told
+}
+
+/// What to tell the session of a discussion begun on the browser page, when
+/// this app is the one to tell it.
+pub async fn take_discussion(base: String, id: i64) -> Result<Option<String>, Error> {
+    match At::of(&base) {
+        Some(at) => ahjo::take_discussion(at.server, id).await,
+        None => Ok(None),
+    }
+}
+
+/// Its session could not be told: nothing was shared.
+pub async fn drop_discussion(base: String, id: i64) -> Result<(), Error> {
+    match At::of(&base) {
+        Some(at) => ahjo::drop_discussion(at.server, id).await,
+        None => Ok(()),
+    }
+}
+
 /// An ask whose session is still to be told of an answer given elsewhere.
 #[derive(Clone, Debug)]
 pub struct Untold {
@@ -1299,11 +1447,12 @@ pub fn aside_line(base: &str, id: &str, round: u32) -> String {
 }
 
 /// The asks of the desk at `base` whose session is still to be told of an
-/// answer he gave in a chat or on the browser page.
-pub async fn untold(base: String) -> Result<Vec<Untold>, Error> {
+/// answer he gave in a chat or on the browser page, and the sessions to be
+/// told what he wants to discuss with them, begun on that page.
+pub async fn untold(base: String) -> Result<(Vec<Untold>, Vec<Discussion>), Error> {
     match At::of(&base) {
         Some(at) => at.untold().await,
-        None => Ok(vec![]),
+        None => Ok((vec![], vec![])),
     }
 }
 

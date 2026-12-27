@@ -657,6 +657,23 @@ pub fn state_dot(colour: Hsla) -> Div {
         .bg(colour)
 }
 
+/// The box of a row that several are chosen among, ticked when it `is_on`.
+pub fn tick(t: &Theme, is_on: bool) -> Div {
+    div()
+        .flex_none()
+        .size(px(14.))
+        .rounded(px(size::RADIUS_SMALL))
+        .border_1()
+        .border_color(if is_on { t.accent } else { t.text2 })
+        .when(is_on, |d| d.bg(t.accent))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size::TINY))
+        .text_color(t.on_accent())
+        .when(is_on, |d| d.child("✓"))
+}
+
 /// A popup's frame: raised surface, hairline, shadow.
 pub fn panel(t: &Theme) -> Div {
     div()

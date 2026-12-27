@@ -55,6 +55,14 @@ pub const LIST_THUMBS: f32 = 280.;
 /// The room around the list's rows, which stand as cards (half of it
 /// between them).
 pub const LIST_PAD: f32 = 6.;
+/// The most of the list's height the stored answers take before they scroll.
+pub const STORED_SHARE: f32 = 0.45;
+/// The room of a stored answer's tick, before its row.
+pub const TICK_ROOM: f32 = 26.;
+/// How a row shows while its answer is on its way.
+pub const GOING: f32 = 0.6;
+/// The popup that picks who hears the stored answers.
+pub const DISCUSS_W: f32 = 380.;
 /// The settings menu.
 pub const MENU_W: f32 = 300.;
 /// A mark's words, written in a card beside the mark.

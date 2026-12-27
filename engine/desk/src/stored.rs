@@ -198,19 +198,21 @@ impl Store {
     }
 
     /// Shares copies of these stored answers with one session, which a Desk
-    /// app is to tell. They stay stored.
+    /// app is to tell, or whoever asks when it `tells` the session itself:
+    /// only then is there something to tell here. They stay stored.
     pub fn discuss(
         &self,
         asked: &[StoredRef],
         session: &str,
         note: &str,
-    ) -> Result<Discussion, Error> {
+        tells: bool,
+    ) -> Result<(Discussion, Option<Discussed>), Error> {
         check_session(Some(session), None)?;
         text(note, "Note", TEXT)?;
         if asked.is_empty() {
             return Err(bad("Choose at least one stored answer to discuss"));
         }
-        let id = self.write(|tx| {
+        let (id, taken) = self.write(|tx| {
             let bundle = new_bundle(tx, "discuss", note.trim(), Some(session))?;
             for it in once(asked) {
                 let (desk_id, desk) = self.desk(&it.desk)?;
@@ -231,13 +233,15 @@ impl Store {
                     }
                 }
             }
-            Ok(bundle)
+            let taken = match tells {
+                true => self.take_up(tx, bundle)?,
+                false => None,
+            };
+            Ok((bundle, taken))
         })?;
         self.stored_changed();
-        Ok(Discussion {
-            id,
-            session: session.to_owned(),
-        })
+        let session = session.to_owned();
+        Ok((Discussion { id, session }, taken))
     }
 
     /// What sessions are still to be told of this desk's stored answers.
@@ -263,50 +267,52 @@ impl Store {
     /// What to tell the session of a discussion, when whoever asks is the one
     /// to tell it: the first who asks is, and nobody after.
     pub fn take_discussion(&self, id: i64) -> Result<Option<Discussed>, Error> {
-        let taken = self.write(|tx| {
-            let its: Option<(String, String)> = tx
-                .query_row(
-                    "UPDATE bundle SET sent_at = ?2 WHERE id = ?1 AND purpose = 'discuss' \
-                     AND sent_at IS NULL RETURNING receiver, note",
-                    params![id, now()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(failed)?;
-            let Some((session, note)) = its else {
-                return Ok(None);
-            };
-            let mut found = tx
-                .prepare(
-                    "SELECT desk, number, bundle, ask, round, '', content FROM bundle_round \
-                     JOIN ask ON ask.id = ask WHERE bundle = ?1 ORDER BY bundle_round.rowid",
-                )
-                .map_err(failed)?;
-            let rows = found.query_map([id], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    as_row(row, 2)?,
-                ))
-            });
-            let rows: Vec<(i64, i64, Row)> = rows.and_then(Iterator::collect).map_err(failed)?;
-            let mut asks = Vec::new();
-            for (desk, number, row) in rows {
-                let Some((desk_id, desk)) = self.desk_of(desk) else {
-                    continue;
-                };
-                let id = format!("{}{number}", desk.prefix);
-                let (_, ask) = read(tx, desk_id, desk, &id)?;
-                asks.extend(as_answered(ask, &row, row.held(&id)?));
-            }
-            Ok(Some(Discussed {
-                session,
-                note,
-                asks,
-            }))
-        })?;
+        let taken = self.write(|tx| self.take_up(tx, id))?;
         self.stored_changed();
         Ok(taken)
+    }
+
+    fn take_up(&self, tx: &Transaction, id: i64) -> Result<Option<Discussed>, Error> {
+        let its: Option<(String, String)> = tx
+            .query_row(
+                "UPDATE bundle SET sent_at = ?2 WHERE id = ?1 AND purpose = 'discuss' \
+                 AND sent_at IS NULL RETURNING receiver, note",
+                params![id, now()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(failed)?;
+        let Some((session, note)) = its else {
+            return Ok(None);
+        };
+        let mut found = tx
+            .prepare(
+                "SELECT desk, number, bundle, ask, round, '', content FROM bundle_round \
+                 JOIN ask ON ask.id = ask WHERE bundle = ?1 ORDER BY bundle_round.rowid",
+            )
+            .map_err(failed)?;
+        let rows = found.query_map([id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                as_row(row, 2)?,
+            ))
+        });
+        let rows: Vec<(i64, i64, Row)> = rows.and_then(Iterator::collect).map_err(failed)?;
+        let mut asks = Vec::new();
+        for (desk, number, row) in rows {
+            let Some((desk_id, desk)) = self.desk_of(desk) else {
+                continue;
+            };
+            let id = format!("{}{number}", desk.prefix);
+            let (_, ask) = read(tx, desk_id, desk, &id)?;
+            asks.extend(as_answered(ask, &row, row.held(&id)?));
+        }
+        Ok(Some(Discussed {
+            session,
+            note,
+            asks,
+        }))
     }
 
     /// Its session could not be told: nothing was shared.

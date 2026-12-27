@@ -25,7 +25,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use stored::{
     DiscussionDrop, DiscussionDropped, DiscussionTake, DiscussionTaken, SentAnswer, StoredDiscuss,
-    StoredDrop, StoredDropped, StoredList, StoredListed, StoredSave, StoredSend, StoredSent,
+    StoredDiscussed, StoredDrop, StoredDropped, StoredList, StoredListed, StoredSave, StoredSend,
+    StoredSent,
 };
 pub use world::{LOOPS, PLACES, World};
 
@@ -740,7 +741,7 @@ ahjo_core::typed_commands! {
     StoredList => "stored_list", StoredListed;
     StoredSend => "stored_send", StoredSent;
     StoredDrop => "stored_drop", StoredDropped;
-    StoredDiscuss => "stored_discuss", Discussion;
+    StoredDiscuss => "stored_discuss", StoredDiscussed;
     DiscussionTake => "discussion_take", DiscussionTaken;
     DiscussionDrop => "discussion_drop", DiscussionDropped;
     InboxList => "inbox_list", InboxListed;

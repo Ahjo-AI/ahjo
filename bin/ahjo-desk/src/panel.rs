@@ -547,13 +547,14 @@ impl DeskApp {
             _ => String::new(),
         };
         let send_word = if grill {
-            format!("Send {} of {}", draft.answered(ask), ask.questions.len())
+            let (said, all) = (draft.answered(ask), ask.questions.len());
+            format!("Send answer · {said} of {all}")
         } else if hands {
             "Send back".into()
         } else if paper {
             "Send my marks only".into()
         } else {
-            "Send".into()
+            "Send answer".into()
         };
         // Send stands ready only once there is something to send: before
         // anything is chosen, written or marked it is a plain button.
@@ -577,6 +578,12 @@ impl DeskApp {
         .debug_selector(|| "send".into())
         .tooltip(kit::tip(format!("{key}{told}")))
         .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.send(Verdict::Send, cx)));
+        let store = self.stores(ask).then(|| {
+            big(button(t, "store", "Store answer", Kind::Plain), t)
+                .debug_selector(|| "store".into())
+                .tooltip(kit::tip("Keep it here, and tell nobody yet · Ctrl+S"))
+                .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.store(cx)))
+        });
         let running = ask.check.as_ref().is_some_and(|c| c.running);
         let done = hands.then(|| {
             big(
@@ -626,9 +633,9 @@ impl DeskApp {
         let close = notice.then(|| {
             big(button(t, "close-work", "Close work", Kind::Primary), t)
                 .debug_selector(|| "close-work".into())
-                .tooltip(kit::tip(
-                    "Closes this notice for good, after a moment to undo, and ends the sessions named above; your words are kept with the work",
-                ))
+                .tooltip(kit::tip(format!(
+                    "Closes this notice for good, after a moment to undo, and ends the sessions named above; your words are kept with the work · {key}",
+                )))
                 .on_click(
                     cx.listener(|app, _: &ClickEvent, _, cx| app.send(Verdict::CloseWork, cx)),
                 )
@@ -735,9 +742,9 @@ impl DeskApp {
                 if notice {
                     d.children(close).children(back)
                 } else if paper {
-                    d.children(good).children(again).child(send)
+                    d.children(good).children(again).child(send).children(store)
                 } else {
-                    d.child(send).children(done).children(good)
+                    d.child(send).children(store).children(done).children(good)
                 }
             })
             .children(rest)

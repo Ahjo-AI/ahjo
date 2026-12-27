@@ -30,6 +30,7 @@ pub mod settings;
 pub mod sheet;
 pub mod sound;
 pub mod stage;
+pub mod stored;
 pub mod tokens;
 pub mod video;
 pub mod views;

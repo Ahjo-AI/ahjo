@@ -323,24 +323,12 @@ impl Finder {
             .when(chosen && !rows.is_lit(&c.id), |d| d.bg(t.raised))
             .when(self.several && !first, |d| {
                 d.child(
-                    div()
+                    kit::tick(t, chosen)
                         .id(SharedString::from(format!("{}-mark-{}", self.name, c.id)))
                         .debug_selector({
                             let s = format!("{}-mark-{}", self.name, c.id);
                             move || s.clone()
                         })
-                        .flex_none()
-                        .size(px(14.))
-                        .rounded(px(size::RADIUS_SMALL))
-                        .border_1()
-                        .border_color(if chosen { t.accent } else { t.text2 })
-                        .when(chosen, |d| d.bg(t.accent))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(size::TINY))
-                        .text_color(t.on_accent())
-                        .when(chosen, |d| d.child("✓"))
                         .on_click(mark),
                 )
             })

@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use ahjo_desk_model::{Ask, Copied, GrillAnswer, Mark, Stored, StoredRef, StoredRefused, Verdict};
+use ahjo_desk_model::{
+    Ask, Copied, Discussion, GrillAnswer, Mark, Stored, StoredRef, StoredRefused, Verdict,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -89,7 +91,7 @@ pub struct StoredDrop {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StoredDropped {}
 
-/// Share copies of stored answers with one session, as thinking and not as decisions. A Desk app tells it, once it has taken the telling with discussion_take. The answers stay stored.
+/// Share copies of stored answers with one session, as thinking and not as decisions. Unless the caller tells it, a Desk app does, once it has taken the telling with discussion_take. The answers stay stored.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StoredDiscuss {
@@ -99,6 +101,17 @@ pub struct StoredDiscuss {
     pub session: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// The caller tells the session itself, and gets what to tell it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tells: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoredDiscussed {
+    pub discussion: Discussion,
+    /// The whole message for the session, for a caller that tells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// Take it on to tell a session of a discussion. Only the first who asks is to tell it: whoever gets no text tells nobody.
