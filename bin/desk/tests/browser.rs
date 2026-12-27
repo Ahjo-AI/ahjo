@@ -158,6 +158,7 @@ fn a_page_left_open_hears_of_a_change_at_once_and_knows_which_list_is_newer() {
             desk,
             after,
             started: None,
+            stored: None,
             seconds,
         };
         home.call(&asked).unwrap()

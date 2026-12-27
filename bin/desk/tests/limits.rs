@@ -350,6 +350,7 @@ fn what_was_acknowledged_outlives_every_kill_under_mixed_use() {
                     desk: Some(key(0)),
                     after,
                     started: None,
+                    stored: None,
                     seconds: Some(0.2),
                 };
                 let list = AskList {
@@ -464,7 +465,9 @@ fn a_full_disk_refuses_a_write_says_so_and_keeps_what_was_there() {
     let before = listed();
     assert_eq!(before.lines().count(), kept);
     assert!((1..kept).all(|n| before.contains(&format!("During {n}"))));
-    assert_eq!(home.run(&["answer", "Q1", "--comment", &question]).2, 1);
+    // Longer than what there was no room for: an ask holds more than its question.
+    let comment = question.repeat(2);
+    assert_eq!(home.run(&["answer", "Q1", "--comment", &comment]).2, 1);
     assert!(home.desk(&["show", "Q1"]).contains("Before"));
     drop(server);
 

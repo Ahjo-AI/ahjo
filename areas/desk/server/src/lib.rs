@@ -83,6 +83,7 @@ mod paintings;
 mod pictures;
 mod records;
 mod settings;
+mod stored;
 mod wire;
 mod work;
 
@@ -355,12 +356,20 @@ impl Area for Desk {
                     id: ask.id,
                 };
                 let asks = store.untold(desk)?.into_iter().map(line).collect();
-                Ok(UntoldListed { asks })
+                let discussions = store.discussions(desk)?;
+                Ok(UntoldListed { asks, discussions })
             }),
             self.command(Effect::Writes, |store, desk, asked: UntoldTake| {
                 let ask = store.take_telling(desk, &asked.id, asked.round)?;
                 Ok(UntoldTaken { ask })
             }),
+            self.store_answer(),
+            self.stored(),
+            self.send_stored(),
+            self.drop_stored(),
+            self.discuss(),
+            self.take_discussion(),
+            self.drop_discussion(),
             self.command(Effect::Reads, |store, desk, asked: InboxList| {
                 let (asks, upto) = store.inbox(desk, &asked.reader)?;
                 Ok(InboxListed {
@@ -646,10 +655,13 @@ impl Desk {
                 let is_restarted = asked.started.is_some_and(|seen| seen != started);
                 loop {
                     let (store, desk) = (store.clone(), desk.clone());
+                    let stored = asked.stored.map(|_| store.stored_change());
                     let change = blocking(move || store.change(&desk)).await?;
-                    if is_restarted || asked.after != Some(change) || wait.is_over {
+                    let has_changed = asked.after != Some(change) || asked.stored != stored;
+                    if is_restarted || has_changed || wait.is_over {
                         return Ok::<_, Error>(DeskChanged {
                             change,
+                            stored,
                             started,
                             page: browser::BUILD.clone(),
                         });
@@ -803,7 +815,7 @@ async fn blocking<T: Send + 'static>(
 
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
-        "old_round" | "ask_changed" => StatusCode::CONFLICT,
+        "old_round" | "ask_changed" | "stored_changed" => StatusCode::CONFLICT,
         "media_away" => StatusCode::SERVICE_UNAVAILABLE,
         "unknown_ask" | "unknown_desk" | "no_copy" => StatusCode::NOT_FOUND,
         "store_failed" | "not_drawn" | "changed_copy" => StatusCode::INTERNAL_SERVER_ERROR,

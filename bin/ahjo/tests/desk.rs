@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::process::Command;
 
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskCreate, AskEnd, AskMark, AskShow, Draft, End, MEDIA_PATH, Mark,
+    Ask, AskAnswer, AskCreate, AskEnd, AskMark, AskShow, Draft, End, MEDIA_PATH, Mark, StoredSave,
 };
 use ahjo_node_kit::product::{self, Instance};
 use ahjo_testkit::{process::Node, tmux::Server};
@@ -445,6 +445,34 @@ async fn a_long_ask_is_short_until_full_asks_for_it() {
     }
     let whole = desk.read("ask_read", long).await.unwrap();
     assert!(whole["text"].as_str().unwrap().ends_with("The last line\n"));
+}
+
+/// An answer the user stored is no chat's to see, and none runs what shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_is_told_nothing_of_a_stored_answer() {
+    let Some(desk) = Desk::start("ahjo-desk-stored", "").await else {
+        return;
+    };
+    desk.post("lamps", None, gate()).await;
+    let one = json!({ "id": "L1", "full": true });
+    let mut before = Vec::new();
+    for tool in ["ask_show", "ask_read"] {
+        before.push(desk.read(tool, one.clone()).await.unwrap());
+    }
+    before.push(desk.read("ask_list", json!({})).await.unwrap());
+    let stored = json!({ "desk": "lamps", "id": "L1", "round": 1, "verdict": "pick",
+        "options": ["Oak"], "comment": "secretly" });
+    let stored: StoredSave = serde_json::from_value(stored).unwrap();
+    desk.instance.call(&stored).await.unwrap();
+    for (tool, before) in ["ask_show", "ask_read"].iter().zip(&before) {
+        assert_eq!(desk.read(tool, one.clone()).await.unwrap(), *before);
+    }
+    assert_eq!(desk.read("ask_list", json!({})).await.unwrap(), before[2]);
+    let found = desk.read("ask_search", json!({ "words": "secretly" }));
+    assert_eq!(found.await.unwrap()["total"], 0);
+    let listed = desk.read("stored_list", json!({ "desk": "lamps" })).await;
+    let [code, why] = listed.unwrap_err();
+    assert!(!why.contains("secretly"), "{code}: {why}");
 }
 
 /// A chat answers what is open, never in place of an answer there is, and

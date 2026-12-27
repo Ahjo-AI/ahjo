@@ -29,7 +29,7 @@ use tempfile::NamedTempFile;
 use crate::copies::{NEAR, PART, is_hash, place, put, read, synced, written};
 use crate::old::Came;
 use crate::store::{FILE, SCHEMA, Store, failed};
-use crate::{Copies, Patient, store};
+use crate::{Copies, Patient, store, stored};
 
 const OWNER: &str = "ahjo-desk";
 const WHOLE: &str = "backup.json";
@@ -158,7 +158,7 @@ impl Store {
     }
 
     /// Clears away the copies that came more than a day ago and that no
-    /// round or answer of any desk names, and says how many. Those that were
+    /// round or answer of any desk names, sent or stored, and says how many. Those that were
     /// there before the first record stay: new records may stand beside the
     /// copies of lost ones, whose database may yet be found.
     pub fn clear_unnamed(&self, copies: &Copies) -> Result<usize, Error> {
@@ -365,6 +365,7 @@ fn named(db: &Connection) -> Result<Vec<(String, Copied)>, Error> {
         };
         files.extend(own.into_iter().map(|file| (ask.clone(), file)));
     }
+    files.extend(stored::attached(db)?);
     Ok(files)
 }
 

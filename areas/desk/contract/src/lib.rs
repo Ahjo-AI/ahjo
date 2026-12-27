@@ -8,11 +8,13 @@
 //! `unknown_ask`, `unknown_desk`, `which_desk`, `old_round` (the ask has a
 //! newer round, which the message names), `ask_changed` (the same for its
 //! change number), `not_drawn` (a marked picture could not
-//! be kept), `no_check` (what an ask is checked against does not read) and `store_failed`.
+//! be kept), `stored_changed` (a stored answer is no longer the one the user
+//! was shown), `no_check` (what an ask is checked against does not read) and `store_failed`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+mod stored;
 mod world;
 
 use std::path::PathBuf;
@@ -21,6 +23,10 @@ pub use ahjo_core::TypedCommand;
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use stored::{
+    DiscussionDrop, DiscussionDropped, DiscussionTake, DiscussionTaken, SentAnswer, StoredDiscuss,
+    StoredDrop, StoredDropped, StoredList, StoredListed, StoredSave, StoredSend, StoredSent,
+};
 pub use world::{LOOPS, PLACES, World};
 
 /// What the desk area gives the other areas of a node whose connectors have
@@ -215,6 +221,9 @@ pub struct DeskWait {
     /// The last change already seen. Left out, it answers at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<i64>,
+    /// Wait for changes to the user's stored answers too: the last one seen, or 0. Only what the user answers in asks for these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored: Option<i64>,
     /// The server's start it was seen under. Under another, it answers at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started: Option<String>,
@@ -226,6 +235,9 @@ pub struct DeskWait {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeskChanged {
     pub change: i64,
+    /// The last change to stored answers, when that was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<i64>,
     /// Names this start of the server.
     pub started: String,
     /// The build of the browser page this server has. An open page of another one loads itself again.
@@ -606,6 +618,9 @@ pub struct UntoldList {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UntoldListed {
     pub asks: Vec<Untold>,
+    /// Stored answers that a session is still to be told, to discuss them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discussions: Vec<Discussion>,
 }
 
 /// An ask whose session is still to be told of its answer.
@@ -721,6 +736,13 @@ ahjo_core::typed_commands! {
     AskEnd => "ask_end", Ask;
     UntoldList => "untold_list", UntoldListed;
     UntoldTake => "untold_take", UntoldTaken;
+    StoredSave => "stored_save", Stored;
+    StoredList => "stored_list", StoredListed;
+    StoredSend => "stored_send", StoredSent;
+    StoredDrop => "stored_drop", StoredDropped;
+    StoredDiscuss => "stored_discuss", Discussion;
+    DiscussionTake => "discussion_take", DiscussionTaken;
+    DiscussionDrop => "discussion_drop", DiscussionDropped;
     InboxList => "inbox_list", InboxListed;
     InboxMarkSeen => "inbox_mark_seen", InboxSeen;
 }

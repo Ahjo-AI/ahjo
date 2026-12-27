@@ -13,6 +13,7 @@ mod draft;
 mod found;
 mod mark;
 mod option;
+mod stored;
 mod text;
 
 pub use answer::{
@@ -27,6 +28,7 @@ pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftRe
 pub use found::AskFound;
 pub use mark::{Mark, MarkKind, Stamp};
 pub use option::{label, letter, recommended};
+pub use stored::{Discussion, Stored, StoredRef, StoredRefused};
 pub use text::ReadBy;
 
 /// Every word of `text`, on one line.

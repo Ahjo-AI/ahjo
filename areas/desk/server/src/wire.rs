@@ -34,6 +34,8 @@ on_desk!(
     AskComment,
     AskTake,
     AttachmentList,
+    StoredSave,
+    StoredList,
     UntoldList,
     UntoldTake,
     InboxList,

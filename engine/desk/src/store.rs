@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,19 +14,20 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use ahjo_desk_model::{
-    Answer, Ask, AskFound, Comment, Draft, Dropped, JobCheck, Links, Mark, Posted, Round, Status,
-    Tmux,
+    Answer, Ask, AskFound, COMMAND_LINE, Comment, Draft, Dropped, JobCheck, Links, Mark, Posted,
+    Round, Status, Tmux,
 };
 
 use crate::deliveries::queue;
 use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over, check_is_open};
 use crate::old::Came;
+use crate::stored;
 
 /// The file in the data folder that holds the records.
 pub(crate) const FILE: &str = "desk.sqlite";
 /// What `PRAGMA user_version` says of a file this code reads.
-pub(crate) const SCHEMA: i64 = 1;
+pub(crate) const SCHEMA: i64 = 2;
 
 /// One desk, as the server's config names it.
 #[derive(Clone, Debug)]
@@ -105,6 +107,9 @@ pub struct Store {
     db: Mutex<Connection>,
     desks: BTreeMap<String, (i64, Desk)>,
     changed: watch::Sender<()>,
+    /// Counts the changes to stored answers. It starts at the time the
+    /// records were opened, so it never goes back.
+    pub(crate) stored: AtomicI64,
     opened: String,
 }
 
@@ -125,8 +130,13 @@ impl Store {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(failed)?;
         match version {
-            0 => {
-                tx.execute_batch(include_str!("schema.sql"))
+            0..SCHEMA => {
+                if version == 0 {
+                    tx.execute_batch(include_str!("schema.sql"))
+                        .map_err(failed)?;
+                }
+                // Version 1 held no stored answers.
+                tx.execute_batch(include_str!("stored.sql"))
                     .map_err(failed)?;
                 tx.pragma_update(None, "user_version", SCHEMA)
                     .map_err(failed)?;
@@ -156,6 +166,7 @@ impl Store {
             db: Mutex::new(db),
             desks: known,
             changed: watch::Sender::new(()),
+            stored: AtomicI64::new(i64::try_from(now.as_millis()).unwrap_or_default()),
             opened: format!("{:x}", now.as_nanos()),
         })
     }
@@ -218,9 +229,21 @@ impl Store {
         seen: Seen,
         draft: DraftAnswer,
     ) -> Result<Ask, Error> {
-        self.add(desk, id, seen, "answered", |ask| {
-            content(&draft.checked(ask)?)
-        })
+        let (desk_id, desk) = self.desk(desk)?;
+        // An answer that an agent records for the user is not what they
+        // stored: that stays theirs to send or drop.
+        let is_the_users = draft.via.as_deref() != Some(COMMAND_LINE);
+        let (ask, was_stored) = self.write(|tx| {
+            let (key, ask) = read(tx, *desk_id, desk, id)?;
+            seen.check(&ask)?;
+            let ask = send(tx, *desk_id, desk, key, ask, draft, None)?;
+            let was_stored = is_the_users && stored::forget(tx, key)?;
+            Ok((ask, was_stored))
+        })?;
+        if was_stored {
+            self.stored_changed();
+        }
+        Ok(ask)
     }
 
     /// Records the user's answer that somebody else sends for the user: to
@@ -466,6 +489,19 @@ impl Store {
         Ok(found.collect())
     }
 
+    /// A number that is higher after each change to a stored answer, or to
+    /// what is to be discussed, of any desk.
+    pub fn stored_change(&self) -> i64 {
+        self.stored.load(Ordering::SeqCst)
+    }
+
+    /// Tells whoever follows the stored answers of a change that is on the
+    /// disk.
+    pub(crate) fn stored_changed(&self) {
+        self.stored.fetch_add(1, Ordering::SeqCst);
+        self.changed.send_replace(());
+    }
+
     /// The configured desk whose row is `id`.
     pub(crate) fn desk_of(&self, id: i64) -> Option<(i64, &Desk)> {
         (self.desks.values())
@@ -640,6 +676,36 @@ pub(crate) fn next_number(db: &Connection, desk_id: i64, desk: &Desk) -> Result<
     .map_err(failed)
 }
 
+/// Records the user's answer to the round `ask` is at, with `marks` in place
+/// of those there when it brings its own, and queues who is to hear of it.
+/// Every answer goes this way, stored first or not.
+pub(crate) fn send(
+    tx: &Transaction,
+    desk_id: i64,
+    desk: &Desk,
+    key: i64,
+    mut ask: Ask,
+    draft: DraftAnswer,
+    marks: Option<Vec<Mark>>,
+) -> Result<Ask, Error> {
+    let had = ask.now.marks.clone();
+    let answer = draft.checked_with(&mut ask, marks)?;
+    let round = ask.now.round;
+    if ask.now.marks != had {
+        record(tx, desk_id, key, round, "marked", &content(&ask.now.marks)?)?;
+    }
+    record(tx, desk_id, key, round, "answered", &content(&answer)?)?;
+    let (_, ask) = read(tx, desk_id, desk, &ask.id)?;
+    queue(tx, desk, key, &ask, "answered")?;
+    Ok(ask)
+}
+
+/// Now, as records say it.
+pub(crate) fn now() -> String {
+    let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3f+00:00");
+    now.to_string()
+}
+
 /// Adds one record, under the desk's next change number.
 fn record(
     tx: &Transaction,
@@ -649,13 +715,12 @@ fn record(
     kind: &str,
     content: &str,
 ) -> Result<(), Error> {
-    let at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3f+00:00");
     tx.execute(
         "INSERT INTO record (desk, change, ask, round, kind, at, content) VALUES \
          (?1, (SELECT max(coalesce(max(change), 0), \
              coalesce((SELECT change FROM imported WHERE desk = ?1), 0)) + 1 \
              FROM record WHERE desk = ?1), ?2, ?3, ?4, ?5, ?6)",
-        params![desk, ask, round, kind, at.to_string(), content],
+        params![desk, ask, round, kind, now(), content],
     )
     .map_err(failed)?;
     Ok(())

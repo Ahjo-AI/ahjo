@@ -7,6 +7,9 @@
 //! A record is never changed: an answer changed is a new record, and an
 //! ask's status is worked out from its records. The database itself refuses
 //! the rest (`schema.sql`).
+//!
+//! An answer the user stores without sending is no record: it is kept apart
+//! (`stored.sql`), overwritten, and becomes a record when it is sent.
 
 mod backup;
 mod copies;
@@ -17,6 +20,7 @@ mod old;
 mod page;
 mod patient;
 mod store;
+mod stored;
 
 pub use backup::{Backed, Lack, Source};
 pub use copies::{Copies, Incoming, Waiting, read as hash};
@@ -26,3 +30,4 @@ pub use old::{Imported, Old};
 pub use page::{About, page};
 pub use patient::Patient;
 pub use store::{Desk, End, Jobs, Store};
+pub use stored::{Discussed, SentStored};

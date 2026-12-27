@@ -454,7 +454,7 @@ fn shown(
 }
 
 /// A file's name as it stands in an address.
-fn in_path(name: &str) -> String {
+pub(crate) fn in_path(name: &str) -> String {
     let parts: Vec<String> = name.split('/').map(in_address).collect();
     parts.join("/")
 }

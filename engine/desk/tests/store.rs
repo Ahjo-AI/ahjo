@@ -198,7 +198,7 @@ fn records_of_a_newer_version_are_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     drop(open(dir.path()));
     let file = rusqlite::Connection::open(dir.path().join("desk.sqlite")).unwrap();
-    file.pragma_update(None, "user_version", 2).unwrap();
+    file.pragma_update(None, "user_version", 3).unwrap();
     let refused = Store::open(dir.path(), Vec::new()).err().unwrap();
     assert_eq!(refused.code, "newer_data");
 }
@@ -641,4 +641,82 @@ fn an_answer_given_elsewhere_is_taken_to_be_told_once() {
     next.bead = None;
     store.post("lamps", next, Some("L2")).unwrap();
     assert!(untold(&store).is_empty());
+}
+
+/// The user's desks were made before answers could be stored.
+#[test]
+fn records_of_the_first_version_are_kept_and_take_stored_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let ask = store.post("lamps", draft("Which wood?"), None).unwrap();
+    drop(store);
+    let file = rusqlite::Connection::open(dir.path().join("desk.sqlite")).unwrap();
+    file.execute_batch(
+        "DROP TABLE bundle_round; DROP TABLE bundle; DROP TABLE answer; PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(file);
+    let store = open(dir.path());
+    assert_eq!(store.ask("lamps", "L1").unwrap(), ask);
+    let stored = store.store_answer("lamps", "L1", saw(&ask), pick("Oak"), Vec::new());
+    assert_eq!(stored.unwrap().answer.options, ["Oak"]);
+}
+
+#[test]
+fn a_stored_answer_is_overwritten_and_goes_when_its_ask_is_answered_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let ask = store.post("lamps", draft("Which wood?"), None).unwrap();
+    let put = |option: &str| {
+        store
+            .store_answer("lamps", "L1", saw(&ask), pick(option), Vec::new())
+            .unwrap()
+    };
+    let first = put("Oak");
+    let second = put("Ash");
+    assert_eq!(store.stored("lamps").unwrap(), [second.clone()]);
+    // Who had the first in front of them sends neither.
+    let of = |it: &ahjo_desk_model::Stored| ahjo_desk_model::StoredRef {
+        desk: it.desk.clone(),
+        id: it.id.clone(),
+        change: it.change,
+    };
+    let done = store.send_stored(&[of(&first)], None).unwrap();
+    assert_eq!((done.sent.len(), done.refused.len()), (0, 1));
+    assert_eq!(store.change("lamps").unwrap(), ask.revision);
+
+    store.answer("lamps", "L1", saw(&ask), pick("Oak")).unwrap();
+    assert!(store.stored("lamps").unwrap().is_empty());
+    let done = store.send_stored(&[of(&second)], None).unwrap();
+    assert_eq!((done.sent.len(), done.refused.len()), (0, 0));
+    let refused = store.store_answer("lamps", "L1", saw(&ask), pick("Oak"), Vec::new());
+    assert_eq!(refused.unwrap_err().code, "not_open");
+}
+
+/// What was stored on a round that is over stays, also when the ask ends.
+#[test]
+fn a_stored_answer_outlives_its_round_and_its_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let ask = store.post("lamps", draft("Which wood?"), None).unwrap();
+    let mut words = pick("Oak");
+    words.comment = "It lasts".into();
+    store
+        .store_answer("lamps", "L1", saw(&ask), words, Vec::new())
+        .unwrap();
+    let mut next = draft("Which wood, sanded?");
+    next.bead = None;
+    store.post("lamps", next, Some("L1")).unwrap();
+    let why = |store: &Store| {
+        let stored = store.stored("lamps").unwrap();
+        assert_eq!(
+            (stored[0].round, &*stored[0].answer.comment),
+            (1, "It lasts")
+        );
+        stored[0].refused.clone().unwrap()
+    };
+    assert!(why(&store).contains("new round, 2"));
+    store.end("lamps", "L1", ANY, End::Withdraw).unwrap();
+    assert!(why(&store).contains("withdrawn"));
+    assert_eq!(why(&open(dir.path())), why(&store));
 }

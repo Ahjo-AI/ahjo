@@ -141,6 +141,20 @@ impl DraftAnswer {
         Err(bad(refused))
     }
 
+    /// The answer, if the round `ask` is at takes it with `marks` in place of
+    /// those there, which `ask` then has.
+    pub(crate) fn checked_with(
+        self,
+        ask: &mut Ask,
+        marks: Option<Vec<Mark>>,
+    ) -> Result<Answer, Error> {
+        if let Some(given) = marks {
+            check_is_not_over(ask)?;
+            ask.now.marks = self::marks(given, &ask.now)?;
+        }
+        self.checked(ask)
+    }
+
     /// The answer to a hands job whose check passed.
     pub(crate) fn of_a_job(self) -> Answer {
         Answer {
