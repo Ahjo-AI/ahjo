@@ -3535,6 +3535,16 @@ fn files_opened_from_another_page_reuse_a_tab_per_device(cx: &mut TestAppContext
     assert_eq!(labels.len(), 3, "{labels:?}");
     assert!(labels[1..].iter().all(|l| l.starts_with("three.txt on ")));
     assert_ne!(labels[1], labels[2]);
+    // Its node followed no more, the file with unsaved changes stays.
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |hub, cx| {
+            hub.settings.node = "http://127.0.0.1:9".into();
+            hub.connect(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(panel_labels(&shell, cx).len(), 3);
+    assert_eq!(text_of(cx, &three), "edited");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

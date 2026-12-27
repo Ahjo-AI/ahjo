@@ -1197,16 +1197,19 @@ impl FilesPage {
         }
         self.roots(cx);
     }
-    /// The app follows `node` no more: its files close, their unsaved
-    /// changes kept for when it is back, and the list goes to a node that
-    /// is there.
+    /// The app follows `node` no more: its files close, but not one with
+    /// unsaved changes, and the list goes to a node that is there.
     fn leave_node(&mut self, node: &str, cx: &mut Context<Self>) {
-        self.stash(cx);
         let its: Vec<store::tabs::Key> = (self.tabs.open.iter().map(|t| t.key.clone()))
-            .filter(|key| key.0 == node)
+            .filter(|key| key.0 == node && !self.drafts.contains_key(key))
             .collect();
         for key in its {
             self.close_now(key, cx);
+        }
+        if self.tree.node == node {
+            self.place = None;
+            self.place_recent = None;
+            self.place_readme = None;
         }
         if self.tree.node == node
             && let Some(first) = self.host.first(cx)

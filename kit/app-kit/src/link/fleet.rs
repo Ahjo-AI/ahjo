@@ -134,8 +134,13 @@ impl Fleet {
             }
         }
         let c = &mut self.clients[at];
+        let was_open = c.state == LinkState::Open;
         let notices = c.handle(ev);
         let node = c.node();
+        // Another address may be the one it answers at now.
+        if was_open && c.state != LinkState::Open {
+            self.dial_refused();
+        }
         notices.into_iter().map(|n| (node.clone(), n)).collect()
     }
 
