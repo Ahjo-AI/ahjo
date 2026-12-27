@@ -162,6 +162,10 @@ pub fn untyped(why: Untaken, name: &str) -> String {
             "its terminal's server did not answer. What you typed before that may still arrive, \
              so look before you press Enter."
         }
+        Untaken::Refused => {
+            "tmux is in a mode there, such as copy mode, or takes no input. Leave the mode and \
+             paste again."
+        }
     };
     format!("{name} did not get what you typed: {why}")
 }

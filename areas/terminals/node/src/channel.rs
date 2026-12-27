@@ -290,6 +290,7 @@ impl Channel for Terminal {
                         Untaken::HarnessGone => contract::Untaken::AgentQuit,
                         Untaken::GivenUp => contract::Untaken::GivenUp,
                         Untaken::NoAnswer => contract::Untaken::NoAnswer,
+                        Untaken::Refused => contract::Untaken::Refused,
                     };
                     contract::input_untaken(pane, why)
                 }),

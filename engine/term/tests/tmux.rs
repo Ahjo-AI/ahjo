@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ahjo_term::engine::{Engine, PaneUpdate, Sent, Typed, Typist};
+use ahjo_term::engine::{Engine, PaneUpdate, Sent, Typed, Typist, Untaken};
 use ahjo_term::search::Target;
 use ahjo_testkit::tmux::*;
 
@@ -853,6 +853,32 @@ async fn text_sent_to_bash_after_escape_arrives_whole() {
     let sent = engine.deliver(pane, "b-$((40+2))".into(), true).await;
     sent.unwrap().await.expect("tmux took the text");
     read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
+/// A pane in copy mode takes no paste: whoever pasted hears of it, and the
+/// next one lands once the mode is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paste_that_a_tmux_mode_keeps_out_is_told() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let program = "stty raw -echo; printf ready; exec cat";
+    server.run(&["new-session", "-d", "-s", "modes", "-x", "80", program]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "ready").await;
+    server.run(&["copy-mode", "-t", "modes"]);
+    let (untaken, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let by = Typist { pane, untaken };
+    let kept_out = Typed::Paste("lost".into());
+    engine.type_input(pane, kept_out, by.clone()).await.unwrap();
+    assert_eq!(told.recv().await, Some((pane, Untaken::Refused)));
+    server.run(&["send-keys", "-t", "modes", "-X", "cancel"]);
+    let taken = Typed::Paste("landed".into());
+    engine.type_input(pane, taken, by).await.unwrap();
+    read_text(&engine, pane, "readylanded").await;
+    assert!(told.try_recv().is_err());
     engine.stop().await;
 }
 

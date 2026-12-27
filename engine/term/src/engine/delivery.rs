@@ -112,6 +112,9 @@ pub enum Untaken {
     GivenUp,
     /// The terminal's server did not answer, and no more could wait for it.
     NoAnswer,
+    /// tmux would not paste it: a mode such as copy mode takes the pane's
+    /// input, or the pane takes none.
+    Refused,
 }
 
 /// The client a person typed keys at, told when the keys go nowhere.
@@ -607,6 +610,8 @@ struct Current {
     harness_seen: bool,
     pace: Pace,
     done: oneshot::Sender<Heard>,
+    /// Who pasted it, for a person's own paste: nobody waits on `done`.
+    by: Option<Typist>,
     /// See [`Delivery::turn`].
     turn: Arc<AtomicU8>,
     phase: Phase,
@@ -1214,6 +1219,11 @@ impl Deliveries {
         let mut current = self.current.take().expect("a delivery in flight");
         let heard = current.heard();
         let went_in = matches!(heard, Heard::Delivered).then_some(current.pane);
+        if went_in.is_none()
+            && let Some(by) = &current.by
+        {
+            by.tell(Untaken::Refused);
+        }
         let _ = current.done.send(heard);
         self.start_next(session, out, pending);
         went_in
@@ -1224,16 +1234,19 @@ impl Deliveries {
             // Keep the receipt until the paste starts. Dropping it earlier
             // would withdraw the paste before its turn.
             let _receipt;
+            let mut pasted_by = None;
             let delivery = match next {
                 Queued::Delivery(delivery) => delivery,
                 Queued::Input(Input {
                     pane,
                     data: Typed::Paste(text),
+                    by,
                     ..
                 }) => {
                     if text.is_empty() {
                         continue;
                     }
+                    pasted_by = by;
                     let delivery;
                     (delivery, _receipt) = Delivery::new(pane, text, false, None);
                     delivery
@@ -1281,6 +1294,7 @@ impl Deliveries {
                 harness_seen: false,
                 pace,
                 done,
+                by: pasted_by,
                 turn,
                 phase: Phase::Pasting,
                 outstanding: 0,

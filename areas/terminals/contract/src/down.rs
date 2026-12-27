@@ -516,6 +516,7 @@ pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {
                 0 => Untaken::AgentQuit,
                 1 => Untaken::GivenUp,
                 2 => Untaken::NoAnswer,
+                3 => Untaken::Refused,
                 _ => return None,
             },
         },
@@ -556,7 +557,12 @@ mod tests {
 
     #[test]
     fn decodes_each_reason_keys_went_nowhere() {
-        for why in [Untaken::AgentQuit, Untaken::GivenUp, Untaken::NoAnswer] {
+        for why in [
+            Untaken::AgentQuit,
+            Untaken::GivenUp,
+            Untaken::NoAnswer,
+            Untaken::Refused,
+        ] {
             let told = decode(&crate::input_untaken(7, why));
             assert!(matches!(told, Some(Down::InputUntaken { pane: 7, why: w }) if w == why));
         }

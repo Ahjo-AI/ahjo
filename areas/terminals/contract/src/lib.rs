@@ -315,6 +315,9 @@ pub enum Untaken {
     /// The terminal's server did not answer, and no more could wait for it
     /// (2). What it types on goes nowhere too, until it pauses.
     NoAnswer = 2,
+    /// It was a paste, and tmux would not put it in: a mode such as copy mode
+    /// takes the terminal's input, or the terminal takes none (3).
+    Refused = 3,
 }
 
 /// `0x2c`, pane, why u8: what the client typed there went nowhere.
