@@ -215,9 +215,6 @@ pub fn left_at_a_user_gate(root: &std::path::Path, id: &str) {
     for (from, to) in [
         ("verdict", "code_verdict"),
         ("reason", "code_reason"),
-        ("result_encoding", "result_encoding"),
-        ("result_sha256", "result_sha256"),
-        ("gate_binding_id", "gate_binding_id"),
         ("evidence", "evidence"),
     ] {
         request["data"][to] = code["data"][from].clone();

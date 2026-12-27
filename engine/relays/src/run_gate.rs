@@ -112,32 +112,27 @@ pub(crate) fn advance(
                 && e.data.get("kind").and_then(|v| v.as_str()) == Some("judge")
         });
         let result = if gate.kinds.contains(&ahjo_relay_model::GateKind::Code) {
-            let checked = (|| -> Result<(crate::JudgeVerdict, serde_json::Value), String> {
-                let bindings = crate::fault::frozen_bindings(&c.inner.root.join("runs"), id)
-                    .map_err(|e| e.to_string())?;
-                let binding = bindings
-                    .gate_binding(id, relay, gate)
-                    .map_err(|error| error.message)?;
-                crate::code_binding::validate_results(id, relay, &bindings, events)?;
-                let result =
-                    crate::GateEvaluator::evaluate(&crate::CodeGateEvaluator, gate, &input, events)
-                        .map_err(|error| error.message)?;
-                let data = binding.result_data(&input.text, &result)?;
-                Ok((result, data))
-            })();
-            match checked {
-                Ok((result, mut data)) => {
+            match crate::GateEvaluator::evaluate(&crate::CodeGateEvaluator, gate, &input, events) {
+                Ok(result) => {
                     if prior_code.is_none() {
-                        data["input_ref"] =
-                            serde_json::to_value(&input).map_err(io::Error::other)?;
-                        let mut event = event("gate_kind_result", &gate.id, 0, data);
+                        let evidence = [crate::GateEvidence {
+                            kind: "text".into(),
+                            text: result.reason.clone(),
+                        }];
+                        let mut event = event(
+                            "gate_kind_result",
+                            &gate.id,
+                            0,
+                            json!({"kind":"code","verdict":result.verdict,"reason":result.reason,"evidence":evidence,"input_ref":input}),
+                        );
                         event.gate_id = gate.id.clone();
                         append(c, id, control, event)?;
                     }
                     Some(result)
                 }
                 Err(error) => {
-                    let error = io::Error::other(format!("gate_evaluator_error: {error}"));
+                    let error =
+                        io::Error::other(format!("gate_evaluator_error: {}", error.message));
                     return Ok(GateAction::Failed(gate.id.clone(), error));
                 }
             }
@@ -350,13 +345,7 @@ pub(crate) fn settle_gate(
         );
         if name == "code" {
             data["code_result_seq"] = entry.seq.into();
-            for (source, target) in [
-                ("verdict", "code_verdict"),
-                ("reason", "code_reason"),
-                ("result_encoding", "result_encoding"),
-                ("result_sha256", "result_sha256"),
-                ("gate_binding_id", "gate_binding_id"),
-            ] {
+            for (source, target) in [("verdict", "code_verdict"), ("reason", "code_reason")] {
                 if let Some(value) = entry.data.get(source) {
                     data[target] = value.clone();
                 }

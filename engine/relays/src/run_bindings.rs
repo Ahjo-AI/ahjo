@@ -17,12 +17,6 @@ pub struct BindingsSnapshot {
     pub input_card_id: String,
     #[serde(default, rename = "binding")]
     pub bindings: Vec<RunBinding>,
-    #[serde(
-        default,
-        rename = "gate_binding",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub gate_bindings: Vec<crate::CodeGateBinding>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,12 +110,6 @@ impl BindingsSnapshot {
                     });
                 }
             }
-            let gate_bindings = relay
-                .gates
-                .iter()
-                .filter(|gate| gate.kinds.contains(&ahjo_relay_model::GateKind::Code))
-                .filter_map(|gate| crate::CodeGateBinding::new(run_id, gate).ok())
-                .collect();
             Ok(Self {
                 schema: BINDINGS_SCHEMA,
                 run_id: run_id.into(),
@@ -130,40 +118,7 @@ impl BindingsSnapshot {
                 relay_rev: relay.rev,
                 input_card_id: input_card_id.into(),
                 bindings,
-                gate_bindings,
             })
-        })()
-        .map_err(|message| crate::Error::new("invalid_contract", message))
-    }
-    pub fn gate_binding(
-        &self,
-        run_id: &str,
-        relay: &Relay,
-        gate: &ahjo_relay_model::Gate,
-    ) -> Result<&crate::CodeGateBinding, crate::Error> {
-        (|| -> Result<&crate::CodeGateBinding, String> {
-            if self.schema != BINDINGS_SCHEMA
-                || self.run_id != run_id
-                || self.relay_id != relay.id
-                || self.relay_slug != relay.slug
-                || self.relay_rev != relay.rev
-            {
-                return Err("code gate snapshot identity mismatch".into());
-            }
-            let mut matches = self
-                .gate_bindings
-                .iter()
-                .filter(|binding| binding.gate_id == gate.id);
-            let binding = matches
-                .next()
-                .ok_or_else(|| "code gate binding missing".to_string())?;
-            if matches.next().is_some() {
-                return Err("duplicate code gate binding".into());
-            }
-            binding
-                .validate(run_id, gate)
-                .map_err(|error| error.message)?;
-            Ok(binding)
         })()
         .map_err(|message| crate::Error::new("invalid_contract", message))
     }

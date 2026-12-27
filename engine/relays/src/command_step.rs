@@ -783,7 +783,6 @@ mod tests {
                 relay_rev: 1,
                 input_card_id: String::new(),
                 bindings: Vec::new(),
-                gate_bindings: Vec::new(),
             },
             cwd: folder.into(),
             turn: None,

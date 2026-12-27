@@ -180,7 +180,7 @@ pub(crate) fn frozen_relay(runs: &Path, run: &str) -> io::Result<ahjo_relay_mode
     frozen(runs, run, "snapshot.toml", ahjo_relay_model::Relay::parse)
 }
 
-/// [`frozen`] for what a run's seats and code gates were bound to.
+/// [`frozen`] for what a run's seats were bound to.
 pub(crate) fn frozen_bindings(runs: &Path, run: &str) -> io::Result<crate::BindingsSnapshot> {
     frozen(runs, run, "bindings.toml", |text| {
         toml::from_str(text).map_err(|error| crate::Error::new("invalid_data", error.to_string()))

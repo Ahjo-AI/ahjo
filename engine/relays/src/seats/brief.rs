@@ -189,7 +189,6 @@ mod tests {
                 relay_rev: 0,
                 input_card_id: String::new(),
                 bindings: Vec::new(),
-                gate_bindings: Vec::new(),
             },
             cwd: "/w".into(),
             turn: None,

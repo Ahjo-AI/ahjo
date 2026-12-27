@@ -51,3 +51,12 @@ fn frozen_bindings_reject_mutated_settings_and_agents() {
             .is_err()
     );
 }
+
+/// The bindings of a run from before 2026-12-27 also hold its code gates,
+/// which nothing reads now.
+#[test]
+fn bindings_that_hold_code_gates_still_open() {
+    let text = "schema = 7\nrun_id = \"run_a\"\nrelay_id = \"relay\"\nrelay_slug = \"demo\"\nrelay_rev = 1\ninput_card_id = \"input\"\n\n[[gate_binding]]\ngate_binding_id = \"gbd_1\"\ngate_id = \"review\"\nprofile_sha256 = \"1d73\"\n";
+    let frozen: BindingsSnapshot = toml::from_str(text).unwrap();
+    assert_eq!(frozen.run_id, "run_a");
+}

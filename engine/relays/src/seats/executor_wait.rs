@@ -185,7 +185,6 @@ fn execution(turn: Option<TurnWorkspace>, canceled: Arc<AtomicBool>) -> StepExec
             relay_rev: 1,
             input_card_id: String::new(),
             bindings: Vec::new(),
-            gate_bindings: Vec::new(),
         },
         cwd: PathBuf::new(),
         turn,

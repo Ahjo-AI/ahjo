@@ -133,7 +133,6 @@ impl Coordinator {
         let events = ledger.read().map_err(crate::error::to_io)?;
         crate::gate_replay::validate(&events)?;
         crate::old_user_gates::validate(&events)?;
-        crate::code_binding::validate_run(self, id, &events)?;
         let projection = crate::project_run(&events, id).map_err(crate::error::to_io)?;
         if projection.status != "blocked" || !projection.resume_allowed {
             // Left at a user gate by an older node: say so here too.
