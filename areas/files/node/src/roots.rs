@@ -574,6 +574,9 @@ impl Roots {
 /// the letter case on a Windows drive that WSL mounts, so the file system is
 /// asked. What is not there is known by its name, in the folder it would be in.
 fn is_in_any(path: &Path, listed: &[impl AsRef<Path>]) -> bool {
+    if listed.is_empty() {
+        return false; // every local call, and none of its folders is looked up
+    }
     if listed.iter().any(|listed| path.starts_with(listed)) {
         return true;
     }

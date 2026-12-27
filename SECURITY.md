@@ -112,8 +112,8 @@ to the brain's copy on GitHub with the saved change.
   destroy, but on 2026-12-15 neither ChatGPT nor Grok asked the user before
   calling it (ahjo-kxfr), so a client's confirmation cannot be counted on.
   A chat that reads an injected page could make any change; the mark below
-  and the record are what show it afterwards. No set reaches the `brain_*` commands: the sets that forward the brain
-  server's MCP tools list those instead, and `command_read` and
+  and the record are what show it afterwards. No set reaches the `brain_*`
+  commands: the sets that forward the brain server's MCP tools list those instead, and `command_read` and
   `command_change` run those too, by that server's own word on what only
   reads. What they may do is decided by the server that serves the brain.
 - **A chat reads the whole Desk and can record the user's answer.** Through
@@ -154,8 +154,8 @@ to the brain's copy on GitHub with the saved change.
   written, moved, deleted nor reported as changed for a call through the
   door, by their own path, through a link, in another letter case on a disk
   that ignores it, or through the harness's file, hook and setting commands,
-  and a folder above one cannot be moved or deleted; a path in `served_to_connectors` inside them is served by its
-  own path. A refusal says that the path is withheld; a listing leaves it
+  and a folder above one cannot be moved or deleted; a path in
+  `served_to_connectors` inside them is served by its own path. A refusal says that the path is withheld; a listing leaves it
   out. The record of the chats' own calls, `connector-calls.jsonl`, is
   withheld on every node, whatever the config lists or serves, so that a
   chat's file calls cannot change it; the node's settings are not, unless the
@@ -166,6 +166,9 @@ to the brain's copy on GitHub with the saved change.
   `withheld_from_connectors`; `bin/ahjo/tests/mcp.rs`,
   `what_is_withheld_from_connectors_is_hidden_from_chats_alone` and
   `the_record_of_the_chats_calls_is_kept_from_them_on_every_node`).
+- **Harness settings that may be secrets are hidden from chats.** A chat gets a
+  stand-in for such a value; the app, the command line and this machine's
+  agents get the value itself (`areas/harness/node/src/shape/kept.rs`).
 - **An assistant may work from a computer of its own.** Muse does, on one
   that Meta runs. Its GitHub account has no rights on this repository: it
   sends changes from a fork, and an agent on the user's machine reviews them

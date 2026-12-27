@@ -1,6 +1,6 @@
 //! Values hidden from chats, of a harness Ahjo edits. What may be a secret is
-//! answered to a chat as a stand-in with a tag, `(set, not shown 3f9a2c1b)`; the rest is answered
-//! as the file has it, since the user edits that text. An edit that gives a
+//! answered to a chat as a stand-in with a tag, `(set, not shown 3f9a2c1b)`;
+//! the rest is answered as the file has it, since the user edits that text. An edit that gives a
 //! stand-in back, in the file and at the key it was read from, keeps the
 //! value; anywhere else it is refused, so a value can neither be moved to
 //! where it is shown nor be overwritten by its own stand-in.
