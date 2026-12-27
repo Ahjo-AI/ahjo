@@ -238,8 +238,9 @@ main{overflow:auto;min-height:0;position:relative}
 .sheet .primary{background:var(--mark);color:#111;border-radius:6px;padding:0 18px;font-weight:700}
 
 .toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:30;background:var(--toast);color:var(--toast-ink);border:var(--card-border);padding:11px 18px;border-radius:var(--radius);font-size:16px;box-shadow:0 6px 24px #0007;max-width:90vw}
-#undo:not([hidden]) + #notice{bottom:150px}
-#undo .link{margin-left:10px}
+/* Over the answer's buttons, not on them. */
+#undo{bottom:160px}
+#undo .link{display:inline-block;margin:-11px -18px -11px 0;padding:11px 18px;color:inherit;text-decoration:underline}
 .empty{max-width:440px;margin:20vh auto;text-align:center;color:var(--muted);padding:0 20px}
 .empty h2{font-family:var(--display);text-transform:var(--display-case);letter-spacing:var(--display-track);color:var(--title);font-weight:700;font-size:26px;margin:0 0 6px}
 

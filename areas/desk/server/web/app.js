@@ -513,7 +513,7 @@ function showAsk(a, focus) {
   renderDetail(a, text);
   if (late.isAny) {
     saveDraft();
-    notify('What you had written on the round before is now in your answer to this one, not sent.', true);
+    notify('What you had written on the round before is now in your answer to this one, not sent.');
   }
   // Nothing of its own was written: it follows what is stored.
   if (content() === state.clean) state.from = state.stored.get(a.id)?.change || 0;

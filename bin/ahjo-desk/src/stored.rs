@@ -850,13 +850,14 @@ impl DeskApp {
                         .text_size(px(META))
                         .text_color(t.text2)
                         .child(div().flex_1().min_w_0().child(says))
-                        .child(
+                        // One to be used instead needs no copying.
+                        .children((!is_open).then(|| {
                             button(t, "copy-stored", "Copy your words", Kind::Quiet).on_click(
                                 move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(words.clone()))
                                 },
-                            ),
-                        )
+                            )
+                        }))
                         .child(if is_open {
                             button(t, "use-stored", "Use this one", Kind::Quiet)
                                 .debug_selector(|| "use-stored".into())
