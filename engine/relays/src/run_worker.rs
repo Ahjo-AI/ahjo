@@ -68,11 +68,12 @@ pub fn execute(
         // The next node takes the run up again by itself (policy
         // `restart`) only when this block names every seat left working.
         // An abort the shutdown overtook stays the user's to finish.
-        // So does a command the shutdowns keep cutting short.
+        // A command the shutdown stopped may have done half its work, so
+        // running it again is a person's call.
         let command = events
             .as_deref()
             .ok()
-            .and_then(|events| crate::command_step::cut_too_often(&relay, events));
+            .and_then(|events| crate::command_step::cut_off(&relay, events));
         let (policy, reason) = if !aborted_by.is_empty() {
             (
                 "explicit",

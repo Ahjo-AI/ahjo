@@ -59,8 +59,8 @@ impl Coordinator {
         {
             let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
             left = crate::command_step::stop_left_running(&relay, &events);
-            // One the restarts keep cutting short waits for a person too.
-            left.held = (left.held).or_else(|| crate::command_step::cut_too_often(&relay, &events));
+            // Whether it did its work is a person's to see.
+            left.held = (left.held).or_else(|| crate::command_step::cut_off(&relay, &events));
         }
         let killed = left.killed;
         let finishing = crate::run_worker::pending_finalization(self, id);
@@ -247,6 +247,8 @@ impl Coordinator {
             publication_error_code(error)
         } else if finalizing {
             "run_finalization_interrupted"
+        } else if command.is_some() {
+            "command_interrupted"
         } else {
             "coordinator_interrupted"
         };

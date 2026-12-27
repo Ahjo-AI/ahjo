@@ -23,13 +23,13 @@
 //! what it started lives on: `command_started` records the group and when
 //! its leader started, before the command runs its first word ([`held`]),
 //! and the next node kills what is left of the group of every command the
-//! crash cut short before it takes the run up again ([`stop_left_running`]),
-//! so a new attempt never overlaps the one cut short. A command a stop or
-//! crash cut short runs again from the start, as a new attempt, once the
-//! node is back. It waits for a person instead where the next node cannot
-//! tell whether a group is still the command's, as anywhere but on Linux
-//! after a crash; and once it was cut short [`CUTS`] times in a row, for it
-//! may never outlast the next restart ([`cut_too_often`]).
+//! crash cut short before the run can go on ([`stop_left_running`]), so a
+//! new attempt never overlaps the one cut short. Where it cannot tell
+//! whether a group is still the command's, as anywhere but on Linux, it
+//! leaves it and says so. A command a stop or crash cut short does not run
+//! again by itself, for it may have done half of something, such as
+//! posting: the run blocks until a person resumes it, which runs the
+//! command again as a new attempt ([`cut_off`]).
 
 use crate::coordinator::Control;
 use crate::run_worker::{append_live, event};
@@ -591,37 +591,15 @@ fn of_attempt<'a>(events: &'a [RunEvent], start: &RunEvent, kind: &str) -> Optio
     })
 }
 
-/// How many times in a row a restart may cut a command short before its run
-/// waits for a person.
-const CUTS: usize = 3;
-
 /// A command step that is not started again until a person says so: its id,
 /// and why the run waits.
 pub(crate) type Held = (String, String);
 
-/// A command step a stop or crash of the node cut short, once that has
-/// happened to it [`CUTS`] times in a row since a person last resumed the
-/// run.
-pub(crate) fn cut_too_often(relay: &Relay, events: &[RunEvent]) -> Option<Held> {
-    let resumed = events
-        .iter()
-        .rposition(|e| e.kind == "run_resumed" && !crate::run_resume::by_ahjo(&e.actor))
-        .unwrap_or(0);
-    let cuts = |step: &str| {
-        let starts = (resumed..events.len())
-            .rev()
-            .filter(|&at| events[at].kind == "card_started" && events[at].card_id == step);
-        // The latest is the one cut short now.
-        let earlier = starts
-            .skip(1)
-            .take_while(|&at| crate::limits::cut_short_by_restart(events, at));
-        1 + earlier.count()
-    };
-    let step = &(cut_short(relay, events).into_iter())
-        .find(|started| cuts(&started.card_id) >= CUTS)?
-        .card_id;
+/// A command step a stop or crash of the node cut short.
+pub(crate) fn cut_off(relay: &Relay, events: &[RunEvent]) -> Option<Held> {
+    let step = &cut_short(relay, events).first()?.card_id;
     let reason = format!(
-        "Ahjo stopped {CUTS} times in a row while step {:?} ran its command, so it was not started again. Resume to run it again from the start",
+        "Ahjo stopped while step {:?} ran its command, which may have done some or all of its work. Check what it did before you resume: that runs it again from the start",
         relay.card_name(step)
     );
     Some((step.clone(), reason))
@@ -705,42 +683,6 @@ fn kill_left_group(_: i64, _: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Two commands at once, of which only the second was cut three times.
-    #[test]
-    fn cuts_are_counted_for_each_command() {
-        let step =
-            |id: &str| format!("[[step]]\nid = \"{id}\"\ntitle = \"{id}\"\ncommand = \"true\"\n");
-        let relay = Relay::parse(&format!(
-            "schema = 9\nid = \"rel\"\nslug = \"two\"\ntitle = \"Two\"\nrev = 1\n{}{}",
-            step("stp_a"),
-            step("stp_b")
-        ))
-        .unwrap();
-        let mut events = Vec::new();
-        let mut add = |kind: &str, card: &str, attempt: i64| {
-            let data = json!({"code":"coordinator_interrupted","card_kind":"step"});
-            let mut event = event(kind, card, attempt, data);
-            event.seq = events.len() as u64 + 1;
-            if kind == "run_resumed" {
-                event.actor = crate::run_recovery::RESTART.into();
-            }
-            events.push(event);
-            cut_too_often(&relay, &events)
-        };
-        let mut start = |card: &str, attempt: i64| {
-            add("card_started", card, attempt);
-            add("command_started", card, attempt);
-            add("error", "", 0);
-            add("run_resumed", "", 0)
-        };
-        assert_eq!(start("stp_b", 1), None);
-        assert_eq!(start("stp_b", 2), None);
-        assert_eq!(start("stp_a", 1), None);
-        let (step, reason) = start("stp_b", 3).unwrap();
-        assert_eq!(step, "stp_b");
-        assert!(reason.contains("\"stp_b\""), "{reason}");
-    }
 
     #[test]
     fn a_stream_keeps_its_start_and_end_and_says_what_it_cut() {
