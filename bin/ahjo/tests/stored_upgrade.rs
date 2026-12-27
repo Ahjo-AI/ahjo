@@ -92,7 +92,7 @@ async fn a_node_with_a_torn_run_file_starts_and_its_terminals_answer() {
     assert!(listed.contains("run_whole"), "{listed}");
     let torn_run = node.call("run_show", json!({"run": "run_torn"})).await;
     let why = torn_run.unwrap_err().message;
-    assert!(why.contains("run_torn.ndjson, line 2, column "), "{why}");
+    assert!(why.contains("run_torn.ndjson: line 2: cut off"), "{why}");
     // It is said where the host's health is read, once.
     let shown = node.call("host_show", json!({"full": true})).await.unwrap();
     let said = (shown["events"].as_array().unwrap().iter())

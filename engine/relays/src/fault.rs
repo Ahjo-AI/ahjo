@@ -1,45 +1,20 @@
-//! What keeps a run from being read, in words a chat may read as well as the
-//! user: the file's name, where in it, one of a few fixed kinds and what to
-//! do. Never a parser's own words, which quote the file, nor the folder.
+//! What keeps a run from being read: the file's name, what is wrong with it
+//! and what to do.
 
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
-/// A line and a column, from 1; 0 is not known.
-pub(crate) type Place = (usize, usize);
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Kind {
-    CutOff,
-    TooLong,
-    NotJson,
-    NotToml,
-    NotFile,
-    Field,
-    Event,
-    Issue,
-    Upgrade,
-    Newer,
-    System(ErrorKind),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Fault {
-    pub place: Place,
-    pub kind: Kind,
-}
+/// What is wrong with a file of a run.
+#[derive(Debug)]
+pub(crate) struct Fault(String);
 
 impl Fault {
-    /// Why this file could not be opened, read or replaced.
-    pub fn unreadable(path: &Path, error: &io::Error) -> Self {
-        let other = std::fs::metadata(path).is_ok_and(|found| !found.is_file());
-        Self {
-            place: (0, 0),
-            kind: match other {
-                true => Kind::NotFile,
-                false => Kind::System(error.kind()),
-            },
-        }
+    pub fn new(error: impl std::fmt::Display) -> Self {
+        Self(ahjo_core::plain(error.to_string().trim_end()))
+    }
+
+    pub fn at(line: usize, error: impl std::fmt::Display) -> Self {
+        Self::new(format!("line {line}: {error}"))
     }
 
     /// Where a ledger stops short of its last line's end, if it does.
@@ -48,86 +23,29 @@ impl Fault {
             return None;
         }
         let lines = ledger.iter().filter(|byte| **byte == b'\n').count();
-        let last = ledger.rsplit(|byte| *byte == b'\n').next();
-        Some(Self {
-            place: (lines + 1, last.map_or(0, <[u8]>::len) + 1),
-            kind: Kind::CutOff,
-        })
-    }
-
-    /// Why this line of a ledger is no event.
-    pub fn json(line: usize, error: &serde_json::Error) -> Self {
-        use serde_json::error::Category;
-        Self {
-            place: (line, error.column()),
-            kind: match error.classify() {
-                Category::Eof => Kind::CutOff,
-                Category::Data => Kind::Field,
-                Category::Syntax | Category::Io => Kind::NotJson,
-            },
-        }
-    }
-
-    /// Why a TOML file was refused with this error's code.
-    pub fn toml(text: &str, code: &str) -> Self {
-        match text.parse::<toml_edit::DocumentMut>() {
-            Ok(document) => Self {
-                place: (0, 0),
-                kind: match code {
-                    "unsupported_schema" if document.contains_key("schema") => Kind::Newer,
-                    _ => Kind::Upgrade,
-                },
-            },
-            Err(error) => {
-                let before = error.span().and_then(|span| text.get(..span.start));
-                Self {
-                    place: before.map_or((0, 0), |before| {
-                        let line = before.rsplit('\n').next().unwrap_or_default();
-                        (before.matches('\n').count() + 1, line.chars().count() + 1)
-                    }),
-                    kind: Kind::NotToml,
-                }
-            }
-        }
+        Some(Self::at(lines + 1, "cut off before its end"))
     }
 
     /// What is wrong with the run's file, `ending` being its name after the
     /// run's id.
-    pub fn what(self, run: &str, ending: &str) -> String {
-        let place = match self.place {
-            (0, _) => String::new(),
-            (line, 0) => format!(", line {line}"),
-            (line, column) => format!(", line {line}, column {column}"),
-        };
-        let kind = match self.kind {
-            Kind::CutOff => "cut off before its end",
-            Kind::TooLong => "longer than an event may be",
-            Kind::NotJson => "not valid JSON",
-            Kind::NotToml => "not valid TOML",
-            Kind::NotFile => "not a file",
-            Kind::Field => "a field is missing or has the wrong type",
-            Kind::Event => "not the event that belongs there",
-            Kind::Issue => "its issue is not the full name of one",
-            Kind::Upgrade => "not what Ahjo can read there",
-            Kind::Newer => "newer than this build of Ahjo reads",
-            Kind::System(kind) => &format!("could not be opened or read ({kind})"),
-        };
-        format!("{run}.{ending}{place}: {kind}")
+    pub fn what(&self, run: &str, ending: &str) -> String {
+        format!("{run}.{ending}: {self}")
     }
 
     /// [`Self::what`] and what to do about it. `restart`: the node looks at
     /// the file again only when it starts.
-    pub fn said(self, run: &str, ending: &str, restart: bool) -> String {
-        let first = match self.kind {
-            Kind::Newer => "Update Ahjo on the node, or move",
-            Kind::NotFile => "Move",
-            _ => "Repair it, or move",
-        };
+    pub fn said(&self, run: &str, ending: &str, restart: bool) -> String {
         format!(
-            "{}. {first} the run's files ({run}.*) out of the relays' runs folder{}",
+            "{}. Repair it, or move the run's files ({run}.*) out of the relays' runs folder{}",
             self.what(run, ending),
             if restart { THEN_RESTART } else { "" }
         )
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -148,31 +66,17 @@ pub(crate) fn text(path: &Path) -> io::Result<String> {
 }
 
 /// Reads the TOML file a run froze at its start, `ending` being its name
-/// after the run's id, for a caller that may pass the reason on to a chat.
-pub(crate) fn frozen<T>(
+/// after the run's id.
+fn frozen<T>(
     runs: &Path,
     run: &str,
     ending: &str,
     parse: impl FnOnce(&str) -> Result<T, crate::Error>,
 ) -> io::Result<T> {
-    frozen_or_fault(runs, run, ending, parse)
-        .map_err(|(fault, error)| io::Error::new(error.kind(), fault.said(run, ending, false)))
-}
-
-/// [`frozen`] with the fault itself, and the error in its own words, which
-/// are for the node's log alone.
-pub(crate) fn frozen_or_fault<T>(
-    runs: &Path,
-    run: &str,
-    ending: &str,
-    parse: impl FnOnce(&str) -> Result<T, crate::Error>,
-) -> Result<T, (Fault, io::Error)> {
-    let path = runs.join(format!("{run}.{ending}"));
-    let text = text(&path).map_err(|error| (Fault::unreadable(&path, &error), error))?;
-    parse(&text).map_err(|error| {
-        let fault = Fault::toml(&text, &error.code);
-        (fault, io::Error::new(ErrorKind::InvalidData, error.message))
-    })
+    let said = |error: &dyn std::fmt::Display| Fault::new(error).said(run, ending, false);
+    let text = text(&runs.join(format!("{run}.{ending}")))
+        .map_err(|error| io::Error::new(error.kind(), said(&error)))?;
+    parse(&text).map_err(|error| io::Error::new(ErrorKind::InvalidData, said(&error.message)))
 }
 
 /// [`frozen`] for the relay a run froze.

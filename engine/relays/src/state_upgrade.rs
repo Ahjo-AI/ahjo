@@ -342,8 +342,7 @@ fn git_worktrees(old: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Tells the repository where its worktree now is, `name` being the
-/// worktree's path in the relays folder `relays`. Git's own words name the
-/// repository, so they go to the node's log: a chat may read the refusal.
+/// worktree's path in the relays folder `relays`.
 fn repair_worktree(relays: &Path, name: &str) -> Result<(), Error> {
     let tree = relays.join(name);
     let repaired = std::process::Command::new("git")
@@ -356,15 +355,10 @@ fn repair_worktree(relays: &Path, name: &str) -> Result<(), Error> {
         Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         Err(error) => error.to_string(),
     };
-    eprintln!(
-        "relays: git -C {} worktree repair failed: {why}",
-        tree.display()
-    );
     Err(Error::new(
         "upgrade_failed",
         format!(
-            "the worktree {name} in the relays folder could not be repaired; the node's log says \
-             why. Run `git worktree repair` in it, or remove its folder and run `git worktree \
+            "the worktree {name} in the relays folder could not be repaired: {why}. Run `git worktree repair` in it, or remove its folder and run `git worktree \
              prune` in its repository"
         ),
     ))

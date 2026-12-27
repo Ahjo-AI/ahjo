@@ -1,6 +1,6 @@
 //! Restart interrupted runs from their durable snapshots.
+use crate::Coordinator;
 use crate::coordinator::Control;
-use crate::{BindingsSnapshot, Coordinator};
 use ahjo_relay_model::RunStart;
 use std::{
     io,
@@ -25,8 +25,8 @@ impl Coordinator {
             match self.recover_run(&runs, &id) {
                 Ok(true) => interrupted.push(id),
                 Ok(false) => {}
-                Err(NotTaken { said, detail }) => {
-                    eprintln!("ahjo: run {id} was not taken up when Ahjo started: {detail}");
+                Err(NotTaken(said)) => {
+                    eprintln!("ahjo: run {id} was not taken up when Ahjo started: {said}");
                     self.inner.set_aside.lock().unwrap().runs.insert(id, said);
                 }
             }
@@ -44,7 +44,7 @@ impl Coordinator {
             Ok(run) => run,
             // Gone since it was listed, or a file no run could have.
             Err(error) if error.code == "not_found" => return Ok(false),
-            Err(error) => return Err(NotTaken::fault(&error.message)),
+            Err(error) => return Err(NotTaken::fault(error.message)),
         };
         if projection.r#final {
             return Ok(false);
@@ -55,7 +55,7 @@ impl Coordinator {
         // and one whose relay cannot be read goes nowhere.
         let mut left = crate::command_step::LeftRunning::default();
         if projection.status != "blocked"
-            && let Ok(relay) = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse)
+            && let Ok(relay) = crate::fault::frozen_relay(runs, id)
         {
             let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
             left = crate::command_step::stop_left_running(&relay, &events);
@@ -64,7 +64,7 @@ impl Coordinator {
         }
         let killed = left.killed;
         let finishing = crate::run_worker::pending_finalization(self, id);
-        if (finishing.map_err(|error| NotTaken::fault(&error.to_string()))?).is_some() {
+        if (finishing.map_err(NotTaken::fault)?).is_some() {
             if projection.status != "blocked" {
                 self.append(id, crate::run_worker::finalization_block(
                         "Ahjo stopped while closing the run's seats and workspaces; resume to finish cleanup".into(),
@@ -110,7 +110,7 @@ impl Coordinator {
                                 && refs[0].get("dispatch_id") == dispatch.data.get("dispatch_id")
                         })
                 {
-                    let relay = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse)?;
+                    let relay = crate::fault::frozen_relay(runs, id).map_err(NotTaken::fault)?;
                     crate::run_reattach::stage_completed(self, id, &relay, dispatch);
                 }
             }
@@ -154,12 +154,9 @@ impl Coordinator {
                 })?;
             return Ok(goes_on);
         }
-        let relay = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse)?;
+        let relay = crate::fault::frozen_relay(runs, id).map_err(NotTaken::fault)?;
         // Only looked at: a run whose agents cannot be read is set aside too.
-        frozen(runs, id, "bindings.toml", |text| {
-            toml::from_str::<BindingsSnapshot>(text)
-                .map_err(|error| crate::Error::new("", error.to_string()))
-        })?;
+        crate::fault::frozen_bindings(runs, id).map_err(NotTaken::fault)?;
         let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
         let step_id = events[0]
             .data
@@ -306,7 +303,7 @@ fn refused_at_gate(runs: &Path, id: &str, events: &[crate::RunEvent]) -> Option<
     if step.is_some_and(|step| !step.is_empty()) {
         return None;
     }
-    let relay = frozen(runs, id, "snapshot.toml", ahjo_relay_model::Relay::parse).ok()?;
+    let relay = crate::fault::frozen_relay(runs, id).ok()?;
     crate::old_user_gates::refuse_resuming(id, &relay).err()
 }
 
@@ -337,48 +334,22 @@ fn interrupted_error(open: &[crate::RunEvent]) -> crate::RunEvent {
     crate::RunEvent { kind:"error".into(), timestamp:crate::run_storage::now(), data:serde_json::json!({"code":"coordinator_interrupted","message":if open.is_empty() {"coordinator restarted between steps"} else {"coordinator restarted with open dispatches"},"open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>()}).as_object().unwrap().clone(), ..Default::default() }
 }
 
-/// Why a run was not taken up: `said` for whoever reads the run, a chat too,
-/// `detail` for the node's log.
-struct NotTaken {
-    said: String,
-    detail: String,
-}
+/// Why a run was not taken up.
+struct NotTaken(String);
 
 impl NotTaken {
-    /// What a file of the run is at fault for, already in words for a chat.
-    fn fault(said: &str) -> Self {
-        Self {
-            said: format!("{said}{}", crate::fault::THEN_RESTART),
-            detail: said.to_owned(),
-        }
+    /// What a file of the run is at fault for.
+    fn fault(said: impl std::fmt::Display) -> Self {
+        Self(format!("{said}{}", crate::fault::THEN_RESTART))
     }
 }
 
-/// Any other error may hold a path or what a file says.
 impl From<io::Error> for NotTaken {
     fn from(error: io::Error) -> Self {
-        Self {
-            said: format!(
-                "it could not be taken up when the node started ({}); the node's log says why. \
-                 Restart the node to try again",
-                error.kind()
-            ),
-            detail: error.to_string(),
-        }
+        Self(format!(
+            "it could not be taken up when the node started: {error}. Restart the node to try again"
+        ))
     }
-}
-
-/// Reads one of the files run `id` froze as it started.
-fn frozen<T>(
-    runs: &Path,
-    id: &str,
-    end: &str,
-    parse: impl FnOnce(&str) -> Result<T, crate::Error>,
-) -> Result<T, NotTaken> {
-    crate::fault::frozen_or_fault(runs, id, end, parse).map_err(|(fault, error)| NotTaken {
-        said: fault.said(id, end, true),
-        detail: format!("{id}.{end}: {error}"),
-    })
 }
 
 pub(crate) fn publication_error_code(detail: &str) -> &'static str {

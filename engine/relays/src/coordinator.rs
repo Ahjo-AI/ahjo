@@ -129,8 +129,7 @@ impl Drop for Inner {
         let _ = self.lock.unlock();
     }
 }
-/// Why no run was taken up, without where the folder is, for a chat can read
-/// it.
+/// Why no run was taken up.
 fn unlisted(error: &io::Error) -> String {
     let reason = format!(
         "runs could not be listed when Ahjo started ({error}), so none was taken up; restart Ahjo once the folder can be read"
@@ -318,9 +317,8 @@ impl Coordinator {
     pub fn run(&self, id: &str) -> Result<RunProjection, crate::Error> {
         let is_run = match self.ledger(id) {
             // A file that cannot be looked at may still be there.
-            Ok(ledger) => (ledger.path().try_exists()).map_err(|error| {
-                crate::error::io(crate::ledger::unopened(ledger.path(), id, &error))
-            })?,
+            Ok(ledger) => (ledger.path().try_exists())
+                .map_err(|error| crate::error::io(crate::ledger::unopened(id, &error)))?,
             // An id no run could have is no run either.
             Err(error) => error.kind() != io::ErrorKind::InvalidInput,
         };
@@ -408,8 +406,7 @@ impl Coordinator {
     }
     /// Every run that can be read, the oldest first, and each that cannot
     /// with why. No `runs` folder is no runs; one that cannot be listed is
-    /// the error, which a chat can read, so it does not say where the folder
-    /// is.
+    /// the error.
     pub fn read_all(&self) -> Result<RunsHeld, crate::Error> {
         self.listed().map_err(crate::error::io)?;
         let mut runs = Vec::new();

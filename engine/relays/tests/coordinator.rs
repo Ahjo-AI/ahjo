@@ -2138,14 +2138,14 @@ fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
     wait_final(&c, &second);
 
     let (_, rest) = whole.split_at(20);
-    std::fs::write(&ledger, format!("sk-secret{rest}")).unwrap();
+    std::fs::write(&ledger, format!("cut{rest}")).unwrap();
     let ahjo_relay_engine::AdmissionFailure::Refused(error) =
         c.start_relay(keyed("req-1")).unwrap_err()
     else {
         panic!("the start is refused");
     };
     assert_eq!(error.code, "run_unread");
-    let file = format!("nothing was started: {first}.ndjson, line 1, column 1: not valid JSON");
+    let file = format!("nothing was started: {first}.ndjson: line 1: expected value");
     assert!(error.message.starts_with(&file), "{}", error.message);
     // Moved away first, a run that did the work would have it done again.
     let todo = format!(
@@ -2153,7 +2153,6 @@ fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
          ({first}.*) out of the relays' runs folder instead"
     );
     assert!(error.message.contains(&todo), "{}", error.message);
-    assert!(!error.message.contains("sk-secret"), "{}", error.message);
     // Another run is surely the one, or no key was given.
     assert_eq!(c.start_relay(keyed("req-2")).unwrap(), second);
     let third = c.start_relay(request()).unwrap();
@@ -2172,17 +2171,18 @@ fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
 
 /// `run show` tells a chat why the relay a run froze cannot be read.
 #[test]
-fn a_broken_frozen_relay_is_named_and_not_quoted() {
+fn a_broken_frozen_relay_is_named_with_what_the_parser_said() {
     let dir = Scratch::new();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c.start_relay(request()).unwrap();
     wait_final(&c, &id);
     let file = dir.0.join("runs").join(format!("{id}.snapshot.toml"));
-    std::fs::write(file, "schema = 9\nkey sk-secret here\n").unwrap();
+    std::fs::write(file, "schema = 9\nkey here\n").unwrap();
     let error = c.frozen_relay(&id).unwrap_err();
-    let told = format!("{id}.snapshot.toml, line 2, column 5: not valid TOML. Repair it");
+    let told = format!("{id}.snapshot.toml: TOML parse error at line 2, column 5");
     assert!(error.message.starts_with(&told), "{}", error.message);
-    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    assert!(error.message.contains("key here"), "{}", error.message);
+    assert!(error.message.contains(". Repair it"), "{}", error.message);
     // Its worker may still write in the folder that goes now.
     c.shutdown(Instant::now() + Duration::from_secs(10))
         .unwrap();

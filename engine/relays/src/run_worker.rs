@@ -293,10 +293,10 @@ pub(crate) fn pending_finalization(c: &Coordinator, id: &str) -> io::Result<Opti
     let fault = match crate::fault::text(&path) {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(event) => return Ok(Some(event)),
-            Err(error) => crate::fault::Fault::json(error.line(), &error),
+            Err(error) => crate::fault::Fault::new(error),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => crate::fault::Fault::unreadable(&path, &error),
+        Err(error) => crate::fault::Fault::new(error),
     };
     let said = fault.said(id, "finishing.json", false);
     Err(io::Error::new(io::ErrorKind::InvalidData, said))

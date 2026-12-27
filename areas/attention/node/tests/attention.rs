@@ -346,7 +346,7 @@ async fn runs_that_could_not_be_read_are_said() {
     let node = Node::start(&areas, "").await.unwrap();
     let folder = node.dir().join("relays/runs");
     std::fs::create_dir_all(&folder).unwrap();
-    let why = "run_1.ndjson, line 1, column 5: cut off before its end. Repair it, or move the \
+    let why = "run_1.ndjson: line 1: cut off before its end. Repair it, or move the \
                run's files (run_1.*) out of the relays' runs folder";
     for (n, which) in [
         (1, "run run_1 is not told"),
