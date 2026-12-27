@@ -22,7 +22,7 @@ use ahjo_host_contract::record::{
 use ahjo_host_contract::{BAD_REQUEST, UNAVAILABLE};
 
 use crate::heavy::{Tail, end_of, text_of, unread_claims};
-use crate::meter::hours::{self, Privacy, PrivateList};
+use crate::meter::hours;
 
 const DAY_MS: u64 = 24 * hours::HOUR_MS;
 const MOST_DAYS: u32 = 31;
@@ -57,8 +57,7 @@ struct Scope {
     ended: Option<GroupEnded>,
     /// A later start of the meter did not find it.
     gone: bool,
-    /// What its attribution says of its project folder and session.
-    folder: Option<String>,
+    /// The session its attribution names.
     session: Option<SessionRef>,
 }
 
@@ -77,7 +76,6 @@ struct Most {
 /// threads.
 pub fn show(
     records: Option<&Path>,
-    private: &PrivateList,
     args: HeavyList,
     node: String,
     now: u64,
@@ -119,10 +117,8 @@ pub fn show(
         tell("groups.jsonl", error);
         HashMap::new()
     });
-    // Without it no job can be told not to have run in a private folder.
-    let attributed = attribute(&dir.join("attribution.jsonl"), from, &mut scopes)
-        .map_err(|error| tell("attribution.jsonl", error))
-        .is_ok();
+    attribute(&dir.join("attribution.jsonl"), from, &mut scopes)
+        .unwrap_or_else(|error| tell("attribution.jsonl", error));
 
     // A gpu-lock claim names no scope: its job runs through a heavy job of
     // its own, whose scope is the one it is measured and named by.
@@ -142,19 +138,6 @@ pub fn show(
         let own = claim.unit().and_then(|unit| own.get(unit));
         own.or_else(|| inner.get(id)).map_or(&[], Vec::as_slice)
     };
-    let privacy = Privacy::read(private);
-    // Each job that may be named, and its folder. The claim's folder is
-    // the asker's word; the attribution's is read with the private list.
-    let named: HashMap<&str, &str> = claims
-        .iter()
-        .filter(|_| attributed)
-        .filter_map(|(id, claim)| {
-            let folder = claim.asked.project_folder.value()?;
-            let mut seen = ran_in(id, claim).iter().filter_map(|s| s.folder.as_deref());
-            (privacy.may_name(folder) && seen.all(|seen| privacy.may_name(seen)))
-                .then_some((id.as_str(), folder.as_str()))
-        })
-        .collect();
     let sessions = Sessions::of(claims.iter().map(|(id, claim)| (claim, ran_in(id, claim))));
     let mut jobs: Vec<(PastJob, Option<&Scope>, Option<JobMeasured>)> = claims
         .iter()
@@ -167,11 +150,7 @@ pub fn show(
                 [only] => Some(*only),
                 _ => None,
             };
-            if let Some(folder) = named.get(id.as_str()) {
-                name(&mut job, folder, claim, ran_in, &sessions, &privacy);
-                job.within =
-                    (claim.asked.within.clone()).filter(|outer| named.contains_key(outer.as_str()));
-            }
+            name(&mut job, claim, ran_in, &sessions);
             let measured = claim.released.and_then(|released| released.measured);
             (job, scope, measured)
         })
@@ -222,17 +201,6 @@ pub fn show(
         jobs,
         left_out,
         recorded_from: began.filter(|at| *at > from),
-        unnamed: match (privacy.unread(), attributed) {
-            (Some(why), _) => Some(format!(
-                "No job is named: the list of private workspaces could not be read ({why})"
-            )),
-            (None, false) => Some(
-                "No job is named: which folders jobs ran in could not be read \
-                 (attribution.jsonl)"
-                    .into(),
-            ),
-            (None, true) => None,
-        },
         not_read: not_read.into_iter().chain(unread).collect(),
     })
 }
@@ -337,7 +305,6 @@ fn scopes(
                         at: a.at,
                         ended: None,
                         gone: false,
-                        folder: None,
                         session: None,
                     },
                 );
@@ -359,7 +326,7 @@ fn scopes(
     Ok(scopes)
 }
 
-/// Puts on each scope the folder and session its attribution names.
+/// Puts on each scope the session its attribution names.
 fn attribute(file: &Path, from: u64, scopes: &mut HashMap<String, Scope>) -> std::io::Result<()> {
     let by_group: HashMap<String, String> = scopes
         .iter()
@@ -372,7 +339,6 @@ fn attribute(file: &Path, from: u64, scopes: &mut HashMap<String, Scope>) -> std
         if let Ok(a) = serde_json::from_str::<GroupAttribution>(&line)
             && let Some(scope) = by_group.get(&a.group).and_then(|u| scopes.get_mut(u))
         {
-            scope.folder = a.project_folder.value().cloned();
             scope.session = a.session.value().cloned();
         }
     }
@@ -426,7 +392,6 @@ fn job(id: &str, claim: &Claim, ran_in: &[&Scope]) -> PastJob {
         asked_of: asked.by,
         how: asked.how,
         project: None,
-        withheld: true,
         program: None,
         session: None,
         harness: None,
@@ -484,33 +449,20 @@ impl<'a> Sessions<'a> {
     }
 }
 
-/// Names a job that may be named, by its folder, program and session.
-fn name(
-    job: &mut PastJob,
-    folder: &str,
-    claim: &Claim,
-    ran_in: &[&Scope],
-    sessions: &Sessions,
-    privacy: &Privacy,
-) {
-    job.withheld = false;
-    job.project = Path::new(folder)
-        .file_name()
+/// Names a job by its folder, program and session.
+fn name(job: &mut PastJob, claim: &Claim, ran_in: &[&Scope], sessions: &Sessions) {
+    job.project = (claim.asked.project_folder.value())
+        .and_then(|folder| Path::new(folder).file_name())
         .map(|name| name.to_string_lossy().into_owned());
     job.program = claim.asked.program.value().cloned();
-    let seen: Vec<&str> = ran_in
+    job.within = claim.asked.within.clone();
+    let mut seen = ran_in
         .iter()
-        .filter_map(|scope| Some(scope.session.as_ref()?.name.as_str()))
-        .collect();
+        .filter_map(|scope| Some(scope.session.as_ref()?.name.as_str()));
     let known = sessions.names(claim);
-    // An id tells the session as its name does, so one private name it
-    // went by keeps both back.
-    let mut every = seen.iter().chain(known.iter().map(|(_, name)| name));
-    if every.any(|name| privacy.in_session_name(name)) {
-        return;
-    }
     let nearest = known.iter().min_by_key(|(at, _)| at.abs_diff(claim.at));
-    job.session = (seen.first().copied())
+    job.session = seen
+        .next()
         .or(nearest.map(|(_, name)| *name))
         .map(str::to_owned);
     if let Some(session) = claim.asked.session.value() {

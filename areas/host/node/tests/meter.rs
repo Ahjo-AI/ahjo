@@ -73,7 +73,6 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
             proc: "/proc".into(),
             uid: 1000,
             journalctl: Some(journalctl),
-            private: ahjo_host::meter::hours::PrivateList::default(),
             powershell: None,
             sources: Sources {
                 heavy_state: Some(state),
@@ -535,8 +534,7 @@ async fn a_job_of_hosts_is_told_with_its_claim_and_card_as_one_of_heavys_is() {
     let shown = heavy.show("n".into(), now()).unwrap();
     assert_eq!((shown.running, shown.waiting), (1, 0), "{shown:?}");
     let records = Some(machine.settings.records.as_path());
-    let private = &machine.settings.private;
-    let listed = history::show(records, private, Default::default(), "n".into(), now()).unwrap();
+    let listed = history::show(records, Default::default(), "n".into(), now()).unwrap();
     let job = listed.jobs.iter().find(|job| job.claim == "runs").unwrap();
     assert_eq!(job.asked_of, AskedOf::Host);
     assert_eq!(job.project.as_deref(), Some("project"));

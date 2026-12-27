@@ -16,7 +16,6 @@ use ahjo_admission as engine;
 use ahjo_admission::{CardNeed, Class};
 use ahjo_host_contract::claims::{self, AskingSession, GpuNeed};
 use ahjo_host_contract::record::{Measured, UserRef};
-use ahjo_node_kit::private::PrivateList;
 use serde::Deserialize;
 
 use super::open::SETTINGS;
@@ -28,7 +27,7 @@ use super::{
     Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, is_of_windows,
     own_group, program, words,
 };
-use crate::host::processes::private;
+use crate::meter::attribution;
 use crate::meter::{HOST_SLICE, machine};
 
 /// A starter starts itself again as this, in the job's scope.
@@ -106,11 +105,6 @@ no room for it, and the job keeps what it had; 69 this runs in no job of
 Host's, or the state cannot be read; 125 it could not begin to ask, and
 nothing was changed; 2 the command line was wrong.";
 
-/// Said as a state folder is made ready: a job's own output is no place for it.
-const NO_PRIVATE_LIST: &str = "the settings name no private_workspaces, so every \
-job is recorded with its folder's path. If this machine has private workspaces, \
-name their list there, as [host] in the node's config does";
-
 const CREATE_HELP: &str = "
 Make the ledger of a state folder in which no job has room yet. It is not
 made over one that is there, or while a job runs in the folder's slice.
@@ -128,9 +122,7 @@ made over one that is there, or while a job runs in the folder's slice.
            WSL's file cache back; what is not named is taken not to be there),
            swap_gib, wsl_floor_gib, windows_floor_gib, card_headroom_gib,
            all_core_jobs, windows_ramp_s, front_after_s, repeated_within_s,
-           repeat_every_s, look_every_s, sample_every_s, starts_within_s, and
-           private_workspaces (the list of private workspaces, as [host] in the
-           node's config names it: a job in one is recorded without its folder)";
+           repeat_every_s, look_every_s, sample_every_s and starts_within_s";
 
 const CLOSE_HELP: &str = "
 End what ahjo host create began: the ledger and then settings.toml get another
@@ -336,12 +328,11 @@ fn create(args: Vec<OsString>) -> i32 {
             Some(_) => settings.admission.open(&text),
         };
         made.map_err(|error| error.to_string())?;
-        Ok(settings.private.list.is_some())
+        Ok(())
     });
     match done {
         Err(why) => ends(1, &why),
-        Ok(true) => 0,
-        Ok(false) => ends(0, NO_PRIVATE_LIST),
+        Ok(()) => 0,
     }
 }
 
@@ -596,12 +587,11 @@ fn run_job(args: Vec<OsString>) -> i32 {
         programs,
         appears_within,
         sample_every,
-        private,
     } = settings;
     let asker = Asker {
         program: Measured::Value(program),
         user: user(),
-        project_folder: project_folder(&private),
+        project_folder: project_folder(),
         session: session(&var),
         within: var(CLAIM_VARIABLE).and_then(token),
         kind: wants.kind,
@@ -808,8 +798,6 @@ struct Settings {
     programs: Programs,
     appears_within: Duration,
     sample_every: Duration,
-    /// The private workspaces, in which no job's folder is recorded.
-    private: PrivateList,
 }
 
 /// Each time in seconds. What is not said is as heavy and gpu-lock have it,
@@ -835,8 +823,6 @@ struct Written {
     card: Option<PathBuf>,
     #[serde(default)]
     hand_back: Vec<String>,
-    /// The shared list `[host] private_workspaces` names in the node's config.
-    private_workspaces: Option<PathBuf>,
     /// Other trees than the kernel's, which tests have.
     cgroups: Option<PathBuf>,
     proc: Option<PathBuf>,
@@ -902,10 +888,6 @@ impl Settings {
             },
             appears_within: time("starts_within_s", written.starts_within_s, 60.)?,
             sample_every: time("sample_every_s", written.sample_every_s, 0.2)?,
-            private: PrivateList {
-                list: written.private_workspaces,
-                home: std::env::var_os("HOME").map(PathBuf::from),
-            },
             admission: Admission {
                 record: folder.join("claims.jsonl"),
                 folder,
@@ -1007,9 +989,9 @@ fn token(value: OsString) -> Option<String> {
 }
 
 /// As the meter finds it.
-fn project_folder(private: &PrivateList) -> Measured<String> {
+fn project_folder() -> Measured<String> {
     match std::env::current_dir() {
-        Ok(here) => private::project_folder(&here, private).into(),
+        Ok(here) => attribution::project_folder(&here).into(),
         Err(error) => Measured::not(format!("its working folder: {error}")),
     }
 }

@@ -1,14 +1,11 @@
 //! Running a probe's program: on the user's login `PATH`, in a clean
 //! environment, with nothing on its input and no terminal, in a process
 //! group of its own that is killed whole at its deadline (and when it is done, so nothing
-//! it started outlives it), and with private paths scrubbed from what it
-//! says.
+//! it started outlives it).
 
 use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::process::Command;
-
-use crate::host::processes::private::Private;
 
 /// The environment every probe runs in: the node's own is not passed on,
 /// so a probe sees the user's `PATH` and home, and Homebrew and npm are
@@ -16,12 +13,11 @@ use crate::host::processes::private::Private;
 #[derive(Clone)]
 pub(crate) struct Env {
     vars: Vec<(&'static str, String)>,
-    private: Private,
 }
 
 impl Env {
-    /// On `dirs`, which hold no private folder ([`super::path::login`]).
-    pub(crate) fn on(dirs: &[String], private: Private) -> Env {
+    /// On `dirs` ([`super::path::login`]).
+    pub(crate) fn on(dirs: &[String]) -> Env {
         let mut vars = vec![
             ("PATH", dirs.join(":")),
             ("LANG", "C.UTF-8".to_owned()),
@@ -35,12 +31,7 @@ impl Env {
                 vars.push((name, value));
             }
         }
-        Env { vars, private }
-    }
-
-    /// What it keeps out of every probe and its words.
-    pub(crate) fn private(&self) -> &Private {
-        &self.private
+        Env { vars }
     }
 
     /// `program` (a name looked up on the `PATH`, or a path) with `args`.
@@ -53,17 +44,12 @@ impl Env {
         c
     }
 
-    /// Where `name` is on this `PATH`, as the shell would find it; never
-    /// through a link into a private folder.
+    /// Where `name` is on this `PATH`, as the shell would find it.
     pub(crate) fn find(&self, name: &str) -> Option<std::path::PathBuf> {
         let path = &self.vars.iter().find(|(k, _)| *k == "PATH")?.1;
         path.split(':')
             .map(|dir| Path::new(dir).join(name))
-            .find(|file| {
-                self.private
-                    .real(file)
-                    .is_ok_and(|real| super::path::runnable(&real))
-            })
+            .find(|file| super::path::runnable(file))
     }
 }
 
@@ -76,15 +62,9 @@ pub(crate) struct Ran {
 }
 
 /// Runs `c` (`what` names it in a failure) for at most `within`, in a
-/// session and process group of its own, with what `private` holds
-/// scrubbed from what it says. A failure is one that kept it from finishing:
+/// session and process group of its own. A failure is one that kept it from finishing:
 /// not found, or the deadline.
-pub(crate) async fn output(
-    mut c: Command,
-    what: &str,
-    within: Duration,
-    private: &Private,
-) -> Result<Ran, String> {
+pub(crate) async fn output(mut c: Command, what: &str, within: Duration) -> Result<Ran, String> {
     c.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -110,8 +90,8 @@ pub(crate) async fn output(
         .map_err(|_| format!("{what} gave no answer in {} s", within.as_secs()))?
         .map_err(|e| format!("{what}: {e}"))?;
     Ok(Ran {
-        stdout: private.scrub(&String::from_utf8_lossy(&out.stdout)),
-        stderr: private.scrub(&String::from_utf8_lossy(&out.stderr)),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         code: out.status.code(),
     })
 }
@@ -163,8 +143,7 @@ mod tests {
             .arg("sleep 300 & echo $! > \"$1\"; wait")
             .arg("sh")
             .arg(&pid_file);
-        let private = Private::read(Some(&dir.join("list.json")), None);
-        let ran = output(c, "the probe", Duration::from_secs(1), &private).await;
+        let ran = output(c, "the probe", Duration::from_secs(1)).await;
         assert_eq!(
             ran.err().as_deref(),
             Some("the probe gave no answer in 1 s")

@@ -24,7 +24,7 @@ use ahjo_host::admission::{
     Programs, Reader, Readings, Reads, Sccache, Scope, Scopes, Signals, Starter, Taken, clock_ms,
 };
 use ahjo_host::history;
-use ahjo_host::meter::hours::{self, PrivateList};
+use ahjo_host::meter::hours;
 use ahjo_host_contract::claims::{self, Asked, ClaimEvent, ClaimLine, EndedBy, GpuNeed, Refusal};
 use ahjo_host_contract::history::{HeavyList, JobOutcome};
 use ahjo_host_contract::record::{Measured, UserRef};
@@ -1443,16 +1443,11 @@ fn a_second_job_of_a_measured_kind_is_given_what_its_kind_held() {
         machine.meters(claim, began, (claim != "a").then_some(gib * GIB));
     }
 
-    let private = PrivateList {
-        list: Some(machine.dir.join("private.json")),
-        home: None,
-    };
-    machine.put("private.json", r#"{"roots": []}"#);
     let args = HeavyList {
         project: Some("x".into()),
         ..HeavyList::default()
     };
-    let listed = history::show(Some(&machine.dir), &private, args, "n".into(), now_ms()).unwrap();
+    let listed = history::show(Some(&machine.dir), args, "n".into(), now_ms()).unwrap();
     let past = |claim: &str| listed.jobs.iter().find(|job| job.claim == claim).unwrap();
     for claim in ["a", "b", "c", "killed"] {
         let job = past(claim);

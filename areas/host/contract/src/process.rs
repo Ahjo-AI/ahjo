@@ -160,13 +160,11 @@ pub struct Process {
     pub name: String,
     pub kind: ProcessKind,
     /// The project whose folder holds its unit file; [`DISTRIBUTION`] for
-    /// the distribution's; none when not known (a transient unit) and for
-    /// a private workspace's unit.
+    /// the distribution's; none when not known (a transient unit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// Its unit's `Description=`, or the task's. A private workspace's
-    /// names no path, and a private transient unit's, which is its
-    /// command line, is empty: such a unit is titled by its name.
+    /// Its unit's `Description=`, or the task's. A transient unit's
+    /// is its command line.
     #[serde(default)]
     pub description: String,
     pub state: ProcessState,

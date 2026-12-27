@@ -27,8 +27,6 @@ pub struct Load {
     pub hour: Option<Hour>,
     /// Why the meter holds ended hours back, while it does.
     pub held: Option<crate::meter::Held>,
-    /// The list of private workspaces, as the meter has it.
-    pub private: hours::PrivateList,
 }
 
 impl Load {
@@ -74,19 +72,13 @@ impl Load {
             .as_ref()
             .and_then(|h| h.lock().ok().and_then(|h| h.why.clone()));
         let by_minute = args.hour;
-        let private = self.private.clone();
-        let heavy_unnamed = hours::Privacy::read(&private).unread().map(|why| {
-            format!(
-                "No heavy job is named by its project: the private list could not be read ({why})"
-            )
-        });
         let read = tokio::task::spawn_blocking(move || -> io::Result<_> {
             let (mut hours, recorded_from) = read_hours(&records, from)?;
             hours.retain(|h| h.hour < until);
             let minutes = match by_minute {
                 Some(hour) => {
                     let (worked, minutes) =
-                        hours::work_out(&records, &private, hour, hour + hours::HOUR_MS, true)?;
+                        hours::work_out(&records, hour, hour + hours::HOUR_MS, true)?;
                     if !hours.iter().any(|h| h.hour == hour) {
                         hours.extend(worked.into_iter().filter(|h| h.minutes > 0));
                     }
@@ -128,7 +120,6 @@ impl Load {
             restarts,
             restarts_unread,
             up,
-            heavy_unnamed,
             hours_held,
             minutes,
         })

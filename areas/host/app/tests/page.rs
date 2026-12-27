@@ -60,7 +60,7 @@ esac
 "#;
 
 /// A journalctl whose user journal holds one failure of the fixture an
-/// hour ago and one of a private workspace's desk two hours ago, and whose
+/// hour ago and one of a desk two hours ago, and whose
 /// system journal may not be read: no real journal is.
 const JOURNALCTL: &str = r#"#!/bin/sh
 if [ "$1" != --user ]; then
@@ -73,7 +73,7 @@ for a; do
   --list-boots) echo '[]'; exit 0 ;;
   MESSAGE_ID=d9b373ed55a64feb8242e02dbe79a49c)
     printf '{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"%s","MESSAGE_ID":"d9b373ed55a64feb8242e02dbe79a49c","USER_UNIT":"fixture.service","USER_INVOCATION_ID":"r1","UNIT_RESULT":"exit-code","MESSAGE":"fixture.service: Failed with result exit-code.","_SYSTEMD_USER_UNIT":"init.scope","_COMM":"systemd"}\n' "$at"
-    printf '{"__CURSOR":"c2","__REALTIME_TIMESTAMP":"%s","MESSAGE_ID":"d9b373ed55a64feb8242e02dbe79a49c","USER_UNIT":"desk@hideaway.service","USER_INVOCATION_ID":"r2","UNIT_RESULT":"exit-code","MESSAGE":"desk@hideaway.service: Failed with result exit-code.","_SYSTEMD_USER_UNIT":"init.scope","_COMM":"systemd"}\n' "$(( at - 3600000000 ))"
+    printf '{"__CURSOR":"c2","__REALTIME_TIMESTAMP":"%s","MESSAGE_ID":"d9b373ed55a64feb8242e02dbe79a49c","USER_UNIT":"desk@garden.service","USER_INVOCATION_ID":"r2","UNIT_RESULT":"exit-code","MESSAGE":"desk@garden.service: Failed with result exit-code.","_SYSTEMD_USER_UNIT":"init.scope","_COMM":"systemd"}\n' "$(( at - 3600000000 ))"
     exit 0 ;;
   esac
 done
@@ -83,22 +83,9 @@ fn start() -> Served<()> {
     let fakes = ahjo_testkit::fresh_dir("ahjo-host-page-fakes");
     write_script(&fakes.join("systemctl"), SYSTEMCTL);
     write_script(&fakes.join("journalctl"), JOURNALCTL);
-    // A private workspace in the test's own folder, of which systemd says
-    // nothing (so its desk is private), and no boot check: nothing of the
-    // machine's own.
-    let hideaway = fakes.join("hideaway");
-    std::fs::create_dir_all(&hideaway).unwrap();
-    std::fs::write(
-        fakes.join("private.json"),
-        format!(
-            r#"{{"roots":[{{"path":{:?}}}]}}"#,
-            hideaway.display().to_string()
-        ),
-    )
-    .unwrap();
+    // No boot check: nothing of the machine's own.
     let config = format!(
-        "[host]\nsetup = \"\"\nprivate_workspaces = {:?}\nboot_check = {:?}\n",
-        fakes.join("private.json").display().to_string(),
+        "[host]\nsetup = \"\"\nboot_check = {:?}\n",
         fakes.join("boot-check.txt").display().to_string(),
     );
     // SAFETY: nextest runs each test in a process of its own.
@@ -237,20 +224,20 @@ fn readings_and_processes_render_node_data(cx: &mut TestAppContext) {
     assert_eq!(project, None, "the fixture's owner is not known");
     assert_eq!(node.map(|n| n.to_string()), Some(running.id.clone()));
 
-    // A private workspace's desk: its card tells its name and state and
-    // asks for no log.
-    let private = "event-row-journal:c2";
-    until(cx, "the private desk's failure", |cx| {
-        cx.debug_bounds(private).is_some()
+    // A desk no longer among the processes: its card says why it reads no
+    // log.
+    let desk = "event-row-journal:c2";
+    until(cx, "the desk's failure", |cx| {
+        cx.debug_bounds(desk).is_some()
     });
-    click(cx, private);
-    until(cx, "the private desk's card", |cx| {
+    click(cx, desk);
+    until(cx, "the desk's card", |cx| {
         cx.debug_bounds("event-card-title").is_some()
     });
-    assert!(cx.debug_bounds("event-card-reads-no-log").is_some());
+    assert!(cx.debug_bounds("event-card-no-log").is_some());
     assert!(cx.debug_bounds("event-card-log").is_none());
     cx.simulate_keystrokes("escape");
-    until(cx, "the private card put away", |cx| {
+    until(cx, "the desk's card put away", |cx| {
         cx.debug_bounds("event-card-title").is_none()
     });
 
@@ -261,14 +248,14 @@ fn readings_and_processes_render_node_data(cx: &mut TestAppContext) {
     until(cx, "the fixture's card by the keys", |cx| {
         cx.debug_bounds("event-card-title").is_some()
     });
-    assert!(cx.debug_bounds("event-card-reads-no-log").is_none());
+    assert!(cx.debug_bounds("event-card-no-log").is_none());
     cx.simulate_keystrokes("escape");
     until(cx, "put away by the keys", |cx| {
         cx.debug_bounds("event-card-title").is_none()
     });
     cx.simulate_keystrokes("down enter");
     until(cx, "the desk's card by the keys", |cx| {
-        cx.debug_bounds("event-card-reads-no-log").is_some()
+        cx.debug_bounds("event-card-no-log").is_some()
     });
     cx.simulate_keystrokes("escape");
     until(cx, "put away again", |cx| {

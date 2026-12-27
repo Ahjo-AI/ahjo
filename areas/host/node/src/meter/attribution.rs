@@ -6,8 +6,7 @@
 //! Only named fields are read. heavy's reservation carries a `note` (by
 //! default the command line) and gpu-lock's claim a `purpose`; neither is
 //! copied. From the process's environment only the keys in [`KEYS`] are
-//! kept, and from its folder only the project folder above it, which in a
-//! private workspace is not said.
+//! kept, and from its folder only the project folder above it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,13 +66,11 @@ fn token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// The group at `dir` (`unit` its last part), attributed at `at`; its
-/// project folder is told against the private workspaces of `private`.
+/// The group at `dir` (`unit` its last part), attributed at `at`.
 /// Host's ledger is in `records`, the folder its claims go to.
 pub async fn attribute(
     sources: &Sources,
     records: &Path,
-    private: &super::hours::PrivateList,
     dir: &Path,
     unit: &str,
     group: &str,
@@ -119,7 +116,7 @@ pub async fn attribute(
         pid: Measured::Value(pid),
         program: program(&process).into(),
         user: user(&process, &sources.passwd).into(),
-        project_folder: project_folder(&process, private).into(),
+        project_folder: folder(&process).into(),
         session: match &environment {
             Ok(environment) => session(environment).await.into(),
             Err(why) => Measured::not(why.clone()),
@@ -256,11 +253,20 @@ fn user(process: &Path, passwd: &Path) -> Result<UserRef, String> {
     Ok(UserRef { uid, name })
 }
 
-/// The project the process works in ([`crate::host::processes::private::project_folder`]).
-fn project_folder(process: &Path, private: &super::hours::PrivateList) -> Result<String, String> {
+/// The project the process works in ([`project_folder`]).
+fn folder(process: &Path) -> Result<String, String> {
     let cwd = std::fs::read_link(process.join("cwd"))
         .map_err(|error| format!("its working folder: {error}"))?;
-    crate::host::processes::private::project_folder(&cwd, private)
+    project_folder(&cwd)
+}
+
+/// The project folder `cwd` is in: the nearest at or above it that holds a
+/// Beads store.
+pub(crate) fn project_folder(cwd: &Path) -> Result<String, String> {
+    cwd.ancestors()
+        .find(|folder| folder.join(".beads/metadata.json").is_file())
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .ok_or_else(|| "its working folder is in no project".into())
 }
 
 /// The process's environment, [`KEYS`] only.
@@ -315,7 +321,6 @@ async fn session(environment: &HashMap<String, String>) -> Result<SessionRef, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ahjo_host_contract::record::PRIVATE_FOLDER;
 
     #[tokio::test]
     async fn a_heavy_job_is_attributed_from_its_reservation_and_process_without_its_note() {
@@ -378,30 +383,7 @@ mod tests {
             proc,
             passwd,
         };
-        // A private workspace elsewhere.
-        let hideaway = root.join("hideaway");
-        std::fs::create_dir_all(&hideaway).unwrap();
-        let list = root.join("private-workspaces.json");
-        std::fs::write(
-            &list,
-            serde_json::json!({"roots": [{"path": hideaway}]}).to_string(),
-        )
-        .unwrap();
-        let private = super::super::hours::PrivateList {
-            list: Some(list.clone()),
-            home: None,
-        };
-
-        let attribution = attribute(
-            &sources,
-            &root,
-            &private,
-            &group,
-            "heavy-abc.scope",
-            "b:1",
-            9,
-        )
-        .await;
+        let attribution = attribute(&sources, &root, &group, "heavy-abc.scope", "b:1", 9).await;
         assert_eq!(attribution.pid, Measured::Value(4242));
         assert_eq!(attribution.program, Measured::Value("cargo".into()));
         assert_eq!(
@@ -462,51 +444,13 @@ mod tests {
             r#"{"claims": {"a": {"pid": 4242, "budget": 8192, "lane": "fix the login for anna"}}}"#,
         )
         .unwrap();
-        let attribution = attribute(
-            &sources,
-            &root,
-            &private,
-            &group,
-            "heavy-abc.scope",
-            "b:1",
-            10,
-        )
-        .await;
+        let attribution = attribute(&sources, &root, &group, "heavy-abc.scope", "b:1", 10).await;
         assert!(!ran.exists(), "the process's own AHJO_TMUX was run");
         assert!(matches!(attribution.session, Measured::NotMeasured { .. }));
         assert_eq!(
             attribution.gpu.value().cloned().flatten().unwrap().lane,
             None
         );
-        // A job in a private workspace is recorded without its path,
-        // whatever store lies under it, which is never looked for; and so
-        // is every job while the workspaces are not known.
-        let inner = hideaway.join("deep/src");
-        std::fs::create_dir_all(hideaway.join("deep/.beads")).unwrap();
-        std::fs::write(hideaway.join("deep/.beads/metadata.json"), "{}").unwrap();
-        std::fs::remove_file(process.join("cwd")).unwrap();
-        std::os::unix::fs::symlink(&inner, process.join("cwd")).unwrap();
-        assert_eq!(
-            project_folder(&process, &private),
-            Ok(PRIVATE_FOLDER.into())
-        );
-        std::fs::remove_file(&list).unwrap();
-        assert_eq!(
-            project_folder(&process, &private),
-            Ok(PRIVATE_FOLDER.into())
-        );
-        let written = attribute(
-            &sources,
-            &root,
-            &private,
-            &group,
-            "heavy-abc.scope",
-            "b:1",
-            11,
-        )
-        .await;
-        let written = serde_json::to_string(&written).unwrap();
-        assert!(!written.contains("hideaway"), "{written}");
         // A file the meter cannot read is said; no file means no gpu-lock.
         std::fs::write(&claims, r#"{"claims": []}"#).unwrap();
         assert!(gpu_claim(&claims, 4242).is_err());
@@ -518,29 +462,12 @@ mod tests {
             gpu_claims: None,
             ..sources.clone()
         };
-        let attribution = attribute(
-            &unnamed,
-            &root,
-            &private,
-            &group,
-            "heavy-abc.scope",
-            "b:1",
-            11,
-        )
-        .await;
+        let attribution = attribute(&unnamed, &root, &group, "heavy-abc.scope", "b:1", 11).await;
         assert_eq!(attribution.heavy, None);
         assert_eq!(attribution.gpu, Measured::Value(None));
         // A job of Host's is told from Host's ledger alone, and one that is
         // not there is never told to be off the card.
-        let attribution = attribute(
-            &sources,
-            &root,
-            &private,
-            &group,
-            "host-abc.scope",
-            "b:1",
-            12,
-        );
+        let attribution = attribute(&sources, &root, &group, "host-abc.scope", "b:1", 12);
         let attribution = attribution.await;
         assert_eq!(attribution.pid, Measured::Value(4242));
         assert_eq!(attribution.heavy, None);

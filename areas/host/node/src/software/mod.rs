@@ -13,9 +13,6 @@
 //! The programs are looked up on the user's login `PATH`, read from their
 //! login shell ([`path::login`]), not on the node's own: a systemd unit's
 //! `PATH` is the unit's, not what the user's terminals and agents run.
-//!
-//! The user's private folders are never listed, probed or named
-//! ([`Private`]).
 
 mod boot;
 mod kept;
@@ -23,6 +20,8 @@ mod packages;
 mod path;
 mod run;
 mod version;
+
+pub(crate) use boot::key;
 
 use std::{
     path::{Path, PathBuf},
@@ -36,8 +35,6 @@ use ahjo_host_contract::{
     software::{BootCheck, Probed, SoftwareShow, SoftwareShown, SoftwareToolKind, Ubuntu},
 };
 use ahjo_node_kit::{Command, Effect};
-
-use crate::host::processes::private::Private;
 
 /// The file Ubuntu leaves while a restart is needed, and the one naming
 /// the packages that asked for it.
@@ -71,50 +68,25 @@ pub struct Software {
     /// read.
     boot_check: Option<PathBuf>,
     node: String,
-    /// The shared list of private workspaces (`[host] private_workspaces`)
-    /// and the home a `~/` in it is under, read afresh for each reading;
-    /// none named, nothing is private.
-    private_list: Option<PathBuf>,
-    home: Option<PathBuf>,
-    /// The reading, kept under the private roots it was taken with.
-    kept: Arc<kept::Kept<Vec<PathBuf>, SoftwareShown>>,
+    kept: Arc<kept::Kept<SoftwareShown>>,
 }
 
 impl Software {
-    pub fn new(
-        boot_check: Option<PathBuf>,
-        node: String,
-        private_list: Option<PathBuf>,
-        home: Option<PathBuf>,
-    ) -> Software {
+    pub fn new(boot_check: Option<PathBuf>, node: String) -> Software {
         Software {
             boot_check,
             node,
-            private_list,
-            home,
             kept: kept::Kept::new(),
         }
-    }
-
-    fn private(&self) -> Private {
-        Private::read(self.private_list.as_deref(), self.home.as_deref())
     }
 
     /// The reading for a caller asking `fresh` or not, with how old it is
     /// and why a fresh one was not taken.
     pub async fn show(&self, fresh: bool) -> Result<SoftwareShown, Error> {
         let (boot_check, node) = (self.boot_check.clone(), self.node.clone());
-        let private = self.private();
-        // While the list is unread nothing kept is answered, and what is
-        // read now (nothing run, every path hidden) is not kept.
-        let Some(roots) = private.roots().map(<[PathBuf]>::to_vec) else {
-            return Ok(read(boot_check, node, private).await);
-        };
         let got = self
             .kept
-            .get(fresh, Instant::now(), &roots, move || {
-                read(boot_check, node, private)
-            })
+            .get(fresh, Instant::now(), move || read(boot_check, node))
             .await
             .ok_or_else(|| Error::new(UNAVAILABLE, "the software reading failed; ask again"))?;
         Ok(SoftwareShown {
@@ -127,28 +99,23 @@ impl Software {
 }
 
 impl Software {
-    /// The reading kept on the node, if one was taken under the private
-    /// roots the list names now: never takes one, and gives none while the
-    /// list is unread.
+    /// The reading kept on the node, if one was taken: never takes one.
     pub(crate) fn kept(&self) -> Option<SoftwareShown> {
-        let roots = self.private().roots()?.to_vec();
-        self.kept.peek(&roots).map(|(_, reading)| reading)
+        self.kept.peek()
     }
 
-    /// The boot check's last report, read now, private paths said as
-    /// `[private]`, and a key for each finding that stays the same however
-    /// the list of private workspaces changes.
-    pub(crate) async fn boot_check(&self) -> (Probed<BootCheck>, Vec<u64>) {
-        boot::read(self.boot_check.clone(), &self.private()).await
+    /// The boot check's last report, read now.
+    pub(crate) async fn boot_check(&self) -> Probed<BootCheck> {
+        boot::read(self.boot_check.clone()).await
     }
 }
 
-async fn read(boot_check_at: Option<PathBuf>, node: String, private: Private) -> SoftwareShown {
+async fn read(boot_check_at: Option<PathBuf>, node: String) -> SoftwareShown {
     let read_at = now_ms();
-    let search = path::login(&private).await;
-    let env = run::Env::on(&search.dirs, private.clone());
+    let search = path::login().await;
+    let env = run::Env::on(&search.dirs);
     let (copies, (ubuntu, homebrew, npm), boot_check) = tokio::join!(
-        path::copies(search.dirs.clone(), private.clone()),
+        path::copies(search.dirs.clone()),
         async {
             tokio::join!(
                 ubuntu(&env),
@@ -156,7 +123,7 @@ async fn read(boot_check_at: Option<PathBuf>, node: String, private: Private) ->
                 packages::npm_behind(&env)
             )
         },
-        async { boot::read(boot_check_at, &private).await.0 },
+        boot::read(boot_check_at),
     );
     let (tools, shadowed, not_compared) = path::judge(&copies, &env).await;
     SoftwareShown {

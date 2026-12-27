@@ -28,8 +28,6 @@ pub const SERVICE_UNCONFIRMED: &str = "service_unconfirmed";
 /// A process the node does not start, stop or restart: another user's,
 /// the system's, or one that holds sessions.
 pub const NOT_CONTROLLABLE: &str = "not_controllable";
-/// A process of a private workspace: its log is not read.
-pub const PRIVATE: &str = "private";
 
 pub fn encode_on(on: bool) -> Vec<u8> {
     vec![HOST, u8::from(on)]
@@ -120,8 +118,7 @@ pub struct Gpu {
 pub struct Heavy {
     /// The program, as the kernel names it.
     pub name: String,
-    /// The folder it runs in, where it can be read; none in a private
-    /// workspace, or while the private workspaces are not known.
+    /// The folder it runs in, where it can be read.
     pub cwd: Option<String>,
     /// Its processes.
     pub pids: Vec<u32>,
@@ -409,9 +406,7 @@ pub const LISTED_A_DAY: usize = 12;
 /// One of the host's own systemd timers, the system's or the node's
 /// user's, as `process list` finds them (transient ones too, the
 /// distribution's only where the boot record names them), with its
-/// activations in the window asked for, day by day. A private workspace's
-/// says its name, state, description and when it started, never its
-/// command or a path.
+/// activations in the window asked for, day by day.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct HostTimer {
     /// The timer's unit: `backup.timer`.
@@ -426,18 +421,12 @@ pub struct HostTimer {
     /// rather than by whoever made it.
     #[serde(default)]
     pub transient: bool,
-    /// A private workspace's, or not known to be otherwise: it says no
-    /// command or path. False from an older node means only that it was
-    /// not told, not that the timer is known not to be private.
-    #[serde(default)]
-    pub is_private: bool,
     /// The unit it starts: `backup.service`.
     pub service: String,
     /// The timer's description.
     pub description: String,
     /// What its service runs: each `ExecStart` command line, as systemd
-    /// gives its arguments; none when systemd did not say, and none for a
-    /// private workspace's timer or while that cannot be told.
+    /// gives its arguments; none when systemd did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
     /// When it starts its service, in its unit file's words:

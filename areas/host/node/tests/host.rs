@@ -50,8 +50,7 @@ const JOURNALCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >>"$here/journalctl.calls"
 echo '{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"listening","PRIORITY":"6"}'
-# A public unit's line naming the private workspace's session and a path
-# in it, a space in the path.
+# A line naming a session and a path, a space in the path.
 root="$(dirname "$here")/broken"
 echo "{\"__REALTIME_TIMESTAMP\":\"1700000001000000\",\"MESSAGE\":\"session broken-grok: working on $root/My Notes/x.md\",\"PRIORITY\":\"6\"}"
 "#;
@@ -68,7 +67,7 @@ fn me() -> String {
 
 #[cfg(target_os = "linux")]
 /// Fakes on the PATH, a setup folder with a boot record and a Windows
-/// task, a cgroup tree, a private workspaces' list and the config naming
+/// task, a cgroup tree and the config naming
 /// them: the user's web service (running), its broken one, a keeper in
 /// whose cgroup this test (and so its node) runs, a sessions service whose
 /// cgroup is empty until a test puts a tmux server in it
@@ -172,16 +171,7 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
         std::env::set_var("PATH", stubbed_path(&fakes));
         std::env::set_var("AHJO_HOST_CGROUPS", dir.join("cgroup"));
     }
-    // A private workspace named like the broken service: its log is not
-    // read.
-    let private = dir.join("private-workspaces.json");
-    let root = dir.join("broken").display().to_string();
-    std::fs::write(&private, json!({"roots": [{"path": root}]}).to_string()).unwrap();
-    let config = format!(
-        "[host]\nsetup = {:?}\nprivate_workspaces = {:?}\n",
-        setup.display().to_string(),
-        private.display().to_string()
-    );
+    let config = format!("[host]\nsetup = {:?}\n", setup.display().to_string());
     (config, fakes)
 }
 
@@ -344,24 +334,17 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
         .await
         .unwrap();
     assert_eq!(log["lines"][0]["text"], "listening", "{log}");
-    // A public unit's log names no private workspace, by name or path.
+    let root = dir.join("broken").display().to_string();
     assert_eq!(
-        log["lines"][1]["text"], "session [private] working on [private]",
+        log["lines"][1]["text"],
+        format!("session broken-grok: working on {root}/My Notes/x.md"),
         "{log}"
     );
-    assert!(!log.to_string().contains("broken"), "{log}");
     let journal = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
     assert!(
         journal.contains("-n 5") && journal.contains("-u web.service"),
         "{journal}"
     );
-    let refused = node
-        .call("service_read", json!({"id": "user/broken.service"}))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, contract::PRIVATE, "{}", refused.message);
-    let journal = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
-    assert!(!journal.contains("broken"), "{journal}");
     let args = ["show", "user/web.service", "--node", &node.url(), "--json"].map(String::from);
     let mut output = Vec::new();
     assert_eq!(cli::run("service", &args, &mut output).await.unwrap(), 0);
@@ -687,16 +670,14 @@ async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
     node.stop().await;
 }
 
-/// A private workspace's unit says no path in its description, and a
-/// transient one, whose description is the command `systemd-run` was
-/// given, says none; others say theirs. Without the private list every
-/// unit asked of is taken as private.
+/// A transient unit, whose description is the command `systemd-run` was
+/// given, says it; the setup owns what it names; a path unit says what it
+/// watches.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_nothing() {
-    let dir = ahjo_testkit::fresh_dir("host-private-description");
+async fn a_process_says_its_description_owner_and_triggers() {
+    let dir = ahjo_testkit::fresh_dir("host-description");
     let (config, fakes) = fake_machine(&dir);
-    let root = dir.join("broken").display().to_string();
     let block = |id: &str, more: &str| {
         format!(
             "Id={id}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n\
@@ -714,33 +695,14 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
     };
     let shown = std::fs::read_to_string(fakes.join("user.show")).unwrap()
         + &transient(
-            "run-r5.timer",
-            &format!("Description={root}/bin/sweep --all\nTriggers=run-r5.service"),
-        )
-        + &transient(
-            "run-r5.service",
-            &format!(
-                "Description={root}/bin/sweep --all\nWorkingDirectory={root}\n\
-                 ExecStart={{ path={root}/bin/sweep ; argv[]={root}/bin/sweep --all ; }}"
-            ),
-        )
-        + &transient(
             "run-r6.timer",
             "Description=/usr/bin/true --x\nTriggers=run-r6.service",
         )
         + &transient("run-r6.service", "Description=/usr/bin/true --x")
         + &block(
-            "quiet.service",
-            &format!(
-                "Description=Tidy {root}/old and /srv/tmp\nUnitFileState=enabled\n\
-                 Transient=no\nFragmentPath=/etc/systemd/user/quiet.service\n\
-                 WorkingDirectory={root}"
-            ),
-        )
-        + &block(
-            "broken-drop.path",
+            "drop.path",
             "Description=Watch the drop\nUnitFileState=enabled\nTransient=no\n\
-             FragmentPath=/etc/systemd/user/broken-drop.path\nActiveState=active\n\
+             FragmentPath=/etc/systemd/user/drop.path\nActiveState=active\n\
              Triggers=drop.service\nPaths=/srv/drop (PathChanged)",
         )
         + &block(
@@ -748,188 +710,45 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
             "Description=Sort the drop\nUnitFileState=static\nTransient=no\n\
              FragmentPath=/etc/systemd/user/drop.service",
         )
-        // Private only by its environment, and a timer whose service
-        // systemd cannot find.
-        + &block(
-            "env.service",
-            &format!(
-                "Description=Serve /srv/env\nUnitFileState=enabled\nTransient=no\n\
-                 FragmentPath=/etc/systemd/user/env.service\nEnvironment=DATA={root}/data"
-            ),
-        )
         + &block(
             "ghost.timer",
             "Description=Haunt /srv/ghost\nUnitFileState=enabled\nTransient=no\n\
              FragmentPath=/etc/systemd/user/ghost.timer\nTriggers=ghost.service",
         )
-        + "Id=ghost.service\nLoadState=not-found\n\n"
-        + &block(
-            "open.service",
-            "Description=Serve /srv/www\nUnitFileState=enabled\nTransient=no\n\
-             FragmentPath=/etc/systemd/user/open.service",
-        );
+        + "Id=ghost.service\nLoadState=not-found\n\n";
     std::fs::write(fakes.join("user.show"), shown).unwrap();
     let files = std::fs::read_to_string(fakes.join("user.files")).unwrap();
     let files = files.replacen(
         '[',
-        r#"[{"unit_file":"quiet.service","state":"enabled"},{"unit_file":"broken-drop.path","state":"enabled"},{"unit_file":"drop.service","state":"static"},{"unit_file":"env.service","state":"enabled"},{"unit_file":"ghost.timer","state":"enabled"},{"unit_file":"open.service","state":"enabled"},"#,
+        r#"[{"unit_file":"drop.path","state":"enabled"},{"unit_file":"drop.service","state":"static"},{"unit_file":"ghost.timer","state":"enabled"},"#,
         1,
     );
     std::fs::write(fakes.join("user.files"), files).unwrap();
-    // The private broken service is the setup's, like the web service.
-    let boot = dir.join("host-setup/boot.toml");
-    let record = std::fs::read_to_string(&boot).unwrap().replacen(
-        "\"web.service\" = ",
-        "\"broken.service\" = { source = \"units/broken.service\" }\n\"web.service\" = ",
-        1,
-    );
-    std::fs::write(&boot, record).unwrap();
     std::fs::write(
         fakes.join("user.loaded"),
-        json!([{"unit": "run-r5.timer"}, {"unit": "run-r5.service"}, {"unit": "run-r6.timer"}, {"unit": "run-r6.service"}])
-            .to_string(),
+        json!([{"unit": "run-r6.timer"}, {"unit": "run-r6.service"}]).to_string(),
     )
     .unwrap();
     let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
-    let rows = async || {
-        let listed: ProcessesListed =
-            serde_json::from_value(node.call("process_list", json!({})).await.unwrap()).unwrap();
-        let text = serde_json::to_string(&listed).unwrap();
-        assert!(!text.contains(&root), "{text}");
-        listed
-            .processes
-            .into_iter()
-            .map(|p| (p.unit.clone(), p))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let described = async || {
-        rows()
-            .await
-            .into_iter()
-            .map(|(unit, p)| (unit, p.description))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-
-    let said = described().await;
-    assert_eq!(said["run-r5.timer"], "", "a private transient timer");
-    assert_eq!(said["run-r6.timer"], "/usr/bin/true --x", "not private");
-    assert_eq!(
-        said["quiet.service"],
-        "Tidy a private workspace's file and a private workspace's file"
-    );
-    assert_eq!(said["open.service"], "Serve /srv/www");
-    assert_eq!(said["env.service"], "Serve a private workspace's file");
-    assert_eq!(said["ghost.timer"], "Haunt a private workspace's file");
-    assert_eq!(said["web.service"], "web.service does its work");
-    // No project owns a private row, and it watches no path it names.
-    let all = rows().await;
-    assert_eq!(all["web.service"].owner.as_deref(), Some("host-setup"));
-    assert_eq!(all["broken.service"].owner, None);
-    assert_eq!(
-        all["broken-drop.path"].triggers,
-        ["PathChanged=a private workspace's file"]
-    );
-
-    std::fs::remove_file(dir.join("private-workspaces.json")).unwrap();
-    let said = described().await;
-    assert_eq!(said["run-r5.timer"], "");
-    assert_eq!(said["run-r6.timer"], "", "no transient one can be told");
-    assert_eq!(said["open.service"], "Serve a private workspace's file");
-    assert_eq!(said["web.service"], "web.service does its work", "no path");
-    node.stop().await;
-}
-
-/// A private workspace's session can have any name: a public unit's log
-/// does not say it, and says nothing while the private ones are not known.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_public_units_log_names_no_private_session() {
-    let dir = ahjo_testkit::fresh_dir("host-private-session");
-    let (config, _) = fake_machine(&dir);
-    let areas = [ahjo_testkit::sessions::LISTING, ahjo_host::LISTING];
-    let node = Node::start(&areas, &config).await.unwrap();
-    let read = async || {
-        node.call("service_read", json!({"id": "user/web.service"}))
-            .await
-            .unwrap()
-    };
-    let said = async || {
-        let log = read().await;
-        [0, 1].map(|line| log["lines"][line]["text"].as_str().unwrap().to_owned())
-    };
-    let open = "session [private] working on [private]";
-    assert_eq!(said().await, ["listening", open]);
-    // `listening` is what the first line says.
-    node.fake_sessions().set_private(Some(&["listening"]));
-    assert_eq!(said().await, ["[private]", open]);
-    node.fake_sessions().set_private(None);
-    assert_eq!(said().await, ["[private]", "[private]"]);
-    // And says why (ahjo-hl8f).
-    let errors = read().await["errors"].clone();
-    let why = errors[0].as_str().unwrap_or_default();
-    assert!(why.contains("were not listed in time"), "{errors}");
-    node.stop().await;
-}
-
-/// Without the private workspaces' list no unit can be told not to be
-/// private: every log is refused, no heavy process says its folder, and
-/// the node says why once.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn without_the_private_list_no_log_is_read() {
-    let dir = ahjo_testkit::fresh_dir("host-no-private-list");
-    let (config, fakes) = fake_machine(&dir);
-    std::fs::remove_file(dir.join("private-workspaces.json")).unwrap();
-    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
-    for _ in 0..2 {
-        let refused = node
-            .call("service_read", json!({"id": "user/web.service"}))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code, contract::PRIVATE, "{}", refused.message);
-        assert!(
-            refused.message.contains("is missing"),
-            "{}",
-            refused.message
-        );
-    }
-    assert!(
-        !fakes.join("journalctl.calls").exists(),
-        "no journal was read"
-    );
-    let full = node.call("host_show", json!({"full": true})).await.unwrap();
-    // Nor does any heavy process say its folder.
-    let heavy = full["latest"]["heavy"].as_array().unwrap();
-    assert!(!heavy.is_empty(), "{full}");
-    assert!(
-        heavy
-            .iter()
-            .all(|h| h.get("cwd").is_none_or(Value::is_null)),
-        "{full}"
-    );
-    let said = full["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| {
-            e["text"]
-                .as_str()
-                .is_some_and(|t| t.contains("private workspaces are not known"))
-        })
-        .count();
-    assert_eq!(said, 1, "{full}");
+    let listed: ProcessesListed =
+        serde_json::from_value(node.call("process_list", json!({})).await.unwrap()).unwrap();
+    let row = |unit: &str| listed.processes.iter().find(|p| p.unit == unit).unwrap();
+    assert_eq!(row("run-r6.timer").description, "/usr/bin/true --x");
+    assert_eq!(row("ghost.timer").description, "Haunt /srv/ghost");
+    assert_eq!(row("web.service").description, "web.service does its work");
+    assert_eq!(row("web.service").owner.as_deref(), Some("host-setup"));
+    assert_eq!(row("drop.path").triggers, ["PathChanged=/srv/drop"]);
     node.stop().await;
 }
 
 /// A node on a machine that is not the user's: an empty config and a home
-/// of the test's own (testkit's), so nothing of `/srv` is named. With no
-/// list of private workspaces named no unit is private: the processes are
-/// listed as they are and a unit's log is read, and nothing is said of an
-/// unknown list.
+/// of the test's own (testkit's), so nothing of `/srv` is named: the
+/// processes are listed as they are, a unit's log is read and a heavy
+/// process says its folder.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn with_no_list_named_no_unit_is_private() {
-    let dir = ahjo_testkit::fresh_dir("host-no-list-named");
+async fn an_empty_config_lists_the_users_units_and_reads_their_logs() {
+    let dir = ahjo_testkit::fresh_dir("host-empty-config");
     let (_, fakes) = fake_machine(&dir);
     let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
     let listed: ProcessesListed =
@@ -954,8 +773,6 @@ async fn with_no_list_named_no_unit_is_private() {
         .find(|p| p.id == "user/web.service")
         .unwrap();
     assert_eq!(web.description, "web.service does its work");
-    // The broken service, private by name on the fake machine's list, is
-    // not private without one: its log is read and its words are kept.
     let log = node
         .call(
             "service_read",
@@ -976,33 +793,6 @@ async fn with_no_list_named_no_unit_is_private() {
     assert!(
         heavy.iter().any(|h| h["cwd"].is_string()),
         "a heavy process says its folder: {full}"
-    );
-    let unknown = full["events"].as_array().unwrap().iter().any(|e| {
-        e["text"]
-            .as_str()
-            .is_some_and(|t| t.contains("private workspaces are not known"))
-    });
-    assert!(!unknown, "{full}");
-    node.stop().await;
-}
-
-/// A list that is named but does not read hides as a missing one does:
-/// no unit's log is read.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_named_list_that_does_not_read_hides_every_log() {
-    let dir = ahjo_testkit::fresh_dir("host-broken-private-list");
-    let (config, fakes) = fake_machine(&dir);
-    std::fs::write(dir.join("private-workspaces.json"), "{\"roots\": [").unwrap();
-    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
-    let refused = node
-        .call("service_read", json!({"id": "user/web.service"}))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, contract::PRIVATE, "{}", refused.message);
-    assert!(
-        !fakes.join("journalctl.calls").exists(),
-        "no journal was read"
     );
     node.stop().await;
 }

@@ -117,32 +117,12 @@ impl Records {
         );
     }
 
-    /// A list of private workspaces naming `roots`, kept beside the records.
-    fn private(&self, roots: &[&Path]) -> hours::PrivateList {
-        let list = self.dir.join("private-workspaces.json");
-        let roots: Vec<Value> = roots.iter().map(|r| json!({"path": r})).collect();
-        std::fs::write(&list, json!({ "roots": roots }).to_string()).unwrap();
-        hours::PrivateList {
-            list: Some(list),
-            home: None,
-        }
-    }
-
-    /// A list that is not there.
-    fn no_private(&self) -> hours::PrivateList {
-        hours::PrivateList {
-            list: Some(self.dir.join("no-such-list.json")),
-            home: None,
-        }
-    }
-
     fn load(&self, journalctl: Option<PathBuf>) -> Arc<Load> {
         Arc::new(Load {
             records: Some(self.dir.clone()),
             journalctl,
             hour: None,
             held: None,
-            private: self.private(&[]),
         })
     }
 }
@@ -235,8 +215,7 @@ fn an_hours_memory_is_each_minutes_sum_averaged() {
         r.sample("desk", t, 0, 20 * GIB);
         r.machine(t + 500, 0, 0, 10 * GIB, 0);
     }
-    let (hours, _) =
-        hours::work_out(&r.dir, &r.private(&[]), HOUR0, HOUR0 + 2 * HOUR, false).unwrap();
+    let (hours, _) = hours::work_out(&r.dir, HOUR0, HOUR0 + 2 * HOUR, false).unwrap();
     let first = &hours[0];
     assert_eq!(first.minutes, 60);
     assert_eq!(memory_of(first, LoadGroup::AgentHarnesses), 2 * GIB);
@@ -299,7 +278,7 @@ async fn the_load_is_read_from_the_hours_never_the_series() {
     for m in 0..60u64 {
         r.machine(HOUR0 + 2 * HOUR + m * MINUTE, m * 100, m * 1000, 4 * GIB, 0);
     }
-    let worked = hours::missing(&r.dir, &r.private(&[]), HOUR0 + 3 * HOUR).unwrap();
+    let worked = hours::missing(&r.dir, HOUR0 + 3 * HOUR).unwrap();
     let mut text = String::new();
     for hour in &worked {
         text += &serde_json::to_string(hour).unwrap();
@@ -464,121 +443,29 @@ fn heavy_names(hour: &HourLoad) -> Vec<&str> {
     names
 }
 
-/// Three heavy jobs, two of them Host's: one in a folder below a private root, one in a folder
-/// whose name only begins like the root's, one in an ordinary project.
-fn heavy_jobs(r: &Records, root: &Path) {
+/// A heavy job, heavy's or Host's, is named by its project's folder.
+#[test]
+fn a_heavy_job_is_named_by_its_project() {
+    let r = Records::new("load-heavy-names");
     let manager = "user.slice/user-1000.slice/user@1000.service";
-    let beside = r.dir.join("tavernish/public-tool");
-    for (group, scope, folder) in [
-        (
-            "hidden",
-            "hostjobs.slice/host-hidden.scope",
-            root.join("secret-subproject"),
-        ),
-        ("beside", "heavyjobs.slice/heavy-beside.scope", beside),
-        (
-            "open",
-            "hostjobs.slice/host-open.scope",
-            PathBuf::from("/srv/ahjo"),
-        ),
-    ] {
-        r.group_in(
-            group,
-            &format!("{manager}/{scope}"),
-            None,
-            HOUR0 - MINUTE,
-            folder.to_str().unwrap(),
-        );
+    let jobs = [
+        ("one", "hostjobs.slice/host-one.scope", "/srv/garden"),
+        ("two", "heavyjobs.slice/heavy-two.scope", "/srv/public-tool"),
+        ("three", "hostjobs.slice/host-three.scope", "/srv/ahjo"),
+    ];
+    for (group, scope, folder) in jobs {
+        let path = format!("{manager}/{scope}");
+        r.group_in(group, &path, None, HOUR0 - MINUTE, folder);
     }
     for m in 0..60u64 {
         let t = HOUR0 + m * MINUTE;
-        for group in ["hidden", "beside", "open"] {
+        for (group, ..) in jobs {
             r.sample(group, t, m * 60_000_000, GIB);
         }
         r.machine(t + 500, m * 360_000_000, m * 1_440_000_000, 12 * GIB, 0);
     }
-}
-
-/// A heavy job under a private workspace is told as one, and never by its
-/// folder; a folder is under a root by whole components, so `tavernish`
-/// is not under `tavern`. Nothing under the root is looked at: it cannot
-/// be read here.
-#[test]
-fn a_heavy_job_under_a_private_workspace_is_not_named() {
-    use std::os::unix::fs::PermissionsExt;
-    let r = Records::new("load-private");
-    let root = r.dir.join("tavern");
-    std::fs::create_dir_all(root.join("secret-subproject")).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
-    heavy_jobs(&r, &root);
-    let (hours, _) =
-        hours::work_out(&r.dir, &r.private(&[&root]), HOUR0, HOUR0 + HOUR, false).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(
-        heavy_names(&hours[0]),
-        ["ahjo", "private workspace", "public-tool"]
-    );
-    let text = serde_json::to_string(&hours[0]).unwrap();
-    assert!(!text.contains("secret-subproject"), "{text}");
-}
-
-/// A private root that is a link counts at its real path too: a job's
-/// folder is read from its working folder, which is always the real path.
-#[test]
-fn a_private_root_that_is_a_link_holds_the_real_folder() {
-    let r = Records::new("load-private-link");
-    let real = r.dir.join("real-tavern");
-    std::fs::create_dir_all(real.join("secret-subproject")).unwrap();
-    let link = r.dir.join("tavern");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    heavy_jobs(&r, &real);
-    let (hours, _) =
-        hours::work_out(&r.dir, &r.private(&[&link]), HOUR0, HOUR0 + HOUR, false).unwrap();
-    assert_eq!(
-        heavy_names(&hours[0]),
-        ["ahjo", "private workspace", "public-tool"]
-    );
-}
-
-/// Without the private list no heavy job is named by its folder, and
-/// `load_show` says why once.
-#[tokio::test]
-async fn without_the_private_list_no_heavy_job_is_named() {
-    let r = Records::new("load-private-unread");
-    let root = r.dir.join("tavern");
-    heavy_jobs(&r, &root);
-    let (hours, _) = hours::work_out(&r.dir, &r.no_private(), HOUR0, HOUR0 + HOUR, false).unwrap();
-    assert_eq!(heavy_names(&hours[0]), ["heavy job"]);
-
-    let load = Arc::new(Load {
-        records: Some(r.dir.clone()),
-        journalctl: None,
-        hour: None,
-        held: None,
-        private: r.no_private(),
-    });
-    let shown = load
-        .show(
-            LoadShow {
-                days: Some(1),
-                hour: None,
-            },
-            "n".into(),
-            HOUR0 + 2 * HOUR,
-        )
-        .await
-        .unwrap();
-    let why = shown.heavy_unnamed.expect("why no job is named");
-    assert!(why.contains("private list"), "{why}");
-    let read = r.load(None).show(
-        LoadShow {
-            days: Some(1),
-            hour: None,
-        },
-        "n".into(),
-        HOUR0 + 2 * HOUR,
-    );
-    assert!(read.await.unwrap().heavy_unnamed.is_none());
+    let (hours, _) = hours::work_out(&r.dir, HOUR0, HOUR0 + HOUR, false).unwrap();
+    assert_eq!(heavy_names(&hours[0]), ["ahjo", "garden", "public-tool"]);
 }
 
 /// `hours.jsonl` is read back from its end in pieces; a piece that starts
@@ -598,7 +485,7 @@ async fn hours_read_back_from_within_a_character() {
         r.sample("agent", t, m * 60_000_000, GIB);
         r.machine(t + 500, m * 360_000_000, m * 1_440_000_000, 4 * GIB, 0);
     }
-    let (worked, _) = hours::work_out(&r.dir, &r.private(&[]), HOUR0, HOUR0 + HOUR, false).unwrap();
+    let (worked, _) = hours::work_out(&r.dir, HOUR0, HOUR0 + HOUR, false).unwrap();
     let template = worked[0].clone();
     let line = |hour: u64, pad: usize| {
         let mut h = template.clone();
@@ -674,8 +561,7 @@ fn the_first_hour_of_a_day_reads_the_packed_day_before() {
     assert_ne!(before, hours::day(midnight));
     gzip(&r.dir.join("series").join(format!("{before}.jsonl")));
     gzip(&r.dir.join("machine").join(format!("{before}.jsonl")));
-    let (worked, _) =
-        hours::work_out(&r.dir, &r.private(&[]), midnight, midnight + HOUR, false).unwrap();
+    let (worked, _) = hours::work_out(&r.dir, midnight, midnight + HOUR, false).unwrap();
     let hour = &worked[0];
     assert_eq!(hour.hour, midnight);
     assert_eq!(hour.minutes, 60);
@@ -702,8 +588,7 @@ fn the_file_cache_is_given_back_room_apart_from_what_is_used() {
     for m in 0..60u64 {
         r.machine(HOUR0 + HOUR + m * MINUTE + 500, 0, 0, 12 * GIB, 0);
     }
-    let (hours, _) =
-        hours::work_out(&r.dir, &r.private(&[]), HOUR0, HOUR0 + 2 * HOUR, false).unwrap();
+    let (hours, _) = hours::work_out(&r.dir, HOUR0, HOUR0 + 2 * HOUR, false).unwrap();
     assert_eq!(
         hours[0].linux_file_cache,
         Some(14 * GIB),
@@ -734,7 +619,7 @@ fn an_hour_partly_with_the_cache_has_none() {
             r.machine_cached(t, 2 * GIB, GIB, 29 * GIB);
         }
     }
-    let (hours, _) = hours::work_out(&r.dir, &r.private(&[]), HOUR0, HOUR0 + HOUR, false).unwrap();
+    let (hours, _) = hours::work_out(&r.dir, HOUR0, HOUR0 + HOUR, false).unwrap();
     assert!(hours[0].linux.is_some());
     assert_eq!(hours[0].linux_file_cache, None);
 }

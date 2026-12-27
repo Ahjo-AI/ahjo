@@ -6,8 +6,7 @@
 //! [`crate::record`]) for the jobs' runs and ends.
 //!
 //! It gives counts, times and durations only: never a job's program, its
-//! arguments, its folder or the session that asked, so nothing of a
-//! private workspace's can cross.
+//! arguments, its folder or the session that asked.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,7 +20,7 @@ pub const HEAVY_BACK: u64 = 7 * 24 * 3_600_000;
 /// days how many ended done, failed, or stopped for memory, and the
 /// longest wait; and the same for each hour of the week that had any,
 /// for the numbers over time. Counts and durations only:
-/// no job is named, so a private workspace's tells nothing more. Read
+/// no job is named. Read
 /// from Host's records (`claims.jsonl`, `groups.jsonl`).
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

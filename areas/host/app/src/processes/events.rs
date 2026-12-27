@@ -5,9 +5,7 @@
 //! keeps that kind alone. Pointing at a row shows its whole line; a click
 //! opens its card beside it, with what happened, whose it is, the last
 //! lines its unit logged, and Ahjo's two acts on a thing shown: Send to
-//! Session and Report. A private workspace's unit is told by its name and
-//! state alone: its card reads no log, and Send and Report carry only
-//! what the node said of it, which never holds what it logged.
+//! Session and Report, which carry what the node said of it.
 
 use super::ProcessesPage;
 use crate::tokens;
@@ -296,12 +294,8 @@ fn source_word(source: MachineEventSource) -> &'static str {
 /// The service whose log an event's card shows, as `service read` knows
 /// it: the event's own unit when it is a service of the system's or the
 /// node user's, else the process it shows as when that is a service.
-/// None for a private workspace's unit: what it logged is never read.
 pub(crate) fn log_of(e: &MachineEvent) -> Option<String> {
     use ahjo_host_contract::process::ProcessManager as M;
-    if e.is_private {
-        return None;
-    }
     let service = |id: &str| id.ends_with(".service");
     match (&e.manager, &e.unit) {
         (Some(m @ (M::System | M::User)), Some(unit)) if service(unit) => {
@@ -462,15 +456,11 @@ impl ProcessesPage {
         self.events.cards_opened += 1;
         let opened = self.events.cards_opened;
         self.events.lines = None;
-        // The last lines its service logged, read as it opens; none for a
-        // private workspace's unit, nor for what is no service.
+        // The last lines its service logged, read as it opens; none for
+        // what is no service.
         match log_of(&event) {
             None => {
-                self.events.lines = Some(Err(match event.is_private {
-                    // Its detail says so already.
-                    true => String::new(),
-                    false => "It has no service here to read a log of.".into(),
-                }))
+                self.events.lines = Some(Err("It has no service here to read a log of.".into()))
             }
             // A service gone is not in the list `service read` reads
             // from; one a timer or path unit starts is, by its row.
@@ -618,12 +608,6 @@ impl ProcessesPage {
             .child(e.detail.clone());
         let log: AnyElement = match &self.events.lines {
             None => kit::note(&t, "Reading its last lines…", None).into_any_element(),
-            // A private workspace's unit: no log was asked for, and its
-            // detail says so already.
-            Some(Err(why)) if why.is_empty() => div()
-                .absolute()
-                .debug_selector(|| "event-card-reads-no-log".into())
-                .into_any_element(),
             Some(Err(why)) => kit::note(&t, why.clone(), None)
                 .debug_selector(|| "event-card-no-log".into())
                 .into_any_element(),
@@ -998,7 +982,6 @@ mod tests {
             owner: Some("landmass-host".into()),
             text: text.into(),
             detail: format!("{text}, said whole."),
-            is_private: false,
         }
     }
 
@@ -1089,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_reads_the_log_of_a_service_and_never_a_private_ones() {
+    fn a_card_reads_the_log_of_a_service() {
         use ahjo_host_contract::process::ProcessManager as M;
         let mut e = event("a", 0, MachineEventKind::Failure, "x failed");
         e.unit = Some("x.service".into());
@@ -1100,15 +1083,12 @@ mod tests {
         assert_eq!(log_of(&e), None, "a timer has no log of its own here");
         e.process = Some("user/x.service".into());
         assert_eq!(log_of(&e).as_deref(), Some("user/x.service"));
-        e.is_private = true;
-        assert_eq!(log_of(&e), None);
     }
 
     #[test]
     fn what_is_sent_names_the_event_and_never_more_than_the_node_said() {
         let mut e = event("a", 0, MachineEventKind::Failure, "desk failed");
-        e.is_private = true;
-        e.detail = "desk@x.service failed. It is a private workspace's unit.".into();
+        e.detail = "desk@x.service failed.".into();
         let r = reference("landmass (WSL)", &e);
         assert!(
             r.contains("desk failed") && r.contains("Event id: a"),

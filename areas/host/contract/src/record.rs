@@ -50,8 +50,7 @@ pub const RECORD_VERSION: u32 = 1;
 /// field or how an hour is worked out changes; lines at another version
 /// are worked out again from the records.
 ///
-/// 2: a heavy job under a private workspace is told as one, never by
-/// its folder's name. 3: what no group holds is named `system`.
+/// 3: what no group holds is named `system`.
 pub const HOURS_VERSION: u32 = 3;
 
 /// A value as read, or why it could not be read. Nothing unmeasured is
@@ -272,10 +271,6 @@ impl GroupSample {
     }
 }
 
-/// What a record holds in place of the folder of a process in a private
-/// workspace, or in one that could not be told not to be: no path.
-pub const PRIVATE_FOLDER: &str = "private workspace";
-
 /// Who a group belongs to, from the files of the tool that gave it room
 /// (Host's ledger, or heavy's and gpu-lock's while they still admit work)
 /// and the group's process. Read once, a second after the group appears.
@@ -293,11 +288,8 @@ pub struct GroupAttribution {
     pub program: Measured<String>,
     pub user: Measured<UserRef>,
     /// The project folder the process works in: the nearest folder above
-    /// its working folder that holds a Beads store. In a private workspace,
-    /// and in any folder while the private list does not read, it is
-    /// [`PRIVATE_FOLDER`], and nothing is looked at. Lines written before
-    /// 2026-12-25 may hold a private path, so it is read only through the
-    /// meter's `Privacy`, which names no private folder.
+    /// its working folder that holds a Beads store. Lines written
+    /// before 2026-12-28 may say `private workspace` in its place.
     pub project_folder: Measured<String>,
     /// The session whose environment the process carries: the one it was
     /// started from. A daemon a session's command started (a build cache,

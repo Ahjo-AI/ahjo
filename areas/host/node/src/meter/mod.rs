@@ -35,7 +35,7 @@
 //! its path: what is read at a path counts only while the inode is the
 //! group's.
 
-mod attribution;
+pub(crate) mod attribution;
 pub(crate) mod cgroup;
 pub mod hours;
 mod journal;
@@ -112,9 +112,6 @@ pub struct Settings {
     /// This node's user: only its journal is readable.
     pub uid: u32,
     pub journalctl: Option<PathBuf>,
-    /// The list of private workspaces: a heavy job under one is never
-    /// named by its folder.
-    pub private: hours::PrivateList,
     pub powershell: Option<PathBuf>,
     pub sources: Sources,
     pub job_every: Duration,
@@ -141,7 +138,6 @@ impl Settings {
             proc: "/proc".into(),
             uid: unsafe { libc::getuid() },
             journalctl: journalctl(),
-            private: hours::PrivateList::default(),
             powershell: found(POWERSHELL),
             sources: Sources::of_this_machine(),
             job_every: JOB_EVERY,
@@ -319,19 +315,15 @@ async fn run(
     let store = open(&settings.records, events).await?;
     // The meter sums from the hour it starts in: groups gone before are not
     // needed.
-    let sorting = hours::Sorting::read(
-        &settings.records,
-        &settings.private,
-        hours::hour_of(now_ms()),
-    )
-    .unwrap_or_else(|error| {
-        events.record(
-            "host",
-            true,
-            format!("Host's meter could not read who its groups belong to: {error}"),
-        );
-        hours::Sorting::default().private(&settings.private)
-    });
+    let sorting =
+        hours::Sorting::read(&settings.records, hours::hour_of(now_ms())).unwrap_or_else(|error| {
+            events.record(
+                "host",
+                true,
+                format!("Host's meter could not read who its groups belong to: {error}"),
+            );
+            hours::Sorting::default()
+        });
     let boot_id = std::fs::read_to_string(settings.proc.join("sys/kernel/random/boot_id"))
         .map(|id| id.trim().to_owned())
         .map_err(|error| format!("the boot id: {error}"))?;
@@ -563,14 +555,11 @@ impl State {
     /// Works out what the order asks for beside the loop.
     fn ask(&mut self, ask: order::Ask) {
         let (dir, done) = (self.store.dir().to_owned(), self.done.clone());
-        let private = self.settings.private.clone();
         tokio::spawn(async move {
             let worked = tokio::task::spawn_blocking(move || match ask {
-                order::Ask::After { before } => hours::missing(&dir, &private, before),
-                order::Ask::Hour(hour) => {
-                    hours::work_out(&dir, &private, hour, hour + hours::HOUR_MS, false)
-                        .map(|(hours, _)| hours)
-                }
+                order::Ask::After { before } => hours::missing(&dir, before),
+                order::Ask::Hour(hour) => hours::work_out(&dir, hour, hour + hours::HOUR_MS, false)
+                    .map(|(hours, _)| hours),
             })
             .await
             .map_err(|error| error.to_string())
@@ -709,7 +698,6 @@ impl State {
         self.fold.sorting.group(&line);
         let sources = self.settings.sources.clone();
         let records = self.settings.records.clone();
-        let private = self.settings.private.clone();
         let dir = self.settings.root.join(&rel);
         let after = self.settings.attribute_after;
         let (unit, group, done) = (live.unit.clone(), live.group.clone(), self.done.clone());
@@ -723,8 +711,7 @@ impl State {
                 return;
             }
             let attribution =
-                attribution::attribute(&sources, &records, &private, &dir, &unit, &group, now_ms())
-                    .await;
+                attribution::attribute(&sources, &records, &dir, &unit, &group, now_ms()).await;
             let sample = cgroup::sample(&dir, &group, now_ms()).ok();
             // Read from the group it was meant for, not one that took its
             // path meanwhile; a group gone or replaced so soon has no

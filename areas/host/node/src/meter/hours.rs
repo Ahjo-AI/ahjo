@@ -28,7 +28,7 @@ use std::path::Path;
 
 use ahjo_host_contract::record::{
     GroupAttribution, GroupEvent, GroupSample, HOURS_VERSION, HourLoad, LinuxMemory, LoadGroup,
-    LoadUse, MachineSample, Measured, MinuteLoad, PRIVATE_FOLDER,
+    LoadUse, MachineSample, Measured, MinuteLoad,
 };
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -50,63 +50,19 @@ pub fn hour_of(t: u64) -> u64 {
     t - t % HOUR_MS
 }
 
-/// The name a heavy job under a private workspace is told by: what is
-/// recorded for its folder, so a job recorded so is told the same.
-pub const PRIVATE_JOB: &str = PRIVATE_FOLDER;
-
-/// The name a heavy job is told by when nothing else may name it.
+/// The name a heavy job is told by when nothing else names it.
 pub const HEAVY_JOB: &str = "heavy job";
 
-pub use ahjo_node_kit::private::PrivateList;
-use ahjo_node_kit::private::PrivateRoots;
-
-/// What may name a heavy job by its project folder, by one reading of the
-/// private roots. While they are not known no job is named.
-#[derive(Clone, Debug, Default)]
-pub struct Privacy(PrivateRoots);
-
-impl Privacy {
-    pub fn read(list: &PrivateList) -> Privacy {
-        Privacy(list.read())
-    }
-
-    /// Why no heavy job is named by its folder, when none is.
-    pub fn unread(&self) -> Option<&str> {
-        self.0.unread()
-    }
-
-    /// Whether a job in `folder` may be named: the list reads, and the
-    /// folder is neither under a private root nor above one. A folder
-    /// above one may be all that was found of a job inside the root. One
-    /// recorded as [`PRIVATE_FOLDER`] never is, whatever the list says now.
-    pub fn may_name(&self, folder: &str) -> bool {
-        let path = Path::new(folder);
-        folder != PRIVATE_FOLDER && !self.0.holds(path) && !self.0.may_be_below(path)
-    }
-
-    /// Whether a session's name holds a private root's folder name as a
-    /// word, or may, while the list does not read.
-    pub fn in_session_name(&self, name: &str) -> bool {
-        crate::host::processes::private::holds(&self.0, None, name, "")
-    }
-
-    /// The name a heavy job in `folder` is told by: its folder's own name
-    /// when the job may be named, else that it is a private workspace's
-    /// where that is known.
-    pub fn job_name(&self, folder: Option<&str>, program: Option<&str>) -> String {
-        let name = match folder {
-            _ if self.unread().is_some() => None,
-            None => program.map(str::to_owned),
-            Some(folder) if self.may_name(folder) => Path::new(folder)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned()),
-            Some(folder) if folder == PRIVATE_FOLDER || self.0.holds(Path::new(folder)) => {
-                Some(PRIVATE_JOB.into())
-            }
-            Some(_) => None,
-        };
-        name.unwrap_or_else(|| HEAVY_JOB.into())
-    }
+/// The name a heavy job is told by: its project folder's own, else its
+/// program's.
+pub fn job_name(folder: Option<&str>, program: Option<&str>) -> String {
+    let name = match folder {
+        None => program.map(str::to_owned),
+        Some(folder) => Path::new(folder)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+    };
+    name.unwrap_or_else(|| HEAVY_JOB.into())
 }
 
 /// Who a group belongs to, from its `appeared` line and its attribution.
@@ -115,9 +71,6 @@ pub struct Sorting {
     groups: HashMap<String, Known>,
     /// When each ended group was seen to go.
     ended: HashMap<String, u64>,
-    privacy: Privacy,
-    /// Where the privacy is read again from, as each hour ends.
-    list: Option<PrivateList>,
 }
 
 #[derive(Default)]
@@ -126,19 +79,19 @@ struct Known {
     unit: String,
     harness: Option<String>,
     program: Option<String>,
-    /// The project folder, whole: only [`Privacy`] says what of it shows.
+    /// The project folder, whole.
     project: Option<String>,
 }
 
 impl Sorting {
     /// What the groups' and attribution records say of the groups alive at
-    /// `from` or after, heavy jobs named as the private list allows. Both
+    /// `from` or after. Both
     /// records only grow, so they are read a line at a time and a group
     /// that ended before `from` is let go at its end: a start holds the
     /// groups alive now, however long the records are, and an old hour
     /// those that appeared since.
-    pub fn read(dir: &Path, list: &PrivateList, from: u64) -> io::Result<Sorting> {
-        let mut sorting = Sorting::default().private(list);
+    pub fn read(dir: &Path, from: u64) -> io::Result<Sorting> {
+        let mut sorting = Sorting::default();
         each_line(&dir.join("groups.jsonl"), |line| {
             let Ok(event) = serde_json::from_str::<GroupEvent>(line) else {
                 return;
@@ -160,19 +113,6 @@ impl Sorting {
             }
         })?;
         Ok(sorting)
-    }
-
-    /// Names heavy jobs as `list` allows, read again as each hour ends.
-    pub fn private(mut self, list: &PrivateList) -> Sorting {
-        self.privacy = Privacy::read(list);
-        self.list = Some(list.clone());
-        self
-    }
-
-    fn reread_privacy(&mut self) {
-        if let Some(list) = &self.list {
-            self.privacy = Privacy::read(list);
-        }
     }
 
     pub fn group(&mut self, event: &GroupEvent) {
@@ -242,9 +182,7 @@ impl Sorting {
         };
         let in_slice = |slice: &str| known.path.split('/').any(|part| part == slice);
         if super::is_job(&known.path) {
-            let name = self
-                .privacy
-                .job_name(known.project.as_deref(), known.program.as_deref());
+            let name = job_name(known.project.as_deref(), known.program.as_deref());
             return (LoadGroup::HeavyJobs, name);
         }
         if let Some(harness) = &known.harness {
@@ -527,7 +465,6 @@ impl Fold {
         match &self.hour {
             Some(hour) if hour.start >= start => None,
             _ => {
-                self.sorting.reread_privacy();
                 let ended = self
                     .hour
                     .replace(Hour::new(start))
@@ -805,14 +742,13 @@ fn quick_t(line: &str) -> Option<u64> {
 /// no machine line is told with `minutes: 0`.
 pub fn work_out(
     dir: &Path,
-    private: &PrivateList,
     from: u64,
     until: u64,
     by_minute: bool,
 ) -> io::Result<(Vec<HourLoad>, Vec<MinuteLoad>)> {
     // A few minutes before, for counters to difference from.
     let lead = from.saturating_sub(GAP_MS);
-    let mut fold = Fold::new(Sorting::read(dir, private, lead)?);
+    let mut fold = Fold::new(Sorting::read(dir, lead)?);
     if by_minute {
         fold = fold.by_minute();
     }
@@ -916,7 +852,7 @@ pub fn empty_hour(hour: u64) -> HourLoad {
 /// `before`, worked out from the day files: what a start fills in. An
 /// hour they hold nothing of comes back empty, so once written the file
 /// has no holes and the next start wants only what came after.
-pub fn missing(dir: &Path, private: &PrivateList, before: u64) -> io::Result<Vec<HourLoad>> {
+pub fn missing(dir: &Path, before: u64) -> io::Result<Vec<HourLoad>> {
     let from = match summed(dir)?.into_iter().max() {
         Some(last) => last + HOUR_MS,
         None => match first_day(dir)? {
@@ -929,33 +865,22 @@ pub fn missing(dir: &Path, private: &PrivateList, before: u64) -> io::Result<Vec
     if from >= before {
         return Ok(vec![]);
     }
-    Ok(work_out(dir, private, from, before, false)?.0)
+    Ok(work_out(dir, from, before, false)?.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A folder above a private root may be all that was found of a job
-    /// inside it, so it names the job no more than one inside does.
     #[test]
-    fn a_heavy_job_is_named_only_beside_the_private_roots() {
-        let privacy = Privacy(PrivateRoots::named(vec!["/home/u/tavern/inn".into()]));
-        for (folder, name) in [
-            ("/home/u/tavern/inn/book", PRIVATE_JOB),
-            (PRIVATE_FOLDER, PRIVATE_JOB),
-            ("/home/u/tavern", HEAVY_JOB),
-            ("/", HEAVY_JOB),
-            ("/home/u/taverns", "taverns"),
+    fn a_heavy_job_is_named_by_its_project_else_by_its_program() {
+        for (folder, program, name) in [
+            (Some("/srv/garden"), Some("cargo"), "garden"),
+            (Some("/"), Some("cargo"), HEAVY_JOB),
+            (None, Some("cargo"), "cargo"),
+            (None, None, HEAVY_JOB),
         ] {
-            let told = privacy.job_name(Some(folder), Some("cargo"));
-            assert_eq!(told, name, "{folder}");
-            assert_eq!(privacy.may_name(folder), name == "taverns", "{folder}");
-        }
-        assert_eq!(privacy.job_name(None, Some("cargo")), "cargo");
-        let unread = Privacy::default();
-        for folder in [None, Some("/srv/ahjo"), Some(PRIVATE_FOLDER)] {
-            assert_eq!(unread.job_name(folder, Some("cargo")), HEAVY_JOB);
+            assert_eq!(job_name(folder, program), name, "{folder:?} {program:?}");
         }
     }
 
@@ -1041,7 +966,7 @@ mod tests {
         std::fs::write(dir.join("groups.jsonl"), text(&groups)).unwrap();
         std::fs::write(dir.join("attribution.jsonl"), text(&who)).unwrap();
 
-        let sorting = Sorting::read(&dir, &PrivateList::default(), from).unwrap();
+        let sorting = Sorting::read(&dir, from).unwrap();
         let mut held: Vec<&str> = sorting.groups.keys().map(String::as_str).collect();
         held.sort();
         assert_eq!(held, ["in-the-hours", "long"]);

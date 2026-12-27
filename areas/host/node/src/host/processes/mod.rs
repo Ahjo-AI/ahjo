@@ -27,21 +27,18 @@
 //! user's word. One that holds terminal sessions (a tmux server runs in
 //! it) is never stopped or restarted, since that would end them.
 
-pub mod private;
 pub mod setup;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_host_contract::{
-    BAD_REQUEST, Component, DISTRIBUTION, LogLine, NOT_CONTROLLABLE, NOT_FOUND, Outcome, PRIVATE,
-    Process, ProcessKind, ProcessManager, ProcessState, Service, ServiceLog, parse_process_id,
-    process_id,
+    BAD_REQUEST, Component, DISTRIBUTION, NOT_CONTROLLABLE, NOT_FOUND, Outcome, Process,
+    ProcessKind, ProcessManager, ProcessState, Service, ServiceLog, parse_process_id, process_id,
 };
-use ahjo_node_kit::private::{PrivateList, PrivateRoots};
 use tokio::sync::Mutex;
 
 use super::units::{self, Manager, Refusal, Unit};
@@ -88,15 +85,6 @@ pub struct Processes {
     setup: Option<PathBuf>,
     events: Arc<ahjo_node_kit::events::Log>,
     acting: Mutex<()>,
-    /// The list of private workspaces, whose units' logs are not read,
-    /// and the home its `~/` names; none named, no unit is private.
-    private: Option<PathBuf>,
-    home: Option<PathBuf>,
-    /// What the node's other areas provide, the sessions among it, whose
-    /// private ones no log names; none, this node follows no session.
-    provided: Option<ahjo_node_kit::Provided>,
-    /// That the private list could not be read was said.
-    said_unknown: std::sync::atomic::AtomicBool,
     /// Where the cgroup tree is mounted: which processes run in a unit.
     cgroups: PathBuf,
 }
@@ -108,9 +96,6 @@ struct Read {
     errors: Vec<String>,
     /// The managers none of whose units could be read.
     unread: Vec<ProcessManager>,
-    /// The ids of the rows that are a private workspace's
-    /// ([`Processes::hide_private`]).
-    private: BTreeSet<String>,
 }
 
 impl Processes {
@@ -120,10 +105,6 @@ impl Processes {
             setup,
             events,
             acting: Mutex::new(()),
-            private: None,
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            provided: None,
-            said_unknown: std::sync::atomic::AtomicBool::new(false),
             cgroups: PathBuf::from(CGROUPS),
         }
     }
@@ -135,44 +116,6 @@ impl Processes {
         self
     }
 
-    /// The same, reading the private workspaces from `list`, its `~/`
-    /// under `home`; with no list, no unit is private.
-    pub fn with_private(mut self, list: Option<PathBuf>, home: Option<PathBuf>) -> Processes {
-        self.private = list;
-        self.home = home;
-        self
-    }
-
-    /// The same, reading which sessions are private from the area that
-    /// provides them.
-    pub fn with_provided(mut self, provided: ahjo_node_kit::Provided) -> Processes {
-        self.provided = Some(provided);
-        self
-    }
-
-    /// What is hidden in a public unit's log: the private workspaces, and
-    /// the sessions in them now.
-    pub(crate) async fn hidden_in_logs(&self) -> private::Private {
-        let private = private::Private::read(self.private.as_deref(), self.home.as_deref());
-        if private.is_empty() {
-            return private;
-        }
-        let Some(provided) = &self.provided else {
-            return private;
-        };
-        match provided.get::<dyn ahjo_term::Sessions>() {
-            Ok(sessions) => {
-                let names = sessions.private_names().await;
-                private.with_sessions(names.map_err(|why| format!("{why:#}")))
-            }
-            // A node without the terminals area knows of no session, so only
-            // paths and folders' names are hidden there: a session named
-            // unlike its folder shows.
-            Err(error) if error.code == "not_provided" => private,
-            Err(error) => private.with_sessions(Err(error.message)),
-        }
-    }
-
     /// Every process, and what could not be read.
     pub async fn list(&self) -> (Vec<Process>, Vec<String>) {
         let read = self.read(&|_| true, units::Listing::All).await;
@@ -180,21 +123,15 @@ impl Processes {
     }
 
     /// The timers of the system's and the node's own user's systemd, as
-    /// [`Processes::list`] gives them, each with whether it is a private
-    /// workspace's (as the reader told it, failing closed), what could not
-    /// be read, and the managers none of whose units could be: one state
+    /// [`Processes::list`] gives them, what could not be read, and the managers none of whose units could be: one state
     /// for a timer wherever it shows.
-    pub async fn timers(&self) -> (Vec<(Process, bool)>, Vec<String>, Vec<ProcessManager>) {
+    pub async fn timers(&self) -> (Vec<Process>, Vec<String>, Vec<ProcessManager>) {
         let wants = |m: &ProcessManager| matches!(m, ProcessManager::System | ProcessManager::User);
         let read = self.read(&wants, units::Listing::Timers).await;
         let rows = read
             .rows
             .into_iter()
             .filter(|p| p.kind == ProcessKind::Timer)
-            .map(|p| {
-                let is_private = read.private.contains(&p.id);
-                (p, is_private)
-            })
             .collect();
         (rows, read.errors, read.unread)
     }
@@ -233,20 +170,13 @@ impl Processes {
             read(Manager::System, ProcessManager::System),
             read(Manager::Own, ProcessManager::User)
         );
-        // The private roots, with their real paths: no project is looked
-        // for under one, nor anywhere while they are not known.
-        let roots = self.private_list().read();
         let machine = Live {
-            roots: roots.clone(),
             setup: self.setup.clone(),
             cgroups: self.cgroups.clone(),
             home_units: std::env::var_os("HOME")
                 .map(|h| PathBuf::from(h).join(".config/systemd/user")),
         };
         let mut out = Vec::new();
-        // The transient units, by process id: their description is their
-        // command line.
-        let mut transient = BTreeSet::new();
         for (manager, read, entries) in [
             (ProcessManager::System, system, &boot.system),
             (
@@ -256,15 +186,7 @@ impl Processes {
             ),
         ] {
             match read {
-                Some(Ok(units)) => {
-                    transient.extend(
-                        units
-                            .iter()
-                            .filter(|u| u.transient)
-                            .map(|u| process_id(&manager, &u.id)),
-                    );
-                    out.extend(rows(&manager, &units, entries, &machine))
-                }
+                Some(Ok(units)) => out.extend(rows(&manager, &units, entries, &machine)),
                 Some(Err(e)) => {
                     errors.push(format!(
                         "the {} units could not be read: {e}",
@@ -294,87 +216,11 @@ impl Processes {
                 )),
             }
         }
-        // What a path unit watches, or a description says, in a private
-        // workspace is not named.
-        for p in &mut out {
-            private::hide_paths(&mut p.triggers, &roots);
-            p.description = private::hide_paths_in(&p.description, &roots, self.home.as_deref());
-        }
-        let private = self.hide_private(&mut out, &transient, &roots).await;
         Read {
             rows: out,
             errors,
             unread,
-            private,
         }
-    }
-
-    /// Where the list of private workspaces is.
-    pub fn private_list(&self) -> PrivateList {
-        PrivateList {
-            list: self.private.clone(),
-            home: self.home.clone(),
-        }
-    }
-
-    /// A private workspace's row, told by one [`Processes::private_units`]
-    /// call per manager, says no path: none in its description or what it
-    /// watches, and no project owns it. A transient one's description,
-    /// its command line, is not said (the app titles it by its name).
-    /// Another user's unit is told by its name; when it cannot be told,
-    /// each is taken as private.
-    async fn hide_private(
-        &self,
-        out: &mut [Process],
-        transient: &BTreeSet<String>,
-        roots: &PrivateRoots,
-    ) -> BTreeSet<String> {
-        let home = self.home.as_deref();
-        let mut private: BTreeSet<String> = BTreeSet::new();
-        for (manager, systemd) in [
-            (ProcessManager::System, Manager::System),
-            (ProcessManager::User, Manager::Own),
-        ] {
-            let rows: Vec<&Process> = out.iter().filter(|p| p.manager == manager).collect();
-            if rows.is_empty() {
-                continue;
-            }
-            let names: Vec<&str> = rows
-                .iter()
-                .flat_map(|p| std::iter::once(p.unit.as_str()).chain(p.starts.as_deref()))
-                .collect();
-            let found = self.private_among(&systemd, &names, roots).await.ok();
-            private.extend(
-                rows.iter()
-                    .filter(|p| {
-                        found.as_ref().is_none_or(|found| {
-                            found.contains(&p.unit)
-                                || p.starts.as_ref().is_some_and(|s| found.contains(s))
-                        })
-                    })
-                    .map(|p| p.id.clone()),
-            );
-        }
-        private.extend(
-            out.iter()
-                .filter(|p| matches!(p.manager, ProcessManager::OtherUser(_)))
-                .filter(|p| private::holds(roots, home, &p.unit, ""))
-                .map(|p| p.id.clone()),
-        );
-        let any_path = PrivateRoots::default();
-        for p in out.iter_mut().filter(|p| private.contains(&p.id)) {
-            let made = transient.contains(&p.id)
-                || p.starts
-                    .as_ref()
-                    .is_some_and(|s| transient.contains(&process_id(&p.manager, s)));
-            p.description = match made {
-                true => String::new(),
-                false => private::hide_paths_in(&p.description, &any_path, home),
-            };
-            p.owner = None;
-            private::hide_paths(&mut p.triggers, &any_path);
-        }
-        private
     }
 
     /// One process as it is now.
@@ -465,10 +311,7 @@ impl Processes {
 
     /// The last `lines` lines a process's work logged, oldest first: a
     /// timer's or path unit's is its service's, which may be asked for by
-    /// its own id. A private workspace's is refused, the timer's name and
-    /// the service's both asked of; another's has what names a private
-    /// workspace hidden ([`private::Private::scrub_log`]), and with every
-    /// line hidden the answer says why.
+    /// its own id.
     pub async fn log(
         &self,
         id: &str,
@@ -499,186 +342,23 @@ impl Processes {
             }
         };
         let unit = process.starts.clone().unwrap_or(process.unit.clone());
-        self.not_private(&manager, &process, &unit).await?;
-        // A unit that is no private workspace's can still name one in what
-        // it logs: those words are hidden, and every path while the list
-        // does not read.
-        let private = self.hidden_in_logs().await;
-        let mut log = match units::journal::log(&manager, &unit, lines, invocation).await {
-            Ok(lines) => ServiceLog {
-                lines: lines
-                    .into_iter()
-                    .map(|line| LogLine {
-                        text: private.scrub_log(&line.text),
-                        ..line
-                    })
-                    .collect(),
-                errors: vec![],
+        Ok(
+            match units::journal::log(&manager, &unit, lines, invocation).await {
+                Ok(lines) => ServiceLog {
+                    lines,
+                    errors: vec![],
+                },
+                Err(e) => ServiceLog {
+                    lines: vec![],
+                    errors: vec![e],
+                },
             },
-            Err(e) => ServiceLog {
-                lines: vec![],
-                errors: vec![private.scrub_log(&e)],
-            },
-        };
-        if !(log.lines.is_empty() && log.errors.is_empty()) {
-            log.errors.extend(private.sessions_unread());
-        }
-        Ok(log)
-    }
-}
-
-impl Processes {
-    /// Refuses when `process`, doing its work in `unit`, is a private
-    /// workspace's ([`private`]), or when that cannot be told.
-    async fn not_private(
-        &self,
-        manager: &Manager,
-        process: &Process,
-        unit: &str,
-    ) -> Result<(), Error> {
-        let refuse = |why: String| Err(Error::new(PRIVATE, why));
-        match self
-            .private_units(manager, &[process.unit.as_str(), unit])
-            .await
-        {
-            Ok(private) if private.is_empty() => Ok(()),
-            Ok(_) => refuse(format!(
-                "{} is a private workspace's: its log is not read",
-                process.name
-            )),
-            Err(Unknown::List(e)) => {
-                let words =
-                    format!("No log is read while the private workspaces are not known: {e}");
-                if !self
-                    .said_unknown
-                    .swap(true, std::sync::atomic::Ordering::Relaxed)
-                {
-                    eprintln!("ahjo: {words}");
-                    self.events.record("host", true, words.clone());
-                }
-                refuse(words)
-            }
-            Err(Unknown::Systemd(e)) => refuse(format!(
-                "{} is not read: whether it is a private workspace's could not be told: {e}",
-                process.name
-            )),
-        }
-    }
-
-    /// Which of `names`, units of `manager`, are a private workspace's
-    /// ([`private`]): by its name, or by a path in what systemd says of
-    /// it. When that cannot be told, the error says why, and every one of
-    /// them is to be taken as private.
-    pub async fn private_units(
-        &self,
-        manager: &Manager,
-        names: &[&str],
-    ) -> Result<BTreeSet<String>, Unknown> {
-        let roots = self.private_list().read();
-        self.private_among(manager, names, &roots).await
-    }
-
-    /// [`Processes::private_units`] under `roots`, read once by the
-    /// caller.
-    async fn private_among(
-        &self,
-        manager: &Manager,
-        names: &[&str],
-        roots: &PrivateRoots,
-    ) -> Result<BTreeSet<String>, Unknown> {
-        if let Some(why) = roots.unread() {
-            return Err(Unknown::List(why.to_owned()));
-        }
-        let mut asked: Vec<&str> = Vec::new();
-        for name in names {
-            if !asked.contains(name) {
-                asked.push(name);
-            }
-        }
-        if roots.is_empty() || asked.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let mut args = vec![
-            "show",
-            "--no-pager",
-            "--property=Id,Names,LoadState,FragmentPath,SourcePath,DropInPaths,\
-             WorkingDirectory,RootDirectory,Environment,EnvironmentFiles,BindPaths,\
-             BindReadOnlyPaths,ReadWritePaths,ReadOnlyPaths,StateDirectory,CacheDirectory,\
-             LogsDirectory,ConfigurationDirectory,RuntimeDirectory,ExecCondition,ExecStartPre,\
-             ExecStart,ExecStartPost,ExecReload,ExecStop,ExecStopPost",
-        ];
-        args.push("--");
-        args.extend(&asked);
-        let c = units::call(manager, "systemctl", &args).map_err(Unknown::Systemd)?;
-        let (out, _) = units::read(c, "systemctl", units::SYSTEMCTL)
-            .await
-            .map_err(Unknown::Systemd)?;
-        // One block a unit, found by its `Id` or, for an alias, its
-        // `Names`: a name systemd tells nothing of cannot be told not to
-        // be private.
-        let blocks = units::blocks(&out);
-        let mut private = BTreeSet::new();
-        for name in asked {
-            let said = blocks
-                .iter()
-                .find(|block| {
-                    block.iter().any(|(k, v)| {
-                        (k == "Id" && v == name)
-                            || (k == "Names" && v.split_whitespace().any(|n| n == name))
-                    })
-                })
-                .ok_or_else(|| Unknown::Systemd(format!("systemctl told nothing of {name}")))?;
-            // The unit's every name is checked, not only the one asked:
-            // an alias says nothing of the workspace its unit is.
-            let names: BTreeSet<&str> = std::iter::once(name)
-                .chain(
-                    said.iter()
-                        .filter_map(|(k, v)| (k == "Id").then_some(v.as_str())),
-                )
-                .chain(
-                    said.iter()
-                        .filter(|(k, _)| k == "Names")
-                        .flat_map(|(_, v)| v.split_whitespace()),
-                )
-                .collect();
-            // A unit systemd cannot find says nothing that could tell it
-            // apart from a private workspace's.
-            let missing = said
-                .iter()
-                .any(|(k, v)| k == "LoadState" && v == "not-found");
-            let said: String = said.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-            if missing
-                || names
-                    .iter()
-                    .any(|n| private::holds(roots, self.home.as_deref(), n, &said))
-            {
-                private.insert(name.to_owned());
-            }
-        }
-        Ok(private)
+        )
     }
 
     /// The folder of the host's setup, when the node has one.
     pub fn setup(&self) -> Option<&Path> {
         self.setup.as_deref()
-    }
-}
-
-/// Why it cannot be told whether a unit is a private workspace's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unknown {
-    /// The list of private workspaces did not read.
-    List(String),
-    /// systemd did not say what the unit is.
-    Systemd(String),
-}
-
-impl std::fmt::Display for Unknown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Unknown::List(e) => write!(f, "the private workspaces are not known: {e}"),
-            Unknown::Systemd(e) => write!(f, "systemd did not say what the units are: {e}"),
-        }
     }
 }
 
@@ -732,7 +412,6 @@ pub trait Machine {
 }
 
 struct Live {
-    roots: PrivateRoots,
     setup: Option<PathBuf>,
     cgroups: PathBuf,
     home_units: Option<PathBuf>,
@@ -740,9 +419,6 @@ struct Live {
 
 impl Machine for Live {
     fn link(&self, path: &Path) -> Option<PathBuf> {
-        if self.roots.holds(path) {
-            return None;
-        }
         let to = std::fs::read_link(path).ok()?;
         Some(match to.is_absolute() {
             true => to,
@@ -750,11 +426,7 @@ impl Machine for Live {
         })
     }
     fn project(&self, path: &Path) -> Option<String> {
-        // Nothing under a private root is looked at.
-        match self.roots.holds(path) {
-            true => None,
-            false => setup::project_of(path),
-        }
+        setup::project_of(path)
     }
     fn holds_sessions(&self, group: &str) -> bool {
         units::holds_tmux(&self.cgroups, group)
@@ -772,10 +444,6 @@ impl Machine for Live {
         units::outside(&self.cgroups, units::uid_of(user)?, unit)
     }
     fn description_in(&self, file: &Path) -> Option<String> {
-        // Nothing under a private root is read.
-        if self.roots.holds(file) {
-            return None;
-        }
         setup::description_in(file)
     }
 }
@@ -1428,24 +1096,20 @@ mod tests {
         assert_eq!(s.components[0].state, "active");
     }
 
-    /// A unit file that links into a repository in a private workspace:
-    /// no owner, and nothing there read, neither the repository nor the
-    /// file; while the roots are not known, not even the link.
+    /// A unit file that is a link belongs to the repository it leads into.
     #[cfg(unix)]
     #[test]
-    fn a_unit_file_linking_into_a_private_repository_has_no_owner() {
-        let dir = std::env::temp_dir().join(format!("ahjo-live-private-{}", std::process::id()));
-        let root = dir.join("hideaway");
-        let repo = root.join("tools");
+    fn a_linked_unit_file_is_owned_by_the_repository_it_links_into() {
+        let dir = std::env::temp_dir().join(format!("ahjo-live-linked-{}", std::process::id()));
+        let repo = dir.join("tools");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("units")).unwrap();
         let file = repo.join("units/sweep.service");
-        std::fs::write(&file, "[Unit]\nDescription=Sweep the hideaway\n").unwrap();
+        std::fs::write(&file, "[Unit]\nDescription=Sweep the garden\n").unwrap();
         let units = dir.join("units");
         std::fs::create_dir_all(&units).unwrap();
         std::os::unix::fs::symlink(&file, units.join("sweep.service")).unwrap();
-        let live = |roots: PrivateRoots| Live {
-            roots,
+        let live = Live {
             setup: None,
             cgroups: dir.join("cgroups"),
             home_units: None,
@@ -1455,19 +1119,11 @@ mod tests {
             "active",
             &units.join("sweep.service").display().to_string(),
         );
-
-        let open = live(PrivateRoots::named(Vec::new()));
-        assert_eq!(owner(&sweep, None, &open).as_deref(), Some("tools"));
-        assert!(open.description_in(&file).is_some());
-
-        let private = live(PrivateRoots::named(vec![root.clone()]));
-        assert_eq!(owner(&sweep, None, &private), None);
-        assert_eq!(private.description_in(&file), None);
-
-        let unknown = live(PrivateRoots::default());
-        assert_eq!(unknown.link(&units.join("sweep.service")), None);
-        assert_eq!(owner(&sweep, None, &unknown), None);
-        assert_eq!(unknown.description_in(&file), None);
+        assert_eq!(owner(&sweep, None, &live).as_deref(), Some("tools"));
+        assert_eq!(
+            live.description_in(&file).as_deref(),
+            Some("Sweep the garden")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

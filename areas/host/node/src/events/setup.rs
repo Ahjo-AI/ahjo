@@ -15,14 +15,13 @@ use ahjo_host_contract::{
     events::{EventSourceRead, MachineEvent, MachineEventKind, MachineEventSource},
     process_id,
 };
-use ahjo_node_kit::private::{PrivateList, PrivateRoots};
 
 use super::{Read, Window, row_of, whose};
 use crate::host::processes::{
-    Processes, name_of, private,
+    name_of,
     setup::{self, Entry},
 };
-use crate::host::units::{self, Manager};
+use crate::host::units;
 
 /// The most a `git log` of the setup may take.
 const GIT: Duration = Duration::from_secs(15);
@@ -57,21 +56,16 @@ pub(super) struct History {
     /// Commits whose file did not read.
     unread: Vec<String>,
     window: Window,
-    roots: PrivateRoots,
-    home: Option<PathBuf>,
 }
 
 /// Reads `boot.toml`'s commits in `window` from the setup folder.
-pub(super) async fn read(setup: Option<&Path>, list: &PrivateList, window: Window) -> History {
-    let roots = list.read();
+pub(super) async fn read(setup: Option<&Path>, window: Window) -> History {
     let mut history = History {
         setup: setup.map(Path::to_owned),
         changes: Ok(vec![]),
         began: None,
         unread: vec![],
         window,
-        roots,
-        home: list.home.clone(),
     };
     let Some(setup) = setup else {
         history.changes = Err("this node names no host setup ([host] setup)".into());
@@ -269,10 +263,8 @@ fn sides<'a>(lines: impl Iterator<Item = &'a str>) -> (String, String) {
 
 impl History {
     /// The events, each unit named by its process list's row where it
-    /// has one. A unit is private by its name or its file in the boot
-    /// record, or by what systemd says of it now
-    /// ([`Processes::private_units`]); when either cannot be told, it is.
-    pub(super) async fn into_events(self, processes: &Processes, rows: &[Process]) -> Read {
+    /// has one.
+    pub(super) fn into_events(self, rows: &[Process]) -> Read {
         let changes = match self.changes {
             Ok(changes) => changes,
             Err(e) => return Read::not_read(MachineEventSource::SetupHistory, e),
@@ -282,58 +274,13 @@ impl History {
             || "the host's setup".to_owned(),
             |f| f.to_string_lossy().into_owned(),
         );
-        // Each manager's units, asked of systemd at once. A template
-        // (`desk@.service`) is no unit systemd can say anything of: it is
-        // told by its name and file alone.
-        let mut names: BTreeMap<&ProcessManager, BTreeSet<&str>> = BTreeMap::new();
-        for c in &changes {
-            names
-                .entry(&c.manager)
-                .or_default()
-                .extend(c.names().map(String::as_str).filter(|n| !is_template(n)));
-        }
-        let mut told: BTreeMap<&ProcessManager, Option<BTreeSet<String>>> = BTreeMap::new();
-        for (manager, names) in names {
-            let private = match manager_of(manager) {
-                Some(m) => {
-                    let names: Vec<&str> = names.into_iter().collect();
-                    processes.private_units(&m, &names).await.ok()
-                }
-                None => None,
-            };
-            told.insert(manager, private);
-        }
         let events = changes
             .iter()
             .map(|c| {
-                let path_of = |source: &str| match setup {
+                let path = c.entry.source.as_deref().map(|source| match setup {
                     Some(setup) => setup::source_path(setup, source),
                     None => PathBuf::from(source),
-                };
-                let path = c.entry.source.as_deref().map(path_of);
-                let paths: Vec<PathBuf> = path
-                    .iter()
-                    .cloned()
-                    .chain(
-                        c.before
-                            .as_ref()
-                            .and_then(|b| b.source.as_deref())
-                            .map(path_of),
-                    )
-                    .collect();
-                let by_systemd = match told.get(&c.manager) {
-                    Some(Some(private)) => c.names().any(|n| private.contains(n)),
-                    _ => c.names().any(|n| !is_template(n)),
-                };
-                let is_private = by_systemd
-                    || self.roots.unread().is_some()
-                    || c.names().any(|name| {
-                        let said: String = paths
-                            .iter()
-                            .map(|p| format!("FragmentPath={}\n", p.display()))
-                            .collect();
-                        private::holds(&self.roots, self.home.as_deref(), name, &said)
-                    });
+                });
                 let row = row_of(rows, &c.manager, &c.unit);
                 let name = row.map_or_else(|| name_of(&c.unit), |r| r.name.clone());
                 let short: String = c.commit.chars().take(7).collect();
@@ -371,29 +318,21 @@ impl History {
                         format!("added {}{with}", c.unit),
                     ),
                 };
-                let detail = match (is_private, &path) {
-                    (true, _) => format!(
-                        "Commit {short} of {folder}'s boot.toml {done} for {whose} systemd. \
-                         It is a private workspace's unit (or that could not be told): \
-                         its file is not named."
-                    ),
-                    (false, Some(path)) => format!(
+                let detail = match &path {
+                    Some(path) => format!(
                         "Commit {short} of {folder}'s boot.toml {done} for {whose} systemd, \
                          {}, from {}.",
                         how(&c.entry),
                         path.display()
                     ),
-                    (false, None) => format!(
+                    None => format!(
                         "Commit {short} of {folder}'s boot.toml {done} for {whose} systemd, {}.",
                         how(&c.entry)
                     ),
                 };
-                let owner = match is_private {
-                    true => None,
-                    false => row
-                        .and_then(|r| r.owner.clone())
-                        .or_else(|| path.as_deref().and_then(setup::project_of)),
-                };
+                let owner = row
+                    .and_then(|r| r.owner.clone())
+                    .or_else(|| path.as_deref().and_then(setup::project_of));
                 MachineEvent {
                     id: format!("setup:{}:{}", c.commit, process_id(&c.manager, &c.unit)),
                     source: MachineEventSource::SetupHistory,
@@ -405,7 +344,6 @@ impl History {
                     owner,
                     text,
                     detail,
-                    is_private,
                 }
             })
             .collect();
@@ -423,31 +361,6 @@ impl History {
                 not_read,
             },
         }
-    }
-}
-
-impl Change {
-    /// Every unit name the change is about: its own, the one it had, the
-    /// ones changed with it.
-    fn names(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.unit)
-            .chain(&self.was)
-            .chain(&self.with)
-    }
-}
-
-/// Whether `unit` is a template, `desk@.service`, rather than a unit.
-fn is_template(unit: &str) -> bool {
-    unit.contains("@.")
-}
-
-/// The systemd a process list's manager is, to ask; none for Windows'.
-fn manager_of(manager: &ProcessManager) -> Option<Manager> {
-    match manager {
-        ProcessManager::System => Some(Manager::System),
-        ProcessManager::User => Some(Manager::Own),
-        ProcessManager::OtherUser(user) => Some(Manager::User(user.clone())),
-        ProcessManager::Windows => None,
     }
 }
 
