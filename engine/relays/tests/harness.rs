@@ -1458,3 +1458,92 @@ fn freehand_trusts_the_seat_folder_with_yes_chosen() {
         Some("Enter")
     );
 }
+
+/// Claude Code writes a spent quota as an API error row, and goes on in the
+/// same conversation once it is back.
+#[test]
+fn a_spent_quota_is_read_until_the_conversation_goes_on() {
+    let temp = std::env::temp_dir().join(format!("ahjo-quota-rows-{}", std::process::id()));
+    fs::create_dir_all(&temp).unwrap();
+    let back = time::OffsetDateTime::from_unix_timestamp(1_796_130_000).unwrap();
+    let said = time::OffsetDateTime::from_unix_timestamp(1_796_119_200).unwrap();
+    let said_at = said
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let row = |body: serde_json::Value| {
+        let mut row =
+            serde_json::json!({"cwd":"/work","sessionId":"claude-quota","timestamp":said_at});
+        row.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        format!("{row}\n")
+    };
+    let read = |adapter: &dyn HarnessAdapter, name: &str, rows: &[&String]| {
+        let path = temp.join(format!("{name}.jsonl"));
+        fs::write(
+            &path,
+            rows.iter().map(|row| row.as_str()).collect::<String>(),
+        )
+        .unwrap();
+        let turn = adapter.turn(
+            &TranscriptRoots::default(),
+            &pointer("quota", path),
+            "run_fixture",
+        );
+        turn.unwrap().state
+    };
+    let brief = pointer("quota", PathBuf::new()).text;
+    let spent = |until| TurnState::QuotaSpent {
+        until,
+        said_at: Some(said),
+    };
+
+    let asked = row(serde_json::json!({"type":"user","message":{"role":"user","content":brief}}));
+    let limits = serde_json::json!({"status":"rejected","resetsAt":back.unix_timestamp(),"rateLimitType":"five_hour"});
+    let limited = row(
+        serde_json::json!({"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"apiError":"usage_limit_reached","error":"rate_limit","apiErrorStatus":429,"quotaLimits":limits,"message":{"id":"msg_1","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","content":[{"type":"text","text":"Your limit is reached"}]}}),
+    );
+    let told =
+        row(serde_json::json!({"type":"system","subtype":"informational","content":"limit"}));
+    let goes_on = row(
+        serde_json::json!({"type":"user","isMeta":true,"origin":{"kind":"auto-continuation"},"promptSource":"system","message":{"role":"user","content":"Continue"}}),
+    );
+    let works = row(
+        serde_json::json!({"type":"assistant","message":{"id":"msg_2","model":"claude-opus-9","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tool_1","name":"Bash","input":{}}]}}),
+    );
+    assert_eq!(
+        read(&Claude, "claude", &[&asked, &limited, &told]),
+        spent(Some(back))
+    );
+    for after in [&goes_on, &works] {
+        assert_eq!(
+            read(&Claude, "claude", &[&asked, &limited, &told, after]),
+            TurnState::Pending
+        );
+    }
+
+    let codex = |kind: &str, payload: serde_json::Value| {
+        row(serde_json::json!({"type":kind,"payload":payload}))
+    };
+    let meta = codex(
+        "session_meta",
+        serde_json::json!({"id":"codex-quota","cwd":"/work"}),
+    );
+    let context = codex(
+        "turn_context",
+        serde_json::json!({"turn_id":"turn_1","cwd":"/work","model":"gpt-6-astra","effort":"low"}),
+    );
+    let asked = codex(
+        "response_item",
+        serde_json::json!({"type":"message","role":"user","content":[{"type":"input_text","text":brief}]}),
+    );
+    let limited = codex(
+        "event_msg",
+        serde_json::json!({"type":"task_complete","turn_id":"turn_1","last_agent_message":null,"error":{"message":"Your limit is reached. Try again later.","codex_error_info":"usage_limit_exceeded"}}),
+    );
+    let rows = [&meta, &context, &asked, &limited];
+    assert_eq!(read(&Codex, "codex-quota", &rows), spent(None));
+    let rows = [&meta, &context, &asked, &limited, &context];
+    assert_eq!(read(&Codex, "codex-quota", &rows), TurnState::Pending);
+    fs::remove_dir_all(temp).unwrap();
+}

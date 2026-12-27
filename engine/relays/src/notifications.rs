@@ -52,7 +52,7 @@ impl Coordinator {
                 ));
             }
             if settled
-                && run.status == "blocked"
+                && run.needs_you()
                 && escalations.is_empty()
                 && let Some(event) = events.iter().rev().find(|e| e.kind == "run_blocked")
             {

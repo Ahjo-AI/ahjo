@@ -4,6 +4,49 @@ use ahjo_term::waiting::harness::Harness;
 use serde_json::Value;
 use std::io;
 
+/// The quota a finished turn's error says is spent.
+fn quota_spent(row: &Value) -> Option<TurnState> {
+    let error = &row["payload"]["error"];
+    (s(error, "codex_error_info") == "usage_limit_exceeded").then(|| {
+        let said_at = super::written_at(row);
+        TurnState::QuotaSpent {
+            until: said_at
+                .and_then(|at| back_at(s(error, "message"), at, &jiff::tz::TimeZone::system())),
+            said_at,
+        }
+    })
+}
+
+/// When Codex's words, `… or try again at 4:45 PM.` or `… at Dec 18th, 2026
+/// 2:38 AM.`, say the quota is back, in the local time it writes: the next
+/// such time after it said so.
+fn back_at(
+    words: &str,
+    said_at: time::OffsetDateTime,
+    zone: &jiff::tz::TimeZone,
+) -> Option<time::OffsetDateTime> {
+    use jiff::civil::{DateTime, Time};
+    let (_, told) = words.split_once("try again at ")?;
+    let told = told.trim_end().trim_end_matches('.');
+    let at = if let Ok(time) = Time::strptime("%I:%M %p", told) {
+        let said = jiff::Timestamp::from_second(said_at.unix_timestamp()).ok()?;
+        let said = said.to_zoned(zone.clone()).datetime();
+        let day = if time > said.time() {
+            said.date()
+        } else {
+            said.date().tomorrow().ok()?
+        };
+        day.to_datetime(time)
+    } else {
+        // `18th` is no day a date format knows.
+        let (day, rest) = told.split_once(',')?;
+        let day = day.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        DateTime::strptime("%b %d, %Y %I:%M %p", format!("{day},{rest}")).ok()?
+    };
+    let at = at.to_zoned(zone.clone()).ok()?.timestamp().as_second();
+    time::OffsetDateTime::from_unix_timestamp(at).ok()
+}
+
 pub(super) fn read_codex(rows: &[Value], pointer: &Pointer, sentinel: &str) -> io::Result<Turn> {
     let mut turn = Turn::default();
     let Some(first) = rows.first() else {
@@ -52,6 +95,20 @@ pub(super) fn read_codex(rows: &[Value], pointer: &Pointer, sentinel: &str) -> i
             answer.clear();
             continue;
         }
+        // Whatever the conversation does next, the agent is at work again.
+        if matches!(turn.state, TurnState::QuotaSpent { .. })
+            && matches!(kind, "response_item" | "turn_context")
+        {
+            turn.state = TurnState::Pending;
+        }
+        if kind == "event_msg"
+            && s(p, "type") == "task_complete"
+            && turn.consumed
+            && let Some(spent) = quota_spent(r)
+        {
+            turn.state = spent;
+            continue;
+        }
         if kind == "response_item" && s(p, "type") == "message" {
             let role = s(p, "role");
             let kinds = &p["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
@@ -93,4 +150,27 @@ pub(super) fn read_codex(rows: &[Value], pointer: &Pointer, sentinel: &str) -> i
         }
     }
     Ok(turn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::format_description::well_known::Rfc3339;
+
+    #[test]
+    fn the_time_codex_tells_is_the_next_such_local_time() {
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
+        let at = |text: &str| time::OffsetDateTime::parse(text, &Rfc3339).unwrap();
+        let back = |told: &str| {
+            let words = format!("Your plan is used up. Upgrade or try again at {told}.");
+            back_at(&words, at("2026-12-01T14:00:00Z"), &zone)
+        };
+        assert_eq!(back("4:45 PM"), Some(at("2026-12-01T14:45:00Z")));
+        assert_eq!(back("3:10 AM"), Some(at("2026-12-02T01:10:00Z")));
+        assert_eq!(
+            back("Dec 18th, 2026 2:38 AM"),
+            Some(at("2026-12-18T00:38:00Z"))
+        );
+        assert_eq!(back("some time"), None);
+    }
 }

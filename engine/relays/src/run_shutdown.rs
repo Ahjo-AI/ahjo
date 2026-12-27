@@ -55,6 +55,7 @@ impl Coordinator {
     pub fn shutdown(&self, deadline: Instant) -> Result<(), crate::Error> {
         (|| -> io::Result<()> {
             self.inner.shutting_down.store(true, Ordering::Release);
+            self.inner.timer.stop();
             let controls = {
                 let _admission = lock_until(&self.inner.admission, deadline)?;
                 let controls: Vec<_> = lock_until(&self.inner.controls, deadline)?

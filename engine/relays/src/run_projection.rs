@@ -69,6 +69,7 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
             epoch: 0,
             resume_policy: String::new(),
             block_code: String::new(),
+            resume_at: String::new(),
             relay_slug: string(first, "relay_slug"),
             relay_id: first.relay_id.clone(),
             relay_rev: first.relay_rev,
@@ -112,11 +113,13 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                     result.resume_allowed = false;
                     result.block_code.clear();
                     result.resume_policy.clear();
+                    result.resume_at.clear();
                 }
                 "run_blocked" => {
                     result.status = "blocked".into();
                     result.block_code.clone_from(&code);
                     result.resume_policy = string(event, "resume_policy");
+                    result.resume_at = string(event, "resume_at");
                     result.resume_allowed = event
                         .data
                         .get("resume_allowed")
@@ -138,6 +141,7 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                     result.resume_allowed = false;
                     result.block_code.clear();
                     result.resume_policy.clear();
+                    result.resume_at.clear();
                     if matches!(result.status.as_str(), "failed" | "canceled" | "sent_back") {
                         result.ended_by.clone_from(&event.actor);
                     }

@@ -1,5 +1,6 @@
 //! Step executor over the dispatch-addressed seat interface.
 use super::brief;
+use super::telling::Telling;
 use crate::{
     AgentSeat, Dispatch, DispatchResult, ExecutionEvent, ExecutionSink, Executor, JudgeCorrection,
     LeftSeat, OpenDispatch, SeatEvent, SeatFuture, SeatId, SeatSide, StepExecution, StepResult,
@@ -92,11 +93,17 @@ impl SeatExecutor {
             }
             self.seats.stage(&id, &prompt).await.map_err(|error| error.message)?;
             let mut terminal_event = false;
-            let mut warned = vec![false; request.limits.warnings.len()];
             let mut counted = 0;
-            let mut lost = std::collections::HashSet::new();
-            let mut seen_gone = std::collections::HashSet::new();
-            let mut checked: Option<std::time::Instant> = None;
+            let mut telling = Telling {
+                seats: &*self.seats,
+                dispatch: &id,
+                seat: &definition.id,
+                node: &request.step.node,
+                limits: &request.limits,
+                workers: workers.iter().map(|(worker, _, seat, _)| (worker.id.clone(), seat.clone())).collect(),
+                sink,
+                state: Default::default(),
+            };
             // Reading a transcript costs, so live counts refresh every few seconds.
             let mut metered: Option<std::time::Instant> = None;
             let result = loop {
@@ -122,31 +129,7 @@ impl SeatExecutor {
                 if request.limits.is_spent() {
                     break Err("the step's Limit card is spent".into());
                 }
-                if checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-                    checked = Some(std::time::Instant::now());
-                    for (worker, _, worker_seat, _) in workers {
-                        if lost.contains(&worker.id) { continue; }
-                        if self.seats.away(&request.step.node).is_some() { break; }
-                        if matches!(tokio::time::timeout(Duration::from_millis(250), self.seats.seat_alive(worker_seat)).await, Ok(Ok(false))) {
-                            let text = format!("Worker {} (session {}) is gone. Continue without that worker.", worker.id, worker_seat.session_name);
-                            let data = json!({"mode":"agentic-leader","observer":"ahjo-seat","phase":"work","outcome":"gone","anomaly":true,"seat_id":worker.id,"lead_seat":definition.id,"session_ref":format!("terminal:{}", worker_seat.session_name)});
-                            if seen_gone.insert(worker.id.clone()) {
-                                sink.emit(ExecutionEvent { kind: "worker_observation".into(), seat_id: worker.id.clone(), data: data.as_object().unwrap().clone() }).map_err(|e| format!("seat_ledger_unavailable: {e}"))?;
-                            }
-                            match self.seats.notify(&id, &text).await {
-                                // The lead is told once its question is answered.
-                                Err(error) if error.code == super::SEAT_ASKS => continue,
-                                // It is there to read: again would be twice.
-                                Err(error) if error.code == super::SEAT_UNSENT => {
-                                    eprintln!("ahjo: dispatch {id} is told that worker {} is gone: {error}", worker.id);
-                                }
-                                told => told.map_err(|e| e.message)?,
-                            }
-                            lost.insert(worker.id.clone());
-                        }
-                    }
-                }
-                self.warn(&request.limits, &mut warned, &id, &definition.id, sink).await;
+                telling.tell().await;
                 tokio::select! {
                     incoming = events.recv() => {
                         let event = incoming.ok_or("seat event stream ended")?.map_err(|error| error.message)?;
@@ -308,33 +291,24 @@ impl SeatExecutor {
             }
         }
     }
-    /// Paste each time warning that is due into the seat, once the ledger
-    /// accepts it: it refuses one this seat already had.
-    async fn warn(
-        &self,
-        limits: &crate::AttemptLimits,
-        warned: &mut [bool],
-        id: &str,
-        definition: &str,
-        sink: &ExecutionSink,
-    ) {
-        for (warning, sent) in limits.warnings.iter().zip(warned.iter_mut()) {
-            if *sent || warning.at > std::time::SystemTime::now() {
-                continue;
-            }
-            *sent = true;
-            let data = json!({"dispatch_id":id,"limit_id":warning.limit_id,"relay":warning.relay,"text":warning.text});
-            let claimed = sink.emit(ExecutionEvent {
-                kind: "limit_warning".into(),
-                seat_id: definition.into(),
-                data: data.as_object().cloned().unwrap_or_default(),
-            });
-            if claimed.is_ok()
-                && let Err(error) = self.seats.notify(id, &warning.text).await
-            {
-                eprintln!("ahjo: cannot paste a limit warning into dispatch {id}: {error}");
+    /// The workers of a reattached lead, as the restart left them.
+    async fn workers_of(&self, request: &OpenDispatch) -> Vec<(String, SeatId)> {
+        let mut workers = Vec::new();
+        let leads = (request.step.seats.iter()).any(|seat| seat.lead && seat.id == request.seat_id);
+        for worker in request.step.seats.iter().filter(|seat| leads && !seat.lead) {
+            let id = dispatch_key(
+                &request.run_id,
+                &request.step_id,
+                &worker.id,
+                request.attempt,
+                "worker",
+            );
+            let seat = tokio::time::timeout(Duration::from_secs(1), self.seat_of(&id));
+            if let Ok(Ok(Some(seat))) = seat.await {
+                workers.push((worker.id.clone(), seat));
             }
         }
+        workers
     }
     /// Reattach to a dispatch and wait for its result, metering its tokens
     /// as a live dispatch is metered until its step's Limit card is spent.
@@ -346,6 +320,19 @@ impl SeatExecutor {
         let mut events = self.seats.events(id, 0).map_err(|error| error.message)?;
         let limits = &request.limits;
         let mut metered: Option<std::time::Instant> = None;
+        let mut telling = match &request.sink {
+            Some(sink) => Some(Telling {
+                seats: &*self.seats,
+                dispatch: id,
+                seat: &request.seat_id,
+                node: &request.step.node,
+                limits,
+                workers: self.workers_of(request).await,
+                sink,
+                state: Default::default(),
+            }),
+            None => None,
+        };
         loop {
             if request
                 .canceled
@@ -374,37 +361,38 @@ impl SeatExecutor {
             if limits.is_spent() {
                 return Err("the step's Limit card is spent".into());
             }
+            if let Some(telling) = &mut telling {
+                telling.tell().await;
+            }
             tokio::select! {
                 event = events.recv() => { event.ok_or("seat event stream ended")?.map_err(|error| error.message)?; }
                 _ = tokio::time::sleep(Duration::from_millis(250)) => (),
             }
         }
     }
-    /// Reattach to a dispatch, and to the correction it owes, until its result.
-    async fn reattach_seat(&self, request: &OpenDispatch) -> Result<StepResult, String> {
-        let mut result = self.wait(request, &request.dispatch_id).await?;
-        // A turn that stopped short left its seat for the user. Each
-        // resume asks that seat to go on once; continuations an earlier
-        // resume finished are stepped over, and one a restart interrupted
-        // is waited for.
+    /// Goes on from the turn `phase` that ended with `result`. One that
+    /// stopped short left its seat: a person's resume asks that seat to go
+    /// on once, and so does any resume once the quota that stopped it is
+    /// back. Turns an earlier resume finished are stepped over, and one a
+    /// restart interrupted is waited for. The turn it came to, and its result.
+    async fn go_on(
+        &self,
+        request: &OpenDispatch,
+        phase: &str,
+        mut result: DispatchResult,
+    ) -> Result<(String, DispatchResult), String> {
+        let mut now = phase.to_owned();
         let mut continuation = 0;
-        let mut phase = "initial".to_owned();
         while stopped_short(&result) {
             continuation += 1;
-            phase = format!("continue-{continuation}");
-            let id = dispatch_key(
-                &request.run_id,
-                &request.step_id,
-                &request.seat_id,
-                request.attempt,
-                &phase,
-            );
+            now = continued(phase, continuation);
+            let id = phase_key(request, &now);
             if let Ok(Some(earlier)) = self.seats.result(&id) {
                 result = earlier;
                 continue;
             }
             if self.seats.dispatch_info(&id).is_err() {
-                if !request.may_ask_to_go_on {
+                if !request.may_ask_to_go_on && !crate::quota::is_back(&result.text) {
                     return Err(result.text);
                 }
                 let original = self
@@ -427,9 +415,16 @@ impl SeatExecutor {
             result = self.wait(request, &id).await?;
             break;
         }
-        let Some((id, error)) = owed_correction(request, &phase, &result) else {
+        Ok((now, result))
+    }
+    /// Reattach to a dispatch, and to the correction it owes, until its result.
+    async fn reattach_seat(&self, request: &OpenDispatch) -> Result<StepResult, String> {
+        let result = self.wait(request, &request.dispatch_id).await?;
+        let (phase, result) = self.go_on(request, "initial", result).await?;
+        let Some((correction, error)) = owed_correction(request, &phase, &result) else {
             return recovered_result(request, result);
         };
+        let id = phase_key(request, &correction);
         // The same one-turn correction the live run asks for, on the
         // same seat; an earlier attempt may already have started it.
         if !matches!(self.seats.result(&id), Ok(Some(_))) {
@@ -454,8 +449,11 @@ impl SeatExecutor {
                 .map_err(|error| error.message)?;
         }
         let corrected = self.wait(request, &id).await?;
+        let (_, corrected) = self.go_on(request, &correction, corrected).await?;
+        let stopped = stopped_short(&corrected);
         let result = recovered_result(request, corrected);
         if result.is_err()
+            && !stopped
             && let (_, Some((seat, _))) = self.replay(request, &request.dispatch_id).await?
         {
             self.seats
@@ -751,6 +749,7 @@ impl SeatExecutor {
             }
             Err(error) => {
                 if !request.stopping.load(Ordering::Acquire)
+                    && !keeps_seat(&error)
                     && self.seats.away(&request.step.node).is_none()
                 {
                     let _ = self
@@ -803,7 +802,7 @@ impl SeatExecutor {
         }
         // A seat that stopped short stays, so the user can look at it,
         // help it on, and resume the run onto it.
-        if error.contains("seat_idle_without_sentinel") || error.contains("seat_stuck") {
+        if keeps_seat(&error) {
             return error;
         }
         if let Err(cleanup) = self.cleanup(id, seat, definition, sink) {
@@ -819,7 +818,10 @@ impl Executor for SeatExecutor {
     fn recover_completed(&self, request: OpenDispatch) -> Option<StepResult> {
         let result = self.seats.result(&request.dispatch_id).ok()??;
         match owed_correction(&request, "initial", &result) {
-            Some((id, _)) => recovered_result(&request, self.seats.result(&id).ok()??).ok(),
+            Some((correction, _)) => {
+                let corrected = self.seats.result(&phase_key(&request, &correction));
+                recovered_result(&request, corrected.ok()??).ok()
+            }
             None => recovered_result(&request, result).ok(),
         }
     }
@@ -879,29 +881,42 @@ impl Executor for SeatExecutor {
                 replay.extend(events);
                 Ok(())
             };
-            let mut continuation = 0;
-            while let Some(result) = self.seats.result(&answer).map_err(|error| error.message)?
-                && stopped_short(&result)
-            {
-                continuation += 1;
-                let next = format!("continue-{continuation}");
-                let id = dispatch_key(&request.run_id, &request.step_id, &request.seat_id, request.attempt, &next);
-                if !matches!(self.seats.result(&id), Ok(Some(_))) {
-                    break;
+            let mut rejection = String::new();
+            loop {
+                // A correction, or the turns after a stop of this one.
+                if !rejection.is_empty() {
+                    let id = phase_key(request, &phase);
+                    let (events, seat) = self.replay(request, &id).await?;
+                    follow(&mut replay, id.clone(), phase.clone(), &rejection, events, seat)?;
+                    answer = id;
                 }
-                let (events, seat) = self.replay(request, &id).await?;
-                follow(&mut replay, id.clone(), next.clone(), "", events, seat)?;
-                answer = id;
-                phase = next;
-            }
-            if let Some(result) = self.seats.result(&answer).map_err(|error| error.message)?
-                && let Some((id, rejection)) = owed_correction(request, &phase, &result)
-                && matches!(self.seats.result(&id), Ok(Some(_)))
-            {
-                let (events, seat) = self.replay(request, &id).await?;
-                let label = if phase == "initial" { "output-correction".to_owned() } else { format!("{phase}-correction") };
-                follow(&mut replay, id.clone(), label, &rejection, events, seat)?;
-                answer = id;
+                let turn = phase.clone();
+                let mut continuation = 0;
+                while let Some(result) = self.seats.result(&answer).map_err(|error| error.message)?
+                    && stopped_short(&result)
+                {
+                    continuation += 1;
+                    let next = continued(&turn, continuation);
+                    let id = phase_key(request, &next);
+                    if !matches!(self.seats.result(&id), Ok(Some(_))) {
+                        break;
+                    }
+                    let (events, seat) = self.replay(request, &id).await?;
+                    follow(&mut replay, id.clone(), next.clone(), "", events, seat)?;
+                    answer = id;
+                    phase = next;
+                }
+                // The first answer owes one correction, which owes none.
+                if rejection.is_empty()
+                    && let Some(result) = self.seats.result(&answer).map_err(|error| error.message)?
+                    && let Some((correction, error)) = owed_correction(request, &phase, &result)
+                    && matches!(self.seats.result(&phase_key(request, &correction)), Ok(Some(_)))
+                {
+                    phase = correction;
+                    rejection = error;
+                    continue;
+                }
+                break;
             }
             if let Some((seat, _)) = prepared {
                 let invalid_judge = request.final_judge && self.seats.result(&answer).map_err(|error| error.message)?.is_some_and(|result| parse_verdict(&result.text).is_err());
@@ -1101,10 +1116,20 @@ impl Executor for SeatExecutor {
             "{}\nYour previous verdict was rejected: {}. Correct it while preserving its verdict, reason and evidence. Return a fresh complete answer with the output contract, verdict and completion sentinel.\n",
             held.prompt, correction.error
         );
+        // A correction a spent quota stopped is asked for again.
+        let mut phase = "judge-correction".to_owned();
+        let mut continuation = 0;
+        while let Ok(Some(earlier)) =
+            (self.seats).result(&dispatch_id(&held.request, &held.definition, &phase))
+            && stopped_short(&earlier)
+        {
+            continuation += 1;
+            phase = continued("judge-correction", continuation);
+        }
         let result = self.turn(
             &held.request,
             &held.definition,
-            "judge-correction",
+            &phase,
             &correction.error,
             prompt,
             Some(&held.original),
@@ -1223,36 +1248,52 @@ fn correction_prompt(prompt: &str, error: &str) -> String {
         "{prompt}\nYour previous output was rejected: {error}. Correct the output contract, preserving your work. A text ref must be an absolute path to a UTF-8 file of at most 8192 bytes. To route a path as text, put it in text and omit ref. Return a fresh complete answer and the completion sentinel.\n"
     )
 }
-/// A turn that stopped without its done line, or never took its brief,
-/// and left its seat for the user to help on.
+/// Whether a turn that ended with this error left its seat to go on in: it
+/// stopped without its done line, never took its brief, or spent its quota.
+fn keeps_seat(error: &str) -> bool {
+    [
+        "seat_idle_without_sentinel",
+        "seat_stuck",
+        crate::quota::CODE,
+    ]
+    .iter()
+    .any(|code| error.contains(code))
+}
+/// A turn that stopped short in a seat it left to go on in.
 fn stopped_short(result: &DispatchResult) -> bool {
-    result.status == "error"
-        && (result.text.starts_with("seat_idle_without_sentinel")
-            || result.text.starts_with("seat_stuck"))
+    result.status == "error" && keeps_seat(&result.text)
 }
 fn continuation_prompt(prompt: &str) -> String {
     format!(
-        "{prompt}\nThis step stopped before you said it was done, and the user has resumed it. If the work is finished, give your final answer again, ending with the done line; otherwise finish it first.\n"
+        "{prompt}\nThis step stopped before you said it was done, and its run goes on now. If the work is finished, give your final answer again, ending with the done line; otherwise finish it first.\n"
+    )
+}
+/// The turn that goes on for the `n`th time from the turn `phase`.
+fn continued(phase: &str, n: usize) -> String {
+    match phase {
+        "initial" => format!("continue-{n}"),
+        phase => format!("{phase}-continue-{n}"),
+    }
+}
+/// The dispatch id of a turn of this attempt's seat.
+pub(super) fn phase_key(request: &OpenDispatch, phase: &str) -> String {
+    dispatch_key(
+        &request.run_id,
+        &request.step_id,
+        &request.seat_id,
+        request.attempt,
+        phase,
     )
 }
 /// The output correction owed by a turn (the initial one, or a continuation
 /// after a resume) that completed with a rejected output contract: its
-/// dispatch id and the rejection.
+/// phase and the rejection.
 fn owed_correction(
     request: &OpenDispatch,
     phase: &str,
     result: &DispatchResult,
 ) -> Option<(String, String)> {
-    let key = |phase| {
-        dispatch_key(
-            &request.run_id,
-            &request.step_id,
-            &request.seat_id,
-            request.attempt,
-            phase,
-        )
-    };
-    if result.status != "ok" || request.dispatch_id != key("initial") {
+    if result.status != "ok" || request.dispatch_id != phase_key(request, "initial") {
         return None;
     }
     let correction = if phase == "initial" {
@@ -1262,7 +1303,7 @@ fn owed_correction(
     };
     step_outputs(&request.step, &result.text)
         .err()
-        .map(|error| (key(&correction), error))
+        .map(|error| (correction, error))
 }
 #[allow(clippy::too_many_arguments)]
 fn dispatch_data(

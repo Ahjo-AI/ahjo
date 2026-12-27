@@ -31,6 +31,7 @@ pub async fn stage_pointer(
             canceled,
             false,
             false,
+            false,
             || Ok(()),
             |_, _, _| Ok(()),
         )
@@ -50,6 +51,9 @@ pub(super) async fn stage_guarded(
     canceled: &AtomicBool,
     recovering: bool,
     resume_enter: bool,
+    // The seat has worked for this step before, and may again by itself, as
+    // Claude Code goes on once its quota is back: then the line waits.
+    may_be_at_work: bool,
     mut before_enter: impl FnMut() -> Result<(), String>,
     mut state_event: impl FnMut(&str, &str, String) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -161,6 +165,12 @@ pub(super) async fn stage_guarded(
         }
         let state = if staged {
             "brief_not_taken"
+        } else if may_be_at_work
+            && engine
+                .screen(pane)
+                .is_some_and(|screen| adapter.working(&screen))
+        {
+            ""
         } else if seen_ready {
             "waiting_for_idle_input"
         } else {

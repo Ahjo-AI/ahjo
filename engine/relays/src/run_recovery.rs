@@ -103,7 +103,15 @@ impl Coordinator {
             // A shutdown left this run's seats working and said so; the
             // restart takes them up again as it does after a crash. Every
             // other block waits for a person, and so does a shutdown
-            // block an older node wrote or one that overtook an abort.
+            // block an older node wrote or one that overtook an abort. A
+            // block that names its time waits on for it.
+            if !projection.resume_at.is_empty() {
+                let events = self.ledger(id)?.read().map_err(crate::error::to_io)?;
+                if let Some(block) = events.iter().rfind(|e| e.kind == "run_blocked") {
+                    self.inner.timer.note(id, block);
+                }
+                return Ok(false);
+            }
             return Ok(projection.block_code == "coordinator_shutdown"
                 && projection.resume_policy == "restart");
         }

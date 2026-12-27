@@ -164,6 +164,8 @@ fn parse_time(timestamp: &str) -> Option<OffsetDateTime> {
 fn time_used(relay: &Relay, events: &[RunEvent], limit: &Limit, now: OffsetDateTime) -> i64 {
     let whole = is_relay_card(relay, limit);
     let mut open = HashSet::new();
+    // Attempts a spent quota stopped; they go on when the run does.
+    let mut waiting = HashSet::new();
     let mut blocked = false;
     let mut used = time::Duration::ZERO;
     let mut last: Option<OffsetDateTime> = None;
@@ -196,13 +198,19 @@ fn time_used(relay: &Relay, events: &[RunEvent], limit: &Limit, now: OffsetDateT
                 open.insert(event.card_id.clone());
             }
             "card_output" | "error" => {
-                open.remove(&event.card_id);
+                if open.remove(&event.card_id) && text(event, "code") == crate::quota::CODE {
+                    waiting.insert(event.card_id.clone());
+                }
             }
             "seat_result" if text(event, "status") == "abandoned" => {
                 open.remove(&event.card_id);
+                waiting.remove(&event.card_id);
             }
             "run_blocked" => blocked = true,
-            "run_resumed" => blocked = false,
+            "run_resumed" => {
+                blocked = false;
+                open.extend(waiting.drain());
+            }
             "run_succeeded" | "run_failed" | "run_canceled" | "run_picked" => open.clear(),
             _ => {}
         }
@@ -520,6 +528,30 @@ mod tests {
             json!({"grant":{"limit_id":"lim","kind":"attempts","amount":1}}),
         ));
         assert_eq!(spent_before(&m, &events, "work", now), None);
+    }
+
+    #[test]
+    fn time_counts_on_once_a_quota_is_back_but_not_while_the_run_waited() {
+        let m =
+            relay("[[limit]]\nid = \"lim\"\ntitle = \"Clock\"\nscope = \"work\"\nseconds = 600\n");
+        let spent = json!({"code":crate::quota::CODE});
+        let events = vec![
+            event(
+                1,
+                "2026-01-01T00:00:00Z",
+                "card_started",
+                "work",
+                json!({"card_kind":"step"}),
+            ),
+            event(2, "2026-01-01T00:00:20Z", "error", "work", spent),
+            event(3, "2026-01-01T00:00:21Z", "run_blocked", "", json!({})),
+            event(4, "2026-01-01T03:00:00Z", "run_resumed", "", json!({})),
+        ];
+        let limit = card(&m, "lim").unwrap();
+        assert_eq!(
+            time_used(&m, &events, limit, at("2026-01-01T03:00:30Z")),
+            50
+        );
     }
 
     #[test]

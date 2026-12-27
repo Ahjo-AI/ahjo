@@ -226,6 +226,10 @@ pub struct RunState {
     pub resume_policy: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub block_code: String,
+    /// When Ahjo goes on with the blocked run by itself (RFC 3339), or empty
+    /// where it waits for someone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resume_at: String,
     pub relay_slug: String,
     pub relay_id: String,
     pub relay_rev: i64,

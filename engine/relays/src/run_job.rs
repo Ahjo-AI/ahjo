@@ -314,7 +314,7 @@ fn execute_seats(
                     serde_json::Value::Object(evt.data),
                 );
                 warning.seat_id = evt.seat_id;
-                let _ = pending.ack.send(claim_warning(c, id, control, warning));
+                let _ = pending.ack.send(claim(c, id, control, warning));
                 continue;
             }
             let kind = evt.kind.clone();
@@ -402,14 +402,15 @@ pub(crate) fn attempt_limits(
     Ok((limits, timer))
 }
 
-/// Record a seat's time warning unless the ledger refuses it: each seat of an
-/// attempt is warned by a card once, and the relay's card warns only the
-/// attempts working when it first fired. A refused warning is not pasted.
-fn claim_warning(
+/// Record what a seat is told unless the ledger refuses it: a lost worker is
+/// told of once, each seat of an attempt is warned by a card once, and the
+/// relay's card warns only the attempts working when it first fired. A
+/// refused note is not pasted.
+pub(crate) fn claim(
     c: &Coordinator,
     id: &str,
     control: &Control,
-    warning: crate::RunEvent,
+    note: crate::RunEvent,
 ) -> Result<(), String> {
     let _guard = control.done.lock().unwrap();
     if control.canceled.load(Ordering::Acquire) {
@@ -418,11 +419,20 @@ fn claim_warning(
     let appended = c
         .ledger(id)
         .and_then(|ledger| {
-            ledger.append_checked(warning.clone(), |events| {
-                if crate::limits::warning_refused(events, &warning) {
+            ledger.append_checked(note.clone(), |events| {
+                let refused = match note.kind.as_str() {
+                    "limit_warning" => crate::limits::warning_refused(events, &note),
+                    _ => events.iter().any(|event| {
+                        (&event.kind, &event.card_id, &event.seat_id)
+                            == (&note.kind, &note.card_id, &note.seat_id)
+                            && event.attempt == note.attempt
+                            && event.data.get("outcome") == note.data.get("outcome")
+                    }),
+                };
+                if refused {
                     Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
-                        "this seat was already warned",
+                        "this seat was already told",
                     ))
                 } else {
                     Ok(())

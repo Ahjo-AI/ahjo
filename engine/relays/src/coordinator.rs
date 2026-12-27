@@ -117,10 +117,12 @@ pub(crate) struct Inner {
     pub controls: Mutex<BTreeMap<String, Arc<Control>>>,
     pub recovered: Mutex<BTreeMap<(String, String), crate::StepResult>>,
     pub set_aside: Mutex<SetAside>,
+    pub timer: Arc<crate::run_timer::Timer>,
     pub subscribers: tokio::sync::broadcast::Sender<RunProjection>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.timer.stop();
         // A concurrent fork can briefly hold a copy of the file descriptor.
         // Once the last coordinator reference is gone, release the writer
         // lock even if that copy has not closed yet.
@@ -238,6 +240,7 @@ impl Coordinator {
                     controls: Mutex::new(BTreeMap::new()),
                     recovered: Mutex::new(BTreeMap::new()),
                     set_aside: Mutex::new(set_aside),
+                    timer: Default::default(),
                     subscribers,
                 }),
             };
@@ -246,6 +249,7 @@ impl Coordinator {
             {
                 coordinator.inner.set_aside.lock().unwrap().folder = Some(unlisted(&error));
             }
+            crate::run_timer::start(&coordinator.inner);
             Ok(coordinator)
         })()
         .map_err(crate::error::io)
@@ -463,7 +467,7 @@ impl Coordinator {
                 {
                     continue;
                 }
-                if needs_you && (p.r#final || p.status != "blocked") {
+                if needs_you && !p.needs_you() {
                     continue;
                 }
                 let text = p
@@ -517,6 +521,7 @@ impl Coordinator {
                     resume_allowed: p.resume_allowed,
                     resume_policy: p.resume_policy,
                     block_code: p.block_code,
+                    resume_at: p.resume_at,
                     started_by: p.started_by,
                     started_at: p.started_at,
                     updated_at: p.updated_at,
@@ -933,6 +938,9 @@ impl Coordinator {
         {
             let reason = event.data.get("reason").and_then(|v| v.as_str());
             tell(&run, reason.unwrap_or(&run.block_code));
+        }
+        if event.kind == "run_blocked" {
+            self.inner.timer.note(id, &event);
         }
         self.changed(id, event.seq);
         Ok(())

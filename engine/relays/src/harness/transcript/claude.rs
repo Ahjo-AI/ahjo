@@ -53,6 +53,18 @@ fn background_update(pending: &mut HashSet<String>, v: &Value) {
         }
     }
 }
+/// The quota an API error Claude Code wrote says is spent.
+fn quota_spent(row: &Value) -> Option<TurnState> {
+    let quota = &row["quotaLimits"];
+    let is_spent = row["isApiErrorMessage"] == true
+        && (s(row, "apiError") == "usage_limit_reached" || s(quota, "status") == "rejected");
+    is_spent.then(|| TurnState::QuotaSpent {
+        until: quota["resetsAt"]
+            .as_i64()
+            .and_then(|at| time::OffsetDateTime::from_unix_timestamp(at).ok()),
+        said_at: super::written_at(row),
+    })
+}
 pub(super) fn read_claude(rows: &[Value], pointer: &Pointer, sentinel: &str) -> io::Result<Turn> {
     let mut turn = Turn::default();
     let mut pending = HashSet::new();
@@ -124,6 +136,12 @@ pub(super) fn read_claude(rows: &[Value], pointer: &Pointer, sentinel: &str) -> 
         if turn.state == TurnState::BackgroundWork && pending.is_empty() {
             turn.state = TurnState::EndedWithoutSentinel;
         }
+        // Whatever the conversation does next, the agent is at work again.
+        if matches!(turn.state, TurnState::QuotaSpent { .. })
+            && matches!(kind, "user" | "assistant")
+        {
+            turn.state = TurnState::Pending;
+        }
         if kind != "assistant" {
             continue;
         }
@@ -141,7 +159,7 @@ pub(super) fn read_claude(rows: &[Value], pointer: &Pointer, sentinel: &str) -> 
             continue;
         }
         turn.last_reply.clone_from(&body);
-        turn.state = TurnState::Pending;
+        turn.state = quota_spent(r).unwrap_or(TurnState::Pending);
         let stop = s(msg, "stop_reason");
         if matches_sentinel(&body, sentinel) && (stop.is_empty() || stop == "end_turn") {
             turn.state = TurnState::Completed { text: body };

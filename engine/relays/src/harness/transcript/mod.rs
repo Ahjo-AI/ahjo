@@ -54,6 +54,11 @@ pub(super) fn text(value: &Value) -> String {
 pub(super) fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
+/// When the harness wrote this row.
+pub(super) fn written_at(row: &Value) -> Option<time::OffsetDateTime> {
+    let format = &time::format_description::well_known::Rfc3339;
+    time::OffsetDateTime::parse(s(row, "timestamp"), format).ok()
+}
 pub(super) fn pointer_matches(actual: &str, expected: &str) -> bool {
     if actual == expected {
         return true;

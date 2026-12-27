@@ -99,6 +99,10 @@ pub struct RunProjection {
     pub resume_policy: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub block_code: String,
+    /// When Ahjo goes on with the blocked run by itself (RFC 3339), or empty
+    /// where it waits for someone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resume_at: String,
     pub relay_slug: String,
     pub relay_id: String,
     pub relay_rev: i64,
@@ -128,6 +132,14 @@ pub struct RunProjection {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ended_by: String,
     pub events: Vec<PublicEvent>,
+}
+
+impl RunProjection {
+    /// The run goes nowhere until someone acts: it is blocked, and Ahjo does
+    /// not go on with it by itself.
+    pub fn needs_you(&self) -> bool {
+        self.status == "blocked" && self.resume_at.is_empty()
+    }
 }
 
 /// A Desk ask a run ended on.

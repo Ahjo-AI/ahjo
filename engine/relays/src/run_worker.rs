@@ -223,8 +223,16 @@ pub fn execute(
                 } else { None };
                 let mut data = json!({"code":code,"reason":detail,"detail":e.to_string(),"blocked_card_id":blocked_node,"blocked_gate_id":gate_id,"resume_allowed":true,"resume_policy":"explicit"}).as_object().unwrap().clone();
                 if let Some(pending) = pending { data.insert("pending_output".into(), pending); }
-                let open: Vec<_> = c.ledger(&id).and_then(|ledger| ledger.read().map_err(crate::error::to_io)).ok().map(|events| crate::run_open_dispatch::unresolved(&events).into_iter().filter(|event| event.card_id == blocked_node && !crate::run_open_dispatch::failed_completion(&events, event)).map(|event| event.data).collect()).unwrap_or_default();
+                let events = c.ledger(&id).and_then(|ledger| ledger.read().map_err(crate::error::to_io)).unwrap_or_default();
+                let quota = (code == crate::quota::CODE).then(|| crate::quota::earliest(&events)).flatten();
+                // No person looks at a run before it goes on by itself, so
+                // its block names every seat it left: one that failed for
+                // another reason then blocks the run for them.
+                let open: Vec<_> = crate::run_open_dispatch::unresolved(&events).into_iter().filter(|event| (quota.is_some() || event.card_id == blocked_node || crate::quota::stopped(&events, event)) && !crate::run_open_dispatch::failed_completion(&events, event)).map(|event| event.data).collect();
                 data.insert("open_dispatches".into(), json!(open));
+                if let Some(at) = quota {
+                    crate::quota::wait(&mut data, at);
+                }
                 RunEvent {
                     kind: "run_blocked".into(),
                     gate_id: gate_id.clone(),
@@ -361,6 +369,7 @@ fn success_event(end_ids: Vec<String>, resolved: crate::outputs::Resolved) -> Ru
 
 pub(crate) fn error_code(detail: &str) -> &'static str {
     [
+        crate::quota::CODE,
         "saved_agent_snapshot_invalid",
         "unknown_dispatch",
         "completion_sentinel_timeout",

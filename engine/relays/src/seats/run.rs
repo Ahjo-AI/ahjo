@@ -115,6 +115,7 @@ impl LocalSeats {
                 canceled,
                 started,
                 entered,
+                dispatch.reuse_dispatch.is_some(),
                 || {
                     records
                         .append(id, "enter-intent", "enter_intent", Default::default())

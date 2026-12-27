@@ -85,7 +85,7 @@ pub(crate) struct PendingEvent {
 }
 /// Sending waits for the coordinator to durably append the event. An
 /// executor can therefore record its dispatch before it sends work to a seat.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ExecutionSink {
     pub(crate) sender: Sender<PendingEvent>,
 }
@@ -131,13 +131,17 @@ pub struct OpenDispatch {
     pub canceled: Option<Arc<AtomicBool>>,
     pub stopping: Option<Arc<AtomicBool>>,
     pub final_judge: bool,
-    /// A person resumed the run, so a seat that stopped short may be asked
-    /// to go on. A restart takes up only what it cut short: such a seat waits
-    /// for the user, as it does in a live run.
+    /// Someone resumed the run, so a seat that stopped short may be asked
+    /// to go on. Ahjo itself takes up only what a restart cut short or a
+    /// spent quota stopped: any other such seat waits for the user, as it
+    /// does in a live run.
     pub may_ask_to_go_on: bool,
     /// What the step's Limit cards leave a reattached dispatch: once `spent`
     /// is raised the executor ends its seat and returns, as a live one does.
     pub limits: crate::AttemptLimits,
+    /// Where what the seat is told meanwhile is recorded; none while only
+    /// finished work is read.
+    pub sink: Option<ExecutionSink>,
 }
 
 /// A seat retained by shutdown, including its immutable backend identity.

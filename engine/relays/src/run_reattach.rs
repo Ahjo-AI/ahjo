@@ -40,6 +40,7 @@ fn request(
         }),
         may_ask_to_go_on: false,
         limits: Default::default(),
+        sink: None,
     })
 }
 
@@ -237,10 +238,40 @@ fn cut_off(
     Ok(())
 }
 
+/// Waits for a dispatch, recording what its seat is told meanwhile.
+fn reattach(
+    c: &Coordinator,
+    id: &str,
+    control: &Control,
+    dispatch: &RunEvent,
+    request: &mut OpenDispatch,
+) -> Result<crate::StepResult, crate::Error> {
+    let (sender, told) = std::sync::mpsc::channel::<crate::executor::PendingEvent>();
+    request.sink = Some(crate::ExecutionSink { sender });
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for crate::executor::PendingEvent { event, ack } in told {
+                let mut note = crate::run_worker::event(
+                    &event.kind,
+                    &dispatch.card_id,
+                    dispatch.attempt,
+                    serde_json::Value::Object(event.data),
+                );
+                note.seat_id = event.seat_id;
+                let _ = ack.send(crate::run_job::claim(c, id, control, note));
+            }
+        });
+        let result = c.inner.executor.reattach(request.clone());
+        // The last sender, so the recording ends.
+        request.sink = None;
+        result
+    })
+}
+
 pub(crate) struct ResumeDispatches<'a> {
     pub blocked: &'a RunEvent,
     pub mode: ResumeMode,
-    /// A person resumed the run, not a restart: a seat that stopped short
+    /// Someone resumed the run, not Ahjo itself: a seat that stopped short
     /// may be asked to go on.
     pub may_ask_to_go_on: bool,
 }
@@ -327,9 +358,7 @@ pub(crate) fn resolve(
                             .map_err(|e| e.to_string())?;
                     request.limits = held.clone();
                     limits = Some(held);
-                    c.inner
-                        .executor
-                        .reattach(request.clone())
+                    reattach(c, id, control, &dispatch, &mut request)
                         .map_err(|error| error.message)?
                 }
             };
@@ -359,7 +388,7 @@ pub(crate) fn resolve(
                     "error",
                     &dispatch.card_id,
                     dispatch.attempt,
-                    json!({"code":"dispatch_reattach_failed","reason":reason,"dispatch_id":dispatch_id,"recoverable":true}),
+                    json!({"code":if crate::quota::resume_at(&reason).is_some() { crate::quota::CODE } else { "dispatch_reattach_failed" },"reason":reason,"dispatch_id":dispatch_id,"recoverable":true}),
                 );
                 error.seat_id = dispatch.seat_id.clone();
                 c.append(id, error)?;
@@ -372,7 +401,29 @@ pub(crate) fn resolve(
     }
     if !failed.is_empty() {
         let (code, reason) = block_reason(&reasons);
-        c.append(id, RunEvent { kind:"run_blocked".into(), timestamp:crate::run_storage::now(), data:json!({"code":code,"reason":reason,"resume_allowed":true,"resume_policy":"explicit","open_dispatches":failed}).as_object().unwrap().clone(), card_id: if failed.len() == 1 { failed[0]["step_id"].as_str().unwrap_or("").into() } else { String::new() }, ..Default::default() })?;
+        let mut data = json!({"code":code,"reason":reason,"resume_allowed":true,"resume_policy":"explicit","open_dispatches":failed}).as_object().unwrap().clone();
+        // Goes on by itself only where nothing else needs a person.
+        let quotas: Option<Vec<_>> = reasons
+            .iter()
+            .map(|one| crate::quota::resume_at(one))
+            .collect();
+        if let Some(at) = quotas.and_then(|all| all.into_iter().min()) {
+            crate::quota::wait(&mut data, at);
+        }
+        c.append(
+            id,
+            RunEvent {
+                kind: "run_blocked".into(),
+                timestamp: crate::run_storage::now(),
+                data,
+                card_id: if failed.len() == 1 {
+                    failed[0]["step_id"].as_str().unwrap_or("").into()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            },
+        )?;
         return Ok(false);
     }
     Ok(true)

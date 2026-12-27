@@ -115,9 +115,17 @@ impl TokenUsage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnState {
     Pending,
-    Completed { text: String },
+    Completed {
+        text: String,
+    },
     EndedWithoutSentinel,
     BackgroundWork,
+    /// The agent stopped because its harness's quota is spent, as the
+    /// harness said at `said_at`, until then where it told when.
+    QuotaSpent {
+        until: Option<time::OffsetDateTime>,
+        said_at: Option<time::OffsetDateTime>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {

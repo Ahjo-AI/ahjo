@@ -38,6 +38,24 @@ impl Coordinator {
     }
 
     pub fn resume(&self, id: &str, request: ResumeRequest) -> Result<RunProjection, crate::Error> {
+        self.resume_block(id, request, None)
+    }
+
+    /// Whether run `id` is still blocked by its event `block`.
+    pub(crate) fn stands_at(&self, id: &str, block: u64) -> bool {
+        self.run(id).is_ok_and(|run| {
+            let last = run.events.iter().rfind(|e| e.kind == "run_blocked");
+            run.status == "blocked" && last.is_some_and(|e| e.seq == block)
+        })
+    }
+
+    /// Resumes run `id`; given a `block`, only while that event blocks it.
+    pub(crate) fn resume_block(
+        &self,
+        id: &str,
+        request: ResumeRequest,
+        block: Option<u64>,
+    ) -> Result<RunProjection, crate::Error> {
         self.last_worker_ends(id);
         (|| -> io::Result<RunProjection> {
         let _admission = self.inner.admission.lock().unwrap();
@@ -73,6 +91,12 @@ impl Coordinator {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "run cannot resume",
+            ));
+        }
+        if block.is_some_and(|block| !self.stands_at(id, block)) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "the run went on already",
             ));
         }
         if request.take_fail && projection.block_code != "invalid_judge_result" {
@@ -216,7 +240,7 @@ impl Coordinator {
         let control = Arc::new(Control::default());
         let workspace = PathBuf::from(&start.cwd);
         let blocked = blocked.clone();
-        let may_ask_to_go_on = actor != crate::run_recovery::RESTART;
+        let may_ask_to_go_on = !by_ahjo(actor);
         self.inner
             .controls
             .lock()

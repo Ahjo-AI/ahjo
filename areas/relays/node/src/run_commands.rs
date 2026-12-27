@@ -214,6 +214,7 @@ fn state(run: &RunProjection) -> RunState {
         epoch: run.epoch,
         resume_policy: run.resume_policy.clone(),
         block_code: run.block_code.clone(),
+        resume_at: run.resume_at.clone(),
         relay_slug: run.relay_slug.clone(),
         relay_id: run.relay_id.clone(),
         relay_rev: run.relay_rev,

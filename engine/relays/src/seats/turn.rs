@@ -96,6 +96,9 @@ impl TurnWatch<'_> {
                 }
                 return Ok(turn);
             }
+            if let TurnState::QuotaSpent { until, said_at } = turn.state {
+                return Err(crate::quota::error(until, said_at));
+            }
             let state = match &turn.state {
                 TurnState::EndedWithoutSentinel => "turn_ended_without_sentinel",
                 TurnState::BackgroundWork => "background_work_pending",

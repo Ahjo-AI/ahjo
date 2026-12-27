@@ -41,7 +41,7 @@ impl Coordinator {
                     "since is past the run's last event",
                 ));
             }
-            let needs_you = run.status == "blocked"
+            let needs_you = run.needs_you()
                 && run
                     .events
                     .iter()
