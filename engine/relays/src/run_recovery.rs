@@ -148,7 +148,7 @@ impl Coordinator {
                 (pending.card_id.clone(), reason.into())
             });
             self.append(id, crate::RunEvent {
-                    kind: "run_blocked".into(), card_id: pending.card_id.clone(), actor: "archond".into(), timestamp: crate::run_storage::now(),
+                    kind: "run_blocked".into(), card_id: blocked.clone(), actor: "archond".into(), timestamp: crate::run_storage::now(),
                     data: serde_json::json!({"code":"coordinator_shutdown","reason":reason,"command_group_killed":killed,"blocked_card_id":blocked,"resume_allowed":true,"resume_policy":"explicit","pending_output":{"step_id":pending.card_id,"attempt":pending.attempt,"output":pending.data}}).as_object().unwrap().clone(),
                     ..Default::default()
                 })?;

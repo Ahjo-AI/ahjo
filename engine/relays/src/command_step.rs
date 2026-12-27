@@ -569,9 +569,9 @@ fn execute(
 }
 
 /// The `command_started` of each command step a stop or crash of the node
-/// cut short: the latest attempt of a card that is still open, or of a judge
-/// whose gate has not settled, when its command started and its output is not
-/// kept.
+/// cut short: the latest attempt of a card that is still open, of a judge
+/// whose gate has not settled, or of the one step the run is of, when its
+/// command started and its output is not kept.
 fn cut_short<'a>(relay: &Relay, events: &'a [RunEvent]) -> Vec<&'a RunEvent> {
     let replay = crate::run_replay::Replay::read(relay, events);
     let judging = (replay
@@ -591,7 +591,13 @@ fn cut_short<'a>(relay: &Relay, events: &'a [RunEvent]) -> Vec<&'a RunEvent> {
             })
         })
     });
-    let mut cut: Vec<_> = (replay.open.values().chain(judges))
+    let only = (events.first())
+        .and_then(|first| first.data.get("step_id")?.as_str())
+        .and_then(|only| {
+            (events.iter().rev())
+                .find(|event| event.kind == "card_started" && event.card_id == only)
+        });
+    let mut cut: Vec<_> = (replay.open.values().chain(judges).chain(only))
         .filter(|start| relay.step(&start.card_id).is_some_and(Step::is_command))
         .filter(|start| {
             !["card_output", "card_output_pending"]

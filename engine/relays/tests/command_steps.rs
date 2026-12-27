@@ -83,7 +83,13 @@ impl Node {
     }
 
     fn start(&self, c: &Coordinator, brief: &str) -> String {
+        self.start_step(c, brief, "")
+    }
+
+    /// Starts a run of one step, or of the whole relay without one.
+    fn start_step(&self, c: &Coordinator, brief: &str, step: &str) -> String {
         c.start_relay(RunStart {
+            step_id: step.into(),
             relay: "cmd".into(),
             input_card_id: "inp".into(),
             expected_rev: 1,
@@ -489,37 +495,54 @@ to = "end_done:in"
 #[cfg(target_os = "linux")]
 #[test]
 fn a_judges_command_cut_short_waits_for_a_person() {
-    let node = Node::new(&relay("true", "", JUDGED));
-    let c = node.open(&node.root.0);
-    let marker = node.folder.parent().unwrap().join("child");
-    let id = node.start(&c, marker.to_str().unwrap());
-    let child = children(&marker, 1)[0];
-    let crashed = crashed(&node);
-    c.shutdown(Instant::now() + Duration::from_secs(10))
-        .unwrap();
-    assert_eq!(c.run(&id).unwrap().resume_policy, "explicit");
-    drop(c);
+    // The first command starts before the judge's.
+    held_when_cut_short("", 2);
+}
 
-    for (root, code) in [
-        (&node.root.0, "coordinator_shutdown"),
-        (&crashed, "command_interrupted"),
-    ] {
-        let c = node.open(root);
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judges_command_run_alone_and_cut_short_waits_for_a_person() {
+    held_when_cut_short("stp_two", 1);
+}
+
+/// Cuts the judge's command short once `starts` commands have started, by a
+/// stop of the node and by a crash.
+#[cfg(target_os = "linux")]
+fn held_when_cut_short(step: &str, starts: usize) {
+    for code in ["coordinator_shutdown", "command_interrupted"] {
+        let node = Node::new(&relay("true", "", JUDGED));
+        let first = node.open(&node.root.0);
+        let marker = node.folder.parent().unwrap().join("child");
+        let id = node.start_step(&first, marker.to_str().unwrap(), step);
+        let child = children(&marker, 1)[0];
+        let (root, first) = if code == "command_interrupted" {
+            (crashed(&node), Some(first))
+        } else {
+            first
+                .shutdown(Instant::now() + Duration::from_secs(10))
+                .unwrap();
+            drop(first);
+            (node.root.0.clone(), None)
+        };
+
+        let c = node.open(&root);
+        dies(child);
         std::thread::sleep(Duration::from_millis(200));
         let run = c.run(&id).unwrap();
         assert_eq!(run.block_code, code);
         assert!(run.needs_you(), "{run:?}");
-        let events = node.events(root, &id);
+        let events = node.events(&root, &id);
         let block = events.iter().rfind(|e| e.kind == "run_blocked").unwrap();
         assert_eq!(block.data["blocked_card_id"], "stp_two");
         assert!(!events.iter().any(|e| e.kind == "run_resumed"));
-        // The first command's, and the judge's one.
-        assert_eq!(started(&events).len(), 2);
+        assert_eq!(started(&events).len(), starts);
         resume(&c, &id);
         node.settle(&c, &id);
-        assert_eq!(started(&node.events(root, &id)).len(), 3);
+        assert_eq!(started(&node.events(&root, &id)).len(), starts + 1);
+        if let Some(first) = first {
+            node.settle(&first, &id);
+        }
     }
-    dies(child);
 }
 
 /// A second command beside the first, which names each child it leaves in a
