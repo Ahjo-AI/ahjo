@@ -143,13 +143,13 @@ impl Coordinator {
             })
         {
             let goes_on = left.held.is_none();
-            let reason = match left.held {
-                Some((_, why)) => why,
-                None => "Ahjo stopped while keeping the step's outputs; resume to keep them".into(),
-            };
+            let (blocked, reason) = left.held.unwrap_or_else(|| {
+                let reason = "Ahjo stopped while keeping the step's outputs; resume to keep them";
+                (pending.card_id.clone(), reason.into())
+            });
             self.append(id, crate::RunEvent {
                     kind: "run_blocked".into(), card_id: pending.card_id.clone(), actor: "archond".into(), timestamp: crate::run_storage::now(),
-                    data: serde_json::json!({"code":"coordinator_shutdown","reason":reason,"command_group_killed":killed,"blocked_card_id":pending.card_id,"resume_allowed":true,"resume_policy":"explicit","pending_output":{"step_id":pending.card_id,"attempt":pending.attempt,"output":pending.data}}).as_object().unwrap().clone(),
+                    data: serde_json::json!({"code":"coordinator_shutdown","reason":reason,"command_group_killed":killed,"blocked_card_id":blocked,"resume_allowed":true,"resume_policy":"explicit","pending_output":{"step_id":pending.card_id,"attempt":pending.attempt,"output":pending.data}}).as_object().unwrap().clone(),
                     ..Default::default()
                 })?;
             return Ok(goes_on);
@@ -217,8 +217,7 @@ impl Coordinator {
             .filter(|dispatch| !crate::run_open_dispatch::failed_completion(&events, dispatch))
             .collect();
         let pending = pending_capture(&events);
-        let working = !finalizing && recovery_error.is_none();
-        let command = left.held.filter(|_| working);
+        let command = left.held.filter(|_| !finalizing);
         let refused = refused.filter(|_| !finalizing);
         let restarted = recovery_error.is_none() && command.is_none();
         if let Some(refused) = &refused {
@@ -253,7 +252,10 @@ impl Coordinator {
             "coordinator_interrupted"
         };
         let reason = match (&recovery_error, &command) {
-            (Some(error), _) => error.clone(),
+            (Some(error), Some((_, why))) => {
+                format!("{why}. What another step made could not be kept: {error}")
+            }
+            (Some(error), None) => error.clone(),
             (None, Some((_, why))) => why.clone(),
             (None, None) if open.is_empty() => {
                 "Ahjo restarted between steps; resume to continue".into()

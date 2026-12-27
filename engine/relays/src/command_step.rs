@@ -569,15 +569,40 @@ fn execute(
 }
 
 /// The `command_started` of each command step a stop or crash of the node
-/// cut short: its card is still open and its command started in that
-/// attempt.
+/// cut short: the latest attempt of a card that is still open, or of a judge
+/// whose gate has not settled, when its command started and its output is not
+/// kept.
 fn cut_short<'a>(relay: &Relay, events: &'a [RunEvent]) -> Vec<&'a RunEvent> {
     let replay = crate::run_replay::Replay::read(relay, events);
-    let commands = (replay.open.values())
-        .filter(|open| relay.step(&open.card_id).is_some_and(Step::is_command));
-    commands
-        .filter_map(|open| of_attempt(events, open, "command_started"))
-        .collect()
+    let judging = (replay
+        .evaluating
+        .iter()
+        .map(|(gate, begun)| (gate, begun.seq)))
+    .chain((replay.picking.iter()).filter_map(|gate| {
+        let begun = (events.iter().rev())
+            .find(|event| event.kind == "pick_started" && event.gate_id == *gate)?;
+        Some((gate, begun.seq))
+    }));
+    let judges = judging.flat_map(|(gate, begun)| {
+        let chain = crate::graph::judge_chain(relay, gate);
+        chain.into_iter().filter_map(move |judge| {
+            events.iter().rev().find(|event| {
+                event.kind == "card_started" && event.card_id == judge.id && event.seq > begun
+            })
+        })
+    });
+    let mut cut: Vec<_> = (replay.open.values().chain(judges))
+        .filter(|start| relay.step(&start.card_id).is_some_and(Step::is_command))
+        .filter(|start| {
+            !["card_output", "card_output_pending"]
+                .iter()
+                .any(|kept| of_attempt(events, start, kept).is_some())
+        })
+        .filter_map(|start| of_attempt(events, start, "command_started"))
+        .collect();
+    cut.sort_by_key(|started| started.seq);
+    cut.dedup_by_key(|started| started.seq);
+    cut
 }
 
 /// The latest event of this kind in the attempt that `start` belongs to,

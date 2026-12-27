@@ -443,6 +443,85 @@ fn a_command_a_crash_cut_short_is_killed_and_waits_for_a_person() {
     assert_eq!(tries[1].outputs[0].text.text, "went\nexit code: 0");
 }
 
+/// A gate that `stp_two`, a command, judges once the first command is done.
+const JUDGED: &str = r#"
+[[step]]
+id = "stp_two"
+title = "Judge it"
+command = '''if [ -e "$brief" ]; then echo went; exit 0; fi
+sleep 300 & echo $! > "$brief.new"; mv "$brief.new" "$brief"; wait'''
+input = [{ id = "port_in_two", label = "Input" }]
+output = [{ id = "port_out_two", label = "Output" }]
+
+[[gate]]
+id = "gate_ok"
+title = "Ok?"
+kinds = ["judge"]
+
+[[wire]]
+id = "edge_gate"
+from = "stp_run:port_out"
+to = "gate_ok:in"
+
+[[wire]]
+id = "edge_judge"
+from = "gate_ok:judge"
+to = "stp_two:port_in_two"
+
+[[wire]]
+id = "edge_judged"
+from = "stp_two:port_out_two"
+to = "gate_ok:judge"
+
+[[wire]]
+id = "edge_pass"
+from = "gate_ok:pass"
+to = "end_done:in"
+
+[[wire]]
+id = "edge_fail"
+from = "gate_ok:fail"
+to = "end_done:in"
+"#;
+
+/// A command that judges for a gate is held as any other is, whether the
+/// node stopped or crashed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judges_command_cut_short_waits_for_a_person() {
+    let node = Node::new(&relay("true", "", JUDGED));
+    let c = node.open(&node.root.0);
+    let marker = node.folder.parent().unwrap().join("child");
+    let id = node.start(&c, marker.to_str().unwrap());
+    let child = children(&marker, 1)[0];
+    let crashed = crashed(&node);
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(c.run(&id).unwrap().resume_policy, "explicit");
+    drop(c);
+
+    for (root, code) in [
+        (&node.root.0, "coordinator_shutdown"),
+        (&crashed, "command_interrupted"),
+    ] {
+        let c = node.open(root);
+        std::thread::sleep(Duration::from_millis(200));
+        let run = c.run(&id).unwrap();
+        assert_eq!(run.block_code, code);
+        assert!(run.needs_you(), "{run:?}");
+        let events = node.events(root, &id);
+        let block = events.iter().rfind(|e| e.kind == "run_blocked").unwrap();
+        assert_eq!(block.data["blocked_card_id"], "stp_two");
+        assert!(!events.iter().any(|e| e.kind == "run_resumed"));
+        // The first command's, and the judge's one.
+        assert_eq!(started(&events).len(), 2);
+        resume(&c, &id);
+        node.settle(&c, &id);
+        assert_eq!(started(&node.events(root, &id)).len(), 3);
+    }
+    dies(child);
+}
+
 /// A second command beside the first, which names each child it leaves in a
 /// file of its own.
 const BESIDE: &str = r#"
@@ -523,6 +602,10 @@ fn a_command_is_killed_also_where_the_crash_fell_as_an_output_was_kept() {
     let block = events.iter().find(|e| e.kind == "run_blocked").unwrap();
     assert_eq!(block.data["command_group_killed"], true);
     assert_eq!(block.data["pending_output"]["step_id"], "stp_two");
+    assert_eq!(block.data["blocked_card_id"], "stp_run");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(recovered.run(&id).unwrap().needs_you());
+    assert_eq!(started(&node.events(&crashed, &id)).len(), 2);
     drop(recovered);
     c.shutdown(Instant::now() + Duration::from_secs(10))
         .unwrap();
