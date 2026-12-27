@@ -446,7 +446,10 @@ fn one_sent_whose_reply_was_lost_is_told_once(cx: &mut gpui::TestAppContext) {
     let node = FakeNode::start(&["lamp-maker"], &[]);
     let (app, cx) = open(&server, Some(&node), &dir, cx);
     store(&app, cx, "L1", "Oak");
-    // The desk took it, and the app never heard so.
+    click(cx, "tick-L1");
+    let send = centre(cx, "send-ticked");
+    // The desk took it, and the app never heard so: it hears nothing more
+    // before the click.
     server.call(&StoredSend {
         asks: vec![StoredRef {
             desk: "lamps".into(),
@@ -456,8 +459,7 @@ fn one_sent_whose_reply_was_lost_is_told_once(cx: &mut gpui::TestAppContext) {
         via: None,
         to_tell: true,
     });
-    click(cx, "tick-L1");
-    click(cx, "send-ticked");
+    cx.simulate_click(send, gpui::Modifiers::none());
     app.update(cx, |a, cx| a.refresh_all(cx));
     until(cx, "its session to be told", |cx| {
         cx.run_until_parked();
