@@ -49,7 +49,7 @@ pub struct NodeSection {
     /// reaches it: `http://rig.tail1.ts.net:18782`.
     pub desk: Option<String>,
     /// The door the remote connectors' tunnels reach, serving only the tool
-    /// sets: `{ listen = "127.0.0.1:7320", notify_command = "..." }`.
+    /// sets: `{ listen = "127.0.0.1:7320" }`.
     pub connectors: Option<Connectors>,
     /// Additional sets served only through the connectors’ door.
     pub connector_sets: Vec<ConnectorSet>,
@@ -99,15 +99,9 @@ pub struct ConnectorFiles {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Connectors {
-    /// `addr:port`, on loopback: what the tunnels reach.
+    /// `addr:port`, on loopback: what the tunnels reach. Every call through
+    /// it, but a configured set's, is recorded in the node's dir.
     pub listen: String,
-    /// Run with `{kind: "connector_write", subject, body}` on stdin, as
-    /// `[relays] notify_command` is, for clients never seen before (those
-    /// that come within ten minutes together) and nothing else. It exits 0
-    /// once the notice has gone, else it is run again later; what it leaves
-    /// running ends with it. Every call through the door, but a configured
-    /// set's, is recorded in the node's dir either way.
-    pub notify_command: Option<PathBuf>,
 }
 
 impl NodeSection {

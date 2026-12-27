@@ -225,12 +225,11 @@ pub async fn start_with_config_commit(
         .await
         .with_context(|| format!("listening on {listen}"))?;
     let connectors = match &section.connectors {
-        Some(door) => Some((
+        Some(door) => Some(
             TcpListener::bind(&door.listen)
                 .await
                 .with_context(|| format!("listening for connectors on {}", door.listen))?,
-            door.notify_command.as_ref().map(|p| config.path(p)),
-        )),
+        ),
         None => None,
     };
     let address = listener.local_addr()?;
@@ -283,6 +282,14 @@ pub async fn start_with_config_commit(
         false,
         format!("Ahjo {} started on {here}", crate::VERSION),
     );
+    let door = match &connectors {
+        Some(_) => Some(
+            crate::mcp::Door::open(&dir, node.id.as_str()).with_context(|| {
+                format!("opening the connectors' door's record in {}", dir.display())
+            })?,
+        ),
+        None => None,
+    };
     let mcp = Arc::new(
         Mcp::new(
             mcp::Server::Node,
@@ -294,14 +301,7 @@ pub async fn start_with_config_commit(
             &told,
         )
         .configured(&setup.config, &section, &names)?
-        .door(match &connectors {
-            Some((_, notify)) => Some(
-                crate::mcp::Door::open(&dir, node.id.as_str(), notify.clone()).with_context(
-                    || format!("opening the connectors' door's record in {}", dir.display()),
-                )?,
-            ),
-            None => None,
-        }),
+        .door(door),
     );
     fill(&setup, &mcp, areas, &off);
     let shared = Arc::new(Shared {
@@ -328,7 +328,7 @@ pub async fn start_with_config_commit(
         ))
         .layer(middleware::from_fn_with_state(named, crate::product::meant))
         .layer(middleware::from_fn_with_state(trust.clone(), trust::guard));
-    let door = connectors.map(|(listener, _)| {
+    let door = connectors.map(|listener| {
         let routes = mcp
             .clone()
             .connector_routes()

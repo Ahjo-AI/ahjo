@@ -134,4 +134,44 @@ mod tests {
         let ran = run(Command::new("yes"), "yes", b"", long).await;
         assert_eq!(ran.err().unwrap(), "yes: it printed more than 64 MB");
     }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_program_may_leave_its_input_unread_and_what_it_started_ends_with_it() {
+        // More than a pipe holds, so that one that reads none of it ends
+        // while it is still written.
+        let input = "b".repeat(1 << 20);
+        let shell = async |script: &str, within: Duration| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            run(command, "sh", input.as_bytes(), within).await
+        };
+        let long = Duration::from_secs(120);
+        for (script, code) in [
+            ("cat > /dev/null", 0),
+            ("exit 0", 0),
+            ("cat > /dev/null; exit 75", 75),
+        ] {
+            let ran = shell(script, long).await.ok().unwrap();
+            assert_eq!(ran.status.code(), Some(code), "{script}");
+        }
+
+        let scratch = tempfile::tempdir().unwrap();
+        let started = scratch.path().join("started");
+        let hangs = format!("sleep 600 & echo $! > '{}'; wait", started.display());
+        assert!(shell(&hangs, Duration::from_secs(1)).await.is_err());
+        let pid = std::fs::read_to_string(&started).unwrap();
+        let runs = || {
+            // One that has ended may still wait to be collected.
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        for _ in 0..100 {
+            if !runs() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("what the program started still runs");
+    }
 }

@@ -196,10 +196,10 @@ to the brain's copy on GitHub with the saved change.
   off when Ahjo asks, so a new version of either may bring a tool that Ahjo
   does not turn off yet.
 
-## What is recorded and told
+## What is recorded
 
-What the door keeps and tells is in `kit/node-kit/src/mcp/notice.rs`; its
-tests are in `kit/node-kit/tests/areas.rs`.
+What the door keeps is in `kit/node-kit/src/mcp/notice.rs`; its tests are in
+`kit/node-kit/tests/areas.rs`.
 
 - **Every call through the door is recorded**, reads too, with its arguments
   as the chat sent them, append-only, in `connector-calls.jsonl` in the
@@ -211,22 +211,13 @@ tests are in `kit/node-kit/tests/areas.rs`.
   command cuts off leaves no line.
   Only a set the node's own config names is left out, since its calls can
   hold what only that connector may read.
-- **A new client is told.** The door tells apart clients by their set, the
+- **A new client is recorded.** The door tells apart clients by their set, the
   product their User-Agent names and the Cloudflare Access user. The first
-  message from one not seen before, even a read, raises a notice: this is
-  what tells the user of a stolen connector credential used from another
-  client. A test run on this machine is recorded but not told: it proves
-  itself with a secret file in the Ahjo settings folder of the user's account
-  on this machine (`~/.config/ahjo`). No chat is given that file when it asks
-  for it. An agent or a terminal that a chat has started could still read it,
-  but that chat is already in. An address on this machine proves nothing,
-  because every chat's calls arrive from one.
-- **Nothing else is told.** What a chat did is only recorded, whatever it
-  was, starting an agent included. A call that could not be recorded is
-  said in the node's log.
-- **A notice reaches the user only through the configured notifier**
-  (`[node] connectors` `notify_command`). With none configured nothing is
-  sent; a notifier that fails is logged, and the user is not told.
+  message from one not seen before, even a read, adds it to
+  `connector-clients` in the node's folder and to the node's log.
+- **The connectors send no mail.** What a chat did is only recorded, whatever
+  it was, starting an agent included, and so is a new client. A call that
+  could not be recorded is said in the node's log.
 
 ## Pages inside the app
 

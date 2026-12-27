@@ -83,7 +83,6 @@ impl Commands {
             transport: "area",
             set: None,
             connector: false,
-            is_test: false,
             context: None,
             kept: Default::default(),
         };

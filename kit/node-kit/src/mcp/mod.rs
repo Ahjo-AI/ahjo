@@ -10,7 +10,6 @@ mod call_log;
 mod calls;
 mod http;
 mod light;
-mod new_clients;
 mod notice;
 mod once;
 pub(crate) use once::{CONFLICT as IDEMPOTENCY_CONFLICT, Once};
@@ -18,7 +17,6 @@ mod rpc;
 mod sets;
 mod stdio;
 mod summary;
-mod test_proof;
 mod upstream;
 
 use ahjo_core::{Error, NodeId};
@@ -35,15 +33,9 @@ pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use http::{called, status};
 /// What the connectors' door keeps in the node's dir that no chat may read or
-/// change through a command: the record of their calls, the clients seen (a
-/// chat that wrote a name there would keep it untold), those the user is not
-/// told of yet, and the secret a test proves itself with.
-pub const KEPT_FROM_CHATS: &[&str] = &[
-    notice::CALLS,
-    notice::CLIENTS,
-    new_clients::UNTOLD,
-    test_proof::PROOF,
-];
+/// change through a command: the record of their calls and the clients seen (a
+/// chat that wrote a name there would hide that it is new).
+pub const KEPT_FROM_CHATS: &[&str] = &[notice::CALLS, notice::CLIENTS];
 pub(crate) use notice::{Door, call_id};
 pub use sets::{
     Arrival, CHATS, Client, Forward, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name,
@@ -258,7 +250,7 @@ pub(crate) struct Mcp {
     off: Vec<&'static str>,
     /// Areas that could not open their stored data, named with why.
     closed: std::sync::Arc<[Closed]>,
-    /// What the connectors' door keeps and tells ([`notice`]).
+    /// What the connectors' door keeps ([`notice`]).
     door: Option<notice::Door>,
 }
 
@@ -498,8 +490,7 @@ impl Mcp {
         Ok(self)
     }
 
-    /// Keeps the changes through the connectors' door and tells the user
-    /// of what needs them ([`notice`]).
+    /// Keeps the calls through the connectors' door ([`notice`]).
     pub(crate) fn door(mut self, door: Option<notice::Door>) -> Mcp {
         self.door = door;
         self
@@ -562,7 +553,7 @@ impl Mcp {
 
     /// Answers one message of a chat that has the one tool set it serves.
     pub(crate) async fn answers_chat(&self, parts: &Parts, body: &[u8]) -> Response {
-        http::answer(self, &Reach::Set(0), (true, false), parts, body).await
+        http::answer(self, &Reach::Set(0), true, parts, body).await
     }
 
     /// The tool set `reach` is, if it is one.
@@ -627,16 +618,10 @@ impl Mcp {
         }
     }
 
-    /// Whether a message through the connectors' door is a test's, run on
-    /// this machine. Takes its proof out of `headers`.
-    fn take_test_proof(&self, headers: &mut axum::http::HeaderMap) -> bool {
-        (self.door.as_ref()).is_some_and(|door| door.take_test_proof(headers))
-    }
-
     /// A message came through the connectors' door to the set `reach`.
-    fn arrived(&self, reach: &Reach, who: &str, headers: &axum::http::HeaderMap) {
+    fn arrived(&self, reach: &Reach, headers: &axum::http::HeaderMap) {
         if let (Some(door), Some(set)) = (&self.door, self.set_name(reach)) {
-            door.arrived(set, who, headers);
+            door.arrived(set, headers);
         }
     }
 

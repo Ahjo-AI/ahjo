@@ -1122,14 +1122,13 @@ async fn the_record_of_the_chats_calls_is_kept_from_them_on_every_node() {
     }
 }
 
-/// The secret a test of the connectors proves itself with
-/// (`connector-test-proof`) is given to no chat by a file command, by its own
-/// path, a link or the folder that holds it, whatever the config serves; nor
-/// may one put a secret of its own there before the first test makes one
-/// (ahjo-k1dq.19). This machine's own calls reach it.
+/// What the door knows of its clients (`connector-clients`) is given to no
+/// chat by a file command, by its own path, a link or the folder that holds
+/// it, whatever the config serves; nor may one write there, where a name
+/// would hide that a client is new. This machine's own calls reach it.
 #[tokio::test(flavor = "multi_thread")]
-async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
-    let Some(tmux) = Server::start_in("ahjo-proof") else {
+async fn no_chat_is_given_or_changes_what_the_door_knows_of_its_clients() {
+    let Some(tmux) = Server::start_in("ahjo-clients") else {
         return;
     };
     let node = node_at_home(
@@ -1138,8 +1137,8 @@ async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
     );
     let door = node.door();
     let folder = node.home().join(".config/ahjo");
-    let proof = folder.join("connector-test-proof");
-    let link = node.home().join("proof");
+    let clients = folder.join("connector-clients");
+    let link = node.home().join("clients");
     let other = node.home().join("other");
     let copies = node.home().join("copies");
     std::fs::create_dir(&copies).unwrap();
@@ -1149,17 +1148,15 @@ async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
         let code = error_of(&answer)["code"].clone();
         assert_eq!(code, "outside_roots", "{tool} {args}: {answer}");
     };
-    // Before there is one.
-    refused("file_write", json!({ "path": proof, "text": "mine" })).await;
-    refused("file_move", json!({ "path": other, "to": proof })).await;
-    assert!(!proof.exists());
-
-    let secret = "wren0123".repeat(8);
-    std::fs::write(&proof, &secret).unwrap();
-    std::os::unix::fs::symlink(&proof, &link).unwrap();
+    // The first message through the door makes it.
+    refused("file_write", json!({ "path": clients, "text": "mine" })).await;
+    refused("file_move", json!({ "path": other, "to": clients })).await;
+    let known = std::fs::read_to_string(&clients).unwrap();
+    assert!(known.starts_with("set=assistant agent="), "{known}");
+    std::os::unix::fs::symlink(&clients, &link).unwrap();
     // One beside it, which a chat may read: the listings below do look here.
-    std::fs::write(folder.join("connector-test-notes"), "wren0123\n").unwrap();
-    for path in [&proof, &link] {
+    std::fs::write(folder.join("connector-notes"), "set=assistant\n").unwrap();
+    for path in [&clients, &link] {
         refused("file_read", json!({ "path": path })).await;
         refused("file_write", json!({ "path": path, "text": "x" })).await;
         let copy = json!({ "path": path, "to": copies });
@@ -1172,9 +1169,9 @@ async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
     for (tool, args) in [
         (
             "file_move",
-            json!({ "path": proof, "to": copies.join("p") }),
+            json!({ "path": clients, "to": copies.join("p") }),
         ),
-        ("file_delete", json!({ "path": proof })),
+        ("file_delete", json!({ "path": clients })),
         (
             "file_move",
             json!({ "path": folder, "to": copies.join("f") }),
@@ -1186,45 +1183,31 @@ async fn no_chat_is_given_or_makes_the_secret_of_the_connectors_tests() {
         ("file_list", json!({ "path": folder })),
         (
             "file_search",
-            json!({ "path": folder, "query": "wren0123" }),
+            json!({ "path": folder, "query": "set=assistant" }),
         ),
         (
             "file_search_paths",
-            json!({ "query": "connector-test", "under": folder }),
+            json!({ "query": "connector-", "under": folder }),
         ),
     ] {
         let read = json!({ "command": command, "arguments": arguments });
         let answer = call(door, "/mcp/assistant", "command_read", read).await;
         let answer = answer.to_string();
-        assert!(
-            answer.contains("connector-test-notes"),
-            "{command}: {answer}"
-        );
-        assert!(
-            !answer.contains("connector-test-proof"),
-            "{command}: {answer}"
-        );
-        assert!(!answer.contains(&secret), "{command}: {answer}");
+        assert!(answer.contains("connector-notes"), "{command}: {answer}");
+        assert!(!answer.contains("connector-clients"), "{command}: {answer}");
+        assert!(!answer.contains(known.trim_end()), "{command}: {answer}");
     }
-    let stat = json!({ "command": "file_stat", "arguments": { "paths": [proof, link] } });
+    let stat = json!({ "command": "file_stat", "arguments": { "paths": [clients, link] } });
     let stat = call(door, "/mcp/assistant", "command_read", stat).await;
     let times = &stat["structuredContent"]["times"];
     assert_eq!(times, &json!([null, null]), "{stat}");
-    assert_eq!(files_named(&copies, "connector-test-proof").len(), 0);
-    // Nor what the door knows of its clients: a name a chat wrote there
-    // would never be told.
-    for name in ["connector-clients", "connector-clients-untold"] {
-        let file = folder.join(name);
-        refused("file_write", json!({ "path": file, "text": "x" })).await;
-        refused("file_read", json!({ "path": file })).await;
-        refused("file_delete", json!({ "path": file })).await;
-    }
-    assert_eq!(std::fs::read_to_string(&proof).unwrap(), secret);
+    assert_eq!(files_named(&copies, "connector-clients").len(), 0);
+    assert_eq!(std::fs::read_to_string(&clients).unwrap(), known);
     let own = call(
         node.address,
         "/mcp/assistant",
         "file_read",
-        json!({ "path": proof }),
+        json!({ "path": clients }),
     )
     .await;
     assert_eq!(own["isError"], false, "{own}");

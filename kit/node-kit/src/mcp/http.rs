@@ -94,27 +94,25 @@ async fn connector(
 }
 
 async fn message(mcp: &Mcp, reach: &Reach, connector: bool, request: Request) -> Response {
-    let (mut parts, body) = request.into_parts();
-    let is_test = connector && mcp.take_test_proof(&mut parts.headers);
+    let (parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, MAX_MESSAGE).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "the message is too large").into_response();
     };
-    answer(mcp, reach, (connector, is_test), &parts, &body).await
+    answer(mcp, reach, connector, &parts, &body).await
 }
 
-/// Answers one message, whose request `parts` are the rest of: whether it
-/// came through the connectors' door, and whether a test sent it.
+/// Answers one message, whose request `parts` are the rest of,
+/// and which came through the connectors' door if `connector`.
 pub(super) async fn answer(
     mcp: &Mcp,
     reach: &Reach,
-    (connector, is_test): (bool, bool),
+    connector: bool,
     parts: &Parts,
     body: &[u8],
 ) -> Response {
     let mut caller = Caller {
         set: mcp.set_name(reach).map(str::to_owned),
         connector,
-        is_test,
         context: connector.then(|| context(parts, body)),
         ..caller(parts, "mcp")
     };
@@ -123,8 +121,8 @@ pub(super) async fn answer(
         // its token says who it is.
         caller.who = peer_of(parts).map_or_else(|| "?".to_owned(), |peer| peer.to_string());
     }
-    if connector && !is_test {
-        mcp.arrived(reach, &caller.who, &parts.headers);
+    if connector {
+        mcp.arrived(reach, &parts.headers);
     }
     let said = rpc::Said {
         protocol: said(&parts.headers, "mcp-protocol-version"),
@@ -274,7 +272,6 @@ fn caller(parts: &Parts, transport: &'static str) -> Caller {
         transport,
         set: None,
         connector: false,
-        is_test: false,
         context: None,
         kept: Default::default(),
     }
