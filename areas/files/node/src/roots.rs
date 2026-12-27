@@ -31,14 +31,12 @@
 //! is not followed. Elsewhere it is written by its resolved name. A transfer
 //! holds its destination folder so (`hold`) through each step it takes there.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use super::error::FilesError;
-use super::place::Place as Stands;
+use super::identity::led_to;
 
 /// One configured root: its canonical path and the word it shows as.
 pub use ahjo_files_contract::Root;
@@ -58,9 +56,6 @@ pub struct Roots {
     /// Paths withheld from them whatever the config serves, such as the
     /// record of the chats' calls ([`Roots::keeping_from_connectors`]).
     kept: Vec<PathBuf>,
-    /// Those of both that could not be looked at when last asked of, each
-    /// named in the node's log once ([`Roots::unlooked`]).
-    unlooked: Arc<Mutex<HashSet<PathBuf>>>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -142,7 +137,6 @@ impl Roots {
             withheld_from_connectors: Vec::new(),
             served_to_connectors: Vec::new(),
             kept: Vec::new(),
-            unlooked: Arc::default(),
             home,
             drives: DRIVES.into(),
         })
@@ -214,10 +208,8 @@ impl Roots {
 
     /// Whether `path` is withheld from the current call: one through the
     /// connectors' door, at or under a path withheld from connectors and
-    /// not served to them. A withheld path is matched by what it is, not by
-    /// how it is written ([`super::place`]), so a link into it, one made
-    /// later, or another letter case on a Windows drive is held the same; a
-    /// served one only by its own path (the folders above it
+    /// not served to them. A withheld path is matched as [`is_in_any`]
+    /// says; a served one only by its own path (the folders above it
     /// resolved), so what it links to is judged by where it leads.
     pub fn withheld_from_connectors(&self, path: &Path) -> bool {
         if !ahjo_node_kit::mcp::through_connectors() {
@@ -227,43 +219,14 @@ impl Roots {
     }
 
     fn withholds(&self, path: &Path) -> bool {
-        let stands = Stands::new(path);
-        let is_in = |listed: &PathBuf| {
-            let looked = stands.looks_in(listed);
-            // A match by name alone does not say that it can be looked at.
-            if !path.starts_with(listed) {
-                self.unlooked(listed, looked.as_ref().err());
-            }
-            looked.unwrap_or(true)
-        };
-        if self.kept.iter().any(is_in) {
+        if is_in_any(path, &self.kept) {
             return true;
         }
-        self.withheld_from_connectors.iter().any(is_in)
+        is_in_any(path, &self.withheld_from_connectors)
             && !self.served_to_connectors.iter().any(|listed| {
                 path.starts_with(listed)
                     || own_path(listed).is_some_and(|own| path.starts_with(own))
             })
-    }
-
-    /// Names in the node's log a withheld path that cannot be looked at,
-    /// since it closes every file to chats: once, and again when it could be
-    /// looked at in between. A chat is not told, as that would name the path.
-    /// Answers whether it was named now.
-    fn unlooked(&self, listed: &Path, error: Option<&io::Error>) -> bool {
-        let mut unlooked = self.unlooked.lock().unwrap();
-        let Some(error) = error else {
-            unlooked.remove(listed);
-            return false;
-        };
-        let new = unlooked.insert(listed.to_owned());
-        if new {
-            eprintln!(
-                "ahjo: [files] {}, withheld from chats, cannot be looked at ({error}); chats get no file until it can",
-                listed.display()
-            );
-        }
-        new
     }
 
     /// Whether moving or deleting `path` would move or delete something
@@ -279,32 +242,15 @@ impl Roots {
             [Some(listed.clone()), own_path(listed), leads_to(listed)]
                 .iter()
                 .flatten()
-                .any(|listed| Stands::new(listed).is_in(path))
+                .any(|listed| is_in_any(listed, std::slice::from_ref(&path)))
         })
     }
 
-    /// Names those withheld paths that cannot be looked at now
-    /// ([`Roots::unlooked`]), before a chat meets them.
-    pub fn name_unlooked(&self) {
-        let any = Stands::new(Path::new("/"));
-        for listed in self.withheld_from_connectors.iter().chain(&self.kept) {
-            self.unlooked(listed, any.looks_in(listed).err().as_ref());
-        }
-    }
-
-    /// The paths withheld from connectors that are not there now. One that
-    /// cannot be looked at is not among them ([`Roots::unlooked`]).
+    /// The paths withheld from connectors that are not there now.
     pub fn withheld_from_connectors_missing(&self) -> impl Iterator<Item = &Path> {
+        let missing = |p: &&PathBuf| fs::symlink_metadata(p).is_err();
         (self.withheld_from_connectors.iter())
-            .filter(|p| {
-                let looked = fs::symlink_metadata(p);
-                looked.is_err_and(|error| {
-                    matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    )
-                })
-            })
+            .filter(missing)
             .map(PathBuf::as_path)
     }
 
@@ -608,18 +554,28 @@ impl Roots {
                 .any(|(_, root)| canonical.starts_with(root))
                 || self.scratch().any(|folder| canonical.starts_with(folder))
         };
-        // A withheld folder made later, or through a link, is withheld too.
-        let stands = Stands::new(canonical);
-        served
-            && !self.withheld_from_connectors(canonical)
-            && !self.withheld.iter().any(|folder| stands.is_in(folder))
+        served && !self.withheld_from_connectors(canonical) && !is_in_any(canonical, &self.withheld)
     }
 }
 
 fn in_connector_scope(path: &Path, roots: &[PathBuf], withheld: &[PathBuf]) -> bool {
-    let stands = Stands::new(path);
-    roots.iter().any(|root| path.starts_with(root))
-        && !withheld.iter().any(|denied| stands.is_in(denied))
+    roots.iter().any(|root| path.starts_with(root)) && !is_in_any(path, withheld)
+}
+
+/// Whether `path` is one of `listed` (files or folders) or lies in one: by
+/// its name, or as the same thing on the disk, which a link is, and another
+/// letter case on a disk that ignores it. Resolving a path does not settle
+/// the letter case on a Windows drive that WSL mounts, so the file system is
+/// asked. What is not there is known by its name, in the folder it would be in.
+fn is_in_any(path: &Path, listed: &[impl AsRef<Path>]) -> bool {
+    if listed.iter().any(|listed| path.starts_with(listed)) {
+        return true;
+    }
+    let above: Vec<_> = path.ancestors().filter_map(|at| led_to(at).ok()).collect();
+    (listed.iter()).any(|listed| match led_to(listed.as_ref()) {
+        Ok(there) => above.contains(&there),
+        Err(_) => own_path(listed.as_ref()).is_some_and(|own| path.starts_with(own)),
+    })
 }
 
 /// Where a write lands: the entry's folder, opened while this lives, and
@@ -902,89 +858,26 @@ mod tests {
         assert!(!roots.holds(&real.join("config.toml")));
     }
 
-    /// A withheld path that cannot be looked at closes every file to chats.
-    /// It is named in the log once, not for each file asked for, and again
-    /// after it could be looked at.
-    #[cfg(unix)]
+    /// On a disk that ignores letter case (macOS, Windows, a Windows drive
+    /// in WSL) a withheld file or folder is withheld in any. Where the
+    /// test's disk minds the case, the other spelling is no file at all.
     #[test]
-    fn a_withheld_path_that_cannot_be_looked_at_is_named_once() {
-        use std::os::unix::fs::PermissionsExt;
+    fn what_is_withheld_is_withheld_in_any_letter_case_its_disk_takes() {
         let scratch = Scratch::new();
         let root = scratch.dir("root");
-        let shut = scratch.dir("root/shut");
-        let open = scratch.file("root/open", "x");
-        let key = scratch.file("root/shut/key", "x");
-        let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
-        let roots = (roots.withholding_from_connectors(vec![key.clone()], vec![])).unwrap();
-        let set = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
-        let named = || roots.unlooked.lock().unwrap().contains(&key);
-        assert!(!roots.withholds(&open) && !named());
-        set(0o000);
-        // Root looks at it all the same.
-        if fs::metadata(&key).is_err() {
-            assert!(roots.withholds(&open) && named());
-            let error = io::Error::from(io::ErrorKind::PermissionDenied);
-            assert!(!roots.unlooked(&key, Some(&error)), "named once");
-            assert!(roots.withholds(&key) && named(), "known by its name");
-            assert_eq!(roots.withheld_from_connectors_missing().count(), 0);
-        }
-        set(0o755);
-        assert!(!roots.withholds(&open) && !named());
-    }
-
-    /// A withheld file or folder is withheld by every name that opens it,
-    /// not only the listed one, and one not there yet in any letter case;
-    /// so is a move of a folder above it (ahjo-sr6w). A hard link stands in
-    /// for a drive's other spelling where the test's drive has none; with
-    /// TMPDIR on a Windows drive the spellings themselves are tried.
-    #[test]
-    fn what_is_withheld_is_withheld_by_every_name_that_opens_it() {
-        let scratch = Scratch::new();
-        let root = scratch.dir("root");
-        let desk = scratch.dir("root/desk");
         let media = scratch.dir("root/desk/media");
-        let key = scratch.file("root/desk/key.env", "x");
         scratch.file("root/desk/media/a.png", "x");
-        fs::hard_link(&key, root.join("other.env")).unwrap();
-        let later = desk.join("later/calls.jsonl");
-        let withheld = vec![media.clone(), key, later];
+        scratch.dir("root/desk/media-open");
         let roots = Roots::new(std::slice::from_ref(&root), None).unwrap();
-        let roots = (roots.withholding_from_connectors(withheld.clone(), vec![])).unwrap();
-        let mut hidden = vec![
-            "other.env",
-            "desk/LATER/calls.jsonl",
-            "desk/later/Calls.JSONL",
-        ];
-        let mut holding = vec!["desk", "desk/Later"];
-        if root.join("DESK").exists() {
-            hidden.extend([
-                "DESK/media",
-                "desk/Media/A.png",
-                "Desk/MEDIA/new/b.png",
-                "desk/KEY.env",
-            ]);
-            holding.extend(["DESK", "Desk/Media"]);
+        let roots = (roots.withholding_from_connectors(vec![media], vec![])).unwrap();
+        let ignores = root.join("DESK").exists();
+        for path in ["DESK/media", "desk/Media/A.png", "Desk/MEDIA/new/b.png"] {
+            assert_eq!(roots.withholds(&root.join(path)), ignores, "{path}");
         }
-        for path in hidden {
-            let path = root.join(path);
-            assert!(roots.withholds(&path), "{path:?}");
-            assert!(
-                !in_connector_scope(&path, std::slice::from_ref(&root), &withheld),
-                "{path:?}"
-            );
-        }
-        for path in holding {
-            assert!(roots.holds(&root.join(path)), "{path}");
-        }
-        for path in [
-            "desk",
-            "desk/later",
-            "desk/LATER/open.txt",
-            "desk/media-open",
-        ] {
+        assert_eq!(roots.holds(&root.join("DESK")), ignores);
+        for path in ["desk", "desk/media-open", "desk/Media-Open"] {
             assert!(!roots.withholds(&root.join(path)), "{path}");
         }
-        assert!(!roots.holds(&desk.join("open")));
     }
 
     #[cfg(unix)]

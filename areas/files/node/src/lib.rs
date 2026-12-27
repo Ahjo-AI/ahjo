@@ -32,7 +32,6 @@ pub mod guard;
 mod identity;
 mod images;
 mod index;
-mod place;
 mod receive;
 mod recent;
 pub mod roots;
@@ -395,7 +394,6 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
             missing.display()
         );
     }
-    files.roots.name_unlooked();
     let dir = section
         .drops
         .map(|p| setup.config.path(&p))

@@ -154,8 +154,8 @@ to the brain's copy on GitHub with the saved change.
 - **Some files are withheld from chats.** The files and folders in
   `[files] withheld_from_connectors` are neither read, listed, found,
   written, moved, deleted nor reported as changed for a call through the
-  door, by their own path, through a link or through the harness's file,
-  hook and setting commands, and a folder above one cannot be moved or
+  door, by their own path, through a link, in another letter case on a disk
+  that ignores it, or through the harness's file, hook and setting commands, and a folder above one cannot be moved or
   deleted; a path in `served_to_connectors` inside them is served by its
   own path. The record of the chats' own calls, `connector-calls.jsonl`, is
   withheld on every node, whatever the config lists or serves, so that a
