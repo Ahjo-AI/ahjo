@@ -25,7 +25,7 @@ use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{
-    Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typist, Untaken,
+    Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail, Typed, Typist, Untaken,
 };
 use ahjo_terminals_contract::commands::UnlistedServer;
 
@@ -797,10 +797,13 @@ impl Hub {
     pub async fn type_input(
         &self,
         pane: PaneId,
-        data: Vec<u8>,
+        data: Typed,
         untaken: mpsc::UnboundedSender<(PaneId, Untaken)>,
     ) -> Result<()> {
-        let turn = self.typed_turn(pane, &data).await;
+        let turn = match &data {
+            Typed::Keys(keys) => self.typed_turn(pane, keys).await,
+            Typed::Paste(_) => None,
+        };
         let by = Typist { pane, untaken };
         let (server, pane) = self.pane(pane).context("unknown pane")?;
         server.engine.type_input(pane, data, by).await?;

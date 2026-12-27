@@ -578,6 +578,12 @@ impl Remote {
         self.send(Up::Input(pane, bytes.to_vec()));
     }
 
+    /// Only the pane knows if its program enabled bracketed paste before
+    /// the node attached. Keep the text whole in the stream of keys.
+    pub fn paste(&mut self, pane: u32, text: String) {
+        self.send(Up::Paste(pane, text));
+    }
+
     /// Claims the pane's grid again when another client sizes it now, at
     /// most once a [`RETAKE_EVERY`] while tmux catches up.
     pub fn retake(&mut self, pane: u32) {

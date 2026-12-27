@@ -99,21 +99,6 @@ pub fn bytes(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     }
 }
 
-/// Text for a paste: CRLF and LF become CR, as a terminal sends Enter, and
-/// bracketed when the program asked for it.
-pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
-    let text = text.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed {
-        // A paste must not end the bracket early. Shown, not taken out, which
-        // could join what stands around it to a new mark. The engine shows
-        // the other control characters the same way.
-        let text = text.replace("\x1b[201~", "^[[201~");
-        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-    } else {
-        text.into_bytes()
-    }
-}
-
 /// Text for the clipboard: Windows programs expect CRLF between lines
 /// (Notepad, Outlook and Windows Terminal copy so); elsewhere LF stays.
 pub fn copied(text: String) -> String {
@@ -151,19 +136,6 @@ mod tests {
     fn plain_text_is_left_to_the_input_handler() {
         assert_eq!(bytes(&key("a"), false), None);
         assert_eq!(bytes(&key("shift-a"), false), None);
-    }
-
-    #[test]
-    fn a_paste_sends_enter_as_cr_and_brackets_when_asked() {
-        assert_eq!(paste("a\r\nb\nc", false), b"a\rb\rc".to_vec());
-        assert_eq!(paste("x", true), b"\x1b[200~x\x1b[201~".to_vec());
-        for (text, inside) in [
-            ("x\x1b[201~y", "x^[[201~y"),
-            ("\x1b[20\x1b[201~1~", "\x1b[20^[[201~1~"),
-        ] {
-            let want = format!("\x1b[200~{inside}\x1b[201~");
-            assert_eq!(paste(text, true), want.into_bytes());
-        }
     }
 
     #[test]

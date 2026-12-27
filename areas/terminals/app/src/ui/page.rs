@@ -1330,6 +1330,24 @@ impl Terminals {
         self.held_here(cx).is_some()
     }
 
+    pub(super) fn hold_paste(&mut self, line: &str, cx: &App) {
+        if let Some(i) = self.held_here(cx) {
+            let held = &mut self.typed_ahead[i];
+            held.keys.paste(line, held.sent.is_some());
+        }
+    }
+
+    fn send_held(&mut self, node: &str, pane: u32, rest: Vec<launch::HeldInput>) {
+        if let Some(client) = self.fleet.get_mut(node) {
+            for input in rest {
+                match input {
+                    launch::HeldInput::Keys(keys) => client.input(pane, &keys),
+                    launch::HeldInput::Paste(text) => client.paste(pane, text),
+                }
+            }
+        }
+    }
+
     /// Holds `bytes` for the session on its way to the focused window.
     pub(super) fn hold(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if let Some(i) = self.held_here(cx) {
@@ -1397,9 +1415,7 @@ impl Terminals {
             let (node, name) = (held.session.node.clone(), held.session.name.clone());
             if held.keys.shell {
                 let keys = self.typed_ahead.remove(i).keys.rest;
-                if !keys.is_empty() {
-                    self.fleet.input(&node, pane, &keys);
-                }
+                self.send_held(&node, pane, keys);
             } else {
                 let Some((text, enter)) = self.typed_ahead[i].keys.send() else {
                     self.typed_ahead.remove(i);
@@ -1442,8 +1458,8 @@ impl Terminals {
         match launch::untaken(outcome, &held.session.name) {
             Some(why) => self.report(&why, true, None),
             None => {
-                if let Some(pane) = pane.filter(|_| !held.keys.rest.is_empty()) {
-                    self.fleet.input(node, pane, &held.keys.rest);
+                if let Some(pane) = pane {
+                    self.send_held(node, pane, held.keys.rest);
                 }
             }
         }
