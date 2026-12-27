@@ -186,20 +186,15 @@ async fn holds_every_pane_and_matches_tmux() {
         "Enter",
     ]);
     server.run(&["send-keys", "-t", "beta", "seq 1 40", "Enter"]);
-    for session in ["alpha", "beta"] {
+    // The two also match before the shell has printed anything.
+    for (session, printed) in [("alpha", "after seeding"), ("beta", "\n40\n")] {
         eventually(&format!("{session} to match capture-pane"), || {
             let ours = normalise(&pane_text(&engine, session)?);
             let theirs = normalise(&capture(&server, session));
-            (ours == theirs).then_some(())
+            (ours == theirs && ours.contains(printed)).then_some(())
         })
         .await;
     }
-    assert!(
-        pane_text(&engine, "alpha")
-            .unwrap()
-            .contains("after seeding")
-    );
-    assert!(pane_text(&engine, "beta").unwrap().contains("40"));
 
     // Sessions come and go without a restart.
     server.new_session("gamma", 90, 20);

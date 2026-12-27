@@ -672,10 +672,8 @@ fn a_file_put_in_again_before_the_backup_was_begun_does_not_end_the_work() {
         ],
     );
     assert!(!said.contains("Taken out"), "{said}");
-    // It says the version to give, as for any page that was not read.
-    let (_, err, _) = made.home.run(&["delete", "again", "-m", "x"]);
-    let (_, base) = err.split_once("write with base ").unwrap();
-    let base = base.split(' ').next().unwrap();
+    let page = made.home.json(&["show", "again"]);
+    let base = page["version"].as_str().unwrap();
     (made.home).brain(&["delete", "again", "-m", "x", "--base", base]);
     let (said, code) = made.run("letter", "", None);
     assert_eq!(code, Some(0), "{said}");
