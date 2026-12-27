@@ -1,5 +1,6 @@
-//! What a result shows of a value that may be a secret. Everything a harness
-//! answers with passes through [`hide`], whatever its reader put there; the
+//! What a chat is shown of a value that may be a secret; every other caller has
+//! it as the file does. Everything a harness answers a chat with passes
+//! through [`hide`], whatever its reader put there; the
 //! file itself, which the result names, is where the user reads the rest. A
 //! secret is told by the names on the way to it, by where it stands and by
 //! its look. One case cannot be told: a short word under a key that says

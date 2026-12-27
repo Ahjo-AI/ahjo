@@ -1,5 +1,5 @@
-//! Hidden values of a harness Ahjo edits. What may be a secret is answered as
-//! a stand-in with a tag, `(set, not shown 3f9a2c1b)`; the rest is answered
+//! Values hidden from chats, of a harness Ahjo edits. What may be a secret is
+//! answered to a chat as a stand-in with a tag, `(set, not shown 3f9a2c1b)`; the rest is answered
 //! as the file has it, since the user edits that text. An edit that gives a
 //! stand-in back, in the file and at the key it was read from, keeps the
 //! value; anywhere else it is refused, so a value can neither be moved to
@@ -16,6 +16,7 @@
 use super::secret::{self, HIDDEN, Under, is_option, tells_secret};
 use ahjo_core::Error;
 use ahjo_harness_contract::shape::{STALE, not_shown};
+use ahjo_node_kit::mcp::through_connectors;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
@@ -91,9 +92,28 @@ pub fn name(text: &str) -> String {
     if tells_secret(text) { HIDDEN } else { text }.to_owned()
 }
 
-/// `given` for the setting of `file` that the `names` lead to, each stand-in
-/// in it replaced by the value it stands for in `now`, what the file has there.
+/// Whether `text` stands for a value that is not shown: only a chat, the one
+/// caller that is given such a text, can give one back.
+pub fn is_stand_in(text: &str) -> bool {
+    through_connectors() && not_shown(text)
+}
+
+/// `given` for the setting of `file` that the `names` lead to; for a chat,
+/// each stand-in in it replaced by the value it stands for in `now`, what the
+/// file has there.
 pub fn put_back(
+    file: &str,
+    names: &[&str],
+    given: &Value,
+    now: Option<&Value>,
+) -> Result<Value, Error> {
+    match through_connectors() {
+        true => restored(file, names, given, now),
+        false => Ok(given.clone()),
+    }
+}
+
+fn restored(
     file: &str,
     names: &[&str],
     given: &Value,
@@ -224,7 +244,7 @@ mod tests {
 
     fn put_back(file: &str, key: &str, given: &Value, now: Option<&Value>) -> Result<Value, Error> {
         let names: Vec<&str> = key.split('.').collect();
-        super::put_back(file, &names, given, now)
+        super::restored(file, &names, given, now)
     }
 
     #[test]

@@ -391,8 +391,8 @@ pub struct Hook {
     pub matcher: Option<String>,
     /// `command`, `prompt`, `http`, …: what the harness runs.
     pub kind: String,
-    /// The command, prompt or URL. `(set, not shown …)` stands for what may
-    /// be a secret.
+    /// The command, prompt or URL. For a chat `(set, not shown …)`
+    /// stands for what may be a secret.
     pub run: String,
     pub timeout: Option<u64>,
     pub status: Option<String>,
@@ -432,7 +432,7 @@ pub struct HookAt {
 pub struct Setting {
     /// Its key, dotted: `permissions.deny`, `model`.
     pub key: String,
-    /// `(set, not shown …)` in it stands for what may be a secret.
+    /// For a chat `(set, not shown …)` in it stands for what may be a secret.
     pub value: serde_json::Value,
     pub file: String,
     pub origin: Origin,
@@ -508,7 +508,7 @@ pub struct Write {
     pub etag: String,
 }
 
-/// How what stands for a value that is not shown begins. A tag may follow, by
+/// How what stands for a value that a chat is not shown begins. A tag may follow, by
 /// which an edit that gives it back unchanged keeps the value.
 pub const NOT_SHOWN: &str = "(set, not shown";
 

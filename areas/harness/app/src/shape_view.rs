@@ -24,13 +24,6 @@ use gpui::{
 };
 use serde_json::Value;
 
-/// Beside a hook's field whose text is not shown.
-const HIDDEN_PART: &str =
-    "Hidden because it may hold a secret. Leave it to keep it, or type a whole new one.";
-
-/// Beside a setting's value with something in it that is not shown.
-const HIDDEN_VALUE: &str = "(set, not shown …) stands for a value that may be a secret. Leave it to keep the value, or type a new one in its place.";
-
 /// The entities the Agent and Skills views type into, made once.
 pub(crate) struct Inputs {
     pub folder: Entity<TextField>,
@@ -401,7 +394,7 @@ impl HarnessPage {
                         .then(|| sh::opening(&shape))
                         .flatten();
                     v.error = None;
-                    let before = page.may_be_hidden();
+                    let before = page.value_shown();
                     page.shape.shape = Some(shape);
                     page.refill(before, cx);
                     if let Some(path) = first {
@@ -419,28 +412,20 @@ impl HarnessPage {
         cx.notify();
     }
 
-    /// The open hook's or setting's fields that can hold what is not shown,
-    /// each with the text it was given.
-    fn may_be_hidden(&self) -> Vec<(Entity<TextField>, String)> {
-        let i = &self.inputs;
-        let mut out = vec![];
-        if let Some(h) = self.shape.hook() {
-            out.push((i.command.clone(), h.run.clone()));
-            out.push((i.matcher.clone(), h.matcher.clone().unwrap_or_default()));
-        }
-        if let Some(s) = self.shape.setting() {
-            out.push((i.value.clone(), sh::value_words(&s.value)));
-        }
-        out
+    /// The open setting's value as its field is given it.
+    fn value_shown(&self) -> Option<String> {
+        self.shape.setting().map(|s| sh::value_words(&s.value))
     }
 
-    /// What is not shown gets another tag when it changes or the node starts
-    /// again, and the old one is refused: a field left alone gets the new.
-    fn refill(&mut self, before: Vec<(Entity<TextField>, String)>, cx: &mut Context<Self>) {
-        for ((field, old), (_, new)) in before.into_iter().zip(self.may_be_hidden()) {
-            if old != new && field.read(cx).text == old {
-                field.update(cx, |f, cx| f.set(&new, false, cx));
-            }
+    /// Gives a value field that was left alone what the file has now, so that
+    /// a save does not put the `before` back.
+    fn refill(&mut self, before: Option<String>, cx: &mut Context<Self>) {
+        let field = self.inputs.value.clone();
+        if let (Some(old), Some(new)) = (before, self.value_shown())
+            && old != new
+            && field.read(cx).text == old
+        {
+            field.update(cx, |f, cx| f.set(&new, false, cx));
         }
     }
 
@@ -1887,20 +1872,10 @@ impl HarnessPage {
                     ));
                 }
                 let events = sh::events(&shape.harness).join(", ");
-                let hidden = |shown: Option<&str>, or: &str| {
-                    let hidden = shown.is_some_and(sh::not_shown);
-                    if hidden { HIDDEN_PART } else { or }.to_owned()
-                };
-                let matcher = hook.as_ref().and_then(|h| h.matcher.as_deref());
-                let run = hook.as_ref().map(|h| h.run.as_str());
                 for (label, field, hint) in [
                     ("When", &i.event, events),
-                    (
-                        "Matching",
-                        &i.matcher,
-                        hidden(matcher, "Empty matches every one"),
-                    ),
-                    ("Run", &i.command, hidden(run, "")),
+                    ("Matching", &i.matcher, "Empty matches every one".to_owned()),
+                    ("Run", &i.command, String::new()),
                     ("Timeout", &i.timeout, String::new()),
                 ] {
                     let selector = format!("shape-hook-field-{label}");
@@ -1978,10 +1953,6 @@ impl HarnessPage {
                         label,
                         div().debug_selector(move || selector).child(field.clone()),
                     ));
-                }
-                let hidden = current.is_some_and(|s| sh::not_shown(&s.value.to_string()));
-                if hidden && !new {
-                    body = body.child(kit::note(t, HIDDEN_VALUE, Some(t.dim)));
                 }
                 body = body.child(kit::note(
                     t,

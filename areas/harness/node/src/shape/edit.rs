@@ -4,9 +4,9 @@
 //! permissions from its first byte, and goes through a link to the file it leads to. One that is
 //! there and cannot be read is left alone ([`bytes_in`]). A text write names
 //! the version it replaces; a hook names what it ran when it was read, so
-//! nothing changed meanwhile is overwritten. What was read may
-//! be a stand-in for a value that is not shown: it is taken for that value
-//! where it was read, and refused anywhere else ([`kept`]).
+//! nothing changed meanwhile is overwritten. What a chat read may
+//! be a stand-in for a value that is not shown to it: it is taken for that
+//! value where it was read, and refused anywhere else ([`kept`]).
 
 use super::{Roots, claude, codex, kept, shown};
 use ahjo_core::Error;
@@ -14,7 +14,7 @@ use ahjo_harness_contract::commands::{HookEdited, SettingEdited};
 use ahjo_harness_contract::shape::Hook;
 use ahjo_harness_contract::shape::{
     Harness, HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, Origin, STALE,
-    SettingEdit, Text, Write, not_shown,
+    SettingEdit, Text, Write,
 };
 use ahjo_node_kit::whole_file;
 use serde_json::{Value, json};
@@ -305,7 +305,7 @@ fn set_command(h: &mut Value, command: &str) -> Result<(), Error> {
     if command.is_empty() {
         return Err(invalid("a hook needs a command"));
     }
-    if not_shown(command) {
+    if kept::is_stand_in(command) {
         return Err(kept::unknown());
     }
     h["type"] = json!("command");
@@ -334,7 +334,7 @@ fn matcher_of(spec: &HookSpec, now: Option<(String, String)>) -> Result<Option<S
     match now {
         _ if asked.is_empty() || asked == "*" => Ok(None),
         Some((shown, has)) if asked == shown => Ok(Some(has)),
-        _ if not_shown(asked) => Err(kept::unknown()),
+        _ if kept::is_stand_in(asked) => Err(kept::unknown()),
         _ => Ok(Some(asked.to_owned())),
     }
 }
@@ -572,7 +572,7 @@ pub fn known_event(harness: &str, event: &str) -> Result<(), Error> {
 
 pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, Error> {
     let file = path(roots, &edit.file)?;
-    if not_shown(&edit.key) {
+    if kept::is_stand_in(&edit.key) {
         return Err(invalid(
             "a key that is not shown cannot be named: change the file itself",
         ));

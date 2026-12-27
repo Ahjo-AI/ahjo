@@ -200,7 +200,7 @@ pub struct EditSetting {
     /// dot in it goes in quotes: profiles."gpt-5.6".model.
     pub key: String,
     /// The new value. On the command line, pass JSON or plain words. A part
-    /// given as show-shape gave it, `(set, not shown …)`, keeps its value.
+    /// that show-shape gave a chat as `(set, not shown …)` keeps its value.
     pub value: Option<serde_json::Value>,
     /// Remove this key from the file.
     pub unset: Option<bool>,

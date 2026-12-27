@@ -1213,6 +1213,53 @@ async fn no_chat_is_given_or_changes_what_the_door_knows_of_its_clients() {
     assert_eq!(own["isError"], false, "{own}");
 }
 
+/// A harness's settings are given whole to this machine's callers. A chat has
+/// what may be a secret in them hidden, keeps it by giving back what stands
+/// for it, and writes that nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_that_may_be_a_secret_is_hidden_from_chats_alone() {
+    let Some(tmux) = Server::start_in("ahjo-hidden") else {
+        return;
+    };
+    let dir = tmux.dir().to_owned();
+    let file = dir.join(".claude/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let hook = json!({ "type": "command", "command": "curl -u me:wren x" });
+    let written = json!({ "env": { "PLACE": "wren" }, "hooks": { "Stop": [{ "hooks": [hook] }] } });
+    std::fs::write(&file, written.to_string()).unwrap();
+    let more = format!(
+        "[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n[harness]\nhome = {dir:?}\npath = []\n"
+    );
+    let (_tmux, node) = node_on(tmux, &more);
+    let (own, door) = (node.address, node.door());
+    let asked = json!({ "command": "harness_show_shape", "arguments": { "dir": dir } });
+    let all = call(own, "/mcp/assistant", "command_read", asked.clone()).await;
+    let some = call(door, "/mcp/assistant", "command_read", asked).await;
+    assert!(all.to_string().contains("curl -u me:wren x"), "{all}");
+    assert_eq!(some["isError"], false, "{some}");
+    assert!(!some.to_string().contains("wren"), "{some}");
+    let shape = &some["structuredContent"];
+    let settings = shape["settings"].as_array().unwrap();
+    let place = settings.iter().find(|s| s["key"] == "env.PLACE").unwrap();
+    let place = place["value"].as_str().unwrap().to_owned();
+    let set = |key: &str, value: &str| json!({ "harness": "claude", "file": file, "key": key, "value": value });
+    let kept = set("env.PLACE", &place);
+    let kept = change(door, "/mcp/assistant", "harness_edit_setting", kept).await;
+    assert_eq!(kept["isError"], false, "{kept}");
+    let moved = set("env.OTHER", &place);
+    let moved = change(door, "/mcp/assistant", "harness_edit_setting", moved).await;
+    assert_eq!(error_of(&moved)["code"], "harness_stale", "{moved}");
+    let edit = json!({ "harness": "claude", "file": file, "event": "Stop", "group": 0, "index": 0,
+                       "was": shape["hooks"][0]["run"], "new_timeout": 5 });
+    let edited = change(door, "/mcp/assistant", "harness_edit_hook", edit).await;
+    assert_eq!(edited["isError"], false, "{edited}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["env"], json!({ "PLACE": "wren" }));
+    let hook = &saved["hooks"]["Stop"][0]["hooks"][0];
+    assert_eq!(hook["command"], "curl -u me:wren x");
+    assert_eq!(hook["timeout"], 5);
+}
+
 /// `[files] withheld_from_connectors` holds files and folders back from
 /// chats alone (ahjo-insq): through the connectors' door a chat cannot
 /// read, list, find, write, move or delete what is in them, through a link

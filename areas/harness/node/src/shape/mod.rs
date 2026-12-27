@@ -11,7 +11,7 @@
 //! not read in [`Shape::notes`], without quoting it ([`unread`],
 //! [`json_file`], [`toml_file`]).
 //!
-//! What may be a secret is taken out of its answer here ([`secret`]), and
+//! What may be a secret is taken out of a chat's answer here ([`secret`]), and
 //! what comes from a file a chat may not see in `commands`. That one goes
 //! by paths, so a reader gives them whole: a reason (`why`) that repeats a
 //! file's value or rests on it names the file, an instruction file that is
@@ -39,6 +39,7 @@ use ahjo_harness_contract::shape::{
     Basis, HARNESSES, Harness, INVALID, Instruction, Load, Origin, SeenSkill, Shape, Source,
     harness,
 };
+use ahjo_node_kit::mcp::through_connectors;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -112,7 +113,9 @@ pub fn read(roots: &Roots, dir: &str, named: &str) -> Result<Shape, Error> {
         }
     }
     still_unread(&mut shape);
-    secret::hide(&mut shape, harness.edits);
+    if through_connectors() {
+        secret::hide(&mut shape, harness.edits);
+    }
     shape.dir = dir.to_string_lossy().into_owned();
     shape.harness = harness.id.to_owned();
     shape.home_dir = roots.home.dir.to_string_lossy().into_owned();

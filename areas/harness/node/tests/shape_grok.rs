@@ -158,12 +158,10 @@ async fn folder_trust_gates_the_project_together() {
         }
     };
 
-    // Untrusted: home loads, the project waits, and nothing planted
-    // where a secret stands is shown.
+    // Untrusted: home loads and the project waits.
     let v = shape(&w.dir).await;
     assert_eq!(v["harness"], "grok");
     assert_eq!(v["root"], p(&w.project));
-    assert!(!v.to_string().contains("wren"), "{v:#}");
     assert_eq!(
         instruction(&v, &w.home.join(".grok/AGENTS.md"))["load"],
         "start"

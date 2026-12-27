@@ -95,10 +95,7 @@ impl ShapeView {
     /// hook is known by its place alone, so another one there is not it: its
     /// form would mix the two.
     pub fn stays_open(&self, shape: &Shape) -> bool {
-        let filled = |h: &Hook| {
-            let matcher = h.matcher.as_deref().map(untagged);
-            (h.kind.clone(), matcher, untagged(&h.run), h.timeout)
-        };
+        let filled = |h: &Hook| (h.kind.clone(), h.matcher.clone(), h.run.clone(), h.timeout);
         let same = |open: &Hook| {
             let now = |h: &&Hook| h.file == open.file && h.at == open.at;
             shape.hooks.iter().find(now).map(filled) == Some(filled(open))
@@ -343,17 +340,6 @@ pub fn opening(shape: &Shape) -> Option<String> {
         })
         .or_else(|| shape.instructions.iter().find(|i| i.load == Load::Start))
         .map(|i| i.path.clone())
-}
-
-/// `text` without the tags of what is not shown.
-fn untagged(text: &str) -> String {
-    let mut parts = text.split(NOT_SHOWN);
-    let mut out = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        out.push_str(NOT_SHOWN);
-        out.push_str(part.split_once(')').map_or("", |(_, rest)| rest));
-    }
-    out
 }
 
 /// Whether what is picked is part of `shape`: a file it reads or a skill

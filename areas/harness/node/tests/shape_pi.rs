@@ -659,7 +659,6 @@ async fn a_server_that_pi_refuses_takes_no_place() {
     for (n, url) in telling.iter().enumerate() {
         assert!(!on(&format!("telling{n}"), "user"), "{url}");
     }
-    assert!(!v.to_string().contains("t0ken"), "{servers:#?}");
     // A server that is switched off keeps its name.
     for (name, origin, first) in [
         ("off_1", "user", "off-1"),

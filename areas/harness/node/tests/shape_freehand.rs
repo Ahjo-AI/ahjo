@@ -263,8 +263,8 @@ async fn hooks_settings_and_servers_come_from_the_users_file_alone() {
         [
             ("pre_bash", "guard", true, &json!(120)),
             ("pre_bash", "", false, &json!(15)),
-            ("post_turn", "echo, and 1 more word", true, &json!(15)),
-            ("session_end", "echo, and 1 more word", false, &json!(15)),
+            ("post_turn", "echo turn", true, &json!(15)),
+            ("session_end", "echo end", false, &json!(15)),
         ]
     );
     assert_eq!(v["hooks"][2]["modes"], json!(["interactive", "relay"]));
@@ -285,7 +285,6 @@ async fn hooks_settings_and_servers_come_from_the_users_file_alone() {
             ("model_options.two", true),
         ]
     );
-    assert!(!v.to_string().contains("wren"), "{v:#}");
     let servers: Vec<(&str, bool)> = v["servers"]
         .as_array()
         .unwrap()
@@ -294,17 +293,12 @@ async fn hooks_settings_and_servers_come_from_the_users_file_alone() {
         .collect();
     assert_eq!(
         servers,
-        [("beds-mcp, and 1 more word", true), ("", false), ("", true)]
+        [("beds-mcp --fast", true), ("", false), ("", true)]
     );
     let listed = v["servers"][2]["why"].as_str().unwrap();
     assert!(listed.contains("is a list"), "{listed}");
     assert_eq!(facts(&v, "model")[0]["value"], "one");
     assert_eq!(facts(&v, "effort")[0]["value"], "low");
-    // What a reader says itself is never taken for a secret.
-    for fact in v["facts"].as_array().unwrap() {
-        let why = fact["why"].as_str().unwrap_or_default();
-        assert!(!why.contains("not shown)"), "{fact:#}");
-    }
     // Everything shown says how it is known.
     for list in ["instructions", "skills", "hooks", "settings", "servers"] {
         for item in v[list].as_array().unwrap() {

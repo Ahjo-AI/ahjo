@@ -12,7 +12,8 @@ use ahjo_harness_contract::shape::{
     HookAt, HookChange, HookEdit, HookSpec, INVALID, Instruction, Load, NOT_FOUND, STALE,
     SeenSkill, SettingEdit, Shape, Write,
 };
-use ahjo_node_kit::{Command, Effect, mcp::Commands};
+use ahjo_node_kit::mcp::{self, Commands};
+use ahjo_node_kit::{Command, Effect};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -25,7 +26,7 @@ use std::sync::Arc;
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    tokio::task::spawn_blocking(work)
+    mcp::blocking(work)
         .await
         .map_err(|e| Error::new(FAILED, e.to_string()))?
 }
@@ -230,7 +231,7 @@ struct CommandContext {
 /// what Files keeps from it (ahjo-insq). Asked of Files as `file_stat`,
 /// which runs as part of this call; a file not there yet is refused too.
 async fn served_to_this_call(files: &Commands, roots: &Roots, written: &str) -> Result<(), Error> {
-    if !ahjo_node_kit::mcp::through_connectors() {
+    if !mcp::through_connectors() {
         return Ok(());
     }
     // A folder (harness_show_shape) or a file: either is a full path or `~`.
@@ -456,7 +457,7 @@ fn keep_instructions(of: &mut Vec<Instruction>, withheld: &BTreeSet<String>) -> 
 
 /// Which of `paths` a chat may see; all of them outside a connector call.
 async fn served(files: &Commands, paths: Vec<String>) -> Result<Vec<bool>, Error> {
-    if !ahjo_node_kit::mcp::through_connectors() || paths.is_empty() {
+    if !mcp::through_connectors() || paths.is_empty() {
         return Ok(vec![true; paths.len()]);
     }
     let stated = files.call("harness", &FileStat { paths }).await?;

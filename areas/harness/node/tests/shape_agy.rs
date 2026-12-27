@@ -581,7 +581,6 @@ async fn a_server_is_told_of_by_the_users_file_else_by_the_projects_last() {
         }
     }
     assert_eq!(on, [("a", &*p(&shared)), ("d", &*p(&root))]);
-    assert!(!v.to_string().contains("wren"), "{v:#}");
 
     // One with a value of the wrong type is dropped and takes no name.
     put(
@@ -623,13 +622,6 @@ async fn settings_and_trust_say_what_they_rest_on_and_what_is_not_read_is_said()
     let switches = w.gemini.join("config/config.json");
     std::fs::write(&switches, b"{\"x\": \"\xe4\"}").unwrap();
     let v = shape(&w, &w.dir).await;
-    // What a reader says itself is never taken for a secret.
-    let hidden = |f: &Value| {
-        f["why"]
-            .as_str()
-            .is_some_and(|why| why.contains("not shown)"))
-    };
-    assert!(!v["facts"].as_array().unwrap().iter().any(hidden), "{v:#}");
     let model = fact(&v, "model", "headless");
     assert_eq!(model["value"], "Gemini 4 Argon (High)");
     assert_eq!(model["from"], p(&file));
@@ -651,7 +643,6 @@ async fn settings_and_trust_say_what_they_rest_on_and_what_is_not_read_is_said()
         };
         assert!(notes.any(of), "{what}: {v:#}");
     }
-    assert!(!v.to_string().contains("wren"), "{v:#}");
     for list in ["instructions", "skills", "hooks", "settings", "servers"] {
         for item in v[list].as_array().unwrap() {
             assert!(item["basis"].is_string(), "{item:#}");

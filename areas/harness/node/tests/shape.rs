@@ -784,11 +784,11 @@ async fn a_harness_that_is_only_shown_is_not_edited() {
     ended(node, &w).await;
 }
 
-/// What may be a secret in Claude Code's and Codex's files is in no answer,
-/// and what holds it can still be changed without it: beside it, over it, and
-/// the right one of two that show the same.
+/// The user and the agents on this machine are given Claude Code's and Codex's
+/// files as they are, what may be a secret too, and change what they were
+/// given: a chat alone has it hidden (`bin/ahjo/tests/mcp.rs`).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
+async fn a_value_that_may_be_a_secret_is_shown_and_outlives_an_edit() {
     let w = world();
     let claude = w.home.join(".claude/settings.json");
     let config = w.home.join(".codex/config.toml");
@@ -818,11 +818,7 @@ async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
     let shape = |harness: &'static str| {
         let asked = json!({"dir": w.dir, "harness": harness});
         let answer = node.call("harness_show_shape", asked);
-        async move {
-            let shape = answer.await.unwrap();
-            assert!(!shape.to_string().contains("wren"), "{shape:#}");
-            shape
-        }
+        async move { answer.await.unwrap() }
     };
     let setting = |shape: &Value, key: &str| {
         let all = shape["settings"].as_array().unwrap();
@@ -832,8 +828,8 @@ async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
     let saved = |file: &Path| std::fs::read_to_string(file).unwrap();
     let json_in = |file: &Path| serde_json::from_str::<Value>(&saved(file)).unwrap();
 
-    // A list with a hidden rule in it, and an object with a hidden header.
     let seen = shape("claude").await;
+    assert_eq!(setting(&seen, "env.PLACE"), "wren");
     let mut allow = setting(&seen, "permissions.allow");
     allow.as_array_mut().unwrap().push(json!("Read"));
     let set = |harness: &str, file: &Path, key: &str, value: &Value| {
@@ -859,31 +855,6 @@ async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
     let at = text.find("X-Team").expect("the header");
     assert!(text[at..].starts_with("X-Team = \"wren\""), "{text}");
 
-    // What stands for a value is written nowhere it does not stand for it.
-    let place = setting(&seen, "env.PLACE");
-    let project = w.dir.join(".claude/settings.json");
-    let before = (saved(&claude), saved(&project));
-    for (file, key) in [
-        (&claude, "env.OTHER"),
-        (&claude, "model"),
-        (&project, "env.PLACE"),
-    ] {
-        let refused = set("claude", file, key, &place).await.unwrap_err();
-        assert_eq!(refused.code, "harness_stale", "{key}: {refused:?}");
-    }
-    let place = place.as_str().unwrap();
-    let new = json!({"harness": "claude", "file": claude, "event": "Stop"});
-    for (command, matcher) in [(place, "Bash"), ("say", place)] {
-        let mut new = new.clone();
-        (new["command"], new["matcher"]) = (json!(command), json!(matcher));
-        let refused = node.call("harness_create_hook", new).await.unwrap_err();
-        assert_eq!(refused.code, "harness_stale", "{refused:?}");
-    }
-    let named = format!("env.{place}");
-    let refused = set("claude", &claude, &named, &json!("x")).await;
-    assert_eq!(refused.unwrap_err().code, "harness_invalid");
-    assert_eq!((saved(&claude), saved(&project)), before);
-    // Over it: the new value needs nothing of the old.
     set("claude", &claude, "env.PLACE", &json!("here"))
         .await
         .unwrap();
@@ -908,7 +879,8 @@ async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
         let edit = at(2, run(2), json!({"new_command": "Say done now."}));
         let refused = node.call("harness_edit_hook", edit).await.unwrap_err();
         assert_eq!(refused.code, "harness_invalid", "{refused:?}");
-        // The timeout alone, the command left out or given back as shown.
+        assert_eq!(run(0), "curl -u me:wren one");
+        // The timeout alone, the command left out or given back.
         let edit = at(0, run(0), json!({"new_timeout": 5}));
         node.call("harness_edit_hook", edit).await.unwrap();
         let edit = at(1, run(1), json!({"new_timeout": 6, "new_command": run(1)}));
@@ -960,10 +932,10 @@ async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
     ended(node, &w).await;
 }
 
-/// An edit keeps a matcher that is not shown, takes the command as the file
-/// has it too, and moves Codex's switch and trust along with the hook.
+/// An edit keeps the matcher it gives back, and moves Codex's switch and trust
+/// along with the hook.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hidden_matcher_and_codex_trust_outlive_an_edit() {
+async fn a_matcher_and_codex_trust_outlive_an_edit() {
     let w = world();
     let file = w.home.join(".codex/hooks.json");
     let config = w.home.join(".codex/config.toml");
@@ -981,7 +953,6 @@ async fn a_hidden_matcher_and_codex_trust_outlive_an_edit() {
     let node = started(&w).await;
     let asked = json!({"dir": w.dir, "harness": "codex"});
     let seen = node.call("harness_show_shape", asked).await.unwrap();
-    assert!(!seen.to_string().contains("wren"), "{seen:#}");
     let matcher = &seen["hooks"][0]["matcher"];
     let mut edit = json!({"harness": "codex", "file": file, "event": "Stop", "group": 0,
                           "index": 0, "was": "curl -u me:wren one", "new_matcher": matcher,
@@ -1330,8 +1301,8 @@ async fn a_setting_is_changed_by_the_key_it_is_shown_with() {
     ended(node, &w).await;
 }
 
-/// What is new goes below a name with a dot in it, and a hidden value in one
-/// outlives an edit. A key that could mean two settings, or that would put
+/// What is new goes below a name with a dot in it, and the rest of what it is
+/// in outlives an edit. A key that could mean two settings, or that would put
 /// one in another's place, is refused and the file stays.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_setting_goes_below_a_dotted_name_or_is_refused() {
@@ -1357,7 +1328,6 @@ async fn a_new_setting_goes_below_a_dotted_name_or_is_refused() {
     let shown = async |harness: &str, key: &str| {
         let asked = json!({"dir": w.dir, "harness": harness});
         let shape = node.call("harness_show_shape", asked).await.unwrap();
-        assert!(!shape.to_string().contains("wren"), "{shape:#}");
         let all = shape["settings"].as_array().unwrap();
         let found = all.iter().find(|s| s["key"] == key);
         found.unwrap_or_else(|| panic!("{key} in {shape:#}"))["value"].clone()
