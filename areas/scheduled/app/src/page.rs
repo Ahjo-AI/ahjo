@@ -1073,7 +1073,7 @@ impl ScheduledPage {
     }
 
     /// The node a new prompt goes on: the chosen prompt's, else the first
-    /// live node (the serving node's).
+    /// live one.
     fn new_node(&self, cx: &App) -> String {
         self.state
             .selected

@@ -169,7 +169,7 @@ mod tests {
 
     fn node(device: &str, environment: &str) -> Node {
         Node {
-            name: String::new(),
+            name: device.into(),
             id: NodeId(format!("{device}-{environment}")),
             device: device.into(),
             environment: environment.into(),
@@ -179,15 +179,12 @@ mod tests {
     #[test]
     fn an_option_names_its_node_and_what_wants_a_look() {
         let rig = node("rig", "wsl");
-        assert_eq!(option_words(&rig, false, None), "rig · wsl");
-        assert_eq!(option_words(&rig, false, Some(0)), "rig · wsl");
-        assert_eq!(
-            option_words(&rig, false, Some(2)),
-            "rig · wsl · 2 to look at"
-        );
+        assert_eq!(option_words(&rig, false, None), "rig");
+        assert_eq!(option_words(&rig, false, Some(0)), "rig");
+        assert_eq!(option_words(&rig, false, Some(2)), "rig · 2 to look at");
         assert_eq!(
             option_words(&rig, true, Some(2)),
-            "rig · wsl · unreadable",
+            "rig · unreadable",
             "unreadable says it before any count"
         );
         assert_eq!(option_words(&node("lap", ""), false, None), "lap");

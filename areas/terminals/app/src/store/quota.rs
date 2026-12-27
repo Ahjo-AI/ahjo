@@ -11,7 +11,7 @@ const STALE: i64 = 15 * 60;
 /// taken from the node's list shows within a day.
 const LIST_STALE: i64 = 24 * 60 * 60;
 
-/// The readings as the app keeps them, of the serving node `node`.
+/// The readings as the app keeps them, of the first node `node`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {

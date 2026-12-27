@@ -171,9 +171,9 @@ mod tests {
     #[test]
     fn the_other_machines_are_swarms_nodes_but_this_one() {
         let s: Settings = serde_json::from_value(json!({"nodes": {
-            "n1": {"device": "lantern", "environment": "wsl", "address": "100.64.0.1:7300"},
-            "n2": {"device": "rig", "environment": "linux", "address": "100.64.0.2:7300"},
-            "n3": {"device": "rig", "environment": "windows", "address": "100.64.0.3:7300"},
+            "n1": {"device": "lantern", "environment": "wsl", "address": "http://100.64.0.1:7300"},
+            "n2": {"device": "rig", "environment": "linux", "address": "http://100.64.0.2:7300"},
+            "n3": {"device": "rig", "environment": "windows", "address": "http://100.64.0.3:7300"},
             "n4": {"device": "away", "environment": "linux"},
         }}))
         .unwrap();

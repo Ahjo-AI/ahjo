@@ -46,7 +46,7 @@ struct Plan {
 pub struct Launcher {
     index: usize,
     shell: WeakEntity<Terminals>,
-    /// The node picked to launch on; the serving node until one is.
+    /// The node picked to launch on; the first node until one is.
     picked: Option<String>,
     pub harness: Option<String>,
     pub user: String,

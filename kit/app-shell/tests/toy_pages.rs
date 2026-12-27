@@ -756,8 +756,9 @@ fn two_toy_pages_plug_in_through_their_host(cx: &mut TestAppContext) {
     // Alpha's settings are its own group in the list.
     click(cx, "settings-group-toy-a");
     let folder_field = cx.debug_bounds("setting-toy-a-folder:").unwrap();
-    assert!(node_field.size.width >= gpui::px(300.));
-    assert_eq!(node_field.size.width, folder_field.size.width);
+    assert!(folder_field.size.width >= gpui::px(300.));
+    // The nodes' list takes the width; an address shares its row there.
+    assert!(node_field.size.width >= gpui::px(160.));
     click(cx, "setting-toy-a-loud");
     click(cx, "setting-toy-a-size-up");
     assert_eq!(
@@ -2323,13 +2324,17 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
             ] },
         ],
     });
-    let away = serde_json::json!({ "away-node": { "device": "Laptop", "environment": "" } });
+    // Nothing listens there.
+    const AWAY: &str = "http://127.0.0.1:9";
+    let away = serde_json::json!({ "away-node": {
+        "device": "Laptop", "environment": "", "address": AWAY,
+    } });
     // A file changed by hand names one twice: the panel has it once.
     let mut written = kept.clone();
     let again = tab("toy-a", "one", Some("toy-node"));
     let below = written["all"][0]["parts"][1]["tabs"].as_array_mut();
     below.expect("the tabs").push(again);
-    let file = serde_json::json!({ "panel_width": 500.0, "nodes": away, "panels": written });
+    let file = serde_json::json!({ "panel_width": 500.0, "others": [AWAY], "nodes": away, "panels": written });
     std::fs::write(&path, file.to_string()).expect("the settings");
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);

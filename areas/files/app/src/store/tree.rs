@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
-    /// The node's id; empty means the serving node.
+    /// The node's id; empty means the first node.
     pub node: String,
     pub open: Vec<String>,
     pub selected: Option<String>,

@@ -94,7 +94,7 @@ impl Page for PluginsPage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The serving node came back, perhaps with another config.
+        // The first node came back, perhaps with another config.
         if state == Some(LinkState::Open) {
             self.panel.update(cx, |panel, cx| panel.read_plugins(cx));
         }

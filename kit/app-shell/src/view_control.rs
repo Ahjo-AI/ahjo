@@ -149,7 +149,7 @@ impl Shell {
         self.view.told.retain(|link, _| open.contains(link));
         let view = self.view_snapshot();
         let is_told = |link: &LinkId| self.view.told.get(link) == Some(&view);
-        if self.view.waiting.is_some() || open.iter().all(is_told) {
+        if open.iter().all(is_told) {
             return;
         }
         let new_link = open.iter().any(|l| !self.view.told.contains_key(l));
@@ -158,7 +158,11 @@ impl Shell {
             _ => Duration::ZERO,
         };
         if wait.is_zero() {
+            self.view.waiting = None;
             self.view_tell(cx);
+            return;
+        }
+        if self.view.waiting.is_some() {
             return;
         }
         self.view.waiting = Some(cx.spawn(async move |this, cx| {

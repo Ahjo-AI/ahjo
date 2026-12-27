@@ -310,6 +310,10 @@ impl Render for NodesTable {
                 None => div(),
             };
             let at = row.at.clone().unwrap_or_else(|| self.first.clone());
+            let at_selector = match i {
+                0 => format!("setting-app-node:{}", at.read(cx).text),
+                _ => format!("node-{i}-address"),
+            };
             let state = format!("node-{i}-state:{words}");
             let removes = row.at.is_some().then(|| {
                 let selector = format!("node-{i}-remove");
@@ -335,7 +339,7 @@ impl Render for NodesTable {
                             .when(known.is_some(), |d| {
                                 d.child(cell("Name", row.name.clone(), format!("node-{i}-name")))
                             })
-                            .child(cell("Address", at, format!("node-{i}-address")))
+                            .child(cell("Address", at.clone(), at_selector))
                             .child(
                                 div()
                                     .flex_none()

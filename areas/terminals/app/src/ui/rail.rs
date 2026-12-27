@@ -135,9 +135,11 @@ impl Terminals {
             .flex_1()
             .track_scroll(&self.rail_scroll)
             .pb(px(8.));
-        // The app's link says why the serving node does not answer.
+        // Said while no node answers; one of several says so on its own line.
+        let answers = (self.fleet.clients().iter()).any(|c| c.state == LinkState::Open);
         let here = self.fleet.here_id().and_then(|n| self.fleet.get(n));
         let note = match here.map(|c| c.state) {
+            _ if answers => None,
             Some(LinkState::Open) => None,
             Some(LinkState::Lost | LinkState::Refused) => {
                 Some("The node does not answer. Trying again by itself.".to_string())

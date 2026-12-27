@@ -28,7 +28,7 @@ pub enum FilesError {
     NotFile,
     /// Over the most this node reads or writes in one request.
     TooLarge,
-    /// The request names another node; reaching it is the serving node's pipe.
+    /// The request names another node; this one serves its own files.
     OtherNode(String),
     Io(io::Error),
 }

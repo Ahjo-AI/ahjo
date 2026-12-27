@@ -48,7 +48,7 @@ pub struct Pointed {
 }
 
 impl Terminals {
-    /// Reads the quotas that are due from the serving node; `opened` when
+    /// Reads the quotas that are due from the first node; `opened` when
     /// its link just opened.
     pub(super) fn read_quota(&mut self, opened: bool, cx: &mut Context<Self>) {
         let Some(node) = self.host.first(cx).map(|n| n.0) else {

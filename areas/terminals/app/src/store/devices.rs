@@ -36,7 +36,7 @@ pub fn visible_in_search(node: &NodeRows, query: &str) -> bool {
     query.trim().is_empty() || !super::sessions::search(&node.sessions, query).is_empty()
 }
 
-/// Every remembered node, by device: the serving node's device first, then
+/// Every remembered node, by device: the first node's device first, then
 /// the others by name; environments by name. A node not heard from now
 /// shows the sessions it listed last (`kept`).
 pub fn devices<'a>(
@@ -163,7 +163,7 @@ mod tests {
                 .map(|d| (d.device.as_str(), d.live))
                 .collect::<Vec<_>>(),
             [("devbox", true), ("rig", false)],
-            "the serving node's device first"
+            "the first node's device first"
         );
         assert_eq!(
             names(&d[0]),

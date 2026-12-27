@@ -19,6 +19,17 @@ itself looks for it on `127.0.0.1:7300`, so with another `listen` start it
 with `ahjo-swarm --node http://<address>:7300`. [`SECURITY.md`](../SECURITY.md)
 says what the node checks on each request and what it leaves to your network.
 
+## Several nodes in one Swarm
+
+Swarm shows every node in its Settings, under Nodes, side by side: their
+sessions, files, issues, relays, processes and scheduled prompts. Add a node
+by its address there and give it a name. Each machine's Swarm keeps its own
+list, and the nodes know nothing of each other.
+
+A node's switch takes its things out of this Swarm until you switch it on
+again; its sessions and runs go on. Where you make something new, Swarm asks
+which node it goes on.
+
 ## Windows
 
 A node hands out the Windows apps of its own build, and the Windows machine

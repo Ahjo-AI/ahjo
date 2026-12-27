@@ -57,5 +57,12 @@ windows = { version = "0.62", features = [
 embed-resource = "3"
 
 [dev-dependencies]
+ahjo-files = { path = "../../areas/files/node" }
+ahjo-harness = { path = "../../areas/harness/node" }
+ahjo-relays = { path = "../../areas/relays/node" }
+ahjo-issue = { path = "../../areas/issue/node" }
+ahjo-node-kit = { path = "../../kit/node-kit" }
+ahjo-testkit = { path = "../../kit/testkit", features = ["app"] }
+tokio = { version = "1", features = ["full"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 serde_json = "1"

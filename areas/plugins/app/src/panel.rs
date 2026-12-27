@@ -84,7 +84,7 @@ struct Wanted {
 /// Every plugin's page, each drawn in a [`Tab`] of its own.
 pub struct Panel {
     host: Host,
-    /// What the serving node's config names; `None` until it answered.
+    /// What the first node's config names; `None` until it answered.
     plugins: Option<Result<Vec<Plugin>, String>>,
     /// Each plugin opened: whether it answers, and its tab.
     opened: HashMap<String, (Reach, Entity<Tab>)>,
@@ -231,7 +231,7 @@ impl Panel {
         cx.notify();
     }
 
-    /// Reads the plugins the serving node's config names, then shows one
+    /// Reads the plugins the first node's config names, then shows one
     /// if one was asked for meanwhile.
     pub fn read_plugins(&mut self, cx: &mut Context<Self>) {
         let task = self

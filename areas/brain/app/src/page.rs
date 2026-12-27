@@ -75,7 +75,7 @@ impl Page for BrainPage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The serving node came back: what the open panel lists is read
+        // The first node came back: what the open panel lists is read
         // again from it.
         if state == Some(LinkState::Open) && self.panel.read(cx).is_open(cx) {
             self.panel.update(cx, |panel, cx| {

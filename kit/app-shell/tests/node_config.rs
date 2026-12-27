@@ -56,6 +56,8 @@ fn the_settings_page_shows_the_nodes_config_file(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let field_bounds = cx.debug_bounds(Box::leak(field.into_boxed_str())).unwrap();
+    // What stands in the value column among the app's settings.
+    let theme = cx.debug_bounds("setting-app-theme").expect("the theme");
     let group = cx
         .debug_bounds("settings-group-node")
         .expect("the node's group");
@@ -73,14 +75,14 @@ fn the_settings_page_shows_the_nodes_config_file(cx: &mut TestAppContext) {
     }
     let roots_bounds = cx.debug_bounds(Box::leak(roots.into_boxed_str())).unwrap();
     assert!(
-        field_bounds.size.width >= gpui::px(300.),
+        field_bounds.size.width >= gpui::px(160.),
         "node URL has room"
     );
     // The node's configuration is paths: it uses the detail's width, in
     // the same value column as the app's settings, and stays inside it.
     let viewport = cx.update(|window, _| window.viewport_size());
     assert!(
-        (roots_bounds.origin.x - field_bounds.origin.x).abs() <= gpui::px(1.),
+        (roots_bounds.origin.x - theme.origin.x).abs() <= gpui::px(1.),
         "config stands in the value column"
     );
     assert!(

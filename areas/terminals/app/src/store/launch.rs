@@ -247,7 +247,7 @@ pub fn harness_label(id: &str) -> String {
 }
 
 /// The node a launcher launches on: the one picked, while the app still
-/// knows it, else the serving node.
+/// knows it, else the first node.
 pub fn launch_node(
     picked: Option<&str>,
     here: Option<&str>,

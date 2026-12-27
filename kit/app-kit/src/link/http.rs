@@ -1,7 +1,6 @@
-//! Plain HTTP/1.1 to the serving node, for what pages read and write over
+//! Plain HTTP/1.1 to a node, for what pages read and write over
 //! HTTP (their areas' routes). No TLS: nodes listen on loopback or the
-//! tailnet. A request for another node names it with `?node=`, and the
-//! serving node passes it on.
+//! tailnet. Each request goes to the address of the node it is for.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

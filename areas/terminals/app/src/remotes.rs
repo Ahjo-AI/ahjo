@@ -24,12 +24,12 @@ type Fed = Arc<Mutex<HashMap<String, Screens>>>;
 
 #[derive(Default)]
 pub struct Remotes {
-    /// The serving node first, then the others as they came.
+    /// The first node first, then the others as they came.
     list: Vec<Remote>,
-    /// The serving node, as the app last named it.
+    /// The first node, as the app last named it.
     here: Option<String>,
     fed: Fed,
-    /// Every session every node listed last, serving node first.
+    /// Every session every node listed last, first node first.
     pub all: Vec<Session>,
 }
 
@@ -65,7 +65,7 @@ impl Remotes {
         })
     }
 
-    /// The serving node, once the app has reached it.
+    /// The first node, once the app has reached it.
     pub fn here_id(&self) -> Option<&str> {
         self.here.as_deref()
     }
@@ -83,7 +83,7 @@ impl Remotes {
     }
 
     /// The link to `node` changed: open, gone for now, or no longer
-    /// followed (`None`). `first` is the serving node, which leads.
+    /// followed (`None`). `first` is the first node, which leads.
     pub fn link(
         &mut self,
         node: &str,
