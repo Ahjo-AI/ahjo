@@ -1100,7 +1100,7 @@ async fn the_record_of_the_chats_calls_is_kept_from_them_on_every_node() {
         for (tool, args) in refused {
             let answer = call(door, "/mcp/assistant", tool, args.clone()).await;
             let code = error_of(&answer)["code"].clone();
-            assert_eq!(code, "outside_roots", "{files} {tool} {args}: {answer}");
+            assert_eq!(code, "withheld", "{files} {tool} {args}: {answer}");
         }
         let list = json!({ "path": folder });
         let listed = call(door, "/mcp/assistant", "file_list", list).await;
@@ -1146,7 +1146,7 @@ async fn no_chat_is_given_or_changes_what_the_door_knows_of_its_clients() {
     let refused = async |tool: &str, args: Value| {
         let answer = call(door, "/mcp/assistant", tool, args.clone()).await;
         let code = error_of(&answer)["code"].clone();
-        assert_eq!(code, "outside_roots", "{tool} {args}: {answer}");
+        assert_eq!(code, "withheld", "{tool} {args}: {answer}");
     };
     // The first message through the door makes it.
     refused("file_write", json!({ "path": clients, "text": "mine" })).await;
@@ -1518,7 +1518,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         ),
     ] {
         let refused = call(door, "/mcp/assistant", tool, args.clone()).await;
-        assert_eq!(code(&refused), "outside_roots", "{tool} {args}: {refused}");
+        assert_eq!(code(&refused), "withheld", "{tool} {args}: {refused}");
     }
     assert!(secrets.join("voice.env").exists(), "the delete was refused");
     assert!(!secrets.join("new.env").exists(), "the write was refused");
@@ -1675,7 +1675,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
             ("harness_delete_hook", with(json!({}))),
         ] {
             let refused = change(door, "/mcp/assistant", command, arguments).await;
-            assert_eq!(code(&refused), "outside_roots", "{command}: {refused}");
+            assert_eq!(code(&refused), "withheld", "{command}: {refused}");
         }
         assert_eq!(std::fs::read_to_string(file).unwrap(), before);
     }
@@ -1683,7 +1683,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         let before = std::fs::read_to_string(file).unwrap();
         let set = json!({ "harness": harness, "file": file, "key": "model", "value": "x" });
         let refused = change(door, "/mcp/assistant", "harness_edit_setting", set).await;
-        assert_eq!(code(&refused), "outside_roots", "{refused}");
+        assert_eq!(code(&refused), "withheld", "{refused}");
         assert_eq!(std::fs::read_to_string(file).unwrap(), before);
     }
     let open = json!({ "harness": "claude", "file": settings, "key": "model", "value": "x" });
@@ -1746,7 +1746,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         json!({ "command": "skill_read", "arguments": { "dir": path(&secrets), "name": "probe" } }),
     )
     .await;
-    assert_eq!(code(&refused), "outside_roots", "{refused}");
+    assert_eq!(code(&refused), "withheld", "{refused}");
     let search = call(
         door,
         "/mcp/assistant",
@@ -2070,13 +2070,13 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
     assert!(list.to_string().contains("inside.txt"), "{list}");
     assert!(!list.to_string().contains("link.txt"), "{list}");
     assert!(!list.to_string().contains("hidden"), "{list}");
-    for path in [
-        root.join("link.txt"),
-        hidden.join("secret.txt"),
-        dir.join("outside.txt"),
+    for (path, code) in [
+        (root.join("link.txt"), "outside_roots"),
+        (hidden.join("secret.txt"), "withheld"),
+        (dir.join("outside.txt"), "outside_roots"),
     ] {
         let reply = call(door, "/mcp/private-set", "file_read", json!({"path": path})).await;
-        assert_eq!(error_of(&reply)["code"], "outside_roots", "{reply}");
+        assert_eq!(error_of(&reply)["code"], code, "{reply}");
     }
     let compiled = call(
         door,
@@ -2579,7 +2579,6 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     let (kept, later) = (tmux.dir().join("kept"), tmux.dir().join("kept-later"));
     std::fs::create_dir(&kept).unwrap();
     std::fs::write(kept.join("there.md"), "kept").unwrap();
-    std::os::unix::fs::symlink(tmux.dir(), tmux.dir().join("alias")).unwrap();
     let more = format!(
         "withheld_from_connectors = [{kept:?}, {later:?}]\n[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n"
     );
@@ -2614,25 +2613,16 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     let roots = read("file_list", json!({})).await;
     assert!(roots.to_string().contains(dir), "{roots}");
 
-    // What is missing outside the roots or in a withheld folder is refused
-    // word for word as what is there, so a chat learns neither.
-    let within = |name: &str| format!("{dir}/kept/{name}");
-    for (there, missing) in [
-        ("/etc/hostname".to_owned(), "/etc/no-such-file".to_owned()),
-        (within("there.md"), within("missing.md")),
-        (within("there.md"), within("no/such/note.md")),
-        (within("there.md"), format!("{dir}/kept-later")),
-        (
-            within("there.md"),
-            format!("{dir}/alias/kept-later/note.md"),
-        ),
+    // Each path is refused as what it is.
+    for (path, code) in [
+        ("/etc/hostname".to_owned(), "outside_roots"),
+        ("/etc/no-such-file".to_owned(), "not_found"),
+        (format!("{dir}/kept/there.md"), "withheld"),
+        (format!("{dir}/kept/no/such/note.md"), "withheld"),
+        (format!("{dir}/kept-later"), "not_found"),
     ] {
-        let mut said = Vec::new();
-        for path in [there, missing] {
-            said.push(error_of(&read("file_read", json!({ "path": path })).await));
-        }
-        assert_eq!(said[0], said[1]);
-        assert_eq!(said[0]["code"], "outside_roots", "{said:?}");
+        let refused = error_of(&read("file_read", json!({ "path": path })).await);
+        assert_eq!(refused["code"], code, "{path}: {refused}");
     }
 
     // The folder it names is one that is there, however much is missing.

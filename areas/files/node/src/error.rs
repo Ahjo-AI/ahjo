@@ -3,7 +3,7 @@
 use ahjo_core::Error;
 use ahjo_files_contract::{
     ALREADY_EXISTS, FILE_CHANGED, IO_ERROR, NOT_FILE, NOT_FOLDER, NOT_FOUND, NOT_IMAGE,
-    OUTSIDE_ROOTS, PERMISSION_DENIED, ROOT_IMMUTABLE, TOO_LARGE, UNKNOWN_NODE,
+    OUTSIDE_ROOTS, PERMISSION_DENIED, ROOT_IMMUTABLE, TOO_LARGE, UNKNOWN_NODE, WITHHELD,
 };
 use axum::http::StatusCode;
 use std::fmt;
@@ -13,6 +13,9 @@ use std::io;
 pub enum FilesError {
     /// The path is not under any of this node's roots, or is not absolute.
     Outside,
+    /// The path, or something in it, is under a root but withheld from this
+    /// caller.
+    Withheld,
     /// A root itself cannot be created, renamed or deleted.
     Root,
     NotFound,
@@ -52,6 +55,7 @@ impl fmt::Display for FilesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FilesError::Outside => write!(f, "Outside this node's roots"),
+            FilesError::Withheld => write!(f, "This path, or something in it, is withheld"),
             FilesError::Root => write!(f, "A root cannot be changed"),
             FilesError::NotFound => write!(f, "Not found"),
             FilesError::Exists => write!(f, "Something already has that name"),
@@ -70,6 +74,7 @@ impl From<FilesError> for ahjo_core::Error {
     fn from(error: FilesError) -> Self {
         let code = match &error {
             FilesError::Outside => OUTSIDE_ROOTS,
+            FilesError::Withheld => WITHHELD,
             FilesError::Root => ROOT_IMMUTABLE,
             FilesError::NotFound => NOT_FOUND,
             FilesError::Exists => ALREADY_EXISTS,
@@ -88,7 +93,7 @@ impl From<FilesError> for ahjo_core::Error {
 /// The same statuses for file commands and byte routes.
 pub(crate) fn failure_status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
-        OUTSIDE_ROOTS | ROOT_IMMUTABLE | PERMISSION_DENIED => StatusCode::FORBIDDEN,
+        OUTSIDE_ROOTS | WITHHELD | ROOT_IMMUTABLE | PERMISSION_DENIED => StatusCode::FORBIDDEN,
         NOT_FOUND => StatusCode::NOT_FOUND,
         UNKNOWN_NODE => StatusCode::MISDIRECTED_REQUEST,
         ALREADY_EXISTS => StatusCode::CONFLICT,

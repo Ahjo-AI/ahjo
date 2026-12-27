@@ -3,8 +3,7 @@
 use crate::{Files, FilesError};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_files_contract::{
-    BASE_REQUIRED, Diff, FILE_CHANGED, IO_ERROR, Matches, NOT_FOUND, OUTSIDE_ROOTS,
-    PERMISSION_DENIED, RepoStatus,
+    BASE_REQUIRED, Diff, FILE_CHANGED, IO_ERROR, Matches, NOT_FOUND, OUTSIDE_ROOTS, RepoStatus,
     commands::{
         FileCopy, FileCreateFolder, FileDelete, FileDeleted, FileDiff, FileList, FileListChanges,
         FileListImages, FileListRecent, FileListed, FileMove, FilePath, FileRead, FileReadImage,
@@ -191,48 +190,29 @@ fn on_path<T>(
     operation: impl FnOnce(&str) -> Result<T, Error>,
 ) -> Result<T, Error> {
     // A chat runs the command as a tool, anyone else at a command line.
-    let chat = ahjo_node_kit::mcp::through_connectors();
-    let list = if chat { "file_list" } else { "ahjo file list" };
-    let outside = |message: String| {
-        let message = format!("{message}; {list} without a path names them");
-        Error::new(OUTSIDE_ROOTS, message)
+    let list = match ahjo_node_kit::mcp::through_connectors() {
+        true => "file_list",
+        false => "ahjo file list",
     };
     let given = path(files, raw)?;
     operation(&given).map_err(|error| {
+        let roots = format!("{list} without a path names the roots");
         if error.code == OUTSIDE_ROOTS {
-            return outside(error.message);
-        }
-        if ![NOT_FOUND, PERMISSION_DENIED].contains(&error.code.as_str()) {
-            return error;
+            return Error::new(error.code, format!("{}; {roots}", error.message));
         }
         let at = files.roots.local(&given);
         let at = Path::new(at.as_ref());
-        // The nearest folder that is there: the parent may be gone too.
-        let near = at.ancestors().find(|folder| folder.is_dir());
-        // To a chat, what is missing where it may not look is refused as what
-        // is there would be: neither the path nor the folder is told of.
-        let refused = |near: &Path| {
-            let Ok(real) = files.roots.existing(&near.to_string_lossy()) else {
-                return true;
-            };
-            // By where the folder's links lead, too.
-            let rest = at.strip_prefix(near).unwrap_or(at);
-            files.roots.withheld_from_connectors(&real.join(rest))
-        };
-        if chat && (files.roots.withheld_from_connectors(at) || near.is_some_and(refused)) {
-            return outside(crate::error::FilesError::Outside.to_string());
-        }
         if error.code != NOT_FOUND || at.exists() {
             return error;
         }
-        let near = near.unwrap_or(at).display();
-        Error::new(
-            error.code,
-            format!(
-                "nothing at {}; {list} {near} lists what is there",
-                at.display()
-            ),
-        )
+        // The nearest folder that is there: the parent may be gone too.
+        let near = at.ancestors().find(|f| f.is_dir()).unwrap_or(at);
+        let next = match files.roots.existing(&near.to_string_lossy()) {
+            Ok(_) => format!("{list} {} lists what is there", near.display()),
+            Err(error @ FilesError::Withheld) => return error.into(),
+            Err(_) => roots,
+        };
+        Error::new(error.code, format!("nothing at {}; {next}", at.display()))
     })
 }
 

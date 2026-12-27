@@ -640,12 +640,7 @@ async fn the_desks_own_folders_are_withheld_with_nothing_configured() {
             .await
             .unwrap();
         let refused = desk.call(CHATGPT, "file_read", read).await;
-        assert_eq!(
-            refused.unwrap_err()[0],
-            "outside_roots",
-            "{}",
-            file.display()
-        );
+        assert_eq!(refused.unwrap_err()[0], "withheld", "{}", file.display());
     }
     let beside = shown.join("beside.txt");
     std::fs::write(&beside, "beside").unwrap();

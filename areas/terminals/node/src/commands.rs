@@ -179,13 +179,13 @@ async fn served_to_this_call(
         )
         .await?;
     if !matches!(stated.times.first(), Some(Some(_))) {
-        return Err(Error::new(
-            ahjo_files_contract::OUTSIDE_ROOTS,
-            format!(
-                "{} is not served to a chat: it is outside the files roots or withheld",
-                folder.display()
-            ),
-        ));
+        // Files says why.
+        let path = Some(folder.to_string_lossy().into_owned());
+        let list = ahjo_files_contract::commands::FileList {
+            path,
+            ..Default::default()
+        };
+        files.call("terminals", &list).await?;
     }
     let folders = (listed.folders.into_iter())
         .zip(stated.times.into_iter().skip(1))

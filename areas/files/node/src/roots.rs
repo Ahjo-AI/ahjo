@@ -294,11 +294,8 @@ impl Roots {
     pub fn existing(&self, path: &str) -> Result<PathBuf, FilesError> {
         let path = absolute(&self.local(path), self.home.as_deref())?;
         let canonical = path.canonicalize()?;
-        if self.contains(&canonical) {
-            Ok(canonical)
-        } else {
-            Err(FilesError::Outside)
-        }
+        self.check(&canonical)?;
+        Ok(canonical)
     }
 
     /// The entry a path names, existing or not: its parent resolved, its last
@@ -312,11 +309,8 @@ impl Roots {
         if self.roots.iter().any(|(_, root)| *root == entry) || self.scratch().any(|f| f == entry) {
             return Err(FilesError::Root);
         }
-        if self.contains(&entry) {
-            Ok(entry)
-        } else {
-            Err(FilesError::Outside)
-        }
+        self.check(&entry)?;
+        Ok(entry)
     }
 
     /// A path that is no longer there, as it would resolve: its nearest
@@ -336,11 +330,8 @@ impl Roots {
             .ok_or(FilesError::NotFound)?;
         let rest = path.strip_prefix(standing).expect("an ancestor");
         let resolved = standing.canonicalize()?.join(rest);
-        if self.contains(&resolved) {
-            Ok(resolved)
-        } else {
-            Err(FilesError::Outside)
-        }
+        self.check(&resolved)?;
+        Ok(resolved)
     }
 
     /// An existing plain file under a root, opened, as `existing` resolves
@@ -498,8 +489,8 @@ impl Roots {
         })
     }
 
-    /// Refuses as outside an opened file whose real path is not under the
-    /// roots (and `folder`, when given) or not the one that was resolved.
+    /// Refuses an opened file whose real path is not served, not under
+    /// `folder` when given, or not the one that was resolved.
     fn opened_within(
         &self,
         file: &fs::File,
@@ -507,8 +498,8 @@ impl Roots {
         folder: Option<&Path>,
     ) -> Result<(), FilesError> {
         let real = real_path(file)?;
-        let inside = self.contains(&real) && folder.is_none_or(|folder| real.starts_with(folder));
-        if inside && real == resolved {
+        self.check(&real)?;
+        if folder.is_none_or(|folder| real.starts_with(folder)) && real == resolved {
             Ok(())
         } else {
             Err(FilesError::Outside)
@@ -537,29 +528,44 @@ impl Roots {
             return Err(FilesError::NotFile);
         }
         let canonical = path.canonicalize()?;
-        if canonical.starts_with(&folder) && self.contains(&canonical) {
-            Ok((folder, canonical))
-        } else {
-            Err(FilesError::Outside)
+        if !canonical.starts_with(&folder) {
+            return Err(FilesError::Outside);
         }
+        self.check(&canonical)?;
+        Ok((folder, canonical))
     }
 
+    /// Whether the current call is served `canonical`.
     pub fn contains(&self, canonical: &Path) -> bool {
-        let scope = ahjo_node_kit::mcp::connector_files();
-        let served = if let Some(scope) = &scope {
-            in_connector_scope(canonical, &scope.roots, &scope.withheld)
-        } else {
-            self.roots
-                .iter()
-                .any(|(_, root)| canonical.starts_with(root))
-                || self.scratch().any(|folder| canonical.starts_with(folder))
-        };
-        served && !self.withheld_from_connectors(canonical) && !is_in_any(canonical, &self.withheld)
+        self.check(canonical).is_ok()
     }
-}
 
-fn in_connector_scope(path: &Path, roots: &[PathBuf], withheld: &[PathBuf]) -> bool {
-    roots.iter().any(|root| path.starts_with(root)) && !is_in_any(path, withheld)
+    /// Refuses a path outside the roots, or one withheld from the current
+    /// call, each as what it is.
+    fn check(&self, canonical: &Path) -> Result<(), FilesError> {
+        let scope = ahjo_node_kit::mcp::connector_files();
+        let (served, withheld) = match &scope {
+            Some(scope) => (
+                scope.roots.iter().any(|root| canonical.starts_with(root)),
+                &scope.withheld[..],
+            ),
+            None => (
+                (self.roots.iter()).any(|(_, root)| canonical.starts_with(root))
+                    || self.scratch().any(|folder| canonical.starts_with(folder)),
+                &[][..],
+            ),
+        };
+        if !served {
+            return Err(FilesError::Outside);
+        }
+        if is_in_any(canonical, withheld)
+            || is_in_any(canonical, &self.withheld)
+            || self.withheld_from_connectors(canonical)
+        {
+            return Err(FilesError::Withheld);
+        }
+        Ok(())
+    }
 }
 
 /// Whether `path` is one of `listed` (files or folders) or lies in one: by
@@ -1066,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn a_withheld_folder_is_outside_though_a_root_holds_it() {
+    fn a_withheld_folder_is_withheld_though_a_root_holds_it() {
         let scratch = Scratch::new();
         let root = scratch.dir("root");
         let apps = root.join("apps");
@@ -1079,15 +1085,15 @@ mod tests {
         let exe = apps.join("windows/ahjo.exe");
         assert!(matches!(
             roots.existing(exe.to_str().unwrap()),
-            Err(FilesError::Outside)
+            Err(FilesError::Withheld)
         ));
         assert!(matches!(
             roots.entry(apps.join("windows/version.dll").to_str().unwrap()),
-            Err(FilesError::Outside)
+            Err(FilesError::Withheld)
         ));
         assert!(matches!(
             roots.existing(apps.to_str().unwrap()),
-            Err(FilesError::Outside)
+            Err(FilesError::Withheld)
         ));
         assert!(roots.existing(root.to_str().unwrap()).is_ok());
     }
@@ -1173,26 +1179,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn connector_scope_refuses_outside_and_symlinked_withheld_paths() {
+    fn a_path_withheld_by_a_link_is_withheld_where_the_link_leads() {
         let scratch = Scratch::new();
         let root = scratch.dir("root").canonicalize().unwrap();
         let private = scratch.dir("root/private").canonicalize().unwrap();
-        let alias = scratch.path().join("private-alias");
-        std::os::unix::fs::symlink(&private, &alias).unwrap();
-        assert!(in_connector_scope(
-            &root.join("open"),
-            std::slice::from_ref(&root),
-            std::slice::from_ref(&alias)
-        ));
-        assert!(!in_connector_scope(
-            &private.join("secret"),
-            std::slice::from_ref(&root),
-            &[alias]
-        ));
-        assert!(!in_connector_scope(
-            &scratch.path().join("outside"),
-            &[root],
-            &[]
-        ));
+        let alias = [scratch.path().join("private-alias")];
+        std::os::unix::fs::symlink(&private, &alias[0]).unwrap();
+        assert!(!is_in_any(&root.join("open"), &alias));
+        assert!(is_in_any(&private.join("secret"), &alias));
     }
 }

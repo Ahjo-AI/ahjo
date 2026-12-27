@@ -157,7 +157,8 @@ to the brain's copy on GitHub with the saved change.
   door, by their own path, through a link, in another letter case on a disk
   that ignores it, or through the harness's file, hook and setting commands, and a folder above one cannot be moved or
   deleted; a path in `served_to_connectors` inside them is served by its
-  own path. The record of the chats' own calls, `connector-calls.jsonl`, is
+  own path. A refusal says that the path is withheld; a listing leaves it
+  out. The record of the chats' own calls, `connector-calls.jsonl`, is
   withheld on every node, whatever the config lists or serves, so that a
   chat's file calls cannot change it; the node's settings are not, unless the
   user lists them. The app, the command line and this machine's agents reach

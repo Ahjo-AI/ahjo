@@ -167,6 +167,9 @@ pub struct Dropped {
 }
 
 pub const OUTSIDE_ROOTS: &str = "outside_roots";
+/// The path, or something a move or delete of it would take along, is
+/// withheld from this caller.
+pub const WITHHELD: &str = "withheld";
 pub const ROOT_IMMUTABLE: &str = "root_immutable";
 pub const NOT_FOUND: &str = "not_found";
 pub const ALREADY_EXISTS: &str = "already_exists";

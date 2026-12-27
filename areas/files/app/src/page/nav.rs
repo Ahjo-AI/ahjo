@@ -1143,6 +1143,7 @@ impl FilesPage {
                         "forbidden"
                             | "unknown_command"
                             | ahjo_files_contract::OUTSIDE_ROOTS
+                            | ahjo_files_contract::WITHHELD
                             | ahjo_files_contract::NOT_FOUND
                     )
                 }) {

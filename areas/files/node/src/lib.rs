@@ -107,7 +107,7 @@ impl Files {
     /// Whether the current call is shown `path` in a listing, a find or a
     /// repository's changes: what is withheld from a chat it is not. Every
     /// listing the Files methods give passes through here; reading,
-    /// writing and opening are refused in [`roots::Roots::contains`], and
+    /// writing and opening are refused in [`roots::Roots::check`], and
     /// what changed recently is filtered before it is summed up
     /// (`index::newest`).
     fn shown(&self, path: &Path) -> bool {
@@ -122,7 +122,7 @@ impl Files {
             .roots
             .holds_withheld_from_connectors(Path::new(path.as_ref()))
         {
-            true => Err(FilesError::Outside),
+            true => Err(FilesError::Withheld),
             false => Ok(()),
         }
     }

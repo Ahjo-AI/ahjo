@@ -2,7 +2,7 @@
 
 use super::{Roots, checked, edit};
 use ahjo_core::{Error, TypedCommand};
-use ahjo_files_contract::{OUTSIDE_ROOTS, commands::FileStat};
+use ahjo_files_contract::commands::{FileList, FileStat};
 use ahjo_harness_contract::FAILED;
 use ahjo_harness_contract::commands::{
     AtNode, CreateHook, DeleteHook, EditHook, EditSetting, FoundSkill, HookEdited, ReadFile,
@@ -247,16 +247,15 @@ async fn served_to_this_call(files: &Commands, roots: &Roots, written: &str) -> 
             },
         )
         .await?;
-    match stated.times.first() {
-        Some(Some(_)) => Ok(()),
-        _ => Err(Error::new(
-            OUTSIDE_ROOTS,
-            format!(
-                "{path} is not served to a chat: it is outside the files roots, withheld, or not \
-                 there; file_list without a path names the roots"
-            ),
-        )),
+    if !matches!(stated.times.first(), Some(Some(_))) {
+        // Files says why.
+        let list = FileList {
+            path: Some(path),
+            ..Default::default()
+        };
+        files.call("harness", &list).await?;
     }
+    Ok(())
 }
 
 impl CommandContext {
