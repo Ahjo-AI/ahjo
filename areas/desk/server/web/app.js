@@ -990,8 +990,11 @@ async function answer(verdict, isStored = false) {
     state.sending = false;
     notify((isStored ? 'Not stored: ' : 'Not saved: ') + e.message, true);
     if (isShown(key)) { $('.ask').inert = false; renderFiles(); renderDock(); }
-    // What was stored elsewhere is shown beside what is written here.
-    if (e.code === 'stored_changed') readStored().catch(() => {});
+    // What was stored elsewhere is shown beside what is written here. Pressed with nothing written, it is a draft all the same: another press must not send words that came in after the first.
+    if (e.code === 'stored_changed') {
+      if (isShown(key)) { state.clean = null; saveDraft(); }
+      readStored().catch(() => {});
+    }
     refresh().catch(() => {});
     return;
   }

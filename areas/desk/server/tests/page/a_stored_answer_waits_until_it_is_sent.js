@@ -122,3 +122,13 @@ await refresh();
 await openAsk('L2');
 await readStored();
 assert.same([state.round, state.selected, nodes['#reply'].value], [2, null, 'Not the dark one']);
+
+// Pressed twice with nothing written, and one stored elsewhere not read yet: the first is refused and shows it, the second sends nothing of it.
+asks.L3 = ask('L3', 1);
+await refresh();
+await openAsk('L3');
+stored = [...stored, {desk: 'lamps', id: 'L3', round: 1, change: ++change, marks: [], answer: {verdict: 'marks', options: [], comment: 'Not this, far too dark', answers: {}, attachments: []}}];
+for (const press of [1, 2]) { await answer('accept'); await turns(); }
+assert.equal(nodes['#reply'].value, '');
+assert.match(storedHTML(state.ask), /use-stored.*keep-mine.*far too dark/);
+assert.ok(stored.some(it => it.id === 'L3'));
