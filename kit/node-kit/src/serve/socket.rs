@@ -31,7 +31,7 @@ pub(super) async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
     let client = Client {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
     };
-    let first = hello(&shared.node, &shared.off);
+    let first = hello(&shared.node, &shared.off, &shared.closed);
     if socket.send(Message::Binary(first.into())).await.is_err() {
         return;
     }

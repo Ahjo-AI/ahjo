@@ -230,6 +230,7 @@ name = "ahjo-app-kit"
 version = "0.1.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-document",
  "ahjo-testkit",
  "async-channel",
  "futures-util",
@@ -394,6 +395,7 @@ name = "ahjo-brain-engine"
 version = "0.1.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-document",
  "imbl",
  "jiff",
  "libc",
@@ -515,6 +517,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-document"
+version = "0.1.1"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "ahjo-files"
 version = "0.1.1"
 dependencies = [
@@ -602,6 +611,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "toml 1.2.1+spec-1.1.0",
  "toml_edit 0.25.19+spec-1.1.0",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -786,6 +796,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "hex",
+ "jiff",
  "libc",
  "serde",
  "serde_json",
@@ -1105,6 +1116,7 @@ dependencies = [
  "ahjo-testkit",
  "alacritty_terminal",
  "async-channel",
+ "axum",
  "gpui-pre",
  "image",
  "log",
@@ -1887,6 +1899,7 @@ dependencies = [
  "ahjo-node-kit",
  "ahjo-testkit",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -20,3 +20,9 @@ mod side;
 mod state;
 pub use side::{DispatchId, SeatFuture, SeatSide};
 mod side_local;
+
+/// The code of a seat's error when the seat asks something, so that nothing
+/// was sent to it.
+pub const SEAT_ASKS: &str = "seat_asks";
+/// The code when the text is in the seat and its Enter may not be.
+pub const SEAT_UNSENT: &str = "seat_unsent";

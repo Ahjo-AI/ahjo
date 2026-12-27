@@ -327,6 +327,8 @@ pub enum TileState<'a> {
     Connecting(&'a str),
     /// The connection is gone; the last screen stays with Reconnect.
     Lost(&'a str),
+    /// Its tmux server does not answer the node; the last screen stays.
+    Silent(&'a Session),
     /// The session is gone from a list the node sent.
     Ended(&'a str),
 }
@@ -882,6 +884,7 @@ pub fn tile_state<'a>(binding: Option<&'a Binding>, node: Option<Reach<'a>>) -> 
         return TileState::Lost(&b.key.name);
     }
     match session {
+        Some(s) if link == LinkState::Open && known && s.silent => TileState::Silent(s),
         Some(s) if link == LinkState::Open && known => {
             let pane = s
                 .panes
@@ -1298,6 +1301,17 @@ mod tests {
         assert_eq!(
             tile_state(None, Some((&live, LinkState::Open, true))),
             TileState::Empty
+        );
+        let mut silent = live.clone();
+        silent[0].silent = true;
+        assert_eq!(
+            tile_state(Some(&b), Some((&silent, LinkState::Open, true))),
+            TileState::Silent(&silent[0])
+        );
+        assert_eq!(
+            tile_state(Some(&b), Some((&silent, LinkState::Lost, true))),
+            TileState::Lost("a"),
+            "the node is away before its server is"
         );
         let other = Binding {
             key: key("a"),

@@ -21,13 +21,12 @@ mod run_summary;
 mod run_timeline;
 mod run_view;
 mod staffing;
-mod start_form;
 mod step_columns;
 mod text_panel;
 mod validation;
 mod waiting;
 use crate::store::{Frame, Store, canvas as board, undo};
-use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
+use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
 use ahjo_app_kit::{
     Host, Page,
     theme::{size, theme},
@@ -49,7 +48,6 @@ use gpui::{
 };
 
 const PAD: f32 = 12.;
-const START_FORM_MAX: f32 = 680.;
 const TAB_GAP: f32 = 6.;
 const EDGE: f32 = 2.;
 /// How long after the last keystroke the drawer applies an edit.
@@ -109,9 +107,8 @@ pub struct RelaysPage {
     /// what to call it, and that write's own change.
     waiting: std::collections::VecDeque<(String, waiting::Waiting)>,
     in_flight: Option<waiting::Waiting>,
-    /// What was refused since the last change made with nothing being saved,
-    /// each said once, with how many times it was.
-    refused: Vec<(String, usize)>,
+    /// What was refused since the last change made with nothing being saved.
+    refused: Vec<waiting::Refusal>,
     flow_scroll: gpui::ScrollHandle,
     /// Where each step stood in Flow at the last draw, to scroll to it.
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
@@ -163,8 +160,6 @@ pub struct RelaysPage {
     comments_etag: Option<String>,
     comment_saving: bool,
     wanted: Option<Wanted>,
-    /// A run output on its way into the start form of the relay opening.
-    carry: Option<(String, String)>,
     /// A step to inspect in the run shown once its board is read: an attempt
     /// link pressed on a board not yet open.
     pub(super) inspect_when_read: Option<String>,
@@ -174,9 +169,6 @@ pub struct RelaysPage {
     new_step: Option<(board::Kind, Option<String>)>,
     /// The write under way wires a card just added: one Undo takes both.
     wires_new: bool,
-    /// The user asked to run this relay while it could not: what it
-    /// still lacks now reads as a problem rather than as a to-do.
-    run_tried: bool,
     /// The card or a run's step whose panel this very click on the page
     /// closed: a step it adds comes after that card, and the way back to a
     /// run it leaves remembers that step.
@@ -307,7 +299,7 @@ impl RelaysPage {
         crate::store::prices::Prices::read(&kept)
     }
     pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let run = run::RunUi::new(host.clone(), cx);
+        let run = run::RunUi::new(cx);
         let prices = Self::prices_kept(&host, cx);
         let page = Self {
             prices,
@@ -379,7 +371,6 @@ impl RelaysPage {
             comments_etag: None,
             comment_saving: false,
             wanted: None,
-            carry: None,
             inspect_when_read: None,
             reveal_card: None,
             flow_focus: None,
@@ -387,7 +378,6 @@ impl RelaysPage {
             flow_places: Default::default(),
             new_step: None,
             wires_new: false,
-            run_tried: false,
             card_left: None,
             waiting: Default::default(),
             in_flight: None,
@@ -472,45 +462,6 @@ impl RelaysPage {
                 .and_then(|feed| feed.runs.get(&run.run_id));
             if previous.is_some_and(|old| old.event_count >= run.event_count) || run.r#final {
                 continue;
-            }
-            for gate in &run.waiting_gates {
-                if previous.is_some_and(|old| {
-                    old.waiting_gates
-                        .iter()
-                        .any(|g| g.gate_id == gate.gate_id && g.requested_seq == gate.requested_seq)
-                }) {
-                    continue;
-                }
-                if !window.is_window_active() {
-                    let page = cx.entity().downgrade();
-                    let run_id = run.run_id.clone();
-                    let run_node = node.clone();
-                    self.host.notify(
-                        SystemNotification {
-                            tag: format!("relay-{}-{}-{}", node, run.run_id, gate.requested_seq)
-                                .into(),
-                            // Only a run an older node left at a user gate
-                            // waits for a person; there it is true.
-                            title: format!("{} waits for you", run.relay_slug).into(),
-                            body: format!("Gate {} is waiting for your answer", gate.gate_id)
-                                .into(),
-                            actions: vec![],
-                        },
-                        move |_, cx| {
-                            let _ = page.update(cx, |page, cx| {
-                                page.host.show(cx);
-                                page.wanted = Some(Wanted {
-                                    what: "run".into(),
-                                    id: run_id.clone(),
-                                    node: Some(run_node.clone()),
-                                    part: None,
-                                });
-                                page.resolve_wanted(cx);
-                            });
-                        },
-                        cx,
-                    );
-                }
             }
             let blocked_seq = |run: &ahjo_relays_contract::RunProjection| {
                 run.events
@@ -728,10 +679,7 @@ impl RelaysPage {
         if self.comment_saving {
             return Some("Saving a comment".into());
         }
-        if self.comment_draft.read(cx).text != self.comment_base {
-            return Some("Comment draft".into());
-        }
-        self.run_unsaved(cx)
+        (self.comment_draft.read(cx).text != self.comment_base).then(|| "Comment draft".into())
     }
     /// The fields every card shares, in the order a snapshot keeps them.
     fn card_fields(&self) -> [Entity<TextField>; 22] {
@@ -826,7 +774,7 @@ impl RelaysPage {
             return;
         };
         self.wanted = None;
-        self.open(node.clone(), slug.clone(), cx);
+        self.open_keeping_refused(node.clone(), slug.clone(), cx);
         if self.state.selected.as_ref() != Some(&(node, slug)) {
             self.wanted = Some(wanted);
             return;
@@ -840,16 +788,12 @@ impl RelaysPage {
     }
     /// Whether the page may leave what it shows; when not, it says why.
     fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.start_uncertain(cx) {
-            let words = "The start outcome is unknown. Retry it before leaving.";
-            self.run
-                .start
-                .update(cx, |form, cx| form.say(words.into(), cx));
-        } else if self.unsaved(cx).is_some() {
+        if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft before leaving it.".into());
         } else if self.run.busy {
-            self.state.error =
-                Some("A gate answer is being sent; open it again once it is answered.".into());
+            self.state.error = Some(
+                "The run is being told what you asked; open it again once it has answered.".into(),
+            );
         } else if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
             self.state.error = Some("The relay is being saved; open it again once saved.".into());
         } else {
@@ -868,7 +812,6 @@ impl RelaysPage {
             self.canvas = canvas::View::default();
             self.board_drag.let_go(cx);
             self.flow_focus = None;
-            self.run_tried = false;
             self.todo_open = false;
             self.refused.clear();
         }
@@ -880,7 +823,7 @@ impl RelaysPage {
         self.state.selected = Some((node.clone(), slug.clone()));
         self.agents = None;
         self.read_agents(node.clone(), cx);
-        // Read now, so a form that offers them does not reflow as it opens.
+        // Read now, so a step that offers them does not reflow as it opens.
         self.read_repositories(node.clone(), cx);
         self.state.relay = None;
         self.state.relay_etag = None;
@@ -935,9 +878,6 @@ impl RelaysPage {
                         page.state.relay = Some(v.relay);
                         if let Some(step) = page.inspect_when_read.take() {
                             page.open_run_card(&step, cx);
-                        }
-                        if let Some((value, folder)) = page.carry.take() {
-                            page.start_with(&value, &folder, cx);
                         }
                     }
                     Err(error) => page.state.unread.relay = Some(error.message),
@@ -1110,8 +1050,6 @@ impl RelaysPage {
                 EditKind::Input,
                 c.title.clone(),
                 c.goal.clone(),
-                // How a run asks the user is chosen on the panel and
-                // saved as chosen; no field holds it.
                 String::new(),
                 Default::default(),
             )
@@ -1190,36 +1128,17 @@ impl RelaysPage {
                 c.outputs
                     .iter()
                     .map(|o| {
-                        let name = cx.new(|cx| {
-                            let mut f = TextField::new(cx, "Output name");
-                            f.set(&o.name, false, cx);
-                            f
-                        });
-                        let description = cx.new(|cx| {
-                            let mut f = TextField::new(cx, "Description");
-                            f.set(&o.description, false, cx);
-                            f
-                        });
-                        let kind = cx.new(|cx| {
-                            let mut f = TextField::new(cx, "text, file, or folder");
-                            f.set(o.kind.as_str(), false, cx);
-                            f
-                        });
-                        let from = cx.new(|cx| {
-                            let mut f = TextField::new(cx, "Source step:port");
-                            f.set(&o.from, false, cx);
-                            f
-                        });
-                        for field in [&name, &description, &kind, &from] {
-                            Self::watch_editor_field(field, cx);
+                        let mut draft = Self::output_draft(cx);
+                        for (field, value) in [
+                            (&draft.name, o.name.as_str()),
+                            (&draft.description, o.description.as_str()),
+                            (&draft.kind, o.kind.as_str()),
+                            (&draft.from, o.from.as_str()),
+                        ] {
+                            field.update(cx, |f, cx| f.set(value, false, cx));
                         }
-                        OutputDraft {
-                            name,
-                            description,
-                            kind,
-                            required: o.required,
-                            from,
-                        }
+                        draft.required = o.required;
+                        draft
                     })
                     .collect()
             })
@@ -1339,10 +1258,11 @@ impl RelaysPage {
                     return;
                 }
                 page.writing = false;
-                page.in_flight = None;
+                let saved = page.in_flight.take();
                 let wires_new = std::mem::take(&mut page.wires_new);
                 match result {
                     Ok(v) => {
+                        page.forget_refused(saved.as_ref());
                         let steps = if reverse.is_empty() {
                             undo::answered(&patch, &relay, &v.definition.relay)
                         } else {
@@ -1401,12 +1321,8 @@ impl RelaysPage {
                         if matches!(mode, WriteMode::Edit) {
                             page.state.error = None;
                         }
-                        if matches!(mode, WriteMode::Queued) || !page.waiting.is_empty() {
-                            let what = page.change_words(&patch);
-                            page.say_not_saved(&what, &error);
-                        } else {
-                            page.say_refused(error);
-                        }
+                        let what = page.change_words(&patch);
+                        page.say_not_saved(&what, &error, saved);
                     }
                 }
                 page.staff_picked_meanwhile(cx);
@@ -1775,7 +1691,7 @@ impl RelaysPage {
     /// A blank value a run supplies, its fields watched as the editor's.
     fn input_draft(cx: &mut Context<Self>) -> InputDraft {
         let name = cx.new(|cx| TextField::new(cx, "Name"));
-        let description = cx.new(|cx| TextField::new(cx, "What it is"));
+        let description = cx.new(|cx| TextField::new(cx, "What it is").prose().min_lines(1));
         let kind = cx.new(|cx| {
             let mut f = TextField::new(cx, "text, file, or folder");
             f.set("text", false, cx);
@@ -1798,9 +1714,10 @@ impl RelaysPage {
         }
         cx.notify();
     }
-    fn add_output(&mut self, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| TextField::new(cx, "Output name"));
-        let description = cx.new(|cx| TextField::new(cx, "Description"));
+    /// A blank value a run gives, its fields watched as the editor's.
+    fn output_draft(cx: &mut Context<Self>) -> OutputDraft {
+        let name = cx.new(|cx| TextField::new(cx, "Name"));
+        let description = cx.new(|cx| TextField::new(cx, "What it is").prose().min_lines(1));
         let kind = cx.new(|cx| {
             let mut f = TextField::new(cx, "text, file, or folder");
             f.set("text", false, cx);
@@ -1810,14 +1727,18 @@ impl RelaysPage {
         for field in [&name, &description, &kind, &from] {
             Self::watch_editor_field(field, cx);
         }
+        OutputDraft {
+            name,
+            description,
+            kind,
+            required: false,
+            from,
+        }
+    }
+    fn add_output(&mut self, cx: &mut Context<Self>) {
+        let draft = Self::output_draft(cx);
         if let Some(ed) = &mut self.editor {
-            ed.outputs.push(OutputDraft {
-                name,
-                description,
-                kind,
-                required: false,
-                from,
-            });
+            ed.outputs.push(draft);
         }
         cx.notify();
     }
@@ -1875,6 +1796,9 @@ impl RelaysPage {
             true,
             cx,
         );
+        if self.writing {
+            self.in_flight = Some(waiting::Waiting::Arrange);
+        }
     }
     fn delete_card(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = &mut self.editor else {
@@ -2013,38 +1937,6 @@ impl RelaysPage {
                         )),
                 )
             })
-            // An input's panel starts a run from it, as its ▶ does.
-            .when(matches!(ed.kind, EditKind::Input), |d| {
-                let id = ed.id.clone();
-                let runnable = self.relay_input_runnable(&id);
-                d.child(left(
-                    kit::button(
-                        &t,
-                        "input-start",
-                        "Start",
-                        if runnable { Kind::Primary } else { Kind::Quiet },
-                    )
-                    .debug_selector(|| "input-start".into())
-                    .on_popup_click(popup::to_page(
-                        cx.entity().downgrade(),
-                        move |p, spot, _, cx| {
-                            p.run.start_at = Some(spot);
-                            p.prepare_card_run(&id, cx)
-                        },
-                    )),
-                ))
-            })
-            .when(matches!(ed.kind, EditKind::Step), |d| {
-                let id = ed.id.clone();
-                d.child(left(
-                    kit::button(&t, "run-step", "Run this step", Kind::Quiet).on_popup_click(
-                        popup::to_page(cx.entity().downgrade(), move |p, spot, _, cx| {
-                            p.run.start_at = Some(spot);
-                            p.prepare_step_run(id.clone(), cx)
-                        }),
-                    ),
-                ))
-            })
             .when(matches!(ed.kind, EditKind::Step), |mut d| {
                 if let Some((node, slug)) = &self.state.selected
                     && let Some(feed) = self.state.nodes.get(node)
@@ -2065,7 +1957,7 @@ impl RelaysPage {
             })
             .children(
                 matches!(ed.kind, EditKind::Gate)
-                    .then(|| self.gate_run_part(&t, &ed.id, false, cx))
+                    .then(|| self.gate_run_part(&t, &ed.id))
                     .flatten(),
             )
             .child(kit::label(&t, "Title"))
@@ -2122,40 +2014,37 @@ impl RelaysPage {
                             .gap(px(TAB_GAP))
                             .pb(px(TAB_GAP))
                             .debug_selector(move || format!("run-input-{i}"))
+                            .child(asked(&t, "Name"))
                             .child(
                                 div()
                                     .debug_selector(move || format!("input-name-{i}"))
                                     .child(input.name.clone()),
                             )
-                            .child(div().child(input.description.clone()))
+                            .child(asked(&t, "What it is"))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("input-about-{i}"))
+                                    .child(input.description.clone()),
+                            )
+                            .child(asked(&t, "Kind"))
                             .child(div().child(input.kind.clone()))
                             .child(
                                 div()
                                     .flex()
                                     .gap(px(TAB_GAP))
-                                    .child(
-                                        kit::button(
-                                            &t,
-                                            ("input-required", i),
-                                            if input.required {
-                                                "Required"
-                                            } else {
-                                                "Optional"
-                                            },
-                                            Kind::Quiet,
-                                        )
-                                        .debug_selector(move || format!("input-required-{i}"))
-                                        .on_click(
-                                            cx.listener(move |p, _, _, cx| {
+                                    .children(needs(&t, "input", i, input.required).map(
+                                        |(chip, required)| {
+                                            chip.on_click(cx.listener(move |p, _, _, cx| {
                                                 if let Some(e) = &mut p.editor
                                                     && let Some(input) = e.inputs.get_mut(i)
                                                 {
-                                                    input.required = !input.required;
+                                                    input.required = required;
                                                 }
                                                 cx.notify();
-                                            }),
-                                        ),
-                                    )
+                                            }))
+                                        },
+                                    ))
+                                    .child(div().flex_1())
                                     .child(
                                         kit::button(&t, ("input-remove", i), "Remove", Kind::Quiet)
                                             .on_click(cx.listener(move |p, _, _, cx| {
@@ -2304,11 +2193,6 @@ impl RelaysPage {
                     .child(kit::label(&t, "Links"))
                     .child(div().child(self.links.clone()))
             })
-            .children(
-                matches!(ed.kind, EditKind::Input)
-                    .then(|| self.input_channel_part(&t, &ed.id, cx))
-                    .flatten(),
-            )
             .when(
                 matches!(ed.kind, EditKind::Step) && self.editor_more,
                 |mut d| {
@@ -2440,44 +2324,62 @@ impl RelaysPage {
             .when(matches!(ed.kind, EditKind::Input), |mut d| {
                 d = d.child(kit::label(&t, "Outputs"));
                 for (i, output) in ed.outputs.iter().enumerate() {
-                    d = d
-                        .child(div().child(output.name.clone()))
-                        .child(div().child(output.description.clone()))
-                        .child(left(
-                            kit::button(
-                                &t,
-                                ("required", i),
-                                if output.required {
-                                    "Required"
-                                } else {
-                                    "Optional"
-                                },
-                                Kind::Quiet,
+                    d = d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(TAB_GAP))
+                            .pb(px(TAB_GAP))
+                            .debug_selector(move || format!("run-output-{i}"))
+                            .child(asked(&t, "Name"))
+                            .child(div().child(output.name.clone()))
+                            .child(asked(&t, "What it is"))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("output-about-{i}"))
+                                    .child(output.description.clone()),
                             )
-                            .on_click(cx.listener(
-                                move |p, _, _, cx| {
-                                    if let Some(e) = &mut p.editor
-                                        && let Some(o) = e.outputs.get_mut(i)
-                                    {
-                                        o.required = !o.required;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ))
-                        .child(left(
-                            kit::button(&t, ("remove-output", i), "Remove output", Kind::Quiet)
-                                .on_click(cx.listener(move |p, _, _, cx| {
-                                    if let Some(e) = &mut p.editor
-                                        && i < e.outputs.len()
-                                    {
-                                        e.outputs.remove(i);
-                                    }
-                                    cx.notify();
-                                })),
-                        ))
-                        .child(div().child(output.kind.clone()))
-                        .child(div().child(output.from.clone()));
+                            .child(asked(&t, "Kind"))
+                            .child(div().child(output.kind.clone()))
+                            .child(asked(&t, "Comes from"))
+                            .child(div().child(output.from.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(TAB_GAP))
+                                    .children(needs(&t, "output", i, output.required).map(
+                                        |(chip, required)| {
+                                            chip.on_click(cx.listener(move |p, _, _, cx| {
+                                                if let Some(e) = &mut p.editor
+                                                    && let Some(o) = e.outputs.get_mut(i)
+                                                {
+                                                    o.required = required;
+                                                }
+                                                cx.notify();
+                                            }))
+                                        },
+                                    ))
+                                    .child(div().flex_1())
+                                    .child(
+                                        kit::button(
+                                            &t,
+                                            ("remove-output", i),
+                                            "Remove",
+                                            Kind::Quiet,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |p, _, _, cx| {
+                                                if let Some(e) = &mut p.editor
+                                                    && i < e.outputs.len()
+                                                {
+                                                    e.outputs.remove(i);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    );
                 }
                 d.child(left(
                     kit::button(&t, "add-output", "Add output", Kind::Quiet)
@@ -2632,8 +2534,7 @@ impl RelaysPage {
                         use ahjo_app_kit::widgets::field;
                         let is_on_page =
                             window.focused(cx).is_none() || page_focus.contains_focused(window, cx);
-                        let is_typing = (window.context_stack().iter())
-                            .any(|context| context.contains(field::CONTEXT));
+                        let is_typing = ahjo_app_kit::widgets::is_typing(window);
                         if is_on_page && !is_typing {
                             title.update(cx, |field, cx| field.select_everything(cx));
                             field::focus(&title, window, cx);
@@ -2801,7 +2702,7 @@ impl Page for RelaysPage {
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.prices = Self::prices_kept(&self.host, cx);
         // The run shown may have a cost to say now.
-        self.sync_gate(cx);
+        self.sync_run(cx);
         cx.notify();
     }
     const KINDS: ahjo_core::frame::Kinds = ahjo_relays_contract::PAGE_KINDS;
@@ -2851,7 +2752,7 @@ impl Page for RelaysPage {
     fn chords(&self, _: &gpui::App) -> Vec<ahjo_app_kit::chords::Chord> {
         let me = self.me.clone();
         // R for relays, as J is the journal: the Relays panel beside any
-        // page, or put away (desk AH150).
+        // page, or put away (desk AH141).
         vec![
             ahjo_app_kit::chords::Chord::new(
                 "Relays beside, or hide the panel",
@@ -2916,6 +2817,9 @@ impl Page for RelaysPage {
         }
         // What failed while the node was out of reach is asked again.
         if state == Some(ahjo_app_kit::link::client::LinkState::Open) {
+            let closed = self.host.closed(node, "relays", cx);
+            self.state.set_closed(node.as_str(), closed);
+            cx.notify();
             let here = (self.state.selected.as_ref()).is_some_and(|(n, _)| n == node.as_str());
             if here {
                 self.retry_unread(cx);
@@ -2927,7 +2831,6 @@ impl Page for RelaysPage {
         if state.is_none() {
             self.state.nodes.remove(node.as_str());
             self.seen_run_snapshots.remove(node.as_str());
-            self.sync_start_runs(node.as_str(), cx);
             cx.notify();
         }
     }
@@ -2944,14 +2847,15 @@ impl Page for RelaysPage {
             cx.notify();
             return;
         };
-        if let Frame::Runs(runs) = &frame {
+        if let Frame::Runs(read) = &frame
+            && let Some(runs) = read.runs()
+        {
             self.report_new_asks(node, runs, window, cx);
         }
         self.state.apply_frame(node.as_str(), frame);
-        self.sync_start_runs(node.as_str(), cx);
         self.resolve_wanted(cx);
         if kind == ahjo_relays_contract::RUNS_SNAPSHOT {
-            self.sync_gate(cx);
+            self.sync_run(cx);
         }
         if kind == ahjo_relays_contract::SNAPSHOT
             && self
@@ -3229,6 +3133,36 @@ impl Render for RelaysPage {
             }))
             .text_color(t.text)
     }
+}
+
+/// Whether value `i` of an input card must be given: both words, the one that
+/// holds outlined, each with what pressing it sets.
+fn needs(
+    t: &ahjo_app_kit::theme::Theme,
+    of: &'static str,
+    i: usize,
+    required: bool,
+) -> [(gpui::Stateful<Div>, bool); 2] {
+    [("Required", true), ("Optional", false)].map(|(word, sets)| {
+        let selector = format!("{of}-{}-{i}", word.to_lowercase());
+        let kind = if required == sets {
+            Kind::Plain
+        } else {
+            Kind::Quiet
+        };
+        let chip = kit::button(t, gpui::SharedString::from(selector.clone()), word, kind)
+            .debug_selector(move || selector);
+        (chip, sets)
+    })
+}
+
+/// The name of one field of several that make up a value, quieter than the
+/// panel's own labels.
+fn asked(t: &ahjo_app_kit::theme::Theme, name: &'static str) -> Div {
+    div()
+        .text_size(px(size::SMALL))
+        .text_color(t.text2)
+        .child(name)
 }
 
 /// A control held at its own width on the left of the step editor.

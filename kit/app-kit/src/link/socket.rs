@@ -358,6 +358,7 @@ mod tests {
             version: "9".into(),
             protocol: PROTOCOL + 1,
             off: vec![],
+            closed: vec![],
         };
         assert!(refusal(Some(&h)).contains("Upgrade this app"));
         let h = Hello {

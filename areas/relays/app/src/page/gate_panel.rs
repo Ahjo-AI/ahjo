@@ -20,16 +20,8 @@ const SPENT: [(WhenSpent, &str); 2] = [
 ];
 
 impl RelaysPage {
-    /// The gate's tries in the run shown: each verdict, newest last, and
-    /// the answer it waits for from the user; in its details card the
-    /// answers are the card's acts, not buttons here.
-    pub(super) fn gate_run_part(
-        &self,
-        t: &ahjo_app_kit::theme::Theme,
-        gate: &str,
-        in_card: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    /// The gate's tries in the run shown: each verdict, newest last.
+    pub(super) fn gate_run_part(&self, t: &ahjo_app_kit::theme::Theme, gate: &str) -> Option<Div> {
         let run = self.selected_run()?;
         let relay = self.state.relay.as_ref()?;
         let most = canvas::back_loop(relay, gate).and_then(|(_, l)| l.and_then(|l| l.attempts));
@@ -43,8 +35,15 @@ impl RelaysPage {
             .iter()
             .filter(|e| e.gate_id == gate && e.kind == "gate_verdict" && !e.verdict.is_empty())
             .collect();
-        if verdicts.is_empty() && !run.waiting_gates.iter().any(|w| w.gate_id == gate) {
-            part = part.child(div().text_color(t.text2).child("Not reached yet."));
+        let block = run.events.iter().rfind(|e| e.kind == "run_blocked");
+        let is_blocked = run.status == "blocked" && block.is_some_and(|b| b.gate_id == gate);
+        if verdicts.is_empty() && !is_blocked {
+            part = part.child(
+                div()
+                    .debug_selector(|| "gate-run-not-reached".into())
+                    .text_color(t.text2)
+                    .child("Not reached yet."),
+            );
         }
         let problems: Vec<_> = self
             .run
@@ -121,73 +120,15 @@ impl RelaysPage {
                 );
             }
         }
-        if let Some((seq, answers)) = self.gate_answers(gate) {
-            part = part
-                .child(div().text_color(t.needs).child("Waiting for you"))
-                .children(self.run.reasons.get(gate).map(|f| div().child(f.clone())));
-            if !in_card {
-                let mut actions = div().flex().flex_wrap().gap(px(TAB_GAP));
-                for (word, verdict) in answers {
-                    let gate = gate.to_owned();
-                    let kind = if verdict == "pass" {
-                        Kind::Primary
-                    } else {
-                        Kind::Plain
-                    };
-                    actions = actions.child(
-                        kit::button(
-                            t,
-                            SharedString::from(format!("panel-gate-{verdict}")),
-                            word,
-                            kind,
-                        )
-                        .debug_selector(move || format!("panel-gate-{verdict}"))
-                        .on_click(
-                            cx.listener(move |p, _, _, cx| p.verdict(&gate, seq, verdict, cx)),
-                        ),
-                    );
-                }
-                part = part.child(actions);
-            }
+        if is_blocked {
+            part = part.child(
+                div()
+                    .debug_selector(|| "gate-run-blocked".into())
+                    .text_color(t.needs)
+                    .child("The run is blocked here"),
+            );
         }
         Some(part.pb(px(TAB_GAP)).border_b_1().border_color(t.divider))
-    }
-
-    /// The answers gate `gate` waits for from the user in the run shown,
-    /// in the run's own words for what each does, and the request they
-    /// answer; None while it waits for nobody.
-    pub(super) fn gate_answers(&self, gate: &str) -> Option<(u64, [(String, &'static str); 2])> {
-        let run = self.selected_run()?;
-        let relay = self.state.relay.as_ref()?;
-        let waiting = run
-            .waiting_gates
-            .iter()
-            .find(|w| w.gate_id == gate && w.pick.is_none())?;
-        let (mut approve, mut reject) = ("Approve".to_owned(), "Send back".to_owned());
-        if let Some(flow::FlowStep {
-            kind: flow::FlowStepKind::Gate { pass, fail, .. },
-            ..
-        }) = flow::build(relay)
-            .sections
-            .iter()
-            .flat_map(|s| &s.steps)
-            .find(|s| s.id == gate)
-        {
-            let alone = !crate::store::run_state::project(&run.events)
-                .states
-                .iter()
-                .any(|(id, state)| {
-                    id != gate
-                        && matches!(
-                            state,
-                            crate::store::run_state::CardState::Running
-                                | crate::store::run_state::CardState::Waiting
-                        )
-                });
-            approve = crate::store::gate::route(pass, "Approve", alone).1;
-            reject = crate::store::gate::route(fail, "Send back", alone).1;
-        }
-        Some((waiting.requested_seq, [(approve, "pass"), (reject, "fail")]))
     }
 
     /// Who decides the gate, and what it takes from each kind of decider.
@@ -267,7 +208,7 @@ impl RelaysPage {
         }
         if g.kinds.contains(&GateKind::User) {
             part = part.child(div().text_color(t.text2).child(
-                "This older gate waits for you, so no new run can start. Choose a check or a judge.",
+                "This older gate was yours to decide, which no gate is any more, so no new run can start. Choose a check or a judge.",
             ));
         }
         Some(part)

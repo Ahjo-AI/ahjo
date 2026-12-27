@@ -35,9 +35,6 @@ const EXPECTED: &[&str] = &[
     "run_list",
     "run_show",
     "run_wait",
-    "run_approve",
-    "run_reject",
-    "run_pick",
     "run_resume",
     "run_abort",
     "run_land",
@@ -301,10 +298,8 @@ async fn relay_command_schemas_and_cli_help_match_the_document_surface() {
     let change = &command_schema("relay_edit")["properties"]["changes"];
     let vocabulary: &[(&str, &[&str])] = &[
         ("formation", &["", "solo", "peer", "orchestrated"]),
-        ("kinds", &["code", "judge", "user"]),
         ("outcome", &["", "done", "desk", "rejected"]),
         ("kind", &["", "text", "file", "folder"]),
-        ("user_channel", &["", "notify", "session"]),
         ("when_spent", &["", "stop", "best", "fail"]),
         (
             "harness",
@@ -323,6 +318,13 @@ async fn relay_command_schemas_and_cli_help_match_the_document_surface() {
             &["", "low", "medium", "high", "xhigh", "max", "ultra"],
         ),
     ];
+    // An older relay's file may hold a user gate; no edit offers one.
+    assert!(has_field_enum(
+        document,
+        "kinds",
+        &["code", "judge", "user"]
+    ));
+    assert!(has_field_enum(change, "kinds", &["code", "judge"]));
     for (field, values) in vocabulary {
         assert!(
             has_field_enum(document, field, values),
@@ -372,8 +374,7 @@ async fn relay_command_schemas_and_cli_help_match_the_document_surface() {
     assert_eq!(
         run_verbs,
         [
-            "list", "show", "wait", "approve", "reject", "pick", "resume", "abort", "land",
-            "delete", "read"
+            "list", "show", "wait", "resume", "abort", "land", "delete", "read"
         ]
     );
     for (noun, verb) in [
@@ -826,7 +827,7 @@ async fn author_and_run_with_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn gate_and_abort_commands_act_on_pending_runs() {
+async fn an_abort_records_whoever_aborted() {
     use ahjo_relay_engine::{Ledger, RunEvent};
     let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
         .await
@@ -837,87 +838,6 @@ async fn gate_and_abort_commands_act_on_pending_runs() {
         timestamp: "2026-01-01T00:00:00Z".into(),
         ..Default::default()
     };
-    for (run, verb, pick, actor_arg, expected) in [
-        (
-            "run_approve",
-            "approve",
-            false,
-            Some("agent:alice"),
-            "agent:alice",
-        ),
-        (
-            "run_reject",
-            "reject",
-            false,
-            Some("agent:bob"),
-            "agent:bob",
-        ),
-        ("run_pick", "pick", true, Some("agent:carol"), "agent:carol"),
-        ("run_approve_default", "approve", false, None, "agent:ahjo"),
-        ("run_reject_default", "reject", false, None, "agent:ahjo"),
-        ("run_pick_default", "pick", true, None, "agent:ahjo"),
-        (
-            "run_approve_empty",
-            "approve",
-            false,
-            Some(""),
-            "agent:ahjo",
-        ),
-    ] {
-        let ledger = Ledger::new(
-            node.dir().join("relays/runs").join(format!("{run}.ndjson")),
-            run,
-        );
-        ledger.create(event("run_started")).unwrap();
-        let mut evaluating = event("gate_evaluating");
-        evaluating.gate_id = "review".into();
-        ledger.append(evaluating).unwrap();
-        let mut request = event("user_input_requested");
-        request.gate_id = "review".into();
-        if pick {
-            request.data = json!({"pick":{"candidates":[1,2]}})
-                .as_object()
-                .unwrap()
-                .clone();
-        }
-        ledger.append(request).unwrap();
-        let mut args: Vec<String> = [verb, run, "review", "--seq", "3"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        if pick {
-            args.extend(["--attempt".into(), "1".into()]);
-        }
-        if let Some(actor) = actor_arg {
-            args.extend(["--actor".into(), actor.into()]);
-        }
-        args.extend(["--node".into(), format!("{}/", node.url()), "--json".into()]);
-        let mut output = Vec::new();
-        assert_eq!(
-            ahjo_node_kit::cli::run("run", &args, &mut output)
-                .await
-                .unwrap(),
-            0,
-            "{args:?}"
-        );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&output).unwrap()["run_id"],
-            run
-        );
-        let events = ledger.read().unwrap();
-        let decision = events
-            .iter()
-            .find(|e| e.kind == "user_verdict_recorded")
-            .unwrap();
-        assert_eq!(decision.actor, expected, "{verb}");
-        assert_eq!(decision.data["decided_by"], expected, "{verb}");
-        if !pick {
-            assert_eq!(
-                decision.data["verdict"],
-                if verb == "approve" { "pass" } else { "fail" }
-            );
-        }
-    }
     // An abort records whoever aborted, and no reason it was not given.
     for (id, actor, expected) in [
         ("run_abort", None, "agent:ahjo"),
@@ -1772,6 +1692,76 @@ async fn relay_show_resolves_seat_settings_and_names_the_session() {
     assert_eq!(step["seats"][0]["harness"], "openai-codex");
     assert_eq!(step["seats"][0]["effort"], "ultra");
     assert_eq!(step["seats"][0]["session"], "seatdemo-write-<run>");
+    node.stop().await;
+}
+
+/// A run that cannot be read is named beside the others, whatever part of
+/// them was asked for; a chat gets the first few.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_cannot_be_read_are_named_in_the_list() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
+        .await
+        .unwrap();
+    let folder = node.dir().join("relays/runs");
+    std::fs::create_dir_all(&folder).unwrap();
+    let started = json!({
+        "ts": "2026-12-01T00:00:00Z", "run_id": "run_a", "seq": 1, "type": "run_started",
+        "actor": "user", "relay_id": "rly_a", "data": {"relay_slug": "a"},
+    });
+    std::fs::write(folder.join("run_a.ndjson"), format!("{started}\n")).unwrap();
+    let list = async |args: Value| node.call("run_list", args).await.unwrap();
+    assert!(list(json!({})).await.get("unread").is_none());
+    for n in 0..7 {
+        std::fs::write(folder.join(format!("run_torn{n}.ndjson")), "torn").unwrap();
+    }
+    let every = [
+        json!({}),
+        json!({"relay": "another"}),
+        json!({"from": 4_000_000_000_000_u64}),
+        json!({"limit": 1}),
+        json!({"full": true}),
+    ];
+    for args in every {
+        let listed = list(args.clone()).await;
+        let unread = listed["unread"].as_array().unwrap();
+        assert_eq!(unread.len(), 7, "{args}: {listed}");
+        assert_eq!(unread[0]["run_id"], "run_torn0");
+        assert_eq!(
+            unread[0]["why"],
+            "run_torn0.ndjson, line 1, column 5: cut off before its end. Repair it, or move the \
+             run's files (run_torn0.*) out of the relays' runs folder"
+        );
+        let folder = node.dir().display().to_string();
+        assert!(!listed.to_string().contains(&folder), "{listed}");
+    }
+    let listed = list(json!({})).await;
+    assert_eq!(
+        (&listed["total"], listed["runs"].as_array().unwrap().len()),
+        (&json!(1), 1)
+    );
+    let short = list(json!({"full": false})).await;
+    assert_eq!(short["unread"].as_array().unwrap().len(), 5, "{short}");
+    let said = short["shortened"].as_str().unwrap();
+    assert!(
+        said.contains("2 more runs that could not be read: full"),
+        "{said}"
+    );
+    // Why never quotes the file, which holds what the agents were told.
+    let typed = started.to_string().replace("\"user\"", "[\"sk-secret\"]");
+    let typed = typed
+        .replace("run_a", "run_0")
+        .replace("\"seq\":1", "\"seq\":\"sk-secret\"");
+    std::fs::write(folder.join("run_0.ndjson"), format!("{typed}\n")).unwrap();
+    for args in [json!({}), json!({"full": false})] {
+        let listed = list(args).await;
+        let why = listed["unread"][0]["why"].as_str().unwrap();
+        assert!(why.starts_with("run_0.ndjson, line 1, column "), "{why}");
+        assert!(
+            why.contains(": a field is missing or has the wrong type. Repair it"),
+            "{why}"
+        );
+        assert!(!listed.to_string().contains("sk-secret"), "{listed}");
+    }
     node.stop().await;
 }
 

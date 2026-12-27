@@ -67,14 +67,20 @@ pub struct News {
     pub partial: Option<PartialIndex>,
 }
 
-/// Whether the brain's commits are pushed.
+/// Whether the brain and its remote keep up with each other.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Pushes {
-    /// They are, or there is nowhere to push them.
+    /// They do, or there is no remote.
     #[default]
     Fine,
-    /// Some are not: all of it in a line, and what to do.
+    /// Some commits are not pushed: all of it in a line, and what to do.
     Failed(String),
+    /// Every commit is, but a lock that Git left stands in the way of pulls:
+    /// which, and what to do.
+    Locked(String),
+    /// Only a lock that Git left keeps it from packing the history: which,
+    /// and what to do.
+    Unpacked(String),
     /// A node cannot tell.
     Untold,
 }

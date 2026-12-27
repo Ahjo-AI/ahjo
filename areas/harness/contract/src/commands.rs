@@ -44,6 +44,8 @@ pub struct ReadFile {
 
 /// Find the skills an agent in a folder can use, by words in their name or description.
 ///
+/// A skill that is only for when the user asks for it by name is found only by its whole name.
+///
 /// Example: ahjo skill search ~/code/ahjo --query review
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +59,8 @@ pub struct SearchSkills {
 }
 
 /// Use a skill by name: read its instructions as an agent in the folder gets them, with the names of its other files.
+///
+/// Read a skill that is only for when the user asks for it by name only when they did.
 ///
 /// Example: ahjo skill read ~/code/ahjo grilling
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -79,6 +83,9 @@ pub struct SkillsFound {
 pub struct FoundSkill {
     pub name: String,
     pub description: String,
+    /// When it may be used, if not whenever it fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

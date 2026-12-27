@@ -342,7 +342,7 @@ async fn the_first_skill_of_a_name_is_used_and_one_of_a_plugin_that_is_off_is_no
     assert_eq!(
         stand(&v, "skills"),
         want(&[
-            of(own.join("quiet"), "off"),
+            of(own.join("quiet"), "later"),
             of(w.project.join(".agents/skills/both"), "start"),
             of(w.dir.join("_agents/skills/both"), "off"),
             of(config.join("skills/both"), "off"),
@@ -350,7 +350,7 @@ async fn the_first_skill_of_a_name_is_used_and_one_of_a_plugin_that_is_off_is_no
             of(theirs.join("quiet"), "off"),
             of(theirs.join("spare-old"), "start"),
             of(theirs.join("spare"), "off"),
-            of(theirs.join("wait"), "off"),
+            of(theirs.join("wait"), "later"),
             of(own.join("odd"), "off"),
             of(w.dir.join(".agents/skills/tidy"), "off"),
             of(off.clone(), "off"),
@@ -359,6 +359,10 @@ async fn the_first_skill_of_a_name_is_used_and_one_of_a_plugin_that_is_off_is_no
     );
     assert_eq!(v["skills"][1]["description"], "Use it: often");
     assert_eq!(v["skills"][6]["description"], "a");
+    assert_eq!(
+        why(&v, "skills", &own.join("quiet/SKILL.md")),
+        "only when asked for by name"
+    );
     let said = why(&v, "skills", &off.join("SKILL.md"));
     assert!(said.contains(&p(&switch)), "{said}");
 

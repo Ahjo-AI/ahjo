@@ -37,7 +37,6 @@ pub fn validate(relay: &Relay, agents: &SavedAgentStore, harnesses: &Harnesses) 
     errors.extend(outputs::port_kind_findings(relay));
     errors.extend(outputs::relay_output_findings(relay));
     errors.extend(wiring::input_card_findings(relay));
-    errors.extend(wiring::unsupported_user_channels(relay));
     errors.extend(staffing::findings(relay, agents, harnesses));
 
     let warnings = &mut report.warnings;
@@ -60,10 +59,9 @@ fn possessive(name: &str) -> String {
 
 /// Capabilities the runtime cannot execute, independent of incomplete drafts.
 pub(crate) fn unsupported(relay: &Relay) -> Vec<ahjo_relay_model::Finding> {
-    let mut findings: Vec<_> = steps::shape_findings(relay)
+    let findings: Vec<_> = steps::shape_findings(relay)
         .into_iter()
         .filter(|finding| finding.code == ahjo_relay_model::Code::UnsupportedStep)
         .collect();
-    findings.extend(wiring::unsupported_user_channels(relay));
     findings
 }

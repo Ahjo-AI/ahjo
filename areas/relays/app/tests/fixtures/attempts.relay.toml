@@ -1,6 +1,6 @@
 schema = 9
 id = "msn_gated"
-slug = "pick"
+slug = "attempts"
 title = "Gated"
 rev = 1
 [[input_card]]
@@ -27,7 +27,10 @@ effort = "medium"
 [[gate]]
 id = "gate_review"
 title = "Review"
-kinds = ["user"]
+kinds = ["code"]
+check = "output_absent"
+check_version = "1"
+check_value = "lab-fake output"
 [[end]]
 id = "end_done"
 title = "Done"
@@ -58,4 +61,4 @@ id = "lim_cap"
 title = "Cap"
 scope = "fmn_work"
 attempts = 2
-when_spent = "best"
+when_spent = "fail"

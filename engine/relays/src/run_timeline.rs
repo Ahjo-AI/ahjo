@@ -3,6 +3,7 @@
 //! the moments between. The ledger is the only witness: what an agent did
 //! inside its turn (a queue, a CI watch) is its conversation's to tell.
 use crate::RunEvent;
+use ahjo_relay_model::old_user_gates::{ANSWERED, ASKED};
 use ahjo_relay_model::{
     MarkKind, RunTimeline, SpanEnd, SpanKind, TimelineMark, TimelineSpan, named_paths, plain_reason,
 };
@@ -164,10 +165,10 @@ pub fn project_timeline(run_id: &str, events: &[RunEvent]) -> RunTimeline {
                     ..mark(MarkKind::Verdict, &event.gate_id)
                 });
             }
-            "user_input_requested" if !event.gate_id.is_empty() => {
+            ASKED if !event.gate_id.is_empty() => {
                 waits.entry(event.gate_id.clone()).or_insert(now.clone());
             }
-            "user_verdict_recorded" if !event.gate_id.is_empty() => {
+            ANSWERED if !event.gate_id.is_empty() => {
                 if let Some(from) = waits.remove(&event.gate_id) {
                     timeline.spans.push(TimelineSpan::new(
                         SpanKind::WaitForUser,

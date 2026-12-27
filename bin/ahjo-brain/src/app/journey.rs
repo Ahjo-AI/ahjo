@@ -861,6 +861,37 @@ fn the_foot_says_whether_commits_are_pushed(cx: &mut TestAppContext) {
     shown(cx, "pushes");
 }
 
+/// A lock that a killed Git left, which brain status names, is said where a
+/// failed push is.
+#[gpui::test]
+fn the_foot_says_that_a_lock_stops_pulls(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let remote = made.dir.join("remote");
+    let remote = remote.to_str().unwrap();
+    made.git(&["init", "-q", "--bare", remote]);
+    made.git(&["remote", "add", "origin", remote]);
+    made.git(&["push", "-q", "-u", "origin", "HEAD:main"]);
+    let lock = made.pages().join(".git/refs/remotes/origin/main.lock");
+    let left = std::fs::File::create(&lock).unwrap();
+    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+    left.set_modified(ago).unwrap();
+    let (app, cx) = open((&made, &server.url), 1440., None, cx);
+    // The remote is looked at after a commit through the server.
+    let brain = made.at(&[&server.url]);
+    let foam = brain.write("sea/foam.md", "# Foam\n", "Add", Over::Nothing);
+    ahjo_app_kit::link::server::runtime()
+        .block_on(foam)
+        .unwrap();
+    until(cx, "the foot to say that Git's lock blocks pulls", |cx| {
+        app.update(cx, |a, cx| a.look_again(cx));
+        app.read_with(cx, |a, _| match &a.news.pushes {
+            Pushes::Failed(text) | Pushes::Locked(text) => text.contains("main.lock"),
+            _ => false,
+        })
+    });
+    shown(cx, "pushes");
+}
+
 /// The page Brain was opened on is opened once it comes, also when the brain
 /// said before its first page that nothing had changed.
 #[gpui::test]

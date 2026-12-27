@@ -2,6 +2,7 @@
 //! A value is a scalar, a list in brackets, or a list written one `- item`
 //! a line.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -69,6 +70,8 @@ impl Fields {
         if split.is_open {
             read.errors.push("frontmatter is not closed".into());
         }
+        // Where each field is in the list.
+        let mut places: HashMap<String, usize> = HashMap::new();
         // The field whose value was left out, so a list may follow.
         let mut open: Option<String> = None;
         let lines = split.front.lines();
@@ -81,9 +84,9 @@ impl Fields {
                 let (value, error) = scalar(item[1].trim());
                 read.errors
                     .extend(error.map(|error| format!("{name}: {error}")));
-                match read.fields.iter_mut().find(|(known, _)| known == name) {
-                    Some((_, Value::Many(items))) => items.push(value),
-                    Some((_, empty)) => *empty = Value::Many(vec![value]),
+                match places.get(name).map(|at| &mut read.fields[*at].1) {
+                    Some(Value::Many(items)) => items.push(value),
+                    Some(empty) => *empty = Value::Many(vec![value]),
                     None => {}
                 }
                 continue;
@@ -104,14 +107,17 @@ impl Fields {
                 open = Some(name.to_owned());
             }
             let is_once = name == "expires" || Relation::named(name).is_some();
-            match read.fields.iter_mut().find(|(known, _)| known == name) {
-                Some((_, held)) => {
+            match places.get(name) {
+                Some(at) => {
                     if is_once {
                         read.errors.push(format!("{name}: field is repeated"));
                     }
-                    *held = value;
+                    read.fields[*at].1 = value;
                 }
-                None => read.fields.push((name.to_owned(), value)),
+                None => {
+                    places.insert(name.to_owned(), read.fields.len());
+                    read.fields.push((name.to_owned(), value));
+                }
             }
         }
         read

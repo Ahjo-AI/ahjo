@@ -28,6 +28,7 @@ use axum::response::Response;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
+use crate::closed::{Closed, refusal};
 use crate::{AgentTools, Command, Effect};
 
 pub use calls::Commands;
@@ -68,6 +69,7 @@ tokio::task_local! {
     static CONNECTOR_FILES: Option<std::sync::Arc<crate::config::ConnectorFiles>>;
     static CONNECTOR_SET: Option<String>;
     static CHAT: Option<String>;
+    static NO_READ: bool;
 }
 
 /// Whether the call the current command runs for came through the
@@ -82,6 +84,22 @@ tokio::task_local! {
 /// withheld from it.
 pub fn through_connectors() -> bool {
     CONNECTOR.try_with(|c| *c).unwrap_or(false)
+}
+
+/// Whether the caller of the current command may also read: a product's chat
+/// that the user let only write or ask may not, so an answer to it tells
+/// nothing of what others wrote. True for any other caller. It fails open
+/// outside a call, as [`through_connectors`] does.
+pub fn may_read() -> bool {
+    !NO_READ.try_with(|no| *no).unwrap_or(false)
+}
+
+/// `work` for a caller that may read, or not ([`may_read`]).
+pub(crate) fn reading<F: std::future::Future>(
+    may: bool,
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    NO_READ.scope(!may, work)
 }
 
 /// The file policy for the current config-defined connector, if any.
@@ -117,6 +135,7 @@ pub fn transport() -> Option<Transport> {
 pub fn carry<F: std::future::Future>(work: F) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
     let connector = through_connectors();
+    let work = reading(may_read(), work);
     let work = CONNECTOR_SET.scope(
         connector_set(),
         CONNECTOR.scope(
@@ -147,7 +166,9 @@ pub async fn blocking<R: Send + 'static>(
     let chat = chat();
     let sender = crate::from::sender();
     let work = move || crate::from::sync_scope(sender, work);
+    let no_read = !may_read();
     tokio::task::spawn_blocking(move || {
+        let work = || NO_READ.sync_scope(no_read, work);
         CONNECTOR_SET.sync_scope(set, || {
             CONNECTOR.sync_scope(connector, || {
                 CONNECTOR_FILES.sync_scope(files, || {
@@ -180,6 +201,8 @@ pub(crate) struct Group {
     pub commands: Vec<Command>,
     /// The MCP server whose tools a set may forward in its place.
     pub upstream: Option<std::sync::Arc<Upstream>>,
+    /// What a set that serves it says of it ([`crate::Area::hint`]).
+    pub hint: Option<&'static str>,
 }
 
 /// A tool set as served: its tools, found among the groups, and its own.
@@ -252,6 +275,8 @@ pub(crate) struct Mcp {
     sets: Vec<Set>,
     /// Areas the config turned off, named when a client asks for one.
     off: Vec<&'static str>,
+    /// Areas that could not open their stored data, named with why.
+    closed: std::sync::Arc<[Closed]>,
     /// What the connectors' door keeps and tells ([`notice`]).
     door: Option<notice::Door>,
 }
@@ -269,6 +294,7 @@ impl Mcp {
         node: NodeId,
         groups: Vec<Group>,
         off: Vec<&'static str>,
+        closed: &[Closed],
         sets: &[ToolSet],
         told: &crate::config::NodeSection,
     ) -> Mcp {
@@ -296,6 +322,9 @@ impl Mcp {
                 let forward: Vec<_> = set.forward.iter().filter_map(served).collect();
                 let relays = sets::Relays {
                     every: reached.clone(),
+                    closed: (closed.iter().filter(|area| !set.leaves(area.area)))
+                        .cloned()
+                        .collect(),
                     node: node.clone(),
                     vocabulary: set.vocabulary,
                     runs: sets::Runs::of(set),
@@ -303,6 +332,11 @@ impl Mcp {
                     once: once.clone(),
                     forward: forward.clone(),
                 };
+                let mut instructions = (set.instructions)(told);
+                for hint in (groups.iter().filter(|g| !set.leaves(g.name))).filter_map(|g| g.hint) {
+                    instructions.push(' ');
+                    instructions.push_str(hint);
+                }
                 // A command of an area turned off is not there to serve.
                 let served = |names: &[&str]| {
                     let command = |name| reached.iter().find(|c| c.name == name).cloned();
@@ -313,7 +347,7 @@ impl Mcp {
                 Set {
                     name: set.name.into(),
                     files: None,
-                    instructions: (set.instructions)(told),
+                    instructions,
                     tools: served(set.tools),
                     unlisted: served(set.unlisted),
                     leaves: groups
@@ -337,6 +371,7 @@ impl Mcp {
             untooled: Vec::new(),
             sets,
             off,
+            closed: closed.into(),
             door: None,
         }
     }
@@ -639,6 +674,9 @@ impl Mcp {
                 None if self.off.contains(&name) => {
                     return Err(format!("the area {name} is turned off on this node"));
                 }
+                None if let Some(area) = self.closed.iter().find(|area| area.area == name) => {
+                    return Err(area.said.to_string());
+                }
                 None if self.sets.iter().any(|s| visible(s) && s.name == name) => {
                     return Err(format!("{PATH}/{name} is a tool set of its own"));
                 }
@@ -800,6 +838,17 @@ impl Mcp {
         })
     }
 
+    /// Why `name`, which [`Mcp::command`] does not find on `reach`, is
+    /// refused when its area is closed. A set says it of what it reaches.
+    fn closed(&self, reach: &Reach, name: &str) -> Option<ahjo_core::Error> {
+        let Reach::Set(at) = reach else {
+            return refusal(&self.closed, name);
+        };
+        let set = &self.sets[*at];
+        let name = sets::now_called(&set.renamed, name).unwrap_or(name);
+        refusal(&set.relays.as_ref()?.closed, name)
+    }
+
     /// The command whose answer a call of `tool` with `args` gives: the
     /// tool's own, or the one `command_read` or `command_change` relays to.
     fn answering<'a>(
@@ -830,6 +879,14 @@ impl Mcp {
         params["_meta"]
             .get(crate::from::META)
             .and_then(|said| serde_json::from_value(said.clone()).ok())
+    }
+
+    /// Whether a `tools/call` with `params` says that the user pressed it in
+    /// another app. A chat or an agent session cannot.
+    fn by_user(&self, caller: &rpc::Caller, params: &Value) -> bool {
+        !caller.connector
+            && self.sender(caller, params).is_none()
+            && params["_meta"][ahjo_core::view::BY_USER] == true
     }
 
     /// The chat a node says it passes this call on for ([`FOR_CHAT`]). A

@@ -8,7 +8,10 @@
 //! made here, with a stand-in terminal.
 
 use ahjo_app_kit::frame::{Cover, Layer, Status};
-use ahjo_app_kit::popup::{self, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
+use ahjo_app_kit::menu::MenuRow;
+use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick, Outside, Popup, PopupId, Spot};
+use ahjo_app_kit::theme::theme;
+use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::{Build, Host, Mounted, Page, mount};
 use ahjo_app_shell::Shell;
 use gpui::{
@@ -61,6 +64,8 @@ struct Pad {
     may_close: Rc<Cell<bool>>,
     /// Unsaved work that holds the window open.
     dirty: Option<String>,
+    /// The rows of its menu button that ran.
+    ran: Vec<&'static str>,
     /// What the popup the page draws itself holds the keyboard with.
     held: FocusHandle,
     /// The page no longer draws that popup's content.
@@ -220,6 +225,24 @@ impl Render for Pad {
                         p.open_tall(spot, cx)
                     })),
             )
+            .child(
+                div().absolute().top(px(10.)).left(px(600.)).child(
+                    pane::act(theme(cx), "more", "…")
+                        .debug_selector(|| "more".into())
+                        .on_popup(
+                            MouseButton::Left,
+                            self.host.menu_from(cx.weak_entity(), |_, _, cx| {
+                                let row = |name: &'static str| {
+                                    let me = cx.weak_entity();
+                                    MenuRow::new(name, move |_, cx| {
+                                        let _ = me.update(cx, |p, _| p.ran.push(name));
+                                    })
+                                };
+                                vec![row("First"), row("Second")]
+                            }),
+                        ),
+                ),
+            )
     }
 }
 
@@ -235,6 +258,7 @@ fn pad(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
             forms: vec![],
             may_close: Rc::new(Cell::new(true)),
             dirty: None,
+            ran: vec![],
             held: cx.focus_handle(),
             gone: false,
         }
@@ -279,6 +303,51 @@ fn start(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, Ent
     cx.update(|window, cx| window.focus(&term, cx));
     cx.run_until_parked();
     (shell, cx, pad)
+}
+
+/// The "…" of a head opened from the keyboard as from the mouse
+/// (ahjo-f0xq): its menu starts on the first row, Escape gives the keyboard
+/// back to the button, and a click opens it once, nothing lit.
+#[gpui::test]
+fn a_menu_button_answers_the_keyboard(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let key = |cx: &mut VisualTestContext, key: &'static str| {
+        cx.simulate_keystrokes(key);
+        let keystroke = gpui::Keystroke::parse(key).expect("a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    };
+    let ran = |cx: &mut VisualTestContext| pad.update(cx, |p, _| std::mem::take(&mut p.ran));
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let depth = |cx: &mut VisualTestContext| frame.read_with(cx, |f, _| f.stack.iter().count());
+
+    // The page's only button that Tab stops on.
+    key(cx, "tab");
+    key(cx, "enter");
+    assert_eq!(depth(cx), 1, "Enter opens it");
+    key(cx, "enter");
+    assert_eq!(ran(cx), ["First"], "its first row had the keyboard");
+    assert_eq!(depth(cx), 0, "and the same Enter does not open it again");
+
+    key(cx, "space");
+    key(cx, "escape");
+    assert_eq!(depth(cx), 0);
+    key(cx, "space");
+    key(cx, "down");
+    key(cx, "enter");
+    assert_eq!(
+        ran(cx),
+        ["Second"],
+        "Escape left the keyboard on the button"
+    );
+    assert_eq!(pad.read_with(cx, |p, _| p.presses), 0);
+
+    let term = pad.read_with(cx, |p, _| p.term.clone());
+    cx.update(|window, cx| window.focus(&term, cx));
+    click(cx, "more");
+    assert_eq!(depth(cx), 1, "a click opens one menu");
+    key(cx, "enter");
+    assert!(ran(cx).is_empty(), "with nothing lit");
 }
 
 #[gpui::test]
@@ -750,6 +819,40 @@ fn a_failure_is_in_sight_while_a_layer_covers_the_window(cx: &mut TestAppContext
             pad.update(cx, |p, cx| p.host.close_layer("covering", cx));
         }
     }
+}
+
+/// A layer the page shows through (Peek) keeps its size and place, and so
+/// do its terminal's rows and those behind it: what is said stands over the
+/// corner only, and the rest of the foot is still the layer's (ahjo-a7e3).
+#[gpui::test]
+fn what_is_said_moves_no_layer_the_page_shows_through(cx: &mut TestAppContext) {
+    let (shell, cx, pad) = start(cx);
+    let frame = shell.read_with(cx, |s, cx| s.hub().read(cx).frame.clone());
+    let page = drawn(cx, "term").expect("the page");
+    let pressed = Rc::new(Cell::new(0));
+    let view = cx.new(|_| Covering {
+        pressed: pressed.clone(),
+    });
+    let layer = Layer::new("covering", view).see_through();
+    pad.update(cx, |p, cx| p.host.layer(layer, cx));
+    frame.update(cx, |f, cx| {
+        f.status = None;
+        cx.notify();
+    });
+    let whole = drawn(cx, "covering").expect("the layer");
+
+    frame.update(cx, |f, cx| f.report(Status::new("A command asks"), cx));
+    let status = drawn(cx, "status").expect("what is said");
+    assert_eq!(drawn(cx, "covering"), Some(whole), "it keeps its room");
+    assert_eq!(drawn(cx, "term"), Some(page), "and the page its own");
+    assert!(status.bottom() <= page.bottom() && status.right() <= page.right());
+    // Beside the notice nothing lies over the foot.
+    press(cx, point(status.left() - px(20.), status.center().y));
+    assert_eq!(pressed.get(), 1, "the layer hears a press beside it");
+    // On top of the layer, it takes its own.
+    click(cx, "status-close");
+    assert!(drawn(cx, "status").is_none(), "closed");
+    assert_eq!(pressed.get(), 1);
 }
 
 /// A layer that is one button to its foot, where notices stand.

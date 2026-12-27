@@ -351,6 +351,7 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         if let Some(answer) = crate::from::scope(sender, forwarded).await {
             return answer;
         }
+        let closed = mcp.closed(reach, name);
         // An unknown name could be anything, so the log doesn't echo it; the
         // connectors' private record keeps it, as a chat's fumble.
         call_log::record(
@@ -369,9 +370,14 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
                     super::notice::call_id(),
                     super::notice::Started::now(),
                     false,
-                    Err("unknown tool".to_owned()),
+                    Err(closed
+                        .as_ref()
+                        .map_or_else(|| "unknown tool".to_owned(), Error::to_string)),
                 ),
             );
+        }
+        if let Some(closed) = closed {
+            return Ok(content(Err(closed), None));
         }
         let elsewhere = mcp.elsewhere(reach, name);
         return Err(Failed::new(
@@ -390,6 +396,7 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .and_then(|answering| super::image_field(&answering.output_schema))
         .map(str::to_owned);
     let run = mcp.invoke(caller, sender, name, command, args);
+    let run = crate::from::scope_by_user(mcp.by_user(caller, params), run);
     let outcome = super::CHAT
         .scope(mcp.passed_on_for(caller, params), run)
         .await;

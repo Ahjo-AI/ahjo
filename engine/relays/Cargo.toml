@@ -33,9 +33,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 workspace = true
 
 [features]
-# Starts that do not refuse a gate the user decides, as a node did before
-# nobody could put the user on a gate: `Coordinator::start_relay_as_old_node`,
-# and every start in a state directory holding an `old-node-runs` file.
+# Starts that do not refuse a limit that waits for the user when it is spent,
+# as a node did before AH160: `Coordinator::start_relay_as_old_node`, and
+# every start in a state directory holding an `old-node-runs` file.
 # Tests use it to make the runs such a node left waiting. Only
 # dev-dependencies turn it on.
 old-node-runs = []

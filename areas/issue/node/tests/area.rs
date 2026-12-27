@@ -296,5 +296,5 @@ async fn cli_lists_shows_and_creates_a_work_item() {
         "{refused:#}"
     );
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }

@@ -1,0 +1,40 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 with medium effort · Claude Max
+ ▝▝   ▝▝   /work
+
+
+❯ Use AskUserQuestion once with two questions in the one call. First: Which house should stand there? Header House,
+  single choice, options Cabin and Tent, each with a preview field holding a small text drawing. Second: Which animals
+  live there? Header Animals, multiSelect true, options Seal, Swan, Moose. Then stop.
+  ⎿  Invalid tool parameters
+
+● The tool doesn't accept a preview field, so I'll put the small drawings in the option descriptions instead.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  House ✔   Animals ✔   Submit
+
+  Which animals live there?
+  ❯ 1. [✔] Seal
+           A seal that lives near water
+    2. [ ] Swan
+           A swan that lives on a lake or pond
+    3. [ ] Moose
+           A moose that lives in forests
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+

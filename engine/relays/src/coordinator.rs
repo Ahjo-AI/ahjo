@@ -86,11 +86,21 @@ pub(crate) struct Control {
     /// What the worker could not record of how the run ended, and why, for
     /// an abort waiting on it to answer with.
     pub unrecorded: Mutex<Option<String>>,
-    /// The worker has nothing to do until it is woken (the run waits on a
-    /// gate, say): it reads no flag again before then. Tests wait for it
+    /// The worker has nothing to do until it is woken (a step works,
+    /// say): it reads no flag again before then. Tests wait for it
     /// before they act on a run that waits.
     #[cfg(test)]
     pub idle: AtomicBool,
+}
+/// What the start could not take up. It refuses to open until a start takes
+/// it up, and nothing else does.
+#[derive(Default)]
+pub(crate) struct SetAside {
+    /// Why the `runs` folder could not be listed: then no run was taken up.
+    pub folder: Option<String>,
+    /// By run id, why its files could not be migrated (ledger_migrate.rs) or
+    /// the run not recovered (run_recovery.rs).
+    pub runs: BTreeMap<String, String>,
 }
 pub(crate) struct Inner {
     pub root: PathBuf,
@@ -106,9 +116,7 @@ pub(crate) struct Inner {
     pub workers: Arc<()>,
     pub controls: Mutex<BTreeMap<String, Arc<Control>>>,
     pub recovered: Mutex<BTreeMap<(String, String), crate::StepResult>>,
-    /// Runs whose old ledgers could not be migrated, with why: each refuses
-    /// to open, and nothing else does (ledger_migrate.rs).
-    pub unmigrated: BTreeMap<String, String>,
+    pub set_aside: Mutex<SetAside>,
     pub subscribers: tokio::sync::broadcast::Sender<RunProjection>,
 }
 impl Drop for Inner {
@@ -119,10 +127,28 @@ impl Drop for Inner {
         let _ = self.lock.unlock();
     }
 }
+/// Why no run was taken up, without where the folder is, for a chat can read
+/// it.
+fn unlisted(error: &io::Error) -> String {
+    let reason = format!(
+        "runs could not be listed when Ahjo started ({error}), so none was taken up; restart Ahjo once the folder can be read"
+    );
+    eprintln!("ahjo: {reason}");
+    reason
+}
 #[derive(Clone)]
 pub struct Coordinator {
     pub(crate) inner: Arc<Inner>,
 }
+/// The runs a node holds, from [`Coordinator::read_all`], or in short from
+/// [`Coordinator::summaries`].
+pub struct RunsHeld<Run = RunProjection> {
+    /// Those that read, the oldest first.
+    pub runs: Vec<Run>,
+    /// The id of each that does not, with why.
+    pub unread: Vec<(String, crate::Error)>,
+}
+
 impl Coordinator {
     /// The repositories this node's config names, which a step may work in.
     pub fn repositories(&self) -> Vec<String> {
@@ -182,14 +208,22 @@ impl Coordinator {
                 .create(true)
                 .truncate(false)
                 .open(root.join("coordinator.lock"))?;
-            lock.try_lock().map_err(|e| {
-                io::Error::other(format!(
-                    "another coordinator owns this state directory: {e}"
-                ))
+            lock.try_lock().map_err(|e| match e {
+                std::fs::TryLockError::WouldBlock => io::Error::other(crate::Error::new(
+                    "coordinator_held",
+                    format!("another coordinator owns this state directory: {e}"),
+                )),
+                std::fs::TryLockError::Error(e) => e,
             })?;
-            std::fs::create_dir_all(root.join("runs"))?;
-            let unmigrated = crate::ledger_migrate::migrate(&root.join("runs"))?;
-            crate::run_folder::upgrade(root)?;
+            let runs = root.join("runs");
+            let mut set_aside = SetAside::default();
+            match std::fs::create_dir_all(&runs)
+                .and_then(|()| crate::ledger_migrate::migrate(&runs))
+            {
+                Ok(refused) => set_aside.runs = refused,
+                Err(error) => set_aside.folder = Some(unlisted(&error)),
+            }
+            crate::run_folder::upgrade(root, &mut set_aside.runs);
             let (subscribers, _) = tokio::sync::broadcast::channel(128);
             let coordinator = Self {
                 inner: Arc::new(Inner {
@@ -203,11 +237,15 @@ impl Coordinator {
                     workers: Arc::new(()),
                     controls: Mutex::new(BTreeMap::new()),
                     recovered: Mutex::new(BTreeMap::new()),
-                    unmigrated,
+                    set_aside: Mutex::new(set_aside),
                     subscribers,
                 }),
             };
-            coordinator.recover()?;
+            if coordinator.listed().is_ok()
+                && let Err(error) = coordinator.recover()
+            {
+                coordinator.inner.set_aside.lock().unwrap().folder = Some(unlisted(&error));
+            }
             Ok(coordinator)
         })()
         .map_err(crate::error::io)
@@ -238,6 +276,25 @@ impl Coordinator {
             }
         }
     }
+    /// Refuses while the start could not list the runs.
+    fn listed(&self) -> io::Result<()> {
+        match &self.inner.set_aside.lock().unwrap().folder {
+            Some(reason) => Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone())),
+            None => Ok(()),
+        }
+    }
+    /// Why each thing the start could not take up was set aside, for whoever
+    /// tells the user.
+    pub fn set_aside(&self) -> Vec<String> {
+        let set_aside = self.inner.set_aside.lock().unwrap();
+        (set_aside.folder.iter())
+            .cloned()
+            .chain(
+                (set_aside.runs.iter())
+                    .map(|(id, why)| format!("run {id} was not taken up: {why}")),
+            )
+            .collect()
+    }
     pub(crate) fn ledger(&self, id: &str) -> io::Result<Ledger> {
         if !id.starts_with("run_") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return Err(io::Error::new(
@@ -245,7 +302,8 @@ impl Coordinator {
                 "invalid run id",
             ));
         }
-        if let Some(reason) = self.inner.unmigrated.get(id) {
+        self.listed()?;
+        if let Some(reason) = self.inner.set_aside.lock().unwrap().runs.get(id) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone()));
         }
         Ok(Ledger::new(
@@ -254,12 +312,15 @@ impl Coordinator {
         ))
     }
     pub fn run(&self, id: &str) -> Result<RunProjection, crate::Error> {
-        // An id no run could have is no run either.
-        if self
-            .ledger(id)
-            .is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput)
-            || self.ledger(id).is_ok_and(|ledger| !ledger.path().exists())
-        {
+        let is_run = match self.ledger(id) {
+            // A file that cannot be looked at may still be there.
+            Ok(ledger) => (ledger.path().try_exists()).map_err(|error| {
+                crate::error::io(crate::ledger::unopened(ledger.path(), id, &error))
+            })?,
+            // An id no run could have is no run either.
+            Err(error) => error.kind() != io::ErrorKind::InvalidInput,
+        };
+        if !is_run {
             return Err(crate::Error::new(
                 "not_found",
                 format!("there is no run {id:?} on this node; ahjo run list shows its runs"),
@@ -276,32 +337,56 @@ impl Coordinator {
     pub fn frozen_relay(&self, id: &str) -> Result<ahjo_relay_model::Relay, crate::Error> {
         (|| -> io::Result<ahjo_relay_model::Relay> {
             let ledger = self.ledger(id)?;
-            if !ledger.path().exists() {
+            if !ledger.path().try_exists()? {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "run not found"));
             }
-            let path = self
-                .inner
-                .root
-                .join("runs")
-                .join(format!("{id}.snapshot.toml"));
-            ahjo_relay_model::Relay::parse(&std::fs::read_to_string(path)?)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+            crate::fault::frozen_relay(&self.inner.root.join("runs"), id)
         })()
         .map_err(crate::error::io)
     }
-    /// The run a start with this client key made, if any.
+    /// The run a start with this client key made, if any. Of a run that
+    /// cannot be read its first event alone tells; when that is there and
+    /// cannot be understood, the run may be the one, and a second must not
+    /// be started.
     fn started_by_request(&self, key: &str) -> Result<Option<String>, AdmissionFailure> {
+        use crate::ledger::MadeWith;
+        let mut unknown = None;
         for entry in std::fs::read_dir(self.inner.root.join("runs"))? {
-            let name = entry?.file_name();
-            let name = name.to_string_lossy();
-            if let Some(id) = name.strip_suffix(".ndjson")
-                && let Ok(p) = self.run(id).map_err(crate::error::to_io)
-                && p.request_id == key
-            {
-                return Ok(Some(id.to_string()));
+            let path = entry?.path();
+            let Some(id) = path
+                .file_name()
+                .and_then(|name| name.to_str()?.strip_suffix(".ndjson"))
+            else {
+                continue;
+            };
+            let made_with = match self.run(id) {
+                Ok(run) => run.request_id,
+                Err(error) if error.code == "not_found" => continue,
+                Err(_) => match crate::ledger::made_with(&path) {
+                    MadeWith::Key(key) => key,
+                    MadeWith::Nothing => continue,
+                    MadeWith::Unknown(fault) => {
+                        unknown.get_or_insert_with(|| (id.to_owned(), fault));
+                        continue;
+                    }
+                },
+            };
+            if made_with == key {
+                return Ok(Some(id.to_owned()));
             }
         }
-        Ok(None)
+        let Some((id, fault)) = unknown else {
+            return Ok(None);
+        };
+        Err(AdmissionFailure::Refused(ahjo_core::Error::new(
+            "run_unread",
+            format!(
+                "nothing was started: {}, so this request_id may have made that run already. \
+                 Repair it and restart the node. Only if that run did not do this work, move its \
+                 files ({id}.*) out of the relays' runs folder instead, then start again",
+                fault.what(&id, "ndjson")
+            ),
+        )))
     }
     pub fn events(&self, id: &str) -> Result<Vec<ahjo_relay_model::PublicEvent>, crate::Error> {
         (|| -> io::Result<Vec<ahjo_relay_model::PublicEvent>> {
@@ -317,12 +402,49 @@ impl Coordinator {
         })()
         .map_err(crate::error::io)
     }
+    /// Every run that can be read, the oldest first, and each that cannot
+    /// with why. No `runs` folder is no runs; one that cannot be listed is
+    /// the error, which a chat can read, so it does not say where the folder
+    /// is.
+    pub fn read_all(&self) -> Result<RunsHeld, crate::Error> {
+        self.listed().map_err(crate::error::io)?;
+        let mut runs = Vec::new();
+        let mut unread = Vec::new();
+        let ids = crate::links::names_in(&self.inner.root.join("runs"), ".ndjson")
+            .map_err(|error| crate::Error::new("io", format!("runs: {error}")))?;
+        for id in ids {
+            match self.run(&id) {
+                Ok(run) => runs.push(run),
+                // Gone since it was listed, or a file no run could have.
+                Err(error) if error.code == "not_found" => {}
+                Err(error) => unread.push((id, error)),
+            }
+        }
+        runs.sort_by(|a, b| {
+            let parse = |value: &str| {
+                time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            };
+            (parse(&a.started_at), &a.run_id).cmp(&(parse(&b.started_at), &b.run_id))
+        });
+        Ok(RunsHeld { runs, unread })
+    }
+    /// The runs that can be read, in short.
     pub fn list(
         &self,
         relay: Option<&str>,
         needs_you: bool,
     ) -> Result<Vec<RunSummary>, crate::Error> {
-        (|| -> io::Result<Vec<RunSummary>> {
+        Ok(self.summaries(relay, needs_you)?.runs)
+    }
+    /// [`Coordinator::list`], with every run that cannot be read: whose it
+    /// is, and whether it needs the user, cannot be told.
+    pub fn summaries(
+        &self,
+        relay: Option<&str>,
+        needs_you: bool,
+    ) -> Result<RunsHeld<RunSummary>, crate::Error> {
+        (|| -> io::Result<RunsHeld<RunSummary>> {
             let filter = relay.map(|name| {
                 Store::new(&self.inner.root)
                     .resolve(name)
@@ -330,30 +452,10 @@ impl Coordinator {
                     .and_then(|slug| Store::new(&self.inner.root).read_relay(&slug).ok())
                     .map(|m| m.id)
             });
-            let mut views = Vec::new();
-            for entry in std::fs::read_dir(self.inner.root.join("runs"))? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if let Some(id) = name.strip_suffix(".ndjson")
-                    && let Ok(p) = self.run(id).map_err(crate::error::to_io)
-                {
-                    views.push(p);
-                }
-            }
-            views.sort_by(|a, b| {
-                let parse = |value: &str| {
-                    time::OffsetDateTime::parse(
-                        value,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .ok()
-                };
-                (parse(&a.started_at), &a.run_id).cmp(&(parse(&b.started_at), &b.run_id))
-            });
+            let RunsHeld { runs, unread } = self.read_all().map_err(crate::error::to_io)?;
             let mut counts = BTreeMap::new();
             let mut summaries = Vec::new();
-            for p in views {
+            for p in runs {
                 let number = counts.entry(p.relay_id.clone()).or_insert(0);
                 *number += 1;
                 if let Some(expected) = &filter
@@ -361,9 +463,7 @@ impl Coordinator {
                 {
                     continue;
                 }
-                if needs_you
-                    && (p.r#final || !["blocked", "waiting_user"].contains(&p.status.as_str()))
-                {
+                if needs_you && (p.r#final || p.status != "blocked") {
                     continue;
                 }
                 let text = p
@@ -425,7 +525,10 @@ impl Coordinator {
                     sessions,
                 });
             }
-            Ok(summaries)
+            Ok(RunsHeld {
+                runs: summaries,
+                unread,
+            })
         })()
         .map_err(crate::error::io)
     }
@@ -435,36 +538,16 @@ impl Coordinator {
     pub fn start_step(&self, request: RunStart) -> Result<String, AdmissionFailure> {
         self.start(request, true, false)
     }
-    /// Starts a relay as a node did before nobody could put the user on a
-    /// gate: a gate the user decides is not refused. Tests use it to make
-    /// the runs such a node left waiting, which this node still carries to
-    /// their end.
+    /// Starts a relay as an older node did, whose spent limits may wait for
+    /// the user. Tests use it to make the runs such a node left waiting.
     #[cfg(any(test, feature = "old-node-runs"))]
     pub fn start_relay_as_old_node(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        let id = self.start(request, false, true)?;
-        // Its run resumes as that node's did, too.
-        std::fs::write(self.old_node_run(&id), "")?;
-        Ok(id)
+        self.start(request, false, true)
     }
-    #[cfg(any(test, feature = "old-node-runs"))]
-    fn old_node_run(&self, id: &str) -> PathBuf {
-        self.inner.root.join("runs").join(format!("{id}.old-node"))
-    }
-    /// Whether an older node started this run: it resumes without refusing
-    /// a gate the user decides.
-    #[cfg(any(test, feature = "old-node-runs"))]
-    pub(crate) fn run_made_by_old_node(&self, id: &str) -> bool {
-        self.made_by_old_node() || self.old_node_run(id).exists()
-    }
-    #[cfg(not(any(test, feature = "old-node-runs")))]
-    pub(crate) fn run_made_by_old_node(&self, _id: &str) -> bool {
-        false
-    }
-    /// Whether a test made this state directory as a node did before
-    /// nobody could put the user on a gate (an `old-node-runs` file in it):
-    /// its runs start as that node's did. Tests that drive a run through a
-    /// node, where they cannot call [`Self::start_relay_as_old_node`], use
-    /// it.
+    /// Whether a test made this state directory as an older node's (an
+    /// `old-node-runs` file in it): its runs start as that node's did. Tests
+    /// that drive a run through a node, where they cannot call
+    /// [`Self::start_relay_as_old_node`], use it.
     #[cfg(any(test, feature = "old-node-runs"))]
     fn made_by_old_node(&self) -> bool {
         self.inner.root.join("old-node-runs").exists()
@@ -485,6 +568,7 @@ impl Coordinator {
                 "coordinator is shutting down".into(),
             ));
         }
+        self.listed()?;
         // Admission is serialized, so a repeat of a start still being
         // admitted waits here and then finds the run it made.
         if !request.request_id.is_empty()
@@ -505,8 +589,8 @@ impl Coordinator {
         let relay = edit.relay;
         // A one-step run never reaches a gate, so only a whole run refuses
         // a gate the user decides.
-        if !single && !old_node && !self.made_by_old_node() {
-            crate::authoring::refuse_user_gates(&relay).map_err(AdmissionFailure::Refused)?;
+        if !single {
+            crate::old_user_gates::refuse_starting(&relay).map_err(AdmissionFailure::Refused)?;
         }
         // A limit applies to one step alone too.
         if !old_node && !self.made_by_old_node() {

@@ -4,7 +4,8 @@
 //! ended, and decides for itself with [`ahjo_admission::decide`].
 //!
 //! `ahjo host run` and `ahjo host change` ([`command`]) ask it, in a state
-//! folder they are given: heavy and gpu-lock still admit this machine's jobs.
+//! folder they are given. Where Host is in charge, heavy and gpu-lock start
+//! and change their jobs through the two.
 //! Every path, limit and time is given by the caller, so nothing here knows
 //! the machine's own.
 //!

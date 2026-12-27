@@ -11,6 +11,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[allow(dead_code)]
+mod run_support;
+
 struct Scratch(std::path::PathBuf);
 impl Scratch {
     fn new() -> Self {
@@ -1500,21 +1503,23 @@ fn a_schema_two_frozen_relay_and_selected_step_run_replay_after_upgrade() {
 #[test]
 fn a_run_recorded_with_human_words_is_upgraded_once_when_the_coordinator_opens() {
     let dir = Scratch::new();
-    let path = dir.0.join("relays/hello.relay.toml");
-    let relay = std::fs::read_to_string(&path).unwrap()
-        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\n[[end]]")
-        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"");
-    let relay = format!(
-        "{relay}\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n"
-    );
-    std::fs::write(path, relay).unwrap();
+    std::fs::write(
+        dir.0.join("relays/hello.relay.toml"),
+        run_support::gated_relay(
+            "kinds = [\"code\"]\ncheck = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"hello\"",
+        ),
+    )
+    .unwrap();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
-    let id = c.start_relay_as_old_node(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while c.run(&id).unwrap().status != "waiting_user" {
-        assert!(Instant::now() < deadline, "the run never reached its gate");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let id = c.start_relay(request()).unwrap();
+    wait_final(&c, &id);
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    drop(c);
+    // As an older node left it, aborted at the gate it asked the user at.
+    run_support::left_at_a_user_gate(&dir.0, &id);
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    c.abort(&id, "user", "").unwrap();
     c.shutdown(Instant::now() + Duration::from_secs(10))
         .unwrap();
     let before = c.run(&id).unwrap();
@@ -2110,6 +2115,79 @@ fn a_start_repeated_with_its_request_id_answers_the_run_it_made() {
     assert_eq!(c.list(None, false).unwrap().len(), 2);
 }
 
+/// The run it made may not be readable by then (ahjo-vdko): its first event
+/// still tells whose it is, and without that nothing is started.
+#[test]
+fn a_start_repeated_beside_an_unread_run_starts_no_second_one() {
+    let dir = Scratch::new();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let keyed = |key: &str| RunStart {
+        request_id: key.into(),
+        ..request()
+    };
+    let first = c.start_relay(keyed("req-1")).unwrap();
+    wait_final(&c, &first);
+    let ledger = dir.0.join("runs").join(format!("{first}.ndjson"));
+    let whole = std::fs::read_to_string(&ledger).unwrap();
+    std::fs::write(&ledger, &whole[..whole.len() - 5]).unwrap();
+    assert!(c.run(&first).is_err());
+    assert_eq!(c.start_relay(keyed("req-1")).unwrap(), first);
+    // It is known not to be this one's.
+    let second = c.start_relay(keyed("req-2")).unwrap();
+    assert_ne!(second, first);
+    wait_final(&c, &second);
+
+    let (_, rest) = whole.split_at(20);
+    std::fs::write(&ledger, format!("sk-secret{rest}")).unwrap();
+    let ahjo_relay_engine::AdmissionFailure::Refused(error) =
+        c.start_relay(keyed("req-1")).unwrap_err()
+    else {
+        panic!("the start is refused");
+    };
+    assert_eq!(error.code, "run_unread");
+    let file = format!("nothing was started: {first}.ndjson, line 1, column 1: not valid JSON");
+    assert!(error.message.starts_with(&file), "{}", error.message);
+    // Moved away first, a run that did the work would have it done again.
+    let todo = format!(
+        "Repair it and restart the node. Only if that run did not do this work, move its files \
+         ({first}.*) out of the relays' runs folder instead"
+    );
+    assert!(error.message.contains(&todo), "{}", error.message);
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    // Another run is surely the one, or no key was given.
+    assert_eq!(c.start_relay(keyed("req-2")).unwrap(), second);
+    let third = c.start_relay(request()).unwrap();
+    wait_final(&c, &third);
+
+    // A node that died as it wrote the first event had sent out no work.
+    for (key, left) in [("req-3", &whole[..20]), ("req-4", "")] {
+        std::fs::write(&ledger, left).unwrap();
+        let started = c.start_relay(keyed(key)).unwrap();
+        wait_final(&c, &started);
+    }
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// `run show` tells a chat why the relay a run froze cannot be read.
+#[test]
+fn a_broken_frozen_relay_is_named_and_not_quoted() {
+    let dir = Scratch::new();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let id = c.start_relay(request()).unwrap();
+    wait_final(&c, &id);
+    let file = dir.0.join("runs").join(format!("{id}.snapshot.toml"));
+    std::fs::write(file, "schema = 9\nkey sk-secret here\n").unwrap();
+    let error = c.frozen_relay(&id).unwrap_err();
+    let told = format!("{id}.snapshot.toml, line 2, column 5: not valid TOML. Repair it");
+    assert!(error.message.starts_with(&told), "{}", error.message);
+    assert!(!error.message.contains("sk-secret"), "{}", error.message);
+    // Its worker may still write in the folder that goes now.
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
 /// The reopened coordinator resumed the run itself, as #123 decided.
 fn resumed_after_restart(root: &std::path::Path, id: &str) -> bool {
     ahjo_relay_engine::Ledger::new(root.join("runs").join(format!("{id}.ndjson")), id)
@@ -2135,9 +2213,10 @@ fn shutdown_block_taken_up_by_restart(root: &std::path::Path, id: &str) -> bool 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
+async fn wait_reports_a_block_once_and_wakes_concurrent_drivers() {
     use ahjo_relay_engine::WaitUntil;
     use std::sync::Condvar;
+    /// Held until released; the first attempt then fails, the next works.
     struct HeldLab(Arc<(std::sync::Mutex<bool>, Condvar)>);
     impl Executor for HeldLab {
         fn execute_step(
@@ -2150,18 +2229,13 @@ async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
             while !*released {
                 released = signal.wait(released).unwrap();
             }
+            if execution.attempt == 1 {
+                return Err(ahjo_relay_engine::Error::new("io", "the seat fell over"));
+            }
             LabExecutor.execute_step(execution, sink)
         }
     }
     let dir = Scratch::new();
-    let path = dir.0.join("relays/hello.relay.toml");
-    let relay = std::fs::read_to_string(&path).unwrap()
-        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\n[[end]]")
-        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"");
-    let relay = format!(
-        "{relay}\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n"
-    );
-    std::fs::write(path, relay).unwrap();
     let held = Arc::new((std::sync::Mutex::new(false), Condvar::new()));
     let c = Coordinator::open(
         &dir.0,
@@ -2169,7 +2243,7 @@ async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
         Box::new(HeldLab(held.clone())),
     )
     .unwrap();
-    let id = c.start_relay_as_old_node(request()).unwrap();
+    let id = c.start_relay(request()).unwrap();
     let mut waiters = Vec::new();
     for _ in 0..20 {
         let c = c.clone();
@@ -2185,12 +2259,12 @@ async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
     held.1.notify_all();
     let mut cursor = 0;
     for waiter in waiters {
-        // A driver the gate did not wake answers "timeout" when its own
+        // A driver the block did not wake answers "timeout" when its own
         // ten seconds are up, so no clock is held against the step here:
-        // how long the step takes to reach the gate is the machine's.
+        // how long the step takes to fail is the machine's.
         let answer = waiter.await.unwrap();
         assert_eq!(answer.outcome, "needs-you");
-        assert_eq!(answer.run.waiting_gates[0].gate_id, "gate_review");
+        assert_eq!(answer.run.status, "blocked");
         cursor = answer.cursor;
     }
     let timeout = c
@@ -2203,8 +2277,7 @@ async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
         .await
         .unwrap();
     assert_eq!(timeout.outcome, "timeout");
-    assert_eq!(timeout.run.status, "waiting_user");
-    let seq = timeout.run.waiting_gates[0].requested_seq;
+    assert_eq!(timeout.run.status, "blocked");
     let c2 = c.clone();
     let id2 = id.clone();
     let changed = tokio::spawn(async move {
@@ -2217,16 +2290,15 @@ async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
         .await
         .unwrap()
     });
-    c.record_verdict(
-        &id,
-        "gate_review",
-        ahjo_relay_model::UserVerdict {
-            requested_seq: seq,
-            verdict: "pass".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    // The worker that blocked the run may still be letting go of it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Err(error) = c.resume(&id, Default::default()) {
+        assert!(
+            error.code == "conflict" && Instant::now() < deadline,
+            "{error}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let answer = changed.await.unwrap();
     assert!(answer.cursor > cursor);
     let final_answer = c

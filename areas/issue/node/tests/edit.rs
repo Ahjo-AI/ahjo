@@ -166,7 +166,7 @@ async fn an_edit_changes_only_the_fields_it_names() {
     assert_eq!(stored(&dir, "ed-2", "title"), "T2");
     assert_eq!(stored(&dir, "ed-2", "status"), "open");
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 /// A Bead's acceptance criteria, notes and design are fields of their own:
@@ -296,7 +296,7 @@ async fn a_text_changed_since_the_edit_started_is_not_written_over() {
         );
     }
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -351,7 +351,7 @@ async fn refusals_name_what_was_wrong() {
     assert_eq!(error.code, "no_store", "{}", error.message);
     assert!(error.message.contains("bd init"), "{}", error.message);
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -485,7 +485,7 @@ async fn comments_are_added_and_read_back_newest_last() {
     }
     assert!(writes(&dir).is_empty());
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 /// After a change a chat gets the item in short, with what the change was in
@@ -534,7 +534,7 @@ async fn a_change_answers_in_short_with_what_it_changed() {
     assert_eq!(whole["family"].as_array().unwrap().len(), 13, "{whole}");
     assert_eq!(whole["comments"].as_array().unwrap().len(), 2);
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 /// A store without a readable Dolt manifest is read once per watch, so a
@@ -570,7 +570,7 @@ async fn a_comment_reaches_the_watchers_of_a_store_without_a_manifest() {
     counted(1).await;
     drop(ws);
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -627,7 +627,7 @@ async fn a_claim_is_refused_while_someone_else_holds_it() {
         "not_claimable"
     );
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -755,7 +755,7 @@ async fn links_are_made_shown_and_removed() {
         );
     }
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -838,7 +838,7 @@ async fn pages_hold_every_item_exactly_once() {
     }
     assert_eq!(found, ["pg-1", "pg-10", "pg-11", "pg-12"]);
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 /// As [`build`], giving up on bd sooner than the 30 s a node waits.
@@ -925,7 +925,7 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
     assert!(reported.contains(report), "{reported}");
     assert!(reported.contains("report_move"), "{reported}");
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 /// The fake bd answers valid JSON for text of many lines, as bd does.
@@ -953,5 +953,5 @@ async fn text_of_several_lines_with_quotes_and_backslashes_reads_back() {
         "{listed}"
     );
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }

@@ -82,6 +82,9 @@ pub struct Session {
     pub seat: Option<SizingPane>,
     #[serde(default)]
     pub windows: Option<u32>,
+    /// Clients attached other than nodes of Ahjo, such as an SSH session.
+    /// Left out until it is counted anew after this client connected: an
+    /// older count may lack one who attached since.
     #[serde(default)]
     pub foreign: Option<u32>,
     #[serde(default)]
@@ -117,6 +120,10 @@ pub struct Session {
     /// too old to say, which a reader takes as private.
     #[serde(default)]
     pub private: Option<bool>,
+    /// Its tmux server does not answer: the rest is as it last was. Said
+    /// only while it is so; an older reader passes over it.
+    #[serde(default)]
+    pub silent: bool,
     /// What its agent last reported through its hooks.
     #[serde(default)]
     pub event: Option<AgentEvent>,
@@ -320,6 +327,9 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
         if let Some(private) = session.private {
             json.push_str(&format!(",\"private\":{private}"));
         }
+        if session.silent {
+            json.push_str(",\"silent\":true");
+        }
         if let Some(active) = session.active {
             json.push_str(&format!(",\"active\":{active}"));
         }
@@ -505,6 +515,7 @@ pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {
             why: match b.get(4)? {
                 0 => Untaken::AgentQuit,
                 1 => Untaken::GivenUp,
+                2 => Untaken::NoAnswer,
                 _ => return None,
             },
         },
@@ -544,6 +555,14 @@ mod tests {
     }
 
     #[test]
+    fn decodes_each_reason_keys_went_nowhere() {
+        for why in [Untaken::AgentQuit, Untaken::GivenUp, Untaken::NoAnswer] {
+            let told = decode(&crate::input_untaken(7, why));
+            assert!(matches!(told, Some(Down::InputUntaken { pane: 7, why: w }) if w == why));
+        }
+    }
+
+    #[test]
     fn decodes_a_screen_and_output() {
         assert_eq!(
             decode(&screen(7, 120, 40, b"hi")),
@@ -560,6 +579,21 @@ mod tests {
             decode(&input).is_none(),
             "an up frame kind is not a down frame"
         );
+    }
+
+    #[test]
+    fn a_silent_server_is_said_only_while_it_is() {
+        let session = |silent| Session {
+            id: "$1".into(),
+            name: "a".into(),
+            silent,
+            ..Session::default()
+        };
+        let listed = [session(true), session(false)];
+        let frame = sessions(&listed);
+        assert_eq!(decode(&frame), Some(Down::Sessions(listed.to_vec())));
+        let said = String::from_utf8_lossy(&frame).matches("silent").count();
+        assert_eq!(said, 1, "a frame without it is as it was");
     }
 
     #[test]

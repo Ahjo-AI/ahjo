@@ -170,7 +170,7 @@ async fn a_trusted_project_gives_a_file_a_folder_from_its_root_and_its_skills_go
             (w.project.join(".agents/skills/both/SKILL.md"), "off"),
             (copy, "start"),
             (own.join("skills/tidy/SKILL.md"), "off"),
-            (own.join("skills/quiet/SKILL.md"), "off"),
+            (own.join("skills/quiet/SKILL.md"), "later"),
             (own.join("skills/both/SKILL.md"), "off"),
         ])
     );
@@ -340,7 +340,7 @@ async fn the_home_folder_lists_a_skill_once_and_a_bare_repository_has_no_root() 
         stand(&v, "skills"),
         want(&[
             (own.join("tidy/SKILL.md"), "start"),
-            (own.join("quiet/SKILL.md"), "off"),
+            (own.join("quiet/SKILL.md"), "later"),
             (own.join("both/SKILL.md"), "start"),
         ])
     );

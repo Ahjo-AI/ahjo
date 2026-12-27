@@ -272,20 +272,21 @@ impl Executor for Locking {
     }
 }
 #[test]
-fn failed_publication_does_not_request_a_user_verdict() {
+fn failed_publication_does_not_reach_the_gate() {
     let root = Scratch::new();
     let settings = setup(&root);
     std::fs::write(
         root.0.join("relays/hello.relay.toml"),
-        gated_relay("kinds = [\"user\"]"),
+        gated_relay(
+            "kinds = [\"code\"]\ncheck = \"output_contains\"\ncheck_version = \"1\"\ncheck_value = \"hello\"",
+        ),
     )
     .unwrap();
     let c = Coordinator::open(&root.0, settings, Box::new(Locking)).unwrap();
-    let id = c.start_relay_as_old_node(request()).unwrap();
+    let id = c.start_relay(request()).unwrap();
     let p = wait(&c, &id);
     assert_eq!(p.status, "blocked");
-    assert!(p.waiting_gates.is_empty());
-    assert!(!p.events.iter().any(|e| e.kind == "user_input_requested"));
+    assert!(!p.events.iter().any(|e| e.kind == "gate_evaluating"));
     let primary = root.0.join("worktrees").join(&id);
     let lock = git(&primary, &["rev-parse", "--git-path", "index.lock"]);
     std::fs::remove_file(lock).unwrap();
@@ -300,16 +301,11 @@ fn failed_publication_does_not_request_a_user_verdict() {
             Err(e) => panic!("{e}"),
         }
     }
-    loop {
-        let p = c.run(&id).unwrap();
-        if !p.waiting_gates.is_empty() {
-            break;
-        }
-        assert!(!p.r#final && p.status != "blocked" && Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(turns(&root, &id).len(), 1);
-    c.abort(&id, "user", "stop").unwrap();
+    let p = wait(&c, &id);
+    assert_eq!(p.status, "succeeded");
+    // The work was done once; only its publication was made again.
+    let worked = (p.events.iter()).filter(|e| e.kind == "card_started" && e.card_id == "fmn_work");
+    assert_eq!(worked.count(), 1);
     assert!(turns(&root, &id).is_empty());
 }
 

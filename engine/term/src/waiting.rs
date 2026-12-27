@@ -12,10 +12,16 @@
 //! that carry no numbers (`>`, `❯`), right over a footer that says how to
 //! choose (`↑/↓ Navigate · enter Confirm`, `Enter to confirm · Esc to
 //! cancel`); their composers carry the same marks, so there the menu's
-//! shape and its footer decide. Harness completion hooks (CHROTE
-//! 2's `needs-input` event) can become a second source later.
+//! shape and its footer decide. Codex's questions and forms carry a heading
+//! of their own (`Question 1/2 (2 unanswered)`), and some take words rather
+//! than an option, so there the heading and the footer decide. A message
+//! that starts `1. ` is drawn as a marked option is; the composer below it
+//! tells it from one.
 
+mod choices;
 pub mod harness;
+
+pub use choices::{Choice, Choices, Takes, choices};
 
 /// The rows at the bottom of the screen that may hold the marked option.
 /// Below it come the other options, the footer, and maybe a status line.
@@ -34,24 +40,15 @@ const MAX_QUESTION: usize = 200;
 /// as when a narrow pane cuts it.
 pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let drawn: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    // The rows with text, each with whether a blank row came before it.
-    let mut blank = false;
-    let mut heads = vec![];
-    let rows: Vec<&str> = drawn
-        .iter()
-        .copied()
-        .map(unframe)
-        .filter(|row| {
-            let empty = row.is_empty();
-            if !empty {
-                heads.push(blank);
-            }
-            blank = empty;
-            !empty
-        })
-        .collect();
+    let (rows, heads) = with_text(drawn.iter().copied());
+    if let Some(form) = codex_form(&rows) {
+        return Some(form_asks(&form, &rows, &heads));
+    }
     let bottom = rows.len().saturating_sub(MARK_WITHIN);
-    let numbered = (bottom..rows.len()).rev().find(|&i| marked_option(rows[i]));
+    let numbered = (bottom..rows.len())
+        .rev()
+        .find(|&i| marked_option(rows[i]))
+        .filter(|_| !is_above_composer(&drawn));
     let menu = unnumbered_menu(&drawn)
         .filter(|menu| numbered.is_none() || is_below_numbered(&drawn, menu));
     let Some(marked) = numbered.filter(|_| menu.is_none()) else {
@@ -69,12 +66,7 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
         .iter()
         .filter_map(|row| option_text(row))
         .any(|text| text.starts_with("Yes") || text.starts_with("No"));
-    let footer = rows[marked..].iter().any(|row| {
-        let row = row.to_lowercase();
-        row.contains("esc to cancel")
-            || row.contains("enter to confirm")
-            || (row.contains("enter") && row.contains("esc"))
-    });
+    let footer = rows[marked..].iter().any(|row| menu_footer(row));
     if !answers && !footer {
         return None;
     }
@@ -90,6 +82,86 @@ pub fn waiting<'a>(rows: impl IntoIterator<Item = &'a str>) -> Option<String> {
     }
     let heading = (above..first).rev().find(|&i| heads[i]);
     Some(heading.map_or(asked, |i| clip(rows[i].to_owned())))
+}
+
+/// One of Codex's questions (`Question 1/2 (2 unanswered)`) or a connector's
+/// form it shows (`Field 1/5 (2 required unanswered)`), by its rows.
+struct Form {
+    heading: usize,
+    footer: usize,
+}
+
+/// How many rows of text at the bottom of the screen may hold a form's
+/// footer, which a narrow pane wraps.
+const FORM_FOOTER: usize = 4;
+
+/// The row of a form's footer, which says how to submit, at the bottom of
+/// `rows` (those with text, unframed) with no composer below it.
+fn form_footer(rows: &[&str]) -> Option<usize> {
+    let footer = rows.iter().rposition(|row| row.contains(" to submit"))?;
+    let last = footer + FORM_FOOTER >= rows.len()
+        && !(rows[footer..].iter()).any(|row| row.starts_with(['›', '❯']));
+    last.then_some(footer)
+}
+
+/// The form at the bottom of `rows`, or `None`: its heading, and under it
+/// its footer.
+fn codex_form(rows: &[&str]) -> Option<Form> {
+    let footer = form_footer(rows)?;
+    let heading = rows[..footer].iter().rposition(|row| form_heading(row))?;
+    Some(Form { heading, footer })
+}
+
+/// What `form` asks: the first paragraph under its heading.
+fn form_asks(form: &Form, rows: &[&str], heads: &[bool]) -> String {
+    // A connector's form names its server before it asks.
+    let first = form.heading + 1;
+    let first = first + usize::from(rows[first].starts_with("Server: "));
+    let mut asks = String::new();
+    for at in first..form.footer {
+        let answer = rows[at].starts_with('›') || option_text(rows[at]).is_some();
+        if answer || (at > first && heads[at]) {
+            break;
+        }
+        if !asks.is_empty() {
+            asks.push(' ');
+        }
+        asks.push_str(rows[at]);
+    }
+    clip(asks)
+}
+
+/// `Question 1/2 (2 unanswered)`, `Field 1/1`, `Question 1/1 · page 2/3`, or
+/// in a pane too small for the whole question `page 2/10 · Q1/1`, with the
+/// time left in place of the `Q1/1` where it answers itself.
+fn form_heading(row: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let of = |n: &str| (n.split_once('/')).is_some_and(|(at, of)| number(at) && number(of));
+    if let Some((page, which)) = (row.strip_prefix("page ")).and_then(|row| row.split_once(" · "))
+    {
+        return of(page)
+            && (which.strip_prefix('Q').is_some_and(of) || which.starts_with("auto-resolves in "));
+    }
+    let Some(rest) = (row.strip_prefix("Question ")).or_else(|| row.strip_prefix("Field ")) else {
+        return false;
+    };
+    let (count, more) = rest.split_once(' ').unwrap_or((rest, "("));
+    (more.starts_with('(') || more.starts_with("· ")) && of(count)
+}
+
+/// The rows with text, unframed, and for each whether a blank row came
+/// before it.
+fn with_text<'a>(drawn: impl Iterator<Item = &'a str>) -> (Vec<&'a str>, Vec<bool>) {
+    let mut blank = false;
+    let (mut rows, mut heads) = (vec![], vec![]);
+    for row in drawn.map(unframe) {
+        if !row.is_empty() {
+            rows.push(row);
+            heads.push(blank);
+        }
+        blank = row.is_empty();
+    }
+    (rows, heads)
 }
 
 /// A menu whose options carry no numbers, in rows as drawn.
@@ -147,6 +219,43 @@ fn is_below_numbered(rows: &[&str], menu: &Menu) -> bool {
         .any(|row| marked_option(unframe(row)))
 }
 
+/// Whether a composer is drawn below the lowest marked numbered row of
+/// `rows`, which is then a message already sent, or one quoted: a harness
+/// draws no composer under a menu that has the keys. A composer is a mark in
+/// the first column, a boxed one (Grok's), or two rules around text that no
+/// mark starts (Pi's). With a menu's footer or, between rules, an option
+/// below that, the screen does not tell, and the row counts as a menu's.
+fn is_above_composer(rows: &[&str]) -> bool {
+    let Some(marked) = rows.iter().rposition(|row| marked_option(unframe(row))) else {
+        return false;
+    };
+    let below = &rows[marked + 1..];
+    let rule = |row: &&str| row.starts_with('─') && row.ends_with('─');
+    let footer = |rows: &[&str]| rows.iter().any(|row| menu_footer(row));
+    (0..below.len()).any(|i| {
+        let after = &below[i + 1..];
+        let boxed = below[i].trim_start().starts_with(['│', '┃', '║'])
+            && unframe(below[i]).starts_with(['❯', '›']);
+        if boxed || below[i].starts_with(['❯', '›']) {
+            return !footer(after);
+        }
+        if !rule(&below[i]) || !after.iter().any(rule) {
+            return false;
+        }
+        // Antigravity's own footer says `esc to cancel` while it works.
+        after[0].starts_with('>')
+            || !footer(after) && !after.iter().any(|row| option_text(row.trim()).is_some())
+    })
+}
+
+/// Whether a row says how to choose from a numbered menu, or leave it.
+fn menu_footer(row: &str) -> bool {
+    let row = row.to_lowercase();
+    row.contains("esc to cancel")
+        || row.contains("enter to confirm")
+        || (row.contains("enter") && row.contains("esc"))
+}
+
 /// The marks a chosen option may carry over this footer of a menu whose
 /// options carry no numbers, or `None` if the row is no such footer.
 /// Antigravity marks it `>` over `↑/↓ Navigate · enter Confirm`; Claude
@@ -178,25 +287,6 @@ fn unnumbered_option(row: &str, marks: &[char]) -> Option<usize> {
     let text = row.trim_start();
     let rest = text.strip_prefix(marks)?.strip_prefix(' ')?;
     (!rest.trim().is_empty() && option_text(rest).is_none()).then(|| row.len() - text.len())
-}
-
-/// The keys that choose option `n` (from 1) of a menu whose options are
-/// not numbered (Antigravity's, Claude Code's folder-trust question):
-/// arrows from the marked option to it, then Enter. `None` when the screen
-/// shows no such menu, or it has no option `n`; a numbered menu's key is
-/// its number.
-pub fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
-    let rows: Vec<&str> = rows.into_iter().map(str::trim_end).collect();
-    let menu = unnumbered_menu(&rows)?;
-    let to = n.checked_sub(1).filter(|&to| to < menu.count)?;
-    let arrow: &[u8] = if to > menu.marked {
-        b"\x1b[B"
-    } else {
-        b"\x1b[A"
-    };
-    let mut keys = arrow.repeat(to.abs_diff(menu.marked));
-    keys.push(b'\r');
-    Some(keys)
 }
 
 /// A row without a box's side borders, trimmed.
@@ -287,13 +377,23 @@ fn ends_sentence(row: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn fixture(name: &str) -> Option<String> {
+    /// The keys of option `n` of a menu whose options carry no numbers.
+    fn menu_keys<'a>(rows: impl IntoIterator<Item = &'a str>, n: usize) -> Option<Vec<u8>> {
+        let told = choices(rows)?.told;
+        let chosen = told.into_iter().find(|choice| choice.number == n)?;
+        chosen.keys.ends_with(b"\r").then_some(chosen.keys)
+    }
+
+    fn text(name: &str) -> String {
         let path = format!(
             "{}/tests/fixtures/waiting/{name}",
             env!("CARGO_MANIFEST_DIR")
         );
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        waiting(text.lines())
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn fixture(name: &str) -> Option<String> {
+        waiting(text(name).lines())
     }
 
     #[test]
@@ -302,10 +402,130 @@ mod tests {
             fixture("claude-trust.txt").as_deref(),
             Some("Is this a project you created or one you trust?")
         );
+        for (name, asked) in [
+            ("claude-ask.txt", "Which colour should the island be?"),
+            ("claude-ask-several.txt", "Which animals live there?"),
+            ("claude-ask-several-next.txt", "Which animals live there?"),
+        ] {
+            assert_eq!(fixture(name).as_deref(), Some(asked), "{name}");
+        }
         assert_eq!(
             fixture("claude-permission.txt").as_deref(),
             Some("Do you want to proceed?")
         );
+    }
+
+    /// A recorded screen's rows, without their colours.
+    fn plain(name: &str) -> Vec<String> {
+        let bare = |row: &str| {
+            let mut parts = row.split("\x1b[");
+            let first = parts.next().unwrap_or_default().to_owned();
+            parts.fold(first, |row, part| {
+                row + part
+                    .split_once(|c: char| c.is_ascii_alphabetic())
+                    .map_or("", |p| p.1)
+            })
+        };
+        text(name).lines().map(bare).collect()
+    }
+
+    /// ahjo-s06v: a message that starts `1. `, or a menu quoted, over the
+    /// composer read as an open question, and held every send back.
+    #[test]
+    fn a_numbered_message_above_the_composer_does_not_ask() {
+        let mut screens: Vec<(&str, Vec<String>)> = [
+            "claude-working.txt",
+            "claude-agents.txt",
+            "codex-working.txt",
+            "codex-background-wait.txt",
+            "antigravity-idle.txt",
+            "antigravity-working.txt",
+            "freehand-idle.txt",
+            "freehand-working.txt",
+        ]
+        .map(|name| (name, plain(name)))
+        .into();
+        // Made up, as those `harness` reads: none of these two is recorded.
+        for (name, screen) in [
+            (
+                "grok",
+                "╭box\n│ ❯\n╰ Grok 4.7 (low) · always-approve\nShift+Tab:mode │ Ctrl+x:shortcuts",
+            ),
+            (
+                "grok minimal",
+                "❯\nGrok 4.7 (low) · always-approve · 20k / 256k (8%) · ctrl+o transcript",
+            ),
+            ("pi", "────────\n\n────────\n/work"),
+            ("pi typed", "────────\n user text\n────────\n/work"),
+        ] {
+            screens.push((name, screen.lines().map(str::to_owned).collect()));
+        }
+        for (name, screen) in screens {
+            let composer = (screen.iter())
+                .rposition(|row| unframe(row).starts_with(['❯', '›', '>']))
+                .unwrap_or(1);
+            let edged = composer > 0 && screen[composer - 1].starts_with(['─', '╭']);
+            let (above, below) = screen.split_at(composer - usize::from(edged));
+            for mark in ["❯", "›"] {
+                for said in [
+                    vec!["1. Yes"],
+                    vec!["1. No", "", "● Understood."],
+                    vec!["1. Yes", "  2. No, leave it", "  3. No"],
+                ] {
+                    let mut rows: Vec<&str> = above.iter().map(String::as_str).collect();
+                    let first = format!("{mark} {}", said[0]);
+                    rows.push(&first);
+                    rows.extend(&said[1..]);
+                    rows.extend(below.iter().map(String::as_str));
+                    assert_eq!(waiting(rows.iter().copied()), None, "{name}: {rows:#?}");
+                }
+            }
+        }
+    }
+
+    /// The other way round: every recorded question asks.
+    #[test]
+    fn every_recorded_question_asks() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/waiting");
+        let quiet = [
+            "-idle",
+            "-fresh",
+            "-working",
+            "-typed",
+            "-thinking",
+            "-agents",
+            "-wait",
+        ];
+        let others = ["top.txt", "vim.txt", "shell.txt", "man-page.txt"];
+        let mut asked = 0;
+        for file in std::fs::read_dir(folder).unwrap() {
+            let name = file.unwrap().file_name().into_string().unwrap();
+            let Some(stem) = name.strip_suffix(".txt") else {
+                continue;
+            };
+            let asks = !others.contains(&&*name) && !quiet.iter().any(|end| stem.ends_with(end));
+            let rows = plain(&name);
+            let shown = waiting(rows.iter().map(String::as_str));
+            assert_eq!(shown.is_some(), asks, "{name}: {shown:?}");
+            asked += usize::from(asks);
+        }
+        assert!(asked > 20, "{asked}");
+    }
+
+    /// Where the screen does not tell, a menu it is.
+    #[test]
+    fn a_menu_with_rules_or_a_box_below_its_options_still_asks() {
+        let rule = "────────";
+        let menu = ["Proceed?", "❯ 1. Yes", "  2. No"];
+        for below in [
+            vec![rule, "  3. Chat about this", rule, "/work"],
+            vec![rule, "  Chat about this", rule, "Esc to cancel"],
+            vec![rule, "  Chat about this", "", "Esc to cancel"],
+            vec!["│ ❯ npm start │", "Enter to select · Esc to cancel"],
+        ] {
+            let rows = menu.into_iter().chain(below.iter().copied());
+            assert_eq!(waiting(rows).as_deref(), Some("Proceed?"), "{below:?}");
+        }
     }
 
     /// Claude Code 2.1.337 asks to trust a folder with options that carry
@@ -438,6 +658,39 @@ mod tests {
             fixture("codex-update-wide.txt").as_deref(),
             Some("Update available · 0.170.0 → 0.171.0")
         );
+    }
+
+    /// Codex 0.179.0's own snapshots of its questions and forms
+    /// (github.com/openai/codex, `codex-rs/tui`), as it draws them.
+    #[test]
+    fn codexs_questions_and_forms_ask() {
+        for (name, asks) in [
+            ("codex-question.txt", "Choose an option."),
+            ("codex-question-countdown.txt", "Choose an option."),
+            ("codex-question-footer.txt", "Choose an option."),
+            ("codex-question-notes.txt", "Choose an option."),
+            ("codex-question-words.txt", "Share details."),
+            ("codex-question-wrapped.txt", "Review the release"),
+            ("codex-form.txt", "Complete your order"),
+            (
+                "codex-form-options.txt",
+                "Review https://github.com/openai/ codex/pull/12345?diff=split before choosing.",
+            ),
+        ] {
+            assert_eq!(fixture(name).as_deref(), Some(asks), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_codex_question_quoted_above_the_composer_does_not_ask() {
+        let quoted = text("codex-question-words.txt");
+        let composer = ["", "› Ask Codex to do anything", "", "  ? for shortcuts"];
+        assert_eq!(waiting(quoted.lines().chain(composer)), None);
+        let output = ["• It asked that.", "• Then it went on."];
+        assert_eq!(waiting(quoted.lines().chain(output).chain(output)), None);
+        // Its words alone, with no footer.
+        let heading = ["Question 1/1 (1 unanswered)", "Share details."];
+        assert_eq!(waiting(heading), None);
     }
 
     #[test]

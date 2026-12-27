@@ -140,7 +140,7 @@ pub struct OpenRun {
     pub name: String,
     /// The issue it is for, by canonical reference.
     pub issue: String,
-    /// `running`, `waiting_user` or `blocked`.
+    /// `running` or `blocked`.
     pub status: String,
 }
 
@@ -287,10 +287,6 @@ impl<'a> Board<'a> {
     /// What `item` waits on, in words: the user, open blockers, a date.
     fn waits(&self, item: &Item) -> Option<String> {
         let mut on: Vec<String> = asks(item).map(|ask| format!("on you: {ask}")).collect();
-        on.extend(
-            self.run(item, "waiting_user")
-                .map(|run| format!("on you: {run}")),
-        );
         for blocker in self.open(&item.family.blockers) {
             let note = match self.item(blocker) {
                 None => "",

@@ -68,7 +68,6 @@ fn sketch(m: &Relays, id: &str, steps: &[String], about: &str, actor: &str) -> R
             title: "Input".into(),
             goal: String::new(),
             files: Vec::new(),
-            user_channel: wire::UserChannel::Unset,
             x: 0,
             y: 0,
         }];

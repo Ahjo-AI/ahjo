@@ -13,7 +13,7 @@ use std::path::Path;
 use ahjo_core::commands::View;
 use ahjo_core::fleet::{self, Peer};
 use ahjo_core::frame::{RESERVED, channel};
-use ahjo_core::{Hello, PROTOCOL, view};
+use ahjo_core::{ClosedArea, Hello, PROTOCOL, view};
 use serde_json::json;
 
 /// Set to rewrite `tests/frames.txt` at today's protocol.
@@ -68,6 +68,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         issue: Some("bead:n:/srv/a#a-1".into()),
         dedicated: true,
         private: Some(false),
+        silent: true,
         active: Some(true),
         last: Some(1500),
         event: Some(terminals::AgentEvent {
@@ -180,12 +181,6 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         started_at: "2026-12-03T10:00:00Z".into(),
         updated_at: "2026-12-03T10:01:00Z".into(),
         ended_by: "u".into(),
-        waiting_gates: vec![relays::WaitingGate {
-            gate_id: "gate_1".into(),
-            requested_seq: 2,
-            requested_at: "2026-12-03T10:00:30Z".into(),
-            pick: Some(json!({ "candidates": ["a", "b"] })),
-        }],
         events: vec![relays::PublicEvent {
             seq: 1,
             kind: "seat_created".into(),
@@ -233,6 +228,23 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 version: "1.2.3".into(),
                 protocol: PROTOCOL,
                 off: vec!["relays".into()],
+                closed: vec![],
+            }
+            .encode(),
+        ),
+        (
+            "hello with a closed area",
+            Hello {
+                node: "0123abcd".into(),
+                device: "rig".into(),
+                environment: "wsl".into(),
+                version: "1.2.3".into(),
+                protocol: PROTOCOL,
+                off: vec![],
+                closed: vec![ClosedArea {
+                    area: "relays".into(),
+                    why: "w".into(),
+                }],
             }
             .encode(),
         ),
@@ -506,8 +518,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         // relays.
         (
             "relays snapshot",
-            ahjo_relays_contract::snapshot(&ahjo_relays_contract::RelaySnapshot {
-                relays: vec![ahjo_relays_contract::RelayListing {
+            relays::snapshot(&relays::RelaysRead::All(relays::RelaySnapshot {
+                relays: vec![relays::RelayListing {
                     slug: "hello".into(),
                     id: "relay_1".into(),
                     title: "Hello".into(),
@@ -516,9 +528,34 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                     steps: 3,
                     broken: Some("its file moved".into()),
                 }],
+            })),
+        ),
+        (
+            "relays snapshot, not listed",
+            relays::snapshot(&relays::RelaysRead::Failed {
+                error: "relays: permission denied".into(),
             }),
         ),
-        ("runs snapshot", ahjo_relays_contract::runs_snapshot(&[run])),
+        (
+            "runs snapshot",
+            relays::runs_snapshot(&relays::RunsRead::All(vec![run])),
+        ),
+        (
+            "runs snapshot, one unread",
+            relays::runs_snapshot(&relays::RunsRead::Part {
+                runs: vec![],
+                unread: vec![relays::UnreadRun {
+                    run_id: "run_2".into(),
+                    why: "its last line is cut off".into(),
+                }],
+            }),
+        ),
+        (
+            "runs snapshot, not listed",
+            relays::runs_snapshot(&relays::RunsRead::Failed {
+                error: "runs: permission denied".into(),
+            }),
+        ),
         ("relays watch", channel(ahjo_relays_contract::WATCH, true)),
         (
             "runs watch",

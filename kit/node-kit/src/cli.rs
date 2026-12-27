@@ -295,18 +295,23 @@ async fn find(
         })
         .collect();
     if ours.is_empty() {
-        // An area the node turned off has no commands; say which are off.
-        let off = match client.request(Method::GET, "/api/health", None, None).await {
-            Ok((health, _)) => health["off"]
-                .as_array()
-                .map(|off| {
-                    off.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default(),
-            Err(_) => String::new(),
+        // An area the node turned off or closed has no commands; say which.
+        let (off, closed) = match client.request(Method::GET, "/api/health", None, None).await {
+            Ok((health, _)) => {
+                let each = |of: &str, say: fn(&Value) -> Option<String>| {
+                    let areas = health[of].as_array().into_iter().flatten();
+                    areas.filter_map(say).collect::<Vec<_>>()
+                };
+                (
+                    each("off", |area| Some(area.as_str()?.to_owned())).join(", "),
+                    each("closed", |area| {
+                        let (name, why) = (area["area"].as_str()?, area["why"].as_str()?);
+                        Some(format!("; closed on this node: {name}, {why}"))
+                    })
+                    .concat(),
+                )
+            }
+            Err(_) => Default::default(),
         };
         let off = match off.as_str() {
             "" => String::new(),
@@ -319,7 +324,7 @@ async fn find(
         };
         return Err(usage_error(aimed(
             &format!(
-                "no command {noun}{nearest}; this node's commands are {}{off}",
+                "no command {noun}{nearest}; this node's commands are {}{off}{closed}",
                 known.join(", ")
             ),
             named.as_deref(),

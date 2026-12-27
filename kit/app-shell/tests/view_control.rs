@@ -3,16 +3,21 @@
 //! testkit node, with the headless shell connected to it showing two toy
 //! pages defined here.
 
+use ahjo_app_kit::frame::NOTICE_SHOWN;
+use ahjo_app_kit::widgets::code::Code;
+use ahjo_app_kit::widgets::field::{self, TextField};
 use ahjo_app_kit::{Answers, Ask, Host, Mounted, Page, Setting, mount};
-use gpui::{Context, TestAppContext, Window, div, prelude::*};
+use gpui::{Context, Entity, Focusable, TestAppContext, Window, div, prelude::*};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 thread_local! {
     static REVEALED: RefCell<Vec<Ask>> = const { RefCell::new(vec![]) };
     /// How often Files heard one of its settings change.
     static CHANGED: Cell<usize> = const { Cell::new(0) };
+    static WRITES: RefCell<Option<(Entity<TextField>, Entity<Code>)>> =
+        const { RefCell::new(None) };
 }
 
 /// Shown first.
@@ -26,6 +31,28 @@ impl Page for Other {
 impl Render for Other {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+    }
+}
+
+/// A page with a field and an editor to type in.
+struct Writes {
+    field: Entity<TextField>,
+    code: Entity<Code>,
+}
+
+impl Page for Writes {
+    const ID: &'static str = "writes";
+    const TITLE: &'static str = "Writes";
+}
+
+impl Render for Writes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.field.clone())
+            .child(div().flex_1().child(self.code.clone()))
     }
 }
 
@@ -79,6 +106,15 @@ impl Render for Beside {
 
 fn beside(host: Host, window: &mut Window, cx: &mut gpui::App) -> Mounted {
     mount(host, window, cx, |_, _, _| Beside)
+}
+
+fn writes(host: Host, window: &mut Window, cx: &mut gpui::App) -> Mounted {
+    mount(host, window, cx, |_, _, cx| {
+        let field = cx.new(|cx| TextField::new(cx, ""));
+        let code = cx.new(Code::new);
+        WRITES.with(|w| *w.borrow_mut() = Some((field.clone(), code.clone())));
+        Writes { field, code }
+    })
 }
 
 fn other(host: Host, window: &mut Window, cx: &mut gpui::App) -> Mounted {
@@ -269,6 +305,114 @@ fn an_agent_opens_a_page_and_a_path_on_it_in_the_app(cx: &mut TestAppContext) {
             && (picker.left() - control.left()).abs() < gpui::px(2.),
         "{picker:?} under {control:?}"
     );
+
+    rt.block_on(node.stop());
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// While the user types in a field or an editor, a command that names
+/// another page leaves them there and offers it on the status line; their
+/// press opens it. Once those words went, the page's name has a mark until
+/// a press there has gone to each thing offered. An editor that is only
+/// read gives way.
+#[gpui::test]
+fn a_command_offers_a_page_while_the_user_types_on_another(cx: &mut TestAppContext) {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let node = rt
+        .block_on(ahjo_testkit::node::Node::start(&[], ""))
+        .expect("the node starts");
+    let url = node.url();
+    let settings = ahjo_testkit::fresh_dir("ahjo-app-typing").join("app.json");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let (path, dial) = (settings.clone(), url.clone());
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[writes, files], Some(dial), Some(path), window, cx)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ahjo(&rt, cx, &url, &["show"]).1 == json!({"apps": []}) {
+        assert!(Instant::now() < deadline, "the app never connected");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (field, code) = WRITES.with(|w| w.borrow().clone()).expect("the page");
+    let open_files = ["open", "--page", "files", "--path", "/tmp/x"];
+
+    cx.update(|window, cx| field::focus(&field, window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("half a ");
+    let (exit, opened) = ahjo(&rt, cx, &url, &open_files);
+    assert_eq!((exit, opened), (0, json!({ "page": "writes" })));
+    // An agent's Send waits beside the page, which stays too.
+    let (exit, sent) = ahjo(&rt, cx, &url, &["send", "--text", "brain page a.md"]);
+    assert_eq!((exit, sent), (0, json!({ "page": "writes" })));
+    cx.simulate_input("line");
+    assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "half a line");
+    let asked = REVEALED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    assert!(matches!(asked.as_slice(), [Ask::Send { .. }]), "{asked:?}");
+
+    // The user's press opens it, with what the command named. The words
+    // are as new as the press, however slow this machine is.
+    let said_at = |cx: &mut gpui::VisualTestContext, at: SystemTime| {
+        shell.update(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.clone();
+            frame.update(cx, |f, cx| {
+                f.status.as_mut().expect("it is said").at = at;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("offered-files").is_some());
+    said_at(cx, SystemTime::now());
+    ahjo_testkit::app::click(cx, "status-action");
+    cx.run_until_parked();
+    assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("files"));
+    let asked = REVEALED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    assert!(
+        matches!(asked.as_slice(), [Ask::Reveal { id, .. }] if id == "/tmp/x"),
+        "{asked:?}"
+    );
+
+    assert!(cx.debug_bounds("offered-files").is_none(), "gone to");
+
+    // Two offered, whose words went: each press on the page's name goes to
+    // the next.
+    shell.update_in(cx, |s, window, cx| s.show_id("writes", window, cx));
+    cx.update(|window, cx| field::focus(&field, window, cx));
+    cx.run_until_parked();
+    for path in ["/tmp/y", "/tmp/z", "/tmp/y"] {
+        let open = ["open", "--page", "files", "--path", path];
+        let (exit, opened) = ahjo(&rt, cx, &url, &open);
+        assert_eq!((exit, opened), (0, json!({ "page": "writes" })));
+    }
+    said_at(cx, SystemTime::now() - NOTICE_SHOWN);
+    assert!(cx.debug_bounds("status-action").is_none());
+    for (path, waits) in [("/tmp/y", true), ("/tmp/z", false)] {
+        ahjo_testkit::app::click(cx, "tab-files");
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("files"));
+        let asked = REVEALED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        assert!(
+            matches!(asked.as_slice(), [Ask::Reveal { id, .. }] if id == path),
+            "{asked:?}"
+        );
+        assert_eq!(cx.debug_bounds("offered-files").is_some(), waits);
+    }
+
+    // The same in an editor while it is edited, not while it is read.
+    for (is_edited, shows) in [(true, "writes"), (false, "files")] {
+        shell.update_in(cx, |s, window, cx| s.show_id("writes", window, cx));
+        cx.update(|window, cx| {
+            code.update(cx, |c, cx| c.edit(is_edited, window, cx));
+            let focus = code.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        let (exit, opened) = ahjo(&rt, cx, &url, &open_files);
+        assert_eq!((exit, opened), (0, json!({ "page": shows })), "{is_edited}");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("offered-files").is_some(), is_edited);
+    }
 
     rt.block_on(node.stop());
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));

@@ -411,7 +411,7 @@ impl HarnessPage {
                 }
                 Err(e) => {
                     v.shape = None;
-                    v.error = Some(e.to_string());
+                    v.error = Some(e.message);
                 }
             }
             cx.notify();
@@ -528,7 +528,7 @@ impl HarnessPage {
                 }
                 Err(e) => page
                     .host
-                    .report(Status::failure(format!("Not read: {e}")), cx),
+                    .report(Status::failure(format!("Not read: {}", e.message)), cx),
             }
             cx.notify();
         });
@@ -596,7 +596,7 @@ impl HarnessPage {
                 }
                 Err(e) => page
                     .host
-                    .report(Status::failure(format!("Not saved: {e}")), cx),
+                    .report(Status::failure(format!("Not saved: {}", e.message)), cx),
             }
             cx.notify();
         });
@@ -627,9 +627,10 @@ impl HarnessPage {
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }
-                Err(e) => page
-                    .host
-                    .report(Status::failure(format!("Hook not changed: {e}")), cx),
+                Err(e) => page.host.report(
+                    Status::failure(format!("Hook not changed: {}", e.message)),
+                    cx,
+                ),
             }
             cx.notify();
         };
@@ -783,9 +784,10 @@ impl HarnessPage {
                     page.shape.close(&closes);
                     page.shape_load(cx);
                 }
-                Err(e) => page
-                    .host
-                    .report(Status::failure(format!("Setting not changed: {e}")), cx),
+                Err(e) => page.host.report(
+                    Status::failure(format!("Setting not changed: {}", e.message)),
+                    cx,
+                ),
             }
             cx.notify();
         });
@@ -1051,11 +1053,11 @@ impl HarnessPage {
     fn anatomy(&self, t: &Theme, shape: &Shape, fit: Fit, cx: &mut Context<Self>) -> Div {
         let at_start = sh::about(sh::start_tokens(shape));
         // What cannot be known is in its section, and in no count.
-        let seen = shape
-            .skills
-            .iter()
-            .filter(|s| s.load != Load::Off && sh::certain(s.basis))
-            .count();
+        let skills = |load| {
+            let counts = |s: &&sh::SeenSkill| s.load == load && sh::certain(s.basis);
+            shape.skills.iter().filter(counts).count()
+        };
+        let (seen, later) = (skills(Load::Start), skills(Load::Later));
         let hooks_on = shape
             .hooks
             .iter()
@@ -1116,7 +1118,11 @@ impl HarnessPage {
             .gap_y(px(size::HEAD_GAP))
             .child(glance(
                 seen.to_string(),
-                plural(seen, "skill"),
+                &match later {
+                    0 => plural(seen, "skill").to_owned(),
+                    // Not in the prompt, and still to be had.
+                    n => format!("{} at the start, {n} later", plural(seen, "skill")),
+                },
                 None,
                 "shape-skills",
             ))
@@ -1159,36 +1165,40 @@ impl HarnessPage {
             let mut servers = pane::section(t, "Servers");
             for s in &shape.servers {
                 let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
-                    .unwrap_or_else(|| s.origin.word().to_owned());
+                    .map(|why| kit::note(t, sh::at_home(&why, &shape.home_dir), None));
+                // One that is off is dimmed, but not the reason why.
+                let dimmed = |d: Div| d.when(!s.on, |d| d.opacity(tokens::DIMMED));
+                let origin = pane::meta(t, s.origin.word(), None);
                 let on = s.on && sh::certain(s.basis);
                 let dot = kit::state_dot(if on { t.running } else { t.dim });
                 let run = fit.cell(s.run.clone()).text_color(t.text2);
-                let row = div()
-                    .flex()
-                    .gap(px(size::HEAD_GAP))
-                    .when(!s.on, |d| d.opacity(tokens::DIMMED));
+                let row = div().flex().flex_col().py(px(tokens::P4));
                 servers = servers.child(match fit {
+                    // Why it is off goes below it, whole: in line with it the
+                    // end was cut off, which says what is wrong.
                     Fit::Wide => row
-                        .items_center()
-                        .min_h(px(size::ROW))
-                        .child(dot)
-                        .child(div().flex_none().child(s.name.clone()))
-                        .child(run)
-                        .child(pane::meta(t, why, None)),
+                        .child(dimmed(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(size::HEAD_GAP))
+                                .child(dot)
+                                .child(div().flex_none().child(s.name.clone()))
+                                .child(run)
+                                .child(origin),
+                        ))
+                        .children(why),
                     Fit::Narrow => row
-                        .flex_col()
-                        .gap_0()
-                        .py(px(tokens::P4))
-                        .child(
+                        .child(dimmed(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(size::HEAD_GAP))
                                 .child(dot)
                                 .child(div().min_w_0().child(s.name.clone())),
-                        )
-                        .child(run)
-                        .child(kit::note(t, why, Some(t.dim))),
+                        ))
+                        .child(dimmed(run))
+                        .child(why.unwrap_or_else(|| dimmed(origin))),
                 });
             }
             out = out.child(servers);
@@ -1539,6 +1549,8 @@ impl HarnessPage {
                     cx,
                 )
                 .when(s.load == Load::Off, |d| d.opacity(tokens::DIMMED));
+            let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
+                .map(|why| sh::at_home(&why, &shape.home_dir));
             // The whole description, wrapped: it is how the agent decides to
             // use the skill.
             let about = div()
@@ -1550,10 +1562,15 @@ impl HarnessPage {
                 } else {
                     t.text2
                 })
-                .child(
-                    sh::why(s.why.as_deref(), s.basis, &s.modes)
-                        .unwrap_or_else(|| s.description.clone()),
-                );
+                .child(match (why, s.load) {
+                    (Some(why), Load::Off) => div().child(why),
+                    // It can be used, so what it is for counts too.
+                    (why, _) => div()
+                        .when(!s.description.is_empty(), |d| {
+                            d.child(s.description.clone())
+                        })
+                        .children(why.map(|why| kit::note(t, why, None))),
+                });
             let origin = pane::meta(t, s.origin.word(), None);
             let row = match fit {
                 Fit::Wide => row

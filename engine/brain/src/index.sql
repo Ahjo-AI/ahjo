@@ -41,6 +41,12 @@ CREATE VIRTUAL TABLE page USING fts5(title, aliases, summary, body, tokenize = '
 CREATE VIRTUAL TABLE section USING fts5(title, aliases, summary, body, name UNINDEXED, tokenize = 'porter unicode61');
 CREATE VIRTUAL TABLE old_page USING fts5(title, aliases, summary, body, tokenize = 'porter unicode61');
 CREATE VIRTUAL TABLE old_section USING fts5(title, aliases, summary, body, name UNINDEXED, tokenize = 'porter unicode61');
+-- A page that is taken out is gone from the file at once, not only from what is
+-- found: these rows and `PRAGMA secure_delete` see to that.
+INSERT INTO page (page, rank) VALUES ('secure-delete', 1);
+INSERT INTO section (section, rank) VALUES ('secure-delete', 1);
+INSERT INTO old_page (old_page, rank) VALUES ('secure-delete', 1);
+INSERT INTO old_section (old_section, rank) VALUES ('secure-delete', 1);
 CREATE VIRTUAL TABLE page_word USING fts5vocab(page, row);
 CREATE VIRTUAL TABLE old_page_word USING fts5vocab(old_page, row);
 -- The words of `page_word` and of `old_page_word` at some moment, where

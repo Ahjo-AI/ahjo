@@ -42,6 +42,10 @@ const GRACE: Duration = Duration::from_secs(5);
 /// one for so long.
 const STAYS: Duration = Duration::from_secs(180);
 
+/// How old a maintenance lock is that is told of: Git itself takes one of
+/// its garbage collection's for a dead one's then.
+const MAINTAINS: Duration = Duration::from_secs(12 * 60 * 60);
+
 /// A commit that is not on the remote.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Unpushed {
@@ -75,6 +79,33 @@ fn written(time: SystemTime) -> String {
         .unwrap_or_default()
 }
 
+/// Since when `lock` is there, if that is longer than `long`.
+fn stands(lock: &Path, long: Duration) -> Option<SystemTime> {
+    let since = fs::metadata(lock).and_then(|lock| lock.modified()).ok()?;
+    (since.elapsed().ok()? > long).then_some(since)
+}
+
+/// Whether a process that this one may look at has `file` open, as Git has a
+/// lock it holds.
+#[cfg(target_os = "linux")]
+fn is_open(file: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(file) = fs::metadata(file) else {
+        return false;
+    };
+    let within = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+    within("/proc".into())
+        .flat_map(|process| within(process.path().join("fd")))
+        .filter_map(|open| fs::metadata(open.path()).ok())
+        .any(|open| (open.dev(), open.ino()) == (file.dev(), file.ino()))
+}
+
+/// Not known here; its age has to do.
+#[cfg(not(target_os = "linux"))]
+fn is_open(_: &Path) -> bool {
+    false
+}
+
 /// What a refusal hangs on.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 struct Refused {
@@ -98,7 +129,14 @@ pub struct Remote {
     thread: Option<thread::JoinHandle<()>>,
     unpushed: Arc<Mutex<Option<Unpushed>>>,
     asking: Arc<Mutex<()>>,
-    lock: Arc<Mutex<Option<PathBuf>>>,
+    locks: Arc<Mutex<Locks>>,
+}
+
+/// The locks of Git's that a killed one leaves and nothing else tells of.
+#[derive(Default)]
+struct Locks {
+    upstream: Option<PathBuf>,
+    maintenance: Option<PathBuf>,
 }
 
 impl Remote {
@@ -109,13 +147,13 @@ impl Remote {
         let unpushed = Arc::new(Mutex::new(left));
         let is_stopped = Arc::new(AtomicBool::new(false));
         let asking = Arc::new(Mutex::new(()));
-        let lock = Arc::new(Mutex::new(None));
+        let locks = Arc::default();
         let pusher = Pusher {
             asking: asking.clone(),
             pages: pages.to_owned(),
             is_stopped: is_stopped.clone(),
             unpushed: unpushed.clone(),
-            lock: lock.clone(),
+            locks: Arc::clone(&locks),
         };
         let thread = thread::spawn(move || pusher.run(&woken));
         Remote {
@@ -124,7 +162,7 @@ impl Remote {
             thread: Some(thread),
             unpushed,
             asking,
-            lock,
+            locks,
         }
     }
 
@@ -142,17 +180,28 @@ impl Remote {
     /// Git's lock on the remote's branch here, when it has stayed so long that
     /// whoever took it must be gone. It is not removed: that is not certain.
     pub fn stuck_lock(&self) -> Option<String> {
-        let lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let lock = lock.as_ref()?;
-        let since = fs::metadata(lock).and_then(|lock| lock.modified()).ok()?;
-        (since.elapsed().ok()? > STAYS).then(|| {
-            format!(
-                "Git's lock {} has been there since {}: while it is, brain pull fails. When no \
-                 Git command runs there, delete it",
-                lock.display(),
-                written(since)
-            )
-        })
+        let locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = locks.upstream.as_ref()?;
+        let since = written(stands(lock, STAYS)?);
+        Some(format!(
+            "Git's lock {} has been there since {since}: while it is, brain pull fails. When no \
+             Git command runs there, delete it",
+            lock.display()
+        ))
+    }
+
+    /// Git's maintenance lock, when it has stayed so long that whoever took it
+    /// must be gone, and nobody has it open. Git says nothing of it.
+    pub fn stuck_maintenance(&self) -> Option<String> {
+        let locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = locks.maintenance.as_ref()?;
+        let since = written(stands(lock, MAINTAINS).filter(|_| !is_open(lock))?);
+        Some(format!(
+            "Git's maintenance lock {} has been there since {since}: while it is, Git does not \
+             pack the brain's history, and gets slower. Nothing is lost. When no Git command runs \
+             there, delete it, and the next commit packs it",
+            lock.display()
+        ))
     }
 
     /// A commit was made. Nobody waits for its push.
@@ -200,7 +249,7 @@ pub struct Pusher {
     /// Held while the remote is asked.
     asking: Arc<Mutex<()>>,
     /// Where Git puts its lock on what a pull fetches.
-    lock: Arc<Mutex<Option<PathBuf>>>,
+    locks: Arc<Mutex<Locks>>,
 }
 
 /// How a push ended.
@@ -223,7 +272,7 @@ impl Pusher {
             is_stopped: Arc::default(),
             unpushed: Arc::default(),
             asking: Arc::default(),
-            lock: Arc::default(),
+            locks: Arc::default(),
         };
         pusher.push(true);
         pusher.held()
@@ -281,7 +330,10 @@ impl Pusher {
         let Some(repo) = Repo::of(&self.pages)? else {
             return Ok(None);
         };
-        self.watch(repo.lock_on_upstream()?);
+        self.watch(Locks {
+            upstream: repo.lock_on_upstream()?,
+            maintenance: Some(repo.lock_on_maintenance()?),
+        });
         // The journal as it was while HEAD stood there: read apart, HEAD could
         // hold a commit that the journal read does not know of.
         let mut head = repo.commit("HEAD")?;
@@ -438,8 +490,8 @@ impl Pusher {
         }));
     }
 
-    fn watch(&self, lock: Option<PathBuf>) {
-        *self.lock.lock().unwrap_or_else(PoisonError::into_inner) = lock;
+    fn watch(&self, locks: Locks) {
+        *self.locks.lock().unwrap_or_else(PoisonError::into_inner) = locks;
     }
 
     fn settled(&self) {

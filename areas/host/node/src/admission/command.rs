@@ -1,7 +1,7 @@
 //! `ahjo host run`, `change`, `room`, `reserve`, `create`, `close` and `repair`: the binary's own verbs,
 //! which ask no node. What they go by is in the state folder they
-//! are given; without one they refuse, since heavy and gpu-lock give out this
-//! machine's room.
+//! are given; without one they refuse, since heavy and gpu-lock know who gives
+//! out this machine's room.
 //!
 //! What is wrong with a command line is said with exit code 2, before
 //! anything else is looked at.
@@ -29,7 +29,7 @@ use super::{
     own_group, program, words,
 };
 use crate::host::processes::private;
-use crate::meter::machine;
+use crate::meter::{HOST_SLICE, machine};
 
 /// A starter starts itself again as this, in the job's scope.
 const GATE: &str = "gate";
@@ -50,8 +50,9 @@ what it held. It runs in a systemd scope of its own, and its room is kept
 until every process of it has ended. A command run inside such a job uses
 that job's room. Files, sockets and pipes the caller left open for it reach
 the command, as when a shell starts it, so a lock held through one stays held
-until the job lets go of it. Host does not give out this machine's room yet: without
---state it refuses, and heavy run is the one to use.
+until the job lets go of it. Outside of such a job it refuses without --state.
+Use heavy run, or run_gpu_job.sh for the graphics card: they know who gives
+out this machine's room, and ask Host where it does.
 
   --memory          GiB: the most memory it may use, enforced. What is
                     reserved is what such jobs held before, or else all of
@@ -118,9 +119,10 @@ made over one that is there, or while a job runs in the folder's slice.
               there. A folder without that file gives out no room, so nobody
               meets one without the other. Refused where there is one
   --state  folder: it has a settings.toml, which says at least
-             slice = \"user.slice/.../jobs.slice\"  the jobs' slice, as a path
-                                                  below the cgroup root
-             pool_gib = 16                        what all jobs may hold
+             slice = \"user.slice/.../hostjobs.slice\"
+                                  the jobs' slice, as a path below the cgroup
+                                  root. The meter knows no other name
+             pool_gib = 16        what all jobs may hold
            and may say windows, card and hand_back (the programs that tell of
            Windows' memory and the graphics card, and the command that gives
            WSL's file cache back; what is not named is taken not to be there),
@@ -190,8 +192,8 @@ ledger.json away by hand first.
 Exit codes: 0 the ledger is made again; 1 nothing was changed, or not all of
 it was done and it can be asked again; 2 the command line was wrong.";
 
-const NOT_HERE_YET: &str = "Host does not give out room on this machine yet: use heavy run, or \
-                            run_gpu_job.sh for the graphics card";
+const NO_STATE: &str = "Without --state it is not known whose room to ask for: use heavy run, or \
+                        run_gpu_job.sh for the graphics card";
 
 const IN_NO_JOB: &str = "This runs in no job that ahjo host run started, and only such a job has room \
                          to change";
@@ -427,7 +429,7 @@ fn change(args: Vec<OsString>) -> i32 {
     };
     let state = std::env::var_os(STATE_VARIABLE).filter(|state| !state.is_empty());
     let Some(state) = state else {
-        return ends(LEDGER_UNREADABLE, NOT_HERE_YET);
+        return ends(LEDGER_UNREADABLE, IN_NO_JOB);
     };
     let Settings {
         admission,
@@ -531,7 +533,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
     };
     let is_named = wants.state.is_some();
     let Some(state) = wants.state.or_else(|| var(STATE_VARIABLE)) else {
-        return ends(LEDGER_UNREADABLE, NOT_HERE_YET);
+        return ends(LEDGER_UNREADABLE, NO_STATE);
     };
     let settings = match Settings::read(Path::new(&state)) {
         Ok(settings) => settings,
@@ -546,7 +548,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
             .map(|own| settings.admission.around(own));
         match around.transpose() {
             Ok(Some(Some(_))) => {}
-            Ok(_) => return ends(LEDGER_UNREADABLE, NOT_HERE_YET),
+            Ok(_) => return ends(LEDGER_UNREADABLE, NO_STATE),
             Err(error) => return ends(error.exit_code(), &error.to_string()),
         }
     }
@@ -935,8 +937,9 @@ impl Settings {
     }
 }
 
-/// Whether Host may start jobs in the slice: a path below the cgroup root,
-/// and never one that heavy starts jobs or the user's own apps in.
+/// Whether Host may start jobs in the slice: a path below the cgroup root to
+/// the one slice the meter knows Host's jobs by, and never one that heavy
+/// starts jobs or the user's own apps in.
 fn may_be_ours(slice: &Path) -> Result<(), String> {
     let mut parts = Vec::new();
     for part in slice.components() {
@@ -944,9 +947,6 @@ fn may_be_ours(slice: &Path) -> Result<(), String> {
             Component::Normal(part) => parts.push(part.to_string_lossy()),
             _ => return Err("slice is not a path below the cgroup root".into()),
         }
-    }
-    if !parts.last().is_some_and(|last| last.ends_with(".slice")) {
-        return Err("slice does not name a .slice".into());
     }
     let is_heavys = |part: &str| {
         ["heavyjobs", "wisqi"].iter().any(|name| {
@@ -958,6 +958,12 @@ fn may_be_ours(slice: &Path) -> Result<(), String> {
     };
     if parts.iter().any(|part| is_heavys(part)) {
         return Err("slice is heavy's, whose jobs Host does not know: name another".into());
+    }
+    if parts.last().is_none_or(|last| *last != HOST_SLICE) {
+        return Err(format!(
+            "slice does not end in {HOST_SLICE}: jobs in another would be missing from the \
+             meter, the events and the pages"
+        ));
     }
     Ok(())
 }
@@ -1040,10 +1046,22 @@ mod tests {
             let why = may_be_ours(Path::new(&slice)).unwrap_err();
             assert!(why.contains("heavy's"), "{why}");
         }
-        for slice in ["", "/jobs.slice", "../jobs.slice", "jobs.slice/a.scope"] {
+        for slice in [
+            "",
+            "/hostjobs.slice",
+            "../hostjobs.slice",
+            "hostjobs.slice/a.scope",
+        ] {
             assert!(may_be_ours(Path::new(slice)).is_err(), "{slice}");
         }
-        may_be_ours(Path::new(&format!("{user}/hostjobs.slice"))).unwrap();
+        let hosts = format!("{user}/hostjobs.slice");
+        may_be_ours(Path::new(&hosts)).unwrap();
+        // What may be named is what the meter counts (ahjo-5ebu).
+        assert!(crate::meter::is_job(&format!("{hosts}/host-a.scope")));
+        for slice in ["jobs.slice", "hostjobs.slice/hostjobs-a.slice"] {
+            let why = may_be_ours(Path::new(slice)).unwrap_err();
+            assert!(why.contains("hostjobs.slice"), "{why}");
+        }
     }
 
     #[test]

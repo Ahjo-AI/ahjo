@@ -35,5 +35,5 @@ ahjo-testkit = { path = "../../../kit/testkit", features = ["app"] }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 tokio = { version = "1", features = ["full"] }
-ahjo-relay-engine = { path = "../../../engine/relays", features = ["old-node-runs"] }
+ahjo-relay-engine = { path = "../../../engine/relays" }
 ahjo-term = { path = "../../../engine/term" }

@@ -4,8 +4,7 @@
 //! stand side by side.
 
 use super::prices::Prices;
-use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, StepAttempt, StepAttempts};
-use std::collections::HashSet;
+use ahjo_relays_contract::{AttemptSeat, AttemptVerdict, RunProjection, StepAttempt, StepAttempts};
 use time::OffsetDateTime;
 
 /// Something read over HTTP for a window.
@@ -139,7 +138,6 @@ pub enum Outcome {
     Picked,
     Pass,
     Fail,
-    Waiting,
     Judging,
     Running,
     Stopped,
@@ -151,7 +149,6 @@ pub fn outcome_word(o: Outcome) -> &'static str {
         Outcome::Picked => "picked",
         Outcome::Pass => "✓ pass",
         Outcome::Fail => "✕ fail",
-        Outcome::Waiting => "waiting for you",
         Outcome::Judging => "judging",
         Outcome::Running => "running",
         Outcome::Stopped => "stopped",
@@ -159,21 +156,39 @@ pub fn outcome_word(o: Outcome) -> &'static str {
     }
 }
 
-/// `waiting` names the gates that wait for the user.
-pub fn outcome(a: &StepAttempt, waiting: &HashSet<String>) -> Outcome {
+/// Who still decides on a run's attempts.
+#[derive(Clone, Debug, Default)]
+pub struct Deciding {
+    /// The run is blocked or over: no judge works on it.
+    pub is_stopped: bool,
+}
+
+impl Deciding {
+    pub fn of(run: &RunProjection) -> Self {
+        Self {
+            is_stopped: run.r#final || run.status == "blocked",
+        }
+    }
+
+    /// What a gate is at while its verdict is pending.
+    fn pending(&self) -> Outcome {
+        if self.is_stopped {
+            Outcome::Stopped
+        } else {
+            Outcome::Judging
+        }
+    }
+}
+
+pub fn outcome(a: &StepAttempt, deciding: &Deciding) -> Outcome {
     if a.picked.is_some() {
         return Outcome::Picked;
     }
     if a.status == "running" {
         return Outcome::Running;
     }
-    let pending: Vec<_> = a.verdicts.iter().filter(|v| v.pending).collect();
-    if !pending.is_empty() {
-        return if pending.iter().any(|v| waiting.contains(&v.gate_id)) {
-            Outcome::Waiting
-        } else {
-            Outcome::Judging
-        };
+    if a.verdicts.iter().any(|v| v.pending) {
+        return deciding.pending();
     }
     if a.verdicts.iter().any(|v| v.verdict == "fail") {
         return Outcome::Fail;
@@ -194,7 +209,7 @@ pub fn settled(attempts: &[StepAttempt]) -> Option<i64> {
     if let Some(p) = attempts.iter().find(|a| a.picked.is_some()) {
         return Some(p.attempt);
     }
-    let none = HashSet::new();
+    let none = Deciding::default();
     (attempts.iter().rev())
         .find(|a| outcome(a, &none) == Outcome::Pass)
         .map(|a| a.attempt)
@@ -258,18 +273,14 @@ fn step_past(numbers: &[i64], current: i64, delta: i64, other: Option<i64>) -> i
 }
 
 /// A verdict as one line: "Review · ✕ fail · you".
-pub fn verdict_headline(v: &AttemptVerdict, waiting: &HashSet<String>) -> String {
+pub fn verdict_headline(v: &AttemptVerdict, deciding: &Deciding) -> String {
     let gate = if v.gate_title.is_empty() {
         &v.gate_id
     } else {
         &v.gate_title
     };
     if v.pending {
-        let word = if waiting.contains(&v.gate_id) {
-            "waiting for you"
-        } else {
-            "judging"
-        };
+        let word = outcome_word(deciding.pending());
         return format!("{gate} · {word}");
     }
     if v.superseded {
@@ -427,15 +438,15 @@ mod tests {
     }
     #[test]
     fn an_attempt_reads_as_its_gates_judged_it() {
-        let none = HashSet::new();
+        let none = Deciding::default();
         assert_eq!(outcome(&attempt(1, "done", "fail"), &none), Outcome::Fail);
         assert_eq!(outcome(&attempt(1, "done", ""), &none), Outcome::Done);
         assert_eq!(outcome(&attempt(1, "running", ""), &none), Outcome::Running);
         let mut asked = attempt(1, "done", "");
         asked.verdicts.push(verdict("gate", "", true));
         assert_eq!(outcome(&asked, &none), Outcome::Judging);
-        let waiting = HashSet::from(["gate".to_string()]);
-        assert_eq!(outcome(&asked, &waiting), Outcome::Waiting);
+        let stopped = Deciding { is_stopped: true };
+        assert_eq!(outcome(&asked, &stopped), Outcome::Stopped);
         let mut picked = attempt(2, "done", "fail");
         picked.picked = Some(make_pick());
         assert_eq!(outcome(&picked, &none), Outcome::Picked);

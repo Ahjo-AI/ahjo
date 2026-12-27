@@ -36,7 +36,8 @@ impl Commands {
     /// Runs the command `C` names with `request`, as `caller` (the calling
     /// area's name, which the call log shows), and decodes its answer as
     /// `C`'s output. Refused as `area_off` when the command's area is turned
-    /// off on this node, and `unknown_command` when no area has it; any
+    /// off on this node, as `area_closed` when it could not open its stored
+    /// data, and `unknown_command` when no area has it; any
     /// other error is the command's own. No timeout of its own: a caller
     /// that must not wait long bounds the call itself.
     pub async fn call<C: TypedCommand>(
@@ -64,10 +65,12 @@ impl Commands {
         })?;
         let reach = mcp.everything();
         let command = mcp.command(&reach, C::NAME).ok_or_else(|| {
-            Error::new(
-                "unknown_command",
-                format!("no command {} on this node", C::NAME),
-            )
+            mcp.closed(&reach, C::NAME).unwrap_or_else(|| {
+                Error::new(
+                    "unknown_command",
+                    format!("no command {} on this node", C::NAME),
+                )
+            })
         })?;
         let args = serde_json::to_value(request).map_err(|error| {
             Error::new(

@@ -172,7 +172,14 @@ impl Terminals {
                 if ws.show_tab(i) {
                     self.histories.clear();
                 }
+                self.sizing.shown_by_user();
                 self.host.show(cx);
+                // Once the page shows: it closes what was open before it.
+                cx.defer_in(window, |s, window, cx| {
+                    if let Some(ask) = s.host.take_offer(cx) {
+                        ahjo_app_kit::Page::take_offer(s, ask, window, cx);
+                    }
+                });
             }
             Action::NextWindow => ws.focus_step(1),
             Action::PreviousWindow => ws.focus_step(-1),

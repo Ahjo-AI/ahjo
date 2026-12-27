@@ -11,6 +11,7 @@ pub mod bytes;
 pub mod checkout;
 pub mod cli;
 mod client;
+mod closed;
 pub mod config;
 #[cfg(any(test, feature = "check-outputs"))]
 pub mod conforms;
@@ -38,6 +39,7 @@ pub use area::{
     AgentTools, Area, BoxFuture, Build, Built, Channel, Client, Command, Effect, Finish,
 };
 pub use client::{NodeClient, NodeError, Unreachable};
+pub use closed::Unopened;
 pub use config::Config;
 pub use listing::Listing;
 pub use mcp::Commands;

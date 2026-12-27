@@ -874,7 +874,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     }
     let instance = Instance::load(product, &file)?;
     let here = instance.here()?;
-    answers(
+    let served = answers(
         &listen.to_string(),
         Some((product.name, &name)),
         Some(&version),
@@ -902,6 +902,10 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     if flags.backup.is_some() {
         beside(product, app, &program, &units, &mut did, &mut notes)?;
     }
+    notes.extend(
+        (served.closed.iter())
+            .map(|closed| format!("It serves without the area {}. {closed}", closed.area)),
+    );
     tell_app(product, &listen.to_string(), &mut did, &mut notes);
     // Beside the instances of the same name it uses or that use it, once.
     let offered = connect::offer(App::Product(product), &name).await;
@@ -919,6 +923,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     Ok(json!({
         "summary": summary,
         "changed": !did.is_empty(),
+        "closed": served.closed,
         "connected": offered.connected,
         "not_connected": offered.not_connected,
         "product": product.name,

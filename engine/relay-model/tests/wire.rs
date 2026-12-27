@@ -3,8 +3,8 @@
 //! are written whole.
 
 use ahjo_relay_model::{
-    Code, Escalation, GateRequest, RelayListing, Report, ResumeMode, ResumeRequest, RunAttempts,
-    RunProjection, RunStart, RunSummary, UserPick, UserVerdict,
+    Code, Escalation, RelayListing, Report, ResumeMode, ResumeRequest, RunAttempts, RunProjection,
+    RunStart, RunSummary,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -27,8 +27,6 @@ fn responses_read_back_with_their_empty_fields_left_out() {
                      "port_id": "out", "attempt": 1}],
         "event_count": 2, "started_by": "user",
         "started_at": "2026-11-11T00:00:00Z", "updated_at": "2026-11-11T00:00:01Z",
-        "waiting_gates": [{"gate_id": "gte_a", "requested_seq": 2,
-                          "requested_at": "2026-11-11T00:00:01Z"}],
         "events": [
             {"seq": 1, "type": "run_started"},
             {"seq": 2, "type": "user_input_requested", "gate_id": "gte_a", "attempt": 1,
@@ -58,10 +56,6 @@ fn responses_read_back_with_their_empty_fields_left_out() {
                           "reason": {"text": "", "bytes": 0}, "evidence": []}]
         }]
     }]}));
-    reads_back::<GateRequest>(json!({
-        "gate_id": "gte_a", "requested_seq": 2, "criterion": "Is it right?",
-        "input": {"text": "plan", "truncated": false}
-    }));
     reads_back::<Vec<Escalation>>(json!([{
         "run_id": "run_a", "seq": 4, "severity": "high", "reason": "stuck",
         "source": "agent", "trigger": "sentinel", "blocks": true
@@ -96,13 +90,4 @@ fn requests_read_back_whole() {
         "reason": "one more attempt", "actor": "user"
     }));
     assert_eq!(resume.mode, ResumeMode::Redispatch);
-    let verdict = reads_back::<UserVerdict>(json!({
-        "requested_seq": 2, "verdict": "pass", "reason": "fine", "seat_id": "",
-        "actor": "user"
-    }));
-    assert_eq!(verdict.reason, "fine");
-    reads_back::<UserPick>(json!({
-        "requested_seq": 2, "attempt": 1, "reason": "best", "seat_id": "w1",
-        "actor": "user"
-    }));
 }

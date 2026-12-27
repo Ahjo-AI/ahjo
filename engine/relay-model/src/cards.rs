@@ -23,7 +23,7 @@ pub struct InputCard {
     pub inputs: Vec<RelayInput>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<RelayOutput>,
-    /// How to reach the user. Blank uses notifications.
+    /// Only in older relays: how a run asked the user. It does nothing.
     #[serde(skip_serializing_if = "UserChannel::is_unset")]
     pub user_channel: UserChannel,
 }

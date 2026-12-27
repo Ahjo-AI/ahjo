@@ -100,26 +100,11 @@ async fn edit(node: &Node, change: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
-    let scratch = ahjo_testkit::fresh_dir("relay-notify-cli");
-    let output = scratch.join("sent.jsonl");
-    let command = scratch.join("notify");
-    ahjo_testkit::tmux::write_script(
-        &command,
-        format!(
-            "#!/bin/sh\ncat >> '{}'\nprintf '\\n' >> '{}'\n",
-            output.display(),
-            output.display()
-        ),
-    );
-    let config = format!("[relays]\nnotify_command = '{}'\n", command.display());
+async fn cli_authors_two_steps_and_finishes_with_fake_sessions() {
     let lab = Arc::new(Lab::default());
-    let node = Node::start(
-        &[sessions::LISTING, ahjo_issue::LISTING, relays(&lab)],
-        &config,
-    )
-    .await
-    .unwrap();
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, relays(&lab)], "")
+        .await
+        .unwrap();
     let fake = node.fake_sessions();
     assert!(lab.sessions.set(fake.clone()).is_ok());
     cli(&node, "relay", &["create", "relay", "--title", "Relay"]).await;
@@ -205,24 +190,9 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     ] {
         edit(&node, json!({"create_wire":{"from":from,"to":to}})).await;
     }
-    // The rest drives a run the user answers, as an older board and a node
-    // from before could make: the board's Review gate is the user's, and the
-    // node starts runs as that node did.
-    let file = ahjo_relay_engine::Store::root_in(node.dir()).join("relays/relay.relay.toml");
-    let board = std::fs::read_to_string(&file).unwrap();
-    let at = board.find(&format!("id = \"{gate}\"")).unwrap();
-    let kinds = at + board[at..].find("kinds = [\"judge\"]").unwrap();
-    let board = format!(
-        "{}kinds = [\"user\"]{}",
-        &board[..kinds],
-        &board[kinds + "kinds = [\"judge\"]".len()..]
-    );
-    std::fs::write(&file, board).unwrap();
-    std::fs::write(
-        ahjo_relay_engine::Store::root_in(node.dir()).join("old-node-runs"),
-        "",
-    )
-    .unwrap();
+    let changed = json!({"update_gate":{"id":gate,"kinds":["code"],"check":"output_contains",
+        "check_version":"1","check_value":"hello"}});
+    edit(&node, changed).await;
     let started = cli(
         &node,
         "relay",
@@ -230,194 +200,6 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     )
     .await;
     let run = started["run_id"].as_str().unwrap();
-    let waiting = cli(&node, "run", &["wait", run, "--timeout", "60"]).await;
-    assert_eq!(waiting["outcome"], "needs-you", "{waiting}");
-    assert_eq!(waiting["asks"][0]["gate"], gate);
-    let shown = cli(&node, "run", &["show", run]).await;
-    let user_gate = shown["gates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["gate"] == gate)
-        .unwrap();
-    assert_eq!(user_gate["state"], "waiting");
-    assert!(
-        shown["gates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|g| g["gate"] == judge_gate && g["state"] == "answered")
-    );
-    let request = &shown["asks"][0]["request"];
-    assert_eq!(shown["asks"][0]["seq"], request["requested_seq"]);
-    assert_eq!(shown["next"], waiting["next"]);
-    assert!(
-        shown["why"]
-            .as_str()
-            .unwrap()
-            .contains("waits for approval")
-    );
-    for section in ["events", "seats", "attempts", "evidence"] {
-        assert!(shown.get(section).is_none(), "{shown}");
-    }
-    assert_eq!(request["criterion"], "Is this ready?");
-    assert_eq!(request["inputs"][0]["from_card_id"], steps[0].2);
-    assert_eq!(request["routes"][0]["targets"][0]["card_id"], steps[1].2);
-    assert_eq!(request["routes"][0]["ends_run"], false);
-    assert_eq!(request["routes"][1]["targets"][0]["card_id"], rejected);
-    assert_eq!(request["routes"][1]["ends_run"], true);
-    assert_eq!(request["ends_run"], true);
-    assert_eq!(request["picks_best"], false);
-    let message = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let Ok(text) = std::fs::read_to_string(&output)
-                && let Some(line) = text.lines().find(|line| !line.is_empty())
-                && let Ok(value) = serde_json::from_str::<Value>(line)
-            {
-                break value;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("notification delivered");
-    assert_eq!(message["run_id"], run);
-    assert_eq!(message["relay_slug"], "relay");
-    assert_eq!(message["gate_id"], gate);
-    assert_eq!(message["ask"], "Is this ready?");
-    assert_eq!(std::fs::read_to_string(&output).unwrap().lines().count(), 1);
-    assert!(
-        lab.log
-            .get()
-            .unwrap()
-            .listen()
-            .0
-            .iter()
-            .any(|event| event.text.starts_with("run waits for you:"))
-    );
-    let cursor = waiting["cursor"].as_u64().unwrap();
-    let seq = request["requested_seq"].as_u64().unwrap();
-    // The suggestion reaches the node the command named.
-    let expected = format!(
-        "ahjo run approve --node {}/ {run} {gate} --seq {seq}",
-        node.url()
-    );
-    assert!(
-        waiting["next"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v == &expected)
-    );
-    let mut output = Vec::new();
-    let args = vec![
-        "wait".into(),
-        run.into(),
-        "--until".into(),
-        "needs-you".into(),
-        "--node".into(),
-        format!("{}/", node.url()),
-    ];
-    assert_eq!(
-        ahjo_node_kit::cli::run("run", &args, &mut output)
-            .await
-            .unwrap(),
-        0
-    );
-    assert!(String::from_utf8(output).unwrap().contains(&expected));
-    let timed = cli(
-        &node,
-        "run",
-        &[
-            "wait",
-            run,
-            "--since",
-            &cursor.to_string(),
-            "--timeout",
-            "0",
-        ],
-    )
-    .await;
-    assert_eq!(timed["outcome"], "timeout");
-    assert_eq!(timed["status"], "waiting_user");
-    let mut help = Vec::new();
-    let address = format!("{}/", node.url());
-    let args = ["approve", "--help", "--node", &address].map(str::to_owned);
-    assert_eq!(
-        ahjo_node_kit::cli::run("run", &args, &mut help)
-            .await
-            .unwrap(),
-        0
-    );
-    let help = String::from_utf8(help).unwrap();
-    assert!(help.contains("--reason") && help.contains("seq"), "{help}");
-    assert!(!help.contains("--response"), "{help}");
-    let args = [
-        "approve",
-        run,
-        &gate,
-        &seq.to_string(),
-        "--response",
-        "old flag",
-        "--node",
-        &address,
-    ]
-    .map(str::to_owned);
-    let error = ahjo_node_kit::cli::run("run", &args, &mut Vec::new())
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("unknown flag --response"),
-        "{error}"
-    );
-
-    cli(
-        &node,
-        "run",
-        &[
-            "approve",
-            run,
-            &gate,
-            "--seq",
-            &seq.to_string(),
-            "--reason",
-            "approved",
-            "--actor",
-            "agent:journey",
-        ],
-    )
-    .await;
-    let shown = cli(&node, "run", &["show", run]).await;
-    let user_gate = shown["gates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["gate"] == gate)
-        .unwrap();
-    assert_eq!(user_gate["state"], "answered");
-    assert_eq!(user_gate["verdict"], "pass");
-    let ledger = ahjo_relay_engine::Store::root_in(node.dir())
-        .join("runs")
-        .join(format!("{run}.ndjson"));
-    let events = ahjo_relay_engine::Ledger::new(ledger, run).read().unwrap();
-    let verdict = events
-        .iter()
-        .find(|event| event.kind == "user_verdict_recorded" && event.gate_id == gate)
-        .unwrap();
-    assert_eq!(verdict.data["reason"], "approved");
-    assert_eq!(user_gate["by"], "agent:journey");
-    assert!(
-        shown["asks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|ask| ask["gate"] != gate)
-    );
-    let stale = node
-        .call("run_approve", json!({"run":run,"gate":gate,"seq":seq}))
-        .await
-        .unwrap_err();
-    assert_eq!(stale.code, "conflict");
     let finished = cli(
         &node,
         "run",
@@ -426,6 +208,17 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     .await;
     assert_eq!(finished["outcome"], "final");
     assert_eq!(finished["status"], "succeeded", "{finished}");
+    let shown = cli(&node, "run", &["show", run]).await;
+    for id in [&judge_gate, &gate] {
+        assert!(
+            (shown["gates"].as_array().unwrap().iter())
+                .any(|g| g["gate"] == **id && g["state"] == "answered" && g["verdict"] == "pass"),
+            "{shown}"
+        );
+    }
+    for section in ["events", "seats", "attempts", "evidence"] {
+        assert!(shown.get(section).is_none(), "{shown}");
+    }
     let again = cli(
         &node,
         "run",
@@ -473,5 +266,4 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     assert_eq!(delivered.len(), 3);
     assert!(delivered.iter().all(|d| d.enter));
     node.stop().await;
-    std::fs::remove_dir_all(scratch).unwrap();
 }

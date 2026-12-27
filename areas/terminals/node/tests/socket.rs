@@ -257,6 +257,71 @@ fn pane_of(frame: &[u8]) -> u32 {
     u32::from_le_bytes(frame[1..5].try_into().unwrap())
 }
 
+/// How many others the session list in `frame` says are attached to
+/// `session`: `None` in the list if it does not say, `None` for a frame
+/// that lists no such session.
+fn attached(frame: &[u8], session: &str) -> Option<Option<u64>> {
+    if frame[0] != protocol::SESSIONS {
+        return None;
+    }
+    let list: Vec<Value> = serde_json::from_slice(&frame[1..]).unwrap();
+    let listed = list.iter().find(|listed| listed["name"] == session)?;
+    Some(listed["foreign"].as_u64())
+}
+
+/// The first number of others that `ws` is told `session` has.
+async fn first_count(ws: &mut Ws, session: &str) -> u64 {
+    let told = until(ws, "a count of its clients", |f| {
+        attached(f, session).flatten().is_some()
+    });
+    attached(&told.await, session).flatten().unwrap()
+}
+
+/// A client is told how many others are attached to a session only as
+/// counted since it connected: its app may size one that nobody is attached
+/// to. The node lists alpha with nobody there; someone attaches while no
+/// client is connected, so it lists nothing again. The first number a new
+/// client hears has them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_is_told_no_count_from_before_it_connected() {
+    let Some(tmux) = Tmux::start_in("counted-since") else {
+        return;
+    };
+    tmux.run(&["new-session", "-d", "-s", "alpha", "-x", "100", "-y", "30"]);
+    let node = node(&tmux, "").await;
+    assert_eq!(listed(&node).await.len(), 1);
+    let _attached = tmux.viewer("alpha", 91, 23);
+    ahjo_testkit::tmux::window_becomes(&tmux, "alpha", "91x23").await;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    assert_eq!(first_count(&mut ws, "alpha").await, 1);
+    node.stop().await;
+}
+
+/// The count comes to each new client though it is what it was, whether the
+/// node only lists the session or follows it for another client.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_client_is_told_a_count_that_did_not_change() {
+    let Some(tmux) = Tmux::start_in("counted-again") else {
+        return;
+    };
+    tmux.run(&["new-session", "-d", "-s", "alpha", "-x", "100", "-y", "30"]);
+    let pane = tmux.run(&["display-message", "-p", "-t", "alpha", "#{pane_id}"]);
+    let pane: u32 = pane.trim().trim_start_matches('%').parse().unwrap();
+    let node = node(&tmux, "").await;
+    assert_eq!(listed(&node).await.len(), 1);
+
+    let (mut first, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    assert_eq!(first_count(&mut first, "alpha").await, 0);
+
+    let watch = protocol::encode_up(&Up::Subscribe(pane));
+    first.send(Message::Binary(watch.into())).await.unwrap();
+    until(&mut first, "alpha's screen", |f| f[0] == protocol::SCREEN).await;
+    let (mut second, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    assert_eq!(first_count(&mut second, "alpha").await, 0);
+    node.stop().await;
+}
+
 /// Every connection hears the hello before anything else: which node, device
 /// and environment answered, and which protocol it speaks. Needs no tmux
 /// server: a node with no sessions still says hello.

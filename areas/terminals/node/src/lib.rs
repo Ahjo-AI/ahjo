@@ -173,6 +173,7 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
         })),
         None => hub,
     });
+    agent_events::asking::follow(&hub);
     setup
         .provided
         .provide::<dyn Sessions>(Arc::new(sessions::Provided {

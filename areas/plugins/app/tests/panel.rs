@@ -121,8 +121,9 @@ fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut Tes
     });
     assert!(cx.debug_bounds("panel-tab-plugins/plugin-alpha").is_some());
 
-    // With the keyboard in it, Ctrl+Shift+U hides the panel; an agent's
-    // plugin open brings one back.
+    // With the keyboard in it, Ctrl+Shift+U hides the panel. An agent's
+    // plugin open leaves it hidden, with a mark on its name, and a press
+    // there shows the plugin.
     cx.simulate_keystrokes("ctrl-shift-u");
     until(cx, "the panel put away", |cx| {
         cx.debug_bounds("panel-right").is_none()
@@ -130,8 +131,25 @@ fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut Tes
     let (code, opened) = ahjo(cx, &running.url, &["open", "Alpha"]);
     assert_eq!(code, 0, "{opened}");
     assert_eq!(opened["plugin"]["name"], "alpha");
+    until(cx, "something new waits", |cx| {
+        cx.debug_bounds("panel-news-0").is_some()
+    });
+    assert!(cx.debug_bounds("panel-right").is_none(), "it stays hidden");
+    click(cx, "panel-name-0");
     until(cx, "alpha again", |cx| {
         cx.debug_bounds("panel-right").is_some() && cx.debug_bounds(opened_alpha).is_some()
+    });
+    assert!(cx.debug_bounds("panel-news-0").is_none());
+    // Open, the panel shows what an agent opens.
+    let (code, opened) = ahjo(cx, &running.url, &["open", "beta"]);
+    assert_eq!(code, 0, "{opened}");
+    until(cx, "beta in the open panel", |cx| {
+        cx.debug_bounds(beta_silent).is_some()
+    });
+    let (code, _) = ahjo(cx, &running.url, &["open", "alpha"]);
+    assert_eq!(code, 0);
+    until(cx, "alpha in the open panel", |cx| {
+        cx.debug_bounds(opened_alpha).is_some()
     });
     // Its program stopped meanwhile: the key takes the keyboard there and
     // asks again, and pressed once more it hides the panel.

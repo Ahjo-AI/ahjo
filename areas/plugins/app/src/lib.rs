@@ -14,7 +14,7 @@ use ahjo_app_kit::{Answers, Ask, Host, Mounted, Page, chords::Chord, mount};
 use ahjo_core::NodeId;
 use ahjo_plugins_contract::{AREA, REVEAL};
 use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Window, div};
-use panel::Panel;
+use panel::{By, Panel};
 
 /// The page in `bin/ahjo-swarm`'s list.
 pub fn build(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
@@ -55,7 +55,7 @@ impl Page for PluginsPage {
         chords.extend(self.panel.read(cx).names().map(|name| {
             let (panel, open) = (self.panel.downgrade(), name.to_owned());
             Chord::new(format!("Open {}", panel::heading(name)), move |_, cx| {
-                let _ = panel.update(cx, |panel, cx| panel.open(Some(open.clone()), true, cx));
+                let _ = panel.update(cx, |panel, cx| panel.open(Some(open.clone()), By::User, cx));
             })
             .opens(
                 format!("{}/{}", Self::ID, panel::content(name)),
@@ -77,12 +77,13 @@ impl Page for PluginsPage {
         }
     }
 
+    /// A command's plugin waits in a hidden panel: only the user opens it.
     fn answer(&mut self, ask: Ask, _: &'static str, _: &mut Window, cx: &mut Context<Self>) {
         if let Ask::Reveal { what, id, .. } = ask
             && what == REVEAL
         {
             self.panel
-                .update(cx, |panel, cx| panel.open(Some(id), false, cx));
+                .update(cx, |panel, cx| panel.open(Some(id), By::Command, cx));
         }
     }
 

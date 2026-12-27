@@ -140,7 +140,40 @@ fn patch_and_frames_round_trip() {
     round::<RelaySnapshot>(
         json!({"relays":[{"slug":"demo","id":"m","title":"Demo","rev":1,"steps":3}]}),
     );
-    round::<RunsSnapshot>(json!([]));
+}
+
+/// The runs frame is the plain list while every run was read, as it was before
+/// it could say otherwise, and an object while one was not.
+#[test]
+fn the_snapshots_say_what_was_not_read() {
+    let runs = |v: Value| {
+        let read = RunsRead::decode(v.to_string().as_bytes()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), v);
+        read
+    };
+    assert!(matches!(runs(json!([])), RunsRead::All(_)));
+    assert!(matches!(
+        runs(json!({"runs":[],"unread":[{"run_id":"run_a","why":"cut off"}]})),
+        RunsRead::Part { .. }
+    ));
+    assert!(matches!(
+        runs(json!({"error":"denied"})),
+        RunsRead::Failed { .. }
+    ));
+    assert!(RunsRead::decode(b"{}").is_err());
+
+    let relays = |v: Value| {
+        let read = RelaysRead::decode(v.to_string().as_bytes()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), v);
+        read
+    };
+    let listed = json!({"relays":[{"slug":"demo","id":"m","title":"Demo","rev":1,"steps":3}]});
+    assert!(matches!(relays(listed), RelaysRead::All(_)));
+    assert!(matches!(
+        relays(json!({"error":"denied"})),
+        RelaysRead::Failed { .. }
+    ));
+    assert!(RelaysRead::decode(b"{}").is_err());
 }
 
 #[test]

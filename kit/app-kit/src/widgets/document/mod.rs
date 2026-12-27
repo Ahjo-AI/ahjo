@@ -3,14 +3,15 @@
 
 mod copy;
 mod draw;
-mod inline;
 mod look;
-mod map;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub use ahjo_document::{
+    Block, Is, Item, Kind, Lays, Names, Piece, Reading, Span, Stretch, Style, read, wiki_len,
+};
+pub(super) use ahjo_document::{codes, fence_at};
 pub use copy::copied;
 pub use look::Look;
-pub use map::{Block, Is, Item, Kind, Lays, Names, Piece, Reading, Span, Stretch, Style, read};
 pub use view::{Document, DocumentEvent, Page};

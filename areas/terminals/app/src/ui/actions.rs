@@ -46,11 +46,16 @@ impl Terminals {
                     })
                 });
             }
-            Action::Delete { id, session } => {
+            Action::Delete {
+                id,
+                session,
+                created,
+            } => {
                 self.answer(
                     node,
                     SessionDelete {
                         session,
+                        created,
                         dedicated_to: None,
                         check: false,
                     },

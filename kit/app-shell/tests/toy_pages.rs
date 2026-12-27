@@ -938,6 +938,39 @@ fn a_section_lent_for_the_other_pages_gives_way_on_its_own(cx: &mut TestAppConte
     assert!(drawn(cx, "side-b"), "Beta's is on every page");
     click(cx, "tab-toy-b");
     assert!(drawn(cx, "side-a") && drawn(cx, "side-b"), "both on Beta");
+
+    // Put away, its "›" opens it: pressed, or from the keyboard.
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.side_open)
+    };
+    let put_away = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| beta_host.set_side_open(false, cx));
+        cx.run_until_parked();
+        assert!(!is_open(cx) && drawn(cx, "side-open"));
+    };
+    put_away(cx);
+    click(cx, "side-open");
+    assert!(is_open(cx), "a click");
+    put_away(cx);
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert!(is_open(cx), "Enter on it");
+    // The button is gone with the edge: the page shown has the keyboard.
+    click(cx, "tab-toy-a");
+    let on_page =
+        |cx: &mut VisualTestContext| cx.update(|w, cx| alpha().read(cx).focus.is_focused(w));
+    put_away(cx);
+    cx.update(|window, cx| window.blur(cx));
+    cx.simulate_keystrokes("tab enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert!(is_open(cx) && on_page(cx), "after Enter");
+    put_away(cx);
+    click(cx, "side-open");
+    assert!(is_open(cx) && on_page(cx), "after a click");
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
@@ -2271,6 +2304,9 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
     let mut two = tab("toy-a", "two", Some("toy-node"));
     two["preview"] = true.into();
     two["place"] = "half way down".into();
+    // A command opened it in the hidden panel, and the user has not seen it.
+    let mut refused = tab("toy-a", "refused", None);
+    refused["waits"] = true.into();
     let kept = serde_json::json!({
         "last": 0,
         "is_open": true,
@@ -2282,7 +2318,7 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
             { "name": "Review", "parts": [
                 { "share": 1.0, "shown": 1, "tabs": [
                     tab("no-such-page", "four", None),
-                    tab("toy-a", "refused", None),
+                    refused,
                 ] },
             ] },
         ],
@@ -2318,6 +2354,7 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(now, kept, "kept as they came, shown or not");
+    assert!(drawn(cx, "panel-news-1") && !drawn(cx, "panel-news-0"));
 
     click(cx, "panel-tab-toy-a/two");
     cx.run_until_parked();
@@ -2332,6 +2369,7 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
     // so does what no page here knows.
     click(cx, "panel-name-1");
     cx.run_until_parked();
+    assert!(!drawn(cx, "panel-news-1"), "it is seen");
     let gone = "empty-This app can no longer open it.";
     assert!(drawn(cx, gone));
     click(cx, "panel-tab-no-such-page/four");

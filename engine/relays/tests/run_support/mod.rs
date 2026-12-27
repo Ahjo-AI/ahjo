@@ -186,6 +186,50 @@ fn payload_parity(root: &Scratch, id: &str, expected: &str, concurrent: bool) {
     }
 }
 
+/// Makes a finished run of `gated_relay` with a code gate one that an older
+/// node left waiting at the gate for the user, which no node starts now.
+/// No coordinator may have the state open.
+pub fn left_at_a_user_gate(root: &std::path::Path, id: &str) {
+    let runs = root.join("runs");
+    let snapshot = runs.join(format!("{id}.snapshot.toml"));
+    let frozen = std::fs::read_to_string(&snapshot).unwrap();
+    let old = frozen.replace("kinds = [\"code\"]", "kinds = [\"code\", \"user\"]");
+    assert_ne!(old, frozen, "{frozen}");
+    std::fs::write(&snapshot, old).unwrap();
+    let path = runs.join(format!("{id}.ndjson"));
+    let mut events: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let at = (events.iter())
+        .position(|e| e["type"] == "gate_evaluating")
+        .unwrap();
+    let mut request = events[at].clone();
+    // The check had answered: the gate asked the user after it, naming it.
+    let checked = (events.iter())
+        .position(|e| e["type"] == "gate_kind_result")
+        .unwrap();
+    let code = events[checked].clone();
+    request["data"]["kind_result_seqs"] = serde_json::json!({"code": code["seq"]});
+    for (from, to) in [
+        ("verdict", "code_verdict"),
+        ("reason", "code_reason"),
+        ("result_encoding", "result_encoding"),
+        ("result_sha256", "result_sha256"),
+        ("gate_binding_id", "gate_binding_id"),
+        ("evidence", "evidence"),
+    ] {
+        request["data"][to] = code["data"][from].clone();
+    }
+    events.truncate(checked + 1);
+    request["seq"] = (events.len() + 1).into();
+    request["type"] = "user_input_requested".into();
+    events.push(request);
+    let lines: Vec<_> = events.iter().map(Value::to_string).collect();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
 /// Judges whose verdicts a test scripts: a judge step (`judge_…`) answers
 /// with the next verdict of its own script.
 #[derive(Clone, Default)]

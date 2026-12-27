@@ -21,9 +21,12 @@
 //! Skills: every `SKILL.md` in the folders below, unless it is itself a link
 //! or its front matter gives Codex no description. This, and that a project's
 //! `hooks.json` needs no `config.toml` beside it, was seen in 0.179.0, by its
-//! app server's `skills/list` and `hooks/list` in a made-up home.
+//! app server's `skills/list` and `hooks/list` in a made-up home. A skill whose
+//! `agents/openai.yaml` sets `policy.allow_implicit_invocation` to false is
+//! not in the prompt, and `$name` loads it (Codex's own skill-creator says so,
+//! and a request to a stand-in server showed it).
 
-use super::front::{LONG, Of, Unread, front};
+use super::front::{LONG, Of, Unread, codex_waits, front};
 use super::{Roots, ancestors, edit, instruction, odd, shown, source, toml_file};
 use ahjo_core::Error;
 use ahjo_harness_contract::commands::HookEdited;
@@ -401,17 +404,22 @@ fn skill(at: &Path, origin: Origin) -> Option<SeenSkill> {
     } else {
         None
     };
+    // What it says of itself for Codex alone; `disable-model-invocation` in
+    // the front matter does nothing there.
+    let (load, why) = match why {
+        Some(why) => (Load::Off, Some(why)),
+        None => {
+            let own = super::reading::text(&at.join("agents/openai.yaml"));
+            super::when(own.is_ok_and(|text| codex_waits(&text)))
+        }
+    };
     Some(SeenSkill {
         name,
         description: said("description").unwrap_or_default(),
         path: shown(&file),
         target: super::target(at).map(|path| shown(&path)),
         origin,
-        load: if why.is_some() {
-            Load::Off
-        } else {
-            Load::Start
-        },
+        load,
         basis: (front == Err(Unread::Long)).then_some(Basis::Unknown),
         why,
         ..SeenSkill::default()
@@ -482,7 +490,7 @@ fn skills(
     ));
     if effective(&["skills", "bundled", "enabled"]) != Some(Value::Bool(false)) {
         let mut bundled = scan(&home.join("skills/.system"), Origin::Plugin, false);
-        for s in &mut bundled {
+        for s in bundled.iter_mut().filter(|s| s.load == Load::Start) {
             s.why = Some("comes with Codex".into());
         }
         all.extend(bundled);
@@ -514,16 +522,16 @@ fn skills(
         "switched off by skills.config in {}",
         shown(&home.join("config.toml"))
     );
+    let before: Vec<_> = all.iter().map(|s| (s.load, s.why.clone())).collect();
     for entry in user["skills"]["config"].as_array().into_iter().flatten() {
         let on = entry["enabled"].as_bool().unwrap_or(true);
-        for s in all.iter_mut() {
+        for (s, before) in all.iter_mut().zip(&before) {
             let named = entry["name"].as_str() == Some(s.name.as_str());
             let pathed = entry["path"].as_str() == Some(s.path.as_str());
             if named || pathed {
                 if on {
                     if s.why.as_ref() == Some(&off) {
-                        s.load = Load::Start;
-                        s.why = None;
+                        (s.load, s.why) = before.clone();
                     }
                 } else {
                     s.load = Load::Off;

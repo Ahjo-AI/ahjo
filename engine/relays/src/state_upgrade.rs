@@ -16,8 +16,8 @@
 //! renamed last, so a folder still named `missions` is upgraded once more.
 //! The worktrees to repair are written down before that rename and crossed
 //! off once repaired, so a stop between the two still repairs them on the
-//! next start. A worktree that will not repair stops the start, saying what
-//! to run.
+//! next start. A worktree that will not repair keeps the areas that call
+//! this from opening, saying what to run.
 
 use std::fs;
 use std::io;
@@ -65,7 +65,7 @@ pub(crate) fn upgrade(node_dir: &Path) -> Result<(), Error> {
         Error::new(
             "upgrade_failed",
             format!(
-                "moving {} to {}: {error}; settle that and start the node again, which carries on where this stopped",
+                "moving {} to {} stopped part way: {error}",
                 old.display(),
                 new.display()
             ),
@@ -115,7 +115,7 @@ fn notes_to_comments(relays: &Path) -> Result<(), Error> {
             Error::new(
                 "upgrade_failed",
                 format!(
-                    "moving {} to {}: {error}; settle that and start the node again, which carries on where this stopped",
+                    "moving {} to {} stopped part way: {error}",
                     old.display(),
                     new.display()
                 ),
@@ -193,7 +193,7 @@ fn repair_pending(new: &Path) -> Result<(), Error> {
     };
     let mut left: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
     while let Some(tree) = left.first() {
-        repair_worktree(&new.join(tree))?;
+        repair_worktree(new, tree)?;
         left.remove(0);
         let rest: String = left.iter().map(|line| format!("{line}\n")).collect();
         if rest.is_empty() {
@@ -341,11 +341,14 @@ fn git_worktrees(old: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Tells the repository where its worktree now is.
-fn repair_worktree(tree: &Path) -> Result<(), Error> {
+/// Tells the repository where its worktree now is, `name` being the
+/// worktree's path in the relays folder `relays`. Git's own words name the
+/// repository, so they go to the node's log: a chat may read the refusal.
+fn repair_worktree(relays: &Path, name: &str) -> Result<(), Error> {
+    let tree = relays.join(name);
     let repaired = std::process::Command::new("git")
         .arg("-C")
-        .arg(tree)
+        .arg(&tree)
         .args(["worktree", "repair"])
         .output();
     let why = match repaired {
@@ -353,12 +356,16 @@ fn repair_worktree(tree: &Path) -> Result<(), Error> {
         Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         Err(error) => error.to_string(),
     };
+    eprintln!(
+        "relays: git -C {} worktree repair failed: {why}",
+        tree.display()
+    );
     Err(Error::new(
         "upgrade_failed",
         format!(
-            "git worktree repair in {} failed: {why}; run `git -C {} worktree repair`, or remove the worktree with `git worktree prune` in its repository and the folder, then start the node again",
-            tree.display(),
-            tree.display()
+            "the worktree {name} in the relays folder could not be repaired; the node's log says \
+             why. Run `git worktree repair` in it, or remove its folder and run `git worktree \
+             prune` in its repository"
         ),
     ))
 }

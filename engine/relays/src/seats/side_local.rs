@@ -183,6 +183,7 @@ impl SeatSide for LocalSeats {
         let id = id.to_owned();
         let text = text.to_owned();
         Box::pin(async move {
+            let mut code = "seat_error";
             (async {
                 let seat = (self.records().seat(&id))
                     .map_err(|e| e.to_string())?
@@ -198,10 +199,17 @@ impl SeatSide for LocalSeats {
                     .await
                     .map_err(|e| e.to_string())?
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| {
+                        if e.is::<ahjo_term::engine::Asked>() {
+                            code = super::SEAT_ASKS;
+                        } else if e.is::<ahjo_term::engine::NotSubmitted>() {
+                            code = super::SEAT_UNSENT;
+                        }
+                        e.to_string()
+                    })
             })
             .await
-            .map_err(|message: String| crate::Error::new("seat_error", message))
+            .map_err(|message: String| crate::Error::new(code, message))
         })
     }
     fn seat_alive(&self, seat: &SeatId) -> SeatFuture<'_, bool> {

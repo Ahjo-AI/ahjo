@@ -59,7 +59,10 @@ impl Sessions for Provided {
 
     /// CHROTE's pane for an unattended send.
     fn active_pane<'a>(&'a self, session: &'a str) -> Reply<'a, PaneId> {
-        Box::pin(self.hub.active_pane(session))
+        Box::pin(async move {
+            self.hub.session(session)?;
+            self.hub.active_pane(session).await
+        })
     }
 
     fn local_pane(&self, pane: PaneId) -> PaneId {
@@ -140,8 +143,11 @@ impl Sessions for Provided {
         Box::pin(async move {
             let (server, local) = self.hub.pane(pane).context("unknown pane")?;
             let target = format!("%{local}");
+            // A relay binds its agent's transcript by it, and would go on
+            // without: it waits instead.
             let pid = server
-                .backend()
+                .engine
+                .unhurried()
                 .command(&["display-message", "-p", "-t", &target, "#{pane_pid}"])
                 .await?;
             pid.trim()

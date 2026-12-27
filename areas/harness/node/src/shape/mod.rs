@@ -340,7 +340,7 @@ const CANNOT: &str = "this node cannot read it";
 
 /// Why a file that is there is shown without what is in it.
 fn cannot(why: &std::io::Error) -> String {
-    format!("{CANNOT}: {why}")
+    ahjo_core::plain(&format!("{CANNOT}: {why}"))
 }
 
 /// A skill whose `SKILL.md` is there and was not read, under its folder's
@@ -361,6 +361,38 @@ fn unread_skill(
         basis: Some(Basis::Unknown),
         ..SeenSkill::default()
     })
+}
+
+/// Why a skill that is not in the prompt loads later: its user, or whoever
+/// may call it, names it.
+const BY_NAME: &str = "only when asked for by name";
+
+/// When a skill loads, and why then: one that is `asked` for by name is not
+/// in the prompt, and can still be called.
+fn when(asked: bool) -> (Load, Option<String>) {
+    match asked {
+        true => (Load::Later, Some(BY_NAME.to_owned())),
+        false => (Load::Start, None),
+    }
+}
+
+/// Whether it is a skill that is loaded only when asked for by name.
+fn waits(skill: &SeenSkill) -> bool {
+    skill.load == Load::Later && skill.why.as_ref().is_some_and(|why| why.contains(BY_NAME))
+}
+
+/// Whether the front matter keeps the skill for those who ask for it by name:
+/// a yes as YAML has it, also with a remark after it.
+fn asked(front: &BTreeMap<String, String>) -> bool {
+    let Some(said) = front.get(front::ASKED) else {
+        return false;
+    };
+    let remark = said.match_indices('#').map(|(at, _)| &said[..at]);
+    let said = remark
+        .into_iter()
+        .find(|before| before.ends_with([' ', '\t']))
+        .unwrap_or(said);
+    ["true", "True", "TRUE"].contains(&said.trim().trim_matches(['"', '\'']))
 }
 
 /// The skills in a skills folder: each entry holding a `SKILL.md`,
@@ -387,15 +419,15 @@ pub fn skills_in(folder: &Path, origin: Origin, prefix: &str) -> Vec<SeenSkill> 
                 .filter(|n| !n.is_empty())
                 .cloned()
                 .unwrap_or(dir_name);
+            let (load, why) = when(asked(&front));
             Some(SeenSkill {
                 name: format!("{prefix}{name}"),
                 description: front.get("description").cloned().unwrap_or_default(),
                 path: shown(&file),
                 target: target(&e.path()).map(|p| shown(&p)),
                 origin,
-                load: Load::Start,
-                why: (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
-                    .then(|| "only when asked for by name".to_owned()),
+                load,
+                why,
                 ..SeenSkill::default()
             })
         })
@@ -494,7 +526,7 @@ const UNREAD: &str = " does not read as ";
 
 /// The note that the file `path` could not be read as `what`.
 pub fn unread(path: &Path, what: &str) -> String {
-    format!("{}{UNREAD}{what}", path.display())
+    format!("{}{UNREAD}{}", path.display(), ahjo_core::plain(what))
 }
 
 /// The files a note names: the one [`unread`] is about, or every full path
@@ -1045,6 +1077,25 @@ mod tests {
         assert_eq!(f["description"], "Two lines.");
         assert_eq!(f["user-invocable"], "false");
         assert!(!f.contains_key("body"));
+    }
+
+    #[test]
+    fn a_skill_waits_to_be_asked_for_on_a_yes_of_yaml() {
+        for (text, waits) in [
+            ("true", true),
+            ("True", true),
+            ("TRUE", true),
+            ("true # mine", true),
+            ("true\t# mine", true),
+            ("\"true\" # mine", true),
+            ("true#mine", false),
+            ("false # not true", false),
+            ("tRue", false),
+            ("", false),
+        ] {
+            let front = front_matter(&format!("---\ndisable-model-invocation: {text}\n---\n"));
+            assert_eq!(asked(&front), waits, "{text}");
+        }
     }
 
     #[test]

@@ -114,6 +114,7 @@ areas/<area>/
     app/        the app side: store, views, its page
 kit/
     core/       ids, the error shape, the frame envelope, the node's own frames
+    document/   a Markdown text read into what a page shows, for the app kit and the brain's engine. No I/O.
     node-kit/   what a node area plugs into
     app-kit/    what an app area plugs into: theme, widgets, node link, Host, Page
     app-shell/  Swarm's shell: window chrome, tab bar, keys, view control
@@ -241,10 +242,8 @@ top what the page does.
 
 ## Stored data
 
-A stored file's schema number changes when a field is renamed or a field's
-meaning changes, together with an upgrade that moves older files on. An added
-optional field leaves the number as it is. The relays' upgrade
-(`engine/relays/src/state_upgrade.rs`) is the example to follow.
+When a change gives stored data a new shape, the existing data is converted once
+and compared with the old. The code that reads the old shape is then deleted.
 
 Host's records, the machine measurements its meter
 (`areas/host/node/src/meter`) appends while `[host] records` is set, are
@@ -266,7 +265,7 @@ broken refuses every request and is never taken for an empty machine;
 are alive and the record, and keeps the broken one.
 
 **Host is in charge where its state folder has `settings.toml`.** heavy and
-gpu-lock are to look for that one file. `ahjo host create --settings` puts it
+gpu-lock look for that one file. `ahjo host create --settings` puts it
 there after the ledger, and `ahjo host close` takes it away after the ledger,
 and only while nothing runs, waits or is reserved. So nobody gives out room
 that Host gives out too, whatever moment either is stopped at.
@@ -366,7 +365,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Folding head actions | a head's actions that fold into its "…" menu when there is no room | `pane::folding`, `pane::Fold` |
 | Tabs | a bar of tabs with the shown tab marked | `kit::tab_bar`, `kit::tab`, `kit::tab_label` |
 | Dragged file | a file on a node, dragged from one page onto another | `drag::NodeFile` |
-| File picking | the desktop's file picker or save dialog, or a typed path where there is none | `widgets::path_picker::pick`, `pick_folder`, `save` (over a page's host or an app's own frame: `Over`) |
+| File picking | the desktop's file picker or save dialog, or a typed path where there is none | `widgets::path_picker::pick`, `save` (over a page's host or an app's own frame: `Over`) |
 | Document | a page's Markdown read as a page: only what shows is built, a selection crosses blocks and copies their Markdown, and every drawn letter knows its bytes in the text. The page gives the text, its look and what its links mean | `widgets::document::Document`, `Page`, `Look`, `document::read` |
 | Markdown | prose drawn in the theme | `widgets::markdown` |
 | Selectable text | prose that can be selected and copied | `widgets::select::Selectable`, `widgets::select::padded` (start a selection in card padding) |

@@ -25,7 +25,7 @@ pub struct AttentionShown {
     pub node: String,
     /// When this was worked out: give it as since to see only what changed after.
     pub at: String,
-    /// Sessions waiting for an answer or with a report nobody has seen, runs at a user gate, blocked or failed, and scheduled prompts held or whose last send failed.
+    /// Sessions waiting for an answer or with a report nobody has seen, runs blocked or failed, and scheduled prompts held or whose last send failed.
     pub attention: Lines,
     pub sessions: AttentionSessions,
     pub runs: AttentionRuns,
@@ -81,7 +81,7 @@ pub struct AttentionSessions {
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct AttentionRuns {
     pub running: Lines,
-    /// Waiting for the user at a gate, or blocked.
+    /// Blocked.
     pub waiting: Lines,
     /// Ended in the last day, or since.
     pub ended: Lines,
@@ -130,7 +130,7 @@ pub struct Unavailable {
     pub part: String,
     /// The command that was run for it.
     pub command: String,
-    /// The error's code: area_off when its area is turned off, timeout when it did not answer in time, unlisted when a tmux server could not be listed and its sessions are told as they were, earlier when a project is still being read and its issues are told as last read.
+    /// The error's code: area_off when its area is turned off, area_closed when its area could not open its stored data, timeout when it did not answer in time, unlisted when a tmux server could not be listed and its sessions are told as they were, unread when some of the node's runs could not be read and are not told, earlier when a project is still being read and its issues are told as last read.
     pub code: String,
     pub message: String,
 }

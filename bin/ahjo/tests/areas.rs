@@ -588,7 +588,6 @@ const VERBS: &[&str] = &[
     "delete",
     "abort",
     "apply",
-    "approve",
     "arrange",
     // For command_change only (settled 2026-12-01, desk AH24): a command
     // that changes something says how, with one of the verbs here.
@@ -608,10 +607,8 @@ const VERBS: &[&str] = &[
     "move",
     "open",
     "pause",
-    "pick",
     // Adds an entry to a saved agent's track record (agent_record).
     "record",
-    "reject",
     "release",
     "reply",
     "resolve",

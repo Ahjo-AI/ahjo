@@ -17,14 +17,15 @@ pub const KINDS: ahjo_core::frame::Kinds = &[0xa0..=0xa2, 0xa8..=0xaa];
 /// The frames the Relays page takes: its relays and its runs.
 pub const PAGE_KINDS: ahjo_core::frame::Kinds = &[0xa0..=0xa1, 0xa8..=0xa9];
 
-/// `0xa0` and the node's relays as JSON.
-pub fn snapshot(snapshot: &RelaySnapshot) -> Vec<u8> {
-    framed(SNAPSHOT, snapshot)
+/// `0xa0` and the node's relays as JSON, or why they could not be listed.
+pub fn snapshot(read: &RelaysRead) -> Vec<u8> {
+    framed(SNAPSHOT, read)
 }
 
-/// `0xa1` and runs as JSON: every run at first, then each run as it changes.
-pub fn runs_snapshot(runs: &[RunProjection]) -> Vec<u8> {
-    framed(RUNS_SNAPSHOT, &runs)
+/// `0xa1` and runs as JSON: every run at first, then each run as it changes;
+/// with what of them could not be read, for as long as something cannot.
+pub fn runs_snapshot(read: &RunsRead) -> Vec<u8> {
+    framed(RUNS_SNAPSHOT, read)
 }
 
 pub mod error {
@@ -93,8 +94,93 @@ impl Watch {
 pub struct RelaySnapshot {
     pub relays: Vec<RelayListing>,
 }
-/// Both the initial snapshot and incremental updates use this payload.
-pub type RunsSnapshot = Vec<RunProjection>;
+
+/// The body of [`SNAPSHOT`]: `{"relays": […]}`, or `{"error": "…"}` alone when
+/// the relays could not be listed. A relay that cannot be read is in the list,
+/// with why in its `broken`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum RelaysRead {
+    All(RelaySnapshot),
+    Failed { error: String },
+}
+
+impl RelaysRead {
+    pub fn decode(body: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        struct Told {
+            relays: Option<Vec<RelayListing>>,
+            error: Option<String>,
+        }
+        let told: Told = serde_json::from_slice(body)?;
+        match (told.relays, told.error) {
+            (_, Some(error)) => Ok(Self::Failed { error }),
+            (Some(relays), None) => Ok(Self::All(RelaySnapshot { relays })),
+            (None, None) => Err(serde::de::Error::missing_field("relays")),
+        }
+    }
+}
+
+/// The body of [`RUNS_SNAPSHOT`], for the first frame and for each change
+/// after it:
+///
+/// - `[…]`, a list of runs, when every run of the node was read, in this
+///   frame or in those before it on the same watch;
+/// - `{"runs": […], "unread": [{"run_id": "…", "why": "…"}]}` while some
+///   could not be: `unread` names every one that still cannot, so a run
+///   neither read nor named there is gone;
+/// - `{"error": "…"}` alone when the runs could not be listed.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum RunsRead {
+    All(Vec<RunProjection>),
+    Part {
+        runs: Vec<RunProjection>,
+        unread: Vec<UnreadRun>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// A run its node has but could not read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UnreadRun {
+    pub run_id: String,
+    pub why: String,
+}
+
+impl RunsRead {
+    pub fn decode(body: &[u8]) -> serde_json::Result<Self> {
+        #[derive(Deserialize)]
+        struct Told {
+            #[serde(default)]
+            runs: Vec<RunProjection>,
+            unread: Option<Vec<UnreadRun>>,
+            error: Option<String>,
+        }
+        if body.trim_ascii_start().first() == Some(&b'[') {
+            return serde_json::from_slice(body).map(Self::All);
+        }
+        let told: Told = serde_json::from_slice(body)?;
+        match (told.unread, told.error) {
+            (_, Some(error)) => Ok(Self::Failed { error }),
+            (Some(unread), None) => Ok(Self::Part {
+                runs: told.runs,
+                unread,
+            }),
+            (None, None) => Err(serde::de::Error::missing_field("unread")),
+        }
+    }
+
+    /// The runs it carries; none when they could not be listed.
+    pub fn runs(&self) -> Option<&[RunProjection]> {
+        match self {
+            Self::All(runs) | Self::Part { runs, .. } => Some(runs),
+            Self::Failed { .. } => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]

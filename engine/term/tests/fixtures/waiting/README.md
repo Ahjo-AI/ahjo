@@ -6,6 +6,7 @@ comes from:
 - **Captured** from a real pane with `tmux capture-pane -p` in WSL at 120x40:
   - `claude-trust.txt`: Claude Code 2.1.174's folder-trust prompt.
   - `claude-trust-unnumbered.txt`: Claude Code 2.1.337's folder-trust prompt, its options without numbers and `No, exit` chosen first (ahjo-iclt), captured 2026-12-07 in a fresh repository, the folder shortened.
+  - `claude-ask.txt`, `claude-ask-several.txt` and `claude-ask-several-next.txt`: Claude Code 2.1.358's own multiple-choice question, captured 2026-12-25 in a scratch folder: one answer, several answers with the first ticked, and the same with the mark on `Next`, the row without a number (ahjo-0aqp).
   - `top.txt`, `vim.txt`, `shell.txt` and `man-page.txt`: programs that never wait.
   - `codex-update.txt`: Codex 0.167's update menu at start, at 94x43.
   - `codex-update-wide.txt`: Codex 0.170's update menu, met by `ahjo session launch` with a brief and `--harness codex`, its first option on one row.
@@ -18,6 +19,9 @@ comes from:
   - `codex-network.txt` is the `network_exec_prompt` snapshot.
   - `codex-narrow.txt` is the 40x7 clipped exec approval, where the question is cut off.
   - `codex-exec.txt` is an exec approval put together from the strings in `approval_overlay.rs`.
+- **Codex 0.179.0's own snapshot tests**, `codex-rs/tui/src/bottom_pane` at `rust-v0.179.0`, trailing blanks cut (ahjo-p22c). None was met in a live Codex:
+  - `codex-question*.txt`: the `request_user_input` snapshots `options`, `freeform` (`-words`), `wrapped_url` (`-wrapped`), `footer_wrap`, `options_notes_visible` (`-notes`), `auto_resolution_countdown`, `hidden_options_footer`, `long_option_text` and `unanswered_confirmation`.
+  - `codex-form*.txt`: the `mcp_server_elicitation` snapshots `numeric_form_validation`, `mcp_form_wrapped_url` (`-options`), `approval_form_with_session_persist` (`-allow`) and `text_configured_key_chords` (`-words`).
 - **Reconstructed:** `claude-permission.txt` is a Claude Code permission prompt, laid out like the captured trust prompt. Replace it with a capture at the milestone's end-to-end check.- **Captured from Antigravity CLI 1.5.21** with `capture-pane -p -e` at 120 columns, 2026-12-01, so its colours stay: the account's address and the scratch folder replaced.
   - `antigravity-idle.txt`: the composer between its rules after two turns, `? for shortcuts` in the footer.
   - `antigravity-fresh.txt`: a new conversation, the composer holding its grey `Auto mode: …` placeholder.
@@ -29,3 +33,4 @@ comes from:
   - `freehand-typed.txt`: a message typed into the composer, not yet sent.
   - `freehand-thinking.txt`: mid-turn, `● Writing… · esc to interrupt` over the composer and `enter queues a message` in the footer.
   - `freehand-working.txt`: mid-turn, a running command's row hanging under the status.
+- **Written by hand** in the shapes above, for `src/waiting/choices.rs`: `unnumbered-wrapped.txt` (an option without a number over two rows), `numbered-scrolled.txt` (the first options out of sight), `numbered-nested.txt` (numbers inside an option's text) and `numbered-ten.txt` (ten options).

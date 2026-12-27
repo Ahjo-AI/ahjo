@@ -36,10 +36,16 @@ impl At<'_> {
 
     pub async fn pushes(&self) -> Result<Pushes, Error> {
         let status = self.call(&StatusShow {}).await?;
-        Ok(match status.unpushed {
-            Some(unpushed) => Pushes::Failed(unpushed.text),
-            None => Pushes::Fine,
-        })
+        let unpushed = status.unpushed.map(|unpushed| unpushed.text);
+        let told = match (&unpushed, &status.lock_fault, &status.maintenance_fault) {
+            (Some(_), _, _) => Pushes::Failed,
+            (None, Some(_), _) => Pushes::Locked,
+            (None, None, Some(_)) => Pushes::Unpacked,
+            (None, None, None) => return Ok(Pushes::Fine),
+        };
+        let all = [unpushed, status.lock_fault, status.maintenance_fault];
+        let all: Vec<String> = all.into_iter().flatten().collect();
+        Ok(told(all.join("\n")))
     }
 
     pub async fn search(&self, words: &str) -> Result<Vec<Hit>, Error> {

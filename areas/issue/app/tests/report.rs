@@ -387,7 +387,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     assert_eq!(title(4).unwrap(), "Words of the next");
     stop.send(()).unwrap();
     thread.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }
 
 /// Picks the project `typed` names as the user does: the list, a few

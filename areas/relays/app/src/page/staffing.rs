@@ -235,7 +235,7 @@ impl RelaysPage {
         let (Some(seat), Some(_)) = (seat, &self.state.relay_etag) else {
             self.staff_pending.clear();
             let lost = "The staffing picked meanwhile was not saved; pick it again.";
-            self.say_refused(lost.into());
+            self.say_refused(lost, None);
             cx.notify();
             return;
         };
@@ -318,11 +318,6 @@ impl RelaysPage {
             let _ = this.update(cx, |page, cx| {
                 if page.generation == generation {
                     page.repositories = listed.ok().map(|listed| listed.repositories);
-                    // The start form offers them too.
-                    let repositories = page.repositories.clone();
-                    page.run
-                        .start
-                        .update(cx, |form, cx| form.set_repositories(repositories, cx));
                     cx.notify();
                 }
             });

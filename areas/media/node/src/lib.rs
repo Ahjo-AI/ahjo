@@ -8,6 +8,10 @@
 //! `media_unavailable`. media-gen owns GPU admission and the lifetime of its
 //! ComfyUI process.
 //!
+//! A job's folder is named by when it was asked for, its name and the start of
+//! its id (`2026-12-25-2218-island-1f0c2a9b`), so a person finds a picture in
+//! the connector's folder; `media_show` names each file's path.
+//!
 //! What lasts: images stay in their job folder for good; a failed job keeps
 //! its `media-gen.log` there, a finished one does not. Job status, and the
 //! idempotency keys of `media_make`, are kept in memory, per connector set,
@@ -129,6 +133,12 @@ enum Status {
 }
 
 impl Area for Media {
+    fn hint(&self) -> Option<&'static str> {
+        (self.state.program.is_some()).then_some(
+            "You can make pictures: media_make, then media_show; video is an agent's job.",
+        )
+    }
+
     fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
         let program = ahjo_core::commands::Unset::new(
             "[media] program",
@@ -352,7 +362,8 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
             },
         );
     }
-    let job_id = id.clone();
+    let name = r.name.as_deref().unwrap_or("image");
+    let folder = job_folder(&jiff::Zoned::now(), name, &id);
     tokio::spawn(async move {
         let plan = ImagePlan {
             width,
@@ -364,7 +375,7 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
         let outcome = generate(
             state.output_roots.get(&owner).unwrap_or(&state.dir),
             &owner,
-            &id,
+            &folder,
             &r,
             plan,
             state.shutdown.subscribe(),
@@ -376,7 +387,13 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
             Err(e) => Status::Failed(e),
         });
     });
-    Ok(MediaMade { job_id })
+    Ok(MediaMade { job_id: id })
+}
+
+/// The folder of a job asked for `at` that time, in the user's own zone.
+fn job_folder(at: &jiff::Zoned, name: &str, id: &str) -> String {
+    let short: String = id.chars().take(8).collect();
+    format!("{}-{name}-{short}", at.strftime("%Y-%m-%d-%H%M"))
 }
 
 struct ImagePlan {
@@ -390,7 +407,7 @@ struct ImagePlan {
 async fn generate(
     root: &Path,
     owner: &str,
-    id: &str,
+    folder: &str,
     r: &MediaMake,
     plan: ImagePlan,
     mut shutdown: watch::Receiver<bool>,
@@ -412,7 +429,7 @@ async fn generate(
             "The connector name cannot be used for image storage; contact the node owner.".into(),
         );
     }
-    let dir = root.join(owner).join(id);
+    let dir = root.join(owner).join(folder);
     private_dir(&dir)
         .map_err(|e| format!("Cannot create private image folder ({e}); check its permissions."))?;
     let negative = format!(
@@ -678,6 +695,13 @@ mod tests {
     }
 
     #[test]
+    fn a_jobs_folder_sorts_by_day_and_says_what_it_holds() {
+        let at: jiff::Zoned = "2026-12-05T09:07[Europe/Helsinki]".parse().unwrap();
+        let folder = job_folder(&at, "island", "1f0c2a9b-1111-4111-8111-111111111111");
+        assert_eq!(folder, "2026-12-05-0907-island-1f0c2a9b");
+    }
+
+    #[test]
     fn bounds_requests_before_starting_a_job() {
         let mut r = request();
         assert_eq!(validate(&r).unwrap(), (1024, 1024, 2));
@@ -904,7 +928,15 @@ fn main() {
         let actual = shown["structuredContent"]["images"][0]["path"]
             .as_str()
             .unwrap();
-        assert!(Path::new(actual).starts_with(output.join("muse")));
+        // A folder a person finds: the day first, and the job it belongs to.
+        let folder = Path::new(actual).parent().unwrap();
+        assert_eq!(folder.parent().unwrap(), output.join("muse"));
+        let folder = folder.file_name().unwrap().to_str().unwrap();
+        assert!(folder.starts_with("20"), "{folder}");
+        assert!(
+            folder.ends_with(&format!("-image-{}", &job[..8])),
+            "{folder}"
+        );
         let other_job = other["structuredContent"]["job_id"].as_str().unwrap();
         let shown = call(&client, "grok", "media_show", json!({"job_id":other_job})).await;
         let actual = shown["structuredContent"]["images"][0]["path"]

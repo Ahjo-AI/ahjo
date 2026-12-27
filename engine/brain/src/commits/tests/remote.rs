@@ -516,6 +516,29 @@ fn a_lock_that_stays_is_told_of_and_left() {
     brain.pull().unwrap();
 }
 
+/// Git says nothing of one, and packs nothing while it is there.
+#[test]
+fn a_maintenance_lock_is_told_of_once_it_is_old_and_nobody_has_it() {
+    let pair = Pair::new();
+    let brain = pair.home.brain();
+    brain.remote.push_now();
+    assert_eq!(brain.stuck_maintenance(), None);
+    let path = pair.home.top().join(".git/objects/maintenance.lock");
+    let hours = |hours: u64| std::time::SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+    let held = fs::File::create(&path).unwrap();
+    held.set_modified(hours(11)).unwrap();
+    assert_eq!(brain.stuck_maintenance(), None, "it may be at work");
+    held.set_modified(hours(13)).unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(brain.stuck_maintenance(), None, "somebody has it open");
+    drop(held);
+    let told = brain.stuck_maintenance().unwrap();
+    assert!(told.contains(path.to_str().unwrap()), "{told}");
+    assert!(path.exists(), "it is a person's to delete");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(brain.stuck_maintenance(), None);
+}
+
 #[test]
 fn a_pull_ends_with_the_server_and_changes_nothing() {
     let mut pair = Pair::new();

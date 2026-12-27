@@ -8,6 +8,7 @@ use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
+use ahjo_app_kit::offers;
 use ahjo_app_kit::panel::{self, Act, EdgeColumn, Panel, PartId, Section};
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{self, Theme, size, theme};
@@ -198,11 +199,17 @@ impl Shell {
                 continue;
             }
             let page = &self.pages[i];
+            let offered = self.offered(i, cx);
             bar = bar.child(
                 kit::tab(&t, ("tab", i), self.shown == Some(i), cx)
                     .debug_selector(|| format!("tab-{}", page.meta.id))
                     .child(kit::tab_label(page.meta.title))
-                    .on_click(cx.listener(move |s, _, window, cx| s.show(i, window, cx))),
+                    .when_some(offered, |d, words| {
+                        let name = format!("offered-{}", page.meta.id);
+                        d.child(kit::waiting_dot(&t).debug_selector(move || name))
+                            .tooltip(kit::tip(words))
+                    })
+                    .on_click(cx.listener(move |s, _, window, cx| s.go_to(i, window, cx))),
             );
         }
         if !fit.more.is_empty() {
@@ -210,12 +217,16 @@ impl Shell {
             // The shown page, when it waits here: More's place carries its
             // name, and the tabs before it stay where they were.
             let shown = self.shown.filter(|s| more.contains(s));
+            let waits = more.iter().any(|i| self.offered(*i, cx).is_some());
             bar = bar.child(
                 kit::tab(&t, "more-pages", shown.is_some(), cx)
                     .debug_selector(|| "tab-more".into())
                     .child(kit::tab_label(&shown.map_or(MORE.to_string(), |i| {
                         format!("{}{MORE_MARK}", self.pages[i].meta.title)
                     })))
+                    .when(waits, |d| {
+                        d.child(kit::waiting_dot(&t).debug_selector(|| "offered-more".into()))
+                    })
                     .on_popup(
                         MouseButton::Left,
                         // Under the tab, so the tabs stay in sight.
@@ -225,9 +236,11 @@ impl Shell {
                                     .map(|&i| {
                                         let shell = cx.entity().downgrade();
                                         MenuRow::new(s.pages[i].meta.title, move |window, cx| {
-                                            let _ = shell.update(cx, |s, cx| s.show(i, window, cx));
+                                            let _ =
+                                                shell.update(cx, |s, cx| s.go_to(i, window, cx));
                                         })
                                         .checked(s.shown == Some(i))
+                                        .waits(s.offered(i, cx).is_some())
                                     })
                                     .collect()
                             }),
@@ -296,6 +309,14 @@ impl Shell {
                     ),
             );
         kit::tab_bar(&t).flex_none().h(px(size::TAB_BAR)).child(bar)
+    }
+
+    /// What a press on the name of page `i` goes to, in words, while
+    /// something a command asked to show waits there.
+    fn offered(&self, i: usize, cx: &gpui::App) -> Option<String> {
+        let meta = self.pages[i].meta;
+        let first = self.hub.read(cx).offers().of(meta.id).next()?;
+        Some(offers::words(meta.title, first.reveal.as_ref()))
     }
 
     /// Turns the keys on or off; `None` flips them.
@@ -414,7 +435,6 @@ impl Shell {
             // Put away, the column is a narrow edge: a press anywhere on it
             // opens it, and each section draws its narrow form in it
             // (`Host::side_open` says which to draw).
-            let edge = self.hub.clone();
             return Some(
                 column
                     .id("side-shut")
@@ -422,13 +442,22 @@ impl Shell {
                     .items_center()
                     .pt(px(8.))
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        edge.update(cx, |h, cx| h.set_side_open(true, cx));
-                    })
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        cx.stop_propagation();
+                        shell.hub.update(cx, |h, cx| h.set_side_open(true, cx));
+                    }))
                     .child(
-                        // The edge's press opens it; the button says so.
+                        // It says that the edge opens, and opens it from
+                        // the keyboard; a click on it goes no further. It
+                        // had the keyboard and is gone once the column is
+                        // open: the page shown takes it.
                         kit::button(t, "side-open", "›", kit::Kind::Quiet)
                             .debug_selector(|| "side-open".into())
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                cx.stop_propagation();
+                                shell.hub.update(cx, |h, cx| h.set_side_open(true, cx));
+                                window.focus(&shell.page_focus(cx), cx);
+                            }))
                             .tooltip(kit::tip(keys_file::with_hint(
                                 "Show sessions",
                                 "sessions.panel",
@@ -802,6 +831,12 @@ impl Render for Shell {
             .text_size(px(size::TEXT))
             .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::zoom_key))
+            .on_key_down(cx.listener(|s, e, window, cx| {
+                let frame = s.hub.read(cx).frame.clone();
+                if frame::tab_key(&frame, e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(Self::hears_presses(cx))
             .child(self.render_tab_bar(window, cx))
             .child(

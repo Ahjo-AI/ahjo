@@ -266,19 +266,24 @@ impl Server {
     /// stopped by its process id.
     fn stop(&self) -> Result<(), String> {
         let deadline = Instant::now() + crate::timeout(Duration::from_secs(10));
-        let pid = loop {
+        // Its clients too: once told to stop, it answers nobody.
+        let clients = "#{client_pid} #{client_name} on #{client_session}: #{client_flags}";
+        let ask = ["display-message", "-p", "#{pid}", ";", "list-clients", "-F"];
+        let (pid, clients) = loop {
             let output = self
                 .command()
-                .args(["display-message", "-p", "#{pid}"])
+                .args(ask)
+                .arg(clients)
                 .output()
                 .map_err(|e| format!("running tmux: {e}"))?;
             let error = String::from_utf8_lossy(&output.stderr);
             if output.status.success() {
-                let pid = String::from_utf8_lossy(&output.stdout);
-                break pid
-                    .trim()
+                let said = String::from_utf8_lossy(&output.stdout);
+                let (pid, clients) = said.split_once('\n').unwrap_or((&said, ""));
+                let pid = pid
                     .parse::<libc::pid_t>()
                     .map_err(|e| format!("its pid {pid:?}: {e}"))?;
+                break (pid, clients.to_owned());
             }
             if absent(&error) {
                 return Ok(());
@@ -306,7 +311,10 @@ impl Server {
                 break;
             }
             if Instant::now() > deadline {
-                return Err(format!("server {pid} still runs after SIGTERM"));
+                return Err(format!(
+                    "server {pid} still runs after SIGTERM\n{}",
+                    self.kept_by(pid, &clients)
+                ));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -333,6 +341,94 @@ impl Server {
                 Ok(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         }
+    }
+}
+
+impl Server {
+    /// What can keep server `pid` from exiting: it waits for its clients and
+    /// its jobs. `clients` as it listed them before the signal, one a line
+    /// from its process id on; then the processes there are now, by id,
+    /// parent, state and command: the server, all below it, its clients', and
+    /// any that names its socket, as one waiting in `wait-for` does unlisted.
+    fn kept_by(&self, pid: libc::pid_t, clients: &str) -> String {
+        let processes = processes();
+        let mut ids = below(pid as u32, &processes);
+        ids.push(pid as u32);
+        ids.extend(
+            (clients.lines()).filter_map(|line| line.split(' ').next()?.parse::<u32>().ok()),
+        );
+        let socket = self.socket_path();
+        let socket = socket.to_string_lossy();
+        let listed = |lines: Vec<&str>| match lines.is_empty() {
+            true => "  none".to_owned(),
+            false => format!("  {}", lines.join("\n  ")),
+        };
+        let now = processes
+            .iter()
+            .filter(|p| ids.contains(&p.id) || p.line.contains(&*socket))
+            .map(|p| p.line.as_str())
+            .collect();
+        format!(
+            "its clients before the signal:\n{}\nprocesses now (id, parent, state, command):\n{}",
+            listed(clients.lines().collect()),
+            listed(now)
+        )
+    }
+}
+
+struct Process {
+    id: u32,
+    parent: u32,
+    /// Its id, parent, state and command.
+    line: String,
+}
+
+/// Every process on this machine.
+fn processes() -> Vec<Process> {
+    let listed = Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=,ppid=,stat=,args="])
+        .output()
+        .expect("run ps");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::parse);
+            Some(Process {
+                id: ids.next()?.ok()?,
+                parent: ids.next()?.ok()?,
+                line: line.trim().to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The ids of all `processes` below `root`.
+fn below(root: u32, processes: &[Process]) -> Vec<u32> {
+    let mut found = vec![root];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        found.extend(
+            processes
+                .iter()
+                .filter(|p| p.parent == parent)
+                .map(|p| p.id),
+        );
+        next += 1;
+    }
+    found.split_off(1)
+}
+
+impl Server {
+    /// Stops the server as Ctrl+Z does: it takes questions and answers none.
+    /// It goes on when the warden is dropped or the test process dies, so
+    /// that it can be ended.
+    pub fn hang(&self) -> Warden {
+        let pid = self.run(&["display-message", "-p", "#{pid}"]);
+        let goes_on = Warden::new(r#"kill -CONT "$1""#, &[pid.trim().as_ref()]);
+        let mut stop = Command::new("kill");
+        let stopped = stop.args(["-STOP", pid.trim()]).status();
+        assert!(stopped.expect("run kill").success());
+        goes_on
     }
 }
 
@@ -484,9 +580,14 @@ pub async fn window_becomes(server: &Server, session: &str, size: &str) {
 /// Polls `check` until it returns `Some`, or panics after ten seconds
 /// ([`crate::timeout`]).
 pub async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    eventually_async(what, async || check()).await
+}
+
+/// [`eventually`], for a check that itself waits, as a call to a node does.
+pub async fn eventually_async<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + crate::timeout(Duration::from_secs(10));
     loop {
-        if let Some(value) = check() {
+        if let Some(value) = check().await {
             return value;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -605,7 +706,7 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         };
-        for pid in descendants(test.id()) {
+        for pid in below(test.id(), &processes()) {
             // SAFETY: signals only what the stand-in started.
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
         }
@@ -630,33 +731,6 @@ mod tests {
         std::fs::remove_dir_all(said.parent().unwrap()).unwrap();
     }
 
-    /// Every process below `root`.
-    fn descendants(root: u32) -> Vec<u32> {
-        let listed = Command::new("ps")
-            .args(["-A", "-o", "pid=,ppid="])
-            .output()
-            .unwrap();
-        let listed = String::from_utf8(listed.stdout).unwrap();
-        let pairs: Vec<(u32, u32)> = (listed.lines())
-            .filter_map(|line| {
-                let mut ids = line.split_whitespace().map(|id| id.parse().unwrap());
-                Some((ids.next()?, ids.next()?))
-            })
-            .collect();
-        let mut found = vec![root];
-        let mut next = 0;
-        while let Some(&parent) = found.get(next) {
-            found.extend(
-                pairs
-                    .iter()
-                    .filter(|(_, of)| *of == parent)
-                    .map(|(id, _)| id),
-            );
-            next += 1;
-        }
-        found.split_off(1)
-    }
-
     /// The stand-in for a killed test: run only by the test above.
     #[test]
     #[ignore = "run by a_test_killed_outright_leaves_no_server"]
@@ -673,6 +747,37 @@ mod tests {
         loop {
             std::thread::sleep(Duration::from_secs(60));
         }
+    }
+
+    /// ahjo-ri66: a server that did not stop said only that it still ran.
+    #[test]
+    fn what_keeps_a_server_is_named() {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        server.run(&["new-session", "-d", "-s", "held", "exec sleep 41"]);
+        let viewer = server.viewer("held", 80, 24);
+        let mut waits = server
+            .command()
+            .args(["wait-for", "never"])
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + crate::timeout(Duration::from_secs(10));
+        let pid = server.display("held", "#{pid}").parse().unwrap();
+        loop {
+            let clients = server.run(&["list-clients", "-F", "#{client_pid} its viewer"]);
+            let kept = server.kept_by(pid, &clients);
+            let viewed = format!("{} its viewer", viewer.child.id());
+            let named = [&viewed, "attach-session", "sleep 41", "wait-for never"];
+            if named.iter().all(|named| kept.contains(named)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{kept}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        viewer.detach();
+        waits.kill().unwrap();
+        waits.wait().unwrap();
     }
 
     #[tokio::test]

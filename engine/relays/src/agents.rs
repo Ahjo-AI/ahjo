@@ -80,7 +80,7 @@ impl SavedAgentStore {
                 Ok((agent, _)) => agents.push(agent),
                 Err(error) => unreadable.push(UnreadableSavedAgent {
                     name,
-                    reason: error.to_string(),
+                    reason: ahjo_core::plain(&error.message),
                 }),
             }
         }
@@ -243,7 +243,7 @@ impl SavedAgentStore {
                 Err(error) => {
                     result.unreadable.push(UnreadableSavedAgent {
                         name: listing.slug,
-                        reason: error.to_string(),
+                        reason: ahjo_core::plain(&error.message),
                     });
                     continue;
                 }

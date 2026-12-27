@@ -47,6 +47,8 @@ pub struct MenuRow {
     /// Destroys something: the first click arms it, the second runs it.
     pub danger: bool,
     pub checked: bool,
+    /// Something waits behind it: the dot stands after its label.
+    pub waits: bool,
     /// Offered and refused; its hint says why.
     pub refused: bool,
     /// A line under the label: what the row does, or why it is refused.
@@ -135,6 +137,10 @@ impl MenuRow {
         self.checked = on;
         self
     }
+    pub fn waits(mut self, on: bool) -> Self {
+        self.waits = on;
+        self
+    }
     pub fn rule() -> Self {
         Self {
             label: String::new(),
@@ -146,6 +152,7 @@ impl MenuRow {
             run: None,
             danger: false,
             checked: false,
+            waits: false,
             refused: false,
             hint: None,
             sub: vec![],

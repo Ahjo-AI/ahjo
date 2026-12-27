@@ -66,11 +66,19 @@ impl Said {
     }
 }
 
-/// A plugin asked for: by name, or the last shown or the first; and
-/// whether the user asked, whose keyboard goes with it.
+/// Who asks for a plugin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    /// The panel opens, and the keyboard goes there.
+    User,
+    /// An agent's `ahjo plugin open`: a hidden panel stays hidden.
+    Command,
+}
+
+/// A plugin asked for: by name, or the last shown or the first.
 struct Wanted {
     name: Option<String>,
-    with_keys: bool,
+    by: By,
 }
 
 /// Every plugin's page, each drawn in a [`Tab`] of its own.
@@ -82,8 +90,8 @@ pub struct Panel {
     opened: HashMap<String, (Reach, Entity<Tab>)>,
     /// The plugin shown last, by name.
     last: Option<String>,
-    /// A plugin to show once the plugins are read.
-    pending: Option<Wanted>,
+    /// The plugins to show once the plugins are read, in order.
+    pending: Vec<Wanted>,
     /// The plugins whose tabs came back after a restart, to be reached once
     /// the plugins are read.
     reopened: Vec<String>,
@@ -150,7 +158,7 @@ impl Panel {
             plugins: None,
             opened: HashMap::new(),
             last: None,
-            pending: None,
+            pending: Vec::new(),
             reopened: Vec::new(),
             takes_keys: None,
             surfaces: HashMap::new(),
@@ -234,7 +242,7 @@ impl Panel {
             let _ = this.update(cx, |panel, cx| {
                 panel.plugins = Some(result.map(|l| l.plugins).map_err(|e| e.message));
                 panel.reach_reopened(cx);
-                if let Some(wanted) = panel.pending.take() {
+                for wanted in std::mem::take(&mut panel.pending) {
                     panel.show(wanted, cx);
                 }
                 cx.notify();
@@ -276,13 +284,15 @@ impl Panel {
             self.host.put_panel_away(cx);
             return;
         }
-        self.open(None, true, cx);
+        self.open(None, By::User, cx);
     }
 
     /// Shows plugin `name` (or the last shown, or the first) in the panel,
-    /// reading the plugins afresh first. The keyboard goes there `with_keys`.
-    pub fn open(&mut self, name: Option<String>, with_keys: bool, cx: &mut Context<Self>) {
-        self.pending = Some(Wanted { name, with_keys });
+    /// reading the plugins afresh first. The keyboard goes there with the
+    /// user; for a command a hidden panel stays hidden, and the plugin waits
+    /// in it.
+    pub(crate) fn open(&mut self, name: Option<String>, by: By, cx: &mut Context<Self>) {
+        self.pending.push(Wanted { name, by });
         self.read_plugins(cx);
     }
 
@@ -323,7 +333,7 @@ impl Panel {
             return;
         };
         self.tell_all(cx);
-        if wanted.with_keys {
+        if wanted.by == By::User {
             self.takes_keys = Some(plugin.name.clone());
         }
         // One whose program answered shows as it was left while it is
@@ -332,21 +342,39 @@ impl Panel {
             Some((Reach::Answers, _)) => Reach::Answers,
             _ => Reach::Checking,
         };
-        self.show_tab(&plugin.name, reach, cx);
-        self.reach(plugin, true, cx);
+        let tab = self.tab(&plugin.name, reach, cx);
+        let shows = match wanted.by {
+            By::User => {
+                self.host.show_panel(tab, cx);
+                true
+            }
+            By::Command => self.host.offer_panel(tab, cx),
+        };
+        // One that waits opens no browser either.
+        self.reach(plugin, shows, cx);
     }
 
     /// Plugin `name`'s tab comes forward, opened when it has none.
     fn show_tab(&mut self, name: &str, reach: Reach, cx: &mut Context<Self>) {
+        let tab = self.tab(name, reach, cx);
+        self.host.show_panel(tab, cx);
+    }
+
+    /// Plugin `name`'s tab, made when it has none.
+    fn tab(
+        &mut self,
+        name: &str,
+        reach: Reach,
+        cx: &mut Context<Self>,
+    ) -> ahjo_app_kit::panel::Panel {
         let me = cx.entity();
         let tab = match self.opened.get(name) {
             Some((_, tab)) => tab.clone(),
             None => cx.new(|cx| Tab::new(&me, name, cx)),
         };
         self.opened.insert(name.to_owned(), (reach, tab.clone()));
-        self.host
-            .show_panel(ahjo_app_kit::panel::Panel::new(&content(name), tab), cx);
         cx.notify();
+        ahjo_app_kit::panel::Panel::new(&content(name), tab)
     }
 
     /// Checks that the plugin's program answers at its address, off the
@@ -368,7 +396,7 @@ impl Panel {
                 if let Some((reach, _)) = panel.opened.get_mut(&plugin.name) {
                     was_open = *reach == Reach::Answers;
                     *reach = match answers {
-                        true if asked || web_view::SHOWS_INSIDE => Reach::Answers,
+                        true if asked || was_open || web_view::SHOWS_INSIDE => Reach::Answers,
                         true => Reach::Unopened,
                         false => Reach::Silent,
                     };

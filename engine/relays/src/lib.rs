@@ -34,10 +34,10 @@ mod document_migrate;
 mod error;
 mod examples;
 mod executor;
+mod fault;
 mod folder_skip;
 mod folder_snapshot;
 mod gate_replay;
-mod gate_request;
 mod gate_views;
 mod graph;
 mod harness;
@@ -49,6 +49,7 @@ mod ledger_migrate;
 mod limits;
 mod links;
 mod notifications;
+mod old_user_gates;
 mod output_refs;
 pub mod outputs;
 mod port_delivery;
@@ -95,10 +96,9 @@ mod state_upgrade;
 mod store;
 mod stored_upgrade;
 mod turn_worktrees;
-mod user_replay;
+mod unopened;
 mod validate;
 
-mod verdict;
 mod workspaces;
 mod write;
 
@@ -110,7 +110,7 @@ pub use code_binding::CodeGateBinding;
 pub use code_check::{CodeGateEvaluator, GateEvaluator, evaluate_code_check};
 pub use contract_outputs::{OutputPayload, parse_outputs};
 pub use contract_verdict::{JudgeVerdict, parse_verdict};
-pub use coordinator::{AdmissionFailure, Coordinator, OnBlock, RunSettings};
+pub use coordinator::{AdmissionFailure, Coordinator, OnBlock, RunSettings, RunsHeld};
 pub use executor::{
     ExecutionEvent, ExecutionSink, Executor, JudgeCorrection, LabExecutor, LeftSeat, OpenDispatch,
     StepExecution, StepResult, UnavailableExecutor, seat_session_name,
@@ -124,7 +124,7 @@ pub use kept_copy::{Budget, KeptCopy};
 pub use layout_placement::free_layout_position;
 pub use ledger::{LEDGER_SCHEMA, Ledger, RunEvent, validate as validate_ledger};
 pub use limits::{LimitUse, LimitWarning};
-pub use notifications::{gate_commands, resume_commands, shell_word};
+pub use notifications::{resume_commands, shell_word};
 pub use port_delivery::{GateEvidence, GateFeedback, GateReason, RoutedInput, merge_port_inputs};
 pub use relay_documents::AppliedDocument;
 pub use run_admission::run_admission;
@@ -138,9 +138,9 @@ pub use run_inputs::{
 pub use run_projection::project_run;
 pub use run_wait::{RunWait, WaitUntil};
 pub use seats::{
-    AgentSeat, Dispatch, DispatchId, DispatchResult, LocalSeats, SeatEvent, SeatExecutor,
-    SeatFuture, SeatId, SeatRecords, SeatSide, SeatWait, Submission, SubmissionAction, TurnWatch,
-    stage_pointer,
+    AgentSeat, Dispatch, DispatchId, DispatchResult, LocalSeats, SEAT_ASKS, SEAT_UNSENT, SeatEvent,
+    SeatExecutor, SeatFuture, SeatId, SeatRecords, SeatSide, SeatWait, Submission,
+    SubmissionAction, TurnWatch, stage_pointer,
 };
 pub use store::Store;
 pub use stored_upgrade::NotUpgraded;

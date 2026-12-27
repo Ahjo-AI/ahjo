@@ -58,6 +58,12 @@
 //! A program may also put a question up after it looked ready, as Codex
 //! draws its composer first and its update menu over it later. So a delivery
 //! that waited looks once more before its Enter, and withholds it.
+//!
+//! A send that presses Enter would answer a question that is open, in the
+//! user's name. So every one looks before its text goes in, and before its
+//! Enter as one that waited does; its waiter hears [`Asked`], with nothing
+//! typed. An answer meant for the question does not look
+//! ([`super::Engine::deliver_answer`]), and a person's keys never do.
 
 use std::collections::{HashSet, VecDeque};
 use std::pin::Pin;
@@ -88,6 +94,11 @@ pub(super) const READY_QUIET: Duration = Duration::from_millis(800);
 /// counts as gone if that is quiet for longer.
 pub(super) const HARNESS_STARTS: Duration = Duration::from_secs(5);
 
+/// How long a send waits to see a pane whose screen is not read yet, as one
+/// nobody followed. Then it goes in unseen. It is well within the 5 s a
+/// scheduled prompt has before it is withdrawn.
+pub const SCREEN_WAIT: Duration = Duration::from_secs(3);
+
 /// How long someone typing for a harness that has gone must stop before what
 /// they type is for its shell: time to be told, and to stop.
 pub(super) const TYPING_PAUSE: Duration = Duration::from_secs(2);
@@ -99,6 +110,8 @@ pub enum Untaken {
     HarnessGone,
     /// They waited behind a text that someone else gave up with Ctrl+C.
     GivenUp,
+    /// The terminal's server did not answer, and no more could wait for it.
+    NoAnswer,
 }
 
 /// The client a person typed keys at, told when the keys go nowhere.
@@ -167,6 +180,8 @@ pub(super) enum Heard {
     Pasted(Option<Withheld>),
     /// A tmux mode would intercept input before any text went in.
     Blocked(PaneInputBlocked),
+    /// The pane asks this, which the Enter would answer: nothing went in.
+    Asked(String),
     /// The pane never got ready for the paste: nothing went in.
     NotReady,
     /// The harness a brief was for has exited: nothing went in.
@@ -228,7 +243,7 @@ impl std::fmt::Display for NotSubmitted {
         if let Some(why) = &self.0 {
             write!(
                 f,
-                "tmux accepted the paste but Ahjo withheld Enter because {why}"
+                "the text is in the pane, unsent: Ahjo withheld Enter because {why}"
             )?;
         } else {
             f.write_str("the text may be in the pane and submission could not be confirmed")?;
@@ -252,6 +267,48 @@ fn guarded_input(pane: PaneId, pid: Option<&str>, command: &str) -> String {
     format!(
         "if-shell -F -t %{pane} '{condition}' '{command}' 'display-message -p -t %{pane} \"#{{?{INPUT_BLOCKER},blocked:{INPUT_BLOCKER},target-changed}}\"'"
     )
+}
+
+/// `text` with nothing in it that a program would take as the end of the
+/// paste, or in a bracketed paste as a key; a program that did not ask for
+/// one still gets each line break as Enter. A carriage return ends a line,
+/// as a line feed does. Other control characters but tab are shown as
+/// `cat -v` shows them (`^[`), not left out, so that a reader sees what was
+/// there; tmux 3.8 does the same with most of them, 3.6 with none.
+fn shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\n' | '\t' => shown.push(c),
+            '\r' => shown.push('\n'),
+            '\0'..='\x1f' | '\x7f' => shown.extend(['^', caret(c)]),
+            '\u{80}'..='\u{9f}' => shown.extend(['M', '-', '^', caret(c)]),
+            _ => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// Keys with the inside of a paste [`shown`], if they are one: a paste a
+/// person makes in the app comes with its marks on, and looks the same in the
+/// pane as one that a command sends.
+fn shown_paste(keys: Vec<u8>) -> Vec<u8> {
+    let text = (keys.strip_prefix(b"\x1b[200~"))
+        .and_then(|rest| rest.strip_suffix(b"\x1b[201~"))
+        .and_then(|text| std::str::from_utf8(text).ok());
+    match text {
+        // As keys, a line ends with the Enter that tmux makes of a line feed.
+        Some(text) => {
+            let text = shown(text).replace('\n', "\r");
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        }
+        None => keys,
+    }
+}
+
+/// The letter that stands for a control character after `^`.
+fn caret(c: char) -> char {
+    char::from((c as u8 & 0x7f) ^ 0x40)
 }
 
 /// Presses Ctrl+G if tmux names the pane bash. Only bash: agents and editors
@@ -288,6 +345,23 @@ impl std::fmt::Display for NotReady {
 
 impl std::error::Error for NotReady {}
 
+/// The error of a send whose Enter would answer what the pane asks (empty
+/// when the question is not on its screen). Nothing went in.
+#[derive(Debug)]
+pub struct Asked(String);
+
+impl std::fmt::Display for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nothing was sent: the pane asks something Enter would answer")?;
+        if !self.0.is_empty() {
+            write!(f, ": {:?}", self.0)?;
+        }
+        f.write_str(". It needs its own answer first")
+    }
+}
+
+impl std::error::Error for Asked {}
+
 /// The error of a brief whose harness exited before it went in: its shell
 /// is at its prompt again. Nothing was pasted.
 #[derive(Debug)]
@@ -302,16 +376,18 @@ impl std::fmt::Display for HarnessGone {
 impl std::error::Error for HarnessGone {}
 
 /// What a delivery waiting on its pane saw when it looked.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Readiness {
     /// Bracketed paste is on, and the screen asks nothing.
     Ready,
-    /// The screen asks the user something; a paste would answer it.
-    Asking,
+    /// The screen asks the user this; a paste would answer it.
+    Asking(String),
     /// It is the shell that reads, where a harness should.
     Shell,
-    /// Not seeded yet, or bracketed paste is off.
+    /// Bracketed paste is off.
     NotYet,
+    /// Its screen has not been read yet.
+    Unread,
     /// The pane is gone.
     Gone,
 }
@@ -324,6 +400,8 @@ pub(super) struct Delivery {
     pub enter: bool,
     /// Wait up to this long for the pane to get ready for a paste.
     pub ready: Option<Duration>,
+    /// Do not wait, but let nothing in where the screen asks something.
+    pub looks: bool,
     /// For a harness's text, the pane's first process: the shell it runs in.
     pub shell: Option<String>,
     pub pace: Pace,
@@ -385,6 +463,7 @@ impl Delivery {
         let delivering = Delivering {
             heard,
             turn: turn.clone(),
+            then: None,
         };
         (
             Delivery {
@@ -392,6 +471,7 @@ impl Delivery {
                 text,
                 enter,
                 ready,
+                looks: false,
                 shell: None,
                 pace,
                 done,
@@ -408,9 +488,17 @@ impl Delivery {
 pub struct Delivering {
     heard: oneshot::Receiver<Heard>,
     turn: Arc<AtomicU8>,
+    /// What to do once it went in.
+    then: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
 impl Delivering {
+    /// This delivery, with `then` done when it is heard to have gone in.
+    pub fn then(mut self, then: impl FnOnce() + Send + Sync + 'static) -> Delivering {
+        self.then = Some(Box::new(then));
+        self
+    }
+
     /// A delivery already over, taken or refused: what a stand-in for the
     /// engine answers, so its callers can be tested without a pane.
     pub fn settled(delivered: bool) -> Delivering {
@@ -423,6 +511,7 @@ impl Delivering {
         Delivering {
             heard,
             turn: Arc::new(AtomicU8::new(STARTED)),
+            then: None,
         }
     }
 
@@ -456,7 +545,12 @@ impl Future for Delivering {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
         Pin::new(&mut self.heard).poll(cx).map(|heard| match heard {
-            Ok(Heard::Delivered) => Ok(()),
+            Ok(Heard::Delivered) => {
+                if let Some(then) = self.then.take() {
+                    then();
+                }
+                Ok(())
+            }
             Ok(Heard::Refused) => bail!("tmux refused the text"),
             Ok(Heard::Pasted(why)) => Err(NotSubmitted(why).into()),
             Ok(Heard::Blocked(blocker)) => {
@@ -464,9 +558,10 @@ impl Future for Delivering {
                     "no input was sent. Inspect the pane and let the user leave the mode or restore input",
                 ))
             }
+            Ok(Heard::Asked(question)) => Err(Asked(question).into()),
             Ok(Heard::NotReady) => Err(NotReady.into()),
             Ok(Heard::HarnessGone) => Err(HarnessGone.into()),
-            Err(_) => bail!("session is gone"),
+            Err(_) => bail!("the connection to the session has ended"),
         })
     }
 }
@@ -506,9 +601,13 @@ enum Phase {
 struct Current {
     pane: PaneId,
     text: String,
+    /// A paste a person made, sent as it is in place of a text and Enter.
+    keys: Option<Vec<u8>>,
     enter: bool,
     /// It waits, or waited, for its pane to get ready, from then on.
     waited: Option<Instant>,
+    /// See [`Delivery::looks`].
+    looks: bool,
     /// See [`Delivery::shell`].
     shell: Option<String>,
     /// A brief's harness has been seen reading.
@@ -529,6 +628,14 @@ struct Current {
 }
 
 impl Current {
+    /// How long its pane must have written nothing before the paste.
+    fn quiet(&self) -> Duration {
+        match self.looks {
+            true => Duration::ZERO,
+            false => self.pace.quiet(),
+        }
+    }
+
     fn heard(&mut self) -> Heard {
         if !self.failed {
             Heard::Delivered
@@ -541,8 +648,8 @@ impl Current {
         }
     }
 
-    /// Sends the text, or the Enter of an empty one. After a lone Escape it
-    /// first asks what reads the pane.
+    /// Sends the keys, the text, or the Enter of an empty one. After a lone
+    /// Escape it first asks what reads the pane.
     fn begin(
         &mut self,
         session: &str,
@@ -583,7 +690,9 @@ impl Current {
             send(out, pending, end_escape(pane), step);
         }
         let enter = format!("send-keys -t %{pane} Enter");
-        let (command, step) = if has_pane_modes {
+        let (command, step) = if let Some(keys) = &self.keys {
+            (control::send_keys_hex(pane, keys), Step::Submit)
+        } else if has_pane_modes {
             (guarded_input(pane, None, &enter), Step::Guard)
         } else {
             (enter, Step::Submit)
@@ -613,7 +722,10 @@ impl Current {
         let mut steps = vec![
             (pid_command(pane), Step::Pid),
             (
-                format!("set-buffer -b {buffer} -- {}", control::quote(&self.text)),
+                format!(
+                    "set-buffer -b {buffer} -- {}",
+                    control::quote(&shown(&self.text))
+                ),
                 Step::Paste,
             ),
         ];
@@ -637,15 +749,22 @@ enum Queued {
     Input(Input),
 }
 
-/// A pane whose harness has gone while someone may still be typing for it.
-struct Left {
+/// Whether these keys are the Ctrl+C that gives up what was typed.
+pub(super) fn is_ctrl_c(data: &[u8]) -> bool {
+    data == [0x03]
+}
+
+/// A pane some of whose keys went nowhere, as its harness has gone or its
+/// server did not answer, while someone may still be typing the rest.
+pub(super) struct Left {
     pane: PaneId,
-    /// Until when what a client not in `typing` types is for the harness.
+    why: Untaken,
+    /// Until when what a client not in `typing` types goes nowhere too.
     until: Instant,
     typing: Vec<Typing>,
 }
 
-/// A client that has typed since the harness went.
+/// A client that has typed since.
 struct Typing {
     by: Typist,
     until: Instant,
@@ -654,13 +773,41 @@ struct Typing {
 }
 
 impl Left {
-    /// Whether what `by` types at `now` is still for the harness and goes
-    /// nowhere. It hears so, again after each [`TYPING_PAUSE`] it types on.
-    fn takes(&mut self, by: &Typist, is_ctrl_c: bool, now: Instant) -> bool {
+    /// No key of a pane went nowhere yet, at `now`, for want of an answer.
+    pub fn unanswered(pane: PaneId, now: Instant) -> Left {
+        Left {
+            pane,
+            why: Untaken::NoAnswer,
+            until: now,
+            typing: vec![],
+        }
+    }
+
+    /// Keys of `by` went nowhere at `now`: it is told, and what it types on
+    /// goes nowhere too ([`Left::takes`]).
+    pub fn refuse(&mut self, by: &Typist, now: Instant) {
+        self.typing.retain(|typing| !typing.by.is(by));
+        self.typing.push(Typing {
+            by: by.clone(),
+            until: now + TYPING_PAUSE,
+            told: now,
+        });
+        by.tell(self.why);
+    }
+
+    /// Whether whoever typed there has paused since.
+    pub fn is_over(&self, now: Instant) -> bool {
+        self.typing.iter().all(|typing| typing.until <= now)
+    }
+
+    /// Whether what `by` types at `now` belongs to what went nowhere, and
+    /// goes there too. It hears so, again after each [`TYPING_PAUSE`] it
+    /// types on.
+    pub fn takes(&mut self, by: &Typist, is_ctrl_c: bool, now: Instant) -> bool {
         let known = (self.typing.iter_mut()).find(|typing| typing.by.is(by));
         let until = known.as_ref().map_or(self.until, |typing| typing.until);
         let takes = !is_ctrl_c && now < until;
-        // After Ctrl+C or a pause what it types is for the shell.
+        // After Ctrl+C or a pause what it types is a new line.
         let until = if takes { now + TYPING_PAUSE } else { now };
         let tells = match known {
             Some(typing) => {
@@ -679,7 +826,7 @@ impl Left {
             }
         };
         if tells {
-            by.tell(Untaken::HarnessGone);
+            by.tell(self.why);
         }
         takes
     }
@@ -725,13 +872,14 @@ impl Deliveries {
     pub fn input(
         &mut self,
         session: &str,
-        input: Input,
+        mut input: Input,
         now: Instant,
         out: &mut String,
         pending: &mut VecDeque<Pending>,
     ) {
+        input.data = shown_paste(input.data);
         let pane = input.pane;
-        let is_ctrl_c = input.data == [0x03];
+        let is_ctrl_c = is_ctrl_c(&input.data);
         if let Some(by) = &input.by
             && let Some(left) = self.left.as_mut().filter(|left| left.pane == pane)
             && left.takes(by, is_ctrl_c, now)
@@ -739,6 +887,11 @@ impl Deliveries {
             return;
         }
         if self.current.is_none() && self.queue.is_empty() {
+            if self.pastes_after_escape(pane, &input.data) {
+                self.queue.push_back(Queued::Input(input));
+                self.start_next(session, out, pending);
+                return;
+            }
             self.send_keys(pane, &input.data, out, pending);
             return;
         }
@@ -763,6 +916,13 @@ impl Deliveries {
             let _ = current.done.send(Heard::NotReady);
             self.start_next(session, out, pending);
         }
+    }
+
+    /// Whether these keys are a paste that a lone Escape would garble in
+    /// bash. It takes a turn as a delivery does, since what reads the pane
+    /// is asked first.
+    fn pastes_after_escape(&self, pane: PaneId, data: &[u8]) -> bool {
+        self.has_pane_modes && self.escaped.contains(&pane) && data.starts_with(b"\x1b[200~")
     }
 
     fn send_keys(
@@ -800,6 +960,7 @@ impl Deliveries {
     fn harness_gone(&mut self, pane: PaneId, now: Instant) {
         let mut left = Left {
             pane,
+            why: Untaken::HarnessGone,
             until: now + TYPING_PAUSE,
             typing: vec![],
         };
@@ -818,7 +979,7 @@ impl Deliveries {
     }
 
     /// The pane whose Enter is due and is to be looked at first: that of a
-    /// delivery that waited for its pane to get ready.
+    /// delivery that waited for its pane to get ready, or looked at it.
     pub fn submitting(&self) -> Option<PaneId> {
         let current = self.current.as_ref()?;
         let looks = current.waited.is_some() && current.pace == Pace::Agent;
@@ -855,6 +1016,7 @@ impl Deliveries {
         let Some(current) = self.current.as_mut().filter(|c| c.pane == pane) else {
             return;
         };
+        let quiet = current.quiet();
         if let Phase::Readying {
             deadline,
             quiet_since,
@@ -862,7 +1024,16 @@ impl Deliveries {
         } = &mut current.phase
         {
             *quiet_since = now;
-            *check = (now + current.pace.quiet()).min(*deadline);
+            *check = (now + quiet).min(*deadline);
+        }
+    }
+
+    /// tmux answered at `now`, maybe with the screen that a send waits to see.
+    pub fn heard_reply(&mut self, now: Instant) {
+        if let Some(current) = self.current.as_mut().filter(|current| current.looks)
+            && let Phase::Readying { check, .. } = &mut current.phase
+        {
+            *check = now;
         }
     }
 
@@ -888,15 +1059,23 @@ impl Deliveries {
         else {
             return;
         };
-        let quiet_for = current.pace.quiet();
+        let quiet_for = current.quiet();
         let quiet = now >= quiet_since + quiet_for;
-        current.harness_seen |= matches!(readiness, Readiness::Ready | Readiness::Asking);
+        current.harness_seen |= matches!(readiness, Readiness::Ready | Readiness::Asking(_));
         // A harness still to come may be slow to take the terminal.
         let shows_by = (!current.harness_seen)
             .then(|| current.waited.unwrap_or(now) + HARNESS_STARTS)
             .filter(|by| readiness == Readiness::Shell && *by > now);
+        let readiness = match readiness {
+            // It asks no more of its pane than that it asks nothing.
+            Readiness::NotYet if current.looks => Readiness::Ready,
+            // A screen that cannot be read holds nothing back.
+            Readiness::Unread if current.looks && now >= deadline => Readiness::Ready,
+            readiness => readiness,
+        };
         let heard = match readiness {
             Readiness::Gone => Heard::Refused,
+            Readiness::Asking(question) if current.looks => Heard::Asked(question),
             Readiness::Ready if quiet && starts(&current.turn) => {
                 current.begin(
                     session,
@@ -909,7 +1088,7 @@ impl Deliveries {
             }
             // Its waiter gave up meanwhile, and hears nothing.
             Readiness::Ready if quiet => Heard::NotReady,
-            Readiness::Asking if quiet => Heard::NotReady,
+            Readiness::Asking(_) if quiet => Heard::NotReady,
             Readiness::Shell if quiet && shows_by.is_none() => Heard::HarnessGone,
             _ if now >= deadline => Heard::NotReady,
             _ => {
@@ -1071,24 +1250,38 @@ impl Deliveries {
 
     fn start_next(&mut self, session: &str, out: &mut String, pending: &mut VecDeque<Pending>) {
         while let Some(next) = self.queue.pop_front() {
-            let Delivery {
-                pane,
-                text,
-                enter,
-                ready,
-                shell,
-                pace,
-                done,
-                turn,
-            } = match next {
-                Queued::Delivery(d) => d,
+            // Nobody waits for keys, but a waiter dropped here withdraws them.
+            let mut _waiter = None;
+            let (delivery, keys) = match next {
+                Queued::Delivery(delivery) => (delivery, None),
+                Queued::Input(Input { pane, data, .. })
+                    if self.pastes_after_escape(pane, &data) =>
+                {
+                    let (delivery, waiter) = Delivery::new(pane, String::new(), true, None);
+                    _waiter = Some(waiter);
+                    (delivery, Some(data))
+                }
                 Queued::Input(Input { pane, data, .. }) => {
                     self.send_keys(pane, &data, out, pending);
                     continue;
                 }
             };
+            let Delivery {
+                pane,
+                text,
+                enter,
+                ready,
+                looks,
+                shell,
+                pace,
+                done,
+                turn,
+            } = delivery;
             // One that waits for its pane can be withdrawn until then.
-            let waits = ready.filter(|_| !text.is_empty());
+            let waits = match looks {
+                true => Some(SCREEN_WAIT),
+                false => ready.filter(|_| !text.is_empty()),
+            };
             let is_withdrawn = match waits {
                 Some(_) => turn.load(Ordering::Acquire) == WITHDRAWN,
                 None => !starts(&turn),
@@ -1100,8 +1293,10 @@ impl Deliveries {
             let mut current = Current {
                 pane,
                 text,
+                keys,
                 enter,
                 waited: None,
+                looks,
                 shell,
                 harness_seen: false,
                 pace,
@@ -1121,7 +1316,7 @@ impl Deliveries {
                 current.phase = Phase::Readying {
                     deadline: now + wait,
                     quiet_since: now,
-                    check: now + pace.quiet().min(wait),
+                    check: now + current.quiet().min(wait),
                 };
             } else if current.text.is_empty() && !enter {
                 let _ = current.done.send(Heard::Delivered);
@@ -1164,6 +1359,20 @@ fn pid_command(pane: PaneId) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn what_follows_a_delivery_is_done_only_once_it_went_in() {
+        for delivered in [true, false] {
+            let done = Arc::new(AtomicU8::new(0));
+            let count = done.clone();
+            let delivering = Delivering::settled(delivered).then(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+            assert_eq!(done.load(Ordering::SeqCst), 0, "not before it is heard");
+            assert_eq!(delivering.await.is_ok(), delivered);
+            assert_eq!(done.load(Ordering::SeqCst), u8::from(delivered));
+        }
+    }
 
     #[test]
     fn guarded_submit_queues_branch_reply_before_later_commands() {
@@ -1308,6 +1517,35 @@ mod tests {
         }
     }
 
+    /// ahjo-s06v: a send looks at a screen as soon as it is read, and one
+    /// that cannot be read in time does not lose the send.
+    #[test]
+    fn a_send_that_looks_waits_for_the_screen_and_not_for_ever() {
+        for (seen, after, goes_in) in [
+            (Readiness::NotYet, Duration::ZERO, true),
+            (Readiness::Asking("Proceed?".into()), Duration::ZERO, false),
+            (Readiness::Unread, SCREEN_WAIT, true),
+        ] {
+            let mut deliveries = Deliveries::default();
+            let mut out = String::new();
+            let mut pending = VecDeque::new();
+            let (mut delivery, heard) = Delivery::new(4, "hello".into(), true, None);
+            delivery.looks = true;
+            deliveries.push("$1", delivery, &mut out, &mut pending);
+            let start = Instant::now();
+            deliveries.looked("$1", Readiness::Unread, start, &mut out, &mut pending);
+            assert!(out.is_empty(), "sent unseen: {out}");
+            let read = start + Duration::from_millis(5);
+            deliveries.heard_reply(read);
+            assert_eq!(deliveries.readying().unwrap().1, read, "looked again");
+            deliveries.looked("$1", seen, read + after, &mut out, &mut pending);
+            assert_eq!(out.contains("paste-buffer"), goes_in, "{out}");
+            if !goes_in {
+                assert!(futures_block(heard).unwrap_err().is::<Asked>());
+            }
+        }
+    }
+
     /// ahjo-6h05: a pane whose program never gets ready does not lock its
     /// user out; only Ctrl+C there gives the waiting text up.
     #[test]
@@ -1344,6 +1582,28 @@ mod tests {
         assert!(futures_block(heard).unwrap_err().is::<NotReady>());
         assert!(!out.contains("paste-buffer"), "never pasted: {out}");
         assert!(out.contains("send-keys -t %4 -H 03"), "it goes on: {out}");
+    }
+
+    /// A paste that comes in pieces after an Escape: the first piece waits to
+    /// hear what reads the pane, and the others wait behind it.
+    #[test]
+    fn a_paste_in_pieces_after_escape_keeps_its_order() {
+        let mut deliveries = Deliveries::new(true, Start::default());
+        let mut out = String::new();
+        let mut pending = VecDeque::new();
+        for piece in ["\x1b", "\x1b[200~a", "b", "x"] {
+            let piece = keys(4, piece.into(), None);
+            deliveries.input("$1", piece, Instant::now(), &mut out, &mut pending);
+        }
+        let escape = control::send_keys_hex(4, b"\x1b");
+        assert_eq!(out, format!("{escape}\n{}\n", pid_command(4)));
+        out.clear();
+        // No such process, so no shell reads.
+        let pid = ["none".to_string()];
+        deliveries.replied("$1", Step::Escaped, true, &pid, &mut out, &mut pending);
+        deliveries.replied("$1", Step::Submit, true, &[], &mut out, &mut pending);
+        let sent = [&b"\x1b[200~a"[..], b"b", b"x"].map(|piece| control::send_keys_hex(4, piece));
+        assert_eq!(out, sent.join("\n") + "\n");
     }
 
     /// Review: keys typed while a paste settled reached the pane before its
@@ -1497,7 +1757,10 @@ mod tests {
     fn a_pane_that_never_gets_ready_gets_nothing() {
         for (readiness, at) in [
             (Readiness::NotYet, Duration::from_secs(4)),
-            (Readiness::Asking, READY_QUIET + Duration::from_millis(100)),
+            (
+                Readiness::Asking(String::new()),
+                READY_QUIET + Duration::from_millis(100),
+            ),
         ] {
             let mut deliveries = Deliveries::default();
             let mut out = String::new();
@@ -1508,7 +1771,7 @@ mod tests {
             let start = Instant::now();
             deliveries.push("$1", fresh, &mut out, &mut pending);
             deliveries.push("$1", next, &mut out, &mut pending);
-            deliveries.looked("$1", readiness, start + at, &mut out, &mut pending);
+            deliveries.looked("$1", readiness.clone(), start + at, &mut out, &mut pending);
             let error = futures_block(fresh_heard).unwrap_err();
             assert!(error.is::<NotReady>(), "{readiness:?}: {error}");
             assert!(

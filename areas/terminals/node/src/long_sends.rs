@@ -48,6 +48,11 @@ impl LongSends {
         }
     }
 
+    /// The bytes above which a text goes as a file.
+    pub fn above(&self) -> usize {
+        self.above
+    }
+
     /// What is pasted for `text` into a pane of `user`'s server (empty for
     /// the service user's own): the text itself, or, when it is longer than
     /// `above` bytes (the node's threshold when `None`), the line naming the

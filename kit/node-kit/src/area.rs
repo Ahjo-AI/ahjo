@@ -95,6 +95,12 @@ pub trait Area: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// A sentence for the end of the tool sets' instructions: what a chat
+    /// would not look for and the area can do as it is configured.
+    fn hint(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The node is about to stop, and requests may still be under way: what
     /// makes one of them wait long is to end. [`Area::stop`] follows once they
     /// are answered. This returns at once.

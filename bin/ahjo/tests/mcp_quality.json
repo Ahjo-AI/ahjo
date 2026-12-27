@@ -15,17 +15,17 @@
   },
   "discovery": {
     "tuned": {
-      "queries": 58,
+      "queries": 57,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.86,
+      "precision_at_3": 0.85,
       "mean_answer_bytes": 490
     },
     "held_out": {
-      "queries": 37,
-      "recall_at_1": 0.95,
+      "queries": 36,
+      "recall_at_1": 0.94,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.7,
+      "precision_at_3": 0.69,
       "mean_answer_bytes": 537
     },
     "word_forms": {

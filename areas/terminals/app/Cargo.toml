@@ -49,4 +49,5 @@ ahjo-issue-app = { path = "../../issue/app" }
 ahjo-testkit = { path = "../../../kit/testkit", features = ["app"] }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
 ahjo-term = { path = "../../../engine/term" }
+axum = { version = "0.8", default-features = false }
 tokio = { version = "1", features = ["full"] }

@@ -1,17 +1,15 @@
 //! Best of N (Archon `run_pick.go`). A step whose own Limit card is spent
 //! has attempts its gate already judged. A card whose when_spent is best, or a
 //! resume with `--pick-best`, picks the best of them instead of stopping: the
-//! gate's judge chain compares them side by side, or the user picks, and
-//! the picked attempt goes on through the gate's pass route with its output,
-//! as if the gate had passed it.
+//! gate's judge chain compares them side by side, and the picked attempt goes on through the
+//! gate's pass route with its output, as if the gate had passed it.
 //!
 //! The ledger records a pick in two events. `pick_started` names the step,
 //! its selecting gate, the spent limit and the candidate attempts; it settles
 //! the step's pending send-back, as the step's output would. The pick ends in
 //! a `gate_verdict` pass whose `pick` names the attempt, the candidates, why
 //! and who picked. Between the two a judge chain runs, anchored at
-//! `pick_started`, or a `user_input_requested` with a `pick` waits for the
-//! user. Replay finishes a pick the ledger started and did not end.
+//! `pick_started`. Replay finishes a pick the ledger started and did not end.
 //!
 //! A gate fed by several steps picks the same way among their outputs, once
 //! each has one: its `pick_started` belongs to the gate, its trigger is
@@ -23,7 +21,7 @@ use crate::limits::LimitUse;
 use crate::run_limit::LimitStop;
 use crate::run_worker::event;
 use crate::{Coordinator, RoutedInput, RunEvent};
-use ahjo_relay_model::{Gate, Relay, RunProjection, RunStart, UserPick};
+use ahjo_relay_model::{Gate, Relay, RunStart};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io};
@@ -72,19 +70,6 @@ pub(crate) struct Choice {
     pub evidence: Vec<String>,
     pub decided_by: String,
 }
-impl Choice {
-    fn data(&self) -> Value {
-        let evidence: Vec<_> = (self.evidence.iter())
-            .map(|text| json!({"kind":"judge","text":text}))
-            .collect();
-        let mut data = json!({"attempt":self.attempt,"reason":self.reason,"evidence":evidence,"decided_by":self.decided_by});
-        if !self.step_id.is_empty() {
-            data["step_id"] = self.step_id.clone().into();
-        }
-        data
-    }
-}
-
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
@@ -92,12 +77,12 @@ fn data(event: &RunEvent) -> &serde_json::Map<String, Value> {
     &event.data
 }
 
-/// Whether an event belongs to a pick: a pick's gate verdict, its user
-/// request, or the user's pick.
+/// Whether an event belongs to a pick: a pick's gate verdict, or in an
+/// older run its user request or the user's pick.
 pub(crate) fn is_pick(event: &RunEvent) -> bool {
     event.data.contains_key("pick")
 }
-/// The `pick_started` a pick's verdict or request answers.
+/// The `pick_started` a pick's verdict answers.
 pub(crate) fn pick_seq(event: &RunEvent) -> u64 {
     (event.data.get("pick"))
         .and_then(|pick| pick.get("pick_seq"))
@@ -319,15 +304,12 @@ pub(crate) fn on_resume(
     }))
 }
 
-/// The picks the ledger started and neither ended nor put to the user.
+/// The picks the ledger started and did not end.
 pub(crate) fn unsettled(events: &[RunEvent]) -> Vec<&RunEvent> {
     (events.iter())
         .filter(|started| started.kind == PICK_STARTED)
         .filter(|started| {
-            !events.iter().any(|e| {
-                (e.kind == "gate_verdict" || e.kind == "user_input_requested")
-                    && pick_seq(e) == started.seq
-            })
+            !(events.iter()).any(|e| e.kind == "gate_verdict" && pick_seq(e) == started.seq)
         })
         .collect()
 }
@@ -640,8 +622,7 @@ fn gate_attempt(events: &[RunEvent], gate: &str) -> i64 {
 
 /// End a pick: a gate_verdict pass that carries the picked attempt's gate
 /// input down the gate's pass route, as the gate's pass would have. Replay
-/// delivers it. `answer` is the user's recorded pick and the request it
-/// answers, if any.
+/// delivers it.
 fn resolve(
     c: &Coordinator,
     id: &str,
@@ -649,7 +630,6 @@ fn resolve(
     relay: &Relay,
     started: &RunEvent,
     choice: &Choice,
-    answer: Option<(&RunEvent, &RunEvent)>,
 ) -> io::Result<()> {
     let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
     let details = details(c, id, &events, started)?;
@@ -667,7 +647,7 @@ fn resolve(
             ))
         })?;
     let (attempts, steps) = keys(started, &details);
-    let mut pick = json!({"step_id":picked.step,"attempt":choice.attempt,"pick_seq":started.seq,"candidates":candidates_value(&attempts, &steps),"decided_by":choice.decided_by,"trigger":text(&Value::Object(started.data.clone()), "trigger")});
+    let pick = json!({"step_id":picked.step,"attempt":choice.attempt,"pick_seq":started.seq,"candidates":candidates_value(&attempts, &steps),"decided_by":choice.decided_by,"trigger":text(&Value::Object(started.data.clone()), "trigger")});
     let evidence: Vec<_> = (choice.evidence.iter())
         .map(|text| json!({"kind":"judge","text":text}))
         .collect();
@@ -675,18 +655,6 @@ fn resolve(
         .map(|edge| edge.id.clone())
         .collect();
     let mut data = json!({"verdict":"pass","route_port":"pass","routed_wires":routes,"reason":choice.reason,"evidence":evidence,"input_ref":picked.input});
-    let mut actor = String::new();
-    if let Some((request, recorded)) = answer {
-        data["requested_seq"] = request.seq.into();
-        if let Some(recommendation) = request
-            .data
-            .get("pick")
-            .and_then(|p| p.get("recommendation"))
-        {
-            pick["recommendation"] = recommendation.clone();
-        }
-        actor.clone_from(&recorded.actor);
-    }
     data["pick"] = pick;
     let mut verdict = event(
         "gate_verdict",
@@ -695,7 +663,6 @@ fn resolve(
         data,
     );
     verdict.gate_id.clone_from(&started.gate_id);
-    verdict.actor = actor;
     crate::run_workspace::record_verdict(c, id, control, &events, verdict)
 }
 
@@ -710,41 +677,6 @@ fn candidates_value(attempts: &[i64], steps: &[String]) -> Value {
         .collect()
 }
 
-/// Ask the user to pick the best attempt, with the judge's pick as a
-/// recommendation when the gate has a judge. Only this path waits for the
-/// pick; the run goes on with every other branch, as with a verdict. A
-/// gathered pick names no one step: its candidates name theirs.
-fn ask(
-    gate: &Gate,
-    started: &RunEvent,
-    input: &RoutedInput,
-    (attempts, steps): (&[i64], &[String]),
-    recommendation: Option<&Choice>,
-) -> RunEvent {
-    let mut pick = json!({"pick_seq":started.seq,"candidates":candidates_value(attempts, steps)});
-    if steps.is_empty() {
-        pick["step_id"] = started.card_id.clone().into();
-    }
-    if let Some(recommendation) = recommendation {
-        pick["recommendation"] = recommendation.data();
-    }
-    let choices: Vec<_> = if steps.is_empty() {
-        attempts.iter().map(i64::to_string).collect()
-    } else {
-        (steps.iter().zip(attempts))
-            .map(|(step, attempt)| format!("{step} attempt {attempt}"))
-            .collect()
-    };
-    let mut request = event(
-        "user_input_requested",
-        &gate.id,
-        0,
-        json!({"gate_id":gate.id,"card_id":gate.id,"prompt":gate.criterion,"choices":choices,"requested_by":gate.id,"input_ref":input,"pick":pick}),
-    );
-    request.gate_id = gate.id.clone();
-    request
-}
-
 /// What `advance` did with a pick.
 pub(crate) enum PickAction {
     None,
@@ -755,7 +687,7 @@ pub(crate) enum PickAction {
 
 /// Go on with the first unsettled pick whose gate is not busy: the only
 /// candidate is taken without a picker; otherwise the gate's judge chain
-/// picks, on a thread, and a user gate asks the user.
+/// picks, on a thread.
 pub(crate) fn advance(
     context: &crate::run_gate::GateContext<'_>,
     running: &std::collections::HashSet<String>,
@@ -790,7 +722,7 @@ pub(crate) fn advance(
                 evidence: Vec::new(),
                 decided_by: DECIDED_BY_AHJO.into(),
             };
-            resolve(c, id, control, relay, started, &choice, None)?;
+            resolve(c, id, control, relay, started, &choice)?;
             return Ok(PickAction::Acted);
         }
         let input = pick_input(id, relay, gate, started, &details);
@@ -802,15 +734,7 @@ pub(crate) fn advance(
             spawn_judges(context, gate.clone(), started.clone(), input, keys);
             return Ok(PickAction::Judging(gate.id.clone()));
         }
-        if !gate.kinds.contains(&ahjo_relay_model::GateKind::User) {
-            return Err(invalid(&format!(
-                "gate {:?} has no judge or user to pick",
-                gate.id
-            )));
-        }
-        let request = ask(gate, started, &input, (&keys.0, &keys.1), None);
-        crate::run_worker::append_live(c, id, control, request)?;
-        return Ok(PickAction::Acted);
+        return Err(invalid(&format!("gate {:?} has no judge to pick", gate.id)));
     }
     Ok(PickAction::None)
 }
@@ -983,15 +907,7 @@ impl Judging<'_> {
         match parse_pick(&final_text, attempts, steps) {
             Ok(mut choice) => {
                 choice.decided_by = judge;
-                if gate.kinds.contains(&ahjo_relay_model::GateKind::User) {
-                    let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
-                    let details = details(c, id, &events, started)?;
-                    let input = pick_input(id, relay, gate, started, &details);
-                    let request = ask(gate, started, &input, (attempts, steps), Some(&choice));
-                    crate::run_worker::append_live(c, id, control, request).map(|_| ())
-                } else {
-                    resolve(c, id, control, relay, started, &choice, None)
-                }
+                resolve(c, id, control, relay, started, &choice)
             }
             Err(error) => {
                 let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
@@ -1009,184 +925,6 @@ impl Judging<'_> {
                 )))
             }
         }
-    }
-}
-
-/// Route the user's recorded pick of a pending pick request.
-pub(crate) fn route_user(
-    c: &Coordinator,
-    id: &str,
-    control: &Control,
-    relay: &Relay,
-    events: &[RunEvent],
-    request: &RunEvent,
-    recorded: &RunEvent,
-) -> io::Result<()> {
-    let seq = pick_seq(request);
-    let started = (events.iter())
-        .find(|e| {
-            e.seq == seq
-                && e.kind == PICK_STARTED
-                && e.gate_id == request.gate_id
-                && seq < request.seq
-        })
-        .ok_or_else(|| {
-            invalid(&format!(
-                "gate {:?} pick request names invalid pick {seq}",
-                request.gate_id
-            ))
-        })?;
-    let picked = recorded.data.get("pick");
-    let choice = Choice {
-        step_id: (picked.and_then(|pick| pick.get("step_id")))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
-        attempt: (picked.and_then(|pick| pick.get("attempt")))
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-        reason: text(&Value::Object(recorded.data.clone()), "reason").into(),
-        evidence: Vec::new(),
-        decided_by: text(&Value::Object(recorded.data.clone()), "decided_by").into(),
-    };
-    resolve(
-        c,
-        id,
-        control,
-        relay,
-        started,
-        &choice,
-        Some((request, recorded)),
-    )
-}
-
-/// The candidates a pending user pick request asks among, each as its step
-/// and attempt; `None` when the request asks for a verdict.
-pub(crate) fn request_candidates(request: &RunEvent) -> Option<Vec<(String, i64)>> {
-    let pick = request.data.get("pick")?;
-    let step = pick.get("step_id").and_then(Value::as_str).unwrap_or("");
-    Some(
-        (pick.get("candidates").and_then(Value::as_array).into_iter())
-            .flatten()
-            .filter_map(|candidate| match candidate.as_i64() {
-                Some(attempt) => Some((step.to_owned(), attempt)),
-                None => Some((
-                    candidate.get("step_id")?.as_str()?.to_owned(),
-                    candidate.get("attempt")?.as_i64()?,
-                )),
-            })
-            .collect(),
-    )
-}
-
-impl Coordinator {
-    /// Record the user's pick on a gate's pending pick. Like a verdict it
-    /// routes nothing: the run's worker routes it, so a pick is accepted
-    /// while other seats work, and on a blocked run it waits for the resume.
-    pub fn record_pick(
-        &self,
-        run: &str,
-        gate: &str,
-        pick: UserPick,
-    ) -> Result<RunProjection, crate::Error> {
-        (|| -> io::Result<RunProjection> {
-        if pick.requested_seq == 0 || !crate::verdict::answering_seat_id(&pick.seat_id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "requested_seq, an attempt and a seat id of letters, digits, _ and - required",
-            ));
-        }
-        let control = self.inner.controls.lock().unwrap().get(run).cloned();
-        let guard = control.as_ref().map(|control| control.done.lock().unwrap());
-        if control
-            .as_ref()
-            .is_some_and(|control| control.canceled.load(std::sync::atomic::Ordering::Acquire))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "run is final or aborting",
-            ));
-        }
-        let actor = if pick.actor.is_empty() {
-            crate::DEFAULT_ACTOR.to_owned()
-        } else {
-            pick.actor.clone()
-        };
-        let mut data = json!({"gate_id":gate,"card_id":gate,"verdict":"pass","reason":pick.reason,"requested_seq":pick.requested_seq,"decided_by":actor,"pick":{"attempt":pick.attempt}});
-        if !pick.step.is_empty() {
-            data["pick"]["step_id"] = pick.step.clone().into();
-        }
-        if !pick.seat_id.is_empty() {
-            data["seat_id"] = pick.seat_id.clone().into();
-        }
-        let event = RunEvent {
-            kind: "user_verdict_recorded".into(),
-            gate_id: gate.into(),
-            card_id: gate.into(),
-            timestamp: crate::run_storage::now(),
-            actor: actor.clone(),
-            data: data.as_object().unwrap().clone(),
-            ..Default::default()
-        };
-        let appended = self.ledger(run)?.append_checked(event, |events| {
-            let projection = crate::project_run(events, run).map_err(crate::error::to_io)?;
-            if projection.r#final
-                || !projection.waiting_gates.iter().any(|pending| {
-                    pending.gate_id == gate && pending.requested_seq == pick.requested_seq
-                })
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "user gate request is no longer pending",
-                ));
-            }
-            let request = (events.iter())
-                .find(|e| e.seq == pick.requested_seq)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "user gate request"))?;
-            let Some(candidates) = request_candidates(request) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "this gate waits for a verdict, not a pick: answer it with ahjo run approve or ahjo run reject",
-                ));
-            };
-            let steps: Vec<String> = candidates.iter().map(|(step, _)| step.clone()).collect();
-            let attempts: Vec<i64> = candidates.iter().map(|(_, attempt)| *attempt).collect();
-            let one_step = steps.iter().all(|step| *step == steps[0]);
-            if one_step {
-                if !attempts.contains(&pick.attempt)
-                    || (!pick.step.is_empty() && steps.first() != Some(&pick.step))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "not a candidate attempt: attempt {}; pick one of {}",
-                            pick.attempt,
-                            attempt_words(&attempts)
-                        ),
-                    ));
-                }
-            } else if !candidates.contains(&(pick.step.clone(), pick.attempt)) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "not a candidate: step {:?} attempt {}; pick one of {}, naming the step and its attempt",
-                        pick.step,
-                        pick.attempt,
-                        candidate_words(&attempts, &steps)
-                    ),
-                ));
-            }
-            Ok(())
-        })?;
-        drop(guard);
-        self.changed(run, appended.seq);
-        if let Some(control) = self.inner.controls.lock().unwrap().get(run)
-            && let Some(wake) = control.wake.lock().unwrap().as_ref()
-        {
-            let _ = wake.send(());
-        }
-        self.run(run).map_err(crate::error::to_io)
-     })().map_err(crate::error::io)
     }
 }
 

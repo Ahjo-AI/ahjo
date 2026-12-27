@@ -8,17 +8,17 @@
 //! `AHJO_AGENT_SEATS=claude,codex cargo test -p ahjo-terminals agent_seats_submit`.
 //! Linux and macOS only, as tmux is.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ahjo_term::backend::tmux::Socket;
 use ahjo_term::backend::{Attaching, Backend, Reply, Stream};
-use ahjo_term::engine::{Engine, NotReady, NotSubmitted, PaneInputBlocked};
+use ahjo_term::engine::{Asked, Engine, NotReady, NotSubmitted, PaneInputBlocked};
 use ahjo_testkit::fresh_dir;
 use ahjo_testkit::tmux::{Server, eventually, write_script};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 /// The pane of the only session, once seeded.
 async fn seeded_pane(engine: &Engine) -> u32 {
@@ -187,6 +187,184 @@ async fn a_mode_entered_after_the_paste_leaves_the_text_without_enter() {
         read_back(&server, &engine, pane, &file).await,
         "keep this draft"
     );
+    engine.stop().await;
+}
+
+/// A recorded screen of a harness, drawn after `first` by a program that
+/// writes what it reads, `cat -v`, to `file`.
+fn asking_session(server: &Server, fixture: &str, first: &str, file: &std::path::Path) {
+    let screen = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../engine/term/tests/fixtures/waiting")
+        .join(fixture);
+    let program = format!(
+        "{first} cat '{}'; stty raw -echo; exec cat -v > '{}'",
+        screen.display(),
+        file.display()
+    );
+    // Taller than the recordings, so that none scrolls off.
+    let size = ["-x", "120", "-y", "50"];
+    let new = ["new-session", "-d", "-s", "agent"];
+    server.run(&[&new[..], &size, &[&program]].concat());
+    server.run(&["set-option", "-w", "-t", "agent", "remain-on-exit", "on"]);
+}
+
+/// The only session's pane, whose screen the engine may not have read.
+async fn unread_pane(engine: &Engine) -> u32 {
+    engine.fresh().await;
+    eventually("the pane listed", || {
+        Some(engine.sessions().first()?.panes.first()?.id)
+    })
+    .await
+}
+
+/// ahjo-s06v: a send's Enter chose the marked option, in the user's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_with_enter_never_answers_what_a_harness_asks() {
+    for (fixture, question) in [
+        ("claude-permission.txt", "Do you want to"),
+        ("claude-ask.txt", "?"),
+        ("claude-trust-unnumbered.txt", "?"),
+        ("codex-exec.txt", "?"),
+        ("codex-update.txt", "Update available"),
+        ("codex-question-words.txt", "Share details."),
+        ("codex-form.txt", "Complete your order"),
+        ("antigravity-trust.txt", "Do you trust"),
+        ("freehand-trust.txt", "Do you trust"),
+    ] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let file = scratch_file(&server, "asks");
+        asking_session(&server, fixture, "", &file);
+        eventually("the program to read", || {
+            (server.display("agent", "#{pane_current_command}") == "cat" && file.exists())
+                .then_some(())
+        })
+        .await;
+        let engine = Engine::start(server.socket());
+        let pane = unread_pane(&engine).await;
+        for text in ["carry on", ""] {
+            let sent = engine.deliver(pane, text.into(), true).await.unwrap();
+            let error = sent.await.expect_err(fixture);
+            assert!(error.is::<Asked>(), "{fixture}: {error:#}");
+            assert!(error.to_string().contains(question), "{fixture}: {error:#}");
+        }
+        // The answer meant for it goes in, and so do the user's keys.
+        let answer = engine.deliver_answer(pane, "blue".into()).await.unwrap();
+        answer.await.expect(fixture);
+        engine.send_input(pane, b"x\r".to_vec()).await.unwrap();
+        let read = eventually("the keys", || {
+            let read = std::fs::read_to_string(&file).ok()?;
+            read.contains('x').then_some(read)
+        })
+        .await;
+        assert!(read.starts_with("blue^Mx"), "{fixture}: {read:?}");
+        let _ = std::fs::remove_file(&file);
+        engine.stop().await;
+    }
+}
+
+/// A numbered message in the history, over the composer, holds nothing back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_goes_in_under_a_numbered_message_already_sent() {
+    for (fixture, first) in [
+        ("claude-working.txt", "❯ 1. No"),
+        ("codex-working.txt", "› 1. Yes"),
+        ("antigravity-idle.txt", "❯ 1. No"),
+    ] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let recorded = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../engine/term/tests/fixtures/waiting")
+            .join(fixture);
+        let recorded = std::fs::read_to_string(recorded).unwrap();
+        let mut rows: Vec<&str> = recorded.lines().collect();
+        let composer = (rows.iter())
+            .rposition(|row| row.contains(['❯', '›']) || row.contains("m>"))
+            .unwrap();
+        rows.splice(composer - 1..composer - 1, [first, "", "● Understood."]);
+        let screen = scratch_file(&server, "answered-screen");
+        std::fs::write(&screen, rows.join("\n")).unwrap();
+        let file = scratch_file(&server, "answered");
+        // Joined to a folder, a full path stands for itself.
+        asking_session(&server, screen.to_str().unwrap(), "", &file);
+        eventually("the program to read", || {
+            let command = server.display("agent", "#{pane_current_command}");
+            (command == "cat" && file.exists()).then_some(())
+        })
+        .await;
+        let engine = Engine::start(server.socket());
+        let pane = unread_pane(&engine).await;
+        let sent = engine.deliver(pane, "carry on".into(), true).await.unwrap();
+        sent.await.expect(fixture);
+        eventually("the text and its Enter", || {
+            (std::fs::read_to_string(&file).ok()? == "carry on^M").then_some(())
+        })
+        .await;
+        for file in [screen, file] {
+            let _ = std::fs::remove_file(file);
+        }
+        engine.stop().await;
+    }
+}
+
+/// The same for a question that is drawn once the text is in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_after_the_paste_gets_no_enter() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = scratch_file(&server, "asks-late");
+    let first = "stty raw -echo; echo ready; head -c 5 > /dev/null; stty sane;";
+    asking_session(&server, "claude-permission.txt", first, &file);
+    eventually("the program to read", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "agent"]);
+        screen.contains("ready").then_some(())
+    })
+    .await;
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let sent = engine.deliver(pane, "hello".into(), true).await.unwrap();
+    let error = sent.await.unwrap_err();
+    assert!(error.is::<NotSubmitted>(), "{error:#}");
+    assert!(error.to_string().contains("Do you want to"), "{error:#}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    let _ = std::fs::remove_file(&file);
+    engine.stop().await;
+}
+
+/// A question that a harness which has gone left above its shell's prompt is
+/// nobody's: the shell takes its line.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_left_above_a_shells_prompt_holds_nothing_back() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let screen = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../engine/term/tests/fixtures/waiting/claude-permission.txt");
+    let bash = format!(
+        "cat '{}'; PS1='$ ' exec bash --noprofile --norc -i",
+        screen.display()
+    );
+    let new = ["new-session", "-d", "-s", "agent", "-x", "120", "-y", "40"];
+    server.run(&[&new[..], &[&bash]].concat());
+    eventually("the prompt", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "agent"]);
+        screen.contains("Esc to cancel$").then_some(())
+    })
+    .await;
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let line = "echo sent-$((6*7))".to_owned();
+    let sent = engine.deliver(pane, line, true).await.unwrap();
+    sent.await.expect("the shell's own line");
+    eventually("the line to run", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "agent"]);
+        screen.contains("sent-42").then_some(())
+    })
+    .await;
     engine.stop().await;
 }
 
@@ -807,6 +985,68 @@ async fn a_harness_at_work_in_a_shell_without_job_control_gets_its_text() {
     engine.stop().await;
 }
 
+/// ahjo-5hx9: a harness that a shell's script runs gets its text. Once it has
+/// quit, a `read` the script is left at gets none: later lines of that text
+/// could reach the shell the script was started from.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_in_a_shells_script_gets_its_text_and_the_script_none() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let harness = server.dir().join("works");
+    write_script(
+        &harness,
+        "#!/bin/sh\nprintf '\\033[?2004h'\n: > \"$1\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1\"\n",
+    );
+    let script = server.dir().join("wrapper.sh");
+    write_script(
+        &script,
+        format!(
+            "'{}' \"$1\"\n: > \"$1.over\"\nIFS= read -r line\nprintf '%s' \"$line\" > \"$1.over\"\n",
+            harness.display()
+        ),
+    );
+    launched_shell(&server, &engine, "PS1='$ '\n").await;
+    let file = server.dir().join("read-by-harness");
+    let over = server.dir().join("read-by-harness.over");
+    let config = crate::launch::Config::parse("harness script bash").unwrap();
+    let request = crate::launch::Launch {
+        harness: "script".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "script".into(),
+        flags: format!("'{}' '{}'", script.display(), file.display()),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    eventually("the harness at work", || file.exists().then_some(())).await;
+    let sessions = engine.snapshot().sessions;
+    let pane = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+    let wait = Duration::from_secs(20);
+    let sent = engine.deliver_when_ready(pane, "a brief".into(), true, wait);
+    sent.await.unwrap().await.unwrap();
+    eventually("the brief", || {
+        read(&file).contains("a brief").then_some(())
+    })
+    .await;
+
+    eventually("the script without its harness", || {
+        over.exists().then_some(())
+    })
+    .await;
+    let sent = engine.deliver_when_ready(pane, "another".into(), true, wait);
+    let error = sent.await.unwrap().await.expect_err("the script got it");
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert_eq!(read(&over), "");
+    engine.stop().await;
+}
+
 /// ahjo-z6xf: a session marked as a harness's before the engine has listed
 /// it, as a launch that did not attach marks it, is one all the same. Which
 /// shell it was started from is not known then; a shell inside the pane's
@@ -854,7 +1094,7 @@ async fn a_session_marked_before_it_is_listed_still_runs_a_harness() {
 }
 
 /// A tmux server whose followers are held back or lost.
-struct Interrupted {
+pub(super) struct Interrupted {
     socket: Socket,
     /// No follower attaches until it has a permit.
     opens: Arc<Semaphore>,
@@ -862,15 +1102,34 @@ struct Interrupted {
     /// own client stays until `lets_go` has a permit, so tmux does press it.
     ends_at_enter: Arc<AtomicBool>,
     lets_go: Arc<Semaphore>,
+    /// The server answers no listing, which `unheard` counts, and lets no
+    /// follower attach.
+    is_silent: Arc<AtomicBool>,
+    unheard: Arc<AtomicUsize>,
+    /// Each listing says in `begun` that tmux has answered it, and is told
+    /// that answer once `replies` has a permit for it.
+    is_slow: Arc<AtomicBool>,
+    begun: Arc<Notify>,
+    replies: Arc<Semaphore>,
+    /// Runs once tmux has made the next session, before that is told.
+    pub(super) once_made: Arc<Mutex<Option<OnceMade>>>,
 }
 
+type OnceMade = Box<dyn FnOnce() + Send>;
+
 impl Interrupted {
-    fn new(server: &Server) -> Interrupted {
+    pub(super) fn new(server: &Server) -> Interrupted {
         Interrupted {
             socket: server.socket(),
             opens: Arc::new(Semaphore::new(1)),
             ends_at_enter: Arc::default(),
             lets_go: Arc::new(Semaphore::new(0)),
+            is_silent: Arc::default(),
+            unheard: Arc::default(),
+            is_slow: Arc::default(),
+            begun: Arc::default(),
+            replies: Arc::new(Semaphore::new(0)),
+            once_made: Arc::default(),
         }
     }
 }
@@ -892,6 +1151,27 @@ impl Backend for Interrupted {
         self.socket.kill_session(session)
     }
     fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        if args[0] == "list-sessions" && self.is_silent.load(Ordering::SeqCst) {
+            self.unheard.fetch_add(1, Ordering::SeqCst);
+            return Box::pin(async { anyhow::bail!("no answer") });
+        }
+        if args[0] == "new-session" {
+            return Box::pin(async move {
+                let made = self.socket.command(args).await;
+                if let Some(then) = self.once_made.lock().unwrap().take() {
+                    then();
+                }
+                made
+            });
+        }
+        if args[0] == "list-sessions" && self.is_slow.load(Ordering::SeqCst) {
+            return Box::pin(async move {
+                let reply = self.socket.command(args).await;
+                self.begun.notify_one();
+                self.replies.acquire().await?.forget();
+                reply
+            });
+        }
         self.socket.command(args)
     }
     fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
@@ -903,6 +1183,7 @@ impl Backend for Interrupted {
     fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
         Box::pin(async move {
             drop(self.opens.acquire().await?);
+            anyhow::ensure!(!self.is_silent.load(Ordering::SeqCst), "no answer");
             let mut client = self.socket.attach(session).await?;
             if !self.ends_at_enter.load(Ordering::SeqCst) {
                 return Ok(client);
@@ -1342,4 +1623,186 @@ async fn agent_seats_submit() {
         drop(server);
         let _ = std::fs::remove_dir_all(&folder);
     }
+}
+
+/// ahjo-72ri: a session whose control client ends while its server answers no
+/// listing may well live. It stays listed until a listing lacks it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_stays_listed_until_a_listing_lacks_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("agent", 80, 24);
+    let silent = Interrupted::new(&server);
+    let (is_silent, unheard) = (silent.is_silent.clone(), silent.unheard.clone());
+    let engine = Engine::start(silent);
+    seeded_pane(&engine).await;
+    let names = || -> Vec<String> {
+        let sessions = engine.sessions().into_iter();
+        sessions.map(|session| session.name).collect()
+    };
+
+    is_silent.store(true, Ordering::SeqCst);
+    server.run(&["detach-client", "-s", "agent"]);
+    // Nothing else asks for a listing: the engine has heard that its client
+    // ended, and has asked in vain.
+    eventually("a listing in vain", || {
+        (unheard.load(Ordering::SeqCst) > 0 && engine.unlisted().is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(names(), ["agent"]);
+
+    is_silent.store(false, Ordering::SeqCst);
+    let pane = seeded_pane(&engine).await;
+    assert!(engine.unlisted().is_none());
+    engine.send_input(pane, b"x".to_vec()).await.unwrap();
+
+    let heard = unheard.load(Ordering::SeqCst);
+    is_silent.store(true, Ordering::SeqCst);
+    server.run(&["new-session", "-d", "-s", "other", "sleep 600"]);
+    server.run(&["kill-session", "-t", "agent"]);
+    eventually("a listing in vain", || {
+        (unheard.load(Ordering::SeqCst) > heard && engine.unlisted().is_some()).then_some(())
+    })
+    .await;
+    assert_eq!(names(), ["agent"]);
+    is_silent.store(false, Ordering::SeqCst);
+    engine.fresh().await;
+    eventually("the one that ended off the list", || {
+        (names() == ["other"]).then_some(())
+    })
+    .await;
+    engine.stop().await;
+}
+
+/// ahjo-72ri: a session listed just before its server falls silent has no
+/// panes yet and gets none. Whoever waits for the others is not kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_could_not_be_followed_keeps_nobody_waiting() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("agent", 80, 24);
+    let mut silent = Interrupted::new(&server);
+    let opens = Arc::new(Semaphore::new(0));
+    silent.opens = opens.clone();
+    let is_silent = silent.is_silent.clone();
+    let engine = Engine::start(silent);
+    eventually("the session listed", || {
+        (engine.sessions().len() == 1).then_some(())
+    })
+    .await;
+
+    is_silent.store(true, Ordering::SeqCst);
+    // It waits already when the follower fails to attach.
+    let waits = tokio::time::timeout(Duration::from_secs(20), engine.ready());
+    let (waited, ()) = tokio::join!(waits, async { opens.add_permits(1) });
+    waited.expect("nothing is left to wait for");
+    eventually("a listing in vain", || engine.unlisted()).await;
+    assert_eq!(engine.sessions().len(), 1);
+
+    is_silent.store(false, Ordering::SeqCst);
+    seeded_pane(&engine).await;
+    engine.stop().await;
+}
+
+/// ahjo-5cua: a server may answer each listing in time and still not whoever
+/// asks while one is under way, who waits for two. That fails no command for
+/// the other servers, and it is asked again though nobody looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_slow_twice_fails_no_command_for_the_others() {
+    let (Some(own), Some(other)) = (Server::start(), Server::start()) else {
+        return;
+    };
+    own.new_session("mine", 80, 24);
+    other.new_session("theirs", 80, 24);
+    let slow = Interrupted::new(&other);
+    let (is_slow, begun, replies) = (
+        slow.is_slow.clone(),
+        slow.begun.clone(),
+        slow.replies.clone(),
+    );
+    let server = |user: Option<&str>, engine| crate::hub::Server {
+        user: user.map(str::to_owned),
+        engine: Arc::new(engine),
+    };
+    let hub = crate::hub::Hub::new(vec![
+        server(None, Engine::start_lazy(own.socket())),
+        server(Some("guest"), Engine::start_lazy(slow)),
+    ])
+    .unwrap();
+    hub.ready().await.unwrap();
+    let sessions = hub.sessions();
+    let id = |name: &str| sessions.iter().find(|s| s.name == name).unwrap().id.clone();
+    let (mine, theirs) = (id("mine"), id("theirs"));
+
+    is_slow.store(true, Ordering::SeqCst);
+    let second = async {
+        begun.notified().await;
+        let asked = hub.ready();
+        let answers = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            // The sessions, and then what is known of each.
+            replies.add_permits(2);
+        };
+        tokio::join!(asked, answers).0
+    };
+    let (first, second) = tokio::join!(hub.ready(), second);
+    first.unwrap();
+    second.unwrap();
+    hub.session(&mine).unwrap();
+    let refused = hub.session(&theirs).map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("did not answer within"), "{refused}");
+
+    is_slow.store(false, Ordering::SeqCst);
+    replies.add_permits(2);
+    eventually("the server listed again, unasked", || {
+        hub.unlisted().is_empty().then_some(())
+    })
+    .await;
+    hub.ready().await.unwrap();
+    hub.session(&theirs).unwrap();
+}
+
+/// ahjo-5cua: the listing that finds a server answering again may have begun
+/// before the command did, and says nothing of a session made in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_answers_again_is_listed_since_the_command_began() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("before", 80, 24);
+    let slow = Interrupted::new(&server);
+    let (is_slow, begun, replies) = (
+        slow.is_slow.clone(),
+        slow.begun.clone(),
+        slow.replies.clone(),
+    );
+    let engine = Arc::new(Engine::start_lazy(slow));
+    let hub = crate::hub::Hub::new(vec![crate::hub::Server { user: None, engine }]).unwrap();
+    hub.ready().await.unwrap();
+    is_slow.store(true, Ordering::SeqCst);
+    hub.ready().await.unwrap();
+    begun.notified().await;
+    assert!(!hub.unlisted().is_empty(), "it is silent");
+
+    // It is asked again, says what it holds, and then one more is made.
+    begun.notified().await;
+    server.new_session("since", 80, 24);
+    let answers = async {
+        replies.add_permits(2);
+        eventually("the server answering again", || {
+            hub.unlisted().is_empty().then_some(())
+        })
+        .await;
+        // Past what a command gives a silent server.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        is_slow.store(false, Ordering::SeqCst);
+        replies.add_permits(2);
+    };
+    let known = async {
+        hub.ready().await.unwrap();
+        hub.sessions().len()
+    };
+    assert_eq!(tokio::join!(known, answers).0, 2);
 }

@@ -428,9 +428,14 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
     let mut stream = engine.subscribe(pane).unwrap();
     let mut next = stream.screen.take();
     let mut viewer: Option<vt100::Parser> = None;
+    let mut height = 24;
     for seed in 0..20 {
-        // The seed, and then enough output to see that it runs on.
-        let (mut is_seeded, mut wrote) = (false, 0);
+        // The seed at the height last given, and then enough output to see
+        // that it runs on. A screen of the height before does not count
+        // (this stream fell behind, or tmux paused the pane): the next resize
+        // could then come before the engine heard of the last, and a window
+        // back at its old height is not seeded again (ahjo-3lpu).
+        let (mut is_seeded, mut wrote, mut heard) = (false, 0, 0);
         let seeding = async {
             while wrote < 5 {
                 let update = match next.take() {
@@ -439,17 +444,18 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
                 };
                 match update {
                     Ok(PaneUpdate::Screen { cols, rows, bytes }) => {
+                        is_seeded |= rows == height;
                         let (rows, cols) = (rows.try_into().unwrap(), cols.try_into().unwrap());
                         let mut fresh = vt100::Parser::new(rows, cols, 0);
                         fresh.process(&bytes);
                         viewer = Some(fresh);
-                        is_seeded = true;
                     }
                     Ok(PaneUpdate::Output(bytes)) => {
                         let viewer = viewer.as_mut().expect("a screen first");
                         viewer.process(&bytes);
                         assert_runs_on(&viewer.screen().contents(), "seed", seed);
                         wrote += i32::from(is_seeded);
+                        heard += 1;
                     }
                     Ok(PaneUpdate::History(_)) => {}
                     // Fell behind: start over, as a client does.
@@ -460,18 +466,27 @@ async fn a_pane_seeded_beside_a_flood_keeps_every_line() {
                 }
             }
         };
-        in_time(&format!("seed {seed}"), seeding).await;
+        let most = ahjo_testkit::timeout(Duration::from_secs(60));
+        let done = tokio::time::timeout(most, seeding).await;
+        // Whether the pane stood still or only was not seeded.
+        assert!(
+            done.is_ok(),
+            "seed {seed}, {height} rows high, never came; output heard {heard} times"
+        );
         // Each resize seeds the pane again. One a seed, so a slow machine is
         // not resized faster than it seeds.
-        resize_alpha(&server, seed);
+        height = resize_alpha(&server, seed);
     }
     engine.stop().await;
 }
 
-/// Gives alpha's first window another height than its last: its `turn`th.
-fn resize_alpha(server: &Server, turn: i32) {
-    let rows = if turn % 2 == 0 { "30" } else { "24" };
-    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", rows]);
+/// Gives alpha's first window another height than its last, its `turn`th, and
+/// says which.
+fn resize_alpha(server: &Server, turn: i32) -> u16 {
+    let rows = if turn % 2 == 0 { 30 } else { 24 };
+    let height = rows.to_string();
+    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &height]);
+    rows
 }
 
 /// What `does` gives. One that never ends fails, naming `what`; each step has
@@ -779,6 +794,41 @@ async fn sent_text_arrives_intact() {
     assert_eq!(delivered_text("no enter", false, false).await, "no enter");
 }
 
+/// ahjo-hc9t: control characters in the text ended the paste early, and what
+/// followed them was read as keys. Read raw: `cat -v` would hide the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn pasted_text_cannot_end_its_paste_or_press_a_key() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let file = std::env::temp_dir().join(format!("{}-pasted", server.name));
+    let program = format!(
+        "stty raw -echo; printf '\\033[?2004hready'; exec cat > {}",
+        file.display()
+    );
+    server.run(&["new-session", "-d", "-s", "agent", "-x", "80", &program]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "ready").await;
+    let plain = "[from a (b) · claude · high · x-1]\tåäö ✓ 日本 👩\u{200d}💻 e\u{301}\u{a0}~";
+    let text = format!("{plain}\none\r\ntwo\rthree\x1b[201~\x03\x08\x7f\u{9b}201~\u{85}end");
+    let sent = engine.deliver(pane, text.clone(), false).await;
+    sent.unwrap().await.expect("tmux took the text");
+    // A person's paste in the app comes as keys, with its marks on.
+    let own = format!("\x1b[200~{text}\x1b[201~");
+    engine.send_input(pane, own.into_bytes()).await.unwrap();
+    let read = eventually("both pastes to end", || {
+        let read = std::fs::read_to_string(&file).ok()?;
+        (read.matches("end\x1b[201~").count() == 2).then_some(read)
+    })
+    .await;
+    engine.stop().await;
+    let _ = std::fs::remove_file(&file);
+    // tmux turns each line feed into a carriage return.
+    let whole = format!("{plain}\rone\rtwo\rthree^[[201~^C^H^?M-^[201~M-^Eend");
+    assert_eq!(read, format!("\x1b[200~{whole}\x1b[201~").repeat(2));
+}
+
 /// ahjo-p2kw: bash takes the byte after a lone Escape as part of the same
 /// key, however late, so a paste arrived as `[200~text~` and did not run.
 #[tokio::test(flavor = "multi_thread")]
@@ -796,6 +846,25 @@ async fn text_sent_to_bash_after_escape_arrives_whole() {
     engine.send_input(pane, vec![0x1b]).await.unwrap();
     let sent = engine.deliver(pane, "b-$((40+2))".into(), true).await;
     sent.unwrap().await.expect("tmux took the text");
+    read_text(&engine, pane, "\nab-42").await;
+    engine.stop().await;
+}
+
+/// ahjo-61vi: the paste a person makes in the app, which goes in as keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_own_paste_after_escape_arrives_whole_in_bash() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let bash = "PS1='$ ' exec bash --noprofile --norc -i";
+    server.run(&["new-session", "-d", "-s", "shell", "-x", "80", bash]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "$ ").await;
+    // The draft is kept, and the Enter typed at once comes after the paste.
+    for keys in ["echo a", "\x1b", "\x1b[200~b-$((40+2))\x1b[201~", "\r"] {
+        engine.send_input(pane, keys.into()).await.unwrap();
+    }
     read_text(&engine, pane, "\nab-42").await;
     engine.stop().await;
 }
@@ -852,6 +921,10 @@ async fn a_program_other_than_bash_gets_only_the_text_after_escape() {
         let sent = engine.deliver(pane, "text".into(), false).await;
         sent.unwrap().await.expect("tmux took the text");
         read_text(&engine, pane, "ready^[^[[200~text^[[201~").await;
+        for keys in ["\x1b", "\x1b[200~own\x1b[201~", "x"] {
+            engine.send_input(pane, keys.into()).await.unwrap();
+        }
+        read_text(&engine, pane, "text^[[201~^[^[[200~own^[[201~x").await;
     }
     engine.stop().await;
 }
@@ -2176,6 +2249,56 @@ async fn a_follower_starts_from_output_in_another_window() {
     engine.stop().await;
 }
 
+/// ahjo-05qj: as a node is started again, its follower leaves word of the
+/// session's last output, and what tmux counts in the seconds after is taken
+/// for a redraw. A question asked in them still shows as waiting, and stops
+/// when answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_asked_just_after_a_follower_left_waits_and_clears() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    // Sizing the window makes this follower keep the output as it leaves.
+    engine.claim(pane, 1, 90, 30).await.unwrap();
+    window_becomes(&server, "alpha", "90x30").await;
+    engine.stop().await;
+    let left = server.run(&["show-options", "-qv", "-t", "alpha", "@ahjo-left"]);
+    assert!(!left.trim().is_empty(), "the follower kept nothing");
+    // It left just now, however long the rest takes here.
+    let left = (now_secs() + 600).to_string();
+    server.run(&["set-option", "-t", "alpha", "@ahjo-left", &left]);
+    // The second of the last output is over, so one read has seen it all.
+    let wrote = || -> u64 {
+        server
+            .display("alpha", "#{window_activity}")
+            .parse()
+            .unwrap()
+    };
+    while now_secs() < wrote() + 2 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let engine = Engine::start_lazy(server.socket());
+    engine.fresh().await;
+    assert_eq!(waiting_in(&engine, "alpha"), Some(vec![]));
+    let looking = engine.look();
+    server.run(&["send-keys", "-t", "alpha", PROMPT, "Enter"]);
+    eventually("the question waits", || {
+        (!waiting_in(&engine, "alpha")?.is_empty()).then_some(())
+    })
+    .await;
+    server.run(&["send-keys", "-t", "alpha", "1", "Enter"]);
+    eventually("the question clears", || {
+        waiting_in(&engine, "alpha")?.is_empty().then_some(())
+    })
+    .await;
+    drop(looking);
+    engine.stop().await;
+}
+
 /// A tmux server's backend that counts the commands run on it.
 struct Counting {
     inner: ahjo_term::backend::tmux::Socket,
@@ -2188,6 +2311,16 @@ struct Counting {
 struct Hold {
     armed: std::sync::atomic::AtomicBool,
     held: tokio::sync::Notify,
+    /// Every read of the sessions' panes fails.
+    is_unread: std::sync::atomic::AtomicBool,
+    /// No listing of the sessions is answered.
+    is_silent: std::sync::atomic::AtomicBool,
+    /// No read of a pane's screen is answered.
+    is_unseen: std::sync::atomic::AtomicBool,
+    /// Nor any read of this pane's, `%0`, which `held` tells of.
+    unseen: std::sync::Mutex<Option<String>>,
+    /// No client that attaches is answered, which `held` tells of.
+    is_unattached: std::sync::atomic::AtomicBool,
     release: tokio::sync::Notify,
 }
 
@@ -2211,6 +2344,32 @@ impl ahjo_term::backend::Backend for Counting {
         self.commands
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
+            let is_unread = &self.hold.is_unread;
+            if args[0] == "list-panes" && is_unread.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("lost server");
+            }
+            let unanswered = match args[0] {
+                "list-sessions" => self
+                    .hold
+                    .is_silent
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                "capture-pane" => {
+                    let unseen = self.hold.unseen.lock().unwrap().clone();
+                    let is_unseen = unseen.as_deref() == args.last().copied();
+                    if is_unseen {
+                        self.hold.held.notify_one();
+                    }
+                    is_unseen
+                        || self
+                            .hold
+                            .is_unseen
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                }
+                _ => false,
+            };
+            if unanswered {
+                std::future::pending::<()>().await;
+            }
             let reply = self.inner.command(args).await;
             let armed = &self.hold.armed;
             if args[0] == "list-sessions" && armed.swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -2236,6 +2395,11 @@ impl ahjo_term::backend::Backend for Counting {
         self.inner.stream(args)
     }
     fn attach<'a>(&'a self, session: &'a str) -> ahjo_term::backend::Attaching<'a> {
+        let unattached = &self.hold.is_unattached;
+        if unattached.load(std::sync::atomic::Ordering::SeqCst) {
+            self.hold.held.notify_one();
+            return Box::pin(std::future::pending());
+        }
         self.inner.attach(session)
     }
 }
@@ -2276,6 +2440,153 @@ async fn nobody_looking_runs_nothing() {
     engine.stop().await;
 }
 
+/// ahjo-loi2: a session whose panes could not be read keeps nobody waiting
+/// for the others. It is listed without any until a listing can read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_panes_could_not_be_read_keeps_nobody_waiting() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    engine.ready().await;
+    let panes = || -> Vec<(String, usize)> {
+        let sessions = engine.sessions().into_iter();
+        sessions.map(|s| (s.name, s.panes.len())).collect()
+    };
+    let is_unread = |is| {
+        let unread = &hold.is_unread;
+        unread.store(is, std::sync::atomic::Ordering::SeqCst);
+    };
+
+    is_unread(true);
+    server.new_session("beta", 100, 30);
+    let listed = async {
+        engine.fresh().await;
+        engine.ready().await;
+    };
+    (tokio::time::timeout(Duration::from_secs(20), listed).await).expect("nothing to wait for");
+    assert_eq!(panes(), [("alpha".into(), 1), ("beta".into(), 0)]);
+    let unlisted = engine.unlisted().expect("it is said");
+    assert!(unlisted.why.contains("panes could not be read"));
+
+    is_unread(false);
+    engine.fresh().await;
+    engine.ready().await;
+    assert_eq!(panes(), [("alpha".into(), 1), ("beta".into(), 1)]);
+    assert!(engine.unlisted().is_none());
+    engine.stop().await;
+}
+
+/// ahjo-5cua: a server that did not answer once is known to answer as soon
+/// as it does, though nobody looks or asks meanwhile and a screen of it
+/// cannot be read, and then it is left alone again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_answers_again_is_no_longer_silent_though_nobody_looks() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    let commands = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: commands.clone(),
+        hold: hold.clone(),
+    });
+    engine.ready().await;
+    let mut changes = engine.watch();
+    changes.borrow_and_update();
+
+    hold.is_silent.store(true, SeqCst);
+    engine.fresh().await;
+    assert!(engine.unlisted().expect("it is said").is_silent);
+    assert!(changes.has_changed().unwrap(), "who watches is told");
+    changes.borrow_and_update();
+
+    // A new session's screen is read first thing.
+    server.new_session("beta", 100, 30);
+    hold.is_unseen.store(true, SeqCst);
+    hold.is_silent.store(false, SeqCst);
+    eventually("the server listed again, unasked", || {
+        engine.unlisted().is_none().then_some(())
+    })
+    .await;
+    assert!(changes.has_changed().unwrap(), "who watches is told");
+    let asked = async {
+        engine.fresh().await;
+        engine.ready().await;
+    };
+    (tokio::time::timeout(Duration::from_secs(20), asked).await).expect("an answer");
+    assert!(engine.unlisted().is_none(), "it answers");
+    assert_eq!(engine.sessions().len(), 2);
+
+    hold.is_unseen.store(false, SeqCst);
+    engine.fresh().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = commands.load(SeqCst);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(commands.load(SeqCst), before, "it is asked no more");
+    engine.stop().await;
+}
+
+/// A session whose screen is never shown keeps no other's from being read,
+/// however often the listing is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_is_never_shown_keeps_no_other_from_being_read() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let asks =
+        "printf 'Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\n\\nEsc to cancel\\n'; sleep 600";
+    server.run(&["new-session", "-d", "-s", "beta", asks]);
+    let hold = std::sync::Arc::new(Hold::default());
+    *hold.unseen.lock().unwrap() = Some("%0".to_owned());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    engine.ready().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let asks = || engine.sessions().iter().any(|s| !s.waiting.is_empty());
+    while !asks() {
+        assert!(tokio::time::Instant::now() < deadline, "never read");
+        // Each breaks off what the one before it still reads.
+        engine.fresh().await;
+    }
+    engine.stop().await;
+}
+
+/// A stop does not wait for a screen the server does not show.
+#[tokio::test]
+async fn a_stop_waits_for_no_screen() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    *hold.unseen.lock().unwrap() = Some("%0".to_owned());
+    let engine = Engine::start_lazy(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    hold.held.notified().await;
+    // From here the clock moves only when all there is to do is wait for it.
+    tokio::time::pause();
+    let begun = tokio::time::Instant::now();
+    engine.stop().await;
+    assert_eq!(begun.elapsed(), Duration::ZERO);
+}
+
 /// A listing that read the server before the question does not answer it,
 /// though it finishes after.
 #[tokio::test(flavor = "multi_thread")]
@@ -2301,4 +2612,46 @@ async fn a_listing_under_way_is_not_fresh() {
     let names: Vec<_> = sessions.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["alpha", "beta"]);
     engine.stop().await;
+}
+
+/// ahjo-6fxv: a stop ends though a follower waits on a server that hangs,
+/// with more typed to it than its socket takes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_does_not_wait_for_a_server_that_hangs() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let hangs = server.hang();
+    // Until the queue is full too, so a stop finds no room in it.
+    let mut typed = 0;
+    while engine.send_input(pane, vec![b'a'; 16 << 10]).await.is_ok() {
+        typed += 1;
+        assert!(typed < 1000, "a hung server took it all");
+    }
+    let stopped = tokio::time::timeout(Duration::from_secs(20), engine.stop()).await;
+    drop(hangs);
+    stopped.expect("the engine to stop");
+}
+
+/// Nor for one that takes the client and says nothing.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_an_attach_without_an_answer() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    let hold = std::sync::Arc::new(Hold::default());
+    hold.is_unattached
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = Engine::start(Counting {
+        inner: server.socket(),
+        commands: Default::default(),
+        hold: hold.clone(),
+    });
+    hold.held.notified().await;
+    let stopped = tokio::time::timeout(Duration::from_secs(20), engine.stop()).await;
+    stopped.expect("the engine to stop");
 }

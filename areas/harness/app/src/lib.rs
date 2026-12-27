@@ -36,6 +36,7 @@ mod tokens {
     pub const KEY_W: f32 = 220.;
 }
 use ahjo_app_kit::frame::Status;
+use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::{Host, Mounted, Page, mount};
@@ -273,6 +274,21 @@ impl Page for HarnessPage {
         cx: &mut Context<Self>,
     ) {
         self.state.frame(node.as_str(), kind, body);
+        cx.notify();
+    }
+    fn link(
+        &mut self,
+        node: &NodeId,
+        state: Option<LinkState>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = match state {
+            Some(LinkState::Open) => self.host.closed(node, "harness", cx),
+            None => None,
+            Some(_) => return,
+        };
+        self.state.set_closed(node.as_str(), closed);
         cx.notify();
     }
 }

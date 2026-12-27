@@ -304,6 +304,9 @@ pub enum Untaken {
     AgentQuit = 0,
     /// It waited behind a text that someone else gave up with Ctrl+C (1).
     GivenUp = 1,
+    /// The terminal's server did not answer, and no more could wait for it
+    /// (2). What it types on goes nowhere too, until it pauses.
+    NoAnswer = 2,
 }
 
 /// `0x2c`, pane, why u8: what the client typed there went nowhere.

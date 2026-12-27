@@ -22,7 +22,7 @@ use crate::page::{Page, sections};
 use crate::pages::{self, Files, Read};
 use crate::vectors::{Key, Vectors, key};
 
-const FILE: &str = "meaning.vectors";
+pub const FILE: &str = "meaning.vectors";
 /// How much of a part is read for its meaning: about what the model takes.
 const LETTERS: usize = 1000;
 /// How much of a page's other names each part begins with.

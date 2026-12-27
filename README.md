@@ -31,9 +31,8 @@ so they keep running when you close the app, restart the node or upgrade it.
 
 - **Sessions.** Start an agent in a folder with a few keystrokes, and split
   the window to watch several at once. Each session shows its agent and its
-  state. Swarm tells you when Claude Code needs you and when Claude Code or
-  Codex finishes. Any other program that runs in a terminal works in a
-  session too.
+  state. Swarm tells you when Claude Code or Codex finishes or needs you.
+  Any other program that runs in a terminal works in a session too.
 - **Files.** Browse, read and edit what your agents wrote. Swarm marks their
   uncommitted changes in the margin and opens pictures and 3D models in a
   viewer.
@@ -44,8 +43,8 @@ so they keep running when you close the app, restart the node or upgrade it.
   and settings an agent's program loads in a folder. Save a setup that works
   as a saved agent and start it again by name.
 - **Relays.** Chain agents into a graph of steps. At each gate, code, a
-  judge (an agent) or both decide whether the work passes. Start a run and
-  come back to the result.
+  judge (an agent) or both decide whether the work passes. An agent starts
+  a run, and you come back to the result.
 - **Operations and Host.** Send prompts to sessions on a schedule, and keep
   an eye on the machine's services, disks and health.
 - **Report.** Put a pin on anything in the window and write a line. Swarm

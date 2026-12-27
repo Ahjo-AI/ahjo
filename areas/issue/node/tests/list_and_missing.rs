@@ -195,5 +195,5 @@ async fn list_filters_closed_without_changing_the_page_and_missing_is_not_found(
     assert_eq!(missing_text.code, "not_found");
     drop(ws);
     node.stop().await;
-    std::fs::remove_dir_all(dir).unwrap();
+    ahjo_testkit::remove_dir(dir);
 }

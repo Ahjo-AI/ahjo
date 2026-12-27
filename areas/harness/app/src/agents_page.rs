@@ -137,7 +137,7 @@ impl AgentsPage {
                             page.select(node, id, cx);
                         }
                     }
-                    Err(error) => page.error = Some(error.message),
+                    Err(error) => page.error = Some(ahjo_core::plain(&error.message)),
                 }
                 cx.notify();
             });
@@ -168,7 +168,7 @@ impl AgentsPage {
                 page.loading = false;
                 match result {
                     Ok(detail) => page.detail = Some(detail),
-                    Err(error) => page.error = Some(error.message),
+                    Err(error) => page.error = Some(ahjo_core::plain(&error.message)),
                 }
                 cx.notify();
             });
@@ -334,7 +334,7 @@ impl AgentsPage {
                     Err(error) => {
                         page.error = Some(format!(
                             "Could not save: {}. Your edits are still here; Cancel reads the agent again.",
-                            error.message
+                            ahjo_core::plain(&error.message)
                         ))
                     }
                 }

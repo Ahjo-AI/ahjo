@@ -477,8 +477,37 @@ pub fn ago(ms: u64) -> String {
     }
 }
 
-/// A row's activity: `active` while it writes, then how long since.
+/// Whose tmux server a session is on, as a sentence names it.
+pub fn server_of(s: &Session) -> String {
+    match &s.user {
+        Some(user) => format!("{user}'s tmux server"),
+        None => "the node's tmux server".to_string(),
+    }
+}
+
+/// The servers of `sessions` that do not answer, each once: in few words,
+/// the name first as a narrow list cuts the end, and in a sentence.
+pub fn silent_servers(sessions: &[Session]) -> Option<(String, String)> {
+    let silent: std::collections::BTreeMap<String, &str> = (sessions.iter())
+        .filter(|s| s.silent)
+        .map(|s| (server_of(s), s.user.as_deref().unwrap_or("tmux")))
+        .collect();
+    let short: Vec<&str> = silent.values().copied().collect();
+    let whole: Vec<&str> = silent.keys().map(String::as_str).collect();
+    (!silent.is_empty()).then(|| {
+        (
+            format!("{}: no answer", short.join(", ")),
+            format!("No answer from {}", whole.join(", ")),
+        )
+    })
+}
+
+/// A row's activity: `active` while it writes, then how long since;
+/// `no answer` while its server gives none.
 pub fn activity(s: &Session, now_ms: u64) -> String {
+    if s.silent {
+        return "no answer".into();
+    }
     if s.active == Some(true) {
         return "active".into();
     }
@@ -538,6 +567,34 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_silent_servers_sessions_say_so_and_name_it_once() {
+        let on = |name: &str, user: Option<&str>, silent| Session {
+            user: user.map(str::to_owned),
+            silent,
+            active: Some(true),
+            ..s(name)
+        };
+        let all = [
+            on("a", Some("alice"), true),
+            on("b", Some("alice"), true),
+            on("c", None, false),
+        ];
+        let said = |short: &str, whole: &str| Some((short.to_string(), whole.to_string()));
+        assert_eq!(
+            silent_servers(&all),
+            said("alice: no answer", "No answer from alice's tmux server")
+        );
+        assert_eq!(
+            silent_servers(&[on("c", None, true)]),
+            said("tmux: no answer", "No answer from the node's tmux server")
+        );
+        assert_eq!(silent_servers(&all[2..]), None);
+        assert_eq!(activity(&all[0], 0), "no answer");
+        assert_eq!(activity(&all[2], 0), "active");
+        assert_eq!(server_of(&all[2]), "the node's tmux server");
     }
 
     /// One offered before its time was known is still that session for Edit

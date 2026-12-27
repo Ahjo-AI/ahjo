@@ -5,7 +5,7 @@
 //!
 //! Host's lines (`by` is `host`) are written by its admission ledger
 //! (`areas/host/node/src/admission`), which `ahjo host run` and
-//! `ahjo host change` ask. Heavy and gpu-lock still give out this machine's room.
+//! `ahjo host change` ask, as heavy and gpu-lock do where Host is in charge.
 //! The other writers are `/srv`'s own tools, in Python: `/srv/tools/heavy/heavy`
 //! and `/srv/gpu-lock/gpu_claims.py`, through
 //! `/srv/tools/heavy/host_claims.py`. `tests/claims-sample.jsonl` in this

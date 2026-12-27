@@ -1233,6 +1233,55 @@ fn changes_on_disk_show_without_asking_and_never_replace_an_edit(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The marks of changed lines are those of the text shown: a file that
+/// changes on disk is marked where its changes are now.
+#[gpui::test]
+fn a_file_read_again_from_disk_is_marked_where_it_changed_now(cx: &mut TestAppContext) {
+    let root = repository(
+        "files-live-marks",
+        &[("note.txt", "a\nb\nc\nd\n")],
+        &[("note.txt", "a\nB\nc\nd\n")],
+    );
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-note.txt");
+    cx.update(|window, _| window.activate_window());
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let marked = |cx: &mut VisualTestContext| -> Vec<usize> {
+        page.read_with(cx, |p, cx| {
+            p.code.read(cx).marks().iter().map(|m| m.0).collect()
+        })
+    };
+    click(cx, "file-row-note.txt");
+    until(cx, "the change marked", |cx| marked(cx) == [1]);
+    watch_once(cx);
+    std::fs::write(root.join("note.txt"), "a\nb\nc\nD\n").unwrap();
+    modified(&root.join("note.txt"), 0);
+    until(cx, "the new text", |cx| {
+        watch_once(cx);
+        page.read_with(cx, |p, cx| p.code.read(cx).text() == "a\nb\nc\nD\n")
+    });
+    until(cx, "the change of now marked", |cx| {
+        watch_once(cx);
+        marked(cx) == [3]
+    });
+    // Nothing differs any more: nothing is marked.
+    std::fs::write(root.join("note.txt"), "a\nb\nc\nd\n").unwrap();
+    modified(&root.join("note.txt"), 0);
+    until(cx, "no change marked", |cx| {
+        watch_once(cx);
+        marked(cx).is_empty()
+            && page.read_with(cx, |p, _| p.opened.as_ref().unwrap().diff.is_none())
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Back from another window, what changed meanwhile shows at once: the
 /// test's clock, which the watch's turns wait for, never moves.
 #[gpui::test]
@@ -4295,6 +4344,7 @@ fn unsaved_file_holds_the_window_until_the_user_decides(cx: &mut TestAppContext)
 #[cfg(unix)]
 #[gpui::test]
 fn read_markdown_json_text_binary_and_permission_error(cx: &mut TestAppContext) {
+    use ahjo_app_kit::widgets::code::Mark;
     use ahjo_files_app::open::Show;
     use std::os::unix::fs::PermissionsExt;
     let root = ahjo_testkit::fresh_dir("files-read-finish");
@@ -4338,6 +4388,19 @@ fn read_markdown_json_text_binary_and_permission_error(cx: &mut TestAppContext) 
                     )
                 })
             })
+    });
+    // What changed is marked on its blocks by the lines they had when the
+    // text was read: a draw does not read it again.
+    page.update(cx, |p, _| {
+        let o = p.opened.as_mut().unwrap();
+        o.changes = Some(ahjo_files_app::store::marks::Changes {
+            marks: vec![(1, Mark::New)],
+            ..Default::default()
+        });
+        let text = std::mem::take(&mut o.saved);
+        assert_eq!(p.block_marks(), [None, Some(Mark::New)]);
+        let o = p.opened.as_mut().unwrap();
+        (o.saved, o.changes) = (text, None);
     });
     click(cx, "files-edit");
     until(cx, "its source to edit", |cx| {

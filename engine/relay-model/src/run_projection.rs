@@ -4,7 +4,6 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::RunInput;
 
@@ -90,18 +89,6 @@ fn is_zero_u64(n: &u64) -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub struct WaitingGate {
-    pub gate_id: String,
-    pub requested_seq: u64,
-    pub requested_at: String,
-    /// A pick request's candidates and the judge's recommendation: it is
-    /// answered with a pick (`gates/{gate}/pick`), never a verdict.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pick: Option<serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
 pub struct RunProjection {
     pub run_id: String,
     pub status: String,
@@ -140,7 +127,6 @@ pub struct RunProjection {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ended_by: String,
-    pub waiting_gates: Vec<WaitingGate>,
     pub events: Vec<PublicEvent>,
 }
 
@@ -183,30 +169,6 @@ pub struct Escalation {
     pub source: String,
     pub trigger: String,
     pub blocks: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub struct GateInput {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub from_card_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub from_port_id: String,
-    pub text: String,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub struct GateRequest {
-    pub gate_id: String,
-    pub requested_seq: u64,
-    /// The gate's criterion as the run froze it.
-    pub criterion: String,
-    pub input: GateInput,
-    /// A pick request's candidates and the judge's recommendation.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pick: Option<Value>,
 }
 
 /// A stop's reason as a person reads it: the codes a program matches on

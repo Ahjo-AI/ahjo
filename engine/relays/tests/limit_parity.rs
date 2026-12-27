@@ -6,7 +6,7 @@ use ahjo_relay_engine::{
     Coordinator, ExecutionEvent, ExecutionSink, Executor, LabExecutor, OpenDispatch, RunSettings,
     StepExecution, StepResult,
 };
-use ahjo_relay_model::{ResumeRequest, RunProjection, RunStart, UserPick, UserVerdict};
+use ahjo_relay_model::{ResumeRequest, RunProjection, RunStart};
 use run_support::Scratch;
 use serde_json::{Value, json};
 use std::{
@@ -520,10 +520,9 @@ impl Run {
         let root = Scratch::new();
         std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(executor)).unwrap();
-        // Nobody can put the user on a gate now, nor make a spent limit
-        // wait (AH160); a run an older node started that way still runs to
-        // its end.
-        let start = if relay.contains("\"user\"") || relay.contains(STOP) {
+        // Nobody can make a spent limit wait now (AH160); a run an older
+        // node started that way still runs to its end.
+        let start = if relay.contains(STOP) {
             Coordinator::start_relay_as_old_node
         } else {
             Coordinator::start_relay
@@ -541,12 +540,12 @@ impl Run {
         .unwrap_or_else(|e| panic!("start: {e:?}"));
         Self { root, c, id }
     }
-    /// Wait until the run is final, blocked, or waiting on a gate.
+    /// Wait until the run is final or blocked.
     fn settle(&self) -> RunProjection {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let p = self.c.run(&self.id).unwrap();
-            if p.r#final || p.status == "blocked" || !p.waiting_gates.is_empty() {
+            if p.r#final || p.status == "blocked" {
                 return p;
             }
             assert!(
@@ -951,117 +950,6 @@ fn a_best_card_picks_the_best_judged_attempt_and_goes_on() {
     assert_eq!(missing.code, "not_found");
 }
 
-/// A waiting user gate quotes the output that feeds it, and the attempts
-/// show each verdict the user gave (#219).
-#[test]
-fn a_user_gate_quotes_its_input_and_the_attempts_keep_each_answer() {
-    let lab = Scripted::new(three_failed_drafts(""));
-    let run = Run::start(
-        &pick_relay(
-            "[\"user\"]",
-            "Draft.",
-            &work_card("attempts = 2\nwhen_spent = \"best\""),
-        ),
-        lab,
-    );
-    for (n, draft) in [(1, "draft one"), (2, "draft two")] {
-        let p = run.settle();
-        let seq = p.waiting_gates[0].requested_seq;
-        let request = run.c.gate_request(&run.id, "gate_review").unwrap();
-        assert_eq!(
-            (request.requested_seq, request.criterion.as_str()),
-            (seq, "Judge the work")
-        );
-        assert_eq!(
-            (
-                request.input.from_card_id.as_str(),
-                request.input.from_port_id.as_str(),
-                request.input.text.as_str(),
-                request.input.truncated
-            ),
-            ("fmn_work", "port_out", draft, false)
-        );
-        let details = run.c.gate_driver_request(&run.id, "gate_review").unwrap();
-        let fail = &details.routes[1];
-        let target = &fail.targets[0];
-        assert_eq!(target.card_id, "fmn_work");
-        let Some(ahjo_relay_model::DecisionTargetKind::Step { limits, .. }) = &target.detail else {
-            panic!("expected a step target")
-        };
-        assert_eq!(limits[0].used as usize, n);
-        assert_eq!(limits[0].max, 2);
-        assert_eq!(limits[0].left as usize, 2 - n);
-        if n == 2 {
-            assert!(fail.picks_best);
-        }
-        let work = &run.c.attempts(&run.id, Some("fmn_work")).unwrap().steps[0];
-        let asked = &work.attempts[n - 1].verdicts[0];
-        assert!(asked.pending && asked.verdict.is_empty(), "{asked:?}");
-        run.c
-            .record_verdict(
-                &run.id,
-                "gate_review",
-                UserVerdict {
-                    requested_seq: seq,
-                    verdict: "fail".into(),
-                    reason: format!("not yet {n}"),
-                    actor: "user".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-    }
-    let p = run.settle();
-    let request = run.c.gate_request(&run.id, "gate_review").unwrap();
-    assert!(request.pick.is_some(), "the pick request is served");
-    let details = run.c.gate_driver_request(&run.id, "gate_review").unwrap();
-    assert!(details.picks_best);
-    assert_eq!(details.routes.len(), 1);
-    run.c
-        .record_pick(
-            &run.id,
-            "gate_review",
-            UserPick {
-                requested_seq: p.waiting_gates[0].requested_seq,
-                attempt: 1,
-                reason: "the first reads better".into(),
-                actor: "user".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(run.settle().status, "picked", "{}", run.ledger_text());
-    assert!(matches!(
-        run.c.gate_request(&run.id, "gate_review"),
-        Err(error) if error.code == "not_pending"
-    ));
-    assert!(matches!(
-        run.c.gate_request(&run.id, "gate_nowhere"),
-        Err(error) if error.code == "not_found"
-    ));
-    let work = &run.c.attempts(&run.id, Some("fmn_work")).unwrap().steps[0];
-    let answers: Vec<_> = (work.attempts.iter())
-        .map(|a| {
-            let v = &a.verdicts[0];
-            (
-                v.verdict.as_str(),
-                v.reason.text.as_str(),
-                v.decided_by.as_str(),
-                v.pending,
-            )
-        })
-        .collect();
-    assert_eq!(
-        answers,
-        [
-            ("fail", "not yet 1", "user", false),
-            ("fail", "not yet 2", "user", false)
-        ]
-    );
-    let pick = work.attempts[0].picked.as_ref().expect("the first picked");
-    assert_eq!(pick.decided_by, "user");
-}
-
 #[test]
 fn pick_best_resumes_a_spent_limit_block() {
     let mut responses = three_failed_drafts("");
@@ -1176,91 +1064,6 @@ fn an_attempt_the_limit_cut_is_never_a_candidate() {
     );
     let started = &run.of_type("pick_started")[0];
     assert_eq!(started["data"]["limit"]["kind"], "time");
-}
-
-#[test]
-fn a_user_picks_at_a_user_gate() {
-    let lab = Scripted::new(three_failed_drafts(""));
-    let run = Run::start(
-        &pick_relay(
-            "[\"user\"]",
-            "Draft.",
-            &work_card("attempts = 2\nwhen_spent = \"best\""),
-        ),
-        lab.clone(),
-    );
-    for _ in 0..2 {
-        let p = run.settle();
-        let gate = &p.waiting_gates[0];
-        assert!(gate.pick.is_none(), "a verdict request is no pick");
-        run.c
-            .record_verdict(
-                &run.id,
-                "gate_review",
-                UserVerdict {
-                    requested_seq: gate.requested_seq,
-                    verdict: "fail".into(),
-                    reason: "not yet".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-    }
-    let p = run.settle();
-    let request = run.of_type("user_input_requested").pop().unwrap();
-    assert_eq!(request["data"]["pick"]["candidates"], json!([1, 2]));
-    let seq = p.waiting_gates[0].requested_seq;
-    assert_eq!(
-        p.waiting_gates[0]
-            .pick
-            .as_ref()
-            .map(|pick| &pick["candidates"]),
-        Some(&json!([1, 2])),
-        "the waiting gate says it waits for a pick"
-    );
-    refused(
-        run.c.record_verdict(
-            &run.id,
-            "gate_review",
-            UserVerdict {
-                requested_seq: seq,
-                verdict: "pass".into(),
-                ..Default::default()
-            },
-        ),
-        "answer it with ahjo run pick",
-    );
-    refused(
-        run.c.record_pick(
-            &run.id,
-            "gate_review",
-            UserPick {
-                requested_seq: seq,
-                attempt: 3,
-                ..Default::default()
-            },
-        ),
-        "pick one of 1 or 2",
-    );
-    run.c
-        .record_pick(
-            &run.id,
-            "gate_review",
-            UserPick {
-                requested_seq: seq,
-                attempt: 1,
-                reason: "the first reads better".into(),
-                actor: "user".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(run.settle().status, "picked", "{}", run.ledger_text());
-    let verdict = &run.pick_verdicts()[0];
-    assert_eq!(verdict["data"]["requested_seq"].as_u64(), Some(seq));
-    assert_eq!(verdict["data"]["pick"]["decided_by"], "user");
-    assert_eq!(verdict["data"]["reason"], "the first reads better");
-    assert_eq!(lab.calls_of("fmn_ship")[0].input, "draft one");
 }
 
 #[test]

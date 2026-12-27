@@ -13,6 +13,10 @@ use gpui::{
     Subscription, Window,
 };
 
+/// The page an ask is from when an agent's command makes it, not the user:
+/// what shows it in the panel offers it there ([`Host::offer_panel`]).
+pub const BY_AGENT: &str = "agent";
+
 pub trait Page: Render + Sized + 'static {
     /// Names the page in view control, in settings and in its layers.
     const ID: &'static str;
@@ -79,7 +83,8 @@ pub trait Page: Render + Sized + 'static {
     /// The page came forward (`true`) or went behind another.
     fn shown(&mut self, _shown: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
 
-    /// An ask of a kind it answers, from page `from` (`""`: the shell). A
+    /// An ask of a kind it answers, from page `from` (`""`: the user, in
+    /// another app; [`BY_AGENT`]: a command). A
     /// beside ask ([`Ask::beside`]) is answered in the panel
     /// ([`Host::show_panel`]) and leaves `from` shown.
     fn answer(
@@ -89,6 +94,12 @@ pub trait Page: Render + Sized + 'static {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+    }
+
+    /// The user goes to what a command asked to show here while they typed
+    /// ([`Host::offer`]): it shows as for them.
+    fn take_offer(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.answer(ask, "", window, cx);
     }
 
     /// Opens content of its own in the panel again, as
@@ -201,6 +212,9 @@ impl Mounted {
     pub fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App) {
         self.slot.answer(ask, from, window, cx)
     }
+    pub fn take_offer(&self, ask: Ask, window: &mut Window, cx: &mut App) {
+        self.slot.take_offer(ask, window, cx)
+    }
     pub fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App) {
         self.slot.reopen(content, window, cx)
     }
@@ -227,6 +241,7 @@ trait Slot {
     fn tabs(&self, shown: bool, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn shown(&self, shown: bool, window: &mut Window, cx: &mut App);
     fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App);
+    fn take_offer(&self, ask: Ask, window: &mut Window, cx: &mut App);
     fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App);
     fn settings_changed(&self, window: &mut Window, cx: &mut App);
     fn chords(&self, cx: &App) -> Vec<Chord>;
@@ -255,6 +270,9 @@ impl<P: Page> Slot for Entity<P> {
     }
     fn answer(&self, ask: Ask, from: &'static str, window: &mut Window, cx: &mut App) {
         self.update(cx, |p, cx| p.answer(ask, from, window, cx))
+    }
+    fn take_offer(&self, ask: Ask, window: &mut Window, cx: &mut App) {
+        self.update(cx, |p, cx| p.take_offer(ask, window, cx))
     }
     fn reopen(&self, content: &crate::panel::Kept, window: &mut Window, cx: &mut App) {
         self.update(cx, |p, cx| p.reopen(content, window, cx))

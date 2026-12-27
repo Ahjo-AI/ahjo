@@ -272,12 +272,14 @@ impl Files {
             .and_then(|folder| self.roots.existing(folder).ok())
             .filter(|folder| folder.is_dir());
         match (beside, near.as_deref()) {
-            (true, Some(folder)) => self.index.find_beside(&self.roots, query, folder),
+            (true, Some(folder)) => {
+                (self.index).find_beside(&self.roots, query, folder, |p| self.shown(p))
+            }
             (true, None) => Matches {
                 matches: vec![],
                 truncated: false,
             },
-            (false, near) => self.index.find(&self.roots, query, near),
+            (false, near) => (self.index).find(&self.roots, query, near, |p| self.shown(p)),
         }
     }
     /// The files changed most recently under the roots, or with a folder
@@ -417,11 +419,12 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
     for kept in ahjo_node_kit::mcp::KEPT_FROM_CHATS {
         files = files.keeping_from_connectors(setup.dir.join(kept));
     }
-    // A misspelled path would withhold nothing; one made later counts, so
-    // this is said, not refused.
+    // A misspelled path withholds only the misspelled name; one made later
+    // counts, so this is said, not refused.
     for missing in files.roots.withheld_from_connectors_missing() {
         eprintln!(
-            "ahjo: [files] withheld_from_connectors {} is not there; it withholds nothing until it is",
+            "ahjo: [files] withheld_from_connectors {} is not there. It is withheld by that name \
+             all the same; if the name is misspelled, what was meant is not withheld",
             missing.display()
         );
     }

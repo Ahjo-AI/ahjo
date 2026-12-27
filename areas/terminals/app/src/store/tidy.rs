@@ -39,8 +39,7 @@ pub enum Keep {
     /// The Completion notice of this id, on the issue it was started for,
     /// is open: Close work ends it.
     Notice(String),
-    /// Who sends to sessions on its node could not be read: never killed
-    /// from the list.
+    /// Who sends to it could not all be read: never killed from the list.
     Unread,
 }
 
@@ -55,7 +54,7 @@ impl Keep {
             Keep::Scheduled(name) => format!("scheduled prompt \u{201c}{name}\u{201d} sends to it"),
             Keep::Relay(name) => format!("relay \u{201c}{name}\u{201d} is running in it"),
             Keep::Notice(id) => format!("its Completion notice {id} is open"),
-            Keep::Unread => "its device could not be read".into(),
+            Keep::Unread => "who sends to it could not be read".into(),
         }
     }
 

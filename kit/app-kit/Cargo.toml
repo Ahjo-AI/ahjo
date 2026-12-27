@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ahjo-core = { path = "../core" }
+ahjo-document = { path = "../document" }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 # Days and times in a zone for the calendar (`widgets::calendar`).
 jiff = "0.2"

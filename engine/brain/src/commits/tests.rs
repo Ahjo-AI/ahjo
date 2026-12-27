@@ -217,9 +217,21 @@ impl Repository {
         self.git(&["show", &format!("HEAD:./{page}.md")])
     }
 
+    /// Git finds nothing wrong. One from 2.48 to 2.54 takes the lock that a
+    /// killed Git left beside a ref for a ref with bad content; that alone
+    /// is passed over, as later ones do.
+    #[track_caller]
+    fn is_sound(&self) {
+        let (is_done, said) = self.try_git(&["fsck", "--strict", "--no-dangling"]);
+        let is_of_lock =
+            |line: &str| line.starts_with("error: refs/") && line.contains(".lock: badRefContent:");
+        let is_only_locks = !said.is_empty() && said.lines().all(is_of_lock);
+        assert!(is_done || is_only_locks, "git fsck: {said}");
+    }
+
     #[track_caller]
     fn is_whole(&self) {
-        self.git(&["fsck", "--strict", "--no-dangling"]);
+        self.is_sound();
         assert!(!self.lock().exists(), "index.lock was left");
         let left: Vec<_> = fs::read_dir(self.top().join(".git/ahjo-brain"))
             .into_iter()

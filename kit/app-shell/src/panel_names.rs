@@ -25,6 +25,8 @@ const FIELD: f32 = 120.;
 const MARGIN: f32 = 8.;
 /// What follows the name that stands for all of them.
 const LIST: &str = " \u{25be}";
+/// The room of the dot after a name, where something new waits.
+const NEWS: f32 = size::DOT + size::HEAD_GAP;
 const PLUS: &str = "+";
 
 /// The shortcut that shows and hides the panel.
@@ -38,6 +40,12 @@ impl Shell {
             .collect()
     }
 
+    /// Whether something a command opened waits in panel `id`.
+    fn has_news(&self, id: PanelId, cx: &Context<Self>) -> bool {
+        let panel = self.hub.read(cx).panels.get(id);
+        panel.is_some_and(|p| p.parts().has_news())
+    }
+
     /// The room the names take on the bar, each with its own, and with one
     /// that stands for all. That one is as wide whichever is shown, so no
     /// page's tab moves as it changes.
@@ -49,7 +57,7 @@ impl Shell {
         let each: Vec<f32> = names
             .map(|(id, name)| match self.naming == Some(id) {
                 true => FIELD,
-                false => part(&name, window),
+                false => part(&name, window) + if self.has_news(id, cx) { NEWS } else { 0. },
             })
             .collect();
         let ends = part(PLUS, window) + 1. + MARGIN * 2.;
@@ -57,8 +65,14 @@ impl Shell {
         if each.len() == 1 {
             return [all, all];
         }
+        let mut panels = self.names(cx).into_iter();
+        let news = if panels.any(|(id, _)| self.has_news(id, cx)) {
+            NEWS
+        } else {
+            0.
+        };
         let one = each.iter().copied().fold(0., f32::max);
-        [all, one + Self::words_w(window, LIST) + ends]
+        [all, one + news + Self::words_w(window, LIST) + ends]
     }
 
     /// The names on the bar: each, or, to `fold` them, the shown one's.
@@ -73,6 +87,8 @@ impl Shell {
         let current = hub.panels.current().id();
         let is_shown = hub.panel().tabs_stand_open(page);
         let mut names = self.names(cx);
+        // One name for all has the mark of any.
+        let any_news = fold && names.iter().any(|(id, _)| self.has_news(*id, cx));
         if fold {
             names.retain(|(id, _)| *id == self.naming.unwrap_or(current));
         }
@@ -84,6 +100,7 @@ impl Shell {
                 continue;
             }
             let is_shown = is_shown && id == current;
+            let has_news = any_news || self.has_news(id, cx);
             let words = if fold {
                 format!("{name}{LIST}")
             } else {
@@ -99,13 +116,21 @@ impl Shell {
                 }
                 _ => format!("Show {whole}"),
             };
+            let tip = match has_news {
+                true => format!("{tip}: something new waits"),
+                false => tip,
+            };
             let menu = self
                 .host
                 .menu_from(cx.weak_entity(), move |s, _, cx| s.name_menu(id, cx));
             let part = kit::joined_part(t, ("panel-name", id), words, is_shown)
                 .debug_selector(move || format!("panel-name-{id}"))
                 .tooltip(kit::tip(tip))
-                .on_popup(MouseButton::Right, menu);
+                .on_popup(MouseButton::Right, menu)
+                .when(has_news, |d| {
+                    let dot = kit::waiting_dot(t).ml(px(size::HEAD_GAP));
+                    d.child(dot.debug_selector(move || format!("panel-news-{id}")))
+                });
             row = row.child(if fold {
                 let list = self
                     .host

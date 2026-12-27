@@ -336,7 +336,11 @@ pub(super) fn room(
         )
     }));
     if has.is_empty() {
-        said.push("No job has room".into());
+        let none = match waits.is_empty() {
+            true => "No job runs or waits",
+            false => "No job runs",
+        };
+        said.push(none.into());
     }
     said.extend(waits.iter().map(|asked| {
         let to_have = if asked.is_change { " to have" } else { "" };
@@ -512,6 +516,31 @@ mod tests {
             "10 GiB",
         ];
         assert_eq!(said, expected);
+    }
+
+    #[test]
+    fn a_pool_without_jobs_does_not_read_as_a_full_one() {
+        let waits = NowWaits {
+            whose: Whose {
+                program: Some("cargo".into()),
+                project: None,
+                claim: "0123456789".into(),
+            },
+            needs: Needs {
+                hold: GIB,
+                ceiling: GIB,
+                windows: 0,
+                card: None,
+                all_cores: false,
+            },
+            for_ms: 0,
+            is_change: false,
+            reason: None,
+        };
+        let none = room(16 * GIB, &[], &[], None);
+        assert_eq!(none[1..], ["No job runs or waits"]);
+        let one_waits = room(16 * GIB, &[], &[waits], None);
+        assert_eq!(one_waits[1], "No job runs");
     }
 
     #[test]

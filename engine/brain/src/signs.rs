@@ -314,7 +314,8 @@ impl Read {
             .filter(|(_, file)| is_lasting(file))
             .map(|(at, file)| (at, file, true));
         let pages = targets_at(&plain, &page.path).into_iter();
-        // A link may go on in the next line: it is where it begins.
+        // The part of a file a link names may go on in the next line: a link is
+        // where it begins.
         let starts: Vec<usize> = (std::iter::once(0))
             .chain(plain.match_indices('\n').map(|(at, _)| at + 1))
             .collect();

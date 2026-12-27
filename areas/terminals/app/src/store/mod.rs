@@ -14,6 +14,7 @@ pub mod send;
 pub mod session_copy;
 pub mod sessions;
 pub mod settings;
+pub mod sizing;
 pub mod tidy;
 pub mod tones;
 pub mod views;

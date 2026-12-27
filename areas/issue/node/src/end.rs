@@ -124,6 +124,7 @@ pub async fn end(
 fn ending(session: &str, issue: &str, check: bool) -> SessionDelete {
     SessionDelete {
         session: session.to_owned(),
+        created: None,
         dedicated_to: Some(issue.to_owned()),
         check,
     }
@@ -190,6 +191,8 @@ async fn seats(commands: &Commands, node: &str) -> Result<Vec<(String, String)>,
         Err(error) if error.code == "area_off" => return Ok(Vec::new()),
         Err(error) => return Err(unread("the relay runs", error.message)),
     };
+    // A run that could not be read (`listed.unread`) stops nothing: only a
+    // launch dedicates a session, and a run makes its seats' sessions itself.
     let mut taken = Vec::new();
     for run in listed.runs.into_iter().filter(|run| !run.r#final) {
         let called = format!("{} {}", run.relay_slug, run.number);

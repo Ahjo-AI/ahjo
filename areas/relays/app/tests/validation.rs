@@ -67,7 +67,6 @@ fn run_is_only_emphasized_for_a_current_runnable_relay(cx: &mut TestAppContext) 
     });
     assert!(cx.debug_bounds("relay-run-quiet").is_some());
     assert!(cx.debug_bounds("relay-run-ready").is_none());
-    assert!(cx.debug_bounds("prepare-run").is_none());
     let rail = cx.debug_bounds("relays-rail").unwrap();
     assert_eq!(rail.size.width, gpui::px(ahjo_app_kit::theme::size::LIST));
     // It opened on its board.
@@ -100,6 +99,5 @@ fn run_is_only_emphasized_for_a_current_runnable_relay(cx: &mut TestAppContext) 
         cx.debug_bounds("relay-run-ready").is_some()
     });
     assert!(cx.debug_bounds("relay-run-quiet").is_none());
-    assert!(cx.debug_bounds("prepare-run").is_some());
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }

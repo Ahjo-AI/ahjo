@@ -106,12 +106,12 @@ failure (ahjo-j0f.9).
 **A rename or reshape lands whole in one change, through readers, writers,
 saved data, commands, help and skill text.**
 
-Everything the old shape supported still works. Leave no shim, alias or dead
-path behind.
+We make code that works for the current vision of the product. We do not
+maintain backwards compatibility and we do not guard against hypothetical risks
+that cannot materialize today. Leave no shim, alias or dead path behind.
 
-Why: moving the Relays page dropped interactions, which then had to be
-restored (ahjo-7n7.12, e2611364). Schema 6 left the `ahjo` skill still
-teaching schema 5 (ahjo-b7q, 1b3c2eb1).
+Why: schema 6 left the `ahjo` skill still teaching schema 5 (ahjo-b7q,
+1b3c2eb1).
 
 ## What tests are for
 

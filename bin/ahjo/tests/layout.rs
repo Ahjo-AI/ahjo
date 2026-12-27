@@ -193,7 +193,7 @@ fn is_plain_engine_crate(path: &str) -> bool {
 /// Features only tests turn on, with the crate that defines each: the node
 /// kit's `named-commands` makes a command from a bare name, where a command
 /// is made only from its contract's request (`for_request`); the relay
-/// engine's `old-node-runs` starts a run on a gate the user decides, which
+/// engine's `old-node-runs` starts a run whose spent limit waits for the user, which
 /// nobody can put on a board. No crate turns one on outside its
 /// dev-dependencies.
 const TEST_ONLY_FEATURES: [(&str, &str); 2] = [

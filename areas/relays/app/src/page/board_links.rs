@@ -174,14 +174,14 @@ impl RelaysPage {
             return None;
         }
         let shown = self.board_attempt(step).map(|a| a.attempt);
-        let waiting = self.waiting();
+        let deciding = self.deciding();
         let mut row = div().flex().items_center().gap(px(TAB_GAP * z));
         for a in attempts
             .iter()
             .skip(attempts.len().saturating_sub(MOST_NUMBERS))
         {
             let n = a.attempt;
-            let outcome = words::outcome(a, &waiting);
+            let outcome = words::outcome(a, &deciding);
             let on = shown == Some(n);
             let selector = format!("board-attempt-{step}-{n}");
             let step = step.to_owned();
@@ -389,7 +389,7 @@ impl RelaysPage {
             Some((attempt, verdict))
         })?;
         let (attempt, verdict) = judged;
-        let outcome = links::gate_outcome(attempt, &card.id, &self.waiting());
+        let outcome = links::gate_outcome(attempt, &card.id, &self.deciding());
         let link = links::verdict(verdict, attempt.attempt, words::outcome_word(outcome));
         let colour = super::attempts_grid::tone(outcome, t);
         let z = view.zoom();

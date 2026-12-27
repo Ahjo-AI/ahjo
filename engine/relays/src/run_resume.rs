@@ -1,6 +1,6 @@
 //! Resume a blocked run from its durable snapshots.
 use crate::coordinator::Control;
-use crate::{BindingsSnapshot, Coordinator, RunEvent};
+use crate::{Coordinator, RunEvent};
 use ahjo_relay_model::{ResumeRequest, RunProjection, RunStart};
 use std::{
     io,
@@ -52,10 +52,16 @@ impl Coordinator {
         let ledger = self.ledger(id)?;
         let events = ledger.read().map_err(crate::error::to_io)?;
         crate::gate_replay::validate(&events)?;
-        crate::user_replay::validate(&events)?;
+        crate::old_user_gates::validate(&events)?;
         crate::code_binding::validate_run(self, id, &events)?;
         let projection = crate::project_run(&events, id).map_err(crate::error::to_io)?;
         if projection.status != "blocked" || !projection.resume_allowed {
+            // Left at a user gate by an older node: say so here too.
+            if projection.block_code == "invalid_gate_kind" {
+                let relay = self.frozen_relay(id).map_err(crate::error::to_io)?;
+                crate::old_user_gates::refuse_resuming(id, &relay)
+                    .map_err(io::Error::other)?;
+            }
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "run cannot resume",
@@ -95,25 +101,19 @@ impl Coordinator {
             return self.run(id).map_err(crate::error::to_io);
         }
         let runs = self.inner.root.join("runs");
-        let relay = ahjo_relay_model::Relay::parse(&std::fs::read_to_string(
-            runs.join(format!("{id}.snapshot.toml")),
-        )?)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+        let relay = crate::fault::frozen_relay(&runs, id)?;
         // As at a start: a whole run goes on only if nobody decides a gate
-        // but code or a judge. A restart carries on what was going, and a
-        // one-step run never reaches a gate.
+        // but code or a judge, after a restart too. A one-step run never
+        // reaches a gate.
         let single = events[0]
             .data
             .get("step_id")
             .and_then(|v| v.as_str())
             .is_some_and(|step| !step.is_empty());
-        if !single && request.actor != crate::run_recovery::RESTART && !self.run_made_by_old_node(id) {
-            crate::authoring::refuse_resuming_user_gates(id, &relay).map_err(io::Error::other)?;
+        if !single {
+            crate::old_user_gates::refuse_resuming(id, &relay).map_err(io::Error::other)?;
         }
-        let bindings: BindingsSnapshot = toml::from_str(&std::fs::read_to_string(
-            runs.join(format!("{id}.bindings.toml")),
-        )?)
-        .map_err(io::Error::other)?;
+        let bindings = crate::fault::frozen_bindings(&runs, id)?;
         let actor = if request.actor.is_empty() {
             crate::DEFAULT_ACTOR
         } else {

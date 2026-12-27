@@ -99,9 +99,6 @@ const MANIFESTS: &[&str] = &[
     ".antigravity-plugin/plugin.json",
     ".gemini-plugin/plugin.json",
 ];
-/// Why a skill that has to be asked for is off; it keeps its name all the
-/// same.
-const BY_NAME: &str = "only when asked for by name";
 /// The bytes of a rule that are used, and those of all of them together.
 const CUT: usize = 24_000;
 const BUDGET: usize = 60_000;
@@ -755,7 +752,7 @@ impl Reader<'_> {
                 if plugin.off.is_some() {
                     (skill.load, skill.why) = (Load::Off, plugin.off.clone());
                 }
-                if skill.load == Load::Off {
+                if skill.load != Load::Start {
                     continue;
                 }
                 let same = (skill.name.clone(), skill.description.clone());
@@ -1160,15 +1157,18 @@ fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec
                 .cloned()
         };
         let asked = said(ASKED).unwrap_or_default().to_lowercase();
-        let why = if !of.holds(&file) {
+        let off = if !of.holds(&file) {
             Some("it leads out of the repository")
         } else if long {
             Some(LONG)
         } else if front.is_err() {
             Some("it has no front matter that agy can read, so agy passes it by")
         } else {
-            let yes = ["true", "yes", "on", "y"].contains(&&*asked);
-            yes.then_some(BY_NAME)
+            None
+        };
+        let (load, why) = match off {
+            Some(off) => (Load::Off, Some(off.to_owned())),
+            None => super::when(["true", "yes", "on", "y"].contains(&&*asked)),
         };
         Some(SeenSkill {
             name: said("name").unwrap_or_else(|| name_of(&entry)),
@@ -1176,12 +1176,8 @@ fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec
             path: shown(&file),
             target: target(&entry).map(|path| shown(&path)),
             origin: of.origin,
-            load: if why.is_some() {
-                Load::Off
-            } else {
-                Load::Start
-            },
-            why: why.map(str::to_owned),
+            load,
+            why,
             basis: Some(if long {
                 Basis::Unknown
             } else {
@@ -1201,7 +1197,7 @@ fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec
 fn first_of_each(skills: Vec<SeenSkill>) -> Vec<SeenSkill> {
     let (mut used, mut passed): (Vec<_>, Vec<_>) = skills
         .into_iter()
-        .partition(|skill| skill.load != Load::Off || skill.why.as_deref() == Some(BY_NAME));
+        .partition(|skill| skill.load != Load::Off);
     let mut seen = BTreeSet::new();
     used.retain(|skill| seen.insert(skill.path.clone()));
     passed.retain(|skill| seen.insert(skill.path.clone()));

@@ -128,7 +128,7 @@ impl Run {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let p = self.c.run(&self.id).unwrap();
-            if p.r#final || p.status == "blocked" || !p.waiting_gates.is_empty() {
+            if p.r#final || p.status == "blocked" {
                 return p;
             }
             assert!(

@@ -137,9 +137,14 @@ A session is shared with its other clients (the phone, other apps), and
 resizing its terminal window reflows its program for all of them. So a
 terminal window changes size only when the user acts: they open or put away
 the panel, for example when a path they click, Send or an item's card opens
-it, or they drag an edge. A page showing, another tab of the panel and
-Peek never resize it. The panel still makes room rather than covering the
-windows, because what it shows is used while working in a terminal.
+it, or they drag an edge. Their own click or typing in a terminal may take
+its size back from another client. What an agent opens or sends never changes
+it (a zoom or font size setting it edits does): what an agent opens in a
+closed panel waits there, and the panel stays closed and shows that something
+new waits in it. An open panel may change what it shows. A page showing,
+another tab of the panel and Peek never resize it. The panel still makes room
+rather than covering the windows, because what it shows is used while working
+in a terminal.
 
 When a column or the whole window changes size, a scrolled page, list or
 text keeps the user's place: the line or item at the top stays at the top,
@@ -269,8 +274,8 @@ before it is sent.
     how many fit across and holds from 2 outputs to 50; a click opens one
     large beside the critic's words about it
     (`/srv/data/ahjo-desk/evidence/ahjo-k8fg/design/mock/page.html`).
-  - The Relays panel, beside any page, follows runs and starts them; Open on
-    Relays goes deeper (desk AH150).
+  - The Relays panel, beside any page, follows runs; Open on Relays goes
+    deeper. An agent starts a run; the app has no Start.
 - **Operations**: everything the machine does on its own, on one calendar: the
   prompts it sends and the host's timers, past and coming, each kind told by
   its shape and each state by its colour. Relay runs are not here: a relay is

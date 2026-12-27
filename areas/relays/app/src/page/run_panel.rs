@@ -66,7 +66,7 @@ impl RelaysPage {
         let body = if relay.steps.iter().any(|s| s.id == id) {
             body.children(self.step_run_part(&t, id, cx))
         } else {
-            body.child(self.run_facts(&t, id, false, cx)?)
+            body.child(self.run_facts(&t, id)?)
         };
         let selector = format!("run-card-{id}");
         Some(
@@ -82,21 +82,14 @@ impl RelaysPage {
 
     /// What a gate, an end or the run's start card is, and did in the run
     /// shown: few enough lines to read in its details card as in its
-    /// panel (whose gate answers are the card's acts there). None for a
-    /// step, or a card not on the relay.
-    pub(super) fn run_facts(
-        &self,
-        t: &Theme,
-        id: &str,
-        in_card: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    /// panel. None for a step, or a card not on the relay.
+    pub(super) fn run_facts(&self, t: &Theme, id: &str) -> Option<Div> {
         let relay = self.state.relay.as_ref()?;
         let run = self.selected_run()?;
         let fact = |label: &'static str, words: String| fact(t, label, words);
         let mut body = div().flex().flex_col().gap(px(TAB_GAP));
         if let Some(gate) = relay.gate(id) {
-            body = body.children(self.gate_run_part(t, id, in_card, cx));
+            body = body.children(self.gate_run_part(t, id));
             if !gate.criterion.trim().is_empty() {
                 body = body.child(fact("Lets through when", gate.criterion.clone()));
             }

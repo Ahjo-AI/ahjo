@@ -249,7 +249,6 @@ impl Render for SettingTable {
                     .children(cells)
                     .child(
                         pane::act(&t, SharedString::from(selector.clone()), "Remove")
-                            .tab_index(0)
                             .debug_selector(move || selector)
                             .on_click(cx.listener(move |table, _, _, cx| table.remove(row, cx))),
                     )
@@ -284,7 +283,6 @@ impl Render for SettingTable {
             }))
             .child(
                 kit::button(&t, SharedString::from(selector.clone()), "Add", Kind::Plain)
-                    .tab_index(0)
                     .debug_selector(move || selector)
                     .on_click(cx.listener(|table, _, _, cx| table.add(cx))),
             )

@@ -6,8 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     Comments, Effort, End, EndOutcome, Formation, Gate, GateKind, Harness, InputCard, Layout,
-    LayoutCard, LayoutWire, Limit, PortKind, Relay, RelayInput, RelayOutput, Step, UserChannel,
-    WhenSpent,
+    LayoutCard, LayoutWire, Limit, PortKind, Relay, RelayInput, RelayOutput, Step, WhenSpent,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -52,9 +51,6 @@ pub enum RelayChange {
         /// Reference files as absolute paths.
         #[serde(default, deserialize_with = "default_on_null")]
         files: Vec<String>,
-        /// How to reach the user. Blank uses notifications.
-        #[serde(default, deserialize_with = "default_on_null")]
-        user_channel: UserChannel,
         /// Horizontal board position.
         #[serde(default, deserialize_with = "default_on_null")]
         x: i64,
@@ -315,6 +311,7 @@ pub enum RelayChange {
         title: String,
         /// Who or what decides. Defaults to `judge` on creation.
         #[serde(default = "judge_gate", deserialize_with = "gate_kinds")]
+        #[schemars(schema_with = "new_gate_kinds")]
         kinds: Vec<GateKind>,
         /// What the gate checks.
         #[serde(default, deserialize_with = "default_on_null")]
@@ -463,6 +460,15 @@ fn judge_gate() -> Vec<GateKind> {
     vec![GateKind::Judge]
 }
 
+/// The kinds an edit may give a gate: never the user, whom only older relays
+/// have on one.
+fn new_gate_kinds(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": { "type": "string", "enum": [GateKind::Code, GateKind::Judge] }
+    })
+}
+
 fn gate_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<GateKind>, D::Error> {
     let kinds: Vec<GateKind> = default_on_null(deserializer)?;
     Ok(if kinds.is_empty() {
@@ -540,6 +546,7 @@ pub struct GateUpdate {
     pub title: Option<String>,
     /// Who or what decides. Defaults to `judge` on creation.
     #[serde(deserialize_with = "some", skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "new_gate_kinds")]
     pub kinds: Option<Vec<GateKind>>,
     /// What the gate checks.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -576,9 +583,6 @@ pub struct InputCardUpdate {
     /// What to include in the run brief.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_hint: Option<String>,
-    /// How to reach the user. Blank uses notifications.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_channel: Option<UserChannel>,
     /// Inputs declared by the card.
     #[serde(deserialize_with = "some", skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<RelayInput>>,

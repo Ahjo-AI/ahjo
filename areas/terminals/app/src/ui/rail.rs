@@ -183,8 +183,7 @@ impl Terminals {
                     continue;
                 }
                 shown += found.len();
-                block =
-                    block.child(self.environment_heading(&t, &n.environment, n.live || !d.live));
+                block = block.child(self.environment_heading(&t, n, n.live || !d.live));
                 for group in sessions::groups(&found) {
                     if !self.collapsed(&group.fold_key(&n.node)) {
                         self.rail_shown
@@ -282,6 +281,7 @@ impl Terminals {
                     let in_focused = self.in_focused(&key);
                     let corner = match self.row_marks(s) {
                         (Some(_), _) => Some(ask_mark(&t, &key)),
+                        _ if self.is_offered(s, cx) => Some(offered_dot(&t, &key)),
                         (None, Some(e)) => Some(event_dot(&t, &key, &e)),
                         (None, None) => None,
                     };
@@ -307,6 +307,9 @@ impl Terminals {
                             .justify_center()
                             .rounded(px(size::RADIUS))
                             .cursor_pointer()
+                            .when(s.silent && n.live, |d| {
+                                d.opacity(crate::theme::fade::DIMMED)
+                            })
                             .text_size(px(size::SMALL))
                             .text_color(if in_focused { t.text } else { t.text2 })
                             .when(in_focused, |d| {
@@ -345,8 +348,14 @@ impl Terminals {
             .into_any_element()
     }
 
-    /// An environment of a device; "waiting" when it alone is away.
-    fn environment_heading(&self, t: &Theme, environment: &str, quiet: bool) -> AnyElement {
+    /// An environment of a device; "waiting" when it alone is away, and
+    /// which of its tmux servers does not answer while one does not.
+    fn environment_heading(&self, t: &Theme, n: &devices::NodeRows, quiet: bool) -> AnyElement {
+        let silent = sessions::silent_servers(&n.sessions).filter(|_| n.live);
+        let word = match silent {
+            None => waiting_word(t, !quiet).into_any_element(),
+            Some((short, whole)) => no_answer_word(t, &n.node, short, whole),
+        };
         div()
             .pl(px(22.))
             .pr(px(12.))
@@ -354,9 +363,9 @@ impl Terminals {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(node_mark::strip(t, environment, 60.))
+            .child(node_mark::strip(t, &n.environment, 60.))
             .child(div().flex_1())
-            .child(waiting_word(t, !quiet))
+            .child(word)
             .into_any_element()
     }
 
@@ -458,6 +467,7 @@ impl Terminals {
                 .as_ref()
                 .map_or(self.rail_shown.first() == Some(&key), |k| *k == key);
         let (asks, mark) = self.row_marks(s);
+        let is_offered = self.is_offered(s, cx);
         let activity = if live {
             sessions::activity(s, super::page::now_ms())
         } else {
@@ -476,6 +486,8 @@ impl Terminals {
             .group(group.clone())
             .debug_selector(move || selector)
             .when(anchor, |d| d.relative().child(self.pick_row.track()))
+            // The whole device is dimmed while it is away.
+            .when(s.silent && live, |d| d.opacity(crate::theme::fade::DIMMED))
             .min_h(px(size::ROW))
             .mx(px(inset))
             // The names stand under their group's name.
@@ -519,6 +531,7 @@ impl Terminals {
                     .justify_center()
                     .map(|d| match (&asks, &mark) {
                         (Some(_), _) => d.child(ask_mark(t, &key)),
+                        _ if is_offered => d.child(offered_dot(t, &key)),
                         (None, Some(e)) => d.child(event_dot(t, &key, e)),
                         (None, None) => d,
                     }),
@@ -733,7 +746,9 @@ impl Terminals {
             .get(&key.node)
             .is_some_and(|c| c.state == LinkState::Open))
         .then(|| self.away_since(&key.node));
+        let silent = session.as_ref().filter(|s| s.silent && away.is_none());
         let word = match &away {
+            None if silent.is_some() => Some("no answer, last screen".to_string()),
             Some(Some(at)) => Some(format!("offline since {at}, last screen")),
             Some(None) => Some("offline, last screen".to_string()),
             None => self
@@ -785,21 +800,25 @@ impl Terminals {
                     })),
             )
             // Escape is the program's here, unlike every other layer, so
-            // the way out says its key where it is seen. The shell draws
-            // the close control at the page's top right.
+            // the way out says its key where it is seen.
             .child(
                 div()
                     .flex_none()
                     .text_size(px(size::SMALL))
                     .text_color(t.dim)
                     .child("Shift+Esc"),
+            )
+            .child(
+                kit::close(&t, "peek-close", None)
+                    .on_click(cx.listener(|s, _, _, cx| s.close(super::surface::PEEK, cx))),
             );
         let live = match (&session, pane) {
-            (Some(s), Some(pane)) if away.is_none() => self.source(PEEK_SLOT, pane, s),
+            (Some(s), Some(pane)) if away.is_none() && !s.silent => self.source(PEEK_SLOT, pane, s),
             _ => None,
         };
+        let has_keys = self.peek.as_ref().is_some_and(|p| p.has_keys);
         let body: AnyElement = match (live, &session) {
-            (Some(src), _) => self.term_body(PEEK_SLOT, src, true, &t, cx),
+            (Some(src), _) => self.term_body(PEEK_SLOT, src, has_keys, &t, cx),
             (None, None) => kit::note(&t, format!("{} is not running.", key.name), None)
                 .p(px(16.))
                 .into_any_element(),
@@ -807,9 +826,13 @@ impl Terminals {
                 let last = pane.and_then(|pane| self.fleet.screen(&key.node, pane));
                 let note = kit::note(
                     &t,
-                    match away {
-                        Some(_) => format!("Waiting for {device}; it comes back by itself."),
-                        None => "Connecting…".to_string(),
+                    match (away, silent) {
+                        (Some(_), _) => format!("Waiting for {device}; it comes back by itself."),
+                        (None, Some(s)) => format!(
+                            "Waiting for {}; it comes back by itself.",
+                            sessions::server_of(s)
+                        ),
+                        (None, None) => "Connecting…".to_string(),
                     },
                     None,
                 )
@@ -823,6 +846,9 @@ impl Terminals {
                 .inset_0()
                 .occlude()
                 .track_focus(&self.peek_focus)
+                .when(self.slot_pane(super::page::PEEK_SLOT).is_some(), |d| {
+                    d.key_context(ahjo_app_kit::widgets::TYPED_INTO)
+                })
                 .capture_any_mouse_down(cx.listener(|s, _, _, _| s.acted = true))
                 .capture_key_down(cx.listener(|s, _, _, _| s.acted = true))
                 .on_key_down(cx.listener(Self::term_key))
@@ -840,7 +866,12 @@ impl Terminals {
                         .flex_col()
                         .bg(t.surface)
                         .border_1()
-                        .border_color(t.accent)
+                        .border_color(if has_keys { t.accent } else { t.divider })
+                        // A press anywhere in it takes the keyboard, which
+                        // one that a command opened left where it was.
+                        .capture_any_mouse_down(
+                            cx.listener(|s, _, window, cx| s.give_peek_keys(window, cx)),
+                        )
                         // Its terminal hears the pointer as a window's does;
                         // no press reaches the scrim, which would close it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -897,6 +928,23 @@ fn waiting_word(t: &Theme, away: bool) -> gpui::Div {
         .text_size(px(size::TINY))
         .text_color(t.dim)
         .child("waiting")
+}
+
+/// Which server does not answer, in the place of [`waiting_word`]: cut to
+/// the room there is, and in full under the pointer.
+fn no_answer_word(t: &Theme, node: &str, short: String, whole: String) -> AnyElement {
+    div()
+        .id(gpui::SharedString::from(format!("no-answer-{node}")))
+        .debug_selector(|| "rail-no-answer".into())
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(size::TINY))
+        .text_color(t.dim)
+        .child(short)
+        .tooltip(kit::tip(whole))
+        .into_any_element()
 }
 
 /// A program the session runs that is no harness, by its name at the row's
@@ -992,6 +1040,18 @@ fn event_dot(t: &Theme, key: &Key, e: &AgentEvent) -> AnyElement {
         .flex_none()
         .child(kit::state_dot(colour))
         .tooltip(move |_, cx| cx.new(|_| kit::Tip(why.into())).into())
+        .into_any_element()
+}
+
+/// A session a command asked to show while the user typed.
+fn offered_dot(t: &Theme, key: &Key) -> AnyElement {
+    let name = format!("offered-{}", key.text());
+    div()
+        .id(gpui::SharedString::from(name.clone()))
+        .debug_selector(move || name)
+        .flex_none()
+        .child(kit::waiting_dot(t))
+        .tooltip(kit::tip("A command asks to show it"))
         .into_any_element()
 }
 

@@ -1,6 +1,7 @@
 //! Rebuild pending deliveries and open work in ledger order.
 use crate::graph::{endpoint_card, endpoint_port, judge_chain, outgoing, outgoing_from_port};
 use crate::{GateFeedback, GateReason, RoutedInput, RunEvent, merge_port_inputs};
+use ahjo_relay_model::old_user_gates::{ASKED, asked_seq};
 use ahjo_relay_model::{PublicOrigin, Relay};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -120,7 +121,7 @@ impl Replay {
                         state.gathered.remove(&event.gate_id);
                     }
                 }
-                "user_input_requested" if crate::run_pick::is_pick(event) => {}
+                ASKED if crate::run_pick::is_pick(event) => {}
                 "gate_evaluating" => {
                     if let Some(queue) = state.queue.get_mut(&event.gate_id) {
                         queue.pop_front();
@@ -129,20 +130,14 @@ impl Replay {
                         .evaluating
                         .insert(event.gate_id.clone(), event.clone());
                 }
-                "user_input_requested" => {
+                ASKED => {
                     state.evaluating.remove(&event.gate_id);
                 }
                 "gate_verdict" => {
                     let pick = crate::run_pick::is_pick(event);
                     if pick {
                         state.picking.remove(&event.gate_id);
-                    } else if event
-                        .data
-                        .get("requested_seq")
-                        .and_then(|value| value.as_u64())
-                        .unwrap_or(0)
-                        == 0
-                    {
+                    } else if asked_seq(&event.data).is_none() {
                         state.evaluating.remove(&event.gate_id);
                     }
                     let route = event
@@ -195,17 +190,7 @@ impl Replay {
                                 earlier: input.feedback.clone(),
                             }));
                         } else if !pick
-                            && let Some(seq) = event
-                                .data
-                                .get("requested_seq")
-                                .and_then(|v| v.as_u64())
-                                .filter(|n| *n > 0)
-                            && let Some(decision) = events.iter().find(|e| {
-                                e.kind == "user_verdict_recorded"
-                                    && e.gate_id == event.gate_id
-                                    && e.data.get("requested_seq").and_then(|v| v.as_u64())
-                                        == Some(seq)
-                            })
+                            && let Some(decision) = crate::old_user_gates::answer_to(events, event)
                         {
                             let text = decision
                                 .data
@@ -216,7 +201,7 @@ impl Replay {
                                 next.reason = Some(Box::new(GateReason {
                                     gate_id: event.gate_id.clone(),
                                     gate_attempt: event.attempt,
-                                    requested_seq: seq,
+                                    requested_seq: asked_seq(&event.data).unwrap_or(0),
                                     decided_by: decision
                                         .data
                                         .get("decided_by")

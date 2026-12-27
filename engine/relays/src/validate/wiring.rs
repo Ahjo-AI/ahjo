@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::possessive;
 use crate::code_check::{code_check, code_check_names};
 use crate::graph::{self, Direction};
-use ahjo_relay_model::{Code, Finding, GATE_FAIL, GATE_PASS, Gate, GateKind, Relay, UserChannel};
+use ahjo_relay_model::{Code, Finding, GATE_FAIL, GATE_PASS, Gate, GateKind, Relay};
 
 pub fn wire_findings(relay: &Relay) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -90,7 +90,7 @@ fn route_gaps(relay: &Relay, gate: &Gate) -> Vec<String> {
         }
         match kind {
             GateKind::Code if gathers => gaps.push(
-                "a judge or you in place of its code check: several steps feed it, and a check cannot pick one of their outputs".to_owned(),
+                "a judge in place of its code check: several steps feed it, and a check cannot pick one of their outputs".to_owned(),
             ),
             GateKind::Code => gaps.extend(code_check_gap(relay, gate)),
             GateKind::Judge if graph::judge_chain(relay, &gate.id).is_empty() => {
@@ -296,19 +296,6 @@ pub fn input_card_findings(relay: &Relay) -> Vec<Finding> {
         }
     }
     findings
-}
-
-/// User gates reached from a session-channel Input card cannot be served.
-pub fn unsupported_user_channels(relay: &Relay) -> Vec<Finding> {
-    let reached: std::collections::HashSet<String> = relay
-        .input_cards
-        .iter()
-        .filter(|card| card.user_channel == UserChannel::Session)
-        .flat_map(|card| graph::reachable(relay, &card.id))
-        .collect();
-    relay.gates.iter().filter(|gate| reached.contains(&gate.id) && gate.kinds.contains(&GateKind::User))
-        .map(|gate| Finding::new(Code::UnsupportedUserChannel, &gate.id, format!("user gate {:?} uses a session channel, which is not supported; set the Input card channel to notify", gate.id)))
-        .collect()
 }
 
 /// An Input card with no wire out cannot start a run.

@@ -279,7 +279,7 @@ pub(crate) fn schedule(
         }
         let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
         if let Err(error) = crate::gate_replay::validate(&events)
-            .and_then(|()| crate::user_replay::validate(&events))
+            .and_then(|()| crate::old_user_gates::validate(&events))
             .and_then(|()| crate::code_binding::validate_run(c, id, &events))
         {
             if running.is_empty() {
@@ -333,9 +333,6 @@ pub(crate) fn schedule(
         noted = events.len() as u64;
         if crate::run_replay::note_waiting(c, id, control, relay, &replay, (previous_noted, noted))?
         {
-            continue;
-        }
-        if crate::user_replay::route(c, id, control, relay, &events)? {
             continue;
         }
         if !control.canceled.load(Ordering::Acquire) {
@@ -405,56 +402,52 @@ pub(crate) fn schedule(
                     Stop::Limit(limit) => Ok(Outcome::Limit(limit)),
                 };
             }
-            let projection = crate::project_run(&events, id).map_err(crate::error::to_io)?;
             if !replay.unfinished.is_empty() {
                 return Ok(Outcome::Unfinished(replay.unfinished.into_iter().collect()));
             }
-            if projection.waiting_gates.is_empty() {
-                let mut end_ids = Vec::new();
-                for delivery in &replay.ended {
-                    if !end_ids.contains(&delivery.end_id) {
-                        end_ids.push(delivery.end_id.clone());
-                    }
+            let mut end_ids = Vec::new();
+            for delivery in &replay.ended {
+                if !end_ids.contains(&delivery.end_id) {
+                    end_ids.push(delivery.end_id.clone());
                 }
-                if let Some(delivery) = replay
-                    .ended
-                    .iter()
-                    .find(|delivery| delivery.outcome == ahjo_relay_model::EndOutcome::Rejected)
-                {
-                    return Ok(Outcome::Rejected {
-                        end_id: delivery.end_id.clone(),
-                        gate_id: delivery.gate_id.clone(),
-                        reason: delivery.reason.clone(),
-                        actor: delivery.actor.clone(),
-                        end_ids,
-                    });
-                }
-                let starved: Vec<_> = relay
-                    .steps
-                    .iter()
-                    .filter_map(|step| {
-                        let ports = replay.ports.get(&step.id)?;
-                        if !ports.values().any(|(_, unread)| *unread) {
-                            return None;
-                        }
-                        let missing: Vec<_> = step
-                            .inputs
-                            .iter()
-                            .filter(|port| !ports.contains_key(&port.id))
-                            .map(|port| port.id.clone())
-                            .collect();
-                        (!missing.is_empty())
-                            .then(|| (step.id.clone(), step.title.clone(), missing))
-                    })
-                    .collect();
-                if !starved.is_empty() {
-                    return Ok(Outcome::Starved(starved));
-                }
-                if replay.ended.is_empty() {
-                    return Ok(Outcome::Unfinished(vec![req.input_card_id.clone()]));
-                }
-                return Ok(Outcome::Succeeded(end_ids));
             }
+            if let Some(delivery) = replay
+                .ended
+                .iter()
+                .find(|delivery| delivery.outcome == ahjo_relay_model::EndOutcome::Rejected)
+            {
+                return Ok(Outcome::Rejected {
+                    end_id: delivery.end_id.clone(),
+                    gate_id: delivery.gate_id.clone(),
+                    reason: delivery.reason.clone(),
+                    actor: delivery.actor.clone(),
+                    end_ids,
+                });
+            }
+            let starved: Vec<_> = relay
+                .steps
+                .iter()
+                .filter_map(|step| {
+                    let ports = replay.ports.get(&step.id)?;
+                    if !ports.values().any(|(_, unread)| *unread) {
+                        return None;
+                    }
+                    let missing: Vec<_> = step
+                        .inputs
+                        .iter()
+                        .filter(|port| !ports.contains_key(&port.id))
+                        .map(|port| port.id.clone())
+                        .collect();
+                    (!missing.is_empty()).then(|| (step.id.clone(), step.title.clone(), missing))
+                })
+                .collect();
+            if !starved.is_empty() {
+                return Ok(Outcome::Starved(starved));
+            }
+            if replay.ended.is_empty() {
+                return Ok(Outcome::Unfinished(vec![req.input_card_id.clone()]));
+            }
+            return Ok(Outcome::Succeeded(end_ids));
         }
         #[cfg(test)]
         control.idle.store(true, Ordering::Release);

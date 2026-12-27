@@ -18,7 +18,7 @@ pub mod warden;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a test waits for something that takes up to `base` on an
 /// ordinary machine: `base` times `AHJO_TEST_TIMEOUT_SCALE` (default 1), so
@@ -53,6 +53,21 @@ pub fn fresh_dir(label: &str) -> PathBuf {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => panic!("creating {}: {error}", dir.display()),
         }
+    }
+}
+
+/// Removes `dir`, in which a program that was just killed may still finish its
+/// last write: a node that stops kills the programs it runs and does not wait
+/// until they are gone. A folder something keeps writing in fails the test.
+pub fn remove_dir(dir: impl AsRef<Path>) {
+    let dir = dir.as_ref();
+    let until = Instant::now() + timeout(Duration::from_secs(10));
+    while let Err(error) = std::fs::remove_dir_all(dir) {
+        let written_in = error.kind() == std::io::ErrorKind::DirectoryNotEmpty;
+        if !written_in || Instant::now() > until {
+            panic!("removing {}: {error}", dir.display());
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -118,5 +133,30 @@ pub fn home(home: &Path) {
         for (name, dir) in xdg {
             std::env::set_var(name, home.join(dir));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_still_written_in_for_a_moment_is_removed() {
+        let dir = fresh_dir("still-written-in");
+        let (into, last) = (dir.clone(), Instant::now() + Duration::from_millis(100));
+        let (began, begun) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            for n in 0.. {
+                let wrote = std::fs::write(into.join(n.to_string()), "late");
+                let _ = began.send(());
+                if wrote.is_err() || Instant::now() > last {
+                    break;
+                }
+            }
+        });
+        begun.recv().unwrap();
+        remove_dir(&dir);
+        writer.join().unwrap();
+        assert!(!dir.exists());
     }
 }

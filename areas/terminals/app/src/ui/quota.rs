@@ -78,7 +78,13 @@ impl Terminals {
         };
         let task = self.host.call(NodeId(node.clone()), ask, cx);
         cx.spawn(async move |page, cx| {
-            let answer = task.await.map_err(|e| e.message);
+            let listing = provider.is_none();
+            let answer = task.await.map_err(|e| match e.code.as_str() {
+                // Its words say already what the node could not read.
+                "area_closed" => e.message,
+                _ if listing => format!("Quotas not read: {}", e.message),
+                _ => e.message,
+            });
             let read = page.update(cx, |page, cx| {
                 if !page.quota.is_of(&node) {
                     return false;
@@ -132,7 +138,7 @@ impl Terminals {
         } else {
             let words = match (&quota.failed, quota.listing) {
                 (_, true) => "Reading quotas…".to_string(),
-                (Some(f), _) => format!("Quotas not read: {}", f.why),
+                (Some(f), _) => f.why.clone(),
                 (None, false) => return None,
             };
             let arrow = arrow(t, "Refresh quotas", quota.listing, false)
