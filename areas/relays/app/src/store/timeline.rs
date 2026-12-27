@@ -243,6 +243,7 @@ pub fn span(ms: u64) -> String {
 pub fn resumer(actor: &str) -> String {
     match actor {
         "ahjo:restart" => "Ahjo as it started again".into(),
+        "ahjo:quota" => "Ahjo as the quota was back".into(),
         agent if agent.starts_with("agent:") => format!("agent {}", words::actor_label(agent)),
         other => words::actor_label(other),
     }

@@ -24,12 +24,12 @@ pub struct Group {
     pub runs: Vec<Row>,
 }
 /// What comes first among a board's runs: one that needs the user, then
-/// one still running, then the rest. It agrees with `words::needs_you`, so a
+/// one that goes on by itself, then the rest. It agrees with `words::needs_you`, so a
 /// board whose first run is running has no run waiting on the user.
 fn attention(run: &RunProjection) -> u8 {
     if words::needs_you(run) {
         0
-    } else if run.status == "running" {
+    } else if !run.r#final {
         1
     } else {
         2

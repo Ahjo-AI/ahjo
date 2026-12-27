@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-/// The lab, whose step titled "Ask" stops the run with a question.
+/// The lab, whose step titled "Ask" stops the run with a question, and one
+/// titled "Spent" at its agent's quota.
 struct Asking;
 impl Executor for Asking {
     fn execute_step(
@@ -17,6 +18,13 @@ impl Executor for Asking {
         execution: StepExecution,
         sink: ExecutionSink,
     ) -> Result<StepResult, ahjo_core::Error> {
+        if execution.step.title == "Spent" {
+            let back = "2999-01-01T00:00:00Z";
+            return Err(ahjo_core::Error::new(
+                "executor_error",
+                format!("seat_quota_spent[{back}]: the agent's quota is spent"),
+            ));
+        }
         let asks = (execution.step.title == "Ask").then(|| {
             format!(
                 "<<<AHJO-ESCALATE run-id={} severity=stop reason=\"Which way?\">>>",
@@ -215,5 +223,45 @@ async fn a_node_without_a_notify_command_sends_nothing() {
             .join(format!("{id}.needs-you.json"))
             .exists()
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A run that waits for its agent's quota needs nobody: nothing is told, a
+/// wait for a run that needs its driver waits on, and the run says why it
+/// waits and until when (ahjo-88tt.19).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_goes_on_by_itself_tells_nobody() {
+    let root = ahjo_testkit::fresh_dir("notify-quota-node");
+    let folder = root.join("relays/relays");
+    std::fs::create_dir_all(&folder).unwrap();
+    let base =
+        include_str!("../../../../engine/relays/tests/parity/runs/relays/solo-lab.relay.toml");
+    let spent = base.replace("title = \"Work\"", "title = \"Spent\"");
+    std::fs::write(folder.join("hello.relay.toml"), spent).unwrap();
+    let (node, log) = start(&root, "").await;
+    let inputs = r#"{"brief":"hi"}"#;
+    let started = cli(&node, "relay", &["run", "hello", "--inputs", inputs]).await;
+    let id = started["run_id"].as_str().unwrap();
+    let wait = ["wait", id, "--timeout", "2"];
+    let waited = cli(&node, "run", &wait).await;
+    assert_ne!(waited["outcome"], "needs-you", "{waited}");
+    assert_eq!(waited["status"], "blocked", "{waited}");
+    assert!(
+        waited["asks"].as_array().is_none_or(Vec::is_empty),
+        "{waited}"
+    );
+    let shown = cli(&node, "run", &["show", id]).await;
+    let why = shown["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("The agent's quota is spent. The run goes on by itself at "),
+        "{shown}"
+    );
+    assert_eq!(shown["state"]["resume_at"], "2999-01-01T00:00:00Z");
+    let told: Vec<_> = (log.get().unwrap().listen().0.iter())
+        .map(|event| event.text.clone())
+        .filter(|text| text.contains("blocked"))
+        .collect();
+    assert!(told.is_empty(), "{told:?}");
+    node.stop().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

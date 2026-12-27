@@ -185,7 +185,21 @@ fn why(run: &RunProjection, asks: &[RunAsk], sent_back: Option<&RunSendBack>) ->
     }
     asks.first()
         .map(|ask| ask.why.as_deref().unwrap_or(&ask.what).to_owned())
+        .or_else(|| waiting_reason(run))
         .or_else(|| ended_reason(run))
+}
+
+/// Why a run that goes on by itself waits, and until when, by this
+/// computer's clock.
+fn waiting_reason(run: &RunProjection) -> Option<String> {
+    let at = run.resume_at.parse::<jiff::Timestamp>().ok()?;
+    let at = at.to_zoned(jiff::tz::TimeZone::system());
+    let block = (run.events.iter().rev()).find(|event| event.kind == "run_blocked")?;
+    Some(format!(
+        "{}. The run goes on by itself at {}; resume it to try sooner.",
+        plain_reason(&block.detail),
+        at.strftime("%Y-%m-%d %H:%M"),
+    ))
 }
 
 fn ended_reason(run: &RunProjection) -> Option<String> {
@@ -277,7 +291,7 @@ async fn wait(m: Relays, args: RunWait) -> Result<RunWaited, Error> {
 
 /// What the run needs of its driver: how to go on, where it is blocked.
 fn asks(run: &RunProjection) -> Vec<RunAsk> {
-    if run.status != "blocked" {
+    if !run.needs_you() {
         return Vec::new();
     }
     (run.events.iter().rev())

@@ -96,6 +96,13 @@ pub struct RunSummary {
     pub sessions: Vec<RunSessionSummary>,
 }
 
+impl RunSummary {
+    /// As [`crate::RunProjection::needs_you`].
+    pub fn needs_you(&self) -> bool {
+        self.status == "blocked" && self.resume_at.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct RunSessionSummary {

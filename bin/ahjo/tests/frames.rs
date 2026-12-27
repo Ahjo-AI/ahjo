@@ -144,6 +144,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         epoch: 1,
         resume_policy: "ask".into(),
         block_code: "blocked".into(),
+        resume_at: String::new(),
         relay_slug: "hello".into(),
         relay_id: "relay_1".into(),
         relay_rev: 2,

@@ -31,9 +31,14 @@ pub(crate) fn error(until: Option<OffsetDateTime>, said_at: Option<OffsetDateTim
     format!("{CODE}[{at}]: {REASON}")
 }
 
-/// When a run stopped by this error goes on, if the quota stopped it.
+/// When a run stopped by this error goes on, if the quota stopped it: only
+/// other codes stand before this one, so an agent's words that quote it do
+/// not count.
 pub(crate) fn resume_at(error: &str) -> Option<OffsetDateTime> {
-    let (_, rest) = error.split_once(CODE)?;
+    let (before, rest) = error.split_once(CODE)?;
+    if before.split(": ").any(|code| code.contains(' ')) {
+        return None;
+    }
     let (at, _) = rest.strip_prefix('[')?.split_once(']')?;
     OffsetDateTime::parse(at, &Rfc3339).ok()
 }
@@ -98,6 +103,11 @@ mod tests {
             at("2026-12-01T10:30:00Z")
         );
         assert_eq!(resume_at("seat_stuck: the agent did not"), None);
+        let spent = error(None, said);
+        let judge = format!("fmn_work: invalid_judge_result[gate_review]: {spent}");
+        assert_eq!(resume_at(&judge), at("2026-12-01T10:30:00Z"));
+        let quoted = format!("seat_idle_without_sentinel: it stopped. It last said: {spent}");
+        assert_eq!(resume_at(&quoted), None);
         assert!(is_back(&error(None, said)));
         assert!(!is_back(&error(None, None)));
     }

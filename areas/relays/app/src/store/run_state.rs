@@ -2,6 +2,7 @@
 //! places it is now (Archon's `stepsRunState.ts`, ported as it is), and
 //! the run bar's words for them.
 
+use crate::store::words;
 use ahjo_relays_contract::old_user_gates;
 use ahjo_relays_contract::{PublicEvent as RunEvent, RunProjection as Run};
 use std::collections::{HashMap, HashSet};
@@ -380,6 +381,10 @@ pub fn points(run: &Run) -> Vec<Point> {
                     }
                 })
                 .unwrap_or_else(|| run.block_code.replace('_', " "));
+            if !run.resume_at.is_empty() {
+                let at = words::short_time(&run.resume_at, time::OffsetDateTime::now_utc());
+                pt.reason = format!("{}; the run goes on by itself at {at}", pt.reason);
+            }
             if let Some(b) = block
                 && b.detail.trim().lines().count() > 1
             {
@@ -448,9 +453,8 @@ pub fn earlier_outputs<'a>(
 ) -> Vec<(String, String)> {
     let runs: Vec<&Run> = runs.into_iter().collect();
     // A run's number is its place in its relay, as the navigator counts.
-    let started = |run: &Run| {
-        crate::store::words::parse_time(&run.started_at).map(|time| time.unix_timestamp_nanos())
-    };
+    let started =
+        |run: &Run| words::parse_time(&run.started_at).map(|time| time.unix_timestamp_nanos());
     let number = |run: &Run| {
         runs.iter()
             .filter(|other| {
@@ -474,8 +478,8 @@ pub fn earlier_outputs<'a>(
                 let label = format!(
                     "{relay}run {} · {} · {}",
                     number(run),
-                    crate::store::words::short_time(&run.updated_at, now),
-                    crate::store::words::output_excerpt(output)
+                    words::short_time(&run.updated_at, now),
+                    words::output_excerpt(output)
                 );
                 found.push((label, output.value.clone()));
             }
@@ -593,6 +597,24 @@ mod tests {
         assert_eq!(phrase(&pts[0], "B"), "blocked at B: invalid judge result");
         events.push(ev(5, "run_resumed", ""));
         assert_eq!(project(&events).states["b"], CardState::Running);
+    }
+
+    #[test]
+    fn a_run_that_goes_on_by_itself_says_when_and_needs_nobody() {
+        let mut blocked = ev(2, "run_blocked", "b");
+        blocked.code = "seat_quota_spent".into();
+        blocked.detail = "the agent's quota is spent".into();
+        let mut run = test_run("blocked");
+        run.events = vec![ev(1, "card_started", "b"), blocked];
+        assert!(words::needs_you(&run));
+        run.resume_at = "2026-01-02T03:04:10Z".into();
+        assert!(!words::needs_you(&run));
+        let said = phrase(&points(&run)[0], "B");
+        let at = words::short_time(&run.resume_at, time::OffsetDateTime::now_utc());
+        assert_eq!(
+            said,
+            format!("blocked at B: The agent's quota is spent; the run goes on by itself at {at}")
+        );
     }
 
     #[test]

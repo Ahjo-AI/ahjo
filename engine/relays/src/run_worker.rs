@@ -368,8 +368,10 @@ fn success_event(end_ids: Vec<String>, resolved: crate::outputs::Resolved) -> Ru
 }
 
 pub(crate) fn error_code(detail: &str) -> &'static str {
+    if crate::quota::resume_at(detail).is_some() {
+        return crate::quota::CODE;
+    }
     [
-        crate::quota::CODE,
         "saved_agent_snapshot_invalid",
         "unknown_dispatch",
         "completion_sentinel_timeout",

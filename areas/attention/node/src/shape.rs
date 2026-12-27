@@ -148,6 +148,10 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>, most: &Most) 
             };
             match run.status.as_str() {
                 "running" => running.push(found(String::new())),
+                // Ahjo goes on with it by itself.
+                "blocked" if !run.needs_you() => {
+                    running.push(found(format!("waits until {}", run.resume_at)));
+                }
                 "blocked" => {
                     let why = match run.block_code.as_str() {
                         "" => "blocked".to_owned(),

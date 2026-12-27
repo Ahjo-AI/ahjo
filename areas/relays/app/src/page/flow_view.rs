@@ -758,7 +758,8 @@ impl RelaysPage {
             .map(|row| {
                 let colour = match row.run.status.as_str() {
                     "failed" => t.error,
-                    "blocked" => t.needs,
+                    "blocked" if row.run.needs_you() => t.needs,
+                    "blocked" => t.text2,
                     _ if !row.run.r#final => t.running,
                     _ => t.text2,
                 };

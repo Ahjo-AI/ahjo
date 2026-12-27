@@ -1198,7 +1198,7 @@ fn standing(
                 "{} · {span}",
                 sentence(&phrases.join("; ")).trim_end_matches('.')
             ),
-            t.needs,
+            if run.needs_you() { t.needs } else { t.text2 },
         ),
         _ if phrases.is_empty() => (format!("Starting · {span}"), t.running),
         _ => (

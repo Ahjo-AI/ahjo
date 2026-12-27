@@ -29,9 +29,9 @@ pub fn state_chip(status: &str) -> String {
     status.replace('_', " ").to_uppercase()
 }
 
-/// The run needs the user: it is blocked.
+/// The run needs the user: it is blocked, and does not go on by itself.
 pub fn needs_you(run: &Run) -> bool {
-    !run.r#final && run.status == "blocked"
+    run.needs_you()
 }
 
 /// A harness as people call it.

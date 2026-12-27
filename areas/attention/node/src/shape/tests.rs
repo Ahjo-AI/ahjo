@@ -105,6 +105,22 @@ fn busy() -> Read {
     }
 }
 
+#[test]
+fn a_run_that_goes_on_by_itself_is_not_waiting_for_anyone() {
+    let mut waits = run(1, "blocked", "2026-12-03T11:50:00Z");
+    waits["resume_at"] = json!("2026-12-03T14:00:10Z");
+    let read = Read {
+        runs: Some(from(json!({"node": "n", "runs": [waits]}))),
+        ..Read::default()
+    };
+    let shown = shape(read, now(), None, &WHOLE);
+    assert!(shown.attention.lines.is_empty() && shown.runs.waiting.lines.is_empty());
+    assert_eq!(
+        shown.runs.running.lines[0].why,
+        "waits until 2026-12-03T14:00:10Z, for ahjo-7rsp"
+    );
+}
+
 fn refs(lines: &Lines) -> Vec<&str> {
     lines.lines.iter().map(|l| l.reference.as_str()).collect()
 }

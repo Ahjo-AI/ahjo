@@ -470,10 +470,9 @@ impl RelaysPage {
                     .find(|event| event.kind == "run_blocked")
                     .map(|event| event.seq)
             };
-            if run.status == "blocked"
-                && previous.is_none_or(|old| {
-                    old.status != "blocked" || blocked_seq(old) != blocked_seq(run)
-                })
+            if run.needs_you()
+                && previous
+                    .is_none_or(|old| !old.needs_you() || blocked_seq(old) != blocked_seq(run))
                 && !window.is_window_active()
             {
                 let page = cx.entity().downgrade();

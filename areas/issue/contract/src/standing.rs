@@ -140,7 +140,7 @@ pub struct OpenRun {
     pub name: String,
     /// The issue it is for, by canonical reference.
     pub issue: String,
-    /// `running` or `blocked`.
+    /// `running`, also while it waits to go on by itself, or `blocked`.
     pub status: String,
 }
 

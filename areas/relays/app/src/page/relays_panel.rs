@@ -652,7 +652,11 @@ impl RelaysPanel {
             && let Some(why) = stop_reason(&run)
         {
             let blocked = run.status == "blocked";
-            let edge = if blocked { t.needs } else { t.error };
+            let edge = match run.needs_you() {
+                true => t.needs,
+                false if blocked => t.text2,
+                false => t.error,
+            };
             let mut card = div()
                 .debug_selector(|| "relays-panel-why".into())
                 .flex()

@@ -56,11 +56,15 @@ impl NodeLive {
                 let mut open = Vec::new();
                 for run in listed.runs.into_iter().filter(|run| !run.r#final) {
                     let name = format!("{} {}", run.relay_slug, run.number);
-                    run_ids.insert(name.clone(), run.run_id);
+                    run_ids.insert(name.clone(), run.run_id.clone());
                     open.push(OpenRun {
                         name,
+                        status: if run.needs_you() {
+                            run.status.clone()
+                        } else {
+                            "running".into()
+                        },
                         issue: run.issue,
-                        status: run.status,
                     });
                 }
                 Some(open)

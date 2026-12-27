@@ -38,8 +38,12 @@ pub async fn read(commands: &Commands) -> Live {
             let open = listed.runs.into_iter().filter(|run| !run.r#final);
             let open = open.map(|run| OpenRun {
                 name: format!("{} {}", run.relay_slug, run.number),
+                status: if run.needs_you() {
+                    run.status.clone()
+                } else {
+                    "running".into()
+                },
                 issue: run.issue,
-                status: run.status,
             });
             Some(open.collect())
         }
