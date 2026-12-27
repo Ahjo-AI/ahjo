@@ -35,7 +35,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use super::error::FilesError;
 use super::place::Place as Stands;
@@ -57,7 +57,7 @@ pub struct Roots {
     served_to_connectors: Vec<PathBuf>,
     /// Paths withheld from them whatever the config serves, such as the
     /// record of the chats' calls ([`Roots::keeping_from_connectors`]).
-    kept: Arc<RwLock<Vec<PathBuf>>>,
+    kept: Vec<PathBuf>,
     /// Those of both that could not be looked at when last asked of, each
     /// named in the node's log once ([`Roots::unlooked`]).
     unlooked: Arc<Mutex<HashSet<PathBuf>>>,
@@ -141,7 +141,7 @@ impl Roots {
             withheld: Vec::new(),
             withheld_from_connectors: Vec::new(),
             served_to_connectors: Vec::new(),
-            kept: Arc::default(),
+            kept: Vec::new(),
             unlooked: Arc::default(),
             home,
             drives: DRIVES.into(),
@@ -205,16 +205,11 @@ impl Roots {
         Ok(self)
     }
 
-    /// Withholds `path` too from the same calls whatever the config says: a
-    /// chat may write the config, so no path served there opens it.
-    pub fn keeping_from_connectors(self, path: PathBuf) -> Roots {
-        self.keep_from_connectors(vec![path]);
+    /// Withholds `paths` too from the same calls whatever the config says: a
+    /// chat may write the config, so no path served there opens them.
+    pub fn keeping_from_connectors(mut self, paths: Vec<PathBuf>) -> Roots {
+        self.kept.extend(paths);
         self
-    }
-
-    /// The same for `paths` that become known while the node runs.
-    pub fn keep_from_connectors(&self, paths: Vec<PathBuf>) {
-        self.kept.write().unwrap().extend(paths);
     }
 
     /// Whether `path` is withheld from the current call: one through the
@@ -241,7 +236,7 @@ impl Roots {
             }
             looked.unwrap_or(true)
         };
-        if self.kept.read().unwrap().iter().any(is_in) {
+        if self.kept.iter().any(is_in) {
             return true;
         }
         self.withheld_from_connectors.iter().any(is_in)
@@ -279,8 +274,7 @@ impl Roots {
     }
 
     fn holds(&self, path: &Path) -> bool {
-        let kept = self.kept.read().unwrap();
-        (self.withheld_from_connectors.iter().chain(&*kept)).any(|listed| {
+        (self.withheld_from_connectors.iter().chain(&self.kept)).any(|listed| {
             // Where it is written, stands and leads: the folders above each.
             [Some(listed.clone()), own_path(listed), leads_to(listed)]
                 .iter()
@@ -293,8 +287,7 @@ impl Roots {
     /// ([`Roots::unlooked`]), before a chat meets them.
     pub fn name_unlooked(&self) {
         let any = Stands::new(Path::new("/"));
-        let kept = self.kept.read().unwrap();
-        for listed in self.withheld_from_connectors.iter().chain(&*kept) {
+        for listed in self.withheld_from_connectors.iter().chain(&self.kept) {
             self.unlooked(listed, any.looks_in(listed).err().as_ref());
         }
     }
@@ -899,7 +892,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, root.join("ahjo")).unwrap();
         let roots = Roots::new(std::slice::from_ref(&root), None)
             .unwrap()
-            .keeping_from_connectors(root.join("ahjo/calls.jsonl"));
+            .keeping_from_connectors(vec![root.join("ahjo/calls.jsonl")]);
         for folder in [&real, &root.join("ahjo")] {
             assert!(roots.withholds(&folder.join("calls.jsonl")), "{folder:?}");
             assert!(!roots.withholds(&folder.join("config.toml")), "{folder:?}");

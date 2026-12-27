@@ -34,10 +34,8 @@ pub use world::{LOOPS, PLACES, World};
 /// the Desk's tools (a provided interface).
 pub trait DeskFolders: Send + Sync {
     /// The folders the Desk servers of this machine keep their files in.
-    /// Chats reach the Desk by its tools alone, never by these. An error,
-    /// why, while they are not known: any folder may then be one of them.
-    /// It is worked out anew at each call until it is known.
-    fn folders(&self) -> Result<Vec<PathBuf>, String>;
+    /// Chats reach the Desk by its tools alone, never by these.
+    fn folders(&self) -> Vec<PathBuf>;
 }
 
 /// Say which desk a command means, and whose it is.

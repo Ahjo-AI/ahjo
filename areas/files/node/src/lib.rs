@@ -41,7 +41,6 @@ mod scratch;
 pub mod status;
 
 use ahjo_desk_contract::DeskFolders;
-use ahjo_files_contract::OUTSIDE_ROOTS;
 pub use ahjo_files_contract::{Listing, Matches, Progress, Root};
 use ahjo_node_kit::events::Log;
 pub use disk::version;
@@ -60,8 +59,6 @@ pub struct Files {
     receiving: Mutex<()>,
     index: Arc<index::Index>,
     guards: guard::Guards,
-    /// The Desk's folders while they are not known, else none.
-    unknown: Mutex<Option<Arc<dyn DeskFolders>>>,
 }
 
 impl Files {
@@ -75,7 +72,6 @@ impl Files {
             receiving: Mutex::default(),
             index: Arc::default(),
             guards: guard::Guards::default(),
-            unknown: Mutex::default(),
         })
     }
 
@@ -102,39 +98,11 @@ impl Files {
         Ok(self)
     }
 
-    /// Withholds `path` from chats whatever the config serves them
+    /// Withholds `paths` from chats whatever the config serves them
     /// ([`roots::Roots::keeping_from_connectors`]).
-    pub fn keeping_from_connectors(mut self, path: PathBuf) -> Self {
-        self.roots = self.roots.keeping_from_connectors(path);
+    pub fn keeping_from_connectors(mut self, paths: Vec<PathBuf>) -> Self {
+        self.roots = self.roots.keeping_from_connectors(paths);
         self
-    }
-
-    /// Withholds the Desk's `folders` from chats too, and every file until
-    /// they are known ([`Files::check_known`]).
-    pub fn keeping_the_desks(self, folders: Arc<dyn DeskFolders>) -> Self {
-        *self.unknown.lock().unwrap() = Some(folders);
-        self
-    }
-
-    /// Refuses a chat's call while the Desk's folders are not known: any
-    /// file may be the Desk's then. Why is told on the user's machine, as
-    /// it may quote the Desk's settings.
-    fn check_known(&self) -> Result<(), ahjo_core::Error> {
-        if !ahjo_node_kit::mcp::through_connectors() {
-            return Ok(());
-        }
-        let mut unknown = self.unknown.lock().unwrap();
-        let Some(desk) = unknown.as_ref() else {
-            return Ok(());
-        };
-        let Ok(folders) = desk.folders() else {
-            let why = "A settings file of the Desk on the user's machine cannot be read, so no \
-                       file is open to chats: ahjo area list there says which and why";
-            return Err(ahjo_core::Error::new(OUTSIDE_ROOTS, why));
-        };
-        self.roots.keep_from_connectors(folders);
-        *unknown = None;
-        Ok(())
     }
 
     /// Whether the current call is shown `path` in a listing, a find or a
@@ -416,9 +384,8 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
                 .collect(),
         )
         .map_err(|error| anyhow::anyhow!("[files] {error}"))?;
-    for kept in ahjo_node_kit::mcp::KEPT_FROM_CHATS {
-        files = files.keeping_from_connectors(setup.dir.join(kept));
-    }
+    let kept = ahjo_node_kit::mcp::KEPT_FROM_CHATS;
+    files = files.keeping_from_connectors(kept.iter().map(|kept| setup.dir.join(kept)).collect());
     // A misspelled path withholds only the misspelled name; one made later
     // counts, so this is said, not refused.
     for missing in files.roots.withheld_from_connectors_missing() {
@@ -440,7 +407,7 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
             .unwrap_or_default();
         // None where the connectors have no Desk.
         let files = match provided.get::<dyn DeskFolders>() {
-            Ok(desk) => files.keeping_the_desks(desk),
+            Ok(desk) => files.keeping_from_connectors(desk.folders()),
             Err(_) => files,
         };
         Ok(Arc::new(FilesArea {

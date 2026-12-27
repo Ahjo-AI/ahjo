@@ -5,12 +5,11 @@
 //! `[desk]`: `bridge`, where the Desk's server gives its tools for agents
 //! (`http://127.0.0.1:7325/mcp/agent`). While it is set, the folders of the
 //! Desk's instances on this machine are withheld from the connectors' file
-//! tools, with nothing to configure ([`DeskFolders`]). While an instance's
-//! file cannot be read, the folders it names are not known, and every file is
-//! withheld from them: the node says so as it starts, and `ahjo area list`.
+//! tools, with nothing to configure ([`DeskFolders`]). The folders are read
+//! as the node starts, which names a file that cannot be read in its log.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use ahjo_core::commands::Unset;
 use ahjo_desk_contract::DeskFolders;
@@ -34,7 +33,6 @@ struct Section {
 
 struct Desk {
     bridge: Option<Arc<Upstream>>,
-    kept: Arc<Kept>,
 }
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
@@ -43,14 +41,10 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         .map(agents_address)
         .transpose()?
         .map(Arc::new);
-    let kept = Arc::new(Kept::default());
     if bridge.is_some() {
-        if let Err(why) = kept.folders() {
-            eprintln!("ahjo: {WITHHELD} until this is put right: {why}");
-        }
-        setup.provided.provide::<dyn DeskFolders>(kept.clone())?;
+        (setup.provided).provide::<dyn DeskFolders>(Arc::new(Kept(kept()?)))?;
     }
-    Built::now(Desk { bridge, kept })
+    Built::now(Desk { bridge })
 }
 
 /// The Desk's server at `url`, which must be where it gives its tools for
@@ -70,20 +64,12 @@ fn agents_address(url: &str) -> anyhow::Result<Upstream> {
     Ok(upstream)
 }
 
-/// What follows from a Desk file that cannot be read.
-const WITHHELD: &str = "the connectors' file tools reach no file";
-
-/// The folders withheld, once they are known.
-#[derive(Default)]
-struct Kept(OnceLock<Vec<PathBuf>>);
+/// The folders withheld.
+struct Kept(Vec<PathBuf>);
 
 impl DeskFolders for Kept {
-    fn folders(&self) -> Result<Vec<PathBuf>, String> {
-        if let Some(known) = self.0.get() {
-            return Ok(known.clone());
-        }
-        let read = kept().map_err(|error| format!("{error:#}"))?;
-        Ok(self.0.get_or_init(|| read).clone())
+    fn folders(&self) -> Vec<PathBuf> {
+        self.0.clone()
     }
 }
 
@@ -101,15 +87,35 @@ struct Backup {
 }
 
 /// The folder that holds the files of the Desk's instances here, and every
-/// folder those name for their own files.
+/// folder those name for their own files. A file that cannot be read is named
+/// in the node's log.
 fn kept() -> anyhow::Result<Vec<PathBuf>> {
     let (folder, instances) = Instance::every(DESK)?;
     let mut folders = vec![folder];
+    let unread = |why: &dyn std::fmt::Display| {
+        eprintln!(
+            "ahjo: folders that a Desk settings file names are open to chats until it is put \
+             right and the node restarted: {why}"
+        );
+    };
     for instance in instances {
+        let instance = match instance {
+            Ok(instance) => instance,
+            Err(error) => {
+                unread(&error.message);
+                continue;
+            }
+        };
         if let Place::Here(here) = &instance.place {
             folders.push(here.data.clone());
         }
-        let elsewhere: Elsewhere = instance.config.section(DESK.name)?;
+        let elsewhere: Elsewhere = match instance.config.section(DESK.name) {
+            Ok(elsewhere) => elsewhere,
+            Err(error) => {
+                unread(&error.message);
+                continue;
+            }
+        };
         let backup = elsewhere.backup.map(|it| it.folder);
         let named = elsewhere.media.into_iter().chain(backup);
         folders.extend(named.map(|folder| instance.config.path(&folder)));
@@ -124,18 +130,7 @@ impl Area for Desk {
 
     fn unset(&self) -> Vec<Unset> {
         match self.bridge {
-            Some(_) => {
-                let unread = self.kept.folders().err();
-                let unset = |why: String| {
-                    // The reason may quote the settings, so no chat has it.
-                    let why = match mcp::through_connectors() {
-                        true => "a settings file of the Desk that reads",
-                        false => &*why,
-                    };
-                    Unset::new(why, &format!("files in chats: {WITHHELD}"))
-                };
-                unread.map(unset).into_iter().collect()
-            }
+            Some(_) => Vec::new(),
             None => vec![Unset::new(
                 "[desk] bridge",
                 "the Desk's asks in the connectors; the address of its server's tools",

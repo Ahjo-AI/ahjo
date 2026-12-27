@@ -653,67 +653,28 @@ async fn the_desks_own_folders_are_withheld_with_nothing_configured() {
     desk.call(CHATGPT, "file_read", read).await.unwrap();
 }
 
-/// A Desk file that cannot be read may name any folder: the node starts and
-/// says so, and no file is open to a chat until the file reads. Then the
-/// folders it names are withheld, and the rest are open.
+/// A Desk file that cannot be read closes no other file to chats: the folder
+/// that holds it, and what the other files name, stay withheld.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_desk_file_that_cannot_be_read_withholds_every_file() {
+async fn a_desk_file_that_cannot_be_read_withholds_no_other_file() {
     let Some(desk) = Desk::start("ahjo-desk-unread", "").await else {
         return;
     };
-    let shown = desk.tmux.dir();
-    let other = shown.join(INSTALLED).join("other.toml");
-    let elsewhere = shown.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let (beside, kept) = (shown.join("beside.txt"), elsewhere.join("kept.txt"));
-    for file in [&beside, &kept] {
-        std::fs::write(file, "words").unwrap();
-    }
-    let good = format!("[server]\ndata = {elsewhere:?}\n");
-    let unread = [
-        "[server]\n".into(),
-        good.clone() + "newer = 1\n",
-        "[".into(),
-    ];
-    for text in unread {
-        std::fs::write(&other, &text).unwrap();
-        let bridge = format!("http://{}/mcp/agent", desk.server.address);
-        let node = node_on(&desk.tmux, &format!("[desk]\nbridge = {bridge:?}\n"));
-        let door = node.door();
-        let areas = json!({ "command": "area_list", "arguments": {} });
-        let areas = |at| call(at, CHATGPT, "command_read", areas.clone());
-        let said = areas(node.address).await.unwrap().to_string();
-        assert!(said.contains("other.toml"), "{text}: {said}");
-        // A chat hears that there is one, and not what it says.
-        let said = areas(door).await.unwrap().to_string();
-        assert!(said.contains("a settings file of the Desk"), "{said}");
-        assert!(!said.contains("other.toml"), "{text}: {said}");
-
-        let asked = [
-            ("file_read", json!({ "path": beside })),
-            ("file_list", json!({ "path": shown })),
-            ("file_list", json!({})),
-            ("file_write", json!({ "path": beside, "text": "x" })),
-        ];
-        for (tool, arguments) in asked {
-            let refused = call(door, CHATGPT, tool, arguments).await;
-            let [code, why] = refused.expect_err(&format!("{text}: {tool}"));
-            assert_eq!(code, "outside_roots", "{tool}: {why}");
-            assert!(why.contains("settings file of the Desk"), "{tool}: {why}");
-        }
-        let read = |file| json!({ "path": file });
-        call(node.address, CHATGPT, "file_read", read(&beside))
-            .await
-            .expect("the user's own calls reach it");
-
-        std::fs::write(&other, &good).unwrap();
-        call(door, CHATGPT, "file_read", read(&beside))
-            .await
-            .unwrap();
-        let refused = call(door, CHATGPT, "file_read", read(&kept)).await;
-        assert_eq!(refused.unwrap_err()[0], "outside_roots");
-        let said = areas(node.address).await.unwrap().to_string();
-        assert!(!said.contains("other.toml"), "{said}");
+    let installed = desk.tmux.dir().join(INSTALLED);
+    let (beside, other) = (
+        desk.tmux.dir().join("beside.txt"),
+        installed.join("other.toml"),
+    );
+    std::fs::write(&beside, "words").unwrap();
+    std::fs::write(&other, "[").unwrap();
+    std::fs::write(installed.join("data/kept.txt"), "kept").unwrap();
+    let bridge = format!("http://{}/mcp/agent", desk.server.address);
+    let node = node_on(&desk.tmux, &format!("[desk]\nbridge = {bridge:?}\n"));
+    let door = node.door();
+    let read = |file| call(door, CHATGPT, "file_read", json!({ "path": file }));
+    read(beside).await.unwrap();
+    for kept in [other, installed.join("data/kept.txt")] {
+        read(kept).await.unwrap_err();
     }
 }
 

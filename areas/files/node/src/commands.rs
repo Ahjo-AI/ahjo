@@ -47,12 +47,9 @@ where
     Command::for_request(effect, move |args| {
         let files = files.clone();
         async move {
-            ahjo_node_kit::mcp::blocking(move || {
-                files.check_known()?;
-                work(&files, args)
-            })
-            .await
-            .map_err(|error| Error::new(IO_ERROR, error.to_string()))?
+            ahjo_node_kit::mcp::blocking(move || work(&files, args))
+                .await
+                .map_err(|error| Error::new(IO_ERROR, error.to_string()))?
         }
     })
 }
@@ -153,7 +150,6 @@ pub fn commands(files: Arc<Files>) -> Vec<Command> {
         Command::for_request(Effect::Writes, move |args: FileCopy| {
             let files = copying.clone();
             async move {
-                files.check_known()?;
                 let from = path(&files, &args.path)?;
                 let to = path(&files, &args.to)?;
                 let target = args.to_node.as_deref().unwrap_or(&files.node);
@@ -170,7 +166,6 @@ pub fn commands(files: Arc<Files>) -> Vec<Command> {
         Command::for_request(Effect::Writes, move |args: FileResume| {
             let files = resuming.clone();
             async move {
-                files.check_known()?;
                 files.resume(&args.id).map_err(|error| match error {
                     FilesError::NotFound => {
                         Error::new(NOT_FOUND, format!("no transfer {} on this node", args.id))
@@ -182,10 +177,7 @@ pub fn commands(files: Arc<Files>) -> Vec<Command> {
         }),
         Command::for_request(Effect::Reads, move |args: FileShowTransfer| {
             let files = tracking.clone();
-            async move {
-                files.check_known()?;
-                transfer(&files, args.id)
-            }
+            async move { transfer(&files, args.id) }
         }),
     ]
     .into_iter()
