@@ -14,8 +14,10 @@ const kindWord = a => ENDING[a.ending] || KIND[a.kind] || a.kind;
 const kindTag = a => `<span class="kind k-${esc(a.kind)}${a.ending ? ' e-' + esc(a.ending) : ''}">${esc(kindWord(a))}</span>`;
 const ORDER = {grill: 0, decide: 1, look: 2, do: 3, hands: 4, completion: 5};
 // asks: the list, a short line each; ask: the open one, whole; files: what goes with each answer.
-const state = {asks: [], change: 0, ask: null, files: new Map(), id: null, round: 1, archive: false, work: false, selected: null, marks: [], dirty: false, saving: null, pending: null, changing: false, stale: false, base: '[]'};
-let noticeTimer, saveTimer, viewer = null;
+const state = {asks: [], change: 0, ask: null, files: new Map(), id: null, round: 1, archive: false, work: false, selected: null, marks: [], dirty: false, saving: null, pending: null, changing: false, stale: false, base: '[]',
+  // stored: the answers kept on the desk and not sent, by ask; ticked: those chosen among them; clean: the open ask as nothing was written on it here.
+  stored: new Map(), storedChange: -1, ticked: new Set(), clean: ''};
+let noticeTimer, viewer = null;
 
 function notify(message, persistent = false) {
   const n = $('#notice');
@@ -40,9 +42,9 @@ async function refusal(response) {
 }
 
 // The page changed under this open one: load again, keeping the draft, so new kinds of asks show as they are.
-// While there are unsaved marks, files to send or a send in flight it waits.
+// While there are files to send or a send in flight it waits.
 function outdated(served) {
-  if (!served || served === BUILD || state.dirty || state.saving || state.sending || [...state.files.values()].some(files => files.some(it => it.file))) return false;
+  if (!served || served === BUILD || state.saving || state.sending || [...state.files.values()].some(files => files.some(it => it.file))) return false;
   if (state.id) saveDraft();
   location.reload();
   return true;
@@ -62,11 +64,15 @@ const askOf = a => ({...roundOf(a), history: (a.history || []).map(roundOf)});
 const sentMarks = (marks, a) => moved(marks, a?.doc?.text, charsOf);
 
 const num = id => Number(String(id).replace(/^\D+/, ''));
+const isWaiting = a => a.status === 'open' && !state.stored.has(a.id);
 const current = () => state.ask?.id === state.id ? state.ask : null;
 function visible() {
-  return state.asks.filter(a => state.archive ? a.status !== 'open' : a.status === 'open')
+  return state.asks.filter(a => state.archive ? a.status !== 'open' : isWaiting(a))
     .sort((a, b) => state.archive ? num(b.id) - num(a.id) : (ORDER[a.kind] ?? 3) - (ORDER[b.kind] ?? 3) || num(a.id) - num(b.id));
 }
+// Those the pane stands over: what waits, then what is stored.
+const listed = () => state.archive ? visible() : [...visible(), ...storedAsks()];
+const storedAsks = () => [...state.stored.keys()].map(id => state.asks.find(a => a.id === id)).filter(Boolean);
 const mediaList = a => [...(a.media || []), ...(a.options || []).flatMap(o => o.media || []), ...(a.questions || []).flatMap(mediaList)];
 function mediaKind(m) {
   const p = (m.path || '').toLowerCase();
@@ -117,22 +123,131 @@ function formatDate(at) {
 const time = t => Math.floor(t / 60) + ':' + (t % 60).toFixed(1).padStart(4, '0');
 
 // ---- The list ----
+const thumbOf = a => a.picture ? `<img src="${esc(thumbURL({id: a.picture}, a))}" alt="" loading="lazy">` : '';
+const row = (a, says) => `<button class="row ${a.id === state.id ? 'on' : ''}" data-ask="${esc(a.id)}"><span class="row-text">${kindTag(a)}<strong>${esc(a.title)}</strong><small>${esc(says)}</small></span>${thumbOf(a)}</button>`;
+const openRows = root => $$('[data-ask]', root).forEach(b => b.onclick = () => openAsk(b.dataset.ask));
 function renderInbox() {
+  renderStored();
   if (state.work) return renderWork();
-  const open = state.asks.filter(a => a.status === 'open').length;
+  const open = state.asks.filter(isWaiting).length;
   $('#count').textContent = open || '';
   $('#inbox').innerHTML = visible().map(a => {
-    const first = a.picture && {id: a.picture};
-    const thumb = first ? `<img src="${esc(thumbURL(first, a))}" alt="" loading="lazy">` : '';
     const meta = [a.id, a.doc, a.questions ? a.questions + ' questions' : '', a.options ? a.options + ' options' : '', a.status !== 'open' ? a.says : ''].filter(Boolean).join(' · ');
-    return `<button class="row ${a.id === state.id ? 'on' : ''}" data-ask="${esc(a.id)}"><span class="row-text">${kindTag(a)}<strong>${esc(a.title)}</strong><small>${esc(meta)}</small></span>${thumb}</button>`;
+    return row(a, meta);
   }).join('') || `<div class="clear"><p>${state.archive ? 'Nothing answered yet.' : 'All clear.'}</p><small>${state.archive ? '' : 'New asks appear here as agents post them.'}</small></div>`;
-  $$('[data-ask]').forEach(b => b.onclick = () => openAsk(b.dataset.ask));
+  openRows($('#inbox'));
 }
+
+// ---- Stored answers: kept on the desk, and nobody told until they are sent or discussed ----
+async function readStored() {
+  const {stored, change} = await call('stored_list');
+  if (change < state.storedChange) return;
+  state.storedChange = change;
+  state.stored = new Map(stored.map(it => [it.id, it]));
+  storedChanged();
+}
+// The open ask shows what is stored for it now, unless something else was written on it here.
+function storedChanged() {
+  for (const id of state.ticked) if (!state.stored.has(id)) state.ticked.delete(id);
+  const a = current();
+  if (a && !state.sending && !viewer && (state.stored.get(a.id)?.change || 0) !== state.from && content() === state.clean) showAsk(a, false);
+  renderInbox();
+}
+// What a stored answer says, in a line.
+function storedLine(a, it) {
+  const n = Object.keys(it.answer.answers || {}).length;
+  return [a.id, ...(it.answer.options || []), n ? n + ' answered' : '', it.answer.comment, it.marks?.length ? it.marks.length + (it.marks.length > 1 ? ' marks' : ' mark') : ''].filter(Boolean).join(' · ');
+}
+function renderStored() {
+  const pane = $('#stored-pane'), all = storedAsks();
+  pane.hidden = state.archive || state.work || !all.length;
+  if (pane.hidden) { closeDiscuss(); return; }
+  $('#stored').innerHTML = `<label class="stored-head"><input type="checkbox" id="tick-all" aria-label="All of them" ${all.every(a => state.ticked.has(a.id)) ? 'checked' : ''}><b>Stored</b> ${all.length}</label>
+    <div class="stored-rows">${all.map(a => {
+      const it = state.stored.get(a.id);
+      return `<div class="stored-row"><input type="checkbox" data-tick="${esc(a.id)}" aria-label="Choose ${esc(a.id)}" ${state.ticked.has(a.id) ? 'checked' : ''}><div>${row(a, storedLine(a, it))}${it.refused ? `<p class="why-not">${esc(it.refused)}</p>` : ''}</div></div>`;
+    }).join('')}</div>
+    <div class="stored-acts"><button id="send-ticked" class="primary" ${state.ticked.size ? '' : 'disabled'}>Send answers</button><button id="discuss-with" class="ghost" ${state.ticked.size ? '' : 'disabled'}>Discuss with…</button></div>`;
+  openRows($('#stored'));
+  $('#tick-all').onchange = e => { state.ticked = new Set(e.target.checked ? all.map(a => a.id) : []); renderStored(); };
+  $$('[data-tick]').forEach(box => box.onchange = () => { state.ticked[box.checked ? 'add' : 'delete'](box.dataset.tick); renderStored(); });
+  $('#send-ticked').onclick = sendTicked;
+  $('#discuss-with').onclick = openDiscuss;
+}
+const refTo = id => ({desk: DESK, id, change: state.stored.get(id).change});
+// The ones chosen, as they are shown. One written on since it was stored is not what would go.
+function chosen() {
+  if (state.sharing) return [];
+  if (state.id) saveDraft();
+  const asks = storedAsks().filter(a => state.ticked.has(a.id));
+  const written = asks.filter(a => localStorage.getItem(draftKey(a.id, a.round))).map(a => a.id);
+  if (!written.length) return asks.map(a => refTo(a.id));
+  notify(`You changed your answer to ${written.join(', ')} since you stored it. Store it again first.`, true);
+  return [];
+}
+// These name the desk of each ask themselves, so the command names none.
+const onStored = (command, asked) => call(command, {...asked, desk: undefined});
+async function sendTicked() {
+  const asks = chosen();
+  if (!asks.length) return;
+  state.sharing = true;
+  try {
+    const {sent, refused} = await onStored('stored_send', {asks, via: HERE});
+    for (const {ask} of sent) forgetStored(ask.id);
+    for (const it of refused) if (state.stored.has(it.id)) state.stored.get(it.id).refused = it.why;
+    const went = sent.length === 1 ? '1 answer sent. ' : sent.length ? sent.length + ' answers sent. ' : '';
+    notify(went + refused.map(it => `${it.id} not sent: ${it.why}`).join(' '), refused.length > 0);
+    const isGone = sent.some(it => it.ask.id === state.id);
+    if (isGone) state.id = null;
+    await refresh();
+    if (isGone && !state.id) await openNext(visible()[0]);
+  } catch (e) {
+    notify('Not sent: ' + e.message, true);
+  } finally {
+    state.sharing = false;
+    renderInbox();
+  }
+}
+function forgetStored(id) {
+  state.stored.delete(id);
+  state.ticked.delete(id);
+}
+async function dropStored(id) {
+  try {
+    await onStored('stored_drop', {asks: [refTo(id)]});
+    await readStored();
+  } catch (e) { notify('Not dropped: ' + e.message, true); }
+}
+function closeDiscuss() { $('#discuss').hidden = true; }
+// The page cannot see what runs, so it offers the sessions that asked here; a Desk app tells the one chosen.
+async function openDiscuss() {
+  const form = $('#discuss');
+  if (!form.hidden) return closeDiscuss();
+  let askers;
+  try { ({askers} = await call('stored_list', {askers: true})); } catch (e) { notify(e.message, true); return; }
+  if (!askers?.length) { notify('No session has asked on this desk.'); return; }
+  form.innerHTML = `<select aria-label="Session">${askers.map(name => `<option>${esc(name)}</option>`).join('')}</select><input type="text" placeholder="A note, if you like" aria-label="Note"><button class="primary">Discuss</button>`;
+  form.hidden = false;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const session = $('select', form).value, note = $('input', form).value.trim(), asks = chosen();
+    if (!asks.length) return;
+    state.sharing = true;
+    try {
+      await onStored('stored_discuss', {asks, session, note});
+      closeDiscuss();
+      state.ticked.clear();
+      renderStored();
+      notify(`The Desk app tells ${session}, now or when it is next opened. Your answers stay stored.`);
+    } catch (e) { notify('Not shared: ' + e.message, true); } finally { state.sharing = false; }
+  };
+  $('select', form).focus();
+}
+
 // ---- Work: what the agents are doing, from the project's Beads ----
 const ago = at => { const h = (Date.now() - new Date(at)) / 36e5; return !at ? '' : h < 1 ? 'just now' : h < 24 ? Math.round(h) + ' h ago' : Math.round(h / 24) + ' d ago'; };
 async function renderWork(fresh) {
-  $('#count').textContent = state.asks.filter(a => a.status === 'open').length || '';
+  $('#count').textContent = state.asks.filter(isWaiting).length || '';
   const box = $('#inbox');
   if (!box.querySelector('.work')) box.innerHTML = '<div class="work"><p class="quiet">Reading the Beads…</p></div>';
   let p;
@@ -168,8 +283,11 @@ const givenOn = answer => answer?.via ? ` (on ${answer.via})` : '';
 
 // ---- Drafts ----
 const draftKey = (id = state.id, round = state.round) => 'ahjo-desk-draft-' + DESK + '-' + id + '-r' + (round || 1);
+// What is written on the open ask, to know whether it is more than what the desk has.
+const content = (text = $('#reply')?.value || '') => JSON.stringify([text, state.selected, state.marks, state.grill, files().map(f => f.name)]);
 function saveDraft() {
   try {
+    if (content() === state.clean && !isSaving()) return localStorage.removeItem(draftKey());
     localStorage.setItem(draftKey(), JSON.stringify({text: $('#reply')?.value || '', selected: state.selected, marks: state.marks, base: state.base, dirty: state.dirty || isSaving(), grill: state.grill}));
   } catch {}
 }
@@ -215,7 +333,6 @@ function take(a) {
   const isNew = (a.round || 1) !== state.round;
   if (isNew) {
     saveDraft();
-    clearTimeout(saveTimer);
     state.dirty = false;
     state.pending = null;
     if (viewer) closeViewer();
@@ -253,11 +370,6 @@ let opening = 0;
 const newest = id => state.asks.find(a => a.id === id)?.revision || 0;
 async function openAsk(id, focus = true) {
   const turn = ++opening;
-  if (state.id && state.dirty) {
-    // They stay in its draft, and are sent when it is opened again.
-    try { await persistMarks(); } catch (e) { notify('Marks not saved: ' + e.message, true); }
-  }
-  if (turn !== opening) return;
   let a;
   try {
     // It may have changed while it was read, with the change already in the list.
@@ -283,8 +395,8 @@ function showAsk(a, focus) {
   state.stale = false;
   Object.assign(paper, {passage: null, writing: null, changes: true, sig: ''});
   document.body.classList.remove('writing');
-  // A changed answer keeps the files that came with the one before.
-  if (!state.files.has(draftKey())) state.files.set(draftKey(), (a.answer?.attachments || []).map(sent => ({name: sent.name, sent})));
+  const text = fromStored(a);
+  state.clean = content(text);
   let draft;
   try { draft = JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch {}
   if (draft) {
@@ -292,7 +404,7 @@ function showAsk(a, focus) {
     if (draft.grill && a.status === 'open') state.grill = draft.grill;
     if (draft.dirty) { state.marks = draft.marks || []; state.base = draft.base || state.base; state.dirty = true; }
   }
-  renderDetail(a, draft?.text || '');
+  renderDetail(a, draft ? draft.text || '' : text);
   renderInbox();
   history.replaceState(null, '', '#' + a.id);
   if (focus) {
@@ -300,11 +412,34 @@ function showAsk(a, focus) {
     window.scrollTo(0, 0);
     $('#detail').scrollTop = 0;
   }
-  if (state.dirty) scheduleSave();
+}
+// Puts what is stored for `a` in the answer, and returns its words. A later round takes only its words and files: what was picked and marked was on the round before.
+function fromStored(a) {
+  const it = a.status === 'open' ? state.stored.get(a.id) : null, isOther = it && it.round !== state.round;
+  state.from = it?.change || 0;
+  // A changed answer keeps the files that came with the one before. Those not yet on the desk stay beside what is stored.
+  const came = ((it || a).answer?.attachments || []).map(sent => ({name: sent.name, sent})), had = files();
+  if (it && had.from !== it.change) state.files.set(draftKey(), Object.assign([...came, ...had.filter(f => f.file && !f.sent)], {from: it.change}));
+  else if (!state.files.has(draftKey())) state.files.set(draftKey(), came);
+  if (!it) return '';
+  if (isOther) return storedWords(it);
+  state.selected = it.answer.options?.[0] || null;
+  state.grill = structuredClone(it.answer.answers || {});
+  state.marks = moved(it.marks, a.doc?.text, unitsOf);
+  state.dirty = JSON.stringify(state.marks) !== state.base;
+  return it.answer.comment || '';
+}
+const storedWords = it => [it.answer.comment, ...Object.values(it.answer.answers || {}).map(g => g.comment), ...(it.marks || []).map(m => m.text)].filter(words => words?.trim()).join('\n\n');
+function storedHTML(a) {
+  const it = state.stored.get(a.id);
+  if (!it) return '';
+  const picks = [...(it.answer.options || []), ...Object.values(it.answer.answers || {}).map(g => g.pick)].filter(Boolean).join(', ');
+  const says = a.status === 'open' ? '' : [picks, storedWords(it)].filter(Boolean).map(words => `<p>${esc(words)}</p>`).join('');
+  return `<div class="stored-on"><b>Stored, not sent</b> <button id="drop-stored" class="link">Drop</button>${it.refused ? `<p class="why-not">${esc(it.refused)}</p>` : ''}${says}</div>`;
 }
 
 function renderEmpty() {
-  const open = state.asks.filter(a => a.status === 'open').length;
+  const open = state.asks.filter(isWaiting).length;
   $('#detail').innerHTML = `<div class="empty"><h2>${open ? open + ' waiting' : 'All clear'}</h2><p>${open ? 'Pick an ask on the left.' : 'New asks appear as agents post them.'}</p></div>`;
 }
 
@@ -324,7 +459,7 @@ function slides(items) {
 }
 
 function renderDetail(a, text = '') {
-  const list = visible(), i = list.findIndex(x => x.id === a.id);
+  const list = listed(), i = list.findIndex(x => x.id === a.id);
   const answered = a.status !== 'open';
   const options = a.options || [];
   const doc = !!a.doc;
@@ -336,6 +471,7 @@ function renderDetail(a, text = '') {
   ${a.question && a.question !== a.title ? `<p class="question">${esc(a.question)}</p>` : ''}
   ${a.recommend ? `<p class="rec"><b>The agent recommends</b>${esc(a.recommend)}</p>` : ''}
   ${answered && !doc ? `<div class="answered"><b>${esc(answerLine(a) + givenOn(a.answer))}</b>${a.answer?.comment ? `<p>${esc(a.answer.comment)}</p>` : ''}${cameHTML(a)}</div>` : ''}
+  ${storedHTML(a)}
   ${doc ? paperShell(a, text) : ''}
   ${a.kind === 'hands' ? `<div id="hands">${handsHTML(a)}</div>` : ''}
   ${a.kind === 'completion' ? `<p class="question outcome">${esc(a.outcome)}</p>` : ''}
@@ -419,7 +555,7 @@ function renderDock() {
   const rec = options.find(o => recommended(a, o));
   let primary, secondary;
   if (options.length) {
-    primary = state.selected ? `<button id="go" class="primary">Choose ${esc(shortName(a, state.selected))}</button>`
+    primary = state.selected ? `<button id="go" class="primary">Send answer · ${esc(shortName(a, state.selected))}</button>`
       : rec ? `<button id="go" class="primary">✓ LGTM · ${esc(letter(a, rec))}</button>` : `<button class="primary" disabled>Pick an option</button>`;
     secondary = `<button id="back-out" class="ghost">None of these</button>`;
   } else if (a.doc && a.kind !== 'do') {
@@ -436,8 +572,10 @@ function renderDock() {
     secondary = `<button id="back-out" class="ghost">${a.kind === 'look' ? 'Needs work' : 'No'}</button>`;
   }
   state.written = written();
-  const just = state.written ? `<button id="just" class="ghost just">Send my ${state.written} only</button>` : '';
-  dock.innerHTML = just + secondary + primary;
+  // An option chosen takes the words with it.
+  const just = state.written && !state.selected ? `<button id="just" class="ghost just">Send answer</button>` : '';
+  dock.innerHTML = storeButton(a) + just + secondary + primary;
+  bindStore();
   $('#just')?.addEventListener('click', () => answer('marks'));
   if (a.kind === 'hands') {
     $('#go')?.addEventListener('click', done);
@@ -449,6 +587,16 @@ function renderDock() {
     answer(options.length ? 'pick' : a.kind === 'do' ? 'acknowledge' : 'accept');
   });
   $('#back-out').onclick = () => answer('send back');
+}
+
+// What Store answer would store: what was chosen or written so far. A job for the hands is done or sent back.
+const storeVerdict = a => a.kind === 'hands' || a.kind === 'completion' || a.status !== 'open' ? null
+  : a.questions ? (a.questions.some(grillDone) || written() ? 'grill' : null) : state.selected ? 'pick' : written() ? 'marks' : null;
+const storeButton = a => storeVerdict(a) ? '<button id="store" class="ghost" title="Keep it here, and tell nobody yet (Ctrl+S)">Store answer</button>' : '';
+const bindStore = () => $('#store')?.addEventListener('click', () => store());
+function store() {
+  const verdict = current() && storeVerdict(current());
+  if (verdict && !state.sending) return answer(verdict, true);
 }
 
 // ---- Completion notices: how a root Bead's work ended, which the user closes or sends back ----
@@ -574,9 +722,10 @@ function grillDock(a, dock) {
   const some = n || written();
   // LGTM the rest: every question not touched takes its recommendation, and the round goes.
   const lgtm = rest.length ? `<button id="grest" class="primary">✓ LGTM the rest</button>` : '';
-  const send = some ? `<button id="go" class="${lgtm ? 'ghost' : 'primary'}">Send · ${n} of ${total}</button>` : '';
+  const send = some ? `<button id="go" class="${lgtm ? 'ghost' : 'primary'}">Send answer · ${n} of ${total}</button>` : '';
   const start = !some && lgtm ? `<button id="gnext" class="ghost">Start at Q1</button>` : '';
-  dock.innerHTML = (start + send + lgtm) || `<button class="primary" disabled>Answer a question</button>`;
+  dock.innerHTML = (start + storeButton(a) + send + lgtm) || `<button class="primary" disabled>Answer a question</button>`;
+  bindStore();
   $('#gnext')?.addEventListener('click', () => $('#gq-q1')?.scrollIntoView({behavior: 'smooth'}));
   $('#grest')?.addEventListener('click', () => { rest.forEach(q => state.grill[q.id] = {pick: recOf(q).name, comment: state.grill[q.id]?.comment || '', rec: true}); answer('grill'); });
   $('#go')?.addEventListener('click', () => answer('grill'));
@@ -611,6 +760,7 @@ function bindDetail() {
   grow($('#reply'));
   $$('[data-pick]').forEach(b => b.onclick = () => choose(b.dataset.pick));
   $$('[data-view]').forEach(b => b.onclick = () => openViewer(b.dataset.view));
+  $('#drop-stored')?.addEventListener('click', () => dropStored(state.id));
   $('#comment').onclick = comment;
   $('#copy-export').onclick = copyExport;
   // Pictures side by side: swipe or scroll them, or click the pager or the arrows.
@@ -647,7 +797,7 @@ function grow(t) {
   if (over > 0) (matchMedia('(max-width: 899px)').matches ? window : $('#detail')).scrollBy(0, over);
 }
 function step(d) {
-  const list = visible(), i = list.findIndex(x => x.id === state.id), next = list[i + d];
+  const list = listed(), i = list.findIndex(x => x.id === state.id), next = list[i + d];
   if (next) openAsk(next.id);
 }
 
@@ -664,7 +814,7 @@ function roundHistory(a) {
 
 // ---- Answering ----
 // Says that an answer is saved once the desk has said so, and keeps every word when it has not.
-async function answer(verdict) {
+async function answer(verdict, isStored = false) {
   const round = state.round, id = state.id, key = draftKey(), comment = $('#reply').value.trim(), a = current();
   if (verdict === 'send back' && !comment && !(a?.doc && textMarks().length) && !(a?.kind === 'completion' && state.marks.length)) {
     const r = $('#reply');
@@ -676,18 +826,24 @@ async function answer(verdict) {
   if (verdict === 'grill' && !a.questions.some(grillDone) && !written()) { notify('Answer a question, mark something or write a word first.'); return; }
   if (verdict === 'marks' && !written()) { notify('Mark something or write a word first.'); return; }
   if (state.pending) saveNote();
+  const order = visible().map(a => a.id);
   const list = files(), options = verdict === 'pick' ? [state.selected] : [];
   const answers = verdict === 'grill' ? Object.fromEntries(a.questions.filter(grillDone).map(q => [q.id, state.grill[q.id]])) : {};
   state.sending = true;
   $('.ask').inert = true;
   $$('#dock button, #files button, #files input').forEach(b => b.disabled = true);
   try {
-    await persistMarks();
-    const attachments = await sendFiles(list);
-    await call('ask_answer', {id, round, verdict, options, comment, answers, attachments, via: HERE});
+    // Marks saved on the ask are for its agent to see: stored ones stay with the answer.
+    if (!isStored) await persistMarks();
+    const attachments = await sendFiles(list), said = {id, round, verdict, options, comment, answers, attachments};
+    if (isStored) state.stored.set(id, await call('stored_save', {...said, marks: sentMarks(state.marks, a)}));
+    else {
+      await call('ask_answer', {...said, via: HERE});
+      state.stored.delete(id);
+    }
   } catch (e) {
     state.sending = false;
-    notify('Not saved: ' + e.message, true);
+    notify((isStored ? 'Not stored: ' : 'Not saved: ') + e.message, true);
     if (isShown(key)) { $('.ask').inert = false; renderFiles(); renderDock(); }
     refresh().catch(() => {});
     return;
@@ -695,10 +851,10 @@ async function answer(verdict) {
   state.sending = false;
   localStorage.removeItem(key);
   state.files.delete(key);
-  notify(verdict === 'close work' ? 'Saved. The work is closed.' : a.session
+  notify(isStored ? 'Stored.' : verdict === 'close work' ? 'Saved. The work is closed.' : a.session
     ? 'Saved. The Desk app tells the session that asked, now or when it is next opened.'
     : 'Saved. The agent sees it when it next looks at the desk.');
-  const order = visible().map(a => a.id), at = order.indexOf(id);
+  const at = order.indexOf(id);
   const isStill = isShown(key);
   if (isStill) state.id = null;
   try { await refresh(); } catch { state.asks = state.asks.map(a => a.id === id ? {...a, status: 'answered'} : a); renderInbox(); }
@@ -706,8 +862,13 @@ async function answer(verdict) {
   if (!isStill || state.id) return;
   const next = visible().find(a => order.indexOf(a.id) > at) || visible()[0];
   if (state.archive) await openAsk(id);
-  else if (next) await openAsk(next.id);
-  else { document.body.classList.remove('viewing'); renderInbox(); renderEmpty(); }
+  else await openNext(next);
+}
+async function openNext(next) {
+  if (next) return openAsk(next.id);
+  document.body.classList.remove('viewing');
+  renderInbox();
+  renderEmpty();
 }
 
 async function comment() {
@@ -786,7 +947,7 @@ function renderMarks() {
   if (!box) return;
   const marks = imageMarks();
   box.innerHTML = marks.map((m, i) => `<div><button class="num" data-goto="${esc(m.media)}">${i + 1}</button><span>${esc(m.kind === 'stamp' ? STAMP_NAME[m.stamp] + (m.text ? ': ' + m.text : '') : m.text || (m.kind === 'pin' ? 'Pin' : 'Drawing'))}${m.time !== undefined ? ' · ' + time(m.time) : ''}</span><button class="x" data-del="${esc(m.id)}" aria-label="Delete mark ${i + 1}">×</button></div>`).join('')
-    + (marks.length ? `<small>${isSaving() ? 'Saving marks…' : state.dirty ? 'Marks not saved yet' : 'Marks saved'}</small>` : '');
+    + (marks.length && state.dirty ? '<small>Sent with your answer.</small>' : '');
   syncDock();
   $$('[data-del]', box).forEach(b => b.onclick = () => { state.marks = state.marks.filter(m => m.id !== b.dataset.del); changed(); });
   $$('[data-goto]', box).forEach(b => b.onclick = () => openViewer(b.dataset.goto));
@@ -795,11 +956,6 @@ function changed() {
   state.dirty = true;
   renderMarks();
   saveDraft();
-  scheduleSave();
-}
-function scheduleSave() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => persistMarks().catch(e => notify('Marks are kept on this device but could not reach the desk: ' + e.message, true)), 700);
 }
 // What was done to `base` here, done to what it has become elsewhere: marks made, changed and removed, each by its id.
 function merged(base, there, here) {
@@ -809,7 +965,7 @@ function merged(base, there, here) {
   return [...there.filter(m => own.has(m.id) || !was.has(m.id)).map(m => own.has(m.id) && isMine(m) ? here.find(x => x.id === m.id) : m),
     ...here.filter(m => !now.has(m.id) && isMine(m))];
 }
-// Saves the marks of the round that is shown.
+// Saves the marks of the round that is shown. Until an answer or a comment goes with them they are only in its draft, as its words are: on the ask its agent would see them.
 async function markAsk(id, marks) {
   const a = current(), round = state.round, base = JSON.parse(state.base);
   for (let revision = a.revision, tries = 0; ; tries++) {
@@ -828,7 +984,6 @@ async function markAsk(id, marks) {
 // Saves until none of the marks shown is unsaved, one save at a time.
 let markPromise = null;
 async function persistMarks() {
-  clearTimeout(saveTimer);
   // One that fails leaves its marks unsaved, to be tried again here.
   while (markPromise) await markPromise.catch(() => {});
   if (!state.dirty) return;
@@ -1792,6 +1947,11 @@ $('#archive-tab').onclick = () => tab('archive');
 $('#work-tab').onclick = () => tab('work');
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (viewer) closeViewer(); else if (paper.passage || paper.writing) closeTray(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !viewer && current()) {
+    if (e.key.toLowerCase() === 's') { e.preventDefault(); store(); return; }
+    // The way to answer that says what was written; a notice is closed.
+    if (e.key === 'Enter' && !e.target.closest?.('#discuss')) { e.preventDefault(); ($('#just') || $('#go'))?.click(); return; }
+  }
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (paper.passage && !paper.writing && !viewer) {
@@ -1823,7 +1983,7 @@ window.visualViewport?.addEventListener('scroll', () => followViewport(false));
 document.addEventListener('mouseup', paperMouseUp);
 window.addEventListener('beforeunload', e => {
   if (state.id) saveDraft();
-  if (state.dirty || state.saving) { e.preventDefault(); e.returnValue = ''; }
+  if (state.saving) { e.preventDefault(); e.returnValue = ''; }
 });
 window.addEventListener('resize', () => { if (viewer) fitViewer(); renderMarks(); });
 window.addEventListener('hashchange', () => {
@@ -1840,18 +2000,21 @@ function connected(is) {
   $('#connection').title = is ? 'Live' : 'Reconnecting';
 }
 async function follow() {
-  let after, seen = 0, isFirst = true;
+  let after, stored = -1, seen = 0, isFirst = true;
   for (;;) {
     while (document.hidden) { await looked(); after = undefined; }
     const asking = new AbortController(), late = setTimeout(() => asking.abort(), 40000);
     const left = () => { if (document.hidden) asking.abort(); };
     document.addEventListener('visibilitychange', left);
     try {
-      const now = await call('desk_wait', after === undefined ? {} : {after}, asking.signal);
+      const now = await call('desk_wait', after === undefined ? {stored} : {after, stored}, asking.signal);
       if (outdated(now.page)) return;
       // Fewer changes than before: the desk was put back from a copy, and what is shown is no longer so.
       if (now.change < seen) { location.reload(); return; }
       seen = now.change;
+      // Whether a stored answer can still be sent follows its ask.
+      if (isFirst || now.change !== after || now.stored !== stored) await readStored();
+      stored = now.stored;
       if (isFirst || now.change !== after) await refresh(isFirst);
       else settle();
       after = now.change;

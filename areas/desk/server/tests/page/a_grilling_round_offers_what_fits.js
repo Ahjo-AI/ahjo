@@ -14,9 +14,9 @@ state.marks=[];state.grill={};state.id='Q9';state.ask=a;
 const dock={innerHTML:''};
 grillDock(a,dock);assert.match(dock.innerHTML,/Start at Q1[\s\S]*LGTM the rest/);assert.ok(!/Send/.test(dock.innerHTML));
 state.grill={q1:{pick:'Hammer',comment:''}};
-grillDock(a,dock);assert.match(dock.innerHTML,/Send · 1 of 3[\s\S]*LGTM the rest/);
+grillDock(a,dock);assert.match(dock.innerHTML,/Send answer · 1 of 3[\s\S]*LGTM the rest/);
 state.grill={q1:{pick:'Hammer'},q3:{pick:'Yes'}};
-grillDock(a,dock);assert.match(dock.innerHTML,/class="primary">Send · 2 of 3/);assert.ok(!/LGTM/.test(dock.innerHTML));
+grillDock(a,dock);assert.match(dock.innerHTML,/class="primary">Send answer · 2 of 3/);assert.ok(!/LGTM/.test(dock.innerHTML));
 }
 {
 state.marks=[];state.grill={};state.changing=false;

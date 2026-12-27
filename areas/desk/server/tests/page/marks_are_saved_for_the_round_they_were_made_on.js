@@ -81,19 +81,15 @@ held.shift().on();
 await part;
 assert.same([draft('L1').dirty, texts(draft('L1').marks)], [true, ['g', 'h']]);
 
-// Of two asks opened, the later stays, also when the first waited for marks.
+// Marks not sent stay with their ask's draft while another is open, and off the desk, where its agent would see them.
 kept.clear();
-desk.L3 = ask('L3', 1);
 showAsk(askOf(desk.L1), false);
-isHeld = true;
+log.length = 0;
 mark([pin('g'), pin('i')]);
-const firstOpened = openAsk('L2');
-await turns();
-await openAsk('L3');
-isHeld = false;
-held.shift().on();
-await firstOpened;
-assert.equal(state.id, 'L3');
+await openAsk('L2');
+await openAsk('L1');
+assert.same(texts(state.marks), ['g', 'i']);
+assert.equal(log.includes('ask_mark'), false);
 
 // A new round that comes meanwhile is given neither the marks of the one before nor what became of them, and stays open.
 for (const isSaved of [true, false]) {

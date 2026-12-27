@@ -39,4 +39,5 @@ pages!(
     marks_are_saved_for_the_round_they_were_made_on,
     an_answer_given_in_a_chat_says_so,
     what_comes_late_undoes_nothing,
+    a_stored_answer_waits_until_it_is_sent,
 );
