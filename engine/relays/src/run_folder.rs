@@ -35,14 +35,16 @@ fn publish_error(c: &Coordinator, id: &str, attempt: &str, error: &io::Error) ->
     }
 }
 
-/// Marks `holder`'s folders as copies of the run folder `source`. One that may
-/// stand for a private folder is not copied: a session in the copy could not
-/// be known for a private one.
-fn mark(holder: &Path, source: &Path) -> io::Result<()> {
-    ahjo_node_kit::copied::mark(holder, source).map_err(|error| {
-        let why = format!("the run folder was not copied, as it is not known whether it stands for a private one: {error}");
-        io::Error::new(error.kind(), why)
-    })
+/// Marks `holder`'s folders as copies of the run folder `source`, so a session
+/// in a copy is shown with the project it works on. Without the mark that is
+/// all that is lost, so the step goes on.
+fn mark(holder: &Path, source: &Path) {
+    if let Err(error) = ahjo_node_kit::copied::mark(holder, source) {
+        eprintln!(
+            "ahjo: sessions in {} are shown without their project: {error}",
+            holder.display()
+        );
+    }
 }
 
 /// Copying the run folder for an attempt, which refuses a folder changing
@@ -323,10 +325,9 @@ pub(crate) fn prepare(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&step, fs::Permissions::from_mode(0o700))?;
     }
-    // Before any session works in a copy: one of a private folder is private.
-    mark(&step, &source)?;
+    mark(&step, &source);
     if dir.exists() {
-        mark(&dir, &source)?;
+        mark(&dir, &source);
         let events = c.ledger(id)?.read().map_err(crate::error::to_io)?;
         if events
             .iter()
@@ -391,7 +392,7 @@ pub(crate) fn prepare(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
-    mark(&dir, &source)?;
+    mark(&dir, &source);
     crate::folder_snapshot::snapshot(&baseline, &dir.join("base"), &[])?;
     if !gates.is_empty()
         && !append_live(
